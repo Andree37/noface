@@ -1,5 +1,7 @@
 const std = @import("std");
 const models = @import("src/model/models.zig");
+const families = @import("src/model/families.zig");
+const family_reach = @import("tools/check/family_reach.zig");
 const assert = std.debug.assert;
 
 /// The development tools in tools/, each built from tools/<name>.zig.
@@ -59,6 +61,12 @@ pub fn build(b: *std.Build) void {
         "The Kindle to lay the interface out for, and run on (device.Model)",
     ) orelse default_layout;
     layout_model = @tagName(chosen);
+    if (!buildable(chosen)) {
+        const said = "{s}: another family's model is built only once nothing outside the " ++
+            "selectors reaches the Kindle's code (tools/check/family_reach.zig)\n";
+        std.debug.print(said, .{layout_model});
+        std.process.exit(1);
+    }
     // The app, with Zig's own bounds and overflow checks on: they cost page turns
     // nothing measurable. `-Dfast=true` builds without them.
     const fast = b.option(
@@ -101,7 +109,17 @@ const shipped = [_]Layout{.paperwhite_12};
 comptime {
     for (shipped, 0..) |model, index| {
         for (shipped[index + 1 ..]) |other| assert(model != other); // One zip each
+        assert(buildable(model)); // Shipped only once it can be built
     }
+}
+
+/// Whether `model` may be built or shipped: a Kindle always; another family's only once
+/// no file but the selectors still reaches the Kindle's code, so its build can never
+/// carry, or need, a Kindle path that hasn't moved behind src/platform.zig.
+fn buildable(model: Layout) bool {
+    return switch (families.family(model)) {
+        .kindle => true,
+    } or family_reach.kindle_importers_left.len == 0;
 }
 
 /// The fields of Unicode's tables noface asks of uucode, its one dependency (pinned in

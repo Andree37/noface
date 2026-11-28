@@ -14,12 +14,13 @@
 //!           the zones a thumb rests in, how a screen takes them. Imports input, sys
 //!           and model.
 //!   kindle  Everything that knows Amazon. Imports kindle, input, sys and model.
+//!   platform The contracts each device family's code keeps, and the check of them.
+//!           Imports platform, input, sys and model.
 //!   epub    The open EPUB format, read into our model. Imports epub and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
-//!           read back in memory of a fixed size. Imports library, sys, model, epub
-//!           and kindle.
+//!           read back in memory of a fixed size. Imports library, sys, model and epub.
 //!   testing What only the tests use: the pretend Kindle. Imports
-//!           testing, kindle, sys and model. No folder above may import it.
+//!           testing, sys and model. No folder above may import it.
 //!   scenarios The scenario tests: the app driven by scripted touches on the pretend
 //!           Kindle. Imports anything, the pretend Kindle too.
 //!   testdata The books and fonts the tests read. Imports only testdata.
@@ -36,8 +37,15 @@
 //!           through it.
 //! Every folder may import base and text. A folder with no rule here fails the check,
 //! so a new one is given its place before anything in it is let through.
+//!
+//! A device family's own folder (src/kindle/) is reached file by file instead, and only
+//! by the files tools/check/family_reach.zig lists, exactly: the selectors, and those
+//! still to move behind src/platform.zig, a list that only shrinks. Only platform.zig
+//! may name a family (model/families.zig), and none but it asks what a family's module
+//! has (`@hasDecl(platform.`): what differs between families is decided there alone.
 const std = @import("std");
 const assert = std.debug.assert;
+const family_reach = @import("family_reach.zig");
 
 const Rule = struct { folder: []const u8, allowed: []const []const u8 };
 
@@ -51,9 +59,10 @@ const rules = [_]Rule{
     .{ .folder = "ui", .allowed = &.{ "ui", "model", "layout", "gfx" } },
     .{ .folder = "input", .allowed = &.{ "input", "sys", "model" } },
     .{ .folder = "kindle", .allowed = &.{ "kindle", "input", "sys", "model" } },
+    .{ .folder = "platform", .allowed = &.{ "platform", "input", "sys", "model" } },
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
-    .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub", "kindle" } },
-    .{ .folder = "testing", .allowed = &.{ "testing", "kindle", "sys", "model" } },
+    .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub" } },
+    .{ .folder = "testing", .allowed = &.{ "testing", "sys", "model" } },
     .{ .folder = "screens", .allowed = &(.{"screens"} ++ app_parts) },
     .{ .folder = "scenarios", .allowed = &(scenario_parts ++ app_parts) },
     .{ .folder = "testdata", .allowed = &.{"testdata"} },
@@ -65,7 +74,7 @@ const scenario_parts = .{ "scenarios", "screens", "testing", "testdata" };
 
 /// What the App's parts at the top of src/, and the screens on them, may use.
 const app_parts = .{
-    "", "sys", "model", "gfx", "layout", "ui", "input", "kindle", "epub", "library",
+    "", "sys", "model", "gfx", "layout", "ui", "input", "platform", "epub", "library",
 };
 
 /// The files at the top of src/ that put a program together: a program's start, the
@@ -129,8 +138,24 @@ pub fn check(
     allocator: std.mem.Allocator,
 ) !u32 {
     assert(std.mem.endsWith(u8, file, ".zig"));
+    var reached = false;
+    const found = try check_reach(file, source, out, allocator, &reached);
+    assert(out.items.len >= found); // A line for each
+    return found;
+}
+
+/// As `check`, saying in `reached` whether `file` reaches a family's own folder, for the
+/// lists' exactness (`main`).
+fn check_reach(
+    file: []const u8,
+    source: []const u8,
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    reached: *bool,
+) !u32 {
+    assert(std.mem.endsWith(u8, file, ".zig"));
     const out_size_before = out.items.len;
-    var found: u32 = 0;
+    var found: u32 = try check_family(file, source, out, allocator, reached);
     // Unicode is reached through one file, whatever the folder: roots too
     const imports_uucode = std.mem.indexOf(u8, source, uucode_import) != null;
     if (imports_uucode and !std.mem.eql(u8, file, unicode_file)) {
@@ -158,6 +183,8 @@ pub fn check(
         var buffer: [resolved_size_max]u8 = undefined;
         const resolved = resolve(&buffer, file, target) orelse continue;
         const to = folder_of(resolved);
+        // A family's own folder is reached file by file (`check_family`)
+        if (family_reach.is_family_folder(to) and !std.mem.eql(u8, to, from)) continue;
         const everyones = for (shared) |folder| {
             if (std.mem.eql(u8, folder, to)) break true;
         } else false;
@@ -173,6 +200,52 @@ pub fn check(
     }
     // Each problem is a line of its own.
     assert(out.items.len - out_size_before >= found);
+    return found;
+}
+
+/// The per-file rules, before the folders': who may reach a family's own folder, who
+/// may name a family, and that none but platform.zig asks what a family's module has.
+fn check_family(
+    file: []const u8,
+    source: []const u8,
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    reached: *bool,
+) !u32 {
+    assert(std.mem.endsWith(u8, file, ".zig"));
+    var found: u32 = 0;
+    const selector = std.mem.eql(u8, file, "platform.zig");
+    if (!selector and std.mem.indexOf(u8, source, "@hasDecl(platform.") != null) {
+        found += 1;
+        const format = "{s}: asks what a family's module has (only platform.zig may)\n";
+        try out.print(allocator, format, .{file});
+    }
+    const from = folder_of(file);
+    var at: u32 = 0;
+    while (std.mem.indexOfPos(u8, source, at, import_prefix)) |start| {
+        const name_start = start + import_prefix.len;
+        const end = std.mem.indexOfScalarPos(u8, source, name_start, '"') orelse break;
+        at = @intCast(end);
+        const target = source[name_start..end];
+        if (!std.mem.endsWith(u8, target, ".zig")) continue;
+        var buffer: [resolved_size_max]u8 = undefined;
+        const resolved = resolve(&buffer, file, target) orelse continue;
+        const to = folder_of(resolved);
+        if (family_reach.is_family_folder(to) and !std.mem.eql(u8, to, from)) {
+            reached.* = true;
+            if (!family_reach.may_reach_family(file)) {
+                found += 1;
+                const format = "{s}: imports {s} (not on tools/check/family_reach.zig's lists)\n";
+                try out.print(allocator, format, .{ file, resolved });
+            }
+        }
+        const names_family = std.mem.eql(u8, resolved, family_reach.families_file);
+        if (names_family and !family_reach.lists(&family_reach.families_importers, file)) {
+            found += 1;
+            try out.print(allocator, "{s}: names a family (only platform.zig may)\n", .{file});
+        }
+    }
+    assert(out.items.len >= found); // A line for each
     return found;
 }
 
@@ -210,10 +283,13 @@ pub fn main(init: std.process.Init) !void {
     var problems: u32 = 0;
     const tests_source = try dir.readFileAlloc(io, "tests.zig", allocator, .limited(1 << 20));
     var unlisted: u32 = 0;
+    var reaching: std.ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
         const source = try dir.readFileAlloc(io, entry.path, allocator, .limited(4 << 20));
-        problems += try check(entry.path, source, &out, allocator);
+        var reached = false;
+        problems += try check_reach(entry.path, source, &out, allocator, &reached);
+        if (reached) try reaching.append(allocator, try allocator.dupe(u8, entry.path));
         const is_list = std.mem.eql(u8, entry.path, "tests.zig");
         if (has_tests(source) and !is_list and !listed(tests_source, entry.path)) {
             unlisted += 1;
@@ -221,6 +297,7 @@ pub fn main(init: std.process.Init) !void {
             try out.print(allocator, format, .{entry.path});
         }
     }
+    problems += try stale(reaching.items, &out, allocator);
     if (problems + unlisted > 0) {
         std.debug.print("{s}{d} imports cross a boundary, {d} files of tests left out\n", .{
             out.items,
@@ -231,6 +308,33 @@ pub fn main(init: std.process.Init) !void {
     }
     assert(out.items.len == 0);
     std.debug.print("boundaries ok, every test listed\n", .{});
+    const left = family_reach.kindle_importers_left.len;
+    std.debug.print("readiness: {d} files reach kindle/ outside the selectors\n", .{left});
+}
+
+/// Listed files that no longer reach a family's folder: each a problem, so the lists
+/// stay exact and the one that only shrinks is shortened as files move.
+fn stale(
+    reaching: []const []const u8,
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+) !u32 {
+    const out_size_before = out.items.len;
+    var found: u32 = 0;
+    const lists = [_][]const []const u8{
+        &family_reach.family_importers,
+        &family_reach.kindle_importers_left,
+    };
+    for (lists) |list| {
+        for (list) |listed_file| {
+            if (family_reach.lists(reaching, listed_file)) continue;
+            found += 1;
+            const format = "{s}: listed in tools/check/family_reach.zig, but reaches no family\n";
+            try out.print(allocator, format, .{listed_file});
+        }
+    }
+    assert(out.items.len - out_size_before >= found); // A line for each
+    return found;
 }
 
 test "imports are judged by folder" {
@@ -247,7 +351,11 @@ test "imports are judged by folder" {
     // A folder with no rule: nothing in it passes, whatever it imports
     try expect_problems(1, "net/a.zig", "const b = @import(\"b.zig\");");
     try expect_problems(0, "scenarios/a.zig", "const t = @import(\"../testing/fake.zig\");");
-    try expect_problems(0, "screens/a.zig", "const k = @import(\"../kindle/kfx.zig\");");
+    // A family's folder, file by file: a listed file may, any other may not
+    try expect_problems(1, "screens/a.zig", "const k = @import(\"../kindle/kfx.zig\");");
+    try expect_problems(0, "screens/books.zig", "const k = @import(\"../kindle/kfx.zig\");");
+    try expect_problems(1, "screens/a.zig", "const f = @import(\"../model/families.zig\");");
+    try expect_problems(1, "screens/a.zig", "const b = @hasDecl(platform.books, \"x\");");
     try expect_problems(1, "ui/a.zig", "const p = @import(\"../sys/os.zig\");");
     try expect_problems(0, "ui/a.zig", "const std = @import(\"std\");");
     try expect_problems(1, "kindle/a.zig", "const f = @import(\"../testing/fake_kindle.zig\");");

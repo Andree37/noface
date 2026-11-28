@@ -105,6 +105,10 @@ pub const Record = extern struct {
 
 comptime {
     assert(@sizeOf(Record) == 88);
+    // Where the device's own reading lies in a record, as indexes on the drive have it
+    assert(@offsetOf(Record, "kindle_last") == 16);
+    assert(@offsetOf(Record, "kindle_percent") == 81);
+    assert(@offsetOf(Record, "flags") == 83);
     assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= 1400 << 20);
     assert(blob_bytes_max < std.math.maxInt(u16) * 8);
 }

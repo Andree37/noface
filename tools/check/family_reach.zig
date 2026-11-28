@@ -1,0 +1,96 @@
+//! Who may reach a device family's own code (src/kindle/, and each family's folder to
+//! come), file by file, read by the boundary check and by build.zig. Two exact lists:
+//!   family_importers       the selectors: they pick a family's code, or stand in for
+//!                          the device in the tests. They stay.
+//!   kindle_importers_left  every other file that still reaches the Kindle's code
+//!                          directly. It only shrinks: a file moved behind the seam
+//!                          (src/platform.zig) is taken off, and none is ever added. Its
+//!                          length is how far noface is from a second family.
+//! Both are exact: a file reaching src/kindle/ that neither lists fails the check, and
+//! so does a listed file that no longer reaches it. Imports std alone, so the build can
+//! read it.
+const std = @import("std");
+const assert = std.debug.assert;
+
+/// The folder a family's own code is in, inside src/.
+pub const family_folders = [_][]const u8{"kindle"};
+
+/// The files that pick a family's code or stand in for the device: they stay.
+pub const family_importers = [_][]const u8{
+    "platform.zig",
+    "core.zig",
+    "tests.zig",
+    "testing/fake_kindle.zig",
+    "testing/kfx_book.zig",
+};
+
+/// Every other file that still reaches src/kindle/: only ever shortened.
+pub const kindle_importers_left = [_][]const u8{
+    "app.zig",
+    "display.zig",
+    "launch.zig",
+    "library/builder.zig",
+    "main.zig",
+    "scenarios.zig",
+    "scenarios/harness.zig",
+    "screens/book_actions.zig",
+    "screens/books.zig",
+    "screens/library.zig",
+    "screens/lock.zig",
+    "screens/panel.zig",
+    "screens/reader.zig",
+    "screens/reader/book_open.zig",
+    "screens/reader/bookmark.zig",
+    "screens/reader/controls.zig",
+    "screens/reader/dict_get.zig",
+    "screens/reader/note_store.zig",
+    "screens/reader/picture.zig",
+    "screens/reader/records.zig",
+    "screens/reader/run.zig",
+    "screens/reader/session.zig",
+    "screens/screen.zig",
+    "setup.zig",
+    "typefaces.zig",
+};
+
+/// The files that may name a family (model/families.zig): the selector, and the build.
+pub const families_importers = [_][]const u8{"platform.zig"};
+pub const families_file = "model/families.zig";
+
+comptime {
+    // No file is on both lists, and none twice
+    @setEvalBranchQuota(20_000);
+    const all = family_importers ++ kindle_importers_left;
+    for (all, 0..) |a, i| {
+        assert(std.mem.endsWith(u8, a, ".zig"));
+        for (all[i + 1 ..]) |b| assert(!std.mem.eql(u8, a, b));
+    }
+}
+
+/// Whether `file` (inside src/) is in `list`.
+pub fn lists(list: []const []const u8, file: []const u8) bool {
+    assert(file.len > 0);
+    for (list) |listed| {
+        if (std.mem.eql(u8, listed, file)) return true;
+    }
+    return false;
+}
+
+/// Whether `file` may reach a family's own code.
+pub fn may_reach_family(file: []const u8) bool {
+    assert(std.mem.endsWith(u8, file, ".zig"));
+    return lists(&family_importers, file) or lists(&kindle_importers_left, file);
+}
+
+/// Whether `folder` (a top-level folder of src/) is a family's own.
+pub fn is_family_folder(folder: []const u8) bool {
+    if (folder.len == 0) return false; // The files at the top of src/
+    return lists(&family_folders, folder);
+}
+
+test "the lists are read as exact names" {
+    try std.testing.expect(may_reach_family("platform.zig"));
+    try std.testing.expect(!may_reach_family("screens/stats.zig"));
+    try std.testing.expect(is_family_folder("kindle"));
+    try std.testing.expect(!is_family_folder("input"));
+}

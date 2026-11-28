@@ -40,11 +40,20 @@ pub const Look = struct {
     words: []const u8, // Empty: no search
 };
 
-/// Every book of `ix` in `items`, sorted by `order`: the first `count` of them.
-pub fn sort(ix: *const index.Index, items: []Item, order: catalog.Order) []Item {
-    assert(items.len >= ix.header.count);
-    const sorted = items[0..ix.header.count];
-    for (sorted, 0..) |*item, id| item.* = .{ .id = @intCast(id), .key = 0 };
+/// The books of `ix` in `part` (listed, or hidden) in `items`, sorted by `order`: as
+/// many of them as there are.
+pub fn sort(
+    ix: *const index.Index,
+    items: []Item,
+    order: catalog.Order,
+    part: index.Part,
+) []Item {
+    const ids = ix.header.ids(part);
+    assert(items.len >= ids.len);
+    const sorted = items[0..ids.len];
+    for (sorted, 0..) |*item, i| {
+        item.* = .{ .id = ids.first + @as(u32, @intCast(i)), .key = 0 };
+    }
     if (order.reads_texts()) {
         catalog.sort_by(Item, sorted, order, Books{ .ix = ix, .order = order });
     } else {
@@ -108,14 +117,14 @@ const Numbers = struct {
 };
 
 /// Sets each item's key to how many of the books up to it `look` lets through, but
-/// `leave_out`: how many in all.
+/// `leave_out`: how many in all. `sorted` is a part's books, as `sort` gave them.
 pub fn count_through(
     ix: *const index.Index,
     sorted: []Item,
     look: Look,
     leave_out: ?u32,
 ) u32 {
-    assert(sorted.len == ix.header.count);
+    assert(sorted.len <= ix.header.records());
     var through: u32 = 0;
     for (sorted) |*item| {
         const e = ix.entry(item.id);

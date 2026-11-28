@@ -142,8 +142,9 @@ const icon_inset = style.space.wide; // From a button's rounded end to its icon'
 /// The tabs row's labels, centred in its buttons: the line under the chosen one, down
 /// from the row's top; the others faded.
 const tab_underline = style.space.wider;
-/// While searching, in the hero's place, down from its top: the query, the count, and
-/// the button that clears it, its label's room either side.
+/// A heading in the hero's place (a search's, the hidden books'), down from its top:
+/// the headline, the count, and the button back to all books, its label's room either
+/// side.
 const search_head = struct {
     const query_drop = style.space.tall;
     const count_drop = style.space.wide + style.space.tall;
@@ -182,7 +183,7 @@ pub const Hit = union(enum) {
     battery,
     search,
     stats,
-    clear_search,
+    clear_heading,
     tab: catalog.Filter,
 };
 
@@ -316,9 +317,9 @@ fn grid_top(hero: bool) i32 {
     return result;
 }
 
-/// What a tap on this library page lands on. While `searching`, the hero's place
-/// holds the search, and tapping it clears the search.
-pub fn hit(x: i32, y: i32, page: u32, books: u32, searching: bool) Hit {
+/// What a tap on this library page lands on. While `headed`, the hero's place holds a
+/// heading (a search's, or the hidden books'), and tapping it goes back to all books.
+pub fn hit(x: i32, y: i32, page: u32, books: u32, headed: bool) Hit {
     const hero = page == 0;
     if (y < status_height) {
         if (x < menu_right) return .menu;
@@ -328,7 +329,7 @@ pub fn hit(x: i32, y: i32, page: u32, books: u32, searching: bool) Hit {
     }
     // The hero's place takes taps from the status strip down
     if (hero and y < hero_bottom) {
-        if (searching) return .clear_search;
+        if (headed) return .clear_heading;
         if (x >= hero_dots_left and y < hero_dots_bottom) return .hero_dots;
         return .hero;
     }
@@ -371,7 +372,7 @@ fn hit_tabs(x: i32) Hit {
 pub const Rect = style.Rect;
 
 /// The middle of a control's taps on the library's first page, the hero's: a book's,
-/// of the grid's `book`th; the clear-search's, the hero's place while searching.
+/// of the grid's `book`th; the heading's button's, the hero's place while headed.
 pub fn place(h: Hit) style.Point {
     const status_middle = status_height / 2;
     const band = tabs_band(true);
@@ -380,7 +381,7 @@ pub fn place(h: Hit) style.Point {
     const point: style.Point = switch (h) {
         .menu => .{ .x = menu_right / 2, .y = status_middle },
         .battery => .{ .x = screen_width - battery_reach / 2, .y = status_middle },
-        .hero, .clear_search => .{ .x = (margin + hero_dots_left) / 2, .y = hero_middle },
+        .hero, .clear_heading => .{ .x = (margin + hero_dots_left) / 2, .y = hero_middle },
         .hero_dots => .{
             .x = (hero_dots_left + screen_width) / 2,
             .y = (status_height + hero_dots_bottom) / 2,
@@ -749,23 +750,31 @@ fn draw_status(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !void 
     );
 }
 
-/// In the hero's place while searching: what was searched for, how many books have
-/// it, and a button to clear it.
-fn draw_search_header(fonts: Fonts, page: Page, query: []const u8, found: u32) !void {
-    assert(query.len > 0);
+/// What the hero's place says in its stead: a search's results, or the hidden books.
+const Heading = struct {
+    kicker: []const u8, // What's shown, quiet, over it
+    headline: []const u8,
+    count: u32, // Books shown
+    button: []const u8, // What its button says, which goes back to all books
+};
+
+/// In the hero's place while a search or the hidden books show: what they are, how
+/// many books there are, and a button back to all books.
+fn draw_heading(fonts: Fonts, page: Page, heading: Heading) !void {
+    assert(heading.headline.len > 0);
+    assert(heading.button.len > 0);
     const left: f32 = margin;
     const avail: f32 = @floatFromInt(page.width - 2 * margin);
-    try fonts.caption.draw(page, left, hero_top + hero_text.kicker_drop, "Search results");
+    try fonts.caption.draw(page, left, hero_top + hero_text.kicker_drop, heading.kicker);
     const kicker_y = hero_top + hero_text.kicker_drop;
     fonts.caption.fade(page, margin, kicker_y, @intFromFloat(avail), style.quiet);
-    var quoted: [80]u8 = undefined;
-    const shown = std.fmt.bufPrint(&quoted, "\u{201c}{s}\u{201d}", .{query}) catch query;
-    try draw.clipped(fonts.hero, page, left, hero_top + search_head.query_drop, shown, avail);
+    const headline_y = hero_top + search_head.query_drop;
+    try draw.clipped(fonts.hero, page, left, headline_y, heading.headline, avail);
     var count: [32]u8 = undefined;
-    const plural = if (found == 1) "" else "s";
-    const books = line_of(&count, "{d} book{s}", .{ found, plural });
+    const plural = if (heading.count == 1) "" else "s";
+    const books = line_of(&count, "{d} book{s}", .{ heading.count, plural });
     try fonts.small.draw(page, left, hero_top + search_head.count_drop, books);
-    const label = "Clear search";
+    const label = heading.button;
     const w = try fonts.small.measure(label);
     const top: i32 = hero_top + search_head.button_drop - button_top;
     // The button stays inside the hero's place, where its taps go
@@ -830,6 +839,8 @@ pub const View = struct {
     index: u32, // Which page: the first, with the hero, is 0
     filter: catalog.Filter,
     query: []const u8 = "", // The search's words: a search's results show when set
+    /// The books hidden from the library show, each offered to be shown again.
+    hidden: bool = false,
     notice: []const u8 = "", // A line said at the foot, if there's one
     now: Moment,
 };
@@ -853,7 +864,22 @@ pub fn render(
     var hero_drawn = false;
     if (with_hero) {
         if (query.len > 0) {
-            try draw_search_header(fonts, page, query, books.count);
+            var quoted: [80]u8 = undefined;
+            const shown = std.fmt.bufPrint(&quoted, "\u{201c}{s}\u{201d}", .{query}) catch query;
+            try draw_heading(fonts, page, .{
+                .kicker = "Search results",
+                .headline = shown,
+                .count = books.count,
+                .button = "Clear search",
+            });
+        } else if (view.hidden) {
+            assert(books.hero == null); // The hidden books are shown on their own
+            try draw_heading(fonts, page, .{
+                .kicker = "Hidden from this library",
+                .headline = "Hidden books",
+                .count = books.count,
+                .button = "Show all books",
+            });
         } else if (books.hero) |h| {
             try draw_hero(pool, fonts, page, h, books.hero_minutes_left, view.now);
             hero_drawn = true;
@@ -924,13 +950,13 @@ test "every control's place is a tap on it" {
     const last_on_page = grid_size(true) - 1;
     const fixed = [_]Hit{
         .hero,    .hero_dots, .prev,  .next,          .sort,                     .menu,
-        .battery, .search,    .stats, .{ .book = 0 }, .{ .book = last_on_page }, .clear_search,
+        .battery, .search,    .stats, .{ .book = 0 }, .{ .book = last_on_page }, .clear_heading,
     };
     @memcpy(controls[0..fixed.len], &fixed);
     for (controls[fixed.len..], filters) |*c, f| c.* = .{ .tab = f };
     for (controls) |h| {
         const p = place(h);
-        const searching = h == .clear_search;
+        const searching = h == .clear_heading;
         try std.testing.expectEqual(h, hit(p.x, p.y, 0, books, searching));
     }
 }
@@ -981,7 +1007,7 @@ test "search button sits beside the filter, and the search takes the hero's plac
     for (tabs) |t| try std.testing.expect(t.right - t.left >= style.fingertip);
     try std.testing.expect(2 * search_reach >= style.fingertip);
     const cleared = hit(test_hero_x, test_hero_y, 0, test_books, true);
-    try std.testing.expectEqual(Hit.clear_search, cleared);
+    try std.testing.expectEqual(Hit.clear_heading, cleared);
 }
 
 test "a book's title is part of the book, and the hero keeps its dots" {

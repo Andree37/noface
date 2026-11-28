@@ -211,8 +211,13 @@ pub fn build(
     errdefer abandon_data(places.dir, "records.new", &b.records);
     b.text = try create_data(places.dir, "text.new", generation, buffers.text);
     errdefer abandon_data(places.dir, "text.new", &b.text);
-    add_kindle_books(&b);
+    add_kindle_books(&b, .listed);
     add_epubs(&b);
+    // The hidden last, so the books listed are the ids from 0, as every look through
+    // them takes them, and only the list of hidden books ever meets one
+    const listed = b.count;
+    add_kindle_books(&b, .hidden);
+    assert(b.count >= listed);
     if (b.left_out > 0) log("library: {d} books past the most kept\n", .{b.left_out});
     _ = try b.records.finish();
     _ = try b.text.finish();
@@ -226,9 +231,10 @@ pub fn build(
     }
     var ix = try index.Index.open_as(places.dir, .{
         .generation = generation,
-        .count = b.count,
+        .count = listed,
         .local = b.local,
         .downloading = b.downloading,
+        .hidden = b.count - listed,
         // Built from less than is there: never matches, so the next load builds again
         .sources = if (b.incomplete) never_matching(sources) else sources,
         .text_size = b.text.size,
@@ -276,9 +282,10 @@ fn create_data(folder: []const u8, name: []const u8, generation: u64, buffer: []
     return w;
 }
 
-/// The Kindle's books, a line of the exported catalog each, but for those hidden.
-fn add_kindle_books(b: *Build) void {
-    assert(b.count == 0);
+/// The Kindle's books, a line of the exported catalog each: those listed, or those
+/// hidden (`part`).
+fn add_kindle_books(b: *Build, part: index.Part) void {
+    if (part == .listed) assert(b.count == 0);
     assert(b.places.state_dir.len > 0); // Where the hidden books are listed
     // In the scratch only while the catalog is read, as each EPUB after takes it
     const start = b.scratch.mark();
@@ -286,10 +293,17 @@ fn add_kindle_books(b: *Build) void {
     // Read whole first, as the catalog reads through the same buffer
     var books_hidden = read_hidden(b) catch {
         b.incomplete = true; // Listed as they are, the hidden among them, until next time
-        return add_catalog(b, null);
+        if (part == .listed) add_catalog(b, null, .listed);
+        return;
     };
-    add_catalog(b, &books_hidden);
-    if (books_hidden.back > 0) let_back(b, &books_hidden);
+    switch (part) {
+        .listed => {
+            add_catalog(b, &books_hidden, .listed);
+            if (books_hidden.back > 0) let_back(b, &books_hidden);
+        },
+        // None hidden: the catalog isn't read a second time
+        .hidden => if (books_hidden.names.len > 0) add_catalog(b, &books_hidden, .hidden),
+    }
 }
 
 /// The books hidden, by name (`hidden.name`), sorted, in the build's scratch, and
@@ -379,9 +393,10 @@ fn name_order(book: []const u8, item: []const u8) std.math.Order {
     return std.mem.order(u8, book, item);
 }
 
-/// The catalog's books, but for those `books_hidden` hides (none when it's null).
-fn add_catalog(b: *Build, books_hidden: ?*Hidden) void {
-    assert(b.count == 0);
+/// The catalog's books in `part`: those `books_hidden` doesn't hide, or those it does
+/// (none hidden when it's null).
+fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
+    if (books_hidden == null) assert(part == .listed);
     const reader = files.Reader.open(b.places.catalog_path, b.buffers.lines) catch |err| {
         // No catalog: no Kindle books. One that's there but can't be read: some, later
         if (err != error.NotFound) b.incomplete = true;
@@ -401,11 +416,12 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden) void {
         // A row whose texts don't fit (longer than the line, many times over) is passed
         var e = (catalog_db.parse_line(row_memory.allocator(), line) catch continue) orelse
             continue;
+        // Before the file is looked at: a book coming down or here shows either way
+        const hides = if (books_hidden) |h| h.hides(&e) else false; // From its card
+        if (hides != (part == .hidden)) continue;
+        if (hides) assert(e.availability == .cloud); // On the Kindle, a book shows
         // The catalog's flag can stay set long after a download ended: the file decides
         if (e.availability == .downloading and is_complete_book(e.path)) e.availability = .local;
-        if (books_hidden) |h| {
-            if (h.hides(&e)) continue; // The reader's, from the book's card
-        }
         if (b.last) |*last| {
             if (has_path(e)) {
                 if (last.find(e.path)) |id| kept_reading(&e, last.reading(id));

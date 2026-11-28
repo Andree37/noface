@@ -58,6 +58,55 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "the search sheet offers the hidden books while nothing's typed, they show " ++
+            "on their own under a heading, and one is shown in the library again from its card",
+        .run = struct {
+            fn run() !void {
+                const away = "\tAway Book\tSome Author\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n";
+                const hide_steps = [_]Step{
+                    wait(2_000),
+                    hold_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
+                    lift,
+                    wait(2_000),
+                    card_row(3, 2), // Hide from this library
+                    wait(2_000),
+                    card_row(2, 0), // Hide it
+                    wait(2_000),
+                    tap_on(library_ui.place(.search)),
+                    wait(2_000),
+                };
+                const offering: Kindle = .{
+                    .library = true,
+                    .catalog = away,
+                    .snapshot = .@"search-hidden",
+                };
+                const offered = try play_on(offering, &hide_steps);
+                try expect(offered.looks_right, "the hidden books' row looks different");
+                const list_steps = hide_steps ++ [_]Step{
+                    tap_on(search_sheet.place_hidden()),
+                    wait(2_000),
+                };
+                const listing: Kindle = .{
+                    .library = true,
+                    .catalog = away,
+                    .snapshot = .@"hidden-books",
+                };
+                const listed = try play_on(listing, &list_steps);
+                try expect(listed.looks_right, "the hidden books look different");
+                try expect(listed.hidden == 1, "the book wasn't hidden");
+                const shown = try play_on(.{ .library = true, .catalog = away }, &(list_steps ++
+                    [_]Step{
+                        hold_in(library_ui.book_rect(0, 0)), // The hidden book, alone
+                        lift,
+                        wait(2_000),
+                        card_row(2, 1), // Show in this library
+                        wait(2_000),
+                    }));
+                try expect(shown.hidden == 0, "the book wasn't shown again");
+            }
+        }.run,
+    },
+    .{
         .name = "every key typed in the library's search shows, a space at the end too",
         .run = struct {
             fn run() !void {

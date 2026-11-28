@@ -10,6 +10,7 @@ pub const Option = enum {
     download,
     remove,
     hide,
+    unhide,
     mark_read,
     mark_unread,
     series,
@@ -96,6 +97,11 @@ pub fn options(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []Op
         // Hidden, as only the device's own screens delete it from the store's library;
         // by its key, so not one the catalog names none for
         .cloud => {
+            // Among the hidden books: to be listed again, or downloaded, which lists it
+            if (e.hidden) {
+                out[0..2].* = .{ .download, .unhide };
+                return out[0..2];
+            }
             out[0..2].* = .{ .download, mark };
             if (e.key.len == 0) return out[0..2];
             out[2] = .hide;
@@ -117,6 +123,7 @@ pub fn label(o: Option) []const u8 {
         .download => "Download",
         .remove => "Remove download",
         .hide => "Hide from this library",
+        .unhide => "Show in this library",
         .mark_read => "Mark as read",
         .mark_unread => "Mark as unread",
         .series => "Series\u{2026}",
@@ -154,6 +161,10 @@ test "options follow where the book is" {
     try std.testing.expectEqualSlices(Option, &.{ .remove, .mark_unread, .series }, read_options);
     const busy = entry(.downloading, 0);
     try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, &out));
+    var hidden = entry(.cloud, 0);
+    hidden.hidden = true;
+    const hidden_options = options(&hidden, null, &out);
+    try std.testing.expectEqualSlices(Option, &.{ .download, .unhide }, hidden_options);
 }
 
 test "a book being downloaded shows a card that says so, with nothing to pick" {

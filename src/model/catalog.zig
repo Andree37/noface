@@ -72,6 +72,9 @@ pub const Entry = struct {
     /// knows where the book ends in that numbering (`sys/state.zig` `outside_end`).
     outside: ?OutsidePlace = null,
     series: ?Series = null, // The series it belongs to, if known
+    /// Hidden from the library (model/hidden.zig): shown only among the hidden books,
+    /// and offered to be shown again.
+    hidden: bool = false,
     /// The name its author sorts under (`surname`), for sorting by author: found once
     /// a book, as a sort compares each book a few dozen times.
     surname: []const u8 = "",

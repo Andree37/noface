@@ -289,6 +289,8 @@ pub const Snapshot = enum {
     highlight,
     offer,
     hide,
+    @"search-hidden",
+    @"hidden-books",
 };
 
 /// Whether `pixels` match the reference image `name`, allowing for anti-aliasing:

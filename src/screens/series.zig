@@ -132,7 +132,7 @@ const NameEntry = struct {
     pub fn on_tap(e: *NameEntry, t: screen.Tap) !screen.Step([]const u8) {
         assert(e.name.len <= e.name.buf.len);
         // Cancel acts at once, a letter's accents showing or not
-        if (t.y < keyboard.top and search_sheet.hit(sheet_top, t.x, t.y, 0) == .cancel) {
+        if (t.y < keyboard.top and search_sheet.hit(sheet_top, t.x, t.y, 0, false) == .cancel) {
             return .close;
         }
         return e.edited(e.typist.tap(&e.name, t.x, t.y, typing.anything));

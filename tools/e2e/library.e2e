@@ -88,8 +88,8 @@ tap key.search
 log screen: LibrarySearch done by tap
 drawn 150
 still
-tap library.clear_search
-log library tap clear_search at
+tap library.clear_heading
+log library tap clear_heading at
 drawn 150
 still
 

@@ -200,12 +200,9 @@ pub fn read(previous: quick_model.Quick) quick_model.Quick {
     assert(quick.clock_len <= quick.clock.len);
     // Plugged in, whether or not it's charging: a computer's port can be too weak to
     // charge, and a full battery stops; the stock Kindle shows the bolt either way.
-    // The usbState of powerd stays 1 after the cable is pulled, so on a Kindle the
-    // charger's own file decides. The scenario tests' pretend Kindle has no such file:
-    // there its usbState stands.
-    if (process.fake == null) {
-        if (power_supply.power()) |power| quick.plugged = power.plugged;
-    }
+    // The usbState of powerd stays 1 after the cable is pulled, so the charger's own
+    // file decides
+    if (power_supply.power()) |power| quick.plugged = power.plugged;
     return quick;
 }
 

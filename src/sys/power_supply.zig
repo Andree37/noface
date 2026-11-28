@@ -2,7 +2,6 @@
 //! sysfs, a file read, not a program.
 const std = @import("std");
 const assert = std.debug.assert;
-const calls = @import("calls.zig");
 const sysfs = @import("sysfs.zig");
 
 /// The power supplies looked at, and the longest name kept of each.
@@ -71,8 +70,8 @@ fn list_supplies(
         }
     };
     var into = Into{ .names = names, .lengths = lengths };
-    // Ignored: a supply not listed is one not shown, until the next look
-    _ = calls.each_entry("/sys/class/power_supply", &into, Into.add);
+    // A supply not listed is one not shown, until the next look
+    _ = sysfs.each_entry("/sys/class/power_supply", &into, Into.add);
     assert(into.count <= names.len);
     return into.count;
 }

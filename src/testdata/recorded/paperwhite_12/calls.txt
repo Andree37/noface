@@ -10,6 +10,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -21,6 +26,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -32,6 +42,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the layout breaks pages where page_store.layout_version says it does
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -44,6 +59,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -55,6 +75,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## going back from the first page stays there
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -67,6 +92,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -78,6 +108,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a swipe turns like a tap
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -90,6 +125,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -101,6 +141,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## reading time counts only while the page shows
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -113,6 +158,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -123,6 +183,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## common actions on a page run and leave the place alone
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -135,6 +205,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -146,6 +221,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -157,6 +237,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## locking and waking mid-book keeps the place and the screen
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -169,6 +254,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -180,6 +270,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## after jumping to a chapter, Back returns to the page being read
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -192,6 +292,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -203,6 +308,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -214,6 +324,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -225,6 +340,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -236,6 +356,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -247,6 +372,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -258,6 +388,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## after Go to beginning, Back is still there when the book is opened again
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -271,6 +406,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -283,6 +433,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book marked finished then unread starts again, and stays unread
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -295,6 +460,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the page before a place mid-page ends where that place's page starts
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -307,6 +477,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## holding a word looks it up, and its Highlight button highlights it
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -319,6 +494,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -330,6 +510,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## without a dictionary, holding a word asks once to get it, and Not now stops the asking
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -342,6 +527,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -353,6 +543,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a dictionary download that can't start says so, and the word can still be highlighted
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -365,6 +560,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -376,6 +576,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -392,6 +597,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -403,6 +613,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -414,6 +629,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -425,6 +645,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -436,6 +661,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -447,6 +677,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -458,6 +693,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a highlight chosen from Go To's notes brings its page back, a tap selects it, and its Delete bubble removes it
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -470,6 +710,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -481,6 +726,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -492,6 +742,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -503,6 +758,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -514,6 +774,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a highlight's handle still drags once the book is laid out behind it
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -526,6 +791,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -537,6 +807,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -548,6 +823,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -559,6 +839,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book search jumps to its first result, and a tap on the sheet just over its field keeps the sheet open
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -571,6 +856,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -582,6 +872,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -593,6 +888,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the toolbar's bookmark marks the page, and again unmarks it
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -605,6 +905,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -616,6 +921,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## with more bookmarks than Go To's list has rows, its next page lists the rest and its first row jumps to the next bookmark, and back again to the first
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -628,6 +938,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -639,6 +954,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -650,6 +970,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -661,6 +986,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -672,6 +1002,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## Go to page from the ⋮ menu lands on the page typed, and a page past the book's end is turned down, the place kept
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -684,6 +1019,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -695,6 +1035,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -706,6 +1051,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -717,6 +1067,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -728,6 +1083,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a theme and a switch from Aa are kept and saved, the place kept with them
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -740,6 +1100,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -751,6 +1116,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -762,6 +1132,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a typeface, line spacing and margins chosen in Aa are kept and saved, the place kept with them
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -774,6 +1149,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -785,6 +1165,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -796,6 +1181,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## with more typefaces than the Aa grid has cells, its last cell turns it to the next page, whose typefaces are chosen and saved like the first's
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -808,6 +1198,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book in the cloud is hidden from its card, which asks first and says deleting it is the Kindle's own screens', and the library no longer lists it
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -821,6 +1216,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -831,6 +1236,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -843,6 +1253,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -853,6 +1273,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -863,6 +1293,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the search sheet offers the hidden books while nothing's typed, they show on their own under a heading, and one is shown in the library again from its card
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -876,6 +1311,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -886,6 +1331,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -896,6 +1351,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -908,6 +1368,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -918,6 +1388,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -928,6 +1408,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -940,6 +1425,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -950,6 +1445,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -960,6 +1465,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -970,6 +1485,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## every key typed in the library's search shows, a space at the end too
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -983,6 +1503,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -995,6 +1525,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the library's search finds a book by its title as it's typed, and opens it
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -1008,6 +1548,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1020,6 +1570,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the library's search takes a capital with shift and an accent held on its letter, and finds the book written without them
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -1033,6 +1593,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## after a book's series list is left, the library's next tap opens a book
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -1046,6 +1616,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1056,6 +1641,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book opens from the library, and Home goes back
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -1069,6 +1659,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1079,6 +1679,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book's place keeps the words left from it, fewer the further in, and the library shows the time they take unless time left is off
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -1092,6 +1697,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1104,6 +1724,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1116,6 +1751,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1128,6 +1773,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1140,6 +1795,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a tap made while the stats were up closes them and never reaches the library
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -1153,6 +1818,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1163,6 +1838,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1175,6 +1855,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the one book on the Unread tab's last page marked read leaves a page there is, never one past the last
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -1188,6 +1878,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1198,7 +1898,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /mnt/us/noface/noface-launch export
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1209,6 +1919,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## finishing a book of a series offers the next, and it opens
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -1222,6 +1937,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## Sync starts the Kindle's archive service first when it has stopped, and leaves it alone when it runs
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1234,6 +1964,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1244,6 +1979,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /sbin/initctl status archive
 /sbin/initctl status dpmd
@@ -1261,6 +2001,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1271,6 +2016,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /sbin/initctl status archive
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
@@ -1286,6 +2036,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1297,6 +2052,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a couple of minutes into a book Wi-Fi goes off, and comes back on leaving
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1309,10 +2069,35 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 ## Wi-Fi comes back even when the Kindle was slow to say it went off
@@ -1327,10 +2112,35 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 ## a quick look into a book leaves Wi-Fi alone
@@ -1345,6 +2155,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## airplane mode the reader turned on stays on
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1357,7 +2182,32 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## with Bluetooth on, Wi-Fi is left alone
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1370,8 +2220,33 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the quick panel's sliders, each dragged from its start to its end, set the Kindle's brightness and warmth to their highest
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1384,6 +2259,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd flIntensity 0
 /usr/bin/lipc-set-prop com.lab126.powerd flIntensity 24
 /usr/bin/lipc-set-prop com.lab126.powerd currentAmberLevel 24
@@ -1399,6 +2279,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1409,8 +2294,33 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## Wi-Fi noface paused while reading comes back with one tap on its tile, and stays on; airplane mode tapped then is the reader's own
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1423,10 +2333,35 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1437,8 +2372,23 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1450,10 +2400,35 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1464,8 +2439,23 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## with Bluetooth on, turning Wi-Fi off warns first, and a second tap does it
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1478,6 +2468,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1488,6 +2483,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1500,6 +2500,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1510,6 +2515,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
@@ -1525,6 +2535,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd flIntensity 14
 /usr/bin/lipc-set-prop com.lab126.powerd flIntensity 12
 /usr/bin/lipc-set-prop com.lab126.powerd currentAmberLevel 2
@@ -1549,6 +2564,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1560,6 +2580,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1571,6 +2596,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1582,6 +2612,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1593,6 +2628,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1604,6 +2644,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1615,6 +2660,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
@@ -1628,6 +2678,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
 /usr/bin/lipc-get-prop com.lab126.powerd flIntensity
@@ -1638,6 +2693,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1650,6 +2710,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1661,6 +2726,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1672,7 +2742,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1685,6 +2765,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1697,6 +2782,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1709,6 +2804,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1721,6 +2826,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## running moves on through the book by itself, and stopping leaves the reader's settings as they were, at the place it reached
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1733,6 +2853,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1744,11 +2869,41 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
@@ -1763,7 +2918,22 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## while running, a tap goes on at once and quickens the pace, going back slows it, and a second touch right after the first is let go
 -- run
@@ -1777,7 +2947,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1790,7 +2970,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1803,7 +2993,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1816,7 +3016,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## while running, holding a word neither looks it up nor highlights it
 -- run
@@ -1830,6 +3040,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -1841,7 +3056,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## the card, the pause button and the middle column stop the phrase's timer, and each carries on
 -- run
@@ -1855,7 +3080,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1868,7 +3103,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1881,13 +3126,43 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
@@ -1902,7 +3177,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -1915,12 +3200,47 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 -- run
@@ -1934,13 +3254,68 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
@@ -1955,12 +3330,47 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 -- run
@@ -1974,7 +3384,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## running holds the Kindle awake only while it goes on: not paused, nor at the book's end, where it stays after a lock
 -- run
@@ -1988,7 +3408,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2001,7 +3431,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2014,12 +3454,72 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 -- run
@@ -2033,12 +3533,82 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 ## locking while the pause card is up leaves running paused, and the Kindle free to sleep under the lock
@@ -2053,7 +3623,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2066,7 +3646,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2079,8 +3669,33 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## locking while running lets the Kindle sleep, and it's held awake again once unlocked
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2093,7 +3708,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2106,8 +3731,23 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## the card's Resume carries on after the pause button stopped, and a tap back with nothing before leaves the pace
@@ -2122,7 +3762,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2135,9 +3785,29 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
 /usr/bin/lipc-get-prop com.lab126.btfd BTstate
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
@@ -2156,7 +3826,17 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## changing the text size again and again takes no more memory
 -- run
@@ -2170,6 +3850,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2181,6 +3866,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a layout after a text change that runs out of room keeps the place and how far in the book is
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -2194,6 +3884,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2206,6 +3911,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2218,6 +3938,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a scrub cut short by the lock leaves the place where it was
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2230,6 +3965,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2241,6 +3981,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2252,6 +3997,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a text size drag cut short by the lock leaves the size as it was
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2264,6 +4019,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2275,6 +4035,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book opens and pages through whatever highlights a sync leaves it
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2287,6 +4057,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2298,6 +4073,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2309,6 +4089,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2320,6 +4105,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book's place there but unreadable opens the book at its start, read and left, and is never written over; the speed learned is still saved
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2332,6 +4122,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a place the drive won't take is never taken for saved
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2344,6 +4149,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2355,6 +4175,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a reading journal that's there but can't be read is never written over
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2367,6 +4202,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a series that can't be saved leaves its file as it was, and noface running
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -2380,6 +4230,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## an error in a screen over a book stops the book, and the next run starts clean
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2392,6 +4257,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2403,6 +4273,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
 /usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
@@ -2414,6 +4289,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book's series lists are made in the library's scratch, never the app's room
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
@@ -2427,6 +4307,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2439,6 +4334,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.powerd state
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2451,6 +4361,16 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## a book read leaves the app room for every screen and picture it makes later
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2463,6 +4383,21 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the app has the Kindle's memory and no more
 ## a sent book opens at the place the stock reader left later on this Kindle, without asking
 -- run
@@ -2476,6 +4411,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
@@ -2494,6 +4434,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
@@ -2511,6 +4456,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
@@ -2529,6 +4479,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
@@ -2546,6 +4501,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 ## the card offering another device's place looks as it should
 -- run
 /usr/bin/lipc-get-prop -s com.lab126.wifid cmState
@@ -2558,6 +4518,11 @@
 /usr/bin/lipc-get-prop com.lab126.powerd battLevel
 /usr/bin/lipc-get-prop com.lab126.powerd usbState
 /bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 1000' "file:$db?mode=ro" "select dataset, json_extract(serialized_payload, '$.position.shortPosition'), modified_time, json_extract(serialized_payload, '$.device_name') from server_view where substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and dataset in (4, 9) union all select dataset, json_extract(start_position, '$.shortPosition'), modified_time, 'Local' from nonsyncable_annotations where substr(book_id, 1, 13) = 'SENTBOOK0001-' and dataset = 8;" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=1 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=1 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -separator '|' -cmd '.timeout 3000' "file:$db?mode=ro" "select * from (select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from server_view where dataset=2 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-' and annotation_id not in (select annotation_id from local_edit where substr(dataset_id, 1, 13) = 'SENTBOOK0001-') union select annotation_id, json_extract(serialized_payload, '$.start_position.shortPosition'), json_extract(serialized_payload, '$.end_position.shortPosition') from local_edit where dataset=2 and action != 3 and substr(dataset_id, 1, 13) = 'SENTBOOK0001-') where annotation_id > '' order by 1 limit 753" && echo end

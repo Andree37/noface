@@ -120,7 +120,7 @@ pub const FakeKindle = struct {
     /// Routes every program noface starts to this Kindle, until `release`.
     pub fn install(k: *FakeKindle) void {
         assert(process.fake == null); // One pretend Kindle at a time
-        process.fake = .{ .ctx = k, .answer = answer };
+        process.fake = .{ .ctx = k, .answer = answer, .read = read_file, .list = list_dir };
         assert(process.fake.?.ctx == @as(*anyopaque, k));
     }
 
@@ -257,6 +257,7 @@ pub const FakeKindle = struct {
     /// A read of the annotation database: the notes of the dataset it asks for. Null
     /// for any other command.
     fn answer_notes(k: *const FakeKindle, command: []const u8, out: []u8) ?u32 {
+        assert(out.len > 0); // Room for an answer, as every command's
         if (std.mem.indexOf(u8, command, "sqlite3") == null) return null;
         if (std.mem.indexOf(u8, command, "select ") == null) return null; // A write
         inline for (.{ annotations.Kind.highlight, annotations.Kind.bookmark }) |kind| {
@@ -338,10 +339,45 @@ pub const FakeKindle = struct {
         return std.fmt.parseInt(u64, rest[0..end], 10) catch null;
     }
 
+    /// The power supplies a Kindle lists: its battery, and its USB port.
+    const supplies_dir = "/sys/class/power_supply";
+    const supplies = [_][]const u8{ "battery", "usb" };
+
+    fn list_dir(ctx: *anyopaque, dir: []const u8) []const []const u8 {
+        const k: *FakeKindle = @ptrCast(@alignCast(ctx));
+        assert(dir[0] == '/'); // sysfs.zig asks for no relative folder
+        k.record(&.{ "list", dir });
+        if (!std.mem.eql(u8, dir, supplies_dir)) return &.{};
+        return &supplies;
+    }
+
+    /// A power supply's file as a Kindle's reads: the battery at powerd's level, and the
+    /// USB port online as powerd's usbState says, as the two agree on a Kindle.
+    fn read_file(ctx: *anyopaque, path: []const u8, out: []u8) ?u32 {
+        const k: *FakeKindle = @ptrCast(@alignCast(ctx));
+        assert(path[0] == '/'); // sysfs.zig reads no relative path
+        k.record(&.{ "read", path });
+        const name = std.fs.path.basename(path);
+        const supply = std.fs.path.basename(std.fs.path.dirname(path) orelse return null);
+        if (!std.mem.startsWith(u8, path, supplies_dir)) return null;
+        const battery = std.mem.eql(u8, supply, "battery");
+        const kind = if (battery) "Battery" else "USB";
+        if (std.mem.eql(u8, name, "type")) return answer_copy(kind, out);
+        if (battery and std.mem.eql(u8, name, "capacity")) {
+            return answer_copy(k.get("com.lab126.powerd battLevel"), out);
+        }
+        if (!battery and std.mem.eql(u8, name, "online")) {
+            const usb = k.get("com.lab126.powerd usbState");
+            return answer_copy(if (std.mem.eql(u8, usb, "0")) "0" else "1", out);
+        }
+        return null;
+    }
+
     /// Copies an answer into `out`, cut short when it doesn't fit, as a pipe would be.
     /// Copies `parts` one after another into `out`, cut short when they don't fit, as a
     /// pipe would be.
     fn answer_parts(parts: []const []const u8, out: []u8) u32 {
+        assert(parts.len > 0);
         var n: u32 = 0;
         for (parts) |part| {
             const room = @min(part.len, out.len - n);

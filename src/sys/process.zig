@@ -13,6 +13,10 @@ pub const Child = struct { pid: i32, out: i32 };
 pub const Fake = struct {
     ctx: *anyopaque,
     answer: *const fn (ctx: *anyopaque, argv: []const []const u8, out: []u8) ?u32,
+    /// A device file's contents (sysfs.zig), into `out`; null for none there.
+    read: *const fn (ctx: *anyopaque, path: []const u8, out: []u8) ?u32,
+    /// The names in a device folder (sysfs.zig): none there gives none.
+    list: *const fn (ctx: *anyopaque, dir: []const u8) []const []const u8,
 };
 pub var fake: ?Fake = null;
 

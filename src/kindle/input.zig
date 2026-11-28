@@ -67,7 +67,6 @@ pub const Action = union(enum) {
     charger, // A charger came or went: the status bar's bolt follows
     lock,
     unlock,
-    power,
     computer, // Plugged into a computer for file transfer: the Kindle's own screens take over
     stop,
 };
@@ -151,7 +150,7 @@ pub const Script = struct {
             },
             .hold => |hold| if (in.ignores(hold.x, hold.y)) return null,
             .pull, .drag, .swipe, .drag_end, .tick, .charger => {},
-            .lock, .unlock, .power, .computer, .stop => {},
+            .lock, .unlock, .computer, .stop => {},
         }
         in.last_input = now_us();
         assert(in.last_input > touched_us);
@@ -402,7 +401,7 @@ pub const Input = struct {
             switch (action) {
                 .drag => |point| latest = point,
                 .tap, .hold, .pull, .swipe, .drag_end, .tick, .charger => in.stashed = action,
-                .lock, .unlock, .power, .computer, .stop => in.stashed = action,
+                .lock, .unlock, .computer, .stop => in.stashed = action,
             }
         }
         // Stopped by something other than a drag, kept for the next call to `poll`, or
@@ -428,7 +427,7 @@ pub const Input = struct {
                     }
                 },
                 .hold, .pull, .drag, .swipe, .drag_end, .tick, .charger => in.stashed = action,
-                .lock, .unlock, .power, .computer, .stop => in.stashed = action,
+                .lock, .unlock, .computer, .stop => in.stashed = action,
             }
         }
         // Stopped by something other than a page turn, kept for the next call to `poll`,
@@ -446,7 +445,7 @@ pub const Input = struct {
             // Asked for by noface, or the status bar's: not what a test waits on
             .tick, .charger => {},
             .tap, .hold, .pull, .drag, .swipe, .drag_end => in.busy = true,
-            .lock, .unlock, .power, .computer, .stop => in.busy = true,
+            .lock, .unlock, .computer, .stop => in.busy = true,
         }
         return action;
     }

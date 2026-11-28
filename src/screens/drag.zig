@@ -57,7 +57,7 @@ pub fn Drag(comptime Follow: type) type {
                 .hold, .pull, .swipe, .charger, .unlock => return .stay,
                 // Taps and ticks have hooks of their own, and a lock or a leaving ends
                 // the drag before it could come here (it takes neither)
-                .tap, .tick, .lock, .power, .computer, .stop => unreachable,
+                .tap, .tick, .lock, .computer, .stop => unreachable,
             }
         }
     };

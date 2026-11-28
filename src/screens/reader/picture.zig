@@ -363,7 +363,7 @@ pub const Viewer = struct {
                 .drag_end => return viewer.lifted(),
                 // Only the finger followed moves the picture
                 .tap, .hold, .pull, .swipe, .tick, .charger => return .stay,
-                .lock, .unlock, .power, .computer, .stop => return .stay,
+                .lock, .unlock, .computer, .stop => return .stay,
             },
             .second => |*second| switch (action) {
                 .drag => |at| {
@@ -382,7 +382,7 @@ pub const Viewer = struct {
                 },
                 // Only the second touch's finger decides
                 .tap, .hold, .pull, .swipe, .tick, .charger => return .stay,
-                .lock, .unlock, .power, .computer, .stop => return .stay,
+                .lock, .unlock, .computer, .stop => return .stay,
             },
         }
     }

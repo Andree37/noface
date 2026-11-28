@@ -330,7 +330,7 @@ const Browser = struct {
                 b.status_stale = true; // Read on the next tick, at once
                 break :blk .nothing;
             },
-            .power, .computer, .stop => .leave,
+            .computer, .stop => .leave,
             .drag, .drag_end, .unlock => .nothing,
         };
         return step(next);

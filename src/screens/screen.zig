@@ -102,7 +102,7 @@ pub const Takes = struct { lock: bool = false, leave: bool = false };
 fn takes_it(t: Takes, action: Action) bool {
     return switch (action) {
         .lock => t.lock,
-        .power, .computer, .stop => t.leave,
+        .computer, .stop => t.leave,
         // Touches, ticks and waking go to the screen in front, whichever it is
         .tap, .hold, .pull, .drag, .swipe, .drag_end, .tick, .charger, .unlock => false,
     };
@@ -266,7 +266,6 @@ fn call_act(comptime S: type, s: *S, action: Action) !Step(S.Result) {
         .charger,
         .lock,
         .unlock,
-        .power,
         .computer,
         .stop,
         => if (@hasDecl(S, "on_action")) s.on_action(action) else .stay,
@@ -296,7 +295,6 @@ fn log_ending(name: []const u8, how: []const u8, c: Frame.Call) void {
         .charger,
         .lock,
         .unlock,
-        .power,
         .computer,
         .stop,
         => log.info("screen: {s} {s} by {s}", .{ name, how, @tagName(action) }),
@@ -487,7 +485,6 @@ const Stack = struct {
             .charger,
             .lock,
             .unlock,
-            .power,
             .computer,
             .stop,
             => {},

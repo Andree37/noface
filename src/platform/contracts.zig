@@ -8,6 +8,9 @@ const book_model = @import("../model/book.zig");
 const catalog = @import("../model/catalog.zig");
 const place = @import("../model/place.zig");
 const epd = @import("../epd/screen.zig");
+const input = @import("../input/input.zig");
+const inputs = @import("../sys/inputs.zig");
+const linux = @import("../sys/calls.zig");
 
 /// A book's reading place as the device keeps it. `Book` is the family's own name for a
 /// book, copied as it opens. Places are in noface's own numbering, but for `position`
@@ -51,4 +54,36 @@ pub fn Panel(comptime M: type) type {
         pub const send = fn (i32, epd.Area, epd.Refresh, u32) bool;
         pub const wait = fn (i32, u32) bool;
     };
+}
+
+/// A device's own event sources, besides touches: its lock and wake, a charger, a
+/// computer, and what it's owed while noface waits. `Sources` is their state, owned by
+/// the input by value; `slots` the poll slots `poll_fds` fills; the verbs run at the
+/// input's two points each turn, before the wait and after it (input/input.zig).
+pub fn Events(comptime M: type) type {
+    comptime assert(@typeInfo(M.Sources) == .@"struct");
+    comptime assert(@typeInfo(M.OpenError) == .error_set);
+    return struct {
+        pub const slots = u32;
+        pub const lock_repaints = input.LockRepaints;
+        pub const find_inputs = fn () inputs.Found;
+        pub const touch_path = fn (*inputs.InputPath, inputs.Found) [:0]const u8;
+        pub const open = fn (inputs.Found) M.OpenError!M.Sources;
+        pub const scripted = fn () M.Sources;
+        pub const release = fn (*M.Sources) void;
+        pub const poll_fds = fn (*const M.Sources, input.Moment, []linux.pollfd) void;
+        pub const locked_wait_ms = fn (*const M.Sources) i32;
+        pub const before_wait = fn (*M.Sources, input.Moment) void;
+        pub const after_wait = fn (*M.Sources, input.Moment) ?input.Action;
+        pub const news_waiting = fn (*const M.Sources) bool;
+    };
+}
+
+/// What an event source's numbers must keep: a poll slot at least, and repaints, if
+/// any, apart in time.
+pub fn events_invariants(comptime M: type) void {
+    comptime {
+        assert(M.slots >= 1);
+        if (M.lock_repaints.count > 0) assert(M.lock_repaints.gap_us > 0);
+    }
 }

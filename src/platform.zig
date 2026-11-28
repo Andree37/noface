@@ -12,12 +12,24 @@ const contracts = @import("platform/contracts.zig");
 const kindle_reading_place = @import("kindle/reading_place.zig");
 const kindle_hwtcon = @import("panels/kindle_hwtcon.zig");
 const epd = @import("epd/screen.zig");
+const input = @import("input/input.zig");
+const kindle_events = @import("kindle/events.zig");
 
 /// A book's reading place as the device keeps it.
 pub const reading_place = reading_place_of(families.family(device.target));
 
 /// The screen, its refreshes sent by the family's panel driver.
 pub const Screen = epd.Screen(panel_of(families.family(device.target)));
+
+/// Touch input with the family's own event sources.
+pub const Input = input.Input(events_of(families.family(device.target)));
+
+/// The device's own event sources: its lock and wake, a charger, a computer.
+fn events_of(comptime family: families.Family) type {
+    return switch (family) {
+        .kindle => kindle_events,
+    };
+}
 
 /// The panel driver, for what asks it directly (the doctor, whether it's the one there).
 pub const panel = panel_of(families.family(device.target));
@@ -43,5 +55,8 @@ comptime {
         contracts.reading_place_invariants(M);
         const P = panel_of(family);
         conforms(P, contracts.Panel(P));
+        const E = events_of(family);
+        conforms(E, contracts.Events(E));
+        contracts.events_invariants(E);
     }
 }

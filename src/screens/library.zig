@@ -933,7 +933,7 @@ const Browser = struct {
         const a = b.a;
         assert(ending != .closed); // It wakes, or noface leaves: it's never closed
         if (ending != .done) return .nothing;
-        assert(!a.input.locked); // Awake, back in front
+        assert(!a.input.panel.locked); // Awake, back in front
         a.note_battery(); // What sleeping (or charging) did
         // Drawn at once, as it was before sleeping: the status and the list are read on
         // the first tick, once it's shown, so the wake waits for neither

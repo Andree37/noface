@@ -71,7 +71,6 @@ test {
     _ = @import("gfx/picture_cache.zig");
     _ = @import("kindle/paths.zig");
     _ = @import("setup.zig");
-    _ = @import("kindle/input/gestures.zig");
     _ = @import("input/idle.zig");
     _ = @import("text/unicode.zig");
     _ = @import("text/line.zig");
@@ -79,7 +78,6 @@ test {
     _ = @import("sys/crash.zig");
     _ = @import("screens/panel.zig");
     _ = @import("screens/typing.zig");
-    _ = @import("kindle/input/watchers.zig");
     _ = @import("screens/books.zig");
     _ = @import("screens/library.zig");
     _ = @import("screens/book_actions.zig");
@@ -110,7 +108,9 @@ test {
     _ = @import("ui/goto.zig");
     _ = @import("ui/draw.zig");
     _ = @import("model/catalog.zig");
-    _ = @import("kindle/input.zig");
+    _ = @import("input/input.zig");
+    _ = @import("input/gestures.zig");
+    _ = @import("kindle/events.zig");
     _ = @import("sys/os.zig");
     _ = @import("ui/aa.zig");
     _ = @import("kindle/annotations.zig");

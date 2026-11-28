@@ -1,13 +1,13 @@
 //! Raw touches into actions: which finger is down where, and when a press becomes a
-//! tap, a hold, a drag or a swipe. These are `Input`'s methods (input.zig names each
-//! one), kept here as they're their own subject; the state they keep is Input's.
+//! tap, a hold, a drag or a swipe. These are `Touch`'s methods (input.zig names each
+//! one), kept here as they're their own subject; the state they keep is Touch's.
 const std = @import("std");
 const assert = std.debug.assert;
-const input = @import("../input.zig");
-const evdev = @import("../../sys/evdev.zig");
-const touch_zones = @import("../../input/touch.zig");
-const os = @import("../../sys/os.zig");
-const Input = input.Input;
+const input = @import("input.zig");
+const evdev = @import("../sys/evdev.zig");
+const touch_zones = @import("touch.zig");
+const os = @import("../sys/os.zig");
+const Touch = input.Touch;
 const Action = input.Action;
 const Press = input.Press;
 const InputEvent = evdev.InputEvent;
@@ -17,7 +17,7 @@ const abs_mt_slot = evdev.abs_mt_slot;
 const abs_mt_x = evdev.abs_mt_x;
 const abs_mt_y = evdev.abs_mt_y;
 const abs_mt_tracking = evdev.abs_mt_tracking;
-const slots_count = Input.slots_count;
+const slots_count = Touch.slots_count;
 
 comptime {
     // A slot number from the panel is clamped to the last slot: there must be one
@@ -28,7 +28,7 @@ comptime {
 }
 
 /// Whether a touch at (x, y) is taken for a resting thumb and ignored.
-pub fn ignores(in: *const Input, x: i32, y: i32) bool {
+pub fn ignores(in: *const Touch, x: i32, y: i32) bool {
     const grip = in.edge_zones and in.grips and touch_zones.is_grip(x, y, in.width, in.height);
     if (!grip) return false;
     if (in.grip_exempt) |zone| {
@@ -42,7 +42,7 @@ pub fn ignores(in: *const Input, x: i32, y: i32) bool {
 }
 
 /// A press on a page that stayed put long enough: a hold, followed from here as a drag.
-pub fn held_long_enough(in: *Input) ?Action {
+pub fn held_long_enough(in: *Touch) ?Action {
     const down = in.top orelse return null;
     assert(down.slot < slots_count);
     if (!in.deferred or down.moved) return null;
@@ -54,7 +54,7 @@ pub fn held_long_enough(in: *Input) ?Action {
 }
 
 /// One raw event from the touch panel, turned into an action when one is complete.
-pub fn handle(in: *Input, event: InputEvent) ?Action {
+pub fn handle(in: *Touch, event: InputEvent) ?Action {
     in.invariants();
     defer in.invariants();
     if (event.kind == ev_abs) return on_axis(in, event);
@@ -69,7 +69,7 @@ const Point = struct { x: i32, y: i32 };
 /// Where the finger in `slot` is, from the panel's range to the screen's: a value
 /// past the panel's range (outside data) is held to its edge, so the point is always
 /// on the screen.
-pub fn screen_point(in: *const Input, slot: u32) Point {
+pub fn screen_point(in: *const Touch, slot: u32) Point {
     assert(slot < slots_count);
     const point: Point = .{
         .x = to_screen(in.xs[slot], in.x_max, in.width),
@@ -100,7 +100,7 @@ test "a touch past the panel's range is held to the screen's edge" {
 }
 
 /// A finger's slot, place, or touching down or lifting.
-pub fn on_axis(in: *Input, event: InputEvent) ?Action {
+pub fn on_axis(in: *Touch, event: InputEvent) ?Action {
     assert(event.kind == ev_abs);
     switch (event.code) {
         abs_mt_slot => {
@@ -131,7 +131,7 @@ fn event_us(event: InputEvent) u64 {
 }
 
 /// A finger lifting, at `up_us` by the panel's clock.
-pub fn finger_up(in: *Input, up_us: u64) ?Action {
+pub fn finger_up(in: *Touch, up_us: u64) ?Action {
     assert(in.slot < slots_count);
     // Any finger's, followed or not, taken or ignored: a test waits on its lift
     in.lifted_us = up_us;
@@ -150,7 +150,7 @@ pub fn finger_up(in: *Input, up_us: u64) ?Action {
 /// finger that stayed put or only rolled a little a tap where it began. A real
 /// stroke some other way is neither: turning a page by where an arc began would be
 /// a guess, often the wrong way.
-pub fn lifted(in: *Input, down: Press, up_us: u64) ?Action {
+pub fn lifted(in: *Touch, down: Press, up_us: u64) ?Action {
     assert(down.slot == in.slot); // The finger that lifted
     const point = screen_point(in, in.slot);
     if (down.moved and !in.rolls_over) {
@@ -168,7 +168,7 @@ pub fn lifted(in: *Input, down: Press, up_us: u64) ?Action {
 
 /// The end of a packet: a followed finger moved, a pressed one moved or pulled
 /// down from the top, or a new touch landed.
-pub fn on_packet_end(in: *Input) ?Action {
+pub fn on_packet_end(in: *Touch) ?Action {
     if (in.drag_slot) |slot| {
         assert(slot < slots_count); // One of the panel's, as `begin_drag` took it
         in.pending = null;
@@ -191,7 +191,7 @@ pub fn on_packet_end(in: *Input) ?Action {
 
 /// A new touch: ignored as a resting thumb, a tap at once, or (on a book page, and
 /// at the top edge) a press to watch until it lifts, moves or is held.
-pub fn touched_down(in: *Input, slot: u32) ?Action {
+pub fn touched_down(in: *Touch, slot: u32) ?Action {
     assert(slot < slots_count);
     // Taken from `pending`, which is let go of first so it lands once
     assert(in.pending == null);
@@ -212,10 +212,9 @@ pub fn touched_down(in: *Input, slot: u32) ?Action {
 }
 
 /// A screen-sized panel with no device behind it, for the tests below and watchers'.
-pub fn test_input() Input {
-    const in: Input = .{
+pub fn test_input() Touch {
+    const in: Touch = .{
         .touch = -1,
-        .power = -1,
         .width = 1272,
         .height = 1696,
         .x_max = 1272,
@@ -234,7 +233,7 @@ pub fn ev(kind: u16, code: u16, value: i32) InputEvent {
 }
 
 /// Feeds one finger's down (or move) packet, returning what it produced.
-pub fn press(in: *Input, slot: i32, x: i32, y: i32, new: bool) ?Action {
+pub fn press(in: *Touch, slot: i32, x: i32, y: i32, new: bool) ?Action {
     assert(slot >= 0);
     assert(slot < slots_count);
     _ = handle(in, ev(ev_abs, abs_mt_slot, slot)); // Only a packet's end gives an action
@@ -244,7 +243,7 @@ pub fn press(in: *Input, slot: i32, x: i32, y: i32, new: bool) ?Action {
     return handle(in, ev(0, 0, 0));
 }
 
-pub fn lift(in: *Input, slot: i32) ?Action {
+pub fn lift(in: *Touch, slot: i32) ?Action {
     assert(slot >= 0);
     assert(slot < slots_count);
     _ = handle(in, ev(ev_abs, abs_mt_slot, slot)); // Choosing a slot gives no action

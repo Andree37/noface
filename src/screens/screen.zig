@@ -46,7 +46,8 @@ const assert = std.debug.assert;
 /// in the unit tests.
 const log = std.log.scoped(.screen);
 const app = @import("../app.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_mod = @import("../input/input.zig");
+const platform = @import("../platform.zig");
 const input_modes = @import("../input/modes.zig");
 const os = @import("../sys/os.zig");
 const device = @import("../model/device.zig");
@@ -380,7 +381,7 @@ pub fn Ending(comptime Result: type) type {
 /// action but those a screen under it takes (`Takes`).
 const Stack = struct {
     frames: [depth_max]Frame = undefined,
-    input: *input_mod.Input,
+    input: *platform.Input,
     depth: u32 = 0,
     changes: u32 = 0, // Screens opened and ended, counting on (wrapping)
     /// When the screen in front was put up: a tap touched before then wasn't meant
@@ -702,15 +703,14 @@ test "a screen draws whole, takes taps until done, and gives back its result" {
     const middle: input_mod.Step = .{ .act = .{ .tap = test_middle } };
     var steps = [_]input_mod.Step{ middle, middle, middle };
     var script = input_mod.Script{ .steps = &steps };
-    var input = input_mod.Input{
+    var input = platform.Input.scripted(.{
         .touch = -1,
-        .power = -1,
         .width = test_screen.width_px,
         .height = test_screen.height_px,
         .x_max = test_screen.width_px,
         .y_max = test_screen.height_px,
         .script = &script,
-    };
+    });
     var a: app.App = undefined;
     a.input = &input;
     const before = input.modes();
@@ -805,15 +805,14 @@ const EndsAtOnce = struct {
 test "a root that ends as it opens ends the loop, with no touch waited for" {
     var none = [_]input_mod.Step{};
     var script = input_mod.Script{ .steps = &none };
-    var input = input_mod.Input{
+    var input = platform.Input.scripted(.{
         .touch = -1,
-        .power = -1,
         .width = test_screen.width_px,
         .height = test_screen.height_px,
         .x_max = test_screen.width_px,
         .y_max = test_screen.height_px,
         .script = &script,
-    };
+    });
     var a: app.App = undefined;
     a.input = &input;
     var root = EndsAtOnce{};
@@ -823,15 +822,14 @@ test "a root that ends as it opens ends the loop, with no touch waited for" {
 test "an error out of the loop still ends every screen, as leaving does" {
     var none = [_]input_mod.Step{};
     var script = input_mod.Script{ .steps = &none };
-    var input = input_mod.Input{
+    var input = platform.Input.scripted(.{
         .touch = -1,
-        .power = -1,
         .width = test_screen.width_px,
         .height = test_screen.height_px,
         .x_max = test_screen.width_px,
         .y_max = test_screen.height_px,
         .script = &script,
-    };
+    });
     var a: app.App = undefined;
     a.input = &input;
     var root = FailingRoot{};

@@ -7,20 +7,29 @@ const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const devices = @import("devices.zig");
-const touch_zones = @import("touch.zig");
+const touch_zones = @import("../input/touch.zig");
+const actions = @import("../input/action.zig");
+const input_modes = @import("../input/modes.zig");
+pub const Tap = actions.Tap;
+pub const Swipe = actions.Swipe;
+pub const Action = actions.Action;
+pub const Step = actions.Step;
+pub const Press = actions.Press;
+pub const Point = actions.Point;
+pub const Zone = actions.Zone;
 
 const failed = os.failed;
 const now_us = os.now_us;
 
-const evdev = @import("input/evdev.zig");
+const evdev = @import("../sys/evdev.zig");
 const gestures = @import("input/gestures.zig");
 const watchers = @import("input/watchers.zig");
-const idle = @import("input/idle.zig");
+const idle = @import("../input/idle.zig");
 const process = @import("../sys/process.zig");
 pub const eviocgrab = evdev.eviocgrab;
 pub const should_tell_powerd = watchers.should_tell_powerd;
 pub const power_pressed = watchers.power_pressed;
-pub const turn_direction = gestures.turn_direction;
+pub const turn_direction = touch_zones.turn_direction;
 const InputEvent = evdev.InputEvent;
 
 /// The longest a wait for input lasts before looking again, so ticks and a stop
@@ -47,42 +56,12 @@ pub fn install_signals() void {
     }
 }
 
-/// A tap: where, when the finger touched (microseconds on the monotonic clock), and,
-/// for one that waited for the finger to lift, how long it stayed on the glass, by the
-/// panel's own clock: null for a tap taken as it touched.
-pub const Tap = struct { x: i32, y: i32, us: u64, held_us: ?u64 = null };
-
-/// A sideways stroke that lifted: `direction` 1 is on (leftwards), -1 back. `us` is
-/// when the finger landed, as a tap's, so a turn by swipe is timed as one by tap.
-pub const Swipe = struct { direction: i32, us: u64 };
-
-pub const Action = union(enum) {
-    tap: Tap,
-    hold: struct { x: i32, y: i32 },
-    pull,
-    drag: Point, // Where a finger being followed is
-    swipe: Swipe,
-    drag_end,
-    tick,
-    charger, // A charger came or went: the status bar's bolt follows
-    lock,
-    unlock,
-    computer, // Plugged into a computer for file transfer: the Kindle's own screens take over
-    stop,
-};
-
 comptime {
     assert(wait_ms_max >= 1);
     // A hold is noticed within a small part of the time it takes
     assert(hold_poll_ms * 10 <= touch_zones.hold_ms);
     assert(hold_poll_ms < wait_ms_max);
 }
-
-/// What a scenario test does, in order: an action as the reader's finger or the power
-/// button would give it, one made at the same moment as the one before (a second tap
-/// while the app was still answering the first), or a wait on the virtual clock
-/// (os.fake_us).
-pub const Step = union(enum) { act: Action, act_queued: Action, wait_ms: u64 };
 
 /// A scenario being played back. Waits deliver the ticks the app asked for, at the
 /// times they'd come; once the steps run out the app is told to stop.
@@ -177,16 +156,6 @@ pub const Script = struct {
     }
 };
 
-/// A finger watched from where it touched: its slot, where and when it touched, and
-/// whether it has moved off that place since.
-pub const Press = struct { slot: u32, x: i32, y: i32, us: u64, moved: bool = false };
-
-/// A place on the screen, in its pixels.
-pub const Point = struct { x: i32, y: i32 };
-
-/// An area of the screen, in screen pixels.
-pub const Zone = struct { x: i32, y: i32, w: i32, h: i32 };
-
 /// Turns raw touch events into taps.
 /// The panel reports two slots. Every new finger counts, so a resting thumb
 /// can't block taps from another finger.
@@ -247,35 +216,8 @@ pub const Input = struct {
     /// How touches are taken: whether a resting thumb along the edges is ignored
     /// (`grips`), whether taps wait for the finger to lift so a press can become a hold
     /// (`deferred`), and whether the top edge is held back for the toolbar (`edge_zones`).
-    pub const Modes = struct {
-        grips: bool,
-        deferred: bool,
-        edge_zones: bool,
-        /// Typing: a press is a key however it ends. A second finger landing types the
-        /// first's at once, as thumbs typing fast overlap, and a press that slides
-        /// still types where it landed, never a swipe.
-        rolls_over: bool = false,
-
-        /// A sheet, card or list over the page: every touch counts, even along the
-        /// bottom edge where its buttons sit, and taps act as they land (nothing on it
-        /// becomes a hold, and a tap kept for the lift could reach whatever replaces it).
-        pub const sheet = Modes{ .grips = false, .deferred = false, .edge_zones = true };
-
-        comptime {
-            assert(!sheet.grips);
-            assert(!sheet.deferred);
-        }
-    };
-
-    /// Everything about taking input that a screen sets for itself while it's open:
-    /// how touches are taken, how often it ticks (null: never), a control exempt from the
-    /// grip zones, and whether the Kindle is asleep under it (the lock screen).
-    pub const Scope = struct {
-        modes: Modes,
-        tick_us: ?u64,
-        grip_exempt: ?Zone = null,
-        locked: bool = false,
-    };
+    pub const Modes = input_modes.Modes;
+    pub const Scope = input_modes.Scope;
 
     /// Takes input as the screen in front says, from now on. `opened`: it has just come
     /// to the front, so its ticks count from now.
@@ -447,6 +389,8 @@ pub const Input = struct {
             .tap, .hold, .pull, .drag, .swipe, .drag_end => in.busy = true,
             .lock, .unlock, .computer, .stop => in.busy = true,
         }
+        if (action != .tick and action != .charger) assert(in.busy);
+        in.invariants();
         return action;
     }
 
@@ -494,6 +438,7 @@ pub const Input = struct {
     /// ticks (a book laid out in idle moments) they'd otherwise go unread for seconds.
     fn tick_due(in: *Input) ?Action {
         const every = in.tick_us orelse return null;
+        assert(every > 0); // `apply` takes none that's no time at all
         const now = now_us();
         assert(in.last_tick <= now);
         if (now - in.last_tick < every) return null;
@@ -509,6 +454,7 @@ pub const Input = struct {
     fn wait_for_events(in: *Input) void {
         // The power key matters only while locked with no watcher, as the way to unlock
         const key_fd = if (in.locked and in.power_watcher == null) in.power else -1;
+        if (key_fd >= 0) assert(in.locked); // Read only while locked, as the way back
         var fds = [_]linux.pollfd{
             .{ .fd = in.touch, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = watchers.fd_of(in.power_watcher), .events = linux.POLL.IN, .revents = 0 },

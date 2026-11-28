@@ -5,7 +5,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
 const calls = @import("../sys/calls.zig");
-const evdev = @import("input/evdev.zig");
+const evdev = @import("../sys/evdev.zig");
 
 /// A kernel `long`, the width of each word of a capability mask.
 const MaskWord = c_ulong;

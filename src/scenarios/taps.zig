@@ -4,7 +4,7 @@
 //! the layout.
 const std = @import("std");
 const assert = std.debug.assert;
-const input_mod = @import("../kindle/input.zig");
+const input_mod = @import("../input/action.zig");
 const library_ui = @import("../ui/library.zig");
 const card = @import("../ui/card.zig");
 const menu_ui = @import("../ui/menu.zig");

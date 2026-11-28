@@ -15,7 +15,7 @@ const app = @import("../../app.zig");
 const sess = @import("session.zig");
 const screen = @import("../screen.zig");
 const typing = @import("../typing.zig");
-const input_mod = @import("../../kindle/input.zig");
+const input_mod = @import("../../input/action.zig");
 
 const results_max = 500;
 const snippet_bytes = 160;

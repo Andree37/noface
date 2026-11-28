@@ -11,7 +11,8 @@ const app = @import("../app.zig");
 const picture = @import("../epub/picture.zig");
 const lock_ui = @import("../ui/lock.zig");
 const screen = @import("screen.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_mod = @import("../input/action.zig");
+const input_modes = @import("../input/modes.zig");
 
 const lock_redraw_us = 1500 * std.time.us_per_ms;
 
@@ -50,7 +51,7 @@ pub const Lock = struct {
     a: *app.App,
     entry: ?*const catalog.Entry,
     options: Options,
-    modes: input_mod.Input.Modes,
+    modes: input_modes.Modes,
     redraws: u32 = 0,
 
     /// Drawn once, as it opens; repainted on ticks after.
@@ -74,7 +75,7 @@ pub const Lock = struct {
 
     /// Stock paints its own lock screen just after this, so it ticks a few times to
     /// draw over it again. Asleep: the input sleeps too, between events.
-    pub fn setting(l: *const Lock) input_mod.Input.Scope {
+    pub fn setting(l: *const Lock) input_modes.Scope {
         assert(l.redraws <= lock_redraws);
         const tick_us: ?u64 = if (l.redraws < lock_redraws) lock_redraw_us else null;
         return .{ .modes = l.modes, .tick_us = tick_us, .locked = true };

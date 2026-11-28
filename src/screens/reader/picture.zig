@@ -10,12 +10,13 @@ const image = @import("../../gfx/image.zig");
 const device = @import("../../model/device.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const jpegxr = @import("../../kindle/jpegxr.zig");
-const touch_zones = @import("../../kindle/touch.zig");
+const touch_zones = @import("../../input/touch.zig");
 const draw = @import("../../ui/draw.zig");
 const style = @import("../../ui/style.zig");
 const app = @import("../../app.zig");
 const screen = @import("../screen.zig");
-const input_mod = @import("../../kindle/input.zig");
+const input_mod = @import("../../input/action.zig");
+const input_modes = @import("../../input/modes.zig");
 const os = @import("../../sys/os.zig");
 
 comptime {
@@ -309,7 +310,7 @@ pub const Viewer = struct {
         second: struct { first: input_mod.Tap, still: bool = true },
     };
 
-    const touches = input_mod.Input.Modes{ .grips = false, .deferred = false, .edge_zones = false };
+    const touches = input_modes.Modes{ .grips = false, .deferred = false, .edge_zones = false };
 
     pub fn draw(viewer: *Viewer, _: screen.Part) !void {
         assert(viewer.v.step < steps.len);
@@ -318,7 +319,7 @@ pub const Viewer = struct {
     }
 
     /// Ticks only for the double tap's moment, which ends with the tick.
-    pub fn setting(viewer: *const Viewer) input_mod.Input.Scope {
+    pub fn setting(viewer: *const Viewer) input_modes.Scope {
         assert(viewer.v.step < steps.len);
         const tick_us: ?u64 = if (viewer.phase == .waiting) double_tap_us else null;
         return .{ .modes = touches, .tick_us = tick_us };

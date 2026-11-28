@@ -4,8 +4,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const input = @import("../input.zig");
-const evdev = @import("evdev.zig");
-const touch_zones = @import("../touch.zig");
+const evdev = @import("../../sys/evdev.zig");
+const touch_zones = @import("../../input/touch.zig");
 const os = @import("../../sys/os.zig");
 const Input = input.Input;
 const Action = input.Action;
@@ -209,14 +209,6 @@ pub fn touched_down(in: *Input, slot: u32) ?Action {
         return .{ .tap = .{ .x = first.x, .y = first.y, .us = first.us } };
     };
     return null;
-}
-
-/// Left third goes back a page, the rest forward.
-pub fn turn_direction(x: i32, width: i32) i32 {
-    assert(width >= 0);
-    const direction: i32 = if (x < @divTrunc(width, 3)) -1 else 1;
-    assert(direction == 1 or direction == -1);
-    return direction;
 }
 
 /// A screen-sized panel with no device behind it, for the tests below and watchers'.

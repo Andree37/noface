@@ -11,7 +11,7 @@ const screen = @import("screen.zig");
 const style = @import("../ui/style.zig");
 const app = @import("../app.zig");
 const display = @import("../display.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_modes = @import("../input/modes.zig");
 
 const width = style.screen_width / 2;
 const height = style.space.wide + style.space.tall;
@@ -107,7 +107,7 @@ pub const Bubble = struct {
     pub const Result = void;
     /// A tap closes it as it lands: held a little long, it would be a hold, which it
     /// would keep waiting through.
-    pub const touches = input_mod.Input.Modes.sheet;
+    pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     said: Lines, // In `buffer`, so the bubble stays where `open` made it
     buffer: [lines_size]u8,

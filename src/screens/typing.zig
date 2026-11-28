@@ -7,12 +7,12 @@ const assert = std.debug.assert;
 const keyboard = @import("../ui/keyboard.zig");
 const unicode = @import("../text/unicode.zig");
 const Query = @import("../model/search.zig").Query;
-const input_mod = @import("../kindle/input.zig");
+const input_modes = @import("../input/modes.zig");
 
 /// How a typing screen takes touches: every touch counts, along the bottom edge too
 /// where the keys are, and a key acts as the finger lifts, so one held shows its
 /// accents instead; held, a key without any types as if tapped.
-pub const touches = input_mod.Input.Modes{
+pub const touches = input_modes.Modes{
     .grips = false,
     .deferred = true,
     .edge_zones = true,

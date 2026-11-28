@@ -14,7 +14,8 @@ const draw_ui = @import("../ui/draw.zig");
 const Font = @import("../gfx/font.zig").Font;
 const style = @import("../ui/style.zig");
 const files = @import("../library/files.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_mod = @import("../input/action.zig");
+const input_modes = @import("../input/modes.zig");
 const app = @import("../app.zig");
 const calls = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
@@ -66,7 +67,7 @@ const Choices = struct {
     pub const Result = u32;
     /// A row takes its tap as it lands, however long it's held, as on any sheet: not
     /// the library's way, which it would keep from what it opened over.
-    pub const touches = input_mod.Input.Modes.sheet;
+    pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     heading: []const u8,
     about: []const u8, // The book it's for, under the heading

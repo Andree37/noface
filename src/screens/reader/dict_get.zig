@@ -5,7 +5,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../../text/line.zig").of;
 const card_screen = @import("../card.zig");
-const input_mod = @import("../../kindle/input.zig");
+const input_modes = @import("../../input/modes.zig");
 const app = @import("../../app.zig");
 const languages = @import("../../languages.zig");
 const display = @import("../../display.zig");
@@ -259,7 +259,7 @@ const Waited = enum { finished, failed, cancelled, too_long, no_wifi, cant_start
 /// download runs past `download_s_max`, when it's stopped.
 const Progress = struct {
     pub const Result = Waited;
-    pub const touches = input_mod.Input.Modes.sheet;
+    pub const touches = input_modes.Modes.sheet;
     pub const tick_us = std.time.us_per_s;
     a: *app.App,
     background: display.Backdrop,

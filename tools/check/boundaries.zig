@@ -10,7 +10,10 @@
 //!   gfx     Pixels and fonts. Imports gfx and sys.
 //!   layout  Setting text into pages. Imports layout, model and gfx.
 //!   ui      Drawing screens and mapping taps. Imports ui, model, layout and gfx.
-//!   kindle  Everything that knows Amazon. Imports kindle, sys and model.
+//!   input   What touches become for the screens, on any device: taps, holds, strokes,
+//!           the zones a thumb rests in, how a screen takes them. Imports input, sys
+//!           and model.
+//!   kindle  Everything that knows Amazon. Imports kindle, input, sys and model.
 //!   epub    The open EPUB format, read into our model. Imports epub and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
 //!           read back in memory of a fixed size. Imports library, sys, model, epub
@@ -46,7 +49,8 @@ const rules = [_]Rule{
     .{ .folder = "gfx", .allowed = &.{ "gfx", "sys" } },
     .{ .folder = "layout", .allowed = &.{ "layout", "model", "gfx" } },
     .{ .folder = "ui", .allowed = &.{ "ui", "model", "layout", "gfx" } },
-    .{ .folder = "kindle", .allowed = &.{ "kindle", "sys", "model" } },
+    .{ .folder = "input", .allowed = &.{ "input", "sys", "model" } },
+    .{ .folder = "kindle", .allowed = &.{ "kindle", "input", "sys", "model" } },
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
     .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub", "kindle" } },
     .{ .folder = "testing", .allowed = &.{ "testing", "kindle", "sys", "model" } },
@@ -60,7 +64,9 @@ const rules = [_]Rule{
 const scenario_parts = .{ "scenarios", "screens", "testing", "testdata" };
 
 /// What the App's parts at the top of src/, and the screens on them, may use.
-const app_parts = .{ "", "sys", "model", "gfx", "layout", "ui", "kindle", "epub", "library" };
+const app_parts = .{
+    "", "sys", "model", "gfx", "layout", "ui", "input", "kindle", "epub", "library",
+};
 
 /// The files at the top of src/ that put a program together: a program's start, the
 /// App's assembly with what the library needs reserved, the tests' lists, and what the

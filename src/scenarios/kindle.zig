@@ -1,7 +1,7 @@
 //! What noface asks of the Kindle itself: Wi-Fi while reading, airplane mode, Bluetooth, and the
 //! quick panel's controls.
 const std = @import("std");
-const input_mod = @import("../kindle/input.zig");
+const input_mod = @import("../input/action.zig");
 const menu_ui = @import("../ui/menu.zig");
 const harness = @import("harness.zig");
 const Scenario = harness.Scenario;

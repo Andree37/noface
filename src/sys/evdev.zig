@@ -2,8 +2,8 @@
 //! is opened and asked about its range.
 const std = @import("std");
 const assert = std.debug.assert;
-const linux = @import("../../sys/calls.zig");
-const failed = @import("../../sys/os.zig").failed;
+const linux = @import("calls.zig");
+const failed = @import("os.zig").failed;
 
 /// One event as the kernel hands it over.
 pub const InputEvent = extern struct { sec: u32, usec: u32, kind: u16, code: u16, value: i32 };

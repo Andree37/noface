@@ -9,7 +9,7 @@ const quick_model = @import("../model/quick.zig");
 const app = @import("../app.zig");
 const display = @import("../display.zig");
 const screen = @import("screen.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_modes = @import("../input/modes.zig");
 
 /// How often the panel looks whether a sync it shows as under way is over, and how many
 /// times at most: the Kindle's own Sync button turns back within a couple of seconds
@@ -388,11 +388,11 @@ pub const Panel = struct {
 
     /// Touches as a sheet takes them, one tick at once, to read the status, and while
     /// a sync shows as under way, a tick a second to see whether it's over.
-    pub fn setting(p: *const Panel) input_mod.Input.Scope {
+    pub fn setting(p: *const Panel) input_modes.Scope {
         var tick_us: ?u64 = null;
         if (p.a.quick.syncing) tick_us = sync_check_us;
         if (!p.status_read) tick_us = screen.after_shown_us;
-        return .{ .modes = input_mod.Input.Modes.sheet, .tick_us = tick_us };
+        return .{ .modes = input_modes.Modes.sheet, .tick_us = tick_us };
     }
 
     pub fn draw(p: *Panel, _: screen.Part) !void {

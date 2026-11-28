@@ -16,7 +16,8 @@ const hwtcon = @import("../kindle/hwtcon.zig");
 const battery_screen = @import("battery.zig");
 const panel = @import("panel.zig");
 const lock = @import("lock.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_mod = @import("../input/action.zig");
+const input_modes = @import("../input/modes.zig");
 const screen = @import("screen.zig");
 const typing = @import("typing.zig");
 const reader = @import("reader.zig");
@@ -63,7 +64,7 @@ fn logged_hit(x: i32, y: i32, page_index: u32, count: u32, headed: bool) library
 /// The library takes every touch, even along the bottom edge where the reader ignores
 /// a resting thumb (the pager and keyboard are there), and taps act on lift so pressing
 /// and holding a book can bring up its actions.
-const touches = input_mod.Input.Modes{ .grips = false, .deferred = true, .edge_zones = true };
+const touches = input_modes.Modes{ .grips = false, .deferred = true, .edge_zones = true };
 
 fn log_page(shown: []const catalog.Entry, page_index: u32) void {
     assert(shown.len <= library.page_books_max);
@@ -289,7 +290,7 @@ const Browser = struct {
     /// The library's `touches`, set each time round as a book changes them. It ticks
     /// often while watching a download or the status, else once a minute for the clock,
     /// the battery and the Kindle's catalog (a change to it exports the book list again).
-    pub fn setting(b: *const Browser) input_mod.Input.Scope {
+    pub fn setting(b: *const Browser) input_modes.Scope {
         const now = now_us();
         var tick_us: u64 = idle_tick_us;
         if (b.list_stale or b.status_stale or b.leaving != null) {

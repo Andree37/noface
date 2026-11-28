@@ -130,3 +130,11 @@ test "a rolled tap isn't a stroke, a real movement is" {
     try std.testing.expect(!is_stroke(100, 100, 100 + stroke_distance - 1, 100));
     try std.testing.expect(is_stroke(100, 100, 100 + hold_slop, 100 + stroke_distance));
 }
+
+/// Left third goes back a page, the rest forward.
+pub fn turn_direction(x: i32, width: i32) i32 {
+    assert(width >= 0);
+    const direction: i32 = if (x < @divTrunc(width, 3)) -1 else 1;
+    assert(direction == 1 or direction == -1);
+    return direction;
+}

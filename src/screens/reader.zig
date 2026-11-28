@@ -16,8 +16,9 @@ const hyphen = @import("../layout/hyphen.zig");
 const define = @import("reader/define.zig");
 const aa = @import("../ui/aa.zig");
 const toolbar = @import("../ui/toolbar.zig");
-const touch_zones = @import("../kindle/touch.zig");
-const input_mod = @import("../kindle/input.zig");
+const touch_zones = @import("../input/touch.zig");
+const input_mod = @import("../input/action.zig");
+const input_modes = @import("../input/modes.zig");
 const now_us = os.now_us;
 const unix_time = os.unix_time;
 const app = @import("../app.zig");
@@ -316,7 +317,7 @@ pub const Reader = struct {
 
     /// The input modes for the view on screen, and how often to tick: often while a
     /// first open is still laid out in idle moments, else for the clock.
-    pub fn setting(r: *const Reader) input_mod.Input.Scope {
+    pub fn setting(r: *const Reader) input_modes.Scope {
         var tick_us: u64 = clock_check_us;
         // Running's phrases change, and its dial sweeps, on ticks: while they go on, or
         // to show the screen whole again; stopped, the clock's pace is enough
@@ -796,7 +797,7 @@ pub const Reader = struct {
             return r.footnote.open(a, r.s, target);
         }
         if (y < touch_zones.top_zone) return r.open_toolbar();
-        try r.turn_by(input_mod.turn_direction(x, a.input.width) + a.input.take_turns(), us);
+        try r.turn_by(touch_zones.turn_direction(x, a.input.width) + a.input.take_turns(), us);
     }
 
     /// Holding a picture shows it whole; holding a highlight selects it; holding a word

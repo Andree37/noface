@@ -5,7 +5,7 @@ const assert = std.debug.assert;
 const app = @import("../app.zig");
 const display = @import("../display.zig");
 const card = @import("../ui/card.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_modes = @import("../input/modes.zig");
 const screen = @import("screen.zig");
 
 /// A card of rows over `background`, to open over a screen (`screen.open`): it ends
@@ -58,7 +58,7 @@ pub const Card = struct {
     cover: ?card.Cover,
 
     pub const Result = u32;
-    pub const touches = input_mod.Input.Modes.sheet;
+    pub const touches = input_modes.Modes.sheet;
 
     pub fn draw(c: *Card, _: screen.Part) !void {
         const a = c.a;

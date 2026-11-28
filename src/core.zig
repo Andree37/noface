@@ -50,10 +50,10 @@ pub const toolbar = @import("ui/toolbar.zig");
 pub const places = @import("screens/places.zig");
 pub const placed = @import("screens/placed.zig");
 /// When noface has done all its touches asked, for the device tests to wait on.
-pub const idle = @import("kindle/input/idle.zig");
+pub const idle = @import("input/idle.zig");
 pub const devices = @import("kindle/devices.zig");
 pub const dictionary = @import("model/dictionary.zig");
 pub const setup = @import("setup.zig");
-pub const evdev = @import("kindle/input/evdev.zig");
+pub const evdev = @import("sys/evdev.zig");
 /// The test books, which the device tests' runner puts in its test folders.
 pub const test_books = @import("testdata/books.zig");

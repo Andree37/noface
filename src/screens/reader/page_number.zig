@@ -9,7 +9,7 @@ const app = @import("../../app.zig");
 const sess = @import("session.zig");
 const screen = @import("../screen.zig");
 const typing = @import("../typing.zig");
-const input_mod = @import("../../kindle/input.zig");
+const input_mod = @import("../../input/action.zig");
 const Query = @import("../../model/search.zig").Query;
 
 /// The sheet starts under the reader's status row, so is drawn and hit-tested from there.

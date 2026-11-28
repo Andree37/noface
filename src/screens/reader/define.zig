@@ -2,7 +2,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const card_screen = @import("../card.zig");
-const input_mod = @import("../../kindle/input.zig");
+const input_modes = @import("../../input/modes.zig");
 const definition = @import("../../ui/definition.zig");
 const dictionary = @import("../../model/dictionary.zig");
 const book_model = @import("../../model/book.zig");
@@ -19,7 +19,7 @@ pub const Choice = enum { close, highlight };
 /// bottom edge, so it takes touches as a sheet.
 const Sheet = struct {
     pub const Result = Choice;
-    pub const touches = input_mod.Input.Modes.sheet;
+    pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     s: *const sess.Session,
     word: book_model.Word,

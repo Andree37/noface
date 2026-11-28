@@ -2,7 +2,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const app = @import("../app.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_mod = @import("../input/action.zig");
 const screen = @import("screen.zig");
 
 /// Follows the dragged finger until it lifts, as a screen over the one the drag began

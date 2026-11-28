@@ -18,8 +18,7 @@ const toolbar = @import("../ui/toolbar.zig");
 const catalog = @import("../model/catalog.zig");
 const settings_model = @import("../model/settings.zig");
 const running = @import("../model/running.zig");
-const touch = @import("../kindle/touch.zig");
-const gestures = @import("../kindle/input/gestures.zig");
+const touch = @import("../input/touch.zig");
 const run = @import("reader/run.zig");
 const run_view = @import("reader/run_view.zig");
 const back_button = @import("reader/back_button.zig");
@@ -205,8 +204,8 @@ pub fn find(name: []const u8) ?Point {
 }
 
 test "the page's places turn, open the toolbar and close, clear of the thumbs" {
-    try std.testing.expectEqual(@as(i32, 1), gestures.turn_direction(page.forward.x, width));
-    try std.testing.expectEqual(@as(i32, -1), gestures.turn_direction(page.back.x, width));
+    try std.testing.expectEqual(@as(i32, 1), touch.turn_direction(page.forward.x, width));
+    try std.testing.expectEqual(@as(i32, -1), touch.turn_direction(page.back.x, width));
     try std.testing.expect(page.top.y < touch.top_zone);
     for ([_]Point{ page.forward, page.back, page.middle }) |p| {
         try std.testing.expect(p.y >= touch.top_zone);

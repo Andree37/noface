@@ -11,7 +11,7 @@ const Font = @import("../../gfx/font.zig").Font;
 const draw = @import("../../ui/draw.zig");
 const icons = @import("../../ui/icons.zig");
 const style = @import("../../ui/style.zig");
-const Zone = @import("../../kindle/input.zig").Zone;
+const Zone = @import("../../input/action.zig").Zone;
 
 /// Turns from a jump after which the button goes: the reader is reading there.
 const turns_max = 10;

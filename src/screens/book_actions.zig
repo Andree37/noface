@@ -23,7 +23,7 @@ const books = @import("books.zig");
 const cover_image = @import("../gfx/image.zig");
 const style = @import("../ui/style.zig");
 const screen = @import("screen.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_modes = @import("../input/modes.zig");
 
 /// The rounds a book's sheet can take: its actions, then, for a removal or hiding, the
 /// question whether to.
@@ -226,7 +226,7 @@ pub const Sheet = struct {
     pub const Result = Change;
     /// Taken by the series lists and keyboard it opens, so a row or key pressed a little
     /// long acts as it lands, never as a hold the library's touches would make of it.
-    pub const touches = input_mod.Input.Modes.sheet;
+    pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     e: *const catalog.Entry,
     lib: *books.Library,

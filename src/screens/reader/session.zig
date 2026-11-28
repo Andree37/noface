@@ -24,13 +24,13 @@ const unix_time = os.unix_time;
 const app = @import("../../app.zig");
 const display = @import("../../display.zig");
 const style = @import("../../ui/style.zig");
-const Zone = @import("../../kindle/input.zig").Zone;
+const Zone = @import("../../input/action.zig").Zone;
 const back_button = @import("back_button.zig");
 const placed = @import("../placed.zig");
 const reading_clock = @import("reading_clock.zig");
 const book_notes = @import("book_notes.zig");
 const hwtcon = @import("../../kindle/hwtcon.zig");
-const touch_zones = @import("../../kindle/touch.zig");
+const touch_zones = @import("../../input/touch.zig");
 
 /// The page counter in the footer's middle: its left, this far left of the middle.
 const counter_left_of_middle_px = style.space.wide;

@@ -47,6 +47,7 @@ const assert = std.debug.assert;
 const log = std.log.scoped(.screen);
 const app = @import("../app.zig");
 const input_mod = @import("../kindle/input.zig");
+const input_modes = @import("../input/modes.zig");
 const os = @import("../sys/os.zig");
 const device = @import("../model/device.zig");
 
@@ -140,19 +141,19 @@ pub const Frame = struct {
     ending: *anyopaque,
     kind: *const Kind,
     /// The touches of the screen it opened over, kept when it opens.
-    inherited: ?input_mod.Input.Modes = null,
+    inherited: ?input_modes.Modes = null,
 
     /// What `run_root` needs of a screen, for its type.
     const Kind = struct {
         name: []const u8,
         takes: Takes,
         /// Its own touches, or null to keep those of the screen it opens over.
-        touches: ?input_mod.Input.Modes,
+        touches: ?input_modes.Modes,
         tick_us: ?u64, // Null: no ticks
         resumes: bool, // It has `on_resume`, so it may open others
         opens: bool, // It has `on_open`, called once it's drawn as it opens
         call: *const fn (screen: *anyopaque, ending: *anyopaque, c: Call) anyerror!Turn,
-        setting: ?*const fn (screen: *anyopaque) input_mod.Input.Scope,
+        setting: ?*const fn (screen: *anyopaque) input_modes.Scope,
     };
 
     /// What `run_root` asks of a screen: draw it, hand it an action, tell it it has
@@ -241,7 +242,7 @@ fn Kinds(comptime S: type) type {
             return .end;
         }
 
-        fn setting(screen: *anyopaque) input_mod.Input.Scope {
+        fn setting(screen: *anyopaque) input_modes.Scope {
             const s: *S = @ptrCast(@alignCast(screen));
             const scope = s.setting();
             // Only the lock screen is up while the Kindle sleeps, and it takes the lock
@@ -331,7 +332,7 @@ fn check(comptime S: type) void {
     if (ticks != @hasDecl(S, "on_tick")) {
         @compileError(name ++ ": `tick_us` (or `setting`) and `on_tick` go together");
     }
-    if (@hasDecl(S, "touches") and @TypeOf(S.touches) != input_mod.Input.Modes) {
+    if (@hasDecl(S, "touches") and @TypeOf(S.touches) != input_modes.Modes) {
         @compileError(name ++ ": `touches` is an Input.Modes");
     }
     if (@hasDecl(S, "takes") and @TypeOf(S.takes) != Takes) {
@@ -400,7 +401,7 @@ const Stack = struct {
     }
 
     /// The input as the screen in front wants it.
-    fn scope(stack: *const Stack) input_mod.Input.Scope {
+    fn scope(stack: *const Stack) input_modes.Scope {
         const f = stack.top();
         if (f.kind.setting) |setting| return setting(f.screen);
         // Without touches of its own, a screen keeps those it opened over, kept as it
@@ -622,7 +623,7 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
 /// in `draw` (see battery.zig, the smallest), and keeps what it shows in its fields.
 const Example = struct {
     pub const Result = u32; // What it ends with when it's done
-    pub const touches = input_mod.Input.Modes.sheet; // Optional: how it takes touches
+    pub const touches = input_modes.Modes.sheet; // Optional: how it takes touches
 
     taps: u32 = 0,
     drawn: [2]u32 = .{ 0, 0 }, // How often each part was drawn, for the test
@@ -731,7 +732,7 @@ test "a screen draws whole, takes taps until done, and gives back its result" {
 /// A screen whose drawing fails, as one does when its memory runs out.
 const Failing = struct {
     pub const Result = void;
-    pub const touches = input_mod.Input.Modes.sheet;
+    pub const touches = input_modes.Modes.sheet;
 
     pub fn draw(_: *Failing, _: Part) !void {
         return error.OutOfMemory;

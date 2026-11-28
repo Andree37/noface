@@ -72,7 +72,7 @@ test {
     _ = @import("kindle/paths.zig");
     _ = @import("setup.zig");
     _ = @import("kindle/input/gestures.zig");
-    _ = @import("kindle/input/idle.zig");
+    _ = @import("input/idle.zig");
     _ = @import("text/unicode.zig");
     _ = @import("text/line.zig");
     _ = @import("base/pgm.zig");
@@ -123,7 +123,10 @@ test {
     _ = @import("sys/dir.zig");
     _ = @import("layout/text.zig");
     _ = @import("ui/toolbar.zig");
-    _ = @import("kindle/touch.zig");
+    _ = @import("input/touch.zig");
+    _ = @import("input/action.zig");
+    _ = @import("input/modes.zig");
+    _ = @import("sys/evdev.zig");
     _ = @import("launch.zig");
     _ = @import("kindle/boot.zig");
     _ = @import("kindle/catalog_export.zig");

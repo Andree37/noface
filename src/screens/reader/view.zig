@@ -6,8 +6,9 @@ const assert = std.debug.assert;
 const book_model = @import("../../model/book.zig");
 const aa = @import("../../ui/aa.zig");
 const toolbar = @import("../../ui/toolbar.zig");
-const touch_zones = @import("../../kindle/touch.zig");
-const input_mod = @import("../../kindle/input.zig");
+const touch_zones = @import("../../input/touch.zig");
+const input_mod = @import("../../input/action.zig");
+const input_modes = @import("../../input/modes.zig");
 const paginate = @import("paginate.zig");
 const sess = @import("session.zig");
 
@@ -40,11 +41,11 @@ pub const View = union(enum) {
 /// While running, the page takes a touch anywhere: no thumb rests on a treadmill.
 /// How each view takes touches.
 // Assertions: a table, which the switch keeps complete.
-pub fn touches_for(view: View, running: bool) input_mod.Input.Modes {
-    const modes: input_mod.Input.Modes = switch (view) {
+pub fn touches_for(view: View, running: bool) input_modes.Modes {
+    const modes: input_modes.Modes = switch (view) {
         // Taps on the lift, so a press can become a hold; a resting thumb is ignored
         .page => .{ .grips = !running, .deferred = true, .edge_zones = true },
-        .toolbar => input_mod.Input.Modes.sheet,
+        .toolbar => input_modes.Modes.sheet,
         // The handles can sit at the screen edges
         .highlight => .{ .grips = true, .deferred = false, .edge_zones = false },
         .note => .{ .grips = true, .deferred = false, .edge_zones = true },
@@ -69,7 +70,7 @@ pub fn needs_all_pages(
         .tap => |t| switch (view) {
             // The toolbar, going back from the first page, or the Back button: all count pages
             .page => t.y < touch_zones.top_zone or s.on_back(t.x, t.y) or
-                (input_mod.turn_direction(t.x, s.app.input.width) < 0 and s.current == 0),
+                (touch_zones.turn_direction(t.x, s.app.input.width) < 0 and s.current == 0),
             // Text settings and closing don't count pages; the toolbar's other buttons do
             .toolbar => switch (toolbar.hit(t.x, t.y, sheet)) {
                 .sheet, .close, .stay, .text => false,

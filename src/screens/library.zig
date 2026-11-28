@@ -12,7 +12,7 @@ const now_us = os.now_us;
 const app = @import("../app.zig");
 const user_data = @import("../user_data.zig");
 const display = @import("../display.zig");
-const hwtcon = @import("../kindle/hwtcon.zig");
+const epd = @import("../epd/screen.zig");
 const battery_screen = @import("battery.zig");
 const panel = @import("panel.zig");
 const lock = @import("lock.zig");
@@ -166,7 +166,7 @@ fn show_with_covers(
     a: *app.App,
     lib: *Library,
     buffer: []const u8,
-    refresh: hwtcon.Refresh,
+    refresh: epd.Refresh,
     page_index: u32,
 ) !void {
     assert(buffer.len == a.display.screen.pixels.len);
@@ -510,7 +510,7 @@ const Browser = struct {
         b.notice = ""; // A notice is for one drawing only
     }
 
-    fn present(b: *Browser, refresh: hwtcon.Refresh) !void {
+    fn present(b: *Browser, refresh: epd.Refresh) !void {
         assert(b.index < library.page_count(b.lib.count()));
         try show_with_covers(b.a, &b.lib, b.buf, refresh, b.index);
         log_page(b.lib.page_shown(), b.index);

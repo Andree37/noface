@@ -11,7 +11,7 @@ const image = @import("../gfx/image.zig");
 const pgm = @import("../base/pgm.zig");
 const library_ui = @import("../ui/library.zig");
 const app = @import("../app.zig");
-const hwtcon = @import("../kindle/hwtcon.zig");
+const platform = @import("../platform.zig");
 const touch_zones = @import("../input/touch.zig");
 const input_mod = @import("../kindle/input.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
@@ -714,7 +714,7 @@ pub fn play_on_fake(alloc: std.mem.Allocator, kindle: Kindle) !FakeKindle {
 /// The screen and touches a scenario plays on, and where the screen is kept as the
 /// steps left it.
 pub const Devices = struct {
-    screen: *hwtcon.Screen,
+    screen: *platform.Screen,
     script: *input_mod.Script,
     input: *input_mod.Input,
     last_screen: []u8,
@@ -727,8 +727,8 @@ pub fn play_on_devices(
     steps: []const Step,
     fake: *const FakeKindle,
 ) !Devices {
-    const screen = try alloc.create(hwtcon.Screen);
-    screen.* = try hwtcon.Screen.fake(alloc, width, height);
+    const screen = try alloc.create(platform.Screen);
+    screen.* = try platform.Screen.fake(alloc, width, height);
     const script = try alloc.create(input_mod.Script);
     script.* = .{ .steps = steps };
     // The screen as the steps left it, before noface is told to stop and tidies up
@@ -806,7 +806,7 @@ pub fn play_on_kept(alloc: std.mem.Allocator, dir: [:0]const u8) !Kept {
 
 /// Keeps the screen as the script left it, called when its steps run out.
 pub const Keep = struct {
-    screen: *hwtcon.Screen,
+    screen: *platform.Screen,
     into: []u8,
     fake: *const FakeKindle,
     /// Whether the Kindle was held awake as the steps ran out, before noface was told

@@ -14,7 +14,7 @@ const lock_ui = @import("ui/lock.zig");
 const paths = @import("sys/paths.zig");
 const memory = @import("base/memory.zig");
 const picture_cache = @import("gfx/picture_cache.zig");
-const hwtcon = @import("kindle/hwtcon.zig");
+const platform = @import("platform.zig");
 const Input = @import("kindle/input.zig").Input;
 const Font = @import("gfx/font.zig").Font;
 const Fonts = @import("ui/fonts.zig").Fonts;
@@ -116,7 +116,7 @@ const library_covers: u32 = covers.bytes + 2 * memory.unit_bytes;
 const library_slack: u32 = 4 << 20;
 
 comptime {
-    // The screen this build starts on (hwtcon.supported_size) is the one every layout is
+    // The screen this build starts on (epd/fb.zig supported_size) is the one every layout is
     // worked out for (style.screen)
     const runs_on = device.screen(device.target);
     assert(runs_on.width_px == style.screen.width_px);
@@ -321,7 +321,7 @@ pub const Parts = struct {
     alloc: std.mem.Allocator, // Counted by app_budget
     app_budget: *memory.Budget,
     decoders_budget: *memory.Budget,
-    screen: *hwtcon.Screen,
+    screen: *platform.Screen,
     input: *Input,
     kit: *Kit,
     data_dir: []const u8,

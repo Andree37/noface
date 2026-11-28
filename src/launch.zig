@@ -22,6 +22,7 @@ const paths = @import("kindle/paths.zig");
 const boot = @import("kindle/boot.zig");
 const catalog_export = @import("kindle/catalog_export.zig");
 const stock_ui = @import("kindle/stock_ui.zig");
+const platform = @import("platform.zig");
 const supervisor = @import("kindle/supervisor.zig");
 const wifi_saver = @import("kindle/wifi_saver.zig");
 const service = @import("sys/service.zig");
@@ -51,7 +52,7 @@ const Address = @Int(.unsigned, @bitSizeOf(*const anyopaque));
 /// A crash in the launcher must still put the Kindle's own screens back.
 pub const panic = std.debug.FullPanic(struct {
     fn crash(message: []const u8, first: ?Address) noreturn {
-        if (stock_ui.paused) stock_ui.restore();
+        if (stock_ui.paused) stock_ui.restore(platform.Screen.flash_whole);
         std.debug.defaultPanic(message, first);
     }
 }.crash);
@@ -149,7 +150,7 @@ fn start(envp: [*:null]const ?[*:0]const u8, folders: supervisor.Folders) noretu
     print_launch_time(os.unix_time());
     _ = service.signal_named("jobman", .TERM);
     catalog_export.run();
-    const code = supervisor.run(envp, folders);
+    const code = supervisor.run(envp, folders, platform.Screen.flash_whole);
     assert(!stock_ui.paused);
     std.process.exit(@intCast(@min(code, 255)));
 }

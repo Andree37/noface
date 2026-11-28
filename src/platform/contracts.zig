@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const book_model = @import("../model/book.zig");
 const catalog = @import("../model/catalog.zig");
 const place = @import("../model/place.zig");
+const epd = @import("../epd/screen.zig");
 
 /// A book's reading place as the device keeps it. `Book` is the family's own name for a
 /// book, copied as it opens. Places are in noface's own numbering, but for `position`
@@ -36,4 +37,18 @@ pub fn reading_place_invariants(comptime M: type) void {
         }
         assert(@typeInfo(M.Book) == .@"struct");
     }
+}
+
+/// A panel driver: whether the framebuffer's driver is it (by the name it gives), and
+/// how a refresh is sent to it and waited for, each by a marker counted from its
+/// `marker_first`. Every Linux e-ink driver takes an update of an area and waits on it;
+/// which waveform does each refresh is its own.
+pub fn Panel(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const marker_first = u32;
+        pub const accepts = fn ([]const u8) bool;
+        pub const send = fn (i32, epd.Area, epd.Refresh, u32) bool;
+        pub const wait = fn (i32, u32) bool;
+    };
 }

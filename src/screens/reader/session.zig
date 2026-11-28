@@ -29,7 +29,7 @@ const back_button = @import("back_button.zig");
 const placed = @import("../placed.zig");
 const reading_clock = @import("reading_clock.zig");
 const book_notes = @import("book_notes.zig");
-const hwtcon = @import("../../kindle/hwtcon.zig");
+const epd = @import("../../epd/screen.zig");
 const touch_zones = @import("../../input/touch.zig");
 
 /// The page counter in the footer's middle: its left, this far left of the middle.
@@ -493,7 +493,7 @@ pub const Session = struct {
         s.turns += 1;
         const due = s.turns % settings_model.clean_every_pages == 0;
         const clean = force_clean or (a.user.settings.refresh and due);
-        const refresh: hwtcon.Refresh = if (clean) .flash else .page;
+        const refresh: epd.Refresh = if (clean) .flash else .page;
         const marker = try a.display.screen.show(refresh);
         const queued = now_us();
         try a.display.screen.wait_complete(marker);

@@ -1,0 +1,139 @@
+//! The e-ink driver of every Kindle since 2021 (MediaTek hwtcon_v2): which waveform does
+//! each refresh, and the update and wait the driver takes. Struct layout and ioctl
+//! numbers are the driver's userspace interface, from the hwtcon_v2 headers in the Linux
+//! kernel source Amazon publishes. Conforms to platform/contracts.zig `Panel`.
+const std = @import("std");
+const assert = std.debug.assert;
+const linux = @import("../sys/calls.zig");
+const failed = @import("../sys/os.zig").failed;
+const epd = @import("../epd/screen.zig");
+
+const Refresh = epd.Refresh;
+const Area = epd.Area;
+
+const Waveform = enum(u32) {
+    du = 1,
+    gc16 = 2,
+    gl16 = 3,
+    reagl = 4,
+    a2 = 6,
+    du4 = 7,
+};
+
+const UpdateMode = enum(u32) { partial = 0, full = 1 };
+
+/// How this panel does a refresh.
+const How = struct { waveform: Waveform, mode: UpdateMode };
+
+/// The waveform and mode for refresh `r`: MediaTek's table, on the Paperwhite 12.
+fn on_this_panel(r: Refresh) How {
+    const how: How = switch (r) {
+        .page, .clean => .{ .waveform = .reagl, .mode = .partial },
+        .screen => .{ .waveform = .gc16, .mode = .partial },
+        .flash => .{ .waveform = .gc16, .mode = .full },
+        // DU is a little slower than A2 but leaves no ghost of where things were
+        .quick => .{ .waveform = .du, .mode = .partial },
+        .clock => .{ .waveform = .gl16, .mode = .partial },
+    };
+    // Only a flash is asked to flash: every other refresh must not
+    assert((how.mode == .full) == (r == .flash));
+    // Following a finger needs the fastest waveform there is that leaves no ghost
+    if (r == .quick) assert(how.waveform == .du);
+    return how;
+}
+
+const Rect = extern struct { top: u32, left: u32, width: u32, height: u32 };
+
+const AltBuffer = extern struct {
+    phys_addr: u32 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+    region: Rect = .{ .top = 0, .left = 0, .width = 0, .height = 0 },
+};
+
+const UpdateData = extern struct {
+    region: Rect,
+    waveform: u32,
+    update_mode: u32,
+    marker: u32,
+    temp: i32 = temp_use_ambient,
+    flags: u32 = 0,
+    dither_mode: i32 = 0,
+    quant_bit: i32 = 0,
+    alt: AltBuffer = .{},
+    swipe_direction: u32 = 0,
+    swipe_steps: u32 = 0,
+    hist_bw_waveform: u32 = 0,
+    hist_gray_waveform: u32 = 0,
+    ts_pxp: u32 = 0,
+    ts_epdc: u32 = 0,
+};
+
+const MarkerData = extern struct { marker: u32, collision_test: u32 = 0 };
+
+const temp_use_ambient = 0x1000;
+const send_update: u32 = 0x4060462E; // _IOW('F', 0x2E, 96 bytes)
+const ioctl_wait_complete: u32 = 0xC008462F; // _IOWR('F', 0x2F, 8 bytes)
+
+/// The first marker sent: any number the driver isn't using itself.
+pub const marker_first: u32 = 0x7000;
+
+/// The start of the framebuffer driver's own name.
+const driver_prefix = "hwtcon";
+
+/// The size an ioctl request number carries, in bits 16 to 29.
+fn ioctl_size(request: u32) u32 {
+    return (request >> 16) & 0x3fff;
+}
+
+comptime {
+    // The driver's structs, to the byte, as its ioctl numbers say
+    assert(@sizeOf(Rect) == 16);
+    assert(@sizeOf(UpdateData) == 96);
+    assert(ioctl_size(send_update) == @sizeOf(UpdateData));
+    assert(ioctl_size(ioctl_wait_complete) == @sizeOf(MarkerData));
+}
+
+/// Whether the framebuffer's driver, by the name it gives, is this one: only it
+/// understands the updates `send` sends.
+pub fn accepts(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, driver_prefix);
+}
+
+/// Sends refresh `r` of `area` to the driver on `fd`, as update `marker`.
+pub fn send(fd: i32, area: Area, r: Refresh, marker: u32) bool {
+    assert(fd >= 0);
+    assert(marker >= marker_first);
+    const how = on_this_panel(r);
+    var data = UpdateData{
+        .region = .{
+            .top = area.top,
+            .left = area.left,
+            .width = area.width,
+            .height = area.height,
+        },
+        .waveform = @backingInt(how.waveform),
+        .update_mode = @backingInt(how.mode),
+        .marker = marker,
+    };
+    return !failed(linux.ioctl(fd, send_update, @intFromPtr(&data)));
+}
+
+/// Waits for update `marker` on `fd` to finish.
+pub fn wait(fd: i32, marker: u32) bool {
+    assert(fd >= 0);
+    assert(marker >= marker_first);
+    var data = MarkerData{ .marker = marker };
+    return !failed(linux.ioctl(fd, ioctl_wait_complete, @intFromPtr(&data)));
+}
+
+test "only MediaTek's display driver is taken" {
+    try std.testing.expect(accepts("hwtcon_v2"));
+    try std.testing.expect(!accepts("mxc_epdc_fb"));
+    try std.testing.expect(!accepts(""));
+}
+
+test "only a flash flashes, and following a finger leaves no ghost" {
+    for (std.enums.values(Refresh)) |r| _ = on_this_panel(r);
+    try std.testing.expectEqual(UpdateMode.full, on_this_panel(.flash).mode);
+}

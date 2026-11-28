@@ -4,7 +4,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("gfx/page.zig").Page;
-const hwtcon = @import("kindle/hwtcon.zig");
+const platform = @import("platform.zig");
+const epd = @import("epd/screen.zig");
 const text = @import("layout/text.zig");
 const library = @import("ui/library.zig");
 const style = @import("ui/style.zig");
@@ -53,7 +54,7 @@ pub const Backdrop = struct {
 };
 
 pub const Display = struct {
-    screen: *hwtcon.Screen,
+    screen: *platform.Screen,
     /// The open book's pages as last drawn, a page each (screens/reader/session.zig owns
     /// what's in them: only it draws into them and reads their words).
     slots: [slots_count]Slot,
@@ -65,7 +66,7 @@ pub const Display = struct {
     /// A display for `screen`, its page cache and overlay made in `alloc`. The screen
     /// is the one every layout is worked out for (style.screen): checked here, where the
     /// real screen meets the layout, so code may read its size from either.
-    pub fn init(alloc: std.mem.Allocator, screen: *hwtcon.Screen) !Display {
+    pub fn init(alloc: std.mem.Allocator, screen: *platform.Screen) !Display {
         assert(screen.width == style.screen_width);
         assert(screen.height == style.screen_height);
         const pixels = screen.pixels.len;
@@ -138,7 +139,7 @@ pub const Display = struct {
     }
 
     /// A whole screen drawn elsewhere, onto the screen and shown with `refresh`.
-    pub fn present(d: *Display, buf: []const u8, refresh: hwtcon.Refresh) !void {
+    pub fn present(d: *Display, buf: []const u8, refresh: epd.Refresh) !void {
         assert(buf.len == d.screen.pixels.len); // A whole screen, drawn elsewhere
         assert(buf.ptr != d.screen.pixels.ptr); // Not the screen itself
         @memcpy(d.screen.pixels, buf);
@@ -260,7 +261,7 @@ pub const Display = struct {
 
 test "a page drawn into the cache is cached once drawn whole; pixels lent before are stale" {
     const alloc = std.testing.allocator;
-    var screen = try hwtcon.Screen.fake(alloc, style.screen_width, style.screen_height);
+    var screen = try platform.Screen.fake(alloc, style.screen_width, style.screen_height);
     defer alloc.free(screen.map);
     var d = try Display.init(alloc, &screen);
     defer d.release(alloc);

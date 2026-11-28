@@ -13,9 +13,14 @@
 //!   input   What touches become for the screens, on any device: taps, holds, strokes,
 //!           the zones a thumb rests in, how a screen takes them. Imports input, sys
 //!           and model.
-//!   kindle  Everything that knows Amazon. Imports kindle, input, sys and model.
+//!   kindle  Everything that knows Amazon. Imports kindle, input, epd, sys and model.
 //!   platform The contracts each device family's code keeps, and the check of them.
-//!           Imports platform, input, sys and model.
+//!           Imports platform, input, epd, sys and model.
+//!   epd     The e-ink screen on any device: the framebuffer, its pixels, and the
+//!           refreshes asked of its panel by what they're for. Imports epd, sys and
+//!           model.
+//!   panels  Each panel driver: how a refresh is sent to it. Reached, like a family's
+//!           folder, only through platform.zig. Imports panels, epd, sys and model.
 //!   epub    The open EPUB format, read into our model. Imports epub and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
 //!           read back in memory of a fixed size. Imports library, sys, model and epub.
@@ -58,8 +63,10 @@ const rules = [_]Rule{
     .{ .folder = "layout", .allowed = &.{ "layout", "model", "gfx" } },
     .{ .folder = "ui", .allowed = &.{ "ui", "model", "layout", "gfx" } },
     .{ .folder = "input", .allowed = &.{ "input", "sys", "model" } },
-    .{ .folder = "kindle", .allowed = &.{ "kindle", "input", "sys", "model" } },
-    .{ .folder = "platform", .allowed = &.{ "platform", "input", "sys", "model" } },
+    .{ .folder = "kindle", .allowed = &.{ "kindle", "input", "epd", "sys", "model" } },
+    .{ .folder = "platform", .allowed = &.{ "platform", "input", "epd", "sys", "model" } },
+    .{ .folder = "epd", .allowed = &.{ "epd", "sys", "model" } },
+    .{ .folder = "panels", .allowed = &.{ "panels", "epd", "sys", "model" } },
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
     .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub" } },
     .{ .folder = "testing", .allowed = &.{ "testing", "sys", "model" } },
@@ -74,7 +81,7 @@ const scenario_parts = .{ "scenarios", "screens", "testing", "testdata" };
 
 /// What the App's parts at the top of src/, and the screens on them, may use.
 const app_parts = .{
-    "", "sys", "model", "gfx", "layout", "ui", "input", "platform", "epub", "library",
+    "", "sys", "model", "gfx", "layout", "ui", "input", "epd", "platform", "epub", "library",
 };
 
 /// The files at the top of src/ that put a program together: a program's start, the

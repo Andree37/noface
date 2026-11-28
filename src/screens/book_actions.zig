@@ -12,6 +12,9 @@ const file = @import("../sys/file.zig");
 const store = @import("../kindle/store.zig");
 const safe = @import("../kindle/safe.zig");
 const hidden = @import("../model/hidden.zig");
+const files = @import("../library/files.zig");
+const calls = @import("../sys/calls.zig");
+const os = @import("../sys/os.zig");
 const app = @import("../app.zig");
 const sess = @import("reader/session.zig");
 const display = @import("../display.zig");
@@ -105,10 +108,21 @@ fn save_marked(a: *app.App, e: *const catalog.Entry, done: bool, place: Place) !
 /// What a book's actions changed, which decides what the library does next: `reload`
 /// re-reads the library (a series set by hand), `redraw` only repaints it (a screen of
 /// its own was shown and nothing changed), `not_marked` says a mark didn't land.
-pub const Change = enum { none, downloading, other, reload, redraw, not_marked, not_hidden };
+pub const Change = enum {
+    none,
+    downloading,
+    other,
+    reload,
+    redraw,
+    not_marked,
+    not_hidden,
+    not_unhidden,
+};
 
 /// Said when a book couldn't be hidden: the drive didn't take it.
 pub const not_hidden_notice = "This book couldn't be hidden.";
+/// Said when a hidden book couldn't be shown again: likewise.
+pub const not_unhidden_notice = "This book couldn't be shown again.";
 
 /// Hides book `e`, in the cloud, from the library: its name added to the hidden books'
 /// file (model/hidden.zig), which the next library build reads. Whether it landed: not
@@ -123,6 +137,73 @@ fn hide(a: *const app.App, e: *const catalog.Entry) bool {
     var name_buffer: [hidden.name_bytes_max(safe.id_size_max)]u8 = undefined;
     const book = hidden.name(&name_buffer, e.key, e.kind) catch return false;
     return file.append_line(path, book);
+}
+
+/// Shows book `e`, hidden, in the library again: the hidden books' file written afresh
+/// without its line, beside the old and renamed over it, or removed once none is left
+/// (an empty one is never written). Read and written a line at a time, so any number
+/// of books hidden takes the same memory. Whether it landed: the old file stays as it
+/// was otherwise, and so does the library.
+fn unhide(a: *const app.App, e: *const catalog.Entry) bool {
+    assert(e.hidden); // Only a hidden book is offered it
+    assert(a.state_dir.len > 0);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
+    var name_buffer: [hidden.name_bytes_max(safe.id_size_max)]u8 = undefined;
+    const book = hidden.name(&name_buffer, e.key, e.kind) catch return false;
+    var new_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const new = std.fmt.bufPrintSentinel(&new_buffer, "{s}.new", .{path}, 0) catch return false;
+    var read_buffer: [line_buffer_bytes]u8 = undefined;
+    const reader = files.Reader.open(path, &read_buffer) catch return false;
+    var lines: files.Lines = .{ .reader = reader };
+    defer lines.close();
+    var write_buffer: [line_buffer_bytes]u8 = undefined;
+    var w = files.Writer.create(new, &write_buffer) catch return false;
+    defer w.abandon(); // Closed by `finish`, unless left before it
+    const kept = copy_others(&lines, &w, book) catch {
+        files.remove(new);
+        return false;
+    };
+    _ = w.finish() catch {
+        files.remove(new);
+        return false;
+    };
+    if (kept == 0) {
+        files.remove(new);
+        return !os.failed(calls.unlink(path));
+    }
+    files.replace(new, path) catch {
+        files.remove(new);
+        return false;
+    };
+    return true;
+}
+
+/// A line of the hidden books' file at most, with room to spare, read or written.
+const line_buffer_bytes = 4096;
+
+comptime {
+    assert(hidden.name_bytes_max(safe.id_size_max) + 1 <= line_buffer_bytes);
+}
+
+/// Writes every book `lines` names but `book` to `w`, a line each: how many.
+fn copy_others(lines: *files.Lines, w: *files.Writer, book: []const u8) !u32 {
+    assert(book.len > 0);
+    assert(lines.at == 0);
+    var kept: u32 = 0;
+    // Each line moves on through the file, so there are fewer than it has bytes
+    const lines_max: u64 = lines.reader.size + 1;
+    var line_index: u64 = 0;
+    while (line_index < lines_max) : (line_index += 1) {
+        const line = (try lines.next()) orelse break;
+        const named = hidden.named(line) orelse continue; // A line naming none: let go
+        if (std.mem.eql(u8, named, book)) continue;
+        w.write(named);
+        w.write("\n");
+        kept += 1;
+    }
+    assert(lines.at <= lines.reader.size);
+    return kept;
 }
 
 /// Starts a book's actions in `s`, where they stay while open (`screen.open`): a card
@@ -263,6 +344,11 @@ pub const Sheet = struct {
                 const scratch = a.regions.library_scratch_budget.allocator();
                 series_screen.begin(&s.series, a, listed, e, scratch);
                 return .{ .push = screen.open(&s.series, &s.series_ending) };
+            },
+            .unhide => {
+                if (!unhide(a, e)) return .{ .done = .not_unhidden };
+                std.debug.print("shown again: {s}\n", .{e.title});
+                return .{ .done = .reload };
             },
             .confirm_hide => {
                 assert(s.asking == .hide);

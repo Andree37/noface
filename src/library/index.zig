@@ -5,7 +5,9 @@
 //! files doesn't read as whole.
 //!
 //! Files, each starting with a head naming the build it belongs to:
-//!   records   one `Record` per book, by id (the order the builder found them in)
+//!   records   one `Record` per book, by id (the order the builder found them in): the
+//!             books listed, then those hidden (model/hidden.zig), which only the
+//!             library's list of hidden books looks through
 //!   text      each book's texts, which its record points to
 //!   header    the build's number, its counts, what it was built from, and a checksum:
 //!             written last, so a build cut short leaves the old header, or none
@@ -117,18 +119,36 @@ pub const file_head_bytes: u32 = @sizeOf(FileHead);
 
 /// Its version: an index written by a noface that wrote records differently is built
 /// again.
-pub const header_magic = "NFLIB006".*;
+pub const header_magic = "NFLIB007".*;
 
 pub const Header = extern struct {
     magic: [8]u8 = header_magic,
     generation: u64,
-    count: u32,
+    count: u32, // Books listed: ids from 0
     local: u32,
     downloading: u32,
-    reserved: u32 = 0,
+    hidden: u32 = 0, // Books hidden, after those listed: ids from `count`
     sources: Sources,
     text_size: u64,
     checksum: u64 = 0, // Of every byte before it
+
+    /// Every book's record, listed and hidden alike.
+    pub fn records(h: *const Header) u32 {
+        assert(h.count <= books_max);
+        assert(@as(u64, h.count) + h.hidden <= books_max);
+        return h.count + h.hidden;
+    }
+
+    /// The ids of the books listed, or of those hidden.
+    pub fn ids(h: *const Header, part: Part) Ids {
+        const result: Ids = switch (part) {
+            .listed => .{ .first = 0, .len = h.count },
+            .hidden => .{ .first = h.count, .len = h.hidden },
+        };
+        assert(result.first + result.len <= h.records());
+        assert(result.len <= books_max);
+        return result;
+    }
 
     /// Sets the checksum, as the header is now: last, before it's written, and only
     /// to a header that reads back as valid.
@@ -143,6 +163,7 @@ pub const Header = extern struct {
         if (!std.mem.eql(u8, &h.magic, &header_magic)) return false;
         if (h.checksum != checksum_of(h)) return false;
         if (h.count > books_max or h.text_size > text_file_bytes_max) return false;
+        if (@as(u64, h.count) + h.hidden > books_max) return false;
         return h.local <= h.count and h.downloading <= h.count;
     }
 
@@ -153,6 +174,13 @@ pub const Header = extern struct {
         return std.hash.Wyhash.hash(0x6e66, bytes);
     }
 };
+
+/// The books the library lists, or those hidden from it (model/hidden.zig): each its
+/// own run of ids, so nothing that looks through the books listed meets a hidden one.
+pub const Part = enum { listed, hidden };
+
+/// A run of ids: `len` of them from `first`.
+pub const Ids = struct { first: u32, len: u32 };
 
 /// What an index was built from: when any differs, it's built again.
 pub const Sources = extern struct {
@@ -198,7 +226,7 @@ pub const Index = struct {
     /// The index in `dir` as `header` says it is: for a build, before its header is
     /// written.
     pub fn open_as(dir: []const u8, header: Header) !Index {
-        assert(header.count <= books_max);
+        assert(header.records() <= books_max);
         const records_file = try map_data(dir, "records", header.generation);
         errdefer file.unmap(records_file);
         const text_file = try map_data(dir, "text", header.generation);
@@ -209,11 +237,10 @@ pub const Index = struct {
             .records_file = records_file,
             .text_file = text_file,
         };
-        if (records_file.len != file_head_bytes + @as(u64, header.count) * @sizeOf(Record)) {
-            return error.Damaged;
-        }
+        const records_bytes = @as(u64, header.records()) * @sizeOf(Record);
+        if (records_file.len != file_head_bytes + records_bytes) return error.Damaged;
         if (text_file.len != header.text_size) return error.Damaged;
-        for (0..header.count) |id| try ix.check(@intCast(id));
+        for (0..header.records()) |id| try ix.check(@intCast(id));
         assert(ix.records_file.len >= file_head_bytes);
         return ix;
     }
@@ -241,7 +268,7 @@ pub const Index = struct {
     }
 
     fn record_unchecked(ix: *const Index, id: u32) Record {
-        assert(id < ix.header.count);
+        assert(id < ix.header.records());
         const offset = file_head_bytes + @as(u64, id) * @sizeOf(Record);
         // usize: a slice's index, which the records' size, mapped, fits
         const at: usize = @intCast(offset);
@@ -270,7 +297,7 @@ pub const Index = struct {
         var texts: [8][:0]const u8 = undefined;
         const whole = split_blob(ix.blob(&r), &texts);
         assert(whole); // Checked as opened, and never written since
-        return entry_of(&r, &texts);
+        return ix.entry_of(id, &r, &texts);
     }
 
     /// Book `id` without its texts, all empty: for sorting by an order that reads
@@ -278,7 +305,7 @@ pub const Index = struct {
     pub fn numbers(ix: *const Index, id: u32) catalog.Entry {
         const r = ix.record(id);
         const none: [8][:0]const u8 = @splat("");
-        const e = entry_of(&r, &none);
+        const e = ix.entry_of(id, &r, &none);
         assert(e.title.len == 0);
         return e;
     }
@@ -292,12 +319,27 @@ pub const Index = struct {
         var texts: [8][:0]const u8 = undefined;
         const whole = split_blob(slot.text[0..bytes.len], &texts);
         assert(whole); // Checked as opened, and never written since
-        slot.entry = entry_of(&r, &texts);
+        slot.entry = ix.entry_of(id, &r, &texts);
         slot.id = id;
         assert(slot.holds());
     }
 
-    /// Writes book `id`'s record over the old one, in place: the mapping sees it.
+    /// Book `id`'s entry from its record `r` and texts: hidden when it's one of those.
+    fn entry_of(
+        ix: *const Index,
+        id: u32,
+        r: *const Record,
+        texts: *const [8][:0]const u8,
+    ) catalog.Entry {
+        assert(id < ix.header.records());
+        var e = entry_from(r, texts);
+        e.hidden = id >= ix.header.count;
+        assert(e.hidden == (ix.header.ids(.hidden).first <= id));
+        return e;
+    }
+
+    /// Writes book `id`'s record over the old one, in place: the mapping sees it. Only
+    /// a book listed is written: one hidden is read and let go of, never changed.
     pub fn write_record(ix: *const Index, id: u32, r: *Record) !void {
         assert(id < ix.header.count);
         assert(ix.dir.len > 0);
@@ -381,8 +423,8 @@ fn map_data(dir: []const u8, name: []const u8, generation: u64) ![]const u8 {
     return data;
 }
 
-/// The entry of a book whose record is `r` and texts `texts`.
-fn entry_of(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
+/// The entry of a book whose record is `r` and texts `texts`, not hidden.
+fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
     r.invariants();
     const e: catalog.Entry = .{
         .path = texts[@backingInt(Field.path)],
@@ -549,7 +591,7 @@ test "a book's record and texts read back as the entry they were made from" {
     const r = record_of(&e, 0, len);
     var texts: [8][:0]const u8 = undefined;
     try std.testing.expect(split_blob(bytes[0..len], &texts));
-    const back = entry_of(&r, &texts);
+    const back = entry_from(&r, &texts);
     const info = @typeInfo(catalog.Entry).@"struct";
     inline for (info.field_names, info.field_types) |name, T| {
         if (T == []const u8 or T == [:0]const u8) {
@@ -569,11 +611,11 @@ test "a book's record and texts read back as the entry they were made from" {
     unknown.words_left = null;
     const r_unknown = record_of(&unknown, 0, len);
     try std.testing.expect(r_unknown.sound());
-    try std.testing.expectEqual(@as(?u64, null), entry_of(&r_unknown, &texts).words_left);
+    try std.testing.expectEqual(@as(?u64, null), entry_from(&r_unknown, &texts).words_left);
     var none_left = e;
     none_left.words_left = 0;
     const r_none = record_of(&none_left, 0, len);
-    try std.testing.expectEqual(@as(?u64, 0), entry_of(&r_none, &texts).words_left);
+    try std.testing.expectEqual(@as(?u64, 0), entry_from(&r_none, &texts).words_left);
 }
 
 test "a header that changed after it was sealed doesn't read as whole" {

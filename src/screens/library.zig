@@ -26,6 +26,7 @@ const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
 const actions = @import("book_actions.zig");
+const index = @import("../library/index.zig");
 const Library = books.Library;
 const Picked = books.Library.Picked;
 const load_library = books.load_library;
@@ -50,9 +51,9 @@ comptime {
     assert(search_sheet.top < keyboard.top);
 }
 
-fn logged_hit(x: i32, y: i32, page_index: u32, count: u32, searching: bool) library.Hit {
+fn logged_hit(x: i32, y: i32, page_index: u32, count: u32, headed: bool) library.Hit {
     assert(page_index < library.page_count(count));
-    const h = library.hit(x, y, page_index, count, searching);
+    const h = library.hit(x, y, page_index, count, headed);
     std.debug.print("library tap {s} at {d},{d}\n", .{ @tagName(h), x, y });
     // A book tapped is one of those shown
     if (h == .book) assert(h.book < count);
@@ -72,11 +73,11 @@ fn log_page(shown: []const catalog.Entry, page_index: u32) void {
 
 /// How the search sheet ended: cancelled, searching for what was typed, or a book
 /// opened from its list.
-const SearchEnd = union(enum) { cancel, search, open: u32 }; // A match, by its row
+const SearchEnd = union(enum) { cancel, search, open: u32, hidden }; // A match, by its row
 
 /// The search sheet, its matches listed as they're typed. Ends by cancelling (what was
-/// searched before stays), searching for what's typed (nothing clears the search), or
-/// opening a book from the list.
+/// searched before stays), searching for what's typed (nothing clears the search),
+/// opening a book from the list, or, while nothing's typed, listing the hidden books.
 const LibrarySearch = struct {
     pub const Result = SearchEnd;
     pub const touches = typing.touches;
@@ -106,7 +107,9 @@ const LibrarySearch = struct {
         // What's typed in the field, a space at its end too, so the key shows
         const keys_due = ls.typist.redraw_keys(part == .all);
         const keys: ?keyboard.State = if (keys_due) ls.typist.keys else null;
-        try search_sheet.render(a.ui, page, ls.q.slice(), ls.matches, listed, more, keys);
+        const hidden = if (words.len == 0) ls.lib.hidden_count() else 0;
+        const typed = ls.q.slice();
+        try search_sheet.render(a.ui, page, typed, ls.matches, listed, more, hidden, keys);
         // The keyboard only when its keys changed: otherwise the part above it
         const bottom: u32 = if (keys_due) a.display.screen.height else keyboard.top;
         try a.display.show_band(search_sheet.top, bottom - search_sheet.top);
@@ -116,8 +119,12 @@ const LibrarySearch = struct {
         assert(ls.matches.len <= search_sheet.max_rows);
         // Cancel and the books listed act at once, a letter's accents showing or not
         if (t.y < keyboard.top) {
-            switch (search_sheet.hit(search_sheet.top, t.x, t.y, @intCast(ls.matches.len))) {
+            const listed: u32 = @intCast(ls.matches.len);
+            // Offered while nothing's typed, as drawn
+            const hidden_offered = ls.q.words().len == 0 and ls.lib.hidden_count() > 0;
+            switch (search_sheet.hit(search_sheet.top, t.x, t.y, listed, hidden_offered)) {
                 .cancel => return .close,
+                .hidden => return .{ .done = .hidden },
                 .row => |i| {
                     // A row tapped is one of those listed
                     assert(i < ls.matches.len);
@@ -208,6 +215,9 @@ const Browser = struct {
     filter: catalog.Filter = .all,
     order: catalog.Order = .recent,
     query: search.Query = .{},
+    /// The books hidden from the library show in place of those listed, from the search
+    /// sheet, until its heading's button or a search goes back to them.
+    hidden: bool = false,
     index: u32 = 0, // The page of books shown
     notice: []const u8 = "", // A line for the next drawing only
     /// Set for a download started here, or a sync asked for in the panel: the library is
@@ -425,8 +435,12 @@ const Browser = struct {
     /// The books in order, the one to continue, and those the filter and search let
     /// through, with the page kept in range.
     fn arrange(b: *Browser) void {
+        // The last hidden book shown again, or downloaded: back to the books listed
+        if (b.hidden and b.lib.hidden_count() == 0) b.hidden = false;
+        if (b.hidden) assert(b.query.len == 0); // One or the other in the hero's place
+        const part: index.Part = if (b.hidden) .hidden else .listed;
         // While searching, every match is listed, the hero too
-        b.lib.arrange(b.order, b.filter, b.query.words());
+        b.lib.arrange(part, b.order, b.filter, b.query.words());
         b.index = @min(b.index, library.page_count(b.lib.count()) - 1);
         assert(b.index < library.page_count(b.lib.count()));
         if (b.lib.hero()) |h| assert(h.is_local());
@@ -458,6 +472,7 @@ const Browser = struct {
                 .index = b.index,
                 .filter = b.filter,
                 .query = b.query.words(),
+                .hidden = b.hidden,
                 .notice = b.notice,
                 .now = moment(a),
             },
@@ -543,18 +558,14 @@ const Browser = struct {
     fn on_tap_at(b: *Browser, x: i32, y: i32) !Next {
         assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
         const a = b.a;
-        switch (logged_hit(x, y, b.index, b.lib.count(), b.query.words().len > 0)) {
+        switch (logged_hit(x, y, b.index, b.lib.count(), b.headed())) {
             .none => return .nothing,
             .next => return b.turn(1),
             .prev => return b.turn(-1),
-            .search => {
-                assert(b.query.len <= b.query.buf.len);
-                const sheet = LibrarySearch{ .a = a, .lib = &b.lib, .q = &b.query };
-                b.over = .{ .search = .{ .child = .{ .screen = sheet }, .kept = b.query } };
-                return .{ .open = b.over.search.child.frame() };
-            },
-            .clear_search => {
+            .search => return b.open_search(),
+            .clear_heading => {
                 b.query = .{};
+                b.hidden = false;
                 b.index = 0;
                 return .page;
             },
@@ -595,6 +606,8 @@ const Browser = struct {
                 }
                 if (entry.availability == .downloading) {
                     b.notice = "Still downloading. It will open once it's finished.";
+                } else if (entry.hidden) {
+                    b.notice = "Hidden from this library. Hold it to show it again.";
                 } else {
                     // Grid books have no dots: their actions come from holding them
                     b.notice = "Not on this Kindle yet. Hold it to download it.";
@@ -608,7 +621,7 @@ const Browser = struct {
     fn on_hold(b: *Browser, x: i32, y: i32) !Next {
         assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
         assert(b.over == .none); // In front, taking touches
-        return switch (logged_hit(x, y, b.index, b.lib.count(), b.query.words().len > 0)) {
+        return switch (logged_hit(x, y, b.index, b.lib.count(), b.headed())) {
             .book => |i| b.act_on(b.lib.book(i - library.page_range(b.index, b.lib.count()).first)),
             .hero, .hero_dots => b.act_on(b.lib.hero() orelse return .nothing),
             // Only a book has actions to hold for
@@ -620,10 +633,31 @@ const Browser = struct {
             .battery,
             .search,
             .stats,
-            .clear_search,
+            .clear_heading,
             .tab,
             => .nothing,
         };
+    }
+
+    /// The search sheet, over the books listed: a search finds among them, so the
+    /// hidden books, if they show, give way to them under it.
+    fn open_search(b: *Browser) Next {
+        assert(b.query.len <= b.query.buf.len);
+        assert(b.over == .none);
+        if (b.hidden) {
+            b.hidden = false;
+            b.index = 0;
+            b.arrange();
+        }
+        const sheet = LibrarySearch{ .a = b.a, .lib = &b.lib, .q = &b.query };
+        b.over = .{ .search = .{ .child = .{ .screen = sheet }, .kept = b.query } };
+        return .{ .open = b.over.search.child.frame() };
+    }
+
+    /// Whether the hero's place holds a heading: a search's, or the hidden books'.
+    fn headed(b: *const Browser) bool {
+        if (b.hidden) assert(b.query.len == 0);
+        return b.hidden or b.query.words().len > 0;
     }
 
     /// A page of books on (1) or back (-1), if there is one.
@@ -657,6 +691,13 @@ const Browser = struct {
                 return .nothing;
             },
             .search => {
+                b.index = 0;
+                return .page;
+            },
+            .hidden => {
+                b.query = .{};
+                b.hidden = true;
+                b.filter = .all; // Every one of them, as few as they are
                 b.index = 0;
                 return .page;
             },
@@ -791,6 +832,7 @@ const Browser = struct {
             .other => b.reload(.export_first),
             .not_marked => b.notice = actions.not_marked_notice,
             .not_hidden => b.notice = actions.not_hidden_notice,
+            .not_unhidden => b.notice = actions.not_unhidden_notice,
             .downloading => {
                 // Only a download finishes later, so only it is watched
                 const until = now_us() + download_watch_us;

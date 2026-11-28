@@ -87,7 +87,7 @@ pub const all = places: {
         list = list ++ .{Place{ .name = "toolbar." ++ @tagName(h), .point = point }};
     }
     for ([_]library.Hit{
-        .menu, .battery, .hero, .hero_dots, .search, .stats, .sort, .prev, .next, .clear_search,
+        .menu, .battery, .hero, .hero_dots, .search, .stats, .sort, .prev, .next, .clear_heading,
     }) |h| {
         list = list ++ .{Place{ .name = "library." ++ @tagName(h), .point = library.place(h) }};
     }

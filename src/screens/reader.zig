@@ -485,7 +485,7 @@ pub const Reader = struct {
             .tick => try r.on_tick_any(),
             // The bolt shows in the toolbar, read once it's shown
             .charger => r.status_stale = true,
-            .power, .computer, .stop => return r.finish(.quit),
+            .computer, .stop => return r.finish(.quit),
             .unlock, .drag, .drag_end => {},
             .tap, .hold, .swipe, .pull => {
                 if (try r.on_touch(action)) |outcome| return r.finish(outcome);
@@ -761,7 +761,7 @@ pub const Reader = struct {
                     try r.tap_running(x, @intCast(r.a.display.screen.height / 2), touch);
                 },
                 .pull => {},
-                .drag, .drag_end, .tick, .charger, .lock, .unlock, .power, .computer, .stop => {
+                .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                     unreachable; // `on_touch` brings touches alone
                 },
             }
@@ -775,7 +775,7 @@ pub const Reader = struct {
                 const page = try r.s.lend_current();
                 r.open_child(.{ .panel = .{ .screen = panel.open(r.a, page) } });
             },
-            .drag, .drag_end, .tick, .charger, .lock, .unlock, .power, .computer, .stop => {
+            .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                 unreachable; // `on_touch` brings touches alone
             },
         }
@@ -1013,7 +1013,7 @@ pub const Reader = struct {
         const t = switch (action) {
             .tap => |t| t,
             .hold, .swipe, .pull => return null,
-            .drag, .drag_end, .tick, .charger, .lock, .unlock, .power, .computer, .stop => {
+            .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                 unreachable; // `on_touch` brings touches alone
             },
         };
@@ -1099,7 +1099,7 @@ pub const Reader = struct {
         const t = switch (action) {
             .tap => |t| t,
             .hold, .swipe, .pull => return null,
-            .drag, .drag_end, .tick, .charger, .lock, .unlock, .power, .computer, .stop => {
+            .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                 unreachable; // `on_touch` brings touches alone
             },
         };
@@ -1140,7 +1140,7 @@ pub const Reader = struct {
         const t = switch (action) {
             .tap => |t| t,
             .hold, .swipe, .pull => return null,
-            .drag, .drag_end, .tick, .charger, .lock, .unlock, .power, .computer, .stop => {
+            .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                 unreachable; // `on_touch` brings touches alone
             },
         };

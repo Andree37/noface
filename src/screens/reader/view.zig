@@ -83,7 +83,7 @@ pub fn needs_all_pages(
         // Locking, waking and leaving don't count pages, and must not wait for them;
         // nor does holding a word, which looks it up on the page on screen, the
         // charger's bolt, or the quick panel, which only covers the page
-        .lock, .unlock, .power, .computer, .stop, .hold, .charger, .pull => false,
+        .lock, .unlock, .computer, .stop, .hold, .charger, .pull => false,
     };
 }
 

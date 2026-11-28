@@ -262,6 +262,112 @@ pub const recorded_breaks: Breaks = breaks: {
 /// <name>.pgm, to make new reference images, instead of comparing.
 pub var write_snapshots: ?[]const u8 = null;
 
+/// Every command each scenario asked of the pretend Kindle, as recorded for this Kindle:
+/// a "## <scenario>" line, then each run's commands after a "-- run" line. A scenario's
+/// commands that differ from these fail it, so a change to what noface asks of the
+/// Kindle is always seen, and named in the commit that makes it.
+const recorded_calls = if (with_snapshots) @embedFile(recorded_dir ++ "calls.txt") else "";
+
+/// The commands of the scenario under way, every run of it (`calls_keep`), on the
+/// harness's own memory.
+var calls_now: std.ArrayList(u8) = .empty;
+var calls_overflow: bool = false;
+/// What NOFACE_WRITE_SNAPSHOTS writes as calls.txt: every scenario's, in order.
+var calls_written: std.ArrayList(u8) = .empty;
+
+/// A run's commands, kept as it ends.
+fn calls_keep(fake: *const FakeKindle) void {
+    if (fake.calls_overflow) calls_overflow = true;
+    if (calls_now.items.len + fake.calls.items.len > FakeKindle.calls_bytes_max) {
+        calls_overflow = true;
+    }
+    if (calls_overflow) return;
+    const alloc = std.heap.smp_allocator;
+    calls_now.appendSlice(alloc, "-- run\n") catch {
+        calls_overflow = true;
+    };
+    calls_now.appendSlice(alloc, fake.calls.items) catch {
+        calls_overflow = true;
+    };
+}
+
+/// A scenario starts: none of its commands kept yet.
+pub fn calls_begin() void {
+    calls_now.clearRetainingCapacity();
+    calls_overflow = false;
+    assert(calls_now.items.len == 0);
+}
+
+/// Whether the commands scenario `name` asked are those recorded for it; while writing
+/// snapshots, they're kept to write instead (`calls_write`). The self-test on the Kindle
+/// carries none, and compares none.
+pub fn calls_end(name: []const u8) bool {
+    assert(name.len > 0);
+    if (calls_overflow) {
+        std.debug.print("    more commands than a transcript holds\n", .{});
+        return false;
+    }
+    if (write_snapshots != null) {
+        const alloc = std.heap.smp_allocator;
+        calls_written.print(alloc, "## {s}\n{s}", .{ name, calls_now.items }) catch return false;
+        return true;
+    }
+    if (!with_snapshots) return true;
+    const recorded = calls_section(recorded_calls, name) orelse {
+        std.debug.print("    no commands recorded for it in calls.txt\n", .{});
+        return false;
+    };
+    return calls_same(recorded, calls_now.items);
+}
+
+/// The commands recorded for scenario `name` in `all`, or null for none.
+fn calls_section(all: []const u8, name: []const u8) ?[]const u8 {
+    assert(name.len > 0);
+    // "\n## <name>\n": a whole heading line, never the start of a longer name's
+    var heading_buffer: [512]u8 = undefined;
+    const line = std.fmt.bufPrint(&heading_buffer, "\n## {s}\n", .{name}) catch return null;
+    const heading = line[1..];
+    const start = if (std.mem.startsWith(u8, all, heading))
+        0
+    else if (std.mem.indexOf(u8, all, line)) |at| at + 1 else return null;
+    const body = all[start + heading.len ..];
+    // Up to the next heading's line, which may come straight after: none run
+    const end = if (std.mem.startsWith(u8, body, "## "))
+        0
+    else if (std.mem.indexOf(u8, body, "\n## ")) |at| at + 1 else body.len;
+    const section = body[0..end];
+    assert(section.len <= all.len);
+    return section;
+}
+
+/// Whether the commands run match those recorded, the first that differs said if not.
+fn calls_same(recorded: []const u8, now: []const u8) bool {
+    if (std.mem.eql(u8, recorded, now)) return true;
+    var want = std.mem.splitScalar(u8, recorded, '\n');
+    var got = std.mem.splitScalar(u8, now, '\n');
+    var line: u32 = 1;
+    // Bounded: each pass takes a line of one of them, and they're finite
+    while (line <= recorded.len + now.len + 1) : (line += 1) {
+        const w = want.next() orelse "(end)";
+        const g = got.next() orelse "(end)";
+        if (std.mem.eql(u8, w, g)) continue;
+        const said = "    command {d} differs from calls.txt\n      was {s}\n      now {s}\n";
+        std.debug.print(said, .{ line, w, g });
+        return false;
+    }
+    return false;
+}
+
+/// Writes every scenario's commands, kept as they ran, as <dir>/calls.txt.
+pub fn calls_write() void {
+    const dir = write_snapshots orelse return;
+    var path_buffer: [512]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&path_buffer, "{s}/calls.txt", .{dir}, 0) catch return;
+    if (!file.write_small(path, calls_written.items)) {
+        std.debug.print("calls.txt not written to {s}\n", .{dir});
+    }
+}
+
 pub fn reference_image(comptime name: []const u8) []const u8 {
     if (!with_snapshots) return "";
     return @embedFile(recorded_dir ++ name ++ ".png");
@@ -448,8 +554,10 @@ pub fn play_on(kindle: Kindle, steps: []const Step) !Outcome {
     // Nothing reaches the real Kindle: its tools are answered by a pretend one, and
     // the Wi-Fi saver's note goes in this folder
     var fake = try play_on_fake(harness, kindle);
+    fake.run_dir = dir;
     fake.install();
     defer fake.release();
+    defer calls_keep(&fake);
     try wifi_saver.use_data_dir(dir);
     defer wifi_saver.use_default();
 

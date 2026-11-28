@@ -70,13 +70,21 @@ fn run_scenarios() u32 {
     var failed: u32 = 0;
     for (scenarios) |s| {
         const t0 = real_ms();
+        harness.calls_begin();
         if (s.run()) {
-            std.debug.print("ok    {s} ({d} ms)\n", .{ s.name, real_ms() - t0 });
+            // What it asked of the Kindle, as well as what it did
+            if (harness.calls_end(s.name)) {
+                std.debug.print("ok    {s} ({d} ms)\n", .{ s.name, real_ms() - t0 });
+            } else {
+                failed += 1;
+                std.debug.print("FAIL  {s}: CallsDiffer\n", .{s.name});
+            }
         } else |err| {
             failed += 1;
             std.debug.print("FAIL  {s}: {s}\n", .{ s.name, @errorName(err) });
         }
     }
+    harness.calls_write();
     assert(failed <= scenarios.len);
     const passed = scenarios.len - failed;
     std.debug.print("{d} of {d} scenarios passed\n", .{ passed, scenarios.len });

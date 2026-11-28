@@ -23,7 +23,7 @@ const Display = display_mod.Display;
 const Regions = @import("regions.zig").Regions;
 const Languages = @import("languages.zig").Languages;
 const clock = @import("sys/clock.zig");
-const jpegxr = @import("kindle/jpegxr.zig");
+const formats = @import("formats.zig");
 const quick_model = @import("model/quick.zig");
 const text = @import("layout/text.zig");
 const journal_model = @import("model/journal.zig");
@@ -200,8 +200,8 @@ pub const App = struct {
         assert(a.layout.images.?.ctx == ctx);
         const ready = a.pictures.get(image.data.ptr, w, h) orelse blk: {
             var made: ?[]u8 = null;
-            if (image.inflate_to == null and jpegxr.is_jpeg_xr(image.data)) {
-                made = prepared_jpeg_xr(a.alloc, image.data, w, h);
+            if (image.inflate_to == null and formats.device_picture(image.data)) {
+                made = prepared_device_picture(a.alloc, image.data, w, h);
             } else {
                 const encoded: cover.Encoded =
                     .{ .bytes = image.data, .inflate_to = image.inflate_to };
@@ -220,11 +220,12 @@ pub const App = struct {
         cover.blit(page_buf, ready, x, y, w, h);
     }
 
-    fn prepared_jpeg_xr(alloc: std.mem.Allocator, data: []const u8, w: u32, h: u32) ?[]u8 {
-        assert(jpegxr.is_jpeg_xr(data)); // Only called for JPEG XR, by draw_image
+    fn prepared_device_picture(alloc: std.mem.Allocator, data: []const u8, w: u32, h: u32) ?[]u8 {
+        assert(formats.device_picture(data)); // Only called for one, by draw_image
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
-        const gray = jpegxr.decode_jpeg_xr(arena.allocator(), data, w, h) orelse return null;
+        const gray = formats.decode_device_picture(arena.allocator(), data, w, h) orelse
+            return null;
         const pixels = cover.prepare(alloc, gray.pixels, gray.width, gray.height, w, h);
         if (pixels) |p| assert(p.len == @as(u64, w) * h);
         return pixels;

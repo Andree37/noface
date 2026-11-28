@@ -7,8 +7,7 @@ const assert = std.debug.assert;
 const app = @import("../../app.zig");
 const book_model = @import("../../model/book.zig");
 const catalog = @import("../../model/catalog.zig");
-const epub = @import("../../epub/epub.zig");
-const kfx = @import("../../kindle/kfx.zig");
+const formats = @import("../../formats.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const state = @import("../../sys/state.zig");
 const file = @import("../../sys/file.zig");
@@ -24,13 +23,10 @@ const outside_model = @import("../../model/place.zig");
 pub fn parse(
     a: *app.App,
     alloc: std.mem.Allocator,
-    entry: *const catalog.Entry,
     data: []const u8,
 ) !struct { book: book_model.Book, lang: ?hyphen.Lang } {
-    const book = if (entry.is_epub())
-        try epub.parse(alloc, &a.regions.scratch, data)
-    else
-        try kfx.parse(alloc, data);
+    // By what its first bytes say it is, whatever its name
+    const book = try formats.parse(alloc, &a.regions.scratch, data);
     // Positions are u32: a book's paragraphs fit its memory budget, far below that
     assert(book.paragraphs.len <= std.math.maxInt(u32));
     // Both parsers point the contents inside the book, as Go To relies on

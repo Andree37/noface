@@ -144,7 +144,7 @@ fn open_book(r: *Reader) !void {
     const entry = r.entry;
     const t0 = now_us();
     r.data = try file.map(entry.path);
-    const parsed = try book_open.parse(a, r.alloc, entry, r.data);
+    const parsed = try book_open.parse(a, r.alloc, r.data);
     const book = parsed.book;
     // Laid out with the book's language's hyphenation, made once for the App and kept
     // for the next book of that language, but the open book's to lay out with

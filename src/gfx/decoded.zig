@@ -1,13 +1,10 @@
 //! What the picture decoders hand back: one gray byte per pixel, row after row.
 const std = @import("std");
 const assert = std.debug.assert;
+const gray = @import("../base/gray.zig");
 
 /// A decoded picture. The pixels belong to the allocator the decoder was given.
-pub const Gray = struct {
-    pixels: []u8,
-    width: u32,
-    height: u32,
-};
+pub const Gray = gray.Gray;
 
 /// The longest side a decoder accepts: stb_image's limit, kept so that the same
 /// pictures open as before.

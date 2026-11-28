@@ -9,7 +9,7 @@ const memory = @import("../../base/memory.zig");
 const image = @import("../../gfx/image.zig");
 const device = @import("../../model/device.zig");
 const Page = @import("../../gfx/page.zig").Page;
-const jpegxr = @import("../../kindle/jpegxr.zig");
+const formats = @import("../../formats.zig");
 const touch_zones = @import("../../input/touch.zig");
 const draw = @import("../../ui/draw.zig");
 const style = @import("../../ui/style.zig");
@@ -79,13 +79,13 @@ fn decodable(width: u64, height: u64) bool {
 
 fn decode(alloc: std.mem.Allocator, img: book_model.Image) ?image.Gray {
     if (!decodable(img.width, img.height)) return null;
-    const g: image.Gray = if (jpegxr.is_jpeg_xr(img.data)) blk: {
-        const x = jpegxr.decode_jpeg_xr(alloc, img.data, img.width, img.height) orelse return null;
-        break :blk .{ .pixels = x.pixels, .width = x.width, .height = x.height };
-    } else image.decode_gray_from(alloc, .{
-        .bytes = img.data,
-        .inflate_to = img.inflate_to,
-    }, pixels_max) orelse return null;
+    const g: image.Gray = if (formats.device_picture(img.data))
+        formats.decode_device_picture(alloc, img.data, img.width, img.height) orelse return null
+    else
+        image.decode_gray_from(alloc, .{
+            .bytes = img.data,
+            .inflate_to = img.inflate_to,
+        }, pixels_max) orelse return null;
     if (!decodable(g.width, g.height)) return null;
     return g;
 }

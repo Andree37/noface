@@ -92,6 +92,9 @@ test {
     _ = @import("sys/paths.zig");
     _ = @import("model/wifi_pause.zig");
     _ = @import("platform/conforms.zig");
+    _ = @import("formats.zig");
+    _ = @import("epub/format.zig");
+    _ = @import("kindle/kfx_format.zig");
     _ = @import("epd/screen.zig");
     _ = @import("panels/kindle_hwtcon.zig");
     _ = @import("kindle/doctor.zig");

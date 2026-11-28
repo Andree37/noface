@@ -1,0 +1,83 @@
+//! The book formats noface opens, the covers it finds inside books, and the pictures it
+//! decodes beyond its own JPEG and PNG: EPUB on every device, then each of the device
+//! family's own (platform.zig `books`), walked as tables. Nothing here names a format
+//! of one device's: a book is opened by what its first bytes say it is.
+const std = @import("std");
+const assert = std.debug.assert;
+const memory = @import("base/memory.zig");
+const gray = @import("base/gray.zig");
+const book = @import("model/book.zig");
+const epub_format = @import("epub/format.zig");
+const platform = @import("platform.zig");
+
+const natives = platform.books.natives;
+
+/// What opening a book can fail with: any format's own, or none taking it.
+pub const ParseError = error{UnknownFormat} || epub_format.ParseError || natives_errors: {
+    var all: type = error{};
+    for (natives) |F| all = all || F.ParseError;
+    break :natives_errors all;
+};
+
+/// The book in `data`, read by the format its first bytes say it is.
+pub fn parse(
+    alloc: std.mem.Allocator,
+    scratch: *memory.Region,
+    data: []const u8,
+) ParseError!book.Book {
+    assert(scratch.kind == .bump); // What a format reads parts through, then lets go
+    if (epub_format.sniff(data)) return epub_format.parse(alloc, scratch, data);
+    inline for (natives) |F| {
+        if (F.sniff(data)) return F.parse(alloc, scratch, data);
+    }
+    assert(!epub_format.sniff(data)); // Taken by none, EPUB the first asked
+    return error.UnknownFormat;
+}
+
+/// A book's own cover, inside `data`, from the first of the device's covers that finds
+/// one; null for none.
+pub fn cover(data: []const u8) ?[]const u8 {
+    inline for (platform.books.covers) |C| {
+        if (C.cover(data)) |picture| {
+            assert(picture.len > 0);
+            assert(picture.len <= data.len);
+            return picture;
+        }
+    }
+    return null;
+}
+
+/// Whether one of the device's own picture decoders takes `data`.
+pub fn device_picture(data: []const u8) bool {
+    inline for (platform.books.pictures) |P| {
+        if (P.is_mine(data)) return true;
+    }
+    return false;
+}
+
+/// The picture in `data` decoded by the device's own decoder that takes it, at exactly
+/// `width` x `height`, its pixels in `alloc`, which frees all at once (the decoder's
+/// pixels may sit inside a block of its own); null when none takes it or it fails.
+pub fn decode_device_picture(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    width: u32,
+    height: u32,
+) ?gray.Gray {
+    assert(width > 0);
+    assert(height > 0);
+    inline for (platform.books.pictures) |P| {
+        if (P.is_mine(data)) return P.decode_at(alloc, data, width, height);
+    }
+    return null;
+}
+
+test "a file of no format noface knows is refused as such" {
+    var bytes: [16]u8 = @splat(0);
+    var region = try memory.Region.reserve("test", .bump, 1 << 20);
+    defer region.release();
+    const refused = parse(std.testing.allocator, &region, &bytes);
+    try std.testing.expectError(error.UnknownFormat, refused);
+    try std.testing.expect(cover(&bytes) == null);
+    try std.testing.expect(!device_picture(&bytes));
+}

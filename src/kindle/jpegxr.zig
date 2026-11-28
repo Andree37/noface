@@ -1,6 +1,7 @@
 //! Pictures in JPEG XR, decoded by the Kindle's own library through the jxr2pgm helper.
 const std = @import("std");
 const assert = std.debug.assert;
+const gray_picture = @import("../base/gray.zig");
 const paths = @import("paths.zig");
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
@@ -28,7 +29,11 @@ pub fn is_jpeg_xr(data: []const u8) bool {
     return std.mem.eql(u8, data[0..jpeg_xr_magic.len], jpeg_xr_magic);
 }
 
-pub const Gray = struct { pixels: []u8, width: u32, height: u32 };
+pub const Gray = gray_picture.Gray;
+
+/// As platform/contracts.zig `Picture` names them.
+pub const is_mine = is_jpeg_xr;
+pub const decode_at = decode_jpeg_xr;
 
 /// Decodes a JPEG XR picture with the Kindle's own decoder, through the helper,
 /// which scales it to exactly `width` x `height`: the size it will be drawn. The pixels

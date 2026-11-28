@@ -5,7 +5,7 @@ const catalog = @import("../model/catalog.zig");
 const os = @import("../sys/os.zig");
 const cover = @import("../gfx/image.zig");
 const file = @import("../sys/file.zig");
-const kfx = @import("../kindle/kfx.zig");
+const formats = @import("../formats.zig");
 const now_us = os.now_us;
 const app = @import("../app.zig");
 const picture = @import("../epub/picture.zig");
@@ -268,7 +268,7 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
         const book: ?[]const u8 = file.map(e.path) catch null;
         defer if (book) |data| file.unmap(data);
         if (book) |data| {
-            if (kfx.cover_image(data)) |jpeg| {
+            if (formats.cover(data)) |jpeg| {
                 if (thumbnail == null or same_shape(jpeg, thumbnail.?)) {
                     const drawn = cover.fill_screen(a.alloc, jpeg, target, width, height, stride);
                     if (drawn) return true;

@@ -11,6 +11,8 @@ const epd = @import("../epd/screen.zig");
 const input = @import("../input/input.zig");
 const inputs = @import("../sys/inputs.zig");
 const linux = @import("../sys/calls.zig");
+const memory = @import("../base/memory.zig");
+const gray = @import("../base/gray.zig");
 
 /// A book's reading place as the device keeps it. `Book` is the family's own name for a
 /// book, copied as it opens. Places are in noface's own numbering, but for `position`
@@ -48,6 +50,7 @@ pub fn reading_place_invariants(comptime M: type) void {
 /// which waveform does each refresh is its own.
 pub fn Panel(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
+    comptime assert(M.marker_first > 0); // A marker the driver keeps for none is never sent
     return struct {
         pub const marker_first = u32;
         pub const accepts = fn ([]const u8) bool;
@@ -86,4 +89,37 @@ pub fn events_invariants(comptime M: type) void {
         assert(M.slots >= 1);
         if (M.lock_repaints.count > 0) assert(M.lock_repaints.gap_us > 0);
     }
+}
+
+/// A book format: whether a file's first bytes are its, and the book read from them,
+/// with its own errors. `scratch` is a bump region a format may read parts through.
+pub fn Format(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    comptime assert(@typeInfo(M.ParseError) == .error_set);
+    return struct {
+        pub const sniff = fn ([]const u8) bool;
+        pub const parse = fn (
+            std.mem.Allocator,
+            *memory.Region,
+            []const u8,
+        ) M.ParseError!book_model.Book;
+    };
+}
+
+/// Where a book's own cover is: a picture inside the book's bytes, never a copy.
+pub fn Cover(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const cover = fn ([]const u8) ?[]const u8;
+    };
+}
+
+/// A picture decoder besides noface's own: whether it takes a picture, and the picture
+/// decoded at exactly the size asked, in an allocator that frees all at once.
+pub fn Picture(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const is_mine = fn ([]const u8) bool;
+        pub const decode_at = fn (std.mem.Allocator, []const u8, u32, u32) ?gray.Gray;
+    };
 }

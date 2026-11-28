@@ -122,11 +122,12 @@ fn autostart(envp: [*:null]const ?[*:0]const u8) void {
     // Airplane mode noface turned on for reading, left on by a hard restart mid-book:
     // undo it now, at boot, before the reader can make airplane mode their own choice.
     // In the background, as the connection manager may not be up yet.
-    if (wifi_saver.marked()) {
+    const wifi_note = wifi_saver.NotePath.readers();
+    if (wifi_saver.marked(&wifi_note)) {
         const side = service.detach("/dev/null") catch .parent; // Not forked: tried next start
         if (side == .child) {
             os.sleep_ms(boot_wifi_wait_ms);
-            wifi_saver.restore();
+            wifi_saver.restore(&wifi_note);
             std.process.exit(0);
         }
     }

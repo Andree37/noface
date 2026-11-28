@@ -341,7 +341,7 @@ const Browser = struct {
     fn finish_leaving(b: *Browser) void {
         const leaving = b.leaving orelse return;
         b.leaving = null;
-        leaving.finish();
+        leaving.finish(&b.a.wifi_note);
         assert(b.leaving == null);
     }
 

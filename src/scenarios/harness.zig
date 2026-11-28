@@ -30,7 +30,6 @@ const style = @import("../ui/style.zig");
 const toolbar = @import("../ui/toolbar.zig");
 const dictionary = @import("../model/dictionary.zig");
 const FakeKindle = @import("../testing/fake_kindle.zig").FakeKindle;
-const wifi_saver = @import("../kindle/wifi_saver.zig");
 const setup = @import("../setup.zig");
 const linux = @import("../sys/calls.zig");
 const book_model = @import("../model/book.zig");
@@ -558,8 +557,6 @@ pub fn play_on(kindle: Kindle, steps: []const Step) !Outcome {
     fake.install();
     defer fake.release();
     defer calls_keep(&fake);
-    try wifi_saver.use_data_dir(dir);
-    defer wifi_saver.use_default();
 
     const devices = try play_on_devices(harness, steps, &fake);
 
@@ -1102,7 +1099,7 @@ pub fn play_on_outcome(
         .saved_settings = a.user.saved_settings(),
         .airplane_asked_on = ran.fake.was_set(wifi_key ++ " 0"),
         .airplane_at_end = std.mem.eql(u8, ran.fake.get(wifi_key), "0"),
-        .wifi_note_left = file.read_system(wifi_saver.note_path(), &note_buf).len > 0,
+        .wifi_note_left = file.read_system(a.wifi_note.path(), &note_buf).len > 0,
     };
 }
 

@@ -29,7 +29,7 @@ comptime {
 /// panel only if something changed.
 fn refresh_status(a: *app.App, background: display.Backdrop) !void {
     var fresh = lipc.read(a.quick);
-    fresh.wifi_paused = paused_by_noface(fresh.airplane);
+    fresh.wifi_paused = paused_by_noface(fresh.airplane, &a.wifi_note);
     // Asked only while connected: off, or with wifid not answering (its state read
     // timed out), there's no name, and no second wait for one
     fresh.network_len = 0;
@@ -211,14 +211,14 @@ fn panel_control_shortcut(a: *app.App, choice: menu.Hit) !void {
     switch (choice) {
         .airplane, .wifi => {
             // The reader's choice now: noface neither undoes nor redoes it
-            wifi_saver.forget();
+            wifi_saver.forget(&a.wifi_note);
             a.wifi_pause.reader_took_charge();
             lipc.set_airplane(a.quick.airplane);
         },
         .bluetooth => lipc.set_bluetooth(a.quick.bluetooth),
         .sync => {
             // Paused while reading: syncing needs it, for the rest of the book
-            wifi_saver.restore();
+            wifi_saver.restore(&a.wifi_note);
             a.wifi_pause.reader_took_charge();
             lipc.sync_now();
         },
@@ -246,7 +246,7 @@ fn panel_control_shortcut(a: *app.App, choice: menu.Hit) !void {
             try redraw_tile(a, .bluetooth);
         }
     }
-    if (choice == .sync and a.quick.airplane and wifi_saver.airplane() == .off) {
+    if (choice == .sync and a.quick.airplane and wifi_saver.airplane(&a.wifi_note) == .off) {
         // The tiles said airplane mode on, or Wi-Fi paused: show it on now
         a.quick.airplane = false;
         a.quick.wifi_paused = false;
@@ -325,14 +325,14 @@ fn redraw_tile(a: *app.App, tile: menu.Hit) !void {
 /// The quick panel, to open over the library or a book drawn in `background`.
 pub fn open(a: *app.App, background: display.Backdrop) Panel {
     assert(background.holds(&a.display));
-    a.quick.wifi_paused = paused_by_noface(a.quick.airplane);
+    a.quick.wifi_paused = paused_by_noface(a.quick.airplane, &a.wifi_note);
     return .{ .a = a, .background = background };
 }
 
 /// Whether airplane mode, `on` as last read, is noface's own pause while reading: its
 /// note says so (kindle/wifi_saver.zig).
-fn paused_by_noface(on: bool) bool {
-    return on and wifi_saver.marked();
+fn paused_by_noface(on: bool, note: *const wifi_saver.NotePath) bool {
+    return on and wifi_saver.marked(note);
 }
 
 /// Whether `choice` is one of the radio's two tiles: Wi-Fi, or airplane mode, its other

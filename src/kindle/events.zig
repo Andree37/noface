@@ -9,6 +9,7 @@ const assert = std.debug.assert;
 const input = @import("../input/input.zig");
 const inputs = @import("../sys/inputs.zig");
 const evdev = @import("../sys/evdev.zig");
+const device = @import("../model/device.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const devices = @import("devices.zig");
 const lipc = @import("lipc.zig");
@@ -75,7 +76,7 @@ pub const find_inputs = devices.find_inputs;
 
 /// The touch panel's device file, as found, or the Paperwhite's when none is.
 pub fn touch_path(buffer: *inputs.InputPath, found: inputs.Found) [:0]const u8 {
-    const path = inputs.input_path(buffer, found.touch, evdev.touch_device);
+    const path = inputs.input_path(buffer, found.touch, device.input_fallback(device.target).touch);
     assert(path.len > 0);
     return path;
 }
@@ -85,7 +86,8 @@ pub const OpenError = error{InputOpen};
 /// The power key opened (as found, or the Paperwhite's), and the watchers started.
 pub fn open(found: inputs.Found) OpenError!Sources {
     var buffer: inputs.InputPath = undefined;
-    const path = inputs.input_path(&buffer, found.power, evdev.power_device);
+    const fallback = device.input_fallback(device.target).power;
+    const path = inputs.input_path(&buffer, found.power, fallback);
     std.debug.print("input: power {s}\n", .{path});
     var s: Sources = .{ .power = try evdev.open_input(path) };
     assert(s.power >= 0);

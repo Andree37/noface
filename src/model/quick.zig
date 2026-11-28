@@ -1,10 +1,12 @@
 //! What the quick panel and status bar show: light, warmth, wireless, Bluetooth, battery, time.
 const std = @import("std");
 const assert = std.debug.assert;
+const device = @import("device.zig");
 
-pub const max_brightness = 24;
+/// The highest levels of this model's lights (model/device.zig).
+pub const max_brightness = device.light_levels(device.target).brightness_max;
 
-pub const max_warmth = 24;
+pub const max_warmth = device.light_levels(device.target).warmth_max;
 
 /// The battery's level when full, in percent.
 pub const battery_full = 100;

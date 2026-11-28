@@ -2,7 +2,7 @@
 //! adds that isn't the button, and its touch panel's file when none is found.
 const std = @import("std");
 const assert = std.debug.assert;
-const evdev = @import("../sys/evdev.zig");
+const device = @import("../model/device.zig");
 const inputs = @import("../sys/inputs.zig");
 
 pub const Found = inputs.Found;
@@ -27,5 +27,5 @@ pub fn find_inputs() Found {
 /// The touch panel's device file, as found (`find_inputs`), or the Paperwhite's when
 /// none is: what the app reads, and the test tools on the Kindle press.
 pub fn touch_path(buffer: *InputPath) [:0]const u8 {
-    return input_path(buffer, find_inputs().touch, evdev.touch_device);
+    return input_path(buffer, find_inputs().touch, device.input_fallback(device.target).touch);
 }

@@ -66,6 +66,7 @@ pub fn name(model: Model) []const u8 {
         .basic_10 => "Kindle (10th generation)",
     };
     assert(result.len > 0);
+    assert(std.mem.startsWith(u8, result, "Kindle")); // Every model noface knows
     return result;
 }
 
@@ -84,6 +85,50 @@ pub fn screen(model: Model) Screen {
     assert(s.width_px < s.height_px); // Held upright
     assert(s.dpi > 0);
     return s;
+}
+
+/// The most memory noface may take on a model: what it has free beside the device's own
+/// software. Every region noface uses at once fits in it (setup.zig).
+pub fn bytes_free_max(model: Model) u64 {
+    const bytes: u64 = switch (model) {
+        // About 480 MB free beside Amazon's services, on each Kindle
+        .paperwhite_12, .basic_11, .scribe, .basic_10 => 480 << 20,
+    };
+    assert(bytes > 0);
+    assert(bytes < 1 << 32); // A 32-bit device's, every one noface knows
+    return bytes;
+}
+
+/// A model's touch panel and power button, as files, for when looking for them by
+/// what they report finds none.
+pub const InputFallback = struct { touch: [:0]const u8, power: [:0]const u8 };
+
+pub fn input_fallback(model: Model) InputFallback {
+    const fallback: InputFallback = switch (model) {
+        // The Paperwhite 12th gen's: no Kindle has needed them yet
+        .paperwhite_12, .basic_11, .scribe, .basic_10 => .{
+            .touch = "/dev/input/event1",
+            .power = "/dev/input/event0",
+        },
+    };
+    assert(!std.mem.eql(u8, fallback.touch, fallback.power)); // Two devices
+    assert(fallback.touch[0] == '/'); // A device's own file, never relative
+    return fallback;
+}
+
+/// The highest level each of a model's lights is set to.
+pub const LightLevels = struct { brightness_max: u32, warmth_max: u32 };
+
+pub fn light_levels(model: Model) LightLevels {
+    const levels: LightLevels = switch (model) {
+        .paperwhite_12, .basic_11, .scribe, .basic_10 => .{
+            .brightness_max = 24,
+            .warmth_max = 24,
+        },
+    };
+    assert(levels.brightness_max > 0);
+    assert(levels.warmth_max > 0); // Every model's panel offers both sliders today
+    return levels;
 }
 
 /// The Kindle this build runs on, if its display driver reports that screen's size;

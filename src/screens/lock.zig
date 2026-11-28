@@ -13,17 +13,12 @@ const lock_ui = @import("../ui/lock.zig");
 const screen = @import("screen.zig");
 const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
-
-const lock_redraw_us = 1500 * std.time.us_per_ms;
-
-const lock_redraws = 2;
+const LockRepaints = @import("../input/input.zig").LockRepaints;
 
 /// Pictures of the same proportions, within this many percent, count as one shape.
 const shape_tolerance_percent = 4;
 
 comptime {
-    assert(lock_redraws > 0);
-    assert(lock_redraw_us > 0);
     assert(shape_tolerance_percent < 100);
 }
 
@@ -41,7 +36,13 @@ pub fn make(a: *app.App, entry: ?*const catalog.Entry, options: Options) Lock {
     assert(a.lock_kept.saved.len == a.display.screen.pixels.len);
     assert(a.lock_kept.cover.len == a.display.screen.pixels.len);
     // Touches are taken as they were, though none counts while it's up
-    return .{ .a = a, .entry = entry, .options = options, .modes = a.input.modes() };
+    return .{
+        .a = a,
+        .entry = entry,
+        .options = options,
+        .modes = a.input.modes(),
+        .repaints = @TypeOf(a.input.*).lock_repaints,
+    };
 }
 
 pub const Lock = struct {
@@ -52,6 +53,9 @@ pub const Lock = struct {
     entry: ?*const catalog.Entry,
     options: Options,
     modes: input_modes.Modes,
+    /// How many times, and how far apart, the cover is drawn again over what the
+    /// device's own software paints as it locks: the device's (`Input.lock_repaints`).
+    repaints: LockRepaints,
     redraws: u32 = 0,
 
     /// Drawn once, as it opens; repainted on ticks after.
@@ -73,24 +77,27 @@ pub const Lock = struct {
         };
     }
 
-    /// Stock paints its own lock screen just after this, so it ticks a few times to
-    /// draw over it again. Asleep: the input sleeps too, between events.
+    /// The device's software may paint its own lock screen just after this, so it ticks
+    /// as often as the device says to draw over it again. Asleep: the input sleeps too,
+    /// between events.
     pub fn setting(l: *const Lock) input_modes.Scope {
-        assert(l.redraws <= lock_redraws);
-        const tick_us: ?u64 = if (l.redraws < lock_redraws) lock_redraw_us else null;
+        assert(l.redraws <= l.repaints.count);
+        if (l.repaints.count > 0) assert(l.repaints.gap_us > 0);
+        const more = l.redraws < l.repaints.count;
+        const tick_us: ?u64 = if (more) l.repaints.gap_us else null;
         return .{ .modes = l.modes, .tick_us = tick_us, .locked = true };
     }
 
     pub fn on_tick(l: *Lock) !screen.Step(void) {
-        assert(l.redraws < lock_redraws); // No more ticks after the last redraw
+        assert(l.redraws < l.repaints.count); // No more ticks after the last redraw
         l.repaint();
-        assert(l.redraws <= lock_redraws);
+        assert(l.redraws <= l.repaints.count);
         return .stay;
     }
 
     /// The cover again, if stock painted over it.
     fn repaint(l: *Lock) void {
-        assert(l.redraws < lock_redraws);
+        assert(l.redraws < l.repaints.count);
         l.redraws += 1;
         const a = l.a;
         // Only when stock painted over it, and only the pixels it changed.
@@ -100,12 +107,12 @@ pub const Lock = struct {
                 std.debug.print("lock cover not repainted: {s}\n", .{@errorName(err)});
             };
         }
-        assert(l.redraws <= lock_redraws);
+        assert(l.redraws <= l.repaints.count);
     }
 
     /// Waking: the screen from before back, unless the caller redraws it anyway.
     pub fn on_action(l: *Lock, action: input_mod.Action) !screen.Step(void) {
-        assert(l.a.input.locked);
+        assert(l.a.input.panel.locked);
         if (action != .unlock) return .stay; // Touches and the rest, while asleep
         l.wake();
         assert(action == .unlock);
@@ -113,8 +120,8 @@ pub const Lock = struct {
     }
 
     fn wake(l: *Lock) void {
-        assert(l.a.input.locked);
-        l.a.input.last_input = now_us();
+        assert(l.a.input.panel.locked);
+        l.a.input.panel.last_input = now_us();
         if (l.options.restore) {
             const screen_now = l.a.display.screen;
             @memcpy(screen_now.pixels, l.a.lock_kept.saved);
@@ -127,12 +134,12 @@ pub const Lock = struct {
                 std.debug.print("screen not put back: {s}\n", .{@errorName(err)});
             };
         }
-        assert(l.a.input.last_input > 0);
+        assert(l.a.input.panel.last_input > 0);
     }
 
     pub fn on_tap(l: *Lock, _: screen.Tap) !screen.Step(void) {
-        assert(l.a.input.locked);
-        assert(l.redraws <= lock_redraws);
+        assert(l.a.input.panel.locked);
+        assert(l.redraws <= l.repaints.count);
         return .stay; // A touch while asleep does nothing
     }
 };
@@ -314,4 +321,20 @@ test "a cover and a picture of another shape tell apart" {
     try std.testing.expect(same_shape(&cover_big, &cover_small));
     try std.testing.expect(!same_shape(&map, &cover_small));
     try std.testing.expect(same_shape("not a picture", &cover_small));
+}
+
+test "the cover is drawn again as often as the device says, and never on one that doesn't" {
+    const none: Lock = .{
+        .a = undefined,
+        .entry = null,
+        .options = .{},
+        .modes = input_modes.Modes.sheet,
+        .repaints = .{ .count = 0, .gap_us = 0 },
+    };
+    try std.testing.expectEqual(@as(?u64, null), none.setting().tick_us);
+    var twice = none;
+    twice.repaints = .{ .count = 2, .gap_us = 1000 };
+    try std.testing.expectEqual(@as(?u64, 1000), twice.setting().tick_us);
+    twice.redraws = 2;
+    try std.testing.expectEqual(@as(?u64, null), twice.setting().tick_us);
 }

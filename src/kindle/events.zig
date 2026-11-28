@@ -1,26 +1,30 @@
-//! What noface hears besides touches, and owes others while it waits: powerd's lock,
-//! wake and charger news, a computer on USB, the power key, the heartbeat for the
-//! launcher's watchdog (src/kindle/supervisor.zig), and a word to powerd now and then. These are
-//! `Input`'s methods (input.zig names each one); the state they keep is Input's.
+//! What noface hears on a Kindle besides touches, and owes others while it waits:
+//! powerd's lock, wake and charger news, a computer on USB, the power key, the
+//! heartbeat for the launcher's watchdog (src/kindle/supervisor.zig), and a word to
+//! powerd now and then. The Kindle's event sources, conforming to
+//! platform/contracts.zig `Events`: `Sources` is the state, which the input owns
+//! (input/input.zig `Input`) and reaches only through the verbs here.
 const std = @import("std");
 const assert = std.debug.assert;
-const input = @import("../input.zig");
-const evdev = @import("../../sys/evdev.zig");
-const heartbeat = @import("../../sys/heartbeat.zig");
-const lipc = @import("../lipc.zig");
-const linux = @import("../../sys/calls.zig");
-const os = @import("../../sys/os.zig");
-const process = @import("../../sys/process.zig");
-const Input = input.Input;
+const input = @import("../input/input.zig");
+const inputs = @import("../sys/inputs.zig");
+const evdev = @import("../sys/evdev.zig");
+const heartbeat = @import("../sys/heartbeat.zig");
+const devices = @import("devices.zig");
+const lipc = @import("lipc.zig");
+const linux = @import("../sys/calls.zig");
+const os = @import("../sys/os.zig");
+const process = @import("../sys/process.zig");
 const Action = input.Action;
+const Moment = input.Moment;
 const InputEvent = evdev.InputEvent;
 const failed = os.failed;
 const now_us = os.now_us;
 const ev_key = evdev.ev_key;
 const key_power = evdev.key_power;
-const ev = @import("gestures.zig").ev;
+const ev = @import("../input/gestures.zig").ev;
 
-pub const watcher_retry_ms = 5000;
+const watcher_retry_ms = 5000;
 /// Tell powerd about activity at most once a minute, and only just after a touch:
 /// later the Kindle may already be locking, and powerd refuses the call then.
 const activity_every_us = 60 * 1000 * 1000;
@@ -36,18 +40,126 @@ comptime {
     assert(watcher_retry_ms > 0);
 }
 
+/// The Kindle's event sources: the power key, and the lipc-wait-event children whose
+/// lines are powerd's events (lock, unlock, the charger) and the volume manager's (a
+/// computer on USB), while they run.
+pub const Sources = struct {
+    power: i32, // The power key's device; -1 in a scenario
+    power_watcher: ?process.Child = null,
+    usb_watcher: ?process.Child = null,
+    /// The last word to powerd that the reader is active, while it may still be running.
+    powerd_nudge: ?process.Child = null,
+    heartbeat_us: u64 = 0, // When the watchdog last heard noface is alive
+    watcher_retry_us: u64 = 0, // When to restart a power-event watcher that died
+    usb_retry_us: u64 = 0, // When to restart a USB watcher that died, or never started
+    told_powerd_us: u64 = 0, // When powerd last heard the reader is active
+
+    pub fn invariants(s: *const Sources) void {
+        if (s.power_watcher) |w| assert(w.out >= 0);
+        if (s.usb_watcher) |w| assert(w.out >= 0);
+        assert(s.heartbeat_us <= os.now_us());
+    }
+};
+
+/// The poll slots `poll_fds` fills: powerd's watcher, the USB watcher, the power key.
+pub const slots: u32 = 3;
+
+/// The lock screen, drawn again twice after the Kindle's own screensaver drew over it.
+pub const lock_repaints: input.LockRepaints = .{
+    .count = 2,
+    .gap_us = 1500 * std.time.us_per_ms,
+};
+
+/// Input devices the Kindle's software adds that aren't the button: `devices.zig`.
+pub const find_inputs = devices.find_inputs;
+
+/// The touch panel's device file, as found, or the Paperwhite's when none is.
+pub fn touch_path(buffer: *inputs.InputPath, found: inputs.Found) [:0]const u8 {
+    const path = inputs.input_path(buffer, found.touch, evdev.touch_device);
+    assert(path.len > 0);
+    return path;
+}
+
+pub const OpenError = error{InputOpen};
+
+/// The power key opened (as found, or the Paperwhite's), and the watchers started.
+pub fn open(found: inputs.Found) OpenError!Sources {
+    var buffer: inputs.InputPath = undefined;
+    const path = inputs.input_path(&buffer, found.power, evdev.power_device);
+    std.debug.print("input: power {s}\n", .{path});
+    var s: Sources = .{ .power = try evdev.open_input(path) };
+    assert(s.power >= 0);
+    start_watcher(&s);
+    start_usb_watcher(&s);
+    s.invariants();
+    return s;
+}
+
+/// Sources for a scenario: no power key, and no watcher, as none starts under the fake.
+pub fn scripted() Sources {
+    const s: Sources = .{ .power = -1 };
+    s.invariants();
+    return s;
+}
+
+/// Ends what `open` started: the last nudge to powerd, and both watchers.
+pub fn release(s: *Sources) void {
+    s.invariants();
+    if (s.powerd_nudge) |nudge| process.stop(nudge.pid);
+    for ([_]?process.Child{ s.power_watcher, s.usb_watcher }) |watcher| {
+        const w = watcher orelse continue;
+        // Ignored: A watcher already gone needs neither: both are only to leave no child behind
+        _ = linux.kill(w.pid, linux.SIG.TERM);
+        var status: i32 = 0;
+        // Ignored: reaped, or gone already: noface is leaving either way
+        _ = linux.waitpid(w.pid, &status, 0);
+    }
+    s.power_watcher = null;
+    s.usb_watcher = null;
+}
+
+/// What to poll, in `slots` order: the watchers while they run, and the power key only
+/// while locked with no watcher, as the way to unlock.
+pub fn poll_fds(s: *const Sources, m: Moment, fds: []linux.pollfd) void {
+    assert(fds.len == slots);
+    const key_fd = if (m.locked and s.power_watcher == null) s.power else -1;
+    if (key_fd >= 0) assert(m.locked); // Read only while locked, as the way back
+    fds[0] = .{ .fd = fd_of(s.power_watcher), .events = linux.POLL.IN, .revents = 0 };
+    fds[1] = .{ .fd = fd_of(s.usb_watcher), .events = linux.POLL.IN, .revents = 0 };
+    fds[2] = .{ .fd = key_fd, .events = linux.POLL.IN, .revents = 0 };
+}
+
+/// How long a locked wait with nothing to tick lasts: until powerd says something, or,
+/// with its watcher dead, until it's time to start another.
+pub fn locked_wait_ms(s: *const Sources) i32 {
+    const ms: i32 = if (s.power_watcher == null) watcher_retry_ms else -1;
+    assert(ms == -1 or ms > 0);
+    return ms;
+}
+
+/// After the wait, in order: the power key always drained, a dead power watcher
+/// restarted (which may find the Kindle awake), the USB watcher restarted, then what
+/// the USB watcher and powerd's said.
+pub fn after_wait(s: *Sources, m: Moment) ?Action {
+    if (from_power_key(s, m)) |action| return action;
+    if (restart_watcher_if_dead(s, m)) |action| return action;
+    restart_usb_watcher_if_dead(s);
+    if (from_usb_watcher(s)) |action| return action;
+    return from_power_watcher(s);
+}
+
 /// A watcher's pipe to poll, or -1, which poll passes over, when it isn't running.
-pub fn fd_of(watcher: ?process.Child) i32 {
+fn fd_of(watcher: ?process.Child) i32 {
     const w = watcher orelse return -1;
     assert(w.out >= 0);
     return w.out;
 }
 
 /// Whether powerd's or USB's watcher has something to say, without waiting.
-pub fn news_waiting(in: *Input) bool {
+pub fn news_waiting(s: *const Sources) bool {
     var fds = [_]linux.pollfd{
-        .{ .fd = fd_of(in.power_watcher), .events = linux.POLL.IN, .revents = 0 },
-        .{ .fd = fd_of(in.usb_watcher), .events = linux.POLL.IN, .revents = 0 },
+        .{ .fd = fd_of(s.power_watcher), .events = linux.POLL.IN, .revents = 0 },
+        .{ .fd = fd_of(s.usb_watcher), .events = linux.POLL.IN, .revents = 0 },
     };
     const n = linux.poll(&fds, fds.len, 0);
     if (failed(n)) return false;
@@ -56,104 +168,104 @@ pub fn news_waiting(in: *Input) bool {
 }
 
 /// Tells the launcher's watchdog (src/kindle/supervisor.zig) that noface is alive, now.
-pub fn beat(in: *Input) void {
+fn beat(s: *Sources) void {
     const now = now_us();
-    assert(now >= in.heartbeat_us); // The monotonic clock never goes back
-    in.heartbeat_us = now;
+    assert(now >= s.heartbeat_us); // The monotonic clock never goes back
+    s.heartbeat_us = now;
     heartbeat.beat_to(heartbeat.path);
 }
 
 /// Waking up: the monotonic clock stood still while the Kindle slept, so the last
 /// beat may be hours old by the wall clock the watchdog uses. Beat before it looks.
-pub fn unlocked(in: *Input) Action {
-    beat(in);
+fn unlocked(s: *Sources) Action {
+    beat(s);
     return .unlock;
 }
 
 /// Starts listening for a computer on USB, from the volume manager.
-pub fn start_usb_watcher(in: *Input) void {
-    assert(in.usb_watcher == null);
-    in.usb_watcher = lipc.watch_usb_events();
+fn start_usb_watcher(s: *Sources) void {
+    assert(s.usb_watcher == null);
+    s.usb_watcher = lipc.watch_usb_events();
 }
 
 /// Starts listening for lock and unlock, and the charger, from powerd.
-pub fn start_watcher(in: *Input) void {
+fn start_watcher(s: *Sources) void {
     // Only once the last one is gone: two would hear every event twice
-    assert(in.power_watcher == null);
-    in.power_watcher = lipc.watch_power_events();
+    assert(s.power_watcher == null);
+    s.power_watcher = lipc.watch_power_events();
 }
 
 /// What noface owes others while it waits: a heartbeat for the launcher's watchdog
 /// (src/kindle/supervisor.zig), and, as touches are grabbed and powerd can't see them, a word
 /// to powerd now and then so it doesn't lock the Kindle ten minutes into a book.
-pub fn keep_alive(in: *Input) void {
+pub fn before_wait(s: *Sources, m: Moment) void {
     // What powerd heard of is a touch already made, on the same clock
-    assert(in.told_powerd_us <= in.last_input);
-    heartbeat.beat_when_due(heartbeat.path, &in.heartbeat_us);
-    if (should_tell_powerd(in.locked, now_us(), in.last_input, in.told_powerd_us)) {
-        assert(!in.locked);
-        in.told_powerd_us = in.last_input;
-        nudge_powerd(in);
+    assert(s.told_powerd_us <= m.last_input_us);
+    heartbeat.beat_when_due(heartbeat.path, &s.heartbeat_us);
+    if (should_tell_powerd(m.locked, m.now_us, m.last_input_us, s.told_powerd_us)) {
+        assert(!m.locked);
+        s.told_powerd_us = m.last_input_us;
+        nudge_powerd(s);
     }
 }
 
 /// A word to powerd, never waited for. One at a time: the last is reaped if it's done,
 /// or ended if powerd still hasn't answered, so none pile up behind a slow one.
-fn nudge_powerd(in: *Input) void {
-    if (in.powerd_nudge) |last| {
+fn nudge_powerd(s: *Sources) void {
+    if (s.powerd_nudge) |last| {
         if (process.exited(last.pid) == null) process.stop(last.pid);
         _ = linux.close(last.out); // Ignored: our end of its pipe, never read
     }
-    in.powerd_nudge = lipc.tell_still_active();
+    s.powerd_nudge = lipc.tell_still_active();
 }
 
 /// The power key is powerd's to act on: it's read only so presses don't pile up,
 /// except while locked with no watcher, when a press is the only way to wake.
-pub fn from_power_key(in: *Input) ?Action {
+fn from_power_key(s: *Sources, m: Moment) ?Action {
     var drained: [16]InputEvent = undefined;
-    const got = linux.read(in.power, @ptrCast(&drained), @sizeOf(@TypeOf(drained)));
-    if (failed(got) or !in.locked or in.power_watcher != null) return null;
+    const got = linux.read(s.power, @ptrCast(&drained), @sizeOf(@TypeOf(drained)));
+    if (failed(got) or !m.locked or s.power_watcher != null) return null;
     assert(got <= @sizeOf(@TypeOf(drained)));
     const events = drained[0 .. got / @sizeOf(InputEvent)];
     assert(events.len <= drained.len);
-    return if (power_pressed(events)) unlocked(in) else null;
+    return if (power_pressed(events)) unlocked(s) else null;
 }
 
 /// The power watcher died: start another now and then. A wake-up while no one
 /// listened is gone for good, so then powerd is asked instead.
-pub fn restart_watcher_if_dead(in: *Input) ?Action {
-    if (in.power_watcher != null or now_us() < in.watcher_retry_us) return null;
-    in.watcher_retry_us = now_us() + watcher_retry_ms * std.time.us_per_ms;
-    start_watcher(in);
-    std.debug.print("power watcher restarted: {}\n", .{in.power_watcher != null});
-    if (!in.locked) return null;
+fn restart_watcher_if_dead(s: *Sources, m: Moment) ?Action {
+    if (s.power_watcher != null or now_us() < s.watcher_retry_us) return null;
+    s.watcher_retry_us = now_us() + watcher_retry_ms * std.time.us_per_ms;
+    start_watcher(s);
+    std.debug.print("power watcher restarted: {}\n", .{s.power_watcher != null});
+    if (!m.locked) return null;
     // No answer: still locked as far as anyone knows, till powerd's next event reaches
     // the new watcher (there's no restart after this one to ask again)
     const state = lipc.power_state() orelse return null;
     return switch (state) {
-        .awake => unlocked(in),
+        .awake => unlocked(s),
         .asleep => null,
     };
 }
 
 /// The USB watcher died, or never started: another now and then, so plugging into a
 /// computer still hands the Kindle over to it.
-pub fn restart_usb_watcher_if_dead(in: *Input) void {
-    if (in.usb_watcher != null or now_us() < in.usb_retry_us) return;
-    in.usb_retry_us = now_us() + watcher_retry_ms * std.time.us_per_ms;
-    start_usb_watcher(in);
-    std.debug.print("usb watcher restarted: {}\n", .{in.usb_watcher != null});
-    assert(in.usb_retry_us > 0);
+fn restart_usb_watcher_if_dead(s: *Sources) void {
+    if (s.usb_watcher != null or now_us() < s.usb_retry_us) return;
+    s.usb_retry_us = now_us() + watcher_retry_ms * std.time.us_per_ms;
+    start_usb_watcher(s);
+    std.debug.print("usb watcher restarted: {}\n", .{s.usb_watcher != null});
+    assert(s.usb_retry_us > 0);
 }
 
 /// A computer setting up USB for files (not for a network, as SSH uses).
-pub fn from_usb_watcher(in: *Input) ?Action {
-    const w = in.usb_watcher orelse return null;
+fn from_usb_watcher(s: *Sources) ?Action {
+    const w = s.usb_watcher orelse return null;
     assert(w.out >= 0); // A running watcher's pipe
     var buffer: [512]u8 = undefined;
     const line = read_watcher(w.out, &buffer) orelse {
         // That watcher died; handing over to the computer is lost until a restart
-        reap(&in.usb_watcher);
+        reap(&s.usb_watcher);
         std.debug.print("usb watcher stopped\n", .{});
         return null;
     };
@@ -187,27 +299,27 @@ pub fn charger_changed(line: []const u8) bool {
 }
 
 /// Locking, waking, and a charger coming or going, from powerd.
-pub fn from_power_watcher(in: *Input) ?Action {
-    const w = in.power_watcher orelse return null;
+fn from_power_watcher(s: *Sources) ?Action {
+    const w = s.power_watcher orelse return null;
     assert(w.out >= 0); // A running watcher's pipe
     var buffer: [512]u8 = undefined;
     const line = read_watcher(w.out, &buffer) orelse {
-        power_watcher_died(in);
+        power_watcher_died(s);
         return null;
     };
     assert(line.len <= buffer.len);
     if (last_power_event(line)) |event| {
-        return if (event == .lock) .lock else unlocked(in);
+        return if (event == .lock) .lock else unlocked(s);
     }
     if (charger_changed(line)) return .charger;
     return null;
 }
 
 /// Without closing it, the dead pipe would wake every wait at once, forever.
-pub fn power_watcher_died(in: *Input) void {
-    assert(in.power_watcher != null);
-    reap(&in.power_watcher);
-    in.watcher_retry_us = now_us() + watcher_retry_ms * 1000;
+fn power_watcher_died(s: *Sources) void {
+    assert(s.power_watcher != null);
+    reap(&s.power_watcher);
+    s.watcher_retry_us = now_us() + watcher_retry_ms * 1000;
 }
 
 /// A watcher that died: its pipe closed, which frees the number (it's dead already),

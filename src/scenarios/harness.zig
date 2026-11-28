@@ -13,7 +13,7 @@ const library_ui = @import("../ui/library.zig");
 const app = @import("../app.zig");
 const platform = @import("../platform.zig");
 const touch_zones = @import("../input/touch.zig");
-const input_mod = @import("../kindle/input.zig");
+const input_mod = @import("../input/input.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
 const memory = @import("../base/memory.zig");
 const catalog = @import("../model/catalog.zig");
@@ -716,7 +716,7 @@ pub fn play_on_fake(alloc: std.mem.Allocator, kindle: Kindle) !FakeKindle {
 pub const Devices = struct {
     screen: *platform.Screen,
     script: *input_mod.Script,
-    input: *input_mod.Input,
+    input: *platform.Input,
     last_screen: []u8,
     keep: *const Keep,
 };
@@ -737,16 +737,15 @@ pub fn play_on_devices(
     const keep = try alloc.create(Keep);
     keep.* = .{ .screen = screen, .into = last_screen, .fake = fake };
     script.at_end = .{ .ctx = keep, .call = Keep.call };
-    const input = try alloc.create(input_mod.Input);
-    input.* = .{
+    const input = try alloc.create(platform.Input);
+    input.* = platform.Input.scripted(.{
         .touch = -1,
-        .power = -1,
         .width = width,
         .height = height,
         .x_max = width,
         .y_max = height,
         .script = script,
-    };
+    });
     assert(screen.pixels.len == last_screen.len);
     assert(script.stops_given == 0);
     return .{

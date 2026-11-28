@@ -47,7 +47,6 @@ pub const kindle_importers_left = [_][]const u8{
     "screens/reader/picture.zig",
     "screens/reader/records.zig",
     "screens/reader/run.zig",
-    "screens/screen.zig",
     "setup.zig",
     "typefaces.zig",
 };

@@ -16,7 +16,6 @@ const style = @import("ui/style.zig");
 const state = @import("sys/state.zig");
 const user_data = @import("user_data.zig");
 const Fonts = @import("ui/fonts.zig").Fonts;
-const input_mod = @import("kindle/input.zig");
 const aa = @import("ui/aa.zig");
 const lock = @import("ui/lock.zig");
 const display_mod = @import("display.zig");
@@ -33,7 +32,8 @@ const battery_model = @import("model/battery.zig");
 const battery_log = @import("battery_log.zig");
 const dict_download = @import("dict_download.zig");
 const wifi_saver = @import("kindle/wifi_saver.zig");
-const Input = input_mod.Input;
+const platform = @import("platform.zig");
+const Input = platform.Input;
 const unix_time = os.unix_time;
 /// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
 const log = std.log.scoped(.app);

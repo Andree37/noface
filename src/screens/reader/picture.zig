@@ -394,7 +394,7 @@ pub const Viewer = struct {
         const v = &viewer.v;
         assert(viewer.phase == .idle);
         // A thumb resting where the Kindle is held isn't a tap
-        if (touch_zones.is_grip(t.x, t.y, a.input.width, a.input.height)) return .stay;
+        if (touch_zones.is_grip(t.x, t.y, a.input.panel.width, a.input.panel.height)) return .stay;
         a.input.begin_drag();
         viewer.phase = .{ .following = .{ .first = t, .follow = .{
             .a = a,
@@ -420,7 +420,7 @@ pub const Viewer = struct {
         // Closing on the lift, so a drag that starts by the button still pans
         if (on_close(f.first.x, f.first.y)) return .close;
         viewer.phase = .{ .waiting = f.first };
-        a.input.last_tick = os.now_us(); // The moment counts from the lift
+        a.input.panel.last_tick = os.now_us(); // The moment counts from the lift
         return .stay;
     }
 

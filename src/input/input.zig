@@ -1,15 +1,16 @@
-//! Touch and power input: raw events in, taps, holds, drags and power changes out.
-//! `Input` and how screens use it are here. How touches become actions is in
-//! input/gestures.zig, what's heard besides touches in input/watchers.zig, and the
-//! kernel's event format in input/evdev.zig.
+//! Touch input, on any device: raw panel events in, taps, holds, drags and strokes out,
+//! with the ticks a screen asks for. `Touch` keeps the panel's state and how screens
+//! take touches; `Input(E)` puts it together with the device's own event sources (`E`,
+//! a family's module conforming to platform/contracts.zig `Events`: its lock and wake,
+//! a charger, a computer), and is one turn of the event loop's wait. How touches become
+//! actions is in gestures.zig, and the kernel's event format in sys/evdev.zig.
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
-const devices = @import("devices.zig");
-const touch_zones = @import("../input/touch.zig");
-const actions = @import("../input/action.zig");
-const input_modes = @import("../input/modes.zig");
+const touch_zones = @import("touch.zig");
+const actions = @import("action.zig");
+const input_modes = @import("modes.zig");
 pub const Tap = actions.Tap;
 pub const Swipe = actions.Swipe;
 pub const Action = actions.Action;
@@ -22,13 +23,10 @@ const failed = os.failed;
 const now_us = os.now_us;
 
 const evdev = @import("../sys/evdev.zig");
-const gestures = @import("input/gestures.zig");
-const watchers = @import("input/watchers.zig");
-const idle = @import("../input/idle.zig");
-const process = @import("../sys/process.zig");
-pub const eviocgrab = evdev.eviocgrab;
-pub const should_tell_powerd = watchers.should_tell_powerd;
-pub const power_pressed = watchers.power_pressed;
+const gestures = @import("gestures.zig");
+const idle = @import("idle.zig");
+const inputs = @import("../sys/inputs.zig");
+const eviocgrab = evdev.eviocgrab;
 pub const turn_direction = touch_zones.turn_direction;
 const InputEvent = evdev.InputEvent;
 
@@ -81,7 +79,7 @@ pub const Script = struct {
     /// for the harness: a panic, which says why, is that line.
     const stops_given_max = 8;
 
-    fn next(script: *Script, in: *Input) Action {
+    fn next(script: *Script, in: *Touch) Action {
         assert(script.at <= script.steps.len);
         // Each pass that doesn't return takes a step, and one with none left returns
         const passes_max = script.steps.len - script.at + 1;
@@ -117,7 +115,7 @@ pub const Script = struct {
 
     /// `action` as the panel gives it, a tap stamped with when the finger touched
     /// (`touched_us`); null when the grip zones ignore it, as they would a finger.
-    fn touch(script: *Script, in: *Input, action: Action, touched_us: u64) ?Action {
+    fn touch(script: *Script, in: *Touch, action: Action, touched_us: u64) ?Action {
         assert(touched_us <= now_us());
         script.touched_us = touched_us;
         os.fake_us = now_us() + 1000; // A touch takes a moment
@@ -138,7 +136,7 @@ pub const Script = struct {
 
     /// Moves the virtual clock on through the current wait: to the next tick, if one
     /// falls inside it, or else to its end.
-    fn next_tick(script: *Script, in: *Input) ?Action {
+    fn next_tick(script: *Script, in: *Touch) ?Action {
         assert(script.waiting_us > 0);
         const now = now_us();
         const tick_at = if (in.tick_us) |every| in.last_tick + every else std.math.maxInt(u64);
@@ -159,16 +157,8 @@ pub const Script = struct {
 /// Turns raw touch events into taps.
 /// The panel reports two slots. Every new finger counts, so a resting thumb
 /// can't block taps from another finger.
-pub const Input = struct {
+pub const Touch = struct {
     touch: i32,
-    power: i32,
-    /// The lipc-wait-event children whose lines are powerd's events (lock, unlock, the
-    /// charger) and the volume manager's (a computer on USB), while they run.
-    power_watcher: ?process.Child = null,
-    usb_watcher: ?process.Child = null,
-    /// The last word to powerd that the reader is active, while it may still be running.
-    powerd_nudge: ?process.Child = null,
-    heartbeat_us: u64 = 0, // When the watchdog last heard noface is alive
     width: i32,
     height: i32,
     x_max: i32,
@@ -195,9 +185,6 @@ pub const Input = struct {
     last_input: u64 = 0,
     stashed: ?Action = null,
     locked: bool = false, // Nothing to check on a timer, so sleep until an event
-    watcher_retry_us: u64 = 0, // When to restart a power-event watcher that died
-    usb_retry_us: u64 = 0, // When to restart a USB watcher that died, or never started
-    told_powerd_us: u64 = 0, // When powerd last heard the reader is active
     script: ?*Script = null, // Set in scenario tests: actions to play instead of the panel
     /// Set in a test run on the Kindle: noface says in its log each time it goes back
     /// to waiting with all it read handled (input/idle.zig), for the device tests.
@@ -221,7 +208,7 @@ pub const Input = struct {
 
     /// Takes input as the screen in front says, from now on. `opened`: it has just come
     /// to the front, so its ticks count from now.
-    pub fn apply(in: *Input, scope: Scope, opened: bool) void {
+    pub fn apply(in: *Touch, scope: Scope, opened: bool) void {
         in.take(scope.modes);
         in.tick_us = scope.tick_us;
         in.grip_exempt = scope.grip_exempt;
@@ -234,7 +221,7 @@ pub const Input = struct {
     /// What holds of the input's state between any two calls: the events read are
     /// within the buffer, every finger is one of the panel's slots, and the panel's
     /// range is never empty (it's divided by).
-    pub fn invariants(in: *const Input) void {
+    pub fn invariants(in: *const Touch) void {
         assert(in.event_count <= in.events.len);
         assert(in.event_next <= in.event_count);
         assert(in.slot < slots_count);
@@ -246,7 +233,7 @@ pub const Input = struct {
         assert(in.y_max >= 1);
     }
 
-    pub fn modes(in: *const Input) Modes {
+    pub fn modes(in: *const Touch) Modes {
         const m: Modes = .{
             .grips = in.grips,
             .deferred = in.deferred,
@@ -260,7 +247,7 @@ pub const Input = struct {
     }
 
     /// Takes touches as `m` says, from now on.
-    pub fn take(in: *Input, m: Modes) void {
+    pub fn take(in: *Touch, m: Modes) void {
         in.grips = m.grips;
         in.deferred = m.deferred;
         in.edge_zones = m.edge_zones;
@@ -270,7 +257,7 @@ pub const Input = struct {
 
     /// Keeps `action` back, for the next call to `poll`: a lock noface starts under,
     /// say.
-    pub fn hold_back(in: *Input, action: Action) void {
+    pub fn hold_back(in: *Touch, action: Action) void {
         in.stashed = action;
     }
 
@@ -278,7 +265,7 @@ pub const Input = struct {
 
     /// How long to wait for input with a tick due: no longer than until the tick, so a
     /// short one (a double tap's window) isn't stretched, and no longer than a second.
-    fn wait_ms_for_tick(in: *const Input, now: u64) i32 {
+    fn wait_ms_for_tick(in: *const Touch, now: u64) i32 {
         const every = in.tick_us orelse return wait_ms_max;
         const until_tick_ms = (in.last_tick + every -| now) / 1000;
         const wait_ms_tick: i32 = @intCast(@max(1, @min(wait_ms_max, until_tick_ms)));
@@ -287,23 +274,13 @@ pub const Input = struct {
         return wait_ms_tick;
     }
 
-    const news_waiting = watchers.news_waiting;
-
-    const beat = watchers.beat;
-
-    const unlocked = watchers.unlocked;
-
-    const start_usb_watcher = watchers.start_usb_watcher;
-
-    const start_watcher = watchers.start_watcher;
-
     /// The most reads of the panel one call takes in: each holds up to 64 events, so
     /// this is minutes of a finger moving without a pause.
     const panel_reads_max = 4096;
 
     /// The next action from touch events already waiting, reading more only when the
     /// panel has them ready. Null once nothing more is waiting.
-    fn waiting(in: *Input) ?Action {
+    fn waiting(in: *Touch) ?Action {
         in.invariants();
         for (0..panel_reads_max) |_| {
             while (in.event_next < in.event_count) {
@@ -326,14 +303,14 @@ pub const Input = struct {
     }
 
     /// Follows the finger of the last tap until it lifts.
-    pub fn begin_drag(in: *Input) void {
+    pub fn begin_drag(in: *Touch) void {
         assert(in.last_touched < slots_count);
         in.drag_slot = in.last_touched;
     }
 
     /// Skips to the newest finger position already waiting, if any.
     /// Anything else that turns up is kept for the next call to `poll`.
-    pub fn latest_drag(in: *Input) ?Point {
+    pub fn latest_drag(in: *Touch) ?Point {
         assert(in.stashed == null); // `poll` took what was kept before asking
         var latest: ?Point = null;
         // As many as the panel holds at once: each turn takes one, or stops
@@ -353,7 +330,7 @@ pub const Input = struct {
 
     /// Sums page-turn taps already waiting, so fast tapping jumps instead of lagging.
     /// Anything else that turns up is kept for the next call to `poll`.
-    pub fn take_turns(in: *Input) i32 {
+    pub fn take_turns(in: *Touch) i32 {
         assert(in.stashed == null); // `poll` took what was kept before asking
         var delta: i32 = 0;
         // As many as the panel holds at once: each turn takes one, or stops
@@ -377,40 +354,20 @@ pub const Input = struct {
         return delta;
     }
 
-    /// The next action, if one comes: a touch, the power button, the Kindle locking or
-    /// waking, a USB computer, a tick of the timer, or a request to stop. Waits once,
-    /// until something happens or the next tick is due, and returns null when that was
-    /// nothing to act on: one turn of noface's event loop (screens/screen.zig).
-    pub fn poll(in: *Input) ?Action {
-        const action = in.next_action() orelse return null;
+    /// What a turn of the wait hands out: an action, the busy mark a test run's idle line
+    /// waits on (a tick or the charger's bolt is noface's own, not what a test waits on).
+    pub fn handed(in: *Touch, action: Action) void {
         switch (action) {
-            // Asked for by noface, or the status bar's: not what a test waits on
             .tick, .charger => {},
             .tap, .hold, .pull, .drag, .swipe, .drag_end => in.busy = true,
             .lock, .unlock, .computer, .stop => in.busy = true,
         }
         if (action != .tick and action != .charger) assert(in.busy);
         in.invariants();
-        return action;
-    }
-
-    /// The next action, as `poll` says. Before it waits, every action handed out
-    /// before has been handled: the event loop asks for the next only then.
-    fn next_action(in: *Input) ?Action {
-        in.invariants();
-        if (in.ready()) |action| return action;
-        in.say_idle();
-        in.keep_alive();
-        in.wait_for_events();
-        if (in.from_power_key()) |action| return action;
-        if (in.restart_watcher_if_dead()) |action| return action;
-        watchers.restart_usb_watcher_if_dead(in);
-        if (in.from_usb_watcher()) |action| return action;
-        return in.from_power_watcher();
     }
 
     /// In a test run, says once noface is waiting with everything it read handled.
-    fn say_idle(in: *Input) void {
+    pub fn say_idle(in: *Touch) void {
         if (!in.says_idle) return;
         if (!in.busy) return; // Said already, and nothing read or handed out since
         in.busy = false;
@@ -418,9 +375,9 @@ pub const Input = struct {
     }
 
     /// An action already known, without waiting: a request to stop, one kept back for
-    /// the next call, the tests' script, touches already read, a
-    /// press held long enough to be a hold, or a tick that's due.
-    fn ready(in: *Input) ?Action {
+    /// the next call, the tests' script, touches already read, or a press held long
+    /// enough to be a hold. A tick due is `tick_due`'s.
+    pub fn ready(in: *Touch) ?Action {
         if (stop_requested.load(.acquire)) return .stop;
         if (in.stashed) |action| {
             in.stashed = null;
@@ -428,62 +385,44 @@ pub const Input = struct {
         }
         if (in.script) |script| return script.next(in);
         if (in.waiting()) |action| return action;
-        if (in.held_long_enough()) |action| return action;
-        return in.tick_due();
+        return in.held_long_enough();
     }
 
     const held_long_enough = gestures.held_long_enough;
 
-    /// A tick, if one is due. It waits for powerd and USB news already in: with short
-    /// ticks (a book laid out in idle moments) they'd otherwise go unread for seconds.
-    fn tick_due(in: *Input) ?Action {
-        const every = in.tick_us orelse return null;
+    /// Whether a tick is due now.
+    pub fn tick_due(in: *const Touch) bool {
+        const every = in.tick_us orelse return false;
         assert(every > 0); // `apply` takes none that's no time at all
         const now = now_us();
         assert(in.last_tick <= now);
-        if (now - in.last_tick < every) return null;
-        if (in.news_waiting()) return null;
+        return now - in.last_tick >= every;
+    }
+
+    /// The tick that's due, taken: the next counts from now.
+    pub fn take_tick(in: *Touch) Action {
+        assert(in.tick_due());
         in.last_tick = now_us();
         return .tick;
     }
 
-    const keep_alive = watchers.keep_alive;
-
-    /// Sleeps until a touch or a watcher has something, or the next tick is due. Locked,
-    /// with nothing to tick, it sleeps on (waking now and then to restart a dead watcher).
-    fn wait_for_events(in: *Input) void {
-        // The power key matters only while locked with no watcher, as the way to unlock
-        const key_fd = if (in.locked and in.power_watcher == null) in.power else -1;
-        if (key_fd >= 0) assert(in.locked); // Read only while locked, as the way back
-        var fds = [_]linux.pollfd{
-            .{ .fd = in.touch, .events = linux.POLL.IN, .revents = 0 },
-            .{ .fd = watchers.fd_of(in.power_watcher), .events = linux.POLL.IN, .revents = 0 },
-            .{ .fd = watchers.fd_of(in.usb_watcher), .events = linux.POLL.IN, .revents = 0 },
-            .{ .fd = key_fd, .events = linux.POLL.IN, .revents = 0 },
-        };
-        // Ignored: woken, timed out or interrupted, the loop looks at every source alike
-        _ = linux.poll(&fds, fds.len, in.wait_ms());
+    /// What the device's own sources are told of the input, each turn.
+    pub fn moment(in: *const Touch) Moment {
+        const now = now_us();
+        assert(in.last_input <= now);
+        return .{ .now_us = now, .locked = in.locked, .last_input_us = in.last_input };
     }
 
-    fn wait_ms(in: *const Input) i32 {
+    /// How long a wait may last: short while a press may become a hold, `locked_ms`
+    /// (the device's own, -1 for until something comes) while locked with nothing to
+    /// tick, and otherwise no longer than until the next tick.
+    pub fn wait_ms(in: *const Touch, locked_ms: i32) i32 {
         if (in.top != null) return hold_poll_ms; // A press that may become a hold
-        if (in.locked and in.tick_us == null) {
-            return if (in.power_watcher == null) watchers.watcher_retry_ms else -1;
-        }
+        if (in.locked and in.tick_us == null) return locked_ms;
         const wait = in.wait_ms_for_tick(now_us());
         assert(wait >= 1);
         return wait;
     }
-
-    const from_power_key = watchers.from_power_key;
-
-    const restart_watcher_if_dead = watchers.restart_watcher_if_dead;
-
-    const from_usb_watcher = watchers.from_usb_watcher;
-
-    const from_power_watcher = watchers.from_power_watcher;
-
-    const power_watcher_died = watchers.power_watcher_died;
 
     pub const handle = gestures.handle;
 
@@ -500,28 +439,123 @@ pub const Input = struct {
     const touched_down = gestures.touched_down;
 };
 
-/// The device file of input device `number`, or `fallback` when none was found.
-/// Opens touch and power, and takes the touchscreen from the stock UI.
-pub fn open(width: u32, height: u32) !Input {
-    // Found by what they report, as Kindles number them differently; this model's
-    // numbers if nothing answers
-    const found = devices.find_inputs();
-    var touch_buffer: devices.InputPath = undefined;
-    var power_buffer: devices.InputPath = undefined;
-    const touch_path = devices.input_path(&touch_buffer, found.touch, evdev.touch_device);
-    const power_path = devices.input_path(&power_buffer, found.power, evdev.power_device);
-    std.debug.print("input: touch {s}, power {s}\n", .{ touch_path, power_path });
+/// What a device's event sources are told each turn: the time, whether the device is
+/// locked (`Touch` alone keeps that), and when the last touch was read.
+pub const Moment = struct { now_us: u64, locked: bool, last_input_us: u64 };
+
+/// How the lock screen is drawn again after the device's own software drew over it:
+/// how many times, this far apart. None on a device whose software leaves it alone.
+pub const LockRepaints = struct { count: u32, gap_us: u64 };
+
+/// Touch input with the device's own event sources, `E`: one turn of the event loop's
+/// wait. The panel's state is `panel`'s; the sources are `E`'s, used only through it.
+pub fn Input(comptime E: type) type {
+    return struct {
+        const I = @This();
+
+        panel: Touch,
+        sources: E.Sources,
+
+        /// How the lock screen is drawn again on this device.
+        pub const lock_repaints: LockRepaints = E.lock_repaints;
+
+        /// The next action, if one comes: a touch, the device locking or waking, a
+        /// computer, a tick of the timer, or a request to stop. Waits once, until
+        /// something happens or the next tick is due, and returns null when that was
+        /// nothing to act on: one turn of noface's event loop (screens/screen.zig).
+        pub fn poll(in: *I) ?Action {
+            const action = next_action(E, I, in) orelse return null;
+            in.panel.handed(action);
+            return action;
+        }
+
+        pub fn apply(in: *I, scope: Touch.Scope, opened: bool) void {
+            in.panel.apply(scope, opened);
+        }
+
+        pub fn modes(in: *const I) Touch.Modes {
+            return in.panel.modes();
+        }
+
+        pub fn hold_back(in: *I, action: Action) void {
+            in.panel.hold_back(action);
+        }
+
+        pub fn begin_drag(in: *I) void {
+            in.panel.begin_drag();
+        }
+
+        pub fn latest_drag(in: *I) ?Point {
+            return in.panel.latest_drag();
+        }
+
+        pub fn take_turns(in: *I) i32 {
+            return in.panel.take_turns();
+        }
+
+        /// Opens the touch panel and the device's own sources, and takes the panel from
+        /// the device's own software.
+        pub fn open(width: u32, height: u32) !I {
+            return open_input(E, I, width, height);
+        }
+
+        /// Gives the panel back, and ends the device's own sources.
+        pub fn release(in: *I) void {
+            release_touch(&in.panel);
+            E.release(&in.sources);
+        }
+
+        /// A panel with no device behind it, played by `panel`'s script, and the
+        /// device's sources with nothing to hear.
+        pub fn scripted(panel: Touch) I {
+            assert(panel.touch < 0);
+            return .{ .panel = panel, .sources = E.scripted() };
+        }
+    };
+}
+
+/// The next action, as `Input.poll` says. Before it waits, every action handed out
+/// before has been handled: the event loop asks for the next only then. A tick due
+/// waits for the device's news already in: with short ticks (a book laid out in idle
+/// moments) it would otherwise go unread for seconds.
+fn next_action(comptime E: type, comptime I: type, in: *I) ?Action {
+    in.panel.invariants();
+    if (in.panel.ready()) |action| return action;
+    if (in.panel.tick_due() and !E.news_waiting(&in.sources)) return in.panel.take_tick();
+    in.panel.say_idle();
+    E.before_wait(&in.sources, in.panel.moment());
+    wait_for_events(E, I, in);
+    return E.after_wait(&in.sources, in.panel.moment());
+}
+
+/// Sleeps until a touch or one of the device's sources has something, or the next tick
+/// is due. Locked, with nothing to tick, it sleeps as long as the device says.
+fn wait_for_events(comptime E: type, comptime I: type, in: *I) void {
+    var fds: [1 + E.slots]linux.pollfd = undefined;
+    fds[0] = .{ .fd = in.panel.touch, .events = linux.POLL.IN, .revents = 0 };
+    E.poll_fds(&in.sources, in.panel.moment(), fds[1..]);
+    const timeout = in.panel.wait_ms(E.locked_wait_ms(&in.sources));
+    assert(timeout == -1 or timeout >= 1);
+    // Ignored: woken, timed out or interrupted, the loop looks at every source alike
+    _ = linux.poll(&fds, fds.len, timeout);
+}
+
+/// The panel found by what the device reports, opened and taken, and the device's own
+/// sources: each let go of again on the way out of a failed open.
+fn open_input(comptime E: type, comptime I: type, width: u32, height: u32) !I {
+    const found = E.find_inputs();
+    var touch_buffer: inputs.InputPath = undefined;
+    const touch_path = E.touch_path(&touch_buffer, found);
+    std.debug.print("input: touch {s}\n", .{touch_path});
     // Let go of on the way out of a failed open: closing ends a grab too
     const touch = try evdev.open_input(touch_path);
     errdefer _ = linux.close(touch); // Ignored: only read, never written: nothing is lost
-    const power = try evdev.open_input(power_path);
-    errdefer _ = linux.close(power); // Ignored: only read, never written: nothing is lost
-    assert(touch != power);
+    var sources = try E.open(found);
+    errdefer E.release(&sources);
     if (failed(linux.ioctl(touch, eviocgrab, 1))) return error.GrabFailed;
     // The kernel only reports coordinates that change, so start from the current ones.
-    var in = Input{
+    const panel: Touch = .{
         .touch = touch,
-        .power = power,
         .width = @intCast(width),
         .height = @intCast(height),
         .x_max = evdev.axis_max(touch, evdev.eviocgabs_x),
@@ -530,28 +564,16 @@ pub fn open(width: u32, height: u32) !Input {
         .ys = evdev.slot_values(touch, evdev.abs_mt_y),
         .last_input = now_us(),
     };
-    in.invariants();
-    in.start_watcher();
-    in.start_usb_watcher();
-    return in;
+    panel.invariants();
+    assert(panel.touch >= 0);
+    return .{ .panel = panel, .sources = sources };
 }
 
-/// Gives the touchscreen back to the stock UI.
-pub fn release(in: *const Input) void {
-    // Only an Input from `open` has devices to give back: not a test's
+/// Gives the touchscreen back to the device's own software.
+fn release_touch(in: *const Touch) void {
+    // Only a panel from `open` has a device to give back: not a test's
     assert(in.touch >= 0);
     assert(in.script == null);
     // Ignored: on the way out: if the grab won't let go, closing the device does it anyway
     _ = linux.ioctl(in.touch, eviocgrab, 0);
-    if (in.powerd_nudge) |nudge| process.stop(nudge.pid);
-    for ([_]?process.Child{ in.power_watcher, in.usb_watcher }) |watcher| {
-        const w = watcher orelse continue;
-        // Ignored: A watcher already gone needs neither: both are only to leave no child behind
-        _ = linux.kill(w.pid, linux.SIG.TERM);
-        var status: i32 = 0;
-        // Ignored: reaped, or gone already: noface is leaving either way
-        _ = linux.waitpid(w.pid, &status, 0);
-    }
 }
-
-// A pretend panel, the size of the screen, with no devices behind it.

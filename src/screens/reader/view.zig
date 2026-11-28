@@ -70,7 +70,7 @@ pub fn needs_all_pages(
         .tap => |t| switch (view) {
             // The toolbar, going back from the first page, or the Back button: all count pages
             .page => t.y < touch_zones.top_zone or s.on_back(t.x, t.y) or
-                (touch_zones.turn_direction(t.x, s.app.input.width) < 0 and s.current == 0),
+                (touch_zones.turn_direction(t.x, s.app.input.panel.width) < 0 and s.current == 0),
             // Text settings and closing don't count pages; the toolbar's other buttons do
             .toolbar => switch (toolbar.hit(t.x, t.y, sheet)) {
                 .sheet, .close, .stay, .text => false,

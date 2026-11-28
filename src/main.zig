@@ -20,7 +20,7 @@ const Page = @import("gfx/page.zig").Page;
 const file = @import("sys/file.zig");
 const platform = @import("platform.zig");
 const clock = @import("sys/clock.zig");
-const input_mod = @import("kindle/input.zig");
+const input_mod = @import("input/input.zig");
 const heartbeat = @import("sys/heartbeat.zig");
 const app = @import("app.zig");
 const library_screen = @import("screens/library.zig");
@@ -142,8 +142,8 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     };
     var kit = try setup.Kit.init(font_files);
 
-    var input = try input_mod.open(screen.width, screen.height);
-    defer input_mod.release(&input);
+    var input = try platform.Input.open(screen.width, screen.height);
+    defer input.release();
 
     input_mod.install_signals();
     try wifi_saver.use_data_dir(state_dir);
@@ -237,7 +237,7 @@ fn main_reader_configure(
     const documents = init.environ.getPosix(paths.test_documents_env);
     shared.documents = documents orelse paths.documents;
     shared.logs_placed = test_run(init);
-    shared.input.says_idle = test_run(init);
+    shared.input.panel.says_idle = test_run(init);
     shared.dictionary_base = init.environ.getPosix("NOFACE_DICT_URL") orelse
         dict_download.default_base;
     shared.utc_offset = clock.utc_offset();

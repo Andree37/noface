@@ -463,7 +463,7 @@ pub const Reader = struct {
     }
 
     fn woken(r: *Reader) !void {
-        assert(!r.a.input.locked);
+        assert(!r.a.input.panel.locked);
         r.a.note_battery(); // What sleeping cost
         r.status_stale = true; // Hours may have passed: read once the toolbar shows
         // The page's clock came back with it (`lock.Options.page_clock`)
@@ -801,7 +801,8 @@ pub const Reader = struct {
             return r.footnote.open(a, r.s, target);
         }
         if (y < touch_zones.top_zone) return r.open_toolbar();
-        try r.turn_by(touch_zones.turn_direction(x, a.input.width) + a.input.take_turns(), us);
+        const turned = touch_zones.turn_direction(x, a.input.panel.width);
+        try r.turn_by(turned + a.input.take_turns(), us);
     }
 
     /// Holding a picture shows it whole; holding a highlight selects it; holding a word
@@ -811,13 +812,13 @@ pub const Reader = struct {
         assert(r.view == .page);
         const a = r.a;
         if (try r.s.picture_at(x, y)) |img| {
-            a.input.drag_slot = null;
+            a.input.panel.drag_slot = null;
             r.s.pause_clock();
             const f = try picture_view.begin(&r.picture, a, img) orelse return;
             return r.open_over(.picture, f);
         }
         if (r.highlight_at(x, y)) |id| {
-            a.input.drag_slot = null;
+            a.input.panel.drag_slot = null;
             return r.select_highlight(id);
         }
         const f = try hl.select_from_hold(&r.selecting, a, r.s, x, y) orelse return;

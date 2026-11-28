@@ -3,9 +3,9 @@
 //! download cut short never leaves a broken dictionary where noface looks.
 const std = @import("std");
 const assert = std.debug.assert;
-const process = @import("../sys/process.zig");
-const file = @import("../sys/file.zig");
-const linux = @import("../sys/calls.zig");
+const process = @import("sys/process.zig");
+const file = @import("sys/file.zig");
+const linux = @import("sys/calls.zig");
 
 /// Where the release keeps them; NOFACE_DICT_URL replaces it, to test against a
 /// computer on the USB link.

@@ -24,7 +24,7 @@ comptime {
     assert(min_span_s < window_s);
     assert(min_drop > 0);
     assert(min_drop < level_max);
-    assert(line_size_max <= 40); // The buffer kindle/battery_log.zig writes a line into
+    assert(line_size_max <= 40); // The buffer battery_log.zig writes a line into
     assert(describe_size_max <= 32); // The buffer screens/battery.zig describes into
 }
 

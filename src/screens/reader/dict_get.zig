@@ -13,7 +13,7 @@ const card = @import("../../ui/card.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const lipc = @import("../../kindle/lipc.zig");
 const wifi_saver = @import("../../kindle/wifi_saver.zig");
-const dict_download = @import("../../kindle/dict_download.zig");
+const dict_download = @import("../../dict_download.zig");
 const os = @import("../../sys/os.zig");
 const screen = @import("../screen.zig");
 

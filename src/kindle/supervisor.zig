@@ -143,7 +143,7 @@ pub fn run(envp: [*:null]const ?[*:0]const u8, folders: Folders, flash: *const f
     run_paths.make(folders) catch return exit_not_started;
     // Where noface keeps its Wi-Fi note (src/main.zig): a test's folder too, so the
     // stock screens put back below turn on a radio a test's noface left off
-    wifi_saver.use_data_dir(folders.data) catch return exit_not_started;
+    const wifi_note = wifi_saver.NotePath.in(folders.data) catch return exit_not_started;
     const p = &run_paths;
     // Everything noface writes goes in its data folder, its log too, so a new one (a
     // test's, a first install's) is made here
@@ -154,7 +154,7 @@ pub fn run(envp: [*:null]const ?[*:0]const u8, folders: Folders, flash: *const f
     // Signals first: from here, a request to stop reaches noface instead of ending
     // this before it can put the stock screens back
     const listening = service.listen_for_signals();
-    stock_ui.pause();
+    stock_ui.pause(&wifi_note);
     rotate_log();
     const code = if (service.spawn_to_file(&reader_argv, reader_envp, p.log, .append, true)) |pid|
         watch(pid, listening, timing_kindle, &power_argv, heartbeat.path)

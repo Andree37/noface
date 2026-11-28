@@ -142,7 +142,7 @@ pub const Getting = struct {
         assert(g.background.holds(&a.display));
         // The reader's own airplane mode is theirs to turn off. Unknown: tried, and the
         // connection's wait says if Wi-Fi came
-        switch (wifi_saver.airplane()) {
+        switch (wifi_saver.airplane(&a.wifi_note)) {
             .reader => return g.tell(
                 "Airplane mode is on",
                 "Turn it off in the light panel, then try again.",
@@ -150,8 +150,8 @@ pub const Getting = struct {
             .noface, .off, .unknown => {},
         }
         // The pause noface made, known by its note whatever the Kindle answered, is undone
-        const paused = wifi_saver.marked();
-        if (paused) wifi_saver.restore();
+        const paused = wifi_saver.marked(&a.wifi_note);
+        if (paused) wifi_saver.restore(&a.wifi_note);
         g.wifi_lifted = paused;
         // Held awake while it comes down, which can take longer than the Kindle waits
         // untouched before it locks, and a lock would end it. Running mode, the one other

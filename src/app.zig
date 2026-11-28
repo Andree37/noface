@@ -95,6 +95,8 @@ pub const App = struct {
     dictionary_base: []const u8 = dict_download.default_base, // Where dictionaries download from
     /// When Wi-Fi goes off while a book is read (kindle/wifi_saver.zig).
     wifi_pause: wifi_saver.Pause = .{},
+    /// Where noface notes that it has the radio off while reading: in its data folder.
+    wifi_note: wifi_saver.NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages
     /// The reader's settings, speed and journal, and their files (user_data.zig).
     user: user_data.UserData,

@@ -71,9 +71,10 @@ pub const Leaving = struct {
     restores_wifi: bool = false, // Read in: Wi-Fi may have been paused meanwhile
     sends: bool = false, // The device's own place was asked for, so it's told of noface's
 
-    pub fn finish(l: *const Leaving) void {
+    /// Done, Wi-Fi put back by the note at `wifi_note`, the app's.
+    pub fn finish(l: *const Leaving, wifi_note: *const wifi_saver.NotePath) void {
         if (l.place) |*kept| kept.keep();
-        if (l.restores_wifi) wifi_saver.restore(); // Leaving the book, Wi-Fi comes back
+        if (l.restores_wifi) wifi_saver.restore(wifi_note); // Leaving the book, Wi-Fi comes back
         if (l.sends) outside_place.send(); // With Wi-Fi back
     }
 };
@@ -88,7 +89,7 @@ pub fn read_book(a: *app.App, entry: *const catalog.Entry) !catalog.Progress {
     var r: Reader = undefined;
     try open(&r, a, entry);
     const ending = try screen.run_root(a, &r);
-    r.leaving.finish(); // No library to come back to: at once
+    r.leaving.finish(&r.a.wifi_note); // No library to come back to: at once
     // A book takes the lock and leaving, so it only ever ends itself
     assert(ending == .done);
     assert(a.regions.book.empty()); // Closing, it let go of its memory
@@ -743,7 +744,7 @@ pub const Reader = struct {
             .check_us = wifi_saver.check_us,
             .retry_us = wifi_retry_us,
         };
-        policy.settle(wifi_saver.pause(downloading), now_us(), waits);
+        policy.settle(wifi_saver.pause(&r.a.wifi_note, downloading), now_us(), waits);
     }
 
     // The page alone

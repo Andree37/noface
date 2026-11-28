@@ -146,8 +146,8 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     defer input.release();
 
     input_mod.install_signals();
-    try wifi_saver.use_data_dir(state_dir);
-    wifi_saver.restore(); // Left off by a crash or a reboot mid-book
+    const wifi_note = try wifi_saver.NotePath.in(state_dir);
+    wifi_saver.restore(&wifi_note); // Left off by a crash or a reboot mid-book
     const saved_screen = try alloc.alloc(u8, screen.pixels.len);
     assert(saved_screen.len == screen.pixels.len); // Put back whole as noface leaves
     @memcpy(saved_screen, screen.pixels);

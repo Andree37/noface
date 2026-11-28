@@ -4,9 +4,9 @@
 //! a change to one side can't end a healthy noface mid-book.
 const std = @import("std");
 const assert = std.debug.assert;
-const file = @import("../sys/file.zig");
-const os = @import("../sys/os.zig");
-const calls = @import("../sys/calls.zig");
+const file = @import("file.zig");
+const os = @import("os.zig");
+const calls = @import("calls.zig");
 const paths = @import("paths.zig");
 
 /// Where the beat is written: in RAM, as a write every beat to the user drive would wear

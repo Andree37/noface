@@ -36,7 +36,7 @@ test {
     _ = @import("screens/reader/run.zig");
     _ = @import("kindle/fonts.zig");
     _ = @import("kindle/wifi_saver.zig");
-    _ = @import("kindle/heartbeat.zig");
+    _ = @import("sys/heartbeat.zig");
     _ = @import("gfx/page.zig");
     _ = @import("gfx/rows.zig");
     _ = @import("gfx/workspace.zig");
@@ -88,6 +88,11 @@ test {
     _ = @import("model/battery.zig");
     _ = @import("model/series_override.zig");
     _ = @import("kindle/devices.zig");
+    _ = @import("sys/inputs.zig");
+    _ = @import("sys/power_supply.zig");
+    _ = @import("sys/sysfs.zig");
+    _ = @import("sys/paths.zig");
+    _ = @import("model/wifi_pause.zig");
     _ = @import("kindle/doctor.zig");
     _ = @import("screens/battery.zig");
     _ = @import("screens/reader/picture.zig");

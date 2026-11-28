@@ -7,6 +7,12 @@
 //! touches. Scratch files go in /tmp, which is in RAM and empty after a reboot.
 const std = @import("std");
 const assert = std.debug.assert;
+const own = @import("../sys/paths.zig");
+
+pub const ReaderArg = own.ReaderArg;
+pub const reader_args_count = own.reader_args_count;
+pub const data = own.data;
+pub const heartbeat = own.heartbeat;
 
 /// The app: the program, its launcher and helpers. Replaced whole by an update.
 pub const app_dir = "/mnt/us/noface";
@@ -22,16 +28,6 @@ pub const test_documents_env = "NOFACE_DOCUMENTS";
 
 /// The app itself.
 pub const reader = app_dir ++ "/noface";
-/// What the reader is started with after its own name, by position: what src/main.zig
-/// reads and the launcher (supervisor.zig) gives. Its fonts it knows (fonts.zig).
-pub const ReaderArg = enum(u8) { library = 1, data = 2 };
-/// The reader's whole command line: its own name, then each `ReaderArg`.
-pub const reader_args_count = 1 + @typeInfo(ReaderArg).@"enum".field_names.len;
-
-comptime {
-    // Positions 1 to N, each once: argv's own after the program's name
-    for (std.enums.values(ReaderArg), 1..) |arg, position| assert(@backingInt(arg) == position);
-}
 /// Starts the app, puts the Kindle's own screens back after it, starts it at boot and
 /// writes the book list for the library (src/launch.zig).
 pub const launcher = app_dir ++ "/noface-launch";
@@ -39,25 +35,6 @@ pub const launcher = app_dir ++ "/noface-launch";
 pub const jxr_helper = app_dir ++ "/jxr2pgm";
 /// The startup file shipped with the app, copied into /etc when autostart is on.
 pub const autostart_conf = app_dir ++ "/noface-autostart.conf";
-
-/// The names of what noface keeps in the data folder.
-pub const data = struct {
-    pub const settings = "settings";
-    pub const speed = "speed";
-    pub const journal = "journal";
-    pub const battery = "battery";
-    /// There while noface has Wi-Fi off for reading, so it's put back after a crash.
-    pub const wifi_paused = "wifi-paused";
-    /// The book list, from the Kindle's catalog.
-    pub const library = "library.tsv";
-    /// What noface prints, and the copy kept from before it last grew too large.
-    pub const log = "noface.log";
-    pub const log_old = "noface.log.old";
-    /// What the launcher prints.
-    pub const launch_log = "launch.log";
-    /// Boots in a row that started noface without it running a minute.
-    pub const boot_attempts = "boot-attempts";
-};
 
 /// The Kindle's own typefaces, which noface sets its text in.
 pub const kindle_fonts = "/usr/java/lib/fonts";
@@ -78,8 +55,6 @@ pub const annotations_copy = "/tmp/kf-notes.db";
 /// There once the launcher has looked at starting noface this boot (/tmp is in RAM).
 pub const autostart_ran = "/tmp/noface-autostart-ran";
 
-/// Refreshed every 30 s while noface's loop runs; the launcher's watchdog reads it.
-pub const heartbeat = "/tmp/noface-alive";
 /// While this exists, noface writes no notes to Amazon's database and asks no sync.
 pub const dry_run = "/tmp/noface-dry-run";
 /// Scratch: the SQL handed to sqlite3, and a picture handed to jxr2pgm.

@@ -739,7 +739,11 @@ pub const Reader = struct {
         assert(r.reading());
         const policy = &r.a.wifi_pause;
         const downloading = policy.due(now_us()) orelse return;
-        policy.settle(wifi_saver.pause(downloading), now_us(), wifi_retry_us);
+        const waits: wifi_saver.Waits = .{
+            .check_us = wifi_saver.check_us,
+            .retry_us = wifi_retry_us,
+        };
+        policy.settle(wifi_saver.pause(downloading), now_us(), waits);
     }
 
     // The page alone

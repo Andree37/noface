@@ -23,7 +23,7 @@ const epub = @import("../epub/epub.zig");
 const catalog_db = @import("../kindle/catalog.zig");
 const kfx = @import("../kindle/kfx.zig");
 const safe = @import("../kindle/safe.zig");
-const heartbeat = @import("../kindle/heartbeat.zig");
+const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const index = @import("index.zig");
 

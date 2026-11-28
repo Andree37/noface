@@ -21,13 +21,13 @@ const file = @import("sys/file.zig");
 const hwtcon = @import("kindle/hwtcon.zig");
 const clock = @import("sys/clock.zig");
 const input_mod = @import("kindle/input.zig");
-const heartbeat = @import("kindle/heartbeat.zig");
+const heartbeat = @import("sys/heartbeat.zig");
 const app = @import("app.zig");
 const library_screen = @import("screens/library.zig");
 const wifi_saver = @import("kindle/wifi_saver.zig");
 const doctor = @import("kindle/doctor.zig");
 const autostart = @import("kindle/autostart.zig");
-const dict_download = @import("kindle/dict_download.zig");
+const dict_download = @import("dict_download.zig");
 
 /// What noface logs goes to noface.log as plain lines, as its other output does.
 pub const std_options: std.Options = .{

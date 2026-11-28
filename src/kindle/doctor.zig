@@ -5,6 +5,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
 const devices = @import("devices.zig");
+const power_supply = @import("../sys/power_supply.zig");
 const hwtcon = @import("hwtcon.zig");
 const device = @import("../model/device.zig");
 const lipc = @import("lipc.zig");
@@ -129,7 +130,7 @@ pub fn report(fd: i32) bool {
     report_input(fd, &line_buffer, "touch:", found.touch);
     report_input(fd, &line_buffer, "power button:", found.power);
 
-    if (devices.power()) |power| {
+    if (power_supply.power()) |power| {
         report_line(fd, &line_buffer, "battery:      {d}%, {s}", .{
             power.level,
             if (power.plugged) "plugged in" else "not plugged in",

@@ -2,11 +2,11 @@
 //! sysfs, so it costs a file read, not a program. The log keeps its newest part only.
 const std = @import("std");
 const assert = std.debug.assert;
-const battery = @import("../model/battery.zig");
-const file = @import("../sys/file.zig");
-const os = @import("../sys/os.zig");
-const devices = @import("devices.zig");
-const linux = @import("../sys/calls.zig");
+const battery = @import("model/battery.zig");
+const file = @import("sys/file.zig");
+const os = @import("sys/os.zig");
+const power_supply = @import("sys/power_supply.zig");
+const linux = @import("sys/calls.zig");
 
 /// Past this the log is cut to its newest half: weeks of changes either way.
 const log_bytes_max = 48 * 1024;
@@ -24,7 +24,7 @@ comptime {
 
 /// The battery now, or null off a Kindle.
 pub fn now() ?battery.Sample {
-    const power = devices.power() orelse return null;
+    const power = power_supply.power() orelse return null;
     const sample: battery.Sample = .{
         .time = os.unix_time(),
         .level = power.level,

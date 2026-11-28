@@ -9,7 +9,7 @@ const file = @import("../sys/file.zig");
 const process = @import("../sys/process.zig");
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
-const heartbeat = @import("heartbeat.zig");
+const heartbeat = @import("../sys/heartbeat.zig");
 
 const font_dir = paths.kindle_fonts ++ "/";
 pub const own_dir = paths.own_fonts;

@@ -9,7 +9,7 @@ const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
 const archive = @import("archive.zig");
 const quick_model = @import("../model/quick.zig");
-const devices = @import("devices.zig");
+const power_supply = @import("../sys/power_supply.zig");
 
 const lipc_get: [*:0]const u8 = "/usr/bin/lipc-get-prop";
 /// Reads a property that's a table of fields, given a table (an empty one) on its input.
@@ -204,7 +204,7 @@ pub fn read(previous: quick_model.Quick) quick_model.Quick {
     // charger's own file decides. The scenario tests' pretend Kindle has no such file:
     // there its usbState stands.
     if (process.fake == null) {
-        if (devices.power()) |power| quick.plugged = power.plugged;
+        if (power_supply.power()) |power| quick.plugged = power.plugged;
     }
     return quick;
 }

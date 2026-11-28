@@ -94,6 +94,8 @@ test {
     _ = @import("sys/paths.zig");
     _ = @import("model/wifi_pause.zig");
     _ = @import("platform/conforms.zig");
+    _ = @import("epd/screen.zig");
+    _ = @import("panels/kindle_hwtcon.zig");
     _ = @import("kindle/doctor.zig");
     _ = @import("screens/battery.zig");
     _ = @import("screens/reader/picture.zig");

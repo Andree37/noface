@@ -136,9 +136,9 @@ comptime {
 }
 
 /// Runs noface until it ends, with `envp` as its environment and `folders` for its
-/// books and data, and puts the stock screens back. Returns noface's exit code, as a
-/// shell's `$?` gives it.
-pub fn run(envp: [*:null]const ?[*:0]const u8, folders: Folders) u32 {
+/// books and data, and puts the stock screens back, the panel's whole screen flashed by
+/// `flash`. Returns noface's exit code, as a shell's `$?` gives it.
+pub fn run(envp: [*:null]const ?[*:0]const u8, folders: Folders, flash: *const fn () void) u32 {
     assert(!stock_ui.paused);
     run_paths.make(folders) catch return exit_not_started;
     // Where noface keeps its Wi-Fi note (src/main.zig): a test's folder too, so the
@@ -165,7 +165,7 @@ pub fn run(envp: [*:null]const ?[*:0]const u8, folders: Folders) u32 {
     file.append_file(p.log, said);
     // Leaving on purpose is a good start too, even within the first minute
     if (code == 0) _ = calls.unlink(p.attempts); // Ignored: gone already: nothing to reset
-    stock_ui.restore();
+    stock_ui.restore(flash);
     assert(!stock_ui.paused);
     return code;
 }

@@ -18,7 +18,7 @@ const decoder_memory = @import("gfx/decoder_memory.zig");
 const Font = @import("gfx/font.zig").Font;
 const Page = @import("gfx/page.zig").Page;
 const file = @import("sys/file.zig");
-const hwtcon = @import("kindle/hwtcon.zig");
+const platform = @import("platform.zig");
 const clock = @import("sys/clock.zig");
 const input_mod = @import("kindle/input.zig");
 const heartbeat = @import("sys/heartbeat.zig");
@@ -99,7 +99,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     assert(argv.len >= 1); // The program's own name comes first
     // `noface doctor`: what this Kindle has, and whether noface can run on it
     if (argv.len == 2 and std.mem.eql(u8, std.mem.sliceTo(argv[1], 0), "doctor")) {
-        std.process.exit(if (doctor.report(1)) 0 else 1);
+        std.process.exit(if (doctor.report(1, platform.panel.accepts)) 0 else 1);
     }
     // `noface selftest`: noface's own checks, run here, changing nothing
     if (argv.len == 2 and std.mem.eql(u8, std.mem.sliceTo(argv[1], 0), "selftest")) {
@@ -135,9 +135,9 @@ fn main_reader(init: std.process.Init.Minimal) !void {
 
     const font_files = try main_reader_fonts();
     // A display noface can't drive: say why in the log, and hand back to the Kindle
-    var screen = hwtcon.Screen.open() catch |err| {
+    var screen = platform.Screen.open() catch |err| {
         std.debug.print("noface can't start: {s}\n", .{@errorName(err)});
-        _ = doctor.report(2);
+        _ = doctor.report(2, platform.panel.accepts);
         return err;
     };
     var kit = try setup.Kit.init(font_files);

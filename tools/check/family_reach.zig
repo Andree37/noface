@@ -12,8 +12,9 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
-/// The folder a family's own code is in, inside src/.
-pub const family_folders = [_][]const u8{"kindle"};
+/// The folders of a family's own code, and of the panel drivers, inside src/: reached
+/// only by the selectors, and by what's still to move.
+pub const family_folders = [_][]const u8{ "kindle", "panels" };
 
 /// The files that pick a family's code or stand in for the device: they stay.
 pub const family_importers = [_][]const u8{
@@ -27,7 +28,6 @@ pub const family_importers = [_][]const u8{
 /// Every other file that still reaches src/kindle/: only ever shortened.
 pub const kindle_importers_left = [_][]const u8{
     "app.zig",
-    "display.zig",
     "launch.zig",
     "library/builder.zig",
     "main.zig",
@@ -47,7 +47,6 @@ pub const kindle_importers_left = [_][]const u8{
     "screens/reader/picture.zig",
     "screens/reader/records.zig",
     "screens/reader/run.zig",
-    "screens/reader/session.zig",
     "screens/screen.zig",
     "setup.zig",
     "typefaces.zig",

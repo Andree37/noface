@@ -6,23 +6,10 @@ const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
 const devices = @import("devices.zig");
 const power_supply = @import("../sys/power_supply.zig");
-const hwtcon = @import("hwtcon.zig");
+const fb = @import("../epd/fb.zig");
 const device = @import("../model/device.zig");
 const lipc = @import("lipc.zig");
 const linux = @import("../sys/calls.zig");
-
-/// The start of the name of every display driver noface can drive: MediaTek's hwtcon.
-const driver_prefix = "hwtcon";
-
-comptime {
-    assert(driver_prefix.len > 0);
-}
-
-/// The display drivers noface can drive: MediaTek's hwtcon, in every Kindle since 2021.
-pub fn supported_driver(name: []const u8) bool {
-    const supported = std.mem.startsWith(u8, name, driver_prefix);
-    return supported;
-}
 
 fn read_trim(path: [*:0]const u8, buffer: []u8) []const u8 {
     assert(buffer.len > 0);
@@ -70,7 +57,7 @@ fn report_input(fd: i32, line_buffer: []u8, comptime label: []const u8, number: 
 fn report_size(fd: i32, line_buffer: []u8) bool {
     assert(fd >= 0);
     assert(line_buffer.len > 0);
-    const size = hwtcon.read_size() orelse {
+    const size = fb.read_size() orelse {
         report_line(fd, line_buffer, "screen size:  unknown (not supported yet)", .{});
         return false;
     };
@@ -96,8 +83,9 @@ fn report_size(fd: i32, line_buffer: []u8) bool {
     return true;
 }
 
-/// Writes the report to `fd`. Returns whether noface should be able to run here.
-pub fn report(fd: i32) bool {
+/// Writes the report to `fd`; whether noface can run here. `accepts` says whether the
+/// framebuffer's driver is the panel driver this build sends refreshes to.
+pub fn report(fd: i32, accepts: *const fn ([]const u8) bool) bool {
     assert(fd >= 0);
     var line_buffer: [256]u8 = undefined;
     var usid_buffer: [128]u8 = undefined;
@@ -111,7 +99,8 @@ pub fn report(fd: i32) bool {
 
     // The screen, from the framebuffer
     var driver_buffer: [64]u8 = undefined;
-    const driver = read_trim("/sys/class/graphics/fb0/name", &driver_buffer);
+    const driver = fb.driver_name(&driver_buffer);
+    assert(driver.len <= driver_buffer.len);
     var geometry: [2][32]u8 = undefined;
     const screen_format = "screen:       {s} (virtual size), {s} bits per pixel, rotation {s}";
     report_line(fd, &line_buffer, screen_format, .{
@@ -119,7 +108,7 @@ pub fn report(fd: i32) bool {
         read_trim("/sys/class/graphics/fb0/bits_per_pixel", &geometry[1]),
         read_trim("/sys/class/graphics/fb0/rotate", &value_buffer),
     });
-    const driver_ok = supported_driver(driver);
+    const driver_ok = accepts(driver);
     report_line(fd, &line_buffer, "display:      {s} ({s})", .{
         if (driver.len > 0) driver else "unknown",
         if (driver_ok) "supported" else "not supported yet",
@@ -157,29 +146,14 @@ pub fn report(fd: i32) bool {
     return ok;
 }
 
-test "only MediaTek's display driver is supported" {
-    try std.testing.expect(supported_driver("hwtcon_v2"));
-    try std.testing.expect(!supported_driver("mxc_epdc_fb"));
-    try std.testing.expect(!supported_driver(""));
-}
-
 test "only the screen size the interface is laid out for is supported" {
     // This build's Kindle's screen, upright; every other Kindle's, and its own on its side
     const own = device.screen(device.target);
-    try std.testing.expect(hwtcon.supported_size(own.width_px, own.height_px));
-    try std.testing.expect(!hwtcon.supported_size(own.height_px, own.width_px));
-    var other: ?device.Screen = null;
+    try std.testing.expect(fb.supported_size(own.width_px, own.height_px));
+    try std.testing.expect(!fb.supported_size(own.height_px, own.width_px));
     for (std.enums.values(device.Model)) |model| {
         if (model == device.target) continue;
         const s = device.screen(model);
-        try std.testing.expect(!hwtcon.supported_size(s.width_px, s.height_px));
-        other = s;
+        try std.testing.expect(!fb.supported_size(s.width_px, s.height_px));
     }
-    // A pretend screen of another size is refused as a real one would be, not drawn on
-    const allocator = std.testing.allocator;
-    const refused = hwtcon.Screen.fake(allocator, other.?.width_px, other.?.height_px);
-    try std.testing.expectError(error.UnsupportedScreenSize, refused);
-    const screen = try hwtcon.Screen.fake(allocator, own.width_px, own.height_px);
-    defer allocator.free(screen.map);
-    try std.testing.expectEqual(own.width_px, screen.width);
 }

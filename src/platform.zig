@@ -10,9 +10,24 @@ const device = @import("model/device.zig");
 const conforms = @import("platform/conforms.zig").conforms;
 const contracts = @import("platform/contracts.zig");
 const kindle_reading_place = @import("kindle/reading_place.zig");
+const kindle_hwtcon = @import("panels/kindle_hwtcon.zig");
+const epd = @import("epd/screen.zig");
 
 /// A book's reading place as the device keeps it.
 pub const reading_place = reading_place_of(families.family(device.target));
+
+/// The screen, its refreshes sent by the family's panel driver.
+pub const Screen = epd.Screen(panel_of(families.family(device.target)));
+
+/// The panel driver, for what asks it directly (the doctor, whether it's the one there).
+pub const panel = panel_of(families.family(device.target));
+
+/// The panel driver: by family, as every Kindle noface knows has the same.
+fn panel_of(comptime family: families.Family) type {
+    return switch (family) {
+        .kindle => kindle_hwtcon,
+    };
+}
 
 fn reading_place_of(comptime family: families.Family) type {
     return switch (family) {
@@ -26,5 +41,7 @@ comptime {
         const M = reading_place_of(family);
         conforms(M, contracts.ReadingPlace(M));
         contracts.reading_place_invariants(M);
+        const P = panel_of(family);
+        conforms(P, contracts.Panel(P));
     }
 }

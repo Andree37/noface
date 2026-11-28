@@ -41,6 +41,14 @@ pub const FakeKindle = struct {
     /// and whether noface started it.
     archive_stopped: bool = false,
     archive_started: bool = false,
+    /// Every command asked of it, a line each, its arguments as given, the scenario's
+    /// folder written `$RUN` (it differs every run): what calls.txt compares.
+    calls: std.ArrayList(u8) = .empty,
+    /// The scenario's folder, as it appears in arguments: written `$RUN` in `calls`.
+    run_dir: []const u8 = "",
+    /// More was asked than `calls_bytes_max` holds: the scenario fails, rather than
+    /// compare a transcript cut short.
+    calls_overflow: bool = false,
 
     /// A Kindle awake, on Wi-Fi, Bluetooth off, not in airplane mode.
     pub fn init(alloc: std.mem.Allocator) !FakeKindle {
@@ -121,10 +129,48 @@ pub const FakeKindle = struct {
         process.fake = null;
     }
 
+    /// The most a scenario's transcript holds, all its runs together.
+    pub const calls_bytes_max = 4 << 20;
+
+    /// Adds `argv` to the transcript as a line, the scenario's folder written `$RUN`.
+    fn record(k: *FakeKindle, argv: []const []const u8) void {
+        assert(argv.len > 0);
+        const before = k.calls.items.len;
+        for (argv, 0..) |argument, i| {
+            if (i > 0) k.record_bytes(" ");
+            var rest = argument;
+            // Bounded: each pass takes at least the folder's length, or ends
+            for (0..argument.len + 1) |_| {
+                const at = if (k.run_dir.len > 0) std.mem.indexOf(u8, rest, k.run_dir) else null;
+                const found = at orelse break;
+                k.record_bytes(rest[0..found]);
+                k.record_bytes("$RUN");
+                rest = rest[found + k.run_dir.len ..];
+            }
+            k.record_bytes(rest);
+        }
+        k.record_bytes("\n");
+        assert(k.calls_overflow or k.calls.items.len > before);
+    }
+
+    fn record_bytes(k: *FakeKindle, bytes: []const u8) void {
+        assert(k.calls.items.len <= calls_bytes_max);
+        if (k.calls_overflow) return;
+        if (k.calls.items.len + bytes.len > calls_bytes_max) {
+            k.calls_overflow = true;
+            return;
+        }
+        k.calls.appendSlice(k.alloc, bytes) catch {
+            k.calls_overflow = true;
+        };
+        assert(k.calls_overflow or k.calls.items.len <= calls_bytes_max);
+    }
+
     // Assertions: it answers whatever command noface runs, and each answer checks its own
     fn answer(ctx: *anyopaque, argv: []const []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         if (argv.len == 0) return null;
+        k.record(argv);
         const program = std.fs.path.basename(argv[0]);
         var args = argv[1..];
         if (args.len > 0 and std.mem.eql(u8, args[0], "-s")) args = args[1..];

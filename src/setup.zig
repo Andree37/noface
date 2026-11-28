@@ -125,15 +125,16 @@ comptime {
 }
 
 comptime {
-    // Every region in use at once fits in the ~480 MB a Kindle has free beside
-    // Amazon's services: the library's scratch only between books, an open book's three
+    // Every region in use at once fits in what the device has free beside its own
+    // software (model/device.zig): the library's scratch only between books, an open book's three
     // only while it's open, each pair emptied before the other is used (asserted as
     // the library loads and as a book opens)
     const b = region_bytes;
     const book_bytes = b.book + b.pages + b.scratch;
     const reading_bytes = b.library + @max(b.library_scratch, book_bytes);
     const glyphs_bytes = b.glyphs + b.glyph_scratch;
-    assert(b.app + b.decoders + glyphs_bytes + reading_bytes < 480 << 20);
+    const in_use = b.app + b.decoders + glyphs_bytes + reading_bytes;
+    assert(in_use < device.bytes_free_max(device.target));
     // Regions are whole units
     assert(b.glyphs % memory.unit_bytes == 0);
     assert(b.glyph_scratch % memory.unit_bytes == 0);

@@ -8,10 +8,6 @@ const failed = @import("os.zig").failed;
 /// One event as the kernel hands it over.
 pub const InputEvent = extern struct { sec: u32, usec: u32, kind: u16, code: u16, value: i32 };
 
-// The Paperwhite 12th gen's devices, used when nothing else is found
-pub const touch_device = "/dev/input/event1";
-pub const power_device = "/dev/input/event0";
-
 // The ioctl requests
 pub const eviocgrab: u32 = 0x40044590; // Take a device's events for ourselves
 pub const eviocsclockid: u32 = 0x400445a0; // Which clock stamps the events

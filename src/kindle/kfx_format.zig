@@ -27,6 +27,7 @@ pub fn parse(
 ) ParseError!book.Book {
     _ = scratch;
     assert(sniff(data)); // Asked only of what said it's one
+    assert(data.len >= container_magic.len); // Its magic at least, which sniff read
     // A file of its magic alone is a book's bytes all the same: kfx.zig refuses it
     return kfx.parse(alloc, data);
 }

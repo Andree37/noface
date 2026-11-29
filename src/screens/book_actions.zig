@@ -129,6 +129,7 @@ pub const not_unhidden_notice = "This book couldn't be shown again.";
 /// for a book whose ids the file can't hold, which is never offered it.
 fn hide(a: *const app.App, e: *const catalog.Entry) bool {
     assert(e.availability == .cloud); // Only a book in the cloud is offered it
+    assert(e.in_store()); // And only one the store knows by its key
     assert(a.state_dir.len > 0);
     // Catalog data: names a line holds whole, or nothing written
     if (!safe.safe_id(e.key) or !safe.safe_id(e.kind)) return false;
@@ -358,6 +359,7 @@ pub const Sheet = struct {
             },
             .confirm_remove => {
                 assert(s.asking == .remove);
+                assert(e.in_store()); // Only a store's own book is offered it
                 store.remove_download(e.key, e.kind);
                 std.debug.print("removed download: {s}\n", .{e.title});
                 return .{ .done = .other };

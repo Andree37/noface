@@ -127,6 +127,7 @@ pub const Outcome = struct {
     /// or a note.
     annotation_writes: u32,
     archive_started: bool, // noface started the Kindle's `archive` job, found stopped
+    downloads_asked: u32, // Books asked of the store to download
     settings: settings_model.Settings, // In use at the end
     saved_settings: settings_model.Settings, // As the settings file has them
 };
@@ -1065,6 +1066,7 @@ pub fn play_on_outcome(
         .sets = if (kindle.sets_into) |into| try sets_kept(into, ran.fake) else &.{},
         .annotation_writes = ran.fake.writes,
         .archive_started = ran.fake.archive_started,
+        .downloads_asked = ran.fake.downloads_asked,
         .placed = try placed_logged(ran.dir),
         .ms = ran.ms,
         .looks_right = looks_right,

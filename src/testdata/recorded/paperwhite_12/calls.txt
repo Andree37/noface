@@ -4529,3 +4529,63 @@ read /sys/class/power_supply/usb/online
 /bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
 /sbin/initctl status archive
 /usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## a tap on a book in the cloud asks the store for it, as its card's Download does
+-- run
+/usr/bin/lipc-get-prop -s com.lab126.powerd state
+/usr/bin/lipc-get-prop -s com.lab126.wifid cmState
+/usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
+/usr/bin/lipc-get-prop com.lab126.powerd flIntensity
+/usr/bin/lipc-get-prop com.lab126.powerd currentAmberLevel
+/usr/bin/lipc-get-prop com.lab126.powerd amberSchedEnable
+/usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+/usr/bin/lipc-get-prop com.lab126.btfd BTstate
+/usr/bin/lipc-get-prop com.lab126.powerd battLevel
+/usr/bin/lipc-get-prop com.lab126.powerd usbState
+/bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+/usr/bin/lipc-get-prop -s com.lab126.wifid cmState
+/usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
+/usr/bin/lipc-get-prop com.lab126.powerd flIntensity
+/usr/bin/lipc-get-prop com.lab126.powerd currentAmberLevel
+/usr/bin/lipc-get-prop com.lab126.powerd amberSchedEnable
+/usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+/usr/bin/lipc-get-prop com.lab126.btfd BTstate
+/usr/bin/lipc-get-prop com.lab126.powerd battLevel
+/usr/bin/lipc-get-prop com.lab126.powerd usbState
+/bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+/bin/sh -c echo '{ kppItems = "KEYAWAY,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online
+/usr/bin/lipc-get-prop -s com.lab126.wifid cmState
+/usr/bin/lipc-get-prop -s com.lab126.wifid signalStrength
+/usr/bin/lipc-get-prop com.lab126.powerd flIntensity
+/usr/bin/lipc-get-prop com.lab126.powerd currentAmberLevel
+/usr/bin/lipc-get-prop com.lab126.powerd amberSchedEnable
+/usr/bin/lipc-get-prop com.lab126.cmd wirelessEnable
+/usr/bin/lipc-get-prop com.lab126.btfd BTstate
+/usr/bin/lipc-get-prop com.lab126.powerd battLevel
+/usr/bin/lipc-get-prop com.lab126.powerd usbState
+/bin/date +%H:%M - %d %b %Y
+list /sys/class/power_supply
+read /sys/class/power_supply/battery/type
+read /sys/class/power_supply/battery/capacity
+read /sys/class/power_supply/usb/type
+read /sys/class/power_supply/usb/online

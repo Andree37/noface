@@ -35,6 +35,9 @@
 -- run
 ## the page before a place mid-page ends where that place's page starts
 -- run
+## a book opened at a place mid-page saves its page breaks as the book falls, not the one forced at the place
+-- run
+-- run
 ## holding a word looks it up, and its Highlight button highlights it
 -- run
 -- run

@@ -261,4 +261,19 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
+    .{
+        .name = "a book opened at a place mid-page saves its page breaks as the book falls, " ++
+            "not the one forced at the place",
+        .run = struct {
+            fn run() !void {
+                // Long enough for the whole book to be laid out in idle moments, and saved
+                const from_start = try play(&.{wait(3000)});
+                const mid_page = try play_on(.{ .read_before = .{ .para = 6, .byte = 120 } }, &.{
+                    wait(3000),
+                });
+                try expect(mid_page.breaks != 0, "no page breaks were saved");
+                try expect(mid_page.breaks == from_start.breaks, "the forced break was saved");
+            }
+        }.run,
+    },
 };

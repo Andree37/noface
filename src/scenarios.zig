@@ -284,7 +284,7 @@ fn selftest_open(kind: []const u8, books: []const RealBook) bool {
             std.debug.print(line, .{ kind, number, r.ms, highlights });
             opened += 1;
         } else |err| switch (err) {
-            error.Encrypted, error.Compressed, error.NotKfx, error.UnknownFormat => {
+            error.Encrypted, error.Compressed, error.NotKfx => {
                 const why = @errorName(err);
                 const line = "--    {s} book {d}: not one noface opens ({s})\n";
                 std.debug.print(line, .{ kind, number, why });

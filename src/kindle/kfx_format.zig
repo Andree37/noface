@@ -12,11 +12,14 @@ pub const ParseError = @typeInfo(parse_returns).error_union.error_set;
 const parse_returns = @typeInfo(@TypeOf(kfx.parse)).@"fn".return_type.?;
 
 const container_magic = "CONT";
+/// What Amazon's protected books (most bought from it) start with: KFX all the same,
+/// which noface leaves to the Kindle's own reader.
+const protected_magic = "\xeaDRMION\xee";
 
-/// Whether `data` starts as a KFX container does.
+/// Whether `data` starts as a KFX book does, protected or not.
 pub fn sniff(data: []const u8) bool {
-    if (data.len < container_magic.len) return false;
-    return std.mem.eql(u8, data[0..container_magic.len], container_magic);
+    return std.mem.startsWith(u8, data, container_magic) or
+        std.mem.startsWith(u8, data, protected_magic);
 }
 
 /// KFX's parts are read into `alloc` alone: no scratch is needed.
@@ -28,6 +31,7 @@ pub fn parse(
     _ = scratch;
     assert(sniff(data)); // Asked only of what said it's one
     assert(data.len >= container_magic.len); // Its magic at least, which sniff read
+    if (std.mem.startsWith(u8, data, protected_magic)) return error.Encrypted;
     // A file of its magic alone is a book's bytes all the same: kfx.zig refuses it
     return kfx.parse(alloc, data);
 }
@@ -45,6 +49,14 @@ test "a file of a KFX container's magic alone is refused, not a crash" {
     var region = try memory.Region.reserve("test", .bump, 1 << 16);
     defer region.release();
     try std.testing.expectError(error.NotKfx, parse(std.testing.allocator, &region, "CONT"));
+}
+
+test "a protected KFX book is known, and refused as encrypted" {
+    var region = try memory.Region.reserve("test", .bump, 1 << 16);
+    defer region.release();
+    const protected = protected_magic ++ "rest";
+    try std.testing.expect(sniff(protected));
+    try std.testing.expectError(error.Encrypted, parse(std.testing.allocator, &region, protected));
 }
 
 test "a KFX book is known by its container" {

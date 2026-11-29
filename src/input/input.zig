@@ -708,6 +708,7 @@ test "a tick due is taken at once with no news in, and waits for news already in
     const asked = told.points[0..told.count];
     try std.testing.expectEqualSlices(TestEvents.Turn, &.{.news_waiting}, asked);
     told.count = 0;
+    in.panel.last_tick = 0; // Due again, however little time the first took
     try std.testing.expectEqual(@as(usize, 1), linux.write(pipes[1][1], "!", 1));
     const news = next_action(TestEvents, TestInput, &in);
     try std.testing.expectEqual(Action.lock, news.?); // The news first, the tick after

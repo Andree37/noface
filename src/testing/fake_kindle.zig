@@ -262,7 +262,7 @@ pub const FakeKindle = struct {
     fn answer(ctx: *anyopaque, argv: []const []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         if (argv.len == 0) return null;
-        if (changes_state(argv)) k.record(argv);
+        if (kept_in_transcript(argv)) k.record(argv);
         const program = std.fs.path.basename(argv[0]);
         var args = argv[1..];
         if (args.len > 0 and std.mem.eql(u8, args[0], "-s")) args = args[1..];
@@ -389,12 +389,13 @@ pub const FakeKindle = struct {
         return n;
     }
 
-    /// A command that writes to the annotation database, from the SQL file.
-    /// Whether a command changes the Kindle, so the transcript keeps it: a setting
-    /// set, a job started or stopped, a store action, a database written, noface
-    /// started. Not what only reads (a property, the time, a job's status, a service
-    /// listed, a database read), which a run asks over and over as it waits.
-    fn changes_state(argv: []const []const u8) bool {
+    /// Whether the transcript keeps a command: what changes the Kindle (a setting set,
+    /// a job started or stopped, a store action, a database written, noface started),
+    /// and every read of the annotation database, which the Kindle's own reader shares:
+    /// read too often, its saves fail with "database is locked". Not what only reads
+    /// the Kindle's state (a property, the time, a job's status, a service listed),
+    /// which a run asks over and over as it waits.
+    fn kept_in_transcript(argv: []const []const u8) bool {
         assert(argv.len > 0);
         const program = std.fs.path.basename(argv[0]);
         const reads = [_][]const u8{ "lipc-get-prop", "date", "lipc-probe" };
@@ -405,10 +406,8 @@ pub const FakeKindle = struct {
             return !std.mem.eql(u8, argv[1], "status");
         }
         if (std.mem.eql(u8, program, "sh") and argv.len > 2) {
-            const command = argv[2];
-            assert(command.len > 0); // A shell is given something to run
-            const database = std.mem.indexOf(u8, command, "sqlite3") != null;
-            return !database or is_write(command);
+            assert(argv[2].len > 0); // A shell is given something to run
+            return true;
         }
         return true;
     }
@@ -422,6 +421,7 @@ pub const FakeKindle = struct {
         k.record(argv);
     }
 
+    /// A command that writes to the annotation database, from the SQL file.
     fn is_write(command: []const u8) bool {
         assert(command.len > 0);
         return std.mem.indexOf(u8, command, "sqlite3 -bail") != null;

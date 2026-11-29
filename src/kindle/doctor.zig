@@ -7,6 +7,7 @@ const file = @import("../sys/file.zig");
 const devices = @import("devices.zig");
 const power_supply = @import("../sys/power_supply.zig");
 const fb = @import("../epd/fb.zig");
+const paths = @import("paths.zig");
 const device = @import("../model/device.zig");
 const lipc = @import("lipc.zig");
 const linux = @import("../sys/calls.zig");
@@ -91,6 +92,11 @@ pub fn report(fd: i32, accepts: *const fn ([]const u8) bool) bool {
     var usid_buffer: [128]u8 = undefined;
     var value_buffer: [128]u8 = undefined;
     report_line(fd, &line_buffer, "noface doctor", .{});
+    // Which noface wrote this, as its package says (missing in a build run by hand)
+    var version_buffer: [64]u8 = undefined;
+    const version = read_trim(paths.app_dir ++ "/VERSION", &version_buffer);
+    const said = if (version.len > 0) version else "unknown";
+    report_line(fd, &line_buffer, "version:      {s}", .{said});
     const usid = read_trim("/proc/usid", &usid_buffer);
     const model = if (usid.len >= 6) usid[0..6] else "unknown";
     report_line(fd, &line_buffer, "model code:   {s}", .{model});

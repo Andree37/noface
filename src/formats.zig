@@ -22,6 +22,7 @@ pub const ParseError = error{UnknownFormat} || epub_format.ParseError || natives
 /// The book in `data`, read by the format its bytes say it is: the device's own first,
 /// each known by a magic its file starts with, then EPUB, a zip, known from its end
 /// (a zip may start with anything, so it's asked last).
+// Assertions: `data` is a file's bytes, outside data, which each format checks itself
 pub fn parse(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,

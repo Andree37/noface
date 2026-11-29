@@ -13,11 +13,12 @@
 //! functions `pub`, as they're called from here):
 //!
 //!   - `pub const Result = T;` what it gives back when it's done (`void` for none).
-//!   - `pub const touches: Input.Modes = ...;` how it takes touches, usually
-//!     `Input.Modes.sheet`. Optional: without it, touches stay as they were.
+//!   - `pub const touches: input_modes.Modes = ...;` how it takes touches, usually
+//!     `input_modes.Modes.sheet` (input/modes.zig). Optional: without it, touches
+//!     stay as they were.
 //!   - `pub const tick_us: u64 = ...;` a tick this often, for a screen that changes on
 //!     its own. Optional: without it, no ticks.
-//!   - `pub fn setting(s) Input.Scope` in place of both, for a screen whose touches or
+//!   - `pub fn setting(s) input_modes.Scope` in place of both, for a screen whose touches or
 //!     tick change as it's used (the library, a book, the lock screen).
 //!   - `pub const takes: Takes = ...;` the lock, or leaving, for a screen that handles
 //!     them itself rather than ending (the library, a book, the lock screen).
@@ -334,7 +335,7 @@ fn check(comptime S: type) void {
         @compileError(name ++ ": `tick_us` (or `setting`) and `on_tick` go together");
     }
     if (@hasDecl(S, "touches") and @TypeOf(S.touches) != input_modes.Modes) {
-        @compileError(name ++ ": `touches` is an Input.Modes");
+        @compileError(name ++ ": `touches` is an input_modes.Modes");
     }
     if (@hasDecl(S, "takes") and @TypeOf(S.takes) != Takes) {
         @compileError(name ++ ": `takes` is a screen.Takes");

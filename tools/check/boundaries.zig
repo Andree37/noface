@@ -46,7 +46,8 @@
 //! A device family's own folder (src/kindle/) is reached file by file instead, and only
 //! by the files tools/check/family_reach.zig lists, exactly: the selectors, and those
 //! still to move behind src/platform.zig, a list that only shrinks. Only platform.zig
-//! may name a family (model/families.zig), and none but it asks what a family's module
+//! and scenarios/family.zig may name a family (model/families.zig), as the build does,
+//! and none but platform.zig asks what a family's module
 //! has (`@hasDecl` or `@hasField` of platform or a name for it, read token by token):
 //! what differs between families is decided there alone.
 const std = @import("std");
@@ -216,8 +217,6 @@ fn check_reach(
     return found;
 }
 
-/// The per-file rules, before the folders': who may reach a family's own folder, who
-/// may name a family, and that none but platform.zig asks what a family's module has.
 /// A file's tokens, read with Zig's own tokenizer, over a copy of its text.
 const Tokens = struct {
     text: [:0]const u8,
@@ -319,6 +318,8 @@ fn is_one_of(names: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+/// The per-file rules, before the folders': who may reach a family's own folder, who
+/// may name a family, and that none but platform.zig asks what a family's module has.
 fn check_family(
     file: []const u8,
     source: []const u8,
@@ -356,7 +357,8 @@ fn check_family(
         const names_family = std.mem.eql(u8, resolved, family_reach.families_file);
         if (names_family and !family_reach.lists(&family_reach.families_importers, file)) {
             found += 1;
-            try out.print(allocator, "{s}: names a family (only platform.zig may)\n", .{file});
+            const said = "{s}: names a family (only platform.zig and scenarios/family.zig may)\n";
+            try out.print(allocator, said, .{file});
         }
     }
     assert(out.items.len >= found); // A line for each

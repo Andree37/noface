@@ -1,7 +1,7 @@
 //! The book formats noface opens, the covers it finds inside books, and the pictures it
-//! decodes beyond its own JPEG and PNG: EPUB on every device, then each of the device
-//! family's own (platform.zig `books`), walked as tables. Nothing here names a format
-//! of one device's: a book is opened by what its first bytes say it is.
+//! decodes beyond its own JPEG and PNG: each of the device family's own (platform.zig
+//! `books`), walked as tables, then EPUB, on every device. Nothing here names a format
+//! of one device's: a book is opened by what its bytes say it is.
 const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("base/memory.zig");
@@ -19,18 +19,19 @@ pub const ParseError = error{UnknownFormat} || epub_format.ParseError || natives
     break :natives_errors all;
 };
 
-/// The book in `data`, read by the format its first bytes say it is.
+/// The book in `data`, read by the format its bytes say it is: the device's own first,
+/// each known by a magic its file starts with, then EPUB, a zip, known from its end
+/// (a zip may start with anything, so it's asked last).
 pub fn parse(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,
     data: []const u8,
 ) ParseError!book.Book {
     assert(scratch.kind == .bump); // What a format reads parts through, then lets go
-    if (epub_format.sniff(data)) return epub_format.parse(alloc, scratch, data);
     inline for (natives) |F| {
         if (F.sniff(data)) return F.parse(alloc, scratch, data);
     }
-    assert(!epub_format.sniff(data)); // Taken by none, EPUB the first asked
+    if (epub_format.sniff(data)) return epub_format.parse(alloc, scratch, data);
     return error.UnknownFormat;
 }
 

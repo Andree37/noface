@@ -32,7 +32,10 @@ const magic = "NFPG";
 /// 7: and so does its top heading (an <h1>, a KFX heading of level 1), a title.
 /// 8: a title only after running text, what leads into it kept with it
 /// (model/book.zig `PageStarts`); a blank line alone on a page is no page to break after.
-const layout_version: u64 = 8;
+/// 9: running text is a sentence's end, in any script; a title's page starts at what
+/// leads into it; a blank line carried onto a page takes no room, nor keeps a picture
+/// off it.
+const layout_version: u64 = 9;
 
 /// Everything the breaks depend on: the screen, the settings, and the book's text as
 /// it's laid out, its hyphenation's language too.

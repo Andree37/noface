@@ -187,12 +187,17 @@ const WalkStack = struct {
     frames: [walk_frames_max]Frame = undefined,
     count: u32 = 0,
 
-    const Frame = struct { children: ion.Items, depth: u32 };
+    /// Children still to walk, how deep, and whether they're inside a heading.
+    const Frame = struct { children: ion.Items, depth: u32, in_heading: bool };
 
-    fn push(stack: *WalkStack, children: ion.Value, depth: u32) void {
+    fn push(stack: *WalkStack, children: ion.Value, depth: u32, in_heading: bool) void {
         assert(stack.count < walk_frames_max);
         assert(depth <= walk_depth_max + 1);
-        stack.frames[stack.count] = .{ .children = children.items(), .depth = depth };
+        stack.frames[stack.count] = .{
+            .children = children.items(),
+            .depth = depth,
+            .in_heading = in_heading,
+        };
         stack.count += 1;
     }
 };
@@ -206,7 +211,7 @@ const Parser = struct {
     raw_links: std.ArrayList(RawLink) = .empty,
     section: u32 = 0,
     starts: book.PageStarts = .{}, // Which paragraphs start a page
-    in_heading: bool = false, // The item walked is a heading
+    in_heading: bool = false, // The item walked is a heading, or inside one
     looks: std.AutoHashMapUnmanaged(u32, book.Look) = .empty, // Style name to how it sets text
     images: std.AutoHashMapUnmanaged(u32, book.Image) = .empty, // Resource name to picture
 
@@ -482,7 +487,7 @@ const Parser = struct {
         try p.paragraphs.append(p.alloc, .{
             .text = text,
             .look = p.look_for(style),
-            .page_start = p.starts.take(text, p.in_heading),
+            .page_start = p.starts.take(@intCast(p.paragraphs.items.len), text, p.in_heading),
         });
         assert(p.paragraphs.items.len == count_before + 1);
         return true;
@@ -508,7 +513,7 @@ const Parser = struct {
     /// Walks a section's reading order, depth first, adding its text and pictures.
     fn walk(p: *Parser, first: ion.Value) !void {
         var stack: WalkStack = .{};
-        try p.walk_item(first, 0, &stack);
+        try p.walk_item(first, 0, false, &stack);
         // Bounded: each step walks one item or drops a finished list.
         while (stack.count > 0) {
             assert(stack.count <= walk_frames_max);
@@ -518,22 +523,30 @@ const Parser = struct {
                 continue;
             };
             if (frame.depth > walk_depth_max) return error.TooDeep;
-            try p.walk_item(child, frame.depth, &stack);
+            try p.walk_item(child, frame.depth, frame.in_heading, &stack);
         }
         assert(stack.count == 0);
     }
 
     /// Adds one item of the reading order, and leaves its children on the stack: its
     /// story's on top, as they come first, then its own.
-    fn walk_item(p: *Parser, item: ion.Value, depth: u32, stack: *WalkStack) !void {
+    /// `in_heading`: the item is inside a heading, its children with it.
+    fn walk_item(
+        p: *Parser,
+        item: ion.Value,
+        depth: u32,
+        in_heading: bool,
+        stack: *WalkStack,
+    ) !void {
         assert(depth <= walk_depth_max);
         assert(stack.count <= 2 * depth);
         assert(p.section > 0);
         if (item.text()) |text| {
+            const index: u32 = @intCast(p.paragraphs.items.len);
             try p.paragraphs.append(p.alloc, .{
                 .text = text,
                 .section = p.section,
-                .page_start = p.starts.take(text, false),
+                .page_start = p.starts.take(index, text, in_heading),
             });
             return;
         }
@@ -548,11 +561,13 @@ const Parser = struct {
             const slot = try p.positions.getOrPut(p.alloc, id);
             if (!slot.found_existing) slot.value_ptr.* = @intCast(p.paragraphs.items.len);
         }
-        // A heading's level: the book's top heading, a title, may start a page, its
-        // picture (made first) with it
+        // A heading's level: the book's top heading, a title, may start a page, from
+        // what leads into it, its picture (made first) with it
         const level = if (item.get(f_heading_level)) |field| field.unsigned() else null;
-        p.in_heading = level != null;
-        if (level == 1) p.starts.top_heading();
+        p.in_heading = in_heading or level != null;
+        if (level == 1 and !in_heading) {
+            if (p.starts.top_heading()) |lead| p.paragraphs.items[lead].page_start = true;
+        }
         const item_type = if (item.get(f_type)) |t| t.symbol() else null;
         if (item_type == type_image) try p.walk_item_image(item, style);
         if (item.get(f_content_ref)) |ref| {
@@ -562,12 +577,12 @@ const Parser = struct {
                 p.missing += 1;
             }
         }
-        if (item.get(f_children)) |children| stack.push(children, depth + 1);
+        if (item.get(f_children)) |children| stack.push(children, depth + 1, p.in_heading);
         if (item.get(f_story)) |story| {
             // A story names itself in this same field, so only descend into its children.
             const loaded = if (story.symbol()) |id| p.entity(id, t_story) else null;
             if (loaded) |s| {
-                if (s.get(f_children)) |children| stack.push(children, depth + 1);
+                if (s.get(f_children)) |children| stack.push(children, depth + 1, p.in_heading);
             } else {
                 p.missing += 1;
             }
@@ -588,7 +603,7 @@ const Parser = struct {
             .look = p.look_for(style),
             .image = image,
             .section = p.section,
-            .page_start = p.starts.take("", p.in_heading),
+            .page_start = p.starts.take(@intCast(p.paragraphs.items.len), "", p.in_heading),
         });
     }
 

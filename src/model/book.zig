@@ -75,6 +75,9 @@ pub const Paragraph = struct {
     position: ?u32 = null, // Amazon's number for its first character; null if it has none
     note: bool = false, // Part of a note, so hidden from the flow
     note_start: bool = false, // First paragraph of a note: what references point at
+    /// Starts a page of its own, as the book has it: the first of one of its sections
+    /// (a chapter's file, say), or its top heading (a title).
+    page_start: bool = false,
     /// From a chapter or picture noface 0.2.0 couldn't find, its link written with an
     /// entity or from the archive's root: places and notes it saved number without it
     /// (`text_index_from_0_2`, `position_from_0_2`).

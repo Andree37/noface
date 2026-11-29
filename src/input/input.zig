@@ -399,6 +399,32 @@ pub const Touch = struct {
         return now - in.last_tick >= every;
     }
 
+    /// The next tick counts from now: a moment of the screen's own begins (a picture
+    /// let go, say), not only one of the panel's.
+    pub fn tick_from_now(in: *Touch) void {
+        in.last_tick = now_us();
+        assert(in.last_tick > 0);
+    }
+
+    /// A hold taken for something else (a picture shown, a highlight selected): no
+    /// drag follows it.
+    pub fn end_drag(in: *Touch) void {
+        in.drag_slot = null;
+        in.invariants();
+    }
+
+    /// Counts now as the reader's doing, as a touch would (a wake from the power key),
+    /// so what waits on idleness waits from now.
+    pub fn touched_now(in: *Touch) void {
+        in.last_input = now_us();
+        assert(in.last_input > 0);
+    }
+
+    /// Whether noface says in its log each time it goes back to waiting (`says_idle`).
+    pub fn says_idle_in_log(in: *Touch, on: bool) void {
+        in.says_idle = on;
+    }
+
     /// The tick that's due, taken: the next counts from now.
     pub fn take_tick(in: *Touch) Action {
         assert(in.tick_due());

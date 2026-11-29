@@ -814,13 +814,13 @@ pub const Reader = struct {
         assert(r.view == .page);
         const a = r.a;
         if (try r.s.picture_at(x, y)) |img| {
-            a.input.panel.drag_slot = null;
+            a.input.panel.end_drag();
             r.s.pause_clock();
             const f = try picture_view.begin(&r.picture, a, img) orelse return;
             return r.open_over(.picture, f);
         }
         if (r.highlight_at(x, y)) |id| {
-            a.input.panel.drag_slot = null;
+            a.input.panel.end_drag();
             return r.select_highlight(id);
         }
         const f = try hl.select_from_hold(&r.selecting, a, r.s, x, y) orelse return;

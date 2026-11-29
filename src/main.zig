@@ -11,6 +11,7 @@ const crash = @import("sys/crash.zig");
 const assert = std.debug.assert;
 const scenarios = @import("scenarios.zig");
 const paths = @import("kindle/paths.zig");
+const own_paths = @import("sys/paths.zig");
 const setup = @import("setup.zig");
 const fonts_db = @import("kindle/fonts.zig");
 const memory = @import("base/memory.zig");
@@ -105,14 +106,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
     if (argv.len == 2 and std.mem.eql(u8, std.mem.sliceTo(argv[1], 0), "selftest")) {
         std.process.exit(if (scenarios.selftest()) 0 else 1);
     }
-    if (argv.len != paths.reader_args_count) return error.Usage;
+    if (argv.len != own_paths.reader_args_count) return error.Usage;
     try main_reader(init);
 }
 
 /// Reads: the library, then books, until noface quits.
 fn main_reader(init: std.process.Init.Minimal) !void {
     const argv = init.args.vector;
-    assert(argv.len == paths.reader_args_count);
+    assert(argv.len == own_paths.reader_args_count);
     // The watchdog's two minutes start now, not from a beat left by an earlier run: what
     // runs long before the loop first turns (a library built) beats on its own
     heartbeat.beat_to(heartbeat.path);
@@ -131,7 +132,7 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     // book, come from the Kindle's own Chinese typeface rather than as empty boxes
     main_reader_fallback();
 
-    const state_dir = std.mem.sliceTo(argv[@backingInt(paths.ReaderArg.data)], 0);
+    const state_dir = std.mem.sliceTo(argv[@backingInt(own_paths.ReaderArg.data)], 0);
 
     const font_files = try main_reader_fonts();
     // A display noface can't drive: say why in the log, and hand back to the Kindle
@@ -169,7 +170,7 @@ fn main_reader(init: std.process.Init.Minimal) !void {
         .kit = &kit,
         .data_dir = state_dir,
         .files = &files,
-        .library_path = argv[@backingInt(paths.ReaderArg.library)],
+        .library_path = argv[@backingInt(own_paths.ReaderArg.library)],
         .offered = offered,
     });
     wifi_saver.restore(&shared.wifi_note); // Left off by a crash or a reboot mid-book

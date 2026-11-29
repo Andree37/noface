@@ -2,6 +2,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const paths = @import("kindle/paths.zig");
+const wifi_pause_policy = @import("model/wifi_pause.zig");
 const memory = @import("base/memory.zig");
 const typefaces = @import("typefaces.zig");
 const Typefaces = typefaces.Typefaces;
@@ -94,7 +95,7 @@ pub const App = struct {
     battery_last: ?battery_model.Sample = null, // Last level noted, so only changes are logged
     dictionary_base: []const u8 = dict_download.default_base, // Where dictionaries download from
     /// When Wi-Fi goes off while a book is read (kindle/wifi_saver.zig).
-    wifi_pause: wifi_saver.Pause = .{},
+    wifi_pause: wifi_pause_policy.Pause = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: wifi_saver.NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages

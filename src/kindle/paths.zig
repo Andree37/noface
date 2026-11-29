@@ -7,12 +7,6 @@
 //! touches. Scratch files go in /tmp, which is in RAM and empty after a reboot.
 const std = @import("std");
 const assert = std.debug.assert;
-const own = @import("../sys/paths.zig");
-
-pub const ReaderArg = own.ReaderArg;
-pub const reader_args_count = own.reader_args_count;
-pub const data = own.data;
-pub const heartbeat = own.heartbeat;
 
 /// The app: the program, its launcher and helpers. Replaced whole by an update.
 pub const app_dir = "/mnt/us/noface";

@@ -11,6 +11,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const paths = @import("paths.zig");
+const own_paths = @import("../sys/paths.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const stock_ui = @import("stock_ui.zig");
 const lipc = @import("lipc.zig");
@@ -35,7 +36,7 @@ pub const Folders = struct {
 
 pub const kindle_folders: Folders = .{
     .data = paths.data_dir,
-    .library = paths.data_dir ++ "/" ++ paths.data.library,
+    .library = paths.data_dir ++ "/" ++ own_paths.data.library,
 };
 
 /// The paths of a run, from its folders, made once as it starts.
@@ -51,12 +52,13 @@ const Paths = struct {
     fn make(p: *Paths, folders: Folders) !void {
         assert(folders.data.len > 0);
         const b = &p.buffers;
-        p.log = try std.fmt.bufPrintSentinel(&b[0], "{s}/" ++ paths.data.log, .{folders.data}, 0);
+        const names = own_paths.data;
+        p.log = try std.fmt.bufPrintSentinel(&b[0], "{s}/" ++ names.log, .{folders.data}, 0);
         p.log_old =
-            try std.fmt.bufPrintSentinel(&b[1], "{s}/" ++ paths.data.log_old, .{folders.data}, 0);
+            try std.fmt.bufPrintSentinel(&b[1], "{s}/" ++ names.log_old, .{folders.data}, 0);
         p.attempts = try std.fmt.bufPrintSentinel(
             &b[2],
-            "{s}/" ++ paths.data.boot_attempts,
+            "{s}/" ++ own_paths.data.boot_attempts,
             .{folders.data},
             0,
         );
@@ -75,10 +77,10 @@ var run_paths: Paths = .{};
 
 /// The command line noface reads with (src/main.zig): its own name, then each argument
 /// by its name, and the null that ends it, which execve needs to find the end.
-fn reader_command(p: *const Paths) [paths.reader_args_count:null]?[*:0]const u8 {
-    var argv: [paths.reader_args_count:null]?[*:0]const u8 = @splat(null);
+fn reader_command(p: *const Paths) [own_paths.reader_args_count:null]?[*:0]const u8 {
+    var argv: [own_paths.reader_args_count:null]?[*:0]const u8 = @splat(null);
     argv[0] = paths.reader;
-    for (std.enums.values(paths.ReaderArg)) |arg| {
+    for (std.enums.values(own_paths.ReaderArg)) |arg| {
         argv[@backingInt(arg)] = switch (arg) {
             .library => p.library,
             .data => p.data,
@@ -354,10 +356,10 @@ test "the watchdog ends a noface awake and without a heartbeat on its second loo
 test "noface's command line names every argument, and ends" {
     const p: Paths = .{ .library = "/l", .data = "/d" };
     const argv = reader_command(&p);
-    try std.testing.expectEqual(@as(usize, paths.reader_args_count), argv.len);
+    try std.testing.expectEqual(@as(usize, own_paths.reader_args_count), argv.len);
     // What execve reads: each argument, then the null after the last
     const as_c: [*:null]const ?[*:0]const u8 = &argv;
-    try std.testing.expectEqual(@as(?[*:0]const u8, null), as_c[paths.reader_args_count]);
-    const data = argv[@backingInt(paths.ReaderArg.data)].?;
+    try std.testing.expectEqual(@as(?[*:0]const u8, null), as_c[own_paths.reader_args_count]);
+    const data = argv[@backingInt(own_paths.ReaderArg.data)].?;
     try std.testing.expectEqualStrings("/d", std.mem.span(data));
 }

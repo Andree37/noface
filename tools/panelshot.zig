@@ -28,7 +28,7 @@ const toolbar = core.toolbar;
 const screen_width = core.style.screen.width_px;
 const screen_height = core.style.screen.height_px;
 const font_folder = core.paths.kindle_fonts ++ "/";
-const library_path = core.paths.data_dir ++ "/" ++ core.paths.data.library;
+const library_path = core.paths.data_dir ++ "/" ++ core.own_paths.data.library;
 const stdout_fd = 1;
 /// What it draws, by the name it's asked for.
 const Mode = enum {

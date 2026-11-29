@@ -535,7 +535,7 @@ const Folder = struct {
             .log = try std.fmt.bufPrintSentinel(
                 &buffers[2],
                 "{s}/data/{s}",
-                .{ root, core.paths.data.log },
+                .{ root, core.own_paths.data.log },
                 0,
             ),
             .out = try std.fmt.bufPrintSentinel(&buffers[3], "{s}/out", .{root}, 0),

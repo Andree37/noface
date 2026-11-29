@@ -6,6 +6,7 @@ pub const ion = @import("kindle/ion.zig");
 pub const kfx = @import("kindle/kfx.zig");
 pub const lipc = @import("kindle/lipc.zig");
 pub const paths = @import("kindle/paths.zig");
+pub const own_paths = @import("sys/paths.zig");
 
 // Linux.
 pub const calls = @import("sys/calls.zig");
@@ -51,6 +52,7 @@ pub const placed = @import("screens/placed.zig");
 /// When noface has done all its touches asked, for the device tests to wait on.
 pub const idle = @import("input/idle.zig");
 pub const devices = @import("kindle/devices.zig");
+pub const inputs = @import("sys/inputs.zig");
 pub const dictionary = @import("model/dictionary.zig");
 pub const setup = @import("setup.zig");
 pub const evdev = @import("sys/evdev.zig");

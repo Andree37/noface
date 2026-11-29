@@ -27,6 +27,7 @@ const more = @import("reader/more.zig");
 const book_actions = @import("book_actions.zig");
 const picture_view = @import("reader/picture.zig");
 const wifi_saver = @import("../kindle/wifi_saver.zig");
+const wifi_pause = @import("../model/wifi_pause.zig");
 const paginate = @import("reader/paginate.zig");
 const search = @import("reader/search.zig");
 const bookmark = @import("reader/bookmark.zig");
@@ -740,7 +741,7 @@ pub const Reader = struct {
         assert(r.reading());
         const policy = &r.a.wifi_pause;
         const downloading = policy.due(now_us()) orelse return;
-        const waits: wifi_saver.Waits = .{
+        const waits: wifi_pause.Waits = .{
             .check_us = wifi_saver.check_us,
             .retry_us = wifi_retry_us,
         };

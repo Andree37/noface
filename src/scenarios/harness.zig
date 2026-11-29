@@ -691,11 +691,10 @@ pub fn play_on_dir(buffer: []u8) ![:0]const u8 {
 
 /// The pretend Kindle, as the scenario has it start.
 pub fn play_on_fake(alloc: std.mem.Allocator, kindle: Kindle) !FakeKindle {
-    const wifi_key = "com.lab126.cmd wirelessEnable";
     var fake = try FakeKindle.init(alloc);
-    if (kindle.airplane) try fake.put(wifi_key, "0");
-    if (kindle.bluetooth) try fake.put("com.lab126.btfd BTstate", "1");
-    if (kindle.radio_slow) fake.busy_after_set = wifi_key;
+    if (kindle.airplane) try fake.start_in_airplane_mode();
+    if (kindle.bluetooth) try fake.start_with_bluetooth();
+    if (kindle.radio_slow) fake.radio_slow();
     fake.places = kindle.outside_places;
     fake.archive_stopped = kindle.archive_stopped;
     if (kindle.real_book) |real| {
@@ -814,8 +813,7 @@ pub const Keep = struct {
         assert(k.into.len <= k.screen.pixels.len);
         assert(k.into.len == width * height); // The whole of the pretend screen
         @memcpy(k.into, k.screen.pixels[0..k.into.len]);
-        const held = k.fake.get("com.lab126.powerd preventScreenSaver");
-        k.awake = std.mem.eql(u8, held, "1");
+        k.awake = k.fake.held_awake();
     }
 };
 
@@ -1063,7 +1061,6 @@ pub fn play_on_outcome(
     if (kindle.snapshot) |name| {
         looks_right = try matches_reference(ran.alloc, name, ran.last_screen);
     }
-    const wifi_key = "com.lab126.cmd wirelessEnable";
     return .{
         .sets = if (kindle.sets_into) |into| try sets_kept(into, ran.fake) else &.{},
         .annotation_writes = ran.fake.writes,
@@ -1097,8 +1094,8 @@ pub fn play_on_outcome(
         .speed_pages = a.user.speed.pages,
         .settings = a.user.settings,
         .saved_settings = a.user.saved_settings(),
-        .airplane_asked_on = ran.fake.was_set(wifi_key ++ " 0"),
-        .airplane_at_end = std.mem.eql(u8, ran.fake.get(wifi_key), "0"),
+        .airplane_asked_on = ran.fake.radio_asked_off(),
+        .airplane_at_end = ran.fake.radio_off(),
         .wifi_note_left = file.read_system(a.wifi_note.path(), &note_buf).len > 0,
     };
 }
@@ -1227,24 +1224,8 @@ pub fn word_held(kindle: Kindle, before: []const Step) !Step {
     return hold(at.x, at.y);
 }
 
-/// The values a powerd level was set to, in order.
-pub fn levels_set(
-    alloc: std.mem.Allocator,
-    sets: []const []const u8,
-    level: []const u8,
-) ![]const u32 {
-    assert(level.len > 0);
-    var values: std.ArrayList(u32) = .empty;
-    for (sets) |set| {
-        var words = std.mem.tokenizeScalar(u8, set, ' ');
-        const service = words.next() orelse continue;
-        if (!std.mem.eql(u8, service, "com.lab126.powerd")) continue;
-        if (!std.mem.eql(u8, words.next() orelse continue, level)) continue;
-        try values.append(alloc, try std.fmt.parseInt(u32, words.next().?, 10));
-    }
-    assert(values.items.len <= sets.len); // One a set at most
-    return values.items;
-}
+/// The values a light level was set to, in order (the pretend Kindle's reading of them).
+pub const levels_set = FakeKindle.light_levels_set;
 
 /// The word drawn at a point, if any.
 pub fn word_at(words: []const book_model.Word, x: i32, y: i32) ?book_model.Word {

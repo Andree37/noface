@@ -48,8 +48,9 @@ pub const kindle_importers_left = [_][]const u8{
     "typefaces.zig",
 };
 
-/// The files that may name a family (model/families.zig): the selector, and the build.
-pub const families_importers = [_][]const u8{"platform.zig"};
+/// The files that may name a family (model/families.zig): the selector, the scenarios'
+/// own family switch, and the build.
+pub const families_importers = [_][]const u8{ "platform.zig", "scenarios/family.zig" };
 pub const families_file = "model/families.zig";
 
 comptime {

@@ -5,13 +5,14 @@
 //! about.
 const std = @import("std");
 const assert = std.debug.assert;
-const kfx_book = @import("../testing/kfx_book.zig");
-const harness = @import("harness.zig");
+const kfx_book = @import("../../testing/kfx_book.zig");
+const harness = @import("../harness.zig");
+const FakeKindle = @import("../../testing/fake_kindle.zig").FakeKindle;
 const Scenario = harness.Scenario;
 const Snapshot = harness.Snapshot;
 const expect = harness.expect;
 const play_on = harness.play_on;
-const taps = @import("taps.zig");
+const taps = @import("../taps.zig");
 const card_row = taps.card_row;
 const wait = taps.wait;
 
@@ -25,8 +26,6 @@ const stay_here = card_row(offer_rows, 1);
 const later_ms = 4_000_000_000_000;
 /// The paragraph the places outside noface are at, well into the book.
 const there_para = 20;
-/// The sync the device is asked for as a book closes.
-const sync_asked = "com.lab126.quickactions syncAndCheck 1";
 
 /// A database row: `dataset` (4 Amazon's latest, 8 this Kindle's own), the position of
 /// paragraph `there_para`'s start, a later time, and the device that made it.
@@ -89,17 +88,10 @@ pub const all = [_]Scenario{
                 const kfx: harness.Kindle = .{ .books = &sent, .book = .sent, .sets_into = alloc };
                 const closed = try play_on(kfx, &.{wait(500)});
                 try expect(closed.annotation_writes > 0, "the place wasn't kept for Amazon");
-                try expect(asked(closed.sets, sync_asked), "no sync was asked for");
+                try expect(FakeKindle.sync_asked_in(closed.sets), "no sync was asked for");
                 const epub = try play_on(.{ .sets_into = alloc }, &.{wait(500)});
                 try expect(epub.annotation_writes == 0, "an EPUB's place was written for Amazon");
-                try expect(!asked(epub.sets, sync_asked), "a sync was asked for an EPUB");
-            }
-
-            fn asked(sets: []const []const u8, wanted: []const u8) bool {
-                for (sets) |set| {
-                    if (std.mem.eql(u8, set, wanted)) return true;
-                }
-                return false;
+                try expect(!FakeKindle.sync_asked_in(epub.sets), "a sync was asked for an EPUB");
             }
         }.run,
     },

@@ -53,6 +53,12 @@ fn end_record(data: []const u8) ?*const [end_record_size]u8 {
     return null;
 }
 
+/// Whether `data` is a zip as this reader reads one: an end-of-archive record found
+/// from the end, whatever comes first (a split archive's marker, say).
+pub fn is_zip(data: []const u8) bool {
+    return end_record(data) != null;
+}
+
 /// Every file in the archive, from its central directory.
 pub fn entries(alloc: std.mem.Allocator, data: []const u8) ![]Entry {
     if (data.len > archive_size_max) return error.NotZip;

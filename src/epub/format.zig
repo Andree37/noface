@@ -5,18 +5,16 @@ const assert = std.debug.assert;
 const memory = @import("../base/memory.zig");
 const book = @import("../model/book.zig");
 const epub = @import("epub.zig");
+const zip = @import("zip.zig");
 
 /// What reading an EPUB can fail with: epub.zig's own.
 pub const ParseError = @typeInfo(parse_returns).error_union.error_set;
 const parse_returns = @typeInfo(@TypeOf(epub.parse)).@"fn".return_type.?;
 
-/// A zip's local file header, which every EPUB starts with.
-const zip_magic = "PK\x03\x04";
-
-/// Whether `data` starts as an EPUB does: a zip.
+/// Whether `data` is as an EPUB is: a zip, known the way zip.zig reads one, from its
+/// end, so one starting otherwise than most (a split archive's marker) is still one.
 pub fn sniff(data: []const u8) bool {
-    if (data.len < zip_magic.len) return false;
-    return std.mem.eql(u8, data[0..zip_magic.len], zip_magic);
+    return zip.is_zip(data);
 }
 
 pub fn parse(
@@ -29,8 +27,12 @@ pub fn parse(
     return epub.parse(alloc, scratch, data);
 }
 
-test "an EPUB is known by its zip" {
-    try std.testing.expect(sniff("PK\x03\x04rest"));
+test "an EPUB is known by its zip, read from the end, whatever it starts with" {
+    const rest_of_end: [18]u8 = @splat(0);
+    const end = "PK\x05\x06" ++ rest_of_end;
+    try std.testing.expect(sniff("PK\x03\x04rest" ++ end));
+    try std.testing.expect(sniff("PK\x07\x08rest" ++ end)); // A split archive's marker
+    try std.testing.expect(!sniff("PK\x03\x04rest")); // No end: not one zip.zig reads
     try std.testing.expect(!sniff("CONT"));
     try std.testing.expect(!sniff(""));
 }

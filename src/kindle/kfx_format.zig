@@ -27,7 +27,7 @@ pub fn parse(
 ) ParseError!book.Book {
     _ = scratch;
     assert(sniff(data)); // Asked only of what said it's one
-    assert(data.len > container_magic.len); // More than its magic: a book to read
+    // A file of its magic alone is a book's bytes all the same: kfx.zig refuses it
     return kfx.parse(alloc, data);
 }
 
@@ -38,6 +38,12 @@ pub fn cover(data: []const u8) ?[]const u8 {
     assert(@intFromPtr(picture.ptr) >= @intFromPtr(data.ptr));
     assert(@intFromPtr(picture.ptr) + picture.len <= @intFromPtr(data.ptr) + data.len);
     return picture;
+}
+
+test "a file of a KFX container's magic alone is refused, not a crash" {
+    var region = try memory.Region.reserve("test", .bump, 1 << 16);
+    defer region.release();
+    try std.testing.expectError(error.NotKfx, parse(std.testing.allocator, &region, "CONT"));
 }
 
 test "a KFX book is known by its container" {

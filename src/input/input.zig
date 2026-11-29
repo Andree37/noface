@@ -550,9 +550,10 @@ fn open_input(comptime E: type, comptime I: type, width: u32, height: u32) !I {
     // Let go of on the way out of a failed open: closing ends a grab too
     const touch = try evdev.open_input(touch_path);
     errdefer _ = linux.close(touch); // Ignored: only read, never written: nothing is lost
+    // Taken first: a panel another holds opens none of the device's own sources
+    if (failed(linux.ioctl(touch, eviocgrab, 1))) return error.GrabFailed;
     var sources = try E.open(found);
     errdefer E.release(&sources);
-    if (failed(linux.ioctl(touch, eviocgrab, 1))) return error.GrabFailed;
     // The kernel only reports coordinates that change, so start from the current ones.
     const panel: Touch = .{
         .touch = touch,

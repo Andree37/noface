@@ -398,6 +398,9 @@ fn layout_page_paragraphs(
     assert(bottom > l.margin_top);
     var top = l.margin_top; // Top of the next line
     var pos = start;
+    // Whether anything with ink is on the page: a blank line alone (a chapter's spacer
+    // spilt over) doesn't make a page another must break after
+    var inked = false;
 
     while (pos.para < paras.len) : ({
         pos.para += 1;
@@ -406,8 +409,8 @@ fn layout_page_paragraphs(
         if (at_stop(l, @intCast(pos.para), @intCast(pos.byte))) return pos;
         const para = &paras[pos.para];
         if (para.note) continue; // Notes open in a panel, not in the text
-        // One the book starts a page with does, unless it already opens this one
-        if (para.page_start and top > l.margin_top) {
+        // One the book starts a page with does, unless nothing's been set on this one
+        if (para.page_start and inked) {
             return .{ .para = pos.para, .byte = 0 };
         }
         if (para.image) |img| {
@@ -420,6 +423,7 @@ fn layout_page_paragraphs(
                 draw_picture(p, l, img, line_width, size, top, @intCast(pos.para), hits);
             }
             top += size.h + @divTrunc(font.line_height, picture_gap_parts);
+            inked = true;
             continue;
         }
         const placed = try layout_page_lines(&.{
@@ -434,6 +438,7 @@ fn layout_page_paragraphs(
             .bottom = bottom,
         }, &top);
         if (placed) |byte| return .{ .para = pos.para, .byte = byte };
+        if (!book_model.is_blank(para.text)) inked = true;
     }
     return pos;
 }

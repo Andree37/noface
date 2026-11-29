@@ -30,7 +30,9 @@ const magic = "NFPG";
 /// note. Pages saved by 0.2.0 would skip lines.
 /// 6: each of the book's sections (a title page, a chapter's file) starts a page.
 /// 7: and so does its top heading (an <h1>, a KFX heading of level 1), a title.
-const layout_version: u64 = 7;
+/// 8: a title only after running text, what leads into it kept with it
+/// (model/book.zig `PageStarts`); a blank line alone on a page is no page to break after.
+const layout_version: u64 = 8;
 
 /// Everything the breaks depend on: the screen, the settings, and the book's text as
 /// it's laid out, its hyphenation's language too.

@@ -31,6 +31,7 @@ pub const Footnote = struct {
             part.* = source;
             part.note = false;
             part.note_start = false;
+            part.page_start = false; // A note's parts run on in its panel
             part.links = &.{};
         }
         try f.show(a, s, .{}, null);

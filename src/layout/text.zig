@@ -406,6 +406,11 @@ fn layout_page_paragraphs(
         if (at_stop(l, @intCast(pos.para), @intCast(pos.byte))) return pos;
         const para = &paras[pos.para];
         if (para.note) continue; // Notes open in a panel, not in the text
+        // A section (a title page, a chapter's file) starts a page of its own, as the
+        // book has it, unless it already opens this one
+        if (top > l.margin_top and starts_section(paras, @intCast(pos.para))) {
+            return .{ .para = pos.para, .byte = 0 };
+        }
         if (para.image) |img| {
             const size = image_size(img, line_width, @floatFromInt(bottom - l.margin_top));
             // A picture never splits: it starts the next page unless it opens this one
@@ -432,6 +437,14 @@ fn layout_page_paragraphs(
         if (placed) |byte| return .{ .para = pos.para, .byte = byte };
     }
     return pos;
+}
+
+/// Whether paragraph `index` is the first of its section: the one before it is
+/// another's. The book's first is no break, nothing being before it.
+fn starts_section(paras: []const Paragraph, index: u32) bool {
+    assert(index < paras.len);
+    if (index == 0) return false;
+    return paras[index].section != paras[index - 1].section;
 }
 
 /// What setting one paragraph's lines needs to know about the page.

@@ -28,7 +28,8 @@ const magic = "NFPG";
 /// closes itself (`<i/>`) styles nothing after it; a note set smaller opens with its
 /// mark run into its text; and a link a picture or line break cuts still marks its
 /// note. Pages saved by 0.2.0 would skip lines.
-const layout_version: u64 = 5;
+/// 6: each of the book's sections (a title page, a chapter's file) starts a page.
+const layout_version: u64 = 6;
 
 /// Everything the breaks depend on: the screen, the settings, and the book's text as
 /// it's laid out, its hyphenation's language too.

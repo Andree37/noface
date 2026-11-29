@@ -146,8 +146,6 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     defer input.release();
 
     input_mod.install_signals();
-    const wifi_note = try wifi_saver.NotePath.in(state_dir);
-    wifi_saver.restore(&wifi_note); // Left off by a crash or a reboot mid-book
     const saved_screen = try alloc.alloc(u8, screen.pixels.len);
     assert(saved_screen.len == screen.pixels.len); // Put back whole as noface leaves
     @memcpy(saved_screen, screen.pixels);
@@ -174,6 +172,7 @@ fn main_reader(init: std.process.Init.Minimal) !void {
         .library_path = argv[@backingInt(paths.ReaderArg.library)],
         .offered = offered,
     });
+    wifi_saver.restore(&shared.wifi_note); // Left off by a crash or a reboot mid-book
     try main_reader_configure(&shared, init, &files);
     memory.seal(); // From here on, every allocation comes out of a region reserved above
     try library_screen.run_library(&shared);

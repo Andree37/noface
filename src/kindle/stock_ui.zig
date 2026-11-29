@@ -41,10 +41,10 @@ fn signature_of(comptime w: lipc.Watched) []const u8 {
 pub var paused = false;
 /// Whether `restore` has begun, so a crash inside it doesn't start it again.
 var restoring = false;
-/// Where noface notes it has the radio off, while the stock screens are paused: the
-/// launcher's (supervisor.zig), alive in its frame until `restore`, which a crash in
-/// between reaches too.
-var wifi_note: ?*const wifi_saver.NotePath = null;
+/// Where noface notes it has the radio off, while the stock screens are paused: a copy
+/// of the launcher's, its own, so `restore`, which a crash reaches too, never reads
+/// another's frame.
+var wifi_note: ?wifi_saver.NotePath = null;
 
 /// Pauses the stock screens, so noface can take the screen and the touch panel; the
 /// radio noface turns off, its note at `note`, is turned back on as they're put back.
@@ -53,7 +53,7 @@ pub fn pause(note: *const wifi_saver.NotePath) void {
     assert(!restoring);
     assert(wifi_note == null);
     paused = true;
-    wifi_note = note;
+    wifi_note = note.*;
     set("com.lab126.powerd", "preventScreenSaver", "0");
     set("com.lab126.blanket", "unload", "screensaver");
     set("com.lab126.pillow", "disableEnablePillow", "disable");
@@ -75,7 +75,7 @@ pub fn restore(flash: *const fn () void) void {
     const stopped = service.each_named("lipc-wait-event", @as(u8, 0), stop_watcher);
     if (stopped > 0) std.debug.print("restore: ended {d} watcher(s)\n", .{stopped});
     // In case noface couldn't turn it back on itself
-    if (wifi_note) |note| wifi_saver.restore(note);
+    if (wifi_note) |*note| wifi_saver.restore(note);
     wifi_note = null;
     repaint(flash);
     paused = false;

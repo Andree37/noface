@@ -604,3 +604,113 @@ fn release_touch(in: *const Touch) void {
     // Ignored: on the way out: if the grab won't let go, closing the device does it anyway
     _ = linux.ioctl(in.touch, eviocgrab, 0);
 }
+
+/// A pretend family's event sources, to test the loop's turn on any computer: its one
+/// source is a pipe a test writes the device's news into, and each of its points in the
+/// turn is noted, in order, in `told`.
+const TestEvents = struct {
+    pub const slots: u32 = 1;
+    pub const lock_repaints: LockRepaints = .{ .count = 0, .gap_us = 0 };
+
+    const Turn = enum { news_waiting, before_wait, poll_fds, locked_wait_ms, after_wait };
+    const Told = struct { points: [8]Turn = undefined, count: u32 = 0 };
+
+    pub const Sources = struct { news: i32, told: *Told };
+
+    fn tell(s: *const Sources, point: Turn) void {
+        assert(s.told.count < s.told.points.len);
+        s.told.points[s.told.count] = point;
+        s.told.count += 1;
+    }
+
+    fn has_news(s: *const Sources) bool {
+        var fds = [_]linux.pollfd{.{ .fd = s.news, .events = linux.POLL.IN, .revents = 0 }};
+        return linux.poll(&fds, 1, 0) == 1;
+    }
+
+    pub fn news_waiting(s: *const Sources) bool {
+        tell(s, .news_waiting);
+        return has_news(s);
+    }
+
+    pub fn before_wait(s: *Sources, _: Moment) void {
+        tell(s, .before_wait);
+    }
+
+    pub fn poll_fds(s: *const Sources, _: Moment, fds: []linux.pollfd) void {
+        assert(fds.len == slots);
+        tell(s, .poll_fds);
+        fds[0] = .{ .fd = s.news, .events = linux.POLL.IN, .revents = 0 };
+    }
+
+    pub fn locked_wait_ms(s: *const Sources) i32 {
+        tell(s, .locked_wait_ms);
+        return -1;
+    }
+
+    /// The device's news, read: the device locking.
+    pub fn after_wait(s: *Sources, _: Moment) ?Action {
+        tell(s, .after_wait);
+        if (!has_news(s)) return null;
+        var byte: [1]u8 = undefined;
+        assert(linux.read(s.news, &byte, 1) == 1);
+        return .lock;
+    }
+};
+
+const TestInput = Input(TestEvents);
+
+/// A panel on a pipe nothing is written into, and the pretend sources on another, its
+/// write end in `news_write`. `pipes` holds all four, for the test to close.
+fn test_input(told: *TestEvents.Told, pipes: *[2][2]i32) !TestInput {
+    for (pipes) |*pipe| {
+        if (failed(linux.pipe2(pipe, .{ .CLOEXEC = true }))) return error.NoPipe;
+        // As a device's input is opened: a read with nothing there returns at once
+        if (!linux.set_nonblocking(pipe[0])) return error.NoPipe;
+    }
+    const panel: Touch = .{
+        .touch = pipes[0][0],
+        .width = 100,
+        .height = 100,
+        .x_max = 1,
+        .y_max = 1,
+    };
+    panel.invariants();
+    return .{ .panel = panel, .sources = .{ .news = pipes[1][0], .told = told } };
+}
+
+fn test_close(pipes: *const [2][2]i32) void {
+    for (pipes) |pipe| {
+        for (pipe) |fd| _ = linux.close(fd); // Ignored: a test's pipes, gone with it
+    }
+}
+
+test "the device's news ends the wait, its sources told before it and after" {
+    var told: TestEvents.Told = .{};
+    var pipes: [2][2]i32 = undefined;
+    var in = try test_input(&told, &pipes);
+    defer test_close(&pipes);
+    try std.testing.expectEqual(@as(usize, 1), linux.write(pipes[1][1], "!", 1));
+    const action = next_action(TestEvents, TestInput, &in);
+    try std.testing.expectEqual(Action.lock, action.?);
+    const want = [_]TestEvents.Turn{ .before_wait, .poll_fds, .locked_wait_ms, .after_wait };
+    try std.testing.expectEqualSlices(TestEvents.Turn, &want, told.points[0..told.count]);
+}
+
+test "a tick due is taken at once with no news in, and waits for news already in" {
+    var told: TestEvents.Told = .{};
+    var pipes: [2][2]i32 = undefined;
+    var in = try test_input(&told, &pipes);
+    defer test_close(&pipes);
+    in.panel.tick_us = 1; // Due already: its last was long ago
+    const ticked = next_action(TestEvents, TestInput, &in);
+    try std.testing.expectEqual(Action.tick, ticked.?);
+    const asked = told.points[0..told.count];
+    try std.testing.expectEqualSlices(TestEvents.Turn, &.{.news_waiting}, asked);
+    told.count = 0;
+    try std.testing.expectEqual(@as(usize, 1), linux.write(pipes[1][1], "!", 1));
+    const news = next_action(TestEvents, TestInput, &in);
+    try std.testing.expectEqual(Action.lock, news.?); // The news first, the tick after
+    try std.testing.expectEqual(TestEvents.Turn.news_waiting, told.points[0]);
+    try std.testing.expectEqual(TestEvents.Turn.after_wait, told.points[told.count - 1]);
+}

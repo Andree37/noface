@@ -3,7 +3,8 @@
 //! the reader and the library never ask which device they're on. Every family's module
 //! conforms to its part's contract (platform/contracts.zig), checked below for all of
 //! them, not only the one built, so a family missing one, or with one of another shape,
-//! fails every build. The one place that switches on a family.
+//! fails every build. The app's one place that switches on a family (the scenarios' is
+//! scenarios/family.zig, the build's build.zig).
 const std = @import("std");
 const families = @import("model/families.zig");
 const device = @import("model/device.zig");

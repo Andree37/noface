@@ -200,7 +200,7 @@ A book's language is worked out from its text.
 
 Where a book was left is kept by the device's own software too, so its reader and
 other devices go on from noface's place, and noface from theirs. `src/platform.zig`
-picks each device family's code for it at build time (`model/models.zig` `Family`);
+picks each device family's code for it at build time (`model/families.zig` `Family`);
 every family's module has the same declarations, which the build checks for all of
 them. The reader only sees places in its own numbering (`model/place.zig`): one asked
 once as a book opens, which is taken when this device's own reader made it later than
@@ -300,12 +300,15 @@ or any Linux e-ink reader) is added as new folders and a few lines, never as a t
 which device this is. `-Dlayout=<model>` is the one choice: the model says its family
 (`model/families.zig`), and everything else follows from it.
 
-- `src/platform.zig` is the selector: the one place that switches on a family. It
-  exports what was chosen: `Screen` (with the family's panel driver), `Input` (with
-  its event sources), `books` (its own book formats, covers and picture decoders, as
-  tables `formats.zig` walks), `reading_place` and `panel`. Only it, the build and
-  `scenarios/family.zig` may import `model/families.zig`, and none but it asks what a
-  family's module has (`@hasDecl(platform.`).
+- A family is switched on in three places: `src/platform.zig` for the app,
+  `scenarios/family.zig` for the scenarios (the pretend device and its own
+  scenarios), and `build.zig` for what may be built. `platform.zig` exports what was
+  chosen: `Screen` (with the family's panel driver), `Input` (with its event sources),
+  `books` (its own book formats, covers and picture decoders, as tables `formats.zig`
+  walks), `reading_place` and `panel`. Only those three may import
+  `model/families.zig`, and none but `platform.zig` asks what a family's module has
+  (`@hasDecl` or `@hasField` of `platform` or a name for it, read token by token by
+  `tools/check/boundaries.zig`).
 - Each part a family provides keeps a contract (`platform/contracts.zig`): every
   declaration it names, of exactly that type, and no `pub var`, checked by
   `platform/conforms.zig` for every family on every build, not only the one built. A
@@ -318,14 +321,19 @@ which device this is. `-Dlayout=<model>` is the one choice: the model says its f
 - `tools/check/family_reach.zig` lists, exactly, the files outside `src/kindle/` and
   `src/panels/` that reach them: the selectors, which stay, and
   `kindle_importers_left`, the files still to move behind the seam. That list only
-  shrinks; `zig build check` prints its length as `readiness`, and fails on a file
-  reaching the Kindle's code that it doesn't list, or one it lists that no longer
-  does.
-- The build refuses to build or ship a model of another family while that list isn't
-  empty, so a second family can't carry, or need, a Kindle path that hasn't moved.
-- Every command a scenario asks of the pretend Kindle, and every device file it reads,
-  is recorded and compared with `src/testdata/recorded/<model>/calls.txt`: a change to
-  what noface asks of the device is always seen, and a commit that makes one says why.
+  shrinks, held by `kindle_importers_most`, lowered as files move; `zig build check`
+  prints its length as `readiness`, and fails on a file reaching the Kindle's code
+  that it doesn't list, or one it lists that no longer does.
+- The build refuses to build, test (`zig build layouts`, in `gates`) or ship a model
+  of another family while that list isn't empty, so a second family can't carry, or
+  need, a Kindle path that hasn't moved.
+- Every command a scenario asks of the pretend Kindle that changes it (a setting set,
+  a job started, a store action, a database written) and every program it would have
+  started is recorded and compared with `src/testdata/recorded/calls.txt`. What only
+  reads (properties, the time, device files) isn't: a run asks it over and over as
+  it waits. A change to what noface does to the device is seen there, and a commit
+  that makes one says why. The event loop's own turn, its waits and watchers, is
+  tested on its own (`input/input.zig`) with a pretend family's sources.
 
 Adding a family: its models in `model/models.zig`, a `Family` member and its models'
 arms in `model/families.zig`, each model's profile in `model/device.zig`; a
@@ -360,7 +368,7 @@ A screen is a struct that says only what makes it different:
 ```zig
 const Bubble = struct {
     pub const Result = void; // What it gives back when done
-    pub const touches = Input.Modes.sheet; // Optional: how it takes touches
+    pub const touches = input_modes.Modes.sheet; // Optional: how it takes touches
     a: *app.App,
 
     pub fn draw(b: *Bubble, part: screen.Part) !void { ... } // .all, or .changing
@@ -428,7 +436,7 @@ and takes the same time in both, so it's left out.
   the Kindle, in Amazon's format with Amazon's positions, is written by
   `src/testing/kfx_book.zig` from words of its own (`.book = .sent`); with it the
   pretend Kindle answers the device's own places for it (`.outside_places`), so
-  `src/scenarios/elsewhere.zig` plays the place kept in step with the Kindle and other
+  `src/scenarios/kindle/elsewhere.zig` plays the place kept in step with the Kindle and other
   devices, and the card offering another's. When a screen changes on purpose, write
   new ones for each Kindle (`-Dlayout=<model>`), look at them, and convert them. When
   the page breaks move on purpose, the scenario that compares them prints the new
@@ -456,7 +464,8 @@ it. The build or a test fails if a second place is needed and missed.
 | A tile in the quick panel | a `Hit`, a line in `tiles` (`ui/menu.zig`), its action in `panel_control` (`screens/panel.zig`) | its place, icon, on/off look and label; the compiler wants the action |
 | A value from the Kindle in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/lipc.zig`) | reading it with the others, the redraw when it changes, the pretend Kindle's answer |
 | A value kept per book | a field in `State` (`sys/state.zig`) | saving and reading it by name; older files read it as its default |
-| A file noface keeps, or a place on the Kindle | `kindle/paths.zig` | the app and the launcher both use it |
+| A file noface keeps | `sys/paths.zig` | the app and the launcher both use it |
+| A place on the Kindle | `kindle/paths.zig` | the app and the launcher both use it |
 | A tone, corner or the status strip's height | `ui/style.zig` | every screen using it |
 | An item in the reader's ⋮ menu | `screens/reader/more.zig` | |
 | A sheet, card or list | a struct opened with `screen.open` (see above) | its waiting, touches and redraws |

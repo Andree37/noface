@@ -35,7 +35,7 @@
 //!                                   a speed check. Times the framebuffer, not the panel's
 //!                                   own refresh after it.
 //!   still                           Waits for noface to have done all the last touch
-//!                                   asked, as its log says (kindle/input/idle.zig), and
+//!                                   asked, as its log says (input/idle.zig), and
 //!                                   the screen to settle: noface drops a touch that lands
 //!                                   before its screen is shown.
 //!   shot <name>                     The screen once still, saved as <out dir>/<name>.pgm.

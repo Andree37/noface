@@ -15,12 +15,8 @@ const file = @import("../sys/file.zig");
 const lipc = @import("lipc.zig");
 const linux = @import("../sys/calls.zig");
 const paths = @import("paths.zig");
+const own_paths = @import("../sys/paths.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
-
-pub const Pause = wifi_pause.Pause;
-pub const Outcome = wifi_pause.Outcome;
-pub const after_us = wifi_pause.after_us;
-pub const Waits = wifi_pause.Waits;
 
 /// Where the note is kept: in the data folder noface was started with, a test's own, or
 /// the reader's own, where the launcher looks. Owned by whoever acts on the radio (the
@@ -31,14 +27,14 @@ pub const NotePath = struct {
     len: u32,
 
     /// Room for the note in any data folder noface takes, and its closing zero.
-    const bytes_max = file.own_path_bytes_max + 1 + paths.data.wifi_paused.len + 1;
+    const bytes_max = file.own_path_bytes_max + 1 + own_paths.data.wifi_paused.len + 1;
 
     /// The note in folder `dir`. A folder longer than any noface takes is refused, never
     /// quietly left pointing at another folder's note (the reader's, while a test runs).
     pub fn in(dir: []const u8) error{PathTooLong}!NotePath {
         assert(dir.len > 0);
         var note: NotePath = .{ .buffer = undefined, .len = 0 };
-        const format = "{s}/" ++ paths.data.wifi_paused;
+        const format = "{s}/" ++ own_paths.data.wifi_paused;
         const made = std.fmt.bufPrintSentinel(&note.buffer, format, .{dir}, 0) catch
             return error.PathTooLong;
         note.len = @intCast(made.len);
@@ -48,7 +44,7 @@ pub const NotePath = struct {
 
     /// The note in the reader's own data folder.
     pub fn readers() NotePath {
-        const whole = paths.data_dir ++ "/" ++ paths.data.wifi_paused;
+        const whole = paths.data_dir ++ "/" ++ own_paths.data.wifi_paused;
         comptime assert(whole.len < bytes_max); // Its closing zero too
         var note: NotePath = .{ .buffer = undefined, .len = whole.len };
         @memcpy(note.buffer[0..whole.len], whole);
@@ -64,17 +60,17 @@ pub const NotePath = struct {
 
     /// It names the note, after the last slash, with its closing zero.
     pub fn invariants(n: *const NotePath) void {
-        assert(n.len > paths.data.wifi_paused.len);
+        assert(n.len > own_paths.data.wifi_paused.len);
         assert(n.len < n.buffer.len);
         assert(n.buffer[n.len] == 0);
-        assert(std.mem.endsWith(u8, n.buffer[0..n.len], "/" ++ paths.data.wifi_paused));
+        assert(std.mem.endsWith(u8, n.buffer[0..n.len], "/" ++ own_paths.data.wifi_paused));
     }
 };
 
 comptime {
     // A file's name, not a path: `NotePath` finds it after the last slash
-    assert(paths.data.wifi_paused.len > 0);
-    assert(std.mem.indexOfScalar(u8, paths.data.wifi_paused, '/') == null);
+    assert(own_paths.data.wifi_paused.len > 0);
+    assert(std.mem.indexOfScalar(u8, own_paths.data.wifi_paused, '/') == null);
 }
 
 /// Whose airplane mode is on, if it is: noface's own pause (its note is there), which
@@ -105,7 +101,7 @@ pub const check_us = lipc.answer_us;
 /// sees airplane mode on with noface's note and settles it, never waiting on the radio.
 // Assertions: it reads the Kindle's answers, outside data; the note is checked whole by
 // `NotePath.invariants`.
-pub fn pause(note: *const NotePath, downloading: bool) Outcome {
+pub fn pause(note: *const NotePath, downloading: bool) wifi_pause.Outcome {
     note.invariants();
     if (downloading) return .later;
     // On already: noface's own doing if its note is there (the ask made at the last try),

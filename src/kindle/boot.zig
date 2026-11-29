@@ -12,15 +12,16 @@ const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
 const paths = @import("paths.zig");
+const own_paths = @import("../sys/paths.zig");
 const os = @import("../sys/os.zig");
 const calls = @import("../sys/calls.zig");
 const settings_model = @import("../model/settings.zig");
 
 const failed = os.failed;
 
-const settings_path = paths.data_dir ++ "/" ++ paths.data.settings;
-const attempts_path = paths.data_dir ++ "/" ++ paths.data.boot_attempts;
-const log_path = paths.data_dir ++ "/" ++ paths.data.log;
+const settings_path = paths.data_dir ++ "/" ++ own_paths.data.settings;
+const attempts_path = paths.data_dir ++ "/" ++ own_paths.data.boot_attempts;
+const log_path = paths.data_dir ++ "/" ++ own_paths.data.log;
 const off_not_saved = "autostart: couldn't save it turned off, tried again next boot\n";
 const uncounted = "autostart: this boot couldn't be counted, so noface wasn't started\n";
 /// Boots in a row without noface running a minute before autostart turns itself off.

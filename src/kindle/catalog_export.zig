@@ -7,6 +7,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const process = @import("../sys/process.zig");
 const paths = @import("paths.zig");
+const own_paths = @import("../sys/paths.zig");
 const service = @import("../sys/service.zig");
 const calls = @import("../sys/calls.zig");
 const file = @import("../sys/file.zig");
@@ -14,7 +15,7 @@ const os = @import("../sys/os.zig");
 
 const failed = os.failed;
 
-const library_path = paths.data_dir ++ "/" ++ paths.data.library;
+const library_path = paths.data_dir ++ "/" ++ own_paths.data.library;
 const library_tmp = library_path ++ ".tmp";
 /// Where sqlite3 may be: busybox sh's own search path when none is set, which is how
 /// noface ran it before.

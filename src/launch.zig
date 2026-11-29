@@ -19,6 +19,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const paths = @import("kindle/paths.zig");
+const own_paths = @import("sys/paths.zig");
 const boot = @import("kindle/boot.zig");
 const catalog_export = @import("kindle/catalog_export.zig");
 const stock_ui = @import("kindle/stock_ui.zig");
@@ -29,7 +30,7 @@ const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
 const file = @import("sys/file.zig");
 
-const launch_log = paths.data_dir ++ "/" ++ paths.data.launch_log;
+const launch_log = paths.data_dir ++ "/" ++ own_paths.data.launch_log;
 
 const Mode = enum { kpm, now, autostart, export_list, e2e };
 

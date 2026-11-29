@@ -22,6 +22,7 @@ const annotations = @import("kindle/annotations.zig");
 const settings_model = @import("model/settings.zig");
 const dictionary = @import("model/dictionary.zig");
 const paths = @import("kindle/paths.zig");
+const own_paths = @import("sys/paths.zig");
 const harness = @import("scenarios/harness.zig");
 const RealBook = harness.RealBook;
 const play_on = harness.play_on;
@@ -201,7 +202,7 @@ fn selftest_epubs(alloc: std.mem.Allocator) ![]const RealBook {
 /// The Kindle books read last, from the book list, with their notes as the database
 /// has them: those with highlights first.
 fn selftest_kindle_books(alloc: std.mem.Allocator) ![]const RealBook {
-    const list_path = paths.data_dir ++ "/" ++ paths.data.library;
+    const list_path = paths.data_dir ++ "/" ++ own_paths.data.library;
     const mapped = file.map(list_path) catch |err| switch (err) {
         error.NotFound, error.EmptyFile => return &.{}, // Not exported yet, or no books
         error.OpenFailed, error.SeekFailed, error.MmapFailed => return err,

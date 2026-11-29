@@ -69,7 +69,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
     // The touch panel, read beside whoever has it: events carry their own time
     const touch_flags: linux.O = .{ .ACCMODE = .RDONLY, .NONBLOCK = true };
-    var touch_path: core.devices.InputPath = undefined;
+    var touch_path: core.inputs.InputPath = undefined;
     const touch_rc = linux.open(core.devices.touch_path(&touch_path), touch_flags, 0);
     const touch: i32 = if (core.os.failed(touch_rc)) -1 else @intCast(touch_rc);
     var touches_path: [std.fs.max_path_bytes]u8 = undefined;

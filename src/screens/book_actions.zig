@@ -119,6 +119,15 @@ pub const Change = enum {
     not_unhidden,
 };
 
+/// Asks the store for book `e`, in the cloud: what its Download, or a tap on it, does.
+pub fn download(e: *const catalog.Entry) Change {
+    assert(e.availability == .cloud); // Only a book in the cloud is offered it
+    assert(e.in_store()); // The store's own: its catalog is where cloud books come from
+    store.download_book(e.key, e.kind);
+    std.debug.print("download requested: {s}\n", .{e.title});
+    return .downloading;
+}
+
 /// Said when a book couldn't be hidden: the drive didn't take it.
 pub const not_hidden_notice = "This book couldn't be hidden.";
 /// Said when a hidden book couldn't be shown again: likewise.
@@ -364,11 +373,7 @@ pub const Sheet = struct {
                 std.debug.print("removed download: {s}\n", .{e.title});
                 return .{ .done = .other };
             },
-            .download => {
-                store.download_book(e.key, e.kind);
-                std.debug.print("download requested: {s}\n", .{e.title});
-                return .{ .done = .downloading };
-            },
+            .download => return .{ .done = download(e) },
             .mark_read, .mark_unread => |choice| {
                 // The library's copy: read again from the index, merged, as the sheet ends
                 var progress: catalog.Progress = .of(e.*);

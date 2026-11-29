@@ -18,6 +18,7 @@ const bluetooth_key = "com.lab126.btfd BTstate";
 const awake_key = "com.lab126.powerd preventScreenSaver";
 const sync_call = "com.lab126.quickactions syncAndCheck 1";
 const lights_service = "com.lab126.powerd";
+const download_action = "com.lab126.readnow kppDownloadAction";
 
 /// What `date` prints, always the same, so tests see the same screen every run.
 const date_fixed = "12:00 - 01 Jan 2026";
@@ -48,6 +49,8 @@ pub const FakeKindle = struct {
     /// and whether noface started it.
     archive_stopped: bool = false,
     archive_started: bool = false,
+    /// Books asked of the store to download (kindle/store.zig `download_book`).
+    downloads_asked: u32 = 0,
     /// Every command asked of it, a line each, its arguments as given, the scenario's
     /// folder written `$RUN` (it differs every run): what calls.txt compares.
     calls: std.ArrayList(u8) = .empty,
@@ -260,6 +263,7 @@ pub const FakeKindle = struct {
             if (k.answer_notes(args[1], out)) |n| return n;
             if (answer_places(k, args[1], out)) |n| return n;
             if (is_write(args[1])) k.writes += 1;
+            if (std.mem.indexOf(u8, args[1], download_action) != null) k.downloads_asked += 1;
         }
         k.ran.append(k.alloc, k.alloc.dupe(u8, program) catch return null) catch return null;
         return 0;

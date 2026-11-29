@@ -31,6 +31,22 @@ const width = taps.width;
 
 pub const all = [_]Scenario{
     .{
+        .name = "a tap on a book in the cloud asks the store for it, as its card's " ++
+            "Download does",
+        .run = struct {
+            fn run() !void {
+                const away = "\tAway Book\tSome Author\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n";
+                const r = try play_on(.{ .library = true, .catalog = away }, &.{
+                    wait(2_000),
+                    tap_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
+                    wait(2_000),
+                });
+                try expect(r.downloads_asked == 1, "the tap didn't ask for the book");
+                try expect(!r.opened[0], "a book not here was opened");
+            }
+        }.run,
+    },
+    .{
         .name = "a book in the cloud is hidden from its card, which asks first and says " ++
             "deleting it is the Kindle's own screens', and the library no longer lists it",
         .run = struct {

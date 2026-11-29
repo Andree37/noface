@@ -601,19 +601,19 @@ const Browser = struct {
             .book => |i| {
                 const chosen = b.lib.picked(i - library.page_range(b.index, b.lib.count()).first);
                 const entry = chosen.entry;
-                if (entry.is_local()) {
-                    a.display.flash(library.book_rect(i, b.index));
-                    return b.open_book(chosen);
+                switch (entry.availability) {
+                    .local => {
+                        a.display.flash(library.book_rect(i, b.index));
+                        return b.open_book(chosen);
+                    },
+                    // A tap asks for it, as the sheet's Download does; a hidden one,
+                    // downloaded, is listed again
+                    .cloud => return b.acted(actions.download(entry)),
+                    .downloading => {
+                        b.notice = "Still downloading. It will open once it's finished.";
+                        return .page;
+                    },
                 }
-                if (entry.availability == .downloading) {
-                    b.notice = "Still downloading. It will open once it's finished.";
-                } else if (entry.hidden) {
-                    b.notice = "Hidden from this library. Hold it to show it again.";
-                } else {
-                    // Grid books have no dots: their actions come from holding them
-                    b.notice = "Not on this Kindle yet. Hold it to download it.";
-                }
-                return .page;
             },
         }
     }

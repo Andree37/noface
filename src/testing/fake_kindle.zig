@@ -190,7 +190,13 @@ pub const FakeKindle = struct {
     /// Routes every program noface starts to this Kindle, until `release`.
     pub fn install(k: *FakeKindle) void {
         assert(process.fake == null); // One pretend Kindle at a time
-        process.fake = .{ .ctx = k, .answer = answer, .read = read_file, .list = list_dir };
+        process.fake = .{
+            .ctx = k,
+            .answer = answer,
+            .read = read_file,
+            .list = list_dir,
+            .spawned = spawned,
+        };
         assert(process.fake.?.ctx == @as(*anyopaque, k));
     }
 
@@ -213,14 +219,30 @@ pub const FakeKindle = struct {
             for (0..argument.len + 1) |_| {
                 const at = if (k.run_dir.len > 0) std.mem.indexOf(u8, rest, k.run_dir) else null;
                 const found = at orelse break;
-                k.record_bytes(rest[0..found]);
+                k.record_line_bytes(rest[0..found]);
                 k.record_bytes("$RUN");
                 rest = rest[found + k.run_dir.len ..];
             }
-            k.record_bytes(rest);
+            k.record_line_bytes(rest);
         }
         k.record_bytes("\n");
         assert(k.calls_overflow or k.calls.items.len > before);
+    }
+
+    /// `bytes` kept on the one line: a line break in them (a script's) written as a
+    /// backslash and an n, so no command reads as two, nor as a section's heading.
+    fn record_line_bytes(k: *FakeKindle, bytes: []const u8) void {
+        const before = k.calls.items.len;
+        var lines = std.mem.splitScalar(u8, bytes, '\n');
+        k.record_bytes(lines.first());
+        while (lines.next()) |line| {
+            k.record_bytes("\\n");
+            k.record_bytes(line);
+        }
+        // Each byte kept, a line break as two: never fewer than were given
+        assert(k.calls_overflow or k.calls.items.len >= before + bytes.len);
+        const kept = k.calls.items[before..];
+        if (!k.calls_overflow) assert(std.mem.indexOfScalar(u8, kept, '\n') == null);
     }
 
     fn record_bytes(k: *FakeKindle, bytes: []const u8) void {
@@ -240,7 +262,7 @@ pub const FakeKindle = struct {
     fn answer(ctx: *anyopaque, argv: []const []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         if (argv.len == 0) return null;
-        k.record(argv);
+        if (changes_state(argv)) k.record(argv);
         const program = std.fs.path.basename(argv[0]);
         var args = argv[1..];
         if (args.len > 0 and std.mem.eql(u8, args[0], "-s")) args = args[1..];
@@ -368,6 +390,38 @@ pub const FakeKindle = struct {
     }
 
     /// A command that writes to the annotation database, from the SQL file.
+    /// Whether a command changes the Kindle, so the transcript keeps it: a setting
+    /// set, a job started or stopped, a store action, a database written, noface
+    /// started. Not what only reads (a property, the time, a job's status, a service
+    /// listed, a database read), which a run asks over and over as it waits.
+    fn changes_state(argv: []const []const u8) bool {
+        assert(argv.len > 0);
+        const program = std.fs.path.basename(argv[0]);
+        const reads = [_][]const u8{ "lipc-get-prop", "date", "lipc-probe" };
+        for (reads) |r| {
+            if (std.mem.eql(u8, program, r)) return false;
+        }
+        if (std.mem.eql(u8, program, "initctl") and argv.len > 1) {
+            return !std.mem.eql(u8, argv[1], "status");
+        }
+        if (std.mem.eql(u8, program, "sh") and argv.len > 2) {
+            const command = argv[2];
+            assert(command.len > 0); // A shell is given something to run
+            const database = std.mem.indexOf(u8, command, "sqlite3") != null;
+            return !database or is_write(command);
+        }
+        return true;
+    }
+
+    /// A program noface would have started and left running: kept in the transcript,
+    /// as noface's asking for it is.
+    fn spawned(ctx: *anyopaque, argv: []const []const u8) void {
+        const k: *FakeKindle = @ptrCast(@alignCast(ctx));
+        assert(argv.len > 0);
+        k.record_bytes("spawn ");
+        k.record(argv);
+    }
+
     fn is_write(command: []const u8) bool {
         assert(command.len > 0);
         return std.mem.indexOf(u8, command, "sqlite3 -bail") != null;
@@ -414,10 +468,9 @@ pub const FakeKindle = struct {
     const supplies_dir = "/sys/class/power_supply";
     const supplies = [_][]const u8{ "battery", "usb" };
 
-    fn list_dir(ctx: *anyopaque, dir: []const u8) []const []const u8 {
-        const k: *FakeKindle = @ptrCast(@alignCast(ctx));
+    fn list_dir(_: *anyopaque, dir: []const u8) []const []const u8 {
+        assert(dir.len > 0);
         assert(dir[0] == '/'); // sysfs.zig asks for no relative folder
-        k.record(&.{ "list", dir });
         if (!std.mem.eql(u8, dir, supplies_dir)) return &.{};
         return &supplies;
     }
@@ -426,8 +479,8 @@ pub const FakeKindle = struct {
     /// USB port online as powerd's usbState says, as the two agree on a Kindle.
     fn read_file(ctx: *anyopaque, path: []const u8, out: []u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
+        assert(path.len > 0);
         assert(path[0] == '/'); // sysfs.zig reads no relative path
-        k.record(&.{ "read", path });
         const name = std.fs.path.basename(path);
         const supply = std.fs.path.basename(std.fs.path.dirname(path) orelse return null);
         if (!std.mem.startsWith(u8, path, supplies_dir)) return null;

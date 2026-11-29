@@ -1,0 +1,386 @@
+## three pages on and one back is two pages on
+-- run
+-- run
+-- run
+## the layout breaks pages where page_store.layout_version says it does
+-- run
+-- run
+## going back from the first page stays there
+-- run
+-- run
+## a swipe turns like a tap
+-- run
+-- run
+## reading time counts only while the page shows
+-- run
+## common actions on a page run and leave the place alone
+-- run
+-- run
+-- run
+## locking and waking mid-book keeps the place and the screen
+-- run
+-- run
+## after jumping to a chapter, Back returns to the page being read
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+## after Go to beginning, Back is still there when the book is opened again
+-- run
+-- run
+## a book marked finished then unread starts again, and stays unread
+-- run
+## the page before a place mid-page ends where that place's page starts
+-- run
+## holding a word looks it up, and its Highlight button highlights it
+-- run
+-- run
+## without a dictionary, holding a word asks once to get it, and Not now stops the asking
+-- run
+-- run
+## a dictionary download that can't start says so, and the word can still be highlighted
+-- run
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --retry 2 --connect-timeout 20 --max-time 720 \\n  -o "$3.zip.part" "$2/$3.zip"\nmkdir .dict-new\nunzip -o -q "$3.zip.part" -d .dict-new\ntest -s ".dict-new/$3"\nmv -f ".dict-new/$3" "$3"\nmv -f ".dict-new/$3-LICENSE.txt" "$3-LICENSE.txt" 2>/dev/null || true\nrm -rf .dict-new "$3.zip.part" dict $RUN https://github.com/Andree37/noface/releases/download/dictionaries dict-en
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## a footnote's mark opens its note in a panel and a tap above closes it, and holding a picture shows it whole until its button, the book reading on after both
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+## a highlight chosen from Go To's notes brings its page back, a tap selects it, and its Delete bubble removes it
+-- run
+-- run
+-- run
+-- run
+-- run
+## a highlight's handle still drags once the book is laid out behind it
+-- run
+-- run
+-- run
+-- run
+## a book search jumps to its first result, and a tap on the sheet just over its field keeps the sheet open
+-- run
+-- run
+-- run
+## the toolbar's bookmark marks the page, and again unmarks it
+-- run
+-- run
+## with more bookmarks than Go To's list has rows, its next page lists the rest and its first row jumps to the next bookmark, and back again to the first
+-- run
+-- run
+-- run
+-- run
+-- run
+## Go to page from the ⋮ menu lands on the page typed, and a page past the book's end is turned down, the place kept
+-- run
+-- run
+-- run
+-- run
+-- run
+## a theme and a switch from Aa are kept and saved, the place kept with them
+-- run
+-- run
+-- run
+## a typeface, line spacing and margins chosen in Aa are kept and saved, the place kept with them
+-- run
+-- run
+-- run
+## with more typefaces than the Aa grid has cells, its last cell turns it to the next page, whose typefaces are chosen and saved like the first's
+-- run
+## a tap on a book in the cloud asks the store for it, as its card's Download does
+-- run
+/bin/sh -c echo '{ kppItems = "KEYAWAY,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
+/mnt/us/noface/noface-launch export
+## a book in the cloud is hidden from its card, which asks first and says deleting it is the Kindle's own screens', and the library no longer lists it
+-- run
+-- run
+## the search sheet offers the hidden books while nothing's typed, they show on their own under a heading, and one is shown in the library again from its card
+-- run
+-- run
+-- run
+## every key typed in the library's search shows, a space at the end too
+-- run
+-- run
+## the library's search finds a book by its title as it's typed, and opens it
+-- run
+-- run
+## the library's search takes a capital with shift and an accent held on its letter, and finds the book written without them
+-- run
+## after a book's series list is left, the library's next tap opens a book
+-- run
+## a book opens from the library, and Home goes back
+-- run
+## a book's place keeps the words left from it, fewer the further in, and the library shows the time they take unless time left is off
+-- run
+-- run
+-- run
+-- run
+-- run
+## a tap made while the stats were up closes them and never reaches the library
+-- run
+-- run
+## the one book on the Unread tab's last page marked read leaves a page there is, never one past the last
+-- run
+/mnt/us/noface/noface-launch export
+## finishing a book of a series offers the next, and it opens
+-- run
+## the page, toolbar, text settings, a definition, a book's search, the lock screen, running, the library, its search and a series list look as they should
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+-- run
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+-- run
+-- run
+-- run
+## running moves on through the book by itself, and stopping leaves the reader's settings as they were, at the place it reached
+-- run
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## while running, a tap goes on at once and quickens the pace, going back slows it, and a second touch right after the first is let go
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## while running, holding a word neither looks it up nor highlights it
+-- run
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## the card, the pause button and the middle column stop the phrase's timer, and each carries on
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## running holds the Kindle awake only while it goes on: not paused, nor at the book's end, where it stays after a lock
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## locking while the pause card is up leaves running paused, and the Kindle free to sleep under the lock
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## locking while running lets the Kindle sleep, and it's held awake again once unlocked
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## the card's Resume carries on after the pause button stopped, and a tap back with nothing before leaves the pace
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## changing the text size again and again takes no more memory
+-- run
+-- run
+## a layout after a text change that runs out of room keeps the place and how far in the book is
+-- run
+-- run
+-- run
+## a scrub cut short by the lock leaves the place where it was
+-- run
+-- run
+-- run
+## a text size drag cut short by the lock leaves the size as it was
+-- run
+-- run
+## a book opens and pages through whatever highlights a sync leaves it
+-- run
+-- run
+-- run
+-- run
+## a book's place there but unreadable opens the book at its start, read and left, and is never written over; the speed learned is still saved
+-- run
+## a place the drive won't take is never taken for saved
+-- run
+-- run
+## a reading journal that's there but can't be read is never written over
+-- run
+## a series that can't be saved leaves its file as it was, and noface running
+-- run
+## an error in a screen over a book stops the book, and the next run starts clean
+-- run
+-- run
+-- run
+## a book's series lists are made in the library's scratch, never the app's room
+-- run
+-- run
+-- run
+## a book read leaves the app room for every screen and picture it makes later
+-- run
+## the app has the Kindle's memory and no more
+## Sync starts the Kindle's archive service first when it has stopped, and leaves it alone when it runs
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/sbin/initctl start archive
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## leaving noface from the quick panel mid-book keeps the place
+-- run
+-- run
+## a couple of minutes into a book Wi-Fi goes off, and comes back on leaving
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## Wi-Fi comes back even when the Kindle was slow to say it went off
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## a quick look into a book leaves Wi-Fi alone
+-- run
+## airplane mode the reader turned on stays on
+-- run
+## with Bluetooth on, Wi-Fi is left alone
+-- run
+## the quick panel's sliders, each dragged from its start to its end, set the Kindle's brightness and warmth to their highest
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 0
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 24
+/usr/bin/lipc-set-prop com.lab126.powerd currentAmberLevel 24
+## the panel's Wi-Fi tile turns the radio on where it is, noface staying, and it stays on through a book, as the reader chose
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+## Wi-Fi noface paused while reading comes back with one tap on its tile, and stays on; airplane mode tapped then is the reader's own
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+## with Bluetooth on, turning Wi-Fi off warns first, and a second tap does it
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+## the quick panel's controls each ask the Kindle for what they show: a step of brightness and of warmth, the warmth's schedule, airplane mode, Bluetooth and a sync
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 14
+/usr/bin/lipc-set-prop com.lab126.powerd flIntensity 12
+/usr/bin/lipc-set-prop com.lab126.powerd currentAmberLevel 2
+/usr/bin/lipc-set-prop com.lab126.powerd currentAmberLevel 0
+/usr/bin/lipc-set-prop com.lab126.powerd amberSchedEnable 1
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
+/usr/bin/lipc-set-prop -s com.lab126.btfd BTenable 1:2
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## a sent book opens at the place the stock reader left later on this Kindle, without asking
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## another device's later place is offered as a sent book opens: Go there goes to it, Stay here keeps noface's
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+## closing a sent book keeps its place for Amazon and asks a sync; an EPUB copied over is never asked about
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1
+-- run
+## the card offering another device's place looks as it should
+-- run
+/bin/sh -c db="$(ls -t /mnt/us/system/ksdk/.annotations/*/ksdk_annotation_v1.db 2>/dev/null | head -n 1)" && [ -n "$db" ] && sqlite3 -bail -cmd '.timeout 3000' "$db" < /tmp/noface-annotation.sql && echo ok
+/usr/bin/lipc-set-prop -s com.lab126.quickactions syncAndCheck 1

@@ -104,7 +104,8 @@ pub fn scripted() Sources {
     return s;
 }
 
-/// Ends what `open` started: the last nudge to powerd, and both watchers.
+/// Ends what `open` started: the last nudge to powerd, both watchers and what they
+/// write into, and the power key.
 pub fn release(s: *Sources) void {
     s.invariants();
     if (s.powerd_nudge) |nudge| process.stop(nudge.pid);
@@ -115,9 +116,12 @@ pub fn release(s: *Sources) void {
         var status: i32 = 0;
         // Ignored: reaped, or gone already: noface is leaving either way
         _ = linux.waitpid(w.pid, &status, 0);
+        _ = linux.close(w.out); // Ignored: only read, never written: nothing is lost
     }
     s.power_watcher = null;
     s.usb_watcher = null;
+    if (s.power >= 0) _ = linux.close(s.power); // Ignored: as a watcher's, only read
+    s.power = -1;
 }
 
 /// What to poll, in `slots` order: the watchers while they run, and the power key only

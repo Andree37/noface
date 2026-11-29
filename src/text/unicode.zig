@@ -341,6 +341,20 @@ pub fn word_step(before: WordState, cp: u21) struct { starts: bool, after: WordS
     }
 }
 
+/// Marks that end a sentence, in the scripts noface's books are written in: the
+/// Latin full stop, exclamation and question marks and ellipsis, their double forms,
+/// the Arabic and Devanagari ones, and the Chinese and Japanese full-width ones.
+const sentence_ends = [_]u21{
+    '.',    '!',    '?',    0x2026, 0x203c, 0x2047, 0x2048, 0x2049, 0x061f, 0x06d4,
+    0x0964, 0x3002, 0xff01, 0xff0e, 0xff1f, 0xff61,
+};
+
+/// Whether `cp` ends a sentence (`sentence_ends`).
+pub fn ends_sentence(cp: u21) bool {
+    assert(cp <= code_point_max);
+    return std.mem.indexOfScalar(u21, &sentence_ends, cp) != null;
+}
+
 /// Whether `cp` is a space of any width, a line or paragraph break, or a tab, as
 /// Python's `str.isspace` has it.
 pub fn is_space(cp: u21) bool {

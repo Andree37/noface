@@ -397,6 +397,18 @@ const Shelves = struct {
     }
 
     /// Adds `p` after the others; its index.
+    /// The paragraph made `index`th, where it sits on its shelf.
+    fn at(s: *Shelves, index: u32) *book.Paragraph {
+        assert(index < s.count);
+        var first: u32 = 0; // The index the shelf's first paragraph has
+        for (s.shelves[0..s.shelf_count], 0..) |shelf, k| {
+            assert(shelf.len == @as(u32, first_shelf) << @intCast(k));
+            if (index < first + shelf.len) return &shelf[index - first];
+            first += @intCast(shelf.len);
+        }
+        unreachable; // Below `count`: on a shelf made
+    }
+
     fn append(s: *Shelves, alloc: std.mem.Allocator, p: book.Paragraph) !u32 {
         assert(s.count <= s.capacity());
         if (s.count == s.capacity()) {
@@ -457,7 +469,10 @@ const Builder = struct {
     link: ?struct { paragraph: u32, start: u32, target: []const u8 } = null,
     section: u32 = 0,
     starts: book.PageStarts = .{}, // Which paragraphs start a page
-    in_heading: bool = false, // In a heading, <h1> to <h6>
+    /// Headings open (<h1> to <h6>), the blocks inside them theirs, and the outermost's
+    /// look, which a block inside keeps.
+    heading_depth: u32 = 0,
+    heading_look_open: ?book.Look = null,
     file: []const u8 = "",
     dir: []const u8 = "", // The chapter file's folder, for the paths it refers to
     in_body: bool = false,
@@ -572,7 +587,7 @@ const Builder = struct {
             .look = b.look,
             .runs = try b.alloc.dupe(book.Run, b.runs.items),
             .section = b.section,
-            .page_start = b.starts.take(b.text.items, b.in_heading),
+            .page_start = b.starts.take(b.made.count, b.text.items, b.heading_depth > 0),
             .skipped_by_0_2 = b.skipped_by_0_2,
         });
         try b.place_anchors(index);
@@ -606,7 +621,7 @@ const Builder = struct {
             .text = "",
             .image = image,
             .section = b.section,
-            .page_start = b.starts.take("", b.in_heading),
+            .page_start = b.starts.take(b.made.count, "", b.heading_depth > 0),
             .skipped_by_0_2 = b.skipped_by_0_2 or !seen_by_0_2,
         });
         try b.place_anchors(index);
@@ -624,6 +639,9 @@ const Builder = struct {
         try b.waiting_anchors.append(b.alloc, anchor_key(path, null));
         b.in_body = false;
         b.skipping = null;
+        // A heading the last file left open ends with it
+        b.heading_depth = 0;
+        b.heading_look_open = null;
         var t = xml.Tokenizer{ .data = xhtml };
         while (t.next()) |tok| switch (tok) {
             .text => |text| if (b.in_body and b.skipping == null) try b.add_text(text),
@@ -685,10 +703,11 @@ const Builder = struct {
         if (std.mem.eql(u8, name, "a")) try b.end_link();
         if (is_block(name)) {
             try b.flush();
-            b.look = .{};
-            b.in_heading = false;
+            if (heading_look(name) != null and b.heading_depth > 0) b.heading_depth -= 1;
+            if (b.heading_depth == 0) b.heading_look_open = null;
+            // Back to the heading's look inside one, else the text's own
+            b.look = b.heading_look_open orelse .{};
             assert(b.text.items.len == 0);
-            assert(b.look.size == book.normal_size);
         }
     }
 
@@ -709,12 +728,20 @@ const Builder = struct {
         assert(is_block(name));
         try b.flush();
         assert(b.text.items.len == 0);
-        if (!std.mem.eql(u8, name, "br")) {
-            b.look = heading_look(name) orelse .{};
-            b.in_heading = heading_look(name) != null;
-            // The book's top heading, a title; its picture, made first, starts with it
-            if (std.mem.eql(u8, name, "h1")) b.starts.top_heading();
+        if (std.mem.eql(u8, name, "br")) return;
+        const heading = heading_look(name) orelse {
+            // A block inside a heading is the heading's, in its look
+            b.look = b.heading_look_open orelse .{};
+            return;
+        };
+        // The book's top heading, a title, outside any other: it may start a page, from
+        // what leads into it, its picture (made first) with it
+        if (std.mem.eql(u8, name, "h1") and b.heading_depth == 0) {
+            if (b.starts.top_heading()) |lead| b.made.at(lead).page_start = true;
         }
+        if (b.heading_depth == 0) b.heading_look_open = heading;
+        b.heading_depth += 1;
+        b.look = b.heading_look_open.?;
     }
 
     /// Bold or italic going in or out: the text so far ends its run, a new one starts.
@@ -1098,7 +1125,8 @@ test "a chapter's file and an <h1> start a page; a title's next lines don't" {
     try std.testing.expect(!paragraphs[4].page_start);
 }
 
-test "a title's lead-in stays with it, and a title's picture starts its page with it" {
+/// The page starts of `xhtml`, read as one chapter's file, a paragraph each, into `out`.
+fn test_page_starts(xhtml: []const u8, out: []bool) !u32 {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const jpeg = &picture.test_jpeg;
@@ -1108,21 +1136,42 @@ test "a title's lead-in stays with it, and a title's picture starts its page wit
     defer test_scratch.deinit();
     var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &files };
     b.starts.section(); // As the spine's walk does for each chapter's file
-    try b.chapter(
-        "c.xhtml",
-        "<html><body><p>1</p><h1>Loomings</h1><p>Call me Ishmael. Some years ago.</p>" ++
-            "<p>\u{a0}</p><h1><img src=\"x.jpg\"/><br/>Chapter Two</h1></body></html>",
-    );
+    try b.chapter("c.xhtml", xhtml);
     try b.flush();
     const paragraphs = try b.made.join(b.alloc);
-    try std.testing.expectEqual(@as(usize, 6), paragraphs.len);
-    try std.testing.expect(paragraphs[0].page_start); // The chapter's number opens it
-    try std.testing.expect(!paragraphs[1].page_start); // Its title stays with it
-    try std.testing.expect(!paragraphs[2].page_start);
-    try std.testing.expect(!paragraphs[3].page_start); // A blank line
-    try std.testing.expect(paragraphs[4].image != null);
-    try std.testing.expect(paragraphs[4].page_start); // The next title's picture
-    try std.testing.expect(!paragraphs[5].page_start); // And its text with it
+    assert(paragraphs.len <= out.len);
+    for (paragraphs, out[0..paragraphs.len]) |p, *starts| starts.* = p.page_start;
+    return @intCast(paragraphs.len);
+}
+
+fn expect_page_starts(xhtml: []const u8, want: []const bool) !void {
+    var got: [16]bool = undefined;
+    const count = try test_page_starts(xhtml, &got);
+    try std.testing.expectEqualSlices(bool, want, got[0..count]);
+}
+
+test "a title starts a page from what leads into it, after running text, in any script" {
+    const T = true;
+    const F = false;
+    // A chapter's number at the file's start opens it, its title with it
+    try expect_page_starts("<html><body><p>1</p><h1>Loomings</h1><p>Call me.</p>" ++
+        "</body></html>", &.{ T, F, F });
+    // A label of more than one word leads in all the same
+    try expect_page_starts("<html><body><p>Chapter 1</p><h1>Loomings</h1>" ++
+        "<p>Call me.</p></body></html>", &.{ T, F, F });
+    // Chapters sharing a file: the next chapter's number and ornament go with its title
+    const shared = "<html><body><h1>One</h1><p>It ended.</p><p>2</p>" ++
+        "<p><img src=\"x.jpg\"/></p><h1>Two</h1><p>It began.</p></body></html>";
+    try expect_page_starts(shared, &.{ T, F, T, F, F, F });
+    // A title's picture, inside it, starts its page with it
+    try expect_page_starts("<html><body><p>It ended.</p><h1><img src=\"x.jpg\"/><br/>Two</h1>" ++
+        "</body></html>", &.{ T, T, F });
+    // A title's lines in blocks inside its headings stay one title
+    try expect_page_starts("<html><body><p>It ended.</p><h1><div>THE ROAD</div></h1>" ++
+        "<h1><div>By</div></h1></body></html>", &.{ T, T, F });
+    // Chinese and Japanese end their sentences with their own marks
+    try expect_page_starts("<html><body><h1>第一章</h1><p>吾輩は猫である。</p><h1>第二章</h1>" ++
+        "</body></html>", &.{ T, F, T });
 }
 
 test "a note reference ending in a space at a paragraph's end stays inside it" {

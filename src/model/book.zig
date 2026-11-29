@@ -2,6 +2,7 @@
 //! links, pictures and contents. Parsers fill it; layout and screens read it.
 const std = @import("std");
 const assert = std.debug.assert;
+const unicode = @import("../text/unicode.zig");
 
 /// A byte range of a paragraph that links to another paragraph.
 /// `inside`: the target is an anchor partway into its paragraph (a page marker, say),
@@ -86,84 +87,110 @@ pub const Paragraph = struct {
 /// Where a book starts its pages, decided as each format's parser makes its paragraphs,
 /// the same for every format: each of its sections (a chapter's file, say) starts a
 /// page, and so does its top heading, a title, once running text has come since a page
-/// last started. What leads into a title (a chapter's number, a label, an ornament, a
-/// blank line) stays on its page, and so do a title's next lines (its author's name).
+/// last started. What leads into a title (a chapter's number or label, an ornament, a
+/// blank line), made after the running text, starts the page with it; a title's next
+/// lines (its author's name) stay with it.
 pub const PageStarts = struct {
     next: bool = false, // The next paragraph made starts a page
     running: bool = false, // Running text has come since a page last started
+    /// The first paragraph made since running text last came: where a title's page
+    /// starts, what leads into the title going with it. Null while running text is last.
+    lead: ?u32 = null,
 
     /// A section begins: its first paragraph starts a page.
     pub fn section(s: *PageStarts) void {
         s.next = true;
         s.running = false;
+        s.lead = null;
     }
 
-    /// The book's top heading begins: after running text, it starts a page.
-    pub fn top_heading(s: *PageStarts) void {
-        if (s.running) s.next = true;
+    /// The book's top heading begins. After running text it starts a page, from what
+    /// leads into it: the paragraph already made that the parser marks as starting
+    /// one, or null when the heading's own first paragraph will, or none does.
+    pub fn top_heading(s: *PageStarts) ?u32 {
+        if (!s.running) return null;
+        const lead = s.lead;
+        s.running = false;
+        s.lead = null;
+        if (lead == null) s.next = true;
+        assert(s.next == (lead == null));
+        return lead;
     }
 
-    /// Whether the paragraph about to be made starts a page: `text` its text, empty for
-    /// a picture, `in_heading` if it's part of a heading.
-    pub fn take(s: *PageStarts, text: []const u8, in_heading: bool) bool {
+    /// Whether paragraph `index`, about to be made, starts a page: `text` its text,
+    /// empty for a picture, `in_heading` if it's part of a heading.
+    pub fn take(s: *PageStarts, index: u32, text: []const u8, in_heading: bool) bool {
+        if (s.lead) |lead| assert(lead < index);
         const starts = s.next;
         if (starts) {
             s.next = false;
             s.running = false;
+            s.lead = null;
         }
-        if (!in_heading and is_running(text)) s.running = true;
+        if (!in_heading and is_running(text)) {
+            s.running = true;
+            s.lead = null;
+        } else if (s.running and s.lead == null) {
+            s.lead = index; // Made after running text: it may lead into a title
+        }
         assert(!s.next);
         return starts;
     }
 };
 
-/// Whether `text` is running text: more than one word. A chapter's number, a label, a
-/// blank line or a picture's empty text isn't.
+/// Whether `text` is running text: it ends a sentence somewhere, a letter followed by a
+/// sentence's end ("." "!" "?" "…" "。"), in any script. A chapter's number ("1",
+/// "1."), a label ("Chapter 1", "PART TWO"), an ornament ("* * *"), a blank line or a
+/// picture's empty text isn't.
 pub fn is_running(text: []const u8) bool {
-    const words = std.mem.trim(u8, text, " \t\r\n");
-    return std.mem.indexOfAny(u8, words, " \t\r\n") != null;
+    var after_letter = false;
+    var characters = unicode.Characters{ .text = text };
+    // Bounded: each pass takes a character of `text`
+    while (characters.next()) |c| {
+        if (after_letter and unicode.ends_sentence(c.cp)) return true;
+        after_letter = unicode.is_letter(c.cp);
+    }
+    return false;
 }
 
-/// Whether `text` puts no ink on a page: only spaces, line ends and no-break spaces.
+/// Whether `text` puts no ink on a page: only spaces of any width and characters drawn
+/// as nothing (a zero-width space), by Unicode's rules.
 pub fn is_blank(text: []const u8) bool {
-    var rest = text;
-    // Bounded: each pass takes at least a byte
-    while (rest.len > 0) {
-        if (std.mem.startsWith(u8, rest, no_break_space)) {
-            rest = rest[no_break_space.len..];
-        } else if (std.mem.indexOfScalar(u8, " \t\r\n", rest[0]) != null) {
-            rest = rest[1..];
-        } else {
-            return false;
-        }
+    var characters = unicode.Characters{ .text = text };
+    // Bounded: each pass takes a character of `text`
+    while (characters.next()) |c| {
+        if (!unicode.is_space(c.cp) and !unicode.is_invisible(c.cp)) return false;
     }
     return true;
 }
 
-const no_break_space = "\u{a0}";
-
-test "a title starts a page after running text, and what leads into it stays with it" {
+test "a title starts a page after running text, from what leads into it" {
     var s: PageStarts = .{};
     s.section();
-    try std.testing.expect(s.take("1", false)); // A chapter's number opens its file
-    s.top_heading();
-    try std.testing.expect(!s.take("Loomings", true)); // Its title stays with it
-    try std.testing.expect(!s.take("Call me Ishmael. Some years ago", false));
-    s.top_heading();
-    try std.testing.expect(s.take("THE ROAD", true)); // After running text: a page
-    s.top_heading();
-    try std.testing.expect(!s.take("By", true)); // The title's next line
-    try std.testing.expect(!s.take("", false)); // A picture
-    s.top_heading();
-    try std.testing.expect(!s.take("Plate", true)); // No running text since
+    try std.testing.expect(s.take(0, "1", false)); // A chapter's number opens its file
+    try std.testing.expectEqual(@as(?u32, null), s.top_heading());
+    try std.testing.expect(!s.take(1, "Loomings", true)); // Its title stays with it
+    try std.testing.expect(!s.take(2, "Call me Ishmael. Some years ago.", false));
+    try std.testing.expect(!s.take(3, "Chapter 2", false)); // A label, after running text
+    try std.testing.expect(!s.take(4, "", false)); // An ornament
+    try std.testing.expectEqual(@as(?u32, 3), s.top_heading()); // The page starts there
+    try std.testing.expect(!s.take(5, "The Carpet-Bag", true));
+    try std.testing.expectEqual(@as(?u32, null), s.top_heading()); // Its next line
+    try std.testing.expect(!s.take(6, "I stuffed a shirt or two.", false));
+    try std.testing.expectEqual(@as(?u32, null), s.top_heading());
+    try std.testing.expect(s.take(7, "THE ROAD", true)); // Nothing leading in: the title
 }
 
-test "only spaces and no-break spaces are blank" {
+test "running text ends a sentence, in any script; blank is spaces of any kind" {
+    try std.testing.expect(is_running("Yes."));
+    try std.testing.expect(is_running("吾輩は猫である。名前はまだ無い"));
+    try std.testing.expect(!is_running("Chapter 1"));
+    try std.testing.expect(!is_running("1."));
+    try std.testing.expect(!is_running("* * *"));
+    try std.testing.expect(!is_running("第一章"));
     try std.testing.expect(is_blank(""));
-    try std.testing.expect(is_blank(" \u{a0} \n"));
+    try std.testing.expect(is_blank(" \u{a0}\u{3000}\u{200b}\n"));
     try std.testing.expect(!is_blank("\u{a0}a"));
-    try std.testing.expect(!is_running(" One "));
-    try std.testing.expect(is_running("Two words"));
 }
 
 /// Whether any paragraph is one 0.2.0 didn't read, so what it saved numbers otherwise.

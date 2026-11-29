@@ -398,9 +398,12 @@ fn layout_page_paragraphs(
     assert(bottom > l.margin_top);
     var top = l.margin_top; // Top of the next line
     var pos = start;
-    // Whether anything with ink is on the page: a blank line alone (a chapter's spacer
-    // spilt over) doesn't make a page another must break after
+    // Whether anything with ink is on the page: a blank line alone doesn't make a page
+    // another must break after, nor push a picture that opens it off it
     var inked = false;
+    // A page the book starts, its blank lines its own spacing; on any other, a blank
+    // line before anything inked (a chapter's spacer spilt over) takes no room
+    const opened_by_book = start.byte == 0 and paras[start.para].page_start;
 
     while (pos.para < paras.len) : ({
         pos.para += 1;
@@ -413,10 +416,13 @@ fn layout_page_paragraphs(
         if (para.page_start and inked) {
             return .{ .para = pos.para, .byte = 0 };
         }
+        if (!inked and !opened_by_book and para.image == null and book_model.is_blank(para.text)) {
+            continue;
+        }
         if (para.image) |img| {
             const size = image_size(img, line_width, @floatFromInt(bottom - l.margin_top));
             // A picture never splits: it starts the next page unless it opens this one
-            if (top + size.h > bottom + font.ascent and top > l.margin_top) {
+            if (top + size.h > bottom + font.ascent and inked) {
                 return .{ .para = pos.para, .byte = 0 };
             }
             if (maybe_page) |p| {
@@ -471,6 +477,8 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
     const text = para.text;
     var i = lines.byte;
     var indent: f32 = if (i == 0 and style.plain) l.indent else 0;
+    // Space above, below something: a carried-over blank line took no room, so only
+    // the book's own spacing on a page it starts is above a title here
     if (i == 0 and top.* > l.margin_top) top.* += space_lines(look.space_before, font);
 
     while (i < text.len) {
@@ -1236,4 +1244,27 @@ test "a word cut into pieces round a note's mark keeps its bold start across the
     try std.testing.expectEqual(@as(u32, 1), bold_in_piece(start, 2, word[2..4]));
     try std.testing.expectEqual(@as(u32, 0), bold_in_piece(start, 4, word[4..]));
     try std.testing.expectEqual(@as(u32, 0), bold_in_piece(null, 0, word));
+}
+
+test "a blank line carried onto a page takes no room, nor keeps a picture or page off it" {
+    // A chapter's last spacer spilt onto a page, then the next chapter: a picture as
+    // tall as the text, or a title the book starts a page with
+    var font = try Font.init(@embedFile("../testdata/fonts/Go-Regular.ttf"), 30, 1.2);
+    var pixels: [1]u8 = undefined;
+    const geometry = Page{ .buf = &pixels, .width = 600, .height = 420, .stride = 600 };
+    const l = Layout{
+        .margin_x = 40,
+        .margin_top = 30,
+        .margin_bottom = 30,
+        .indent = 40,
+        .underline = test_underline,
+    };
+    const tall: book_model.Image = .{ .data = "", .width = 520, .height = 2000 };
+    const spacer: Paragraph = .{ .text = "\u{a0}" };
+    const picture = [_]Paragraph{ spacer, .{ .text = "", .image = tall, .page_start = true } };
+    const after = try layout_page(&font, null, geometry, &picture, .{}, &l, null);
+    try std.testing.expectEqual(book_model.Pos{ .para = 2, .byte = 0 }, after); // One page
+    const title = [_]Paragraph{ spacer, .{ .text = "Two", .page_start = true } };
+    const titled = try layout_page(&font, null, geometry, &title, .{}, &l, null);
+    try std.testing.expectEqual(book_model.Pos{ .para = 2, .byte = 0 }, titled);
 }

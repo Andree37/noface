@@ -51,6 +51,7 @@ const f_index_offset = 413;
 const f_index_length = 414;
 const f_width = 422;
 const f_height = 423;
+const f_heading_level = 790;
 
 // Entity types: what each entity in the container's index is.
 const t_content = 145;
@@ -204,6 +205,7 @@ const Parser = struct {
     positions: std.AutoHashMapUnmanaged(u64, u32) = .empty, // Element ID to paragraph
     raw_links: std.ArrayList(RawLink) = .empty,
     section: u32 = 0,
+    top_heading_last: bool = false, // The last paragraph was the book's top heading
     looks: std.AutoHashMapUnmanaged(u32, book.Look) = .empty, // Style name to how it sets text
     images: std.AutoHashMapUnmanaged(u32, book.Image) = .empty, // Resource name to picture
 
@@ -526,7 +528,7 @@ const Parser = struct {
         assert(stack.count <= 2 * depth);
         assert(p.section > 0);
         if (item.text()) |text| {
-            try p.paragraphs.append(p.alloc, .{ .text = text });
+            try p.paragraphs.append(p.alloc, .{ .text = text, .section = p.section });
             return;
         }
         if (item.kind != .struct_) {
@@ -586,6 +588,11 @@ const Parser = struct {
         p.paragraphs.items[para].section = p.section;
         const element_id = if (item.get(f_id)) |field| field.unsigned() else null;
         if (element_id) |id| p.paragraphs.items[para].element = std.math.cast(u32, id) orelse 0;
+        // The book's top heading, a title, starts a page, as a section does; lines of
+        // it one after another ("THE ROAD", "By", the author) are one title
+        const top = if (item.get(f_heading_level)) |level| level.unsigned() == 1 else false;
+        if (top and !p.top_heading_last) p.paragraphs.items[para].page_start = true;
+        p.top_heading_last = top;
         try p.collect_links(item, para);
     }
 };
@@ -818,7 +825,12 @@ fn parse_sections(p: *Parser) !u32 {
         p.section = count;
         var templates = (section.get(f_section_item) orelse continue).items();
         // Later templates are conditional alternatives of the first.
+        const section_first = p.paragraphs.items.len;
         if (templates.next()) |first| try p.walk(first);
+        // A section starts a page: its first paragraph, if it has any
+        if (p.paragraphs.items.len > section_first) {
+            p.paragraphs.items[section_first].page_start = true;
+        }
     }
     assert(p.section == count);
     return count;

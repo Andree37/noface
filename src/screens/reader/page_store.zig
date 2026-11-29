@@ -29,7 +29,8 @@ const magic = "NFPG";
 /// mark run into its text; and a link a picture or line break cuts still marks its
 /// note. Pages saved by 0.2.0 would skip lines.
 /// 6: each of the book's sections (a title page, a chapter's file) starts a page.
-const layout_version: u64 = 6;
+/// 7: and so does its top heading (an <h1>, a KFX heading of level 1), a title.
+const layout_version: u64 = 7;
 
 /// Everything the breaks depend on: the screen, the settings, and the book's text as
 /// it's laid out, its hyphenation's language too.

@@ -456,6 +456,10 @@ const Builder = struct {
     /// A link started: in which paragraph (the one being built), where, and to what.
     link: ?struct { paragraph: u32, start: u32, target: []const u8 } = null,
     section: u32 = 0,
+    /// The next paragraph starts a page: the first of a chapter's file.
+    page_start_next: bool = false,
+    top_heading: bool = false, // In an <h1>, the book's top heading
+    top_heading_last: bool = false, // The last paragraph was in one
     file: []const u8 = "",
     dir: []const u8 = "", // The chapter file's folder, for the paths it refers to
     in_body: bool = false,
@@ -570,8 +574,13 @@ const Builder = struct {
             .look = b.look,
             .runs = try b.alloc.dupe(book.Run, b.runs.items),
             .section = b.section,
+            // The top heading starts a page too; lines of it one after another
+            // ("THE ROAD", "By", the author) are one title
+            .page_start = b.page_start_next or (b.top_heading and !b.top_heading_last),
             .skipped_by_0_2 = b.skipped_by_0_2,
         });
+        b.page_start_next = false;
+        b.top_heading_last = b.top_heading;
         try b.place_anchors(index);
     }
 
@@ -603,8 +612,10 @@ const Builder = struct {
             .text = "",
             .image = image,
             .section = b.section,
+            .page_start = b.page_start_next,
             .skipped_by_0_2 = b.skipped_by_0_2 or !seen_by_0_2,
         });
+        b.page_start_next = false;
         try b.place_anchors(index);
     }
 
@@ -682,6 +693,7 @@ const Builder = struct {
         if (is_block(name)) {
             try b.flush();
             b.look = .{};
+            b.top_heading = false;
             assert(b.text.items.len == 0);
             assert(b.look.size == book.normal_size);
         }
@@ -704,7 +716,10 @@ const Builder = struct {
         assert(is_block(name));
         try b.flush();
         assert(b.text.items.len == 0);
-        if (!std.mem.eql(u8, name, "br")) b.look = heading_look(name) orelse .{};
+        if (!std.mem.eql(u8, name, "br")) {
+            b.look = heading_look(name) orelse .{};
+            b.top_heading = std.mem.eql(u8, name, "h1");
+        }
     }
 
     /// Bold or italic going in or out: the text so far ends its run, a new one starts.
@@ -943,6 +958,7 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
             continue;
         };
         b.section = @intCast(index + 1);
+        b.page_start_next = true; // Each chapter's file starts a page
         // A chapter 0.2.0 couldn't find: none of its paragraphs were in its numbering
         b.skipped_by_0_2 = !try found_by_0_2(alloc, files, p.dir, item.href);
         try b.chapter(path, xhtml);
@@ -1061,6 +1077,30 @@ test "a heading's text after a picture and a line break stays a heading" {
     try std.testing.expectEqualStrings("Chapter I.", paragraphs[1].text);
     try std.testing.expect(paragraphs[1].look.size != book.normal_size); // Still a heading
     try std.testing.expectEqual(book.normal_size, paragraphs[2].look.size);
+}
+
+test "a chapter's file and an <h1> start a page; a title's next lines don't" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var test_scratch: TestScratch = undefined;
+    try test_scratch.init();
+    defer test_scratch.deinit();
+    var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &.{} };
+    b.page_start_next = true; // As the spine's walk sets it for each chapter's file
+    try b.chapter(
+        "c.xhtml",
+        "<html><body><p>About the book.</p><h1>THE TITLE</h1><h1>By</h1><h2>Part</h2>" ++
+            "<p>It is a truth.</p></body></html>",
+    );
+    try b.flush();
+    const paragraphs = try b.made.join(b.alloc);
+    try std.testing.expectEqual(@as(usize, 5), paragraphs.len);
+    try std.testing.expect(paragraphs[0].page_start); // The file's first
+    try std.testing.expectEqualStrings("THE TITLE", paragraphs[1].text);
+    try std.testing.expect(paragraphs[1].page_start); // The top heading
+    try std.testing.expect(!paragraphs[2].page_start); // The same title, its next line
+    try std.testing.expect(!paragraphs[3].page_start); // A lesser heading doesn't
+    try std.testing.expect(!paragraphs[4].page_start);
 }
 
 test "a note reference ending in a space at a paragraph's end stays inside it" {

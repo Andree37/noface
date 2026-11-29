@@ -109,6 +109,12 @@ pub const Entry = struct {
         return std.ascii.endsWithIgnoreCase(e.path, ".epub");
     }
 
+    /// Known to the device's store by a key, so the store can remove its download or
+    /// hide it: an EPUB copied over the cable has none.
+    pub fn in_store(e: Entry) bool {
+        return e.key.len > 0;
+    }
+
     /// On this Kindle and complete, so it can be opened.
     pub fn is_local(e: Entry) bool {
         return e.availability == .local;

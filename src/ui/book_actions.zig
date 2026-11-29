@@ -103,14 +103,19 @@ pub fn options(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []Op
                 return out[0..2];
             }
             out[0..2].* = .{ .download, mark };
-            if (e.key.len == 0) return out[0..2];
+            if (!e.in_store()) return out[0..2];
             out[2] = .hide;
             return out[0..3];
         },
         // Nothing until it's here
         .downloading => return out[0..0],
-        // A series can be set for books on the Kindle, which have a file to key it by
+        // A series can be set for books on the Kindle, which have a file to key it by;
+        // a download is removed only by the store, which knows only its own books
         .local => {
+            if (!e.in_store()) {
+                out[0..2].* = .{ mark, .series };
+                return out[0..2];
+            }
             out[0..3].* = .{ .remove, mark, .series };
             return out[0..3];
         },
@@ -161,6 +166,12 @@ test "options follow where the book is" {
     try std.testing.expectEqualSlices(Option, &.{ .remove, .mark_unread, .series }, read_options);
     const busy = entry(.downloading, 0);
     try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, &out));
+    // An EPUB copied over the cable: no store to remove it, so it's never offered
+    var copied = entry(.local, 0);
+    copied.key = "";
+    copied.kind = "EPUB";
+    const copied_options = options(&copied, null, &out);
+    try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series }, copied_options);
     var hidden = entry(.cloud, 0);
     hidden.hidden = true;
     const hidden_options = options(&hidden, null, &out);

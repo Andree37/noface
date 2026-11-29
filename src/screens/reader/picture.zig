@@ -420,7 +420,7 @@ pub const Viewer = struct {
         // Closing on the lift, so a drag that starts by the button still pans
         if (on_close(f.first.x, f.first.y)) return .close;
         viewer.phase = .{ .waiting = f.first };
-        a.input.panel.last_tick = os.now_us(); // The moment counts from the lift
+        a.input.panel.tick_from_now(); // The moment counts from the lift
         return .stay;
     }
 

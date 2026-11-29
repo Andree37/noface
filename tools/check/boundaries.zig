@@ -164,6 +164,11 @@ fn check_reach(
     assert(std.mem.endsWith(u8, file, ".zig"));
     const out_size_before = out.items.len;
     var found: u32 = try check_family(file, source, out, allocator, reached);
+    if (!std.mem.startsWith(u8, file, "input/") and try writes_panel(allocator, source)) {
+        found += 1;
+        const said = "{s}: writes the touch panel's state (only src/input/ may: call its verbs)\n";
+        try out.print(allocator, said, .{file});
+    }
     // Unicode is reached through one file, whatever the folder: roots too
     const imports_uucode = std.mem.indexOf(u8, source, uucode_import) != null;
     if (imports_uucode and !std.mem.eql(u8, file, unicode_file)) {
@@ -213,46 +218,90 @@ fn check_reach(
 
 /// The per-file rules, before the folders': who may reach a family's own folder, who
 /// may name a family, and that none but platform.zig asks what a family's module has.
+/// A file's tokens, read with Zig's own tokenizer, over a copy of its text.
+const Tokens = struct {
+    text: [:0]const u8,
+    all: []const std.zig.Token,
+
+    fn read(allocator: std.mem.Allocator, source: []const u8) !Tokens {
+        const text = try allocator.dupeSentinel(u8, source, 0);
+        errdefer allocator.free(text);
+        assert(text.len == source.len);
+        assert(text[text.len] == 0); // What the tokenizer stops at
+        var tokens: std.ArrayList(std.zig.Token) = .empty;
+        errdefer tokens.deinit(allocator);
+        var tokenizer = std.zig.Tokenizer.init(text);
+        // Bounded: each token takes at least a byte of the source, and the end ends it
+        for (0..text.len + 1) |_| {
+            const token = tokenizer.next();
+            if (token.tag == .eof) break;
+            try tokens.append(allocator, token);
+        }
+        assert(tokens.items.len <= text.len);
+        return .{ .text = text, .all = try tokens.toOwnedSlice(allocator) };
+    }
+
+    fn deinit(t: Tokens, allocator: std.mem.Allocator) void {
+        allocator.free(t.all);
+        allocator.free(t.text);
+    }
+
+    // usize: a slice's index, as the loops over the tokens give it
+    fn at(t: Tokens, i: usize) []const u8 {
+        assert(i < t.all.len);
+        return token_text(t.text, t.all[i]);
+    }
+};
+
 /// Whether `source` asks what a family's module has: `@hasDecl` or `@hasField` of
 /// `platform` or of a name for it or for a part of it (`const r = platform.reading_place`,
 /// or an import of platform.zig), read token by token, so neither an alias nor the
 /// form zig fmt spreads over lines gets past.
 fn asks_family(allocator: std.mem.Allocator, source: []const u8) !bool {
-    const text = try allocator.dupeSentinel(u8, source, 0);
-    defer allocator.free(text);
-    var tokens: std.ArrayList(std.zig.Token) = .empty;
-    defer tokens.deinit(allocator);
-    var tokenizer = std.zig.Tokenizer.init(text);
-    // Bounded: each token takes at least a byte of the source, and the end ends it
-    for (0..text.len + 1) |_| {
-        const token = tokenizer.next();
-        if (token.tag == .eof) break;
-        try tokens.append(allocator, token);
-    }
-    assert(tokens.items.len <= text.len);
+    const t = try Tokens.read(allocator, source);
+    defer t.deinit(allocator);
+    assert(t.text.len == source.len);
     var names: std.ArrayList([]const u8) = .empty; // `platform` and every name for it
     defer names.deinit(allocator);
     try names.append(allocator, "platform");
-    const all = tokens.items;
+    const all = t.all;
     for (all, 0..) |token, i| {
         // `const <name> = <a name for it>` or `= @import("...platform.zig")`
         if (token.tag != .keyword_const or i + 3 >= all.len) continue;
         if (all[i + 1].tag != .identifier or all[i + 2].tag != .equal) continue;
         const value = all[i + 3];
-        const named = value.tag == .identifier and
-            is_one_of(names.items, token_text(text, value));
-        const imported = value.tag == .builtin and
-            std.mem.eql(u8, token_text(text, value), "@import") and i + 5 < all.len and
-            std.mem.endsWith(u8, token_text(text, all[i + 5]), "platform.zig\"");
-        if (named or imported) try names.append(allocator, token_text(text, all[i + 1]));
+        const named = value.tag == .identifier and is_one_of(names.items, t.at(i + 3));
+        const imported = value.tag == .builtin and std.mem.eql(u8, t.at(i + 3), "@import") and
+            i + 5 < all.len and std.mem.endsWith(u8, t.at(i + 5), "platform.zig\"");
+        if (named or imported) try names.append(allocator, t.at(i + 1));
     }
     for (all, 0..) |token, i| {
         if (token.tag != .builtin or i + 2 >= all.len) continue;
-        const builtin = token_text(text, token);
-        const asks = std.mem.eql(u8, builtin, "@hasDecl") or
-            std.mem.eql(u8, builtin, "@hasField");
+        const asks = std.mem.eql(u8, t.at(i), "@hasDecl") or std.mem.eql(u8, t.at(i), "@hasField");
         if (!asks or all[i + 1].tag != .l_paren or all[i + 2].tag != .identifier) continue;
-        if (is_one_of(names.items, token_text(text, all[i + 2]))) return true;
+        if (is_one_of(names.items, t.at(i + 2))) return true;
+    }
+    assert(names.items.len >= 1); // `platform` itself, at least
+    return false;
+}
+
+/// Whether `source` writes a field of the touch panel's state (`.panel.<field> =`,
+/// `+=` or `-=`): its owner, src/input/, keeps it, and others call its verbs.
+fn writes_panel(allocator: std.mem.Allocator, source: []const u8) !bool {
+    const t = try Tokens.read(allocator, source);
+    defer t.deinit(allocator);
+    assert(t.text.len == source.len);
+    const all = t.all;
+    assert(all.len <= source.len);
+    for (all, 0..) |token, i| {
+        if (token.tag != .identifier or i == 0 or i + 3 >= all.len) continue;
+        if (!std.mem.eql(u8, t.at(i), "panel")) continue;
+        if (all[i - 1].tag != .period or all[i + 1].tag != .period) continue;
+        if (all[i + 2].tag != .identifier) continue;
+        switch (all[i + 3].tag) {
+            .equal, .plus_equal, .minus_equal => return true,
+            else => {},
+        }
     }
     return false;
 }
@@ -427,6 +476,10 @@ test "imports are judged by folder" {
     try expect_problems(1, "screens/a.zig", "const p = @import(\"../platform.zig\");\n" ++
         "const b = @hasDecl(\n    p.books,\n    \"x\",\n);");
     try expect_problems(0, "screens/a.zig", "const b = @hasDecl(S, \"takes\");");
+    // The touch panel's state is written by its owner alone
+    try expect_problems(1, "screens/a.zig", "fn f() void { a.input.panel.last_tick = 0; }");
+    try expect_problems(0, "screens/a.zig", "fn f() void { a.input.panel.end_drag(); }");
+    try expect_problems(0, "input/a.zig", "fn f() void { a.input.panel.last_tick = 0; }");
     try expect_problems(1, "ui/a.zig", "const p = @import(\"../sys/os.zig\");");
     try expect_problems(0, "ui/a.zig", "const std = @import(\"std\");");
     try expect_problems(1, "kindle/a.zig", "const f = @import(\"../testing/fake_kindle.zig\");");

@@ -121,7 +121,7 @@ pub const Lock = struct {
 
     fn wake(l: *Lock) void {
         assert(l.a.input.panel.locked);
-        l.a.input.panel.last_input = now_us();
+        l.a.input.panel.touched_now();
         if (l.options.restore) {
             const screen_now = l.a.display.screen;
             @memcpy(screen_now.pixels, l.a.lock_kept.saved);

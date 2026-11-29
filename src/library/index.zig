@@ -122,8 +122,8 @@ pub const FileHead = extern struct { magic: [8]u8 = file_magic, generation: u64 
 pub const file_head_bytes: u32 = @sizeOf(FileHead);
 
 /// Its version: an index written by a noface that wrote records differently is built
-/// again.
-pub const header_magic = "NFLIB007".*;
+/// again. 8: no book in the cloud without its store key (kindle/catalog.zig).
+pub const header_magic = "NFLIB008".*;
 
 pub const Header = extern struct {
     magic: [8]u8 = header_magic,

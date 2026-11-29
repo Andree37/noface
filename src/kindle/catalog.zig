@@ -121,6 +121,9 @@ pub fn parse_line(alloc: std.mem.Allocator, line: []const u8) !?library.Entry {
     const outside_short = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch null;
     const outside_ms = std.fmt.parseInt(u64, fields.next() orelse "", 10) catch 0;
     if (path.len == 0 and availability == .local) return null;
+    // A book in the cloud the store has no key for can be neither downloaded nor opened:
+    // not listed, as a book on the Kindle without a path isn't
+    if (availability == .cloud and key.len == 0) return null;
     // The export lists only KFX files and cloud books, so never an EPUB; one that came
     // anyway is left to the library's own walk of the folder, which lists every EPUB
     if (std.ascii.endsWithIgnoreCase(path, ".epub")) return null;
@@ -192,11 +195,12 @@ test "finished stays read after our progress replaces the percent" {
     try std.testing.expect(!rows[3].in_progress());
 }
 
-test "cloud books list without a path and never lead" {
+test "cloud books list without a path and never lead; one with no key isn't listed" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const data = "\tCloud\tx\t50\t9\t0\t\t1\t1\n/b\tHere\tx\t20\t1\t0\t\t1\t0\n" ++
-        "/c\tGetting\tx\t0\t2\t0\t\t1\t2\n\tNoPath\tx\t0\t2\t0\t\t1\t0\n";
+    const data = "\tCloud\tx\t50\t9\t0\t\t1\t1\tKEY\tPDOC\n/b\tHere\tx\t20\t1\t0\t\t1\t0\n" ++
+        "/c\tGetting\tx\t0\t2\t0\t\t1\t2\n\tNoPath\tx\t0\t2\t0\t\t1\t0\n" ++
+        "\tNoKey\tx\t0\t2\t0\t\t1\t1\n";
     const rows = try parse(arena.allocator(), data);
     try std.testing.expectEqual(@as(usize, 3), rows.len);
     try std.testing.expectEqual(library.Availability.cloud, rows[0].availability);

@@ -1104,7 +1104,7 @@ test "a Kindle book whose place can't be read keeps how far it was through a reb
     var path: [file.own_path_bytes_max]u8 = undefined;
     const dune = "/mnt/us/documents/Dune.azw3";
     // And a book in the cloud, which has no file, so no path
-    const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n" ++ "\tAway\tB\t0\t0\t0\t\t0\t1\n";
+    const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n" ++ "\tAway\tB\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\n";
     try test_write(try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0), rows);
     var t: TestLibrary = undefined;
     try t.init(root);

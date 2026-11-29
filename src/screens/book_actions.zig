@@ -122,7 +122,8 @@ pub const Change = enum {
 /// Asks the store for book `e`, in the cloud: what its Download, or a tap on it, does.
 pub fn download(e: *const catalog.Entry) Change {
     assert(e.availability == .cloud); // Only a book in the cloud is offered it
-    assert(e.in_store()); // The store's own: its catalog is where cloud books come from
+    // Paired with the catalog's reading, which lists no book in the cloud without its key
+    assert(e.in_store());
     store.download_book(e.key, e.kind);
     std.debug.print("download requested: {s}\n", .{e.title});
     return .downloading;

@@ -17,6 +17,8 @@ pub const Fake = struct {
     read: *const fn (ctx: *anyopaque, path: []const u8, out: []u8) ?u32,
     /// The names in a device folder (sysfs.zig): none there gives none.
     list: *const fn (ctx: *anyopaque, dir: []const u8) []const []const u8,
+    /// A program `spawn` would have started (a watcher, a helper): none starts.
+    spawned: *const fn (ctx: *anyopaque, argv: []const []const u8) void,
 };
 pub var fake: ?Fake = null;
 
@@ -42,15 +44,25 @@ comptime {
 fn answer_fake(f: Fake, argv: [*:null]const ?[*:0]const u8, out: []u8) ?u32 {
     assert(argv[0] != null); // A command names its program
     var arguments: [fake_arguments_max][]const u8 = undefined;
-    var arguments_count: u32 = 0;
-    for (&arguments, 0..) |*argument, index| {
-        const text = argv[index] orelse break;
-        argument.* = std.mem.sliceTo(text, 0);
-        arguments_count += 1;
-    }
-    const printed = f.answer(f.ctx, arguments[0..arguments_count], out);
+    const printed = f.answer(f.ctx, fake_arguments(argv, &arguments), out);
     if (printed) |count| assert(count <= out.len); // A fake prints into `out` too
     return printed;
+}
+
+/// `argv` as the fake is shown it, in `into`: at most `fake_arguments_max` of them.
+fn fake_arguments(
+    argv: [*:null]const ?[*:0]const u8,
+    into: *[fake_arguments_max][]const u8,
+) []const []const u8 {
+    assert(argv[0] != null); // A command names its program
+    var count: u32 = 0;
+    for (into, 0..) |*argument, index| {
+        const text = argv[index] orelse break;
+        argument.* = std.mem.sliceTo(text, 0);
+        count += 1;
+    }
+    assert(count > 0);
+    return into[0..count];
 }
 
 /// Starts a command whose answer isn't waited for: its child, to reap with `exited` or
@@ -68,7 +80,12 @@ pub fn start(argv: [*:null]const ?[*:0]const u8) ?Child {
 /// everything it starts can be killed together.
 pub fn spawn(argv: [*:null]const ?[*:0]const u8) ?Child {
     assert(argv[0] != null); // A command names its program
-    if (fake != null) return null; // Watchers and helpers don't start under test
+    if (fake) |f| {
+        // Watchers and helpers don't start under test: the fake is told what would have
+        var arguments: [fake_arguments_max][]const u8 = undefined;
+        f.spawned(f.ctx, fake_arguments(argv, &arguments));
+        return null;
+    }
     var fds: [2]i32 = undefined;
     // Close-on-exec, so later children don't inherit this pipe. dup2 below clears it on
     // the child's own stdout.

@@ -262,11 +262,13 @@ pub const recorded_breaks: Breaks = breaks: {
 /// <name>.pgm, to make new reference images, instead of comparing.
 pub var write_snapshots: ?[]const u8 = null;
 
-/// Every command each scenario asked of the pretend Kindle, as recorded for this Kindle:
-/// a "## <scenario>" line, then each run's commands after a "-- run" line. A scenario's
-/// commands that differ from these fail it, so a change to what noface asks of the
-/// Kindle is always seen, and named in the commit that makes it.
-const recorded_calls = if (with_snapshots) @embedFile(recorded_dir ++ "calls.txt") else "";
+/// Every command each scenario asked of the pretend Kindle that changes it, and every
+/// program it would have started: a "## <scenario>" line, then each run's after a
+/// "-- run" line. One file for every model: what noface does to the device doesn't
+/// hang on its screen. A scenario's commands that differ from these fail it, so a
+/// change to what noface does to the Kindle is always seen, and named in the commit
+/// that makes it.
+const recorded_calls = if (with_snapshots) @embedFile("../testdata/recorded/calls.txt") else "";
 
 /// The commands of the scenario under way, every run of it (`calls_keep`), on the
 /// harness's own memory.

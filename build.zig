@@ -2,6 +2,8 @@ const std = @import("std");
 const models = @import("src/model/models.zig");
 const families = @import("src/model/families.zig");
 const family_reach = @import("tools/check/family_reach.zig");
+/// The version of noface, said in one place: build.zig.zon.
+const version_said = @import("build.zig.zon").version;
 const assert = std.debug.assert;
 
 /// The development tools in tools/, each built from tools/<name>.zig.
@@ -386,9 +388,16 @@ fn build_package(
     target: std.Build.ResolvedTarget,
     jxr: *std.Build.Step.Compile,
 ) void {
-    const version_help = "The version a package is for, like 1.2.3";
-    const version = b.option([]const u8, "version", version_help) orelse "dev";
+    // The version is build.zig.zon's: a release's tag, passed here, must say the same,
+    // so no package ships with a version its source doesn't have
+    const version_help = "The version a package is for: build.zig.zon's, checked";
+    const version = b.option([]const u8, "version", version_help) orelse version_said;
     assert(version.len > 0);
+    if (!std.mem.eql(u8, version, version_said)) {
+        const said = "-Dversion={s}, but build.zig.zon says {s}: raise it there first\n";
+        std.debug.print(said, .{ version, version_said });
+        std.process.exit(1);
+    }
     const package_step = b.step(
         "package",
         "Pack the app as zig-out/noface-<version>-<model>.zip for each shipped Kindle",

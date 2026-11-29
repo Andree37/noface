@@ -306,7 +306,7 @@ fn is_layout(path: []const u8) bool {
 /// Files below the interface that lay out in points too, though they may not import
 /// the scale (kindle/ may not import ui/): each turns points into pixels with its own
 /// `pt(`, so a number given to it is on the scale, and any other is bare.
-const own_points = [_][]const u8{"src/kindle/touch.zig"};
+const own_points = [_][]const u8{"src/input/touch.zig"};
 
 /// Whether `path` is a file of src/ itself, in no folder under it.
 fn is_src_root(path: []const u8) bool {
@@ -1329,7 +1329,7 @@ fn advice(rule: Rule) []const u8 {
             "can't: `// System memory: <why>`",
         .layout_number => "take it from style.zig's scale (style.space, style.text, " ++
             "style.fingertip…) or work it out from the parts it sits by; in a file of " ++
-            "points of its own (src/kindle/touch.zig), give it to its pt( in points",
+            "points of its own (src/input/touch.zig), give it to its pt( in points",
     };
 }
 
@@ -1967,11 +1967,11 @@ test "the size rule covers the code that lays out the screen, and only that" {
     for ([_][]const u8{
         "src/ui/menu.zig",   "src/screens/reader.zig", "src/layout/text.zig",
         "src/gfx/image.zig", "src/app.zig",            "src/display.zig",
-        "src/kindle/touch.zig", // Below the interface, in points of its own
+        "src/input/touch.zig", // Below the interface, in points of its own
     }) |path| try std.testing.expect(is_layout(path));
     for ([_][]const u8{
         "src/ui/style.zig",     "src/ui/icons.zig", "src/gfx/jpeg.zig",
-        "src/gfx/truetype.zig", "src/sys/os.zig",   "src/kindle/input.zig",
+        "src/gfx/truetype.zig", "src/sys/os.zig",   "src/input/input.zig",
         "src/model/book.zig",   "tools/e2e.zig",    "build.zig",
     }) |path| try std.testing.expect(!is_layout(path));
 }
@@ -1985,7 +1985,7 @@ test "a file of points of its own gives its numbers to its pt(, and no number ba
         \\const pull_distance = pt(-19.2);
         \\const swipe_distance = adapt(200);
     ;
-    const in_points = try check_zig("src/kindle/touch.zig", source, std.testing.allocator);
+    const in_points = try check_zig("src/input/touch.zig", source, std.testing.allocator);
     defer std.testing.allocator.free(in_points);
     var bare: u32 = 0;
     for (in_points) |b| {

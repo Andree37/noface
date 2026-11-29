@@ -177,6 +177,39 @@ pub const Progressive = struct {
         return p.forward.items;
     }
 
+    /// The whole book's pages as they'd fall with no break forced at the reader's
+    /// place: what's saved, so a later open shows none of this one's forced break.
+    /// `whole`'s last page before the place laid out afresh, page by page, until one
+    /// starts where a page after the place does; those then as they were. In `alloc`;
+    /// `whole` itself when nothing was before the place.
+    pub fn unforced(
+        p: *const Progressive,
+        a: *app.App,
+        whole: []const book_model.Pos,
+        before: u32,
+    ) ![]const book_model.Pos {
+        assert(before < whole.len);
+        if (before == 0) return whole; // The place is the book's start: nothing forced
+        const forward = whole[before..];
+        var out: std.ArrayList(book_model.Pos) = .empty;
+        try out.appendSlice(p.alloc, whole[0 .. before - 1]);
+        var position = whole[before - 1];
+        var at: u32 = 0; // The first page after the place not yet passed
+        // Bounded: each page moves on (run checks it), and the book ends
+        for (0..whole.len + 1) |_| {
+            const next = try run(a, p.alloc, p.book_text, position, null, &out, 1) orelse
+                return out.items; // The book ended first: every page is laid out
+            while (at < forward.len and forward[at].is_before(next)) at += 1;
+            if (at < forward.len and std.meta.eql(forward[at], next)) {
+                try out.appendSlice(p.alloc, forward[at..]); // Met: the rest as they were
+                assert(std.meta.eql(out.items[0], book_model.Pos{}));
+                return out.items;
+            }
+            position = next;
+        }
+        return error.PagesNeverMet; // More pages than the book has: a layout fault
+    }
+
     /// The whole book's pages, once done, and how many come before the reader's place.
     pub fn joined(p: *Progressive) !struct { pages: []const book_model.Pos, before: u32 } {
         check.that(p.done(), "joined only once laid out");

@@ -110,7 +110,9 @@ pub const Session = struct {
         s.progress = null;
         assert(s.current < s.pages.len);
         const pages_key = page_store.key(s.app, s.book_bytes, s.book_text());
-        page_store.save(p.alloc, s.pages_path, pages_key, s.pages);
+        // Saved as the book falls, without the break forced at the place for this open
+        const saved = try p.unforced(s.app, whole.pages, whole.before);
+        page_store.save(p.alloc, s.pages_path, pages_key, saved);
         std.debug.print(
             "laid out in the background: {d} pages, {d} before the reader's place\n",
             .{ s.pages.len, whole.before },

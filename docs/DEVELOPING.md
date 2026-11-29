@@ -106,7 +106,7 @@ For each script the tool wakes the Kindle and holds it awake, makes the folder's
 library, plays the script, and stops noface, also when a step fails; one script
 failing doesn't stop the rest. In a test run noface logs `idle: lifted at <time>` each
 time it goes back to waiting with everything it read handled
-(`src/kindle/input/idle.zig`); `still` and `shot` wait for that line, from after the
+(`src/input/idle.zig`); `still` and `shot` wait for that line, from after the
 last touch's lift, so the next touch is never made before its screen is shown. Each step prints `ok` or `FAIL`; `drawn` steps print what they
 measured, and `shot` steps leave PGM screenshots in `out`.
 
@@ -241,10 +241,20 @@ percent.
 Code is split by who owns it. `zig build check` fails if a file imports across these lines.
 
 - `src/kindle/`: everything that knows Amazon: the KFX format, lipc services, the
-  store, annotation sync, the catalog export, fonts, the screen and input devices.
-  Screens ask the display for a kind of refresh (`.page`, `.screen`, `.flash`,
-  `.quick`, `.clock`, `.clean`); `hwtcon.Refresh` turns those into this panel's
-  waveforms, the one table a different panel would change.
+  store, annotation sync, the catalog export, fonts, and the Kindle's own event
+  sources (`events.zig`: powerd's and the USB watchers, the power key). Reached only
+  as "Device families" below says.
+- `src/epd/`: the e-ink screen on any device: the framebuffer (`fb.zig`) and the
+  screen drawn into it (`screen.zig`). Screens ask for a kind of refresh (`.page`,
+  `.screen`, `.flash`, `.quick`, `.clock`, `.clean`); the panel driver turns those into
+  its waveforms.
+- `src/panels/`: each panel driver: `kindle_hwtcon.zig`, MediaTek's, on every Kindle
+  noface knows.
+- `src/input/`: touch input on any device: what touches become (`action.zig`), how a
+  screen takes them (`modes.zig`), the thumb zones (`touch.zig`), gestures, and the
+  wait (`input.zig`), joined to the device's own event sources.
+- `src/platform/`: the contracts each family's code keeps (`contracts.zig`) and the
+  check of them (`conforms.zig`).
 - `src/sys/`: the system: files, processes with timeouts, time. `sys/calls.zig` is the
   system calls under Linux's names: Linux's own on the Kindle, the C library's on a
   Mac (`sys/calls_portable.zig`), so everything but the Kindle's screen and touch
@@ -259,8 +269,7 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   EPUBs found and the series set by hand, mapped, and its books' ids sorted in memory
   (8 bytes a book) by the comparisons `model/catalog.zig` sorts a list with.
 - `src/base/`: building blocks every folder may use: memory budgets, checks.
-- `src/screens/`: the flow of each screen. Of the folders, the only one that calls
-  into `kindle/`.
+- `src/screens/`: the flow of each screen.
 - `src/testing/`: the pretend Kindle the scenario tests run against.
   No other folder may import it.
 - Files at the top of `src/`: the App (`app.zig`, what screens share) and what it's
@@ -283,6 +292,49 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   startup file name the launcher it does.
 
 The exact rules are at the top of `tools/check/boundaries.zig`.
+
+## Device families
+
+The Kindle is noface's one device family today; the code is shaped so another (a Kobo,
+or any Linux e-ink reader) is added as new folders and a few lines, never as a test of
+which device this is. `-Dlayout=<model>` is the one choice: the model says its family
+(`model/families.zig`), and everything else follows from it.
+
+- `src/platform.zig` is the selector: the one place that switches on a family. It
+  exports what was chosen: `Screen` (with the family's panel driver), `Input` (with
+  its event sources), `books` (its own book formats, covers and picture decoders, as
+  tables `formats.zig` walks), `reading_place` and `panel`. Only it, the build and
+  `scenarios/family.zig` may import `model/families.zig`, and none but it asks what a
+  family's module has (`@hasDecl(platform.`).
+- Each part a family provides keeps a contract (`platform/contracts.zig`): every
+  declaration it names, of exactly that type, and no `pub var`, checked by
+  `platform/conforms.zig` for every family on every build, not only the one built. A
+  part gets a contract only once its shape doesn't depend on the one family there is:
+  the screen's refreshes, the event sources' two points in the wait, book formats and
+  pictures (EPUB and KFX both), reading places. Add one with its implementers in the
+  same commit.
+- What a device does differently is data in its profile (`model/device.zig`: memory
+  free, input fallbacks, lights) or a member of a family's table, never an `if`.
+- `tools/check/family_reach.zig` lists, exactly, the files outside `src/kindle/` and
+  `src/panels/` that reach them: the selectors, which stay, and
+  `kindle_importers_left`, the files still to move behind the seam. That list only
+  shrinks; `zig build check` prints its length as `readiness`, and fails on a file
+  reaching the Kindle's code that it doesn't list, or one it lists that no longer
+  does.
+- The build refuses to build or ship a model of another family while that list isn't
+  empty, so a second family can't carry, or need, a Kindle path that hasn't moved.
+- Every command a scenario asks of the pretend Kindle, and every device file it reads,
+  is recorded and compared with `src/testdata/recorded/<model>/calls.txt`: a change to
+  what noface asks of the device is always seen, and a commit that makes one says why.
+
+Adding a family: its models in `model/models.zig`, a `Family` member and its models'
+arms in `model/families.zig`, each model's profile in `model/device.zig`; a
+`src/<family>/` folder with its event sources, book tables and reading place, and a
+panel driver in `src/panels/`, each conforming to its contract (the compiler names
+what's missing); a pretend device for the tests, its scenarios in
+`scenarios/<family>/` and its arm in `scenarios/family.zig`; and its packaging. Before
+its models build, empty `kindle_importers_left`, one contract a commit, each written
+for both families together.
 - `device/`: what's installed on the Kindle besides the programs: KPM's `launch.sh`
   shim and the startup file, and `jxr2pgm`, the picture helper that decodes JPEG XR
   with the Kindle's own library.

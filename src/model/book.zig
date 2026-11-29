@@ -75,14 +75,96 @@ pub const Paragraph = struct {
     position: ?u32 = null, // Amazon's number for its first character; null if it has none
     note: bool = false, // Part of a note, so hidden from the flow
     note_start: bool = false, // First paragraph of a note: what references point at
-    /// Starts a page of its own, as the book has it: the first of one of its sections
-    /// (a chapter's file, say), or its top heading (a title).
+    /// Starts a page of its own, as `PageStarts` decides from the book.
     page_start: bool = false,
     /// From a chapter or picture noface 0.2.0 couldn't find, its link written with an
     /// entity or from the archive's root: places and notes it saved number without it
     /// (`text_index_from_0_2`, `position_from_0_2`).
     skipped_by_0_2: bool = false,
 };
+
+/// Where a book starts its pages, decided as each format's parser makes its paragraphs,
+/// the same for every format: each of its sections (a chapter's file, say) starts a
+/// page, and so does its top heading, a title, once running text has come since a page
+/// last started. What leads into a title (a chapter's number, a label, an ornament, a
+/// blank line) stays on its page, and so do a title's next lines (its author's name).
+pub const PageStarts = struct {
+    next: bool = false, // The next paragraph made starts a page
+    running: bool = false, // Running text has come since a page last started
+
+    /// A section begins: its first paragraph starts a page.
+    pub fn section(s: *PageStarts) void {
+        s.next = true;
+        s.running = false;
+    }
+
+    /// The book's top heading begins: after running text, it starts a page.
+    pub fn top_heading(s: *PageStarts) void {
+        if (s.running) s.next = true;
+    }
+
+    /// Whether the paragraph about to be made starts a page: `text` its text, empty for
+    /// a picture, `in_heading` if it's part of a heading.
+    pub fn take(s: *PageStarts, text: []const u8, in_heading: bool) bool {
+        const starts = s.next;
+        if (starts) {
+            s.next = false;
+            s.running = false;
+        }
+        if (!in_heading and is_running(text)) s.running = true;
+        assert(!s.next);
+        return starts;
+    }
+};
+
+/// Whether `text` is running text: more than one word. A chapter's number, a label, a
+/// blank line or a picture's empty text isn't.
+pub fn is_running(text: []const u8) bool {
+    const words = std.mem.trim(u8, text, " \t\r\n");
+    return std.mem.indexOfAny(u8, words, " \t\r\n") != null;
+}
+
+/// Whether `text` puts no ink on a page: only spaces, line ends and no-break spaces.
+pub fn is_blank(text: []const u8) bool {
+    var rest = text;
+    // Bounded: each pass takes at least a byte
+    while (rest.len > 0) {
+        if (std.mem.startsWith(u8, rest, no_break_space)) {
+            rest = rest[no_break_space.len..];
+        } else if (std.mem.indexOfScalar(u8, " \t\r\n", rest[0]) != null) {
+            rest = rest[1..];
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+const no_break_space = "\u{a0}";
+
+test "a title starts a page after running text, and what leads into it stays with it" {
+    var s: PageStarts = .{};
+    s.section();
+    try std.testing.expect(s.take("1", false)); // A chapter's number opens its file
+    s.top_heading();
+    try std.testing.expect(!s.take("Loomings", true)); // Its title stays with it
+    try std.testing.expect(!s.take("Call me Ishmael. Some years ago", false));
+    s.top_heading();
+    try std.testing.expect(s.take("THE ROAD", true)); // After running text: a page
+    s.top_heading();
+    try std.testing.expect(!s.take("By", true)); // The title's next line
+    try std.testing.expect(!s.take("", false)); // A picture
+    s.top_heading();
+    try std.testing.expect(!s.take("Plate", true)); // No running text since
+}
+
+test "only spaces and no-break spaces are blank" {
+    try std.testing.expect(is_blank(""));
+    try std.testing.expect(is_blank(" \u{a0} \n"));
+    try std.testing.expect(!is_blank("\u{a0}a"));
+    try std.testing.expect(!is_running(" One "));
+    try std.testing.expect(is_running("Two words"));
+}
 
 /// Whether any paragraph is one 0.2.0 didn't read, so what it saved numbers otherwise.
 pub fn numbered_otherwise_by_0_2(paragraphs: []const Paragraph) bool {

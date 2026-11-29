@@ -47,7 +47,8 @@
 //! by the files tools/check/family_reach.zig lists, exactly: the selectors, and those
 //! still to move behind src/platform.zig, a list that only shrinks. Only platform.zig
 //! may name a family (model/families.zig), and none but it asks what a family's module
-//! has (`@hasDecl(platform.`): what differs between families is decided there alone.
+//! has (`@hasDecl` or `@hasField` of platform or a name for it, read token by token):
+//! what differs between families is decided there alone.
 const std = @import("std");
 const assert = std.debug.assert;
 const family_reach = @import("family_reach.zig");
@@ -212,6 +213,63 @@ fn check_reach(
 
 /// The per-file rules, before the folders': who may reach a family's own folder, who
 /// may name a family, and that none but platform.zig asks what a family's module has.
+/// Whether `source` asks what a family's module has: `@hasDecl` or `@hasField` of
+/// `platform` or of a name for it or for a part of it (`const r = platform.reading_place`,
+/// or an import of platform.zig), read token by token, so neither an alias nor the
+/// form zig fmt spreads over lines gets past.
+fn asks_family(allocator: std.mem.Allocator, source: []const u8) !bool {
+    const text = try allocator.dupeSentinel(u8, source, 0);
+    defer allocator.free(text);
+    var tokens: std.ArrayList(std.zig.Token) = .empty;
+    defer tokens.deinit(allocator);
+    var tokenizer = std.zig.Tokenizer.init(text);
+    // Bounded: each token takes at least a byte of the source, and the end ends it
+    for (0..text.len + 1) |_| {
+        const token = tokenizer.next();
+        if (token.tag == .eof) break;
+        try tokens.append(allocator, token);
+    }
+    assert(tokens.items.len <= text.len);
+    var names: std.ArrayList([]const u8) = .empty; // `platform` and every name for it
+    defer names.deinit(allocator);
+    try names.append(allocator, "platform");
+    const all = tokens.items;
+    for (all, 0..) |token, i| {
+        // `const <name> = <a name for it>` or `= @import("...platform.zig")`
+        if (token.tag != .keyword_const or i + 3 >= all.len) continue;
+        if (all[i + 1].tag != .identifier or all[i + 2].tag != .equal) continue;
+        const value = all[i + 3];
+        const named = value.tag == .identifier and
+            is_one_of(names.items, token_text(text, value));
+        const imported = value.tag == .builtin and
+            std.mem.eql(u8, token_text(text, value), "@import") and i + 5 < all.len and
+            std.mem.endsWith(u8, token_text(text, all[i + 5]), "platform.zig\"");
+        if (named or imported) try names.append(allocator, token_text(text, all[i + 1]));
+    }
+    for (all, 0..) |token, i| {
+        if (token.tag != .builtin or i + 2 >= all.len) continue;
+        const builtin = token_text(text, token);
+        const asks = std.mem.eql(u8, builtin, "@hasDecl") or
+            std.mem.eql(u8, builtin, "@hasField");
+        if (!asks or all[i + 1].tag != .l_paren or all[i + 2].tag != .identifier) continue;
+        if (is_one_of(names.items, token_text(text, all[i + 2]))) return true;
+    }
+    return false;
+}
+
+fn token_text(text: []const u8, token: std.zig.Token) []const u8 {
+    assert(token.loc.start <= token.loc.end);
+    assert(token.loc.end <= text.len);
+    return text[token.loc.start..token.loc.end];
+}
+
+fn is_one_of(names: []const []const u8, name: []const u8) bool {
+    for (names) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
+
 fn check_family(
     file: []const u8,
     source: []const u8,
@@ -222,7 +280,7 @@ fn check_family(
     assert(std.mem.endsWith(u8, file, ".zig"));
     var found: u32 = 0;
     const selector = std.mem.eql(u8, file, "platform.zig");
-    if (!selector and std.mem.indexOf(u8, source, "@hasDecl(platform.") != null) {
+    if (!selector and try asks_family(allocator, source)) {
         found += 1;
         const format = "{s}: asks what a family's module has (only platform.zig may)\n";
         try out.print(allocator, format, .{file});
@@ -363,6 +421,12 @@ test "imports are judged by folder" {
     try expect_problems(0, "screens/books.zig", "const k = @import(\"../kindle/kfx.zig\");");
     try expect_problems(1, "screens/a.zig", "const f = @import(\"../model/families.zig\");");
     try expect_problems(1, "screens/a.zig", "const b = @hasDecl(platform.books, \"x\");");
+    // Through a name for it, or spread over lines, all the same
+    try expect_problems(1, "screens/a.zig", "const r = platform.reading_place;\n" ++
+        "const b = @hasDecl(r, \"send\");");
+    try expect_problems(1, "screens/a.zig", "const p = @import(\"../platform.zig\");\n" ++
+        "const b = @hasDecl(\n    p.books,\n    \"x\",\n);");
+    try expect_problems(0, "screens/a.zig", "const b = @hasDecl(S, \"takes\");");
     try expect_problems(1, "ui/a.zig", "const p = @import(\"../sys/os.zig\");");
     try expect_problems(0, "ui/a.zig", "const std = @import(\"std\");");
     try expect_problems(1, "kindle/a.zig", "const f = @import(\"../testing/fake_kindle.zig\");");

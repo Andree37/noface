@@ -167,6 +167,8 @@ fn build_layouts(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Ste
     const layouts_step = b.step("layouts", "Lay out and test for every other Kindle's screen");
     for (all_layouts) |model| {
         if (std.mem.eql(u8, model, layout_model)) continue; // Built and tested already
+        // Another family's only once it may be built at all, as -Dlayout says
+        if (!buildable(std.meta.stringToEnum(Layout, model).?)) continue;
         const module = b.createModule(.{
             .root_source_file = b.path("src/layouts.zig"),
             .target = target,

@@ -12,6 +12,13 @@ const annotations = @import("../kindle/annotations.zig");
 
 const Prop = struct { key: []const u8, value: []const u8 };
 
+/// The radio's switch, as airplane mode turns it: "0" while off.
+const radio_key = "com.lab126.cmd wirelessEnable";
+const bluetooth_key = "com.lab126.btfd BTstate";
+const awake_key = "com.lab126.powerd preventScreenSaver";
+const sync_call = "com.lab126.quickactions syncAndCheck 1";
+const lights_service = "com.lab126.powerd";
+
 /// What `date` prints, always the same, so tests see the same screen every run.
 const date_fixed = "12:00 - 01 Jan 2026";
 
@@ -115,6 +122,66 @@ pub const FakeKindle = struct {
             if (std.mem.eql(u8, r, program)) return true;
         }
         return false;
+    }
+
+    /// Starts in airplane mode.
+    pub fn start_in_airplane_mode(k: *FakeKindle) !void {
+        try k.put(radio_key, "0");
+        assert(k.radio_off());
+    }
+
+    /// Starts with Bluetooth on.
+    pub fn start_with_bluetooth(k: *FakeKindle) !void {
+        try k.put(bluetooth_key, "1");
+        assert(std.mem.eql(u8, k.get(bluetooth_key), "1"));
+    }
+
+    /// The radio stops answering once it's switched, as cmd can while it goes down.
+    pub fn radio_slow(k: *FakeKindle) void {
+        k.busy_after_set = radio_key;
+        assert(!k.busy);
+    }
+
+    /// Whether noface asked for the radio off.
+    pub fn radio_asked_off(k: *const FakeKindle) bool {
+        return k.was_set(radio_key ++ " 0");
+    }
+
+    /// Whether the radio is off now.
+    pub fn radio_off(k: *const FakeKindle) bool {
+        return std.mem.eql(u8, k.get(radio_key), "0");
+    }
+
+    /// Whether noface holds the Kindle awake now.
+    pub fn held_awake(k: *const FakeKindle) bool {
+        return std.mem.eql(u8, k.get(awake_key), "1");
+    }
+
+    /// Whether a sync was asked for, among `sets` kept of a run.
+    pub fn sync_asked_in(sets: []const []const u8) bool {
+        for (sets) |set| {
+            if (std.mem.eql(u8, set, sync_call)) return true;
+        }
+        return false;
+    }
+
+    /// The values light `level` (brightness, warmth) was set to, in order, among `sets`.
+    pub fn light_levels_set(
+        alloc: std.mem.Allocator,
+        sets: []const []const u8,
+        level: []const u8,
+    ) ![]const u32 {
+        assert(level.len > 0);
+        var values: std.ArrayList(u32) = .empty;
+        for (sets) |set| {
+            var words = std.mem.tokenizeScalar(u8, set, ' ');
+            const service = words.next() orelse continue;
+            if (!std.mem.eql(u8, service, lights_service)) continue;
+            if (!std.mem.eql(u8, words.next() orelse continue, level)) continue;
+            try values.append(alloc, try std.fmt.parseInt(u32, words.next().?, 10));
+        }
+        assert(values.items.len <= sets.len); // One a set at most
+        return values.items;
     }
 
     /// Routes every program noface starts to this Kindle, until `release`.

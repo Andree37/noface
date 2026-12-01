@@ -5,6 +5,9 @@ const assert = std.debug.assert;
 const check = @import("../base/check.zig");
 const safe = @import("safe.zig");
 const catalog = @import("../model/catalog.zig");
+const notes = @import("../model/notes.zig");
+const Kind = notes.Kind;
+const Point = notes.Point;
 
 /// The bytes of a long position, and their size in base64.
 const long_position_raw_size = 9;
@@ -13,13 +16,11 @@ const long_position_size = 12;
 comptime {
     assert(long_position_raw_size == 1 + 4 + 4); // Version, element, offset
     assert(std.base64.standard.Encoder.calcSize(long_position_raw_size) == long_position_size);
-    // Each kind has its own dataset, its record IDs their own prefix, and its own word
-    // in the reader's notes file.
-    assert(Kind.highlight.dataset() != Kind.bookmark.dataset());
-    assert(!std.mem.eql(u8, Kind.highlight.file_word(), Kind.bookmark.file_word()));
-    assert(!std.mem.startsWith(u8, Kind.highlight.prefix(), Kind.bookmark.prefix()));
-    assert(!std.mem.startsWith(u8, Kind.bookmark.prefix(), Kind.highlight.prefix()));
-    assert(!std.mem.eql(u8, Kind.highlight.label(), Kind.bookmark.label()));
+    // Each kind has its own dataset, and its record IDs their own prefix
+    assert(dataset(.highlight) != dataset(.bookmark));
+    assert(!std.mem.startsWith(u8, prefix(.highlight), prefix(.bookmark)));
+    assert(!std.mem.startsWith(u8, prefix(.bookmark), prefix(.highlight)));
+    assert(!std.mem.eql(u8, label(.highlight), label(.bookmark)));
 }
 
 /// The most a book's match in SQL takes (`book_match`): shared with annotation_db.zig.
@@ -37,60 +38,36 @@ pub fn long_position(buf: *[long_position_size]u8, element: u32, offset: u32) []
     return result;
 }
 
-pub const Point = struct { element: u32, offset: u32, short: u32 };
-
 /// What a record is. Each kind has its own dataset in the database.
-pub const Kind = enum {
-    highlight,
-    bookmark,
+pub fn dataset(k: Kind) u8 {
+    return switch (k) {
+        .highlight => 1,
+        .bookmark => 2,
+    };
+}
 
-    pub fn dataset(k: Kind) u8 {
-        return switch (k) {
-            .highlight => 1,
-            .bookmark => 2,
-        };
-    }
+/// Record IDs are this plus the start's short position.
+pub fn prefix(k: Kind) []const u8 {
+    return switch (k) {
+        .highlight => "kindle.highlight-",
+        .bookmark => "kindle.bookmark-",
+    };
+}
 
-    /// Record IDs are this plus the start's short position.
-    pub fn prefix(k: Kind) []const u8 {
-        return switch (k) {
-            .highlight => "kindle.highlight-",
-            .bookmark => "kindle.bookmark-",
-        };
-    }
+fn label(k: Kind) []const u8 {
+    return switch (k) {
+        .highlight => "HIGHLIGHT",
+        .bookmark => "BOOKMARK",
+    };
+}
 
-    /// The kind's word in the reader's own notes file (screens/reader/note_store.zig):
-    /// the format's, kept here so renaming a tag never changes what's on the drive.
-    pub fn file_word(k: Kind) []const u8 {
-        return switch (k) {
-            .highlight => "highlight",
-            .bookmark => "bookmark",
-        };
-    }
-
-    /// The kind a notes file's word names, or null for a word that names none.
-    pub fn from_file_word(word: []const u8) ?Kind {
-        for (std.enums.values(Kind)) |k| {
-            if (std.mem.eql(u8, word, k.file_word())) return k;
-        }
-        return null;
-    }
-
-    fn label(k: Kind) []const u8 {
-        return switch (k) {
-            .highlight => "HIGHLIGHT",
-            .bookmark => "BOOKMARK",
-        };
-    }
-
-    /// Stock gives bookmarks a colour; highlights carry nothing.
-    fn metadata(k: Kind) []const u8 {
-        return switch (k) {
-            .highlight => "{}",
-            .bookmark => "{\\\"mchl_color\\\":\\\"dark_blue\\\"}",
-        };
-    }
-};
+/// Stock gives bookmarks a colour; highlights carry nothing.
+fn metadata(k: Kind) []const u8 {
+    return switch (k) {
+        .highlight => "{}",
+        .bookmark => "{\\\"mchl_color\\\":\\\"dark_blue\\\"}",
+    };
+}
 
 /// A book as Amazon's records name it: its key, type and GUID, and whether the reader
 /// owns it, bought or sent rather than copied onto the Kindle. Every record of a book,
@@ -180,9 +157,9 @@ pub fn insert_sql(buf: []u8, h: Record) ![]const u8 {
     const start = long_position(&start_buf, h.start.element, h.start.offset);
     const end = long_position(&end_buf, h.end.element, h.end.offset);
     const result = try std.fmt.bufPrint(buf, insert_format, .{
-        h.id,     h.kind.dataset(), dataset_id,    data,
-        h.now_ms, end,              h.end.short,   h.kind.metadata(),
-        h.now_ms, start,            h.start.short, h.kind.label(),
+        h.id,     dataset(h.kind), dataset_id,    data,
+        h.now_ms, end,             h.end.short,   metadata(h.kind),
+        h.now_ms, start,           h.start.short, label(h.kind),
         h.now_ms, h.now_ms,
     });
     assert(std.mem.endsWith(u8, result, ";"));
@@ -223,7 +200,7 @@ pub fn delete_sql(
     var match_buf: [book_match_bytes_max]u8 = undefined;
     const book = try book_match(&match_buf, key);
     const result = try std.fmt.bufPrint(buf, delete_format, .{
-        id, book, action_delete, now_ms, now_ms, id, book, kind.dataset(),
+        id, book, action_delete, now_ms, now_ms, id, book, dataset(kind),
     });
     assert(std.mem.endsWith(u8, result, "commit;"));
     return result;
@@ -364,13 +341,4 @@ test "deleting a bookmark looks in the bookmark dataset" {
     var buf: [900]u8 = undefined;
     const sql = try delete_sql(&buf, .bookmark, "kindle.bookmark-5", "BOOKKEY", 1);
     try std.testing.expect(std.mem.indexOf(u8, sql, "and dataset=2;") != null);
-}
-
-test "a notes file's word names its kind, and no other word does" {
-    for (std.enums.values(Kind)) |k| {
-        try std.testing.expectEqual(@as(?Kind, k), Kind.from_file_word(k.file_word()));
-    }
-    // The numbering line the notes file starts with is never a note
-    try std.testing.expectEqual(@as(?Kind, null), Kind.from_file_word("numbering-5"));
-    try std.testing.expectEqual(@as(?Kind, null), Kind.from_file_word(""));
 }

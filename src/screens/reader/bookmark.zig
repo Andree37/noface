@@ -44,7 +44,7 @@ pub fn toggle(
         const point = records.point_for(s, at.para, at.byte) orelse {
             return app.show_notice(a, "This page can't be bookmarked.");
         };
-        const prefix = annotations.Kind.bookmark.prefix();
+        const prefix = annotations.prefix(.bookmark);
         const id = try std.fmt.allocPrint(alloc, "{s}{d}", .{ prefix, point.short });
         if (!s.notes.store.put(.bookmark, id, point, point)) {
             return app.show_notice(a, "This bookmark couldn't be saved.");

@@ -1,79 +1,205 @@
 //! What noface asks of the device's own software, for the family the build is for
-//! (model/families.zig `Family`): one module per family, chosen here at build time, so
-//! the reader and the library never ask which device they're on. Every family's module
-//! conforms to its part's contract (platform/contracts.zig), checked below for all of
-//! them, not only the one built, so a family missing one, or with one of another shape,
-//! fails every build. The app's one place that switches on a family (the scenarios' is
-//! scenarios/family.zig, the build's build.zig).
+//! (model/families.zig `Family`). Each family declares its parts once, in
+//! src/<family>/family.zig: the parts every family has, each a module, and its own
+//! features, each a module or a written `null`. This file picks the declaration
+//! (`declared_of`, the app's one switch on a family; the scenarios' is
+//! scenarios/family.zig, the build's build.zig), resolves each feature to the family's
+//! module or its stand-in in platform/absent/ (`feature_of`), and makes `offers`, what
+//! the screens may show. Every family's parts conform to their contracts
+//! (platform/contracts.zig), checked below for all of them, not only the one built, so a
+//! family missing one, or with one of another shape, fails every build. Only here is a
+//! feature's absence looked at: the app calls every verb, and a stand-in answers.
 const std = @import("std");
+const assert = std.debug.assert;
 const families = @import("model/families.zig");
 const device = @import("model/device.zig");
+const offers_model = @import("model/offers.zig");
 const conforms = @import("platform/conforms.zig").conforms;
 const contracts = @import("platform/contracts.zig");
-const kindle_reading_place = @import("kindle/reading_place.zig");
-const kindle_hwtcon = @import("panels/kindle_hwtcon.zig");
+const absent_reading_place = @import("platform/absent/reading_place.zig");
+const kindle_family = @import("kindle/family.zig");
+const pretend_family = @import("pretend/family.zig");
 const epd = @import("epd/screen.zig");
 const input = @import("input/input.zig");
-const kindle_events = @import("kindle/events.zig");
-const kindle_books = @import("kindle/books.zig");
 const epub_format = @import("epub/format.zig");
+/// The developer's guide, docs/DEVELOPING.md, whose table of what each family provides
+/// is checked below: the unit tests are given it (build.zig).
+const developing = @embedFile("developing_md");
+
+const Feature = offers_model.Feature;
+const Family = families.Family;
+
+/// A family's declaration: the one switch on a family the app has.
+fn declared_of(comptime f: Family) type {
+    return switch (f) {
+        .kindle => kindle_family,
+        .pretend => pretend_family,
+    };
+}
+
+/// The declaration of the family the build is for.
+const declared = declared_of(families.family(device.target));
+const parts = declared.parts;
+
+/// What a family-only feature is besides its contract: its stand-in for a family that
+/// writes `null`, and the line docs/DEVELOPING.md's table says of it. Its contract is
+/// platform/contracts.zig's declaration named as the tag in TitleCase, its invariants
+/// the tag with `_invariants` (`contract_name`).
+const FeaturePart = struct { absent: type, what: []const u8 };
+
+fn feature_of(comptime f: Feature) FeaturePart {
+    const part: FeaturePart = switch (f) {
+        .reading_place => .{
+            .absent = absent_reading_place,
+            .what = "Reading places kept and synced by the device's own software",
+        },
+    };
+    comptime assert(part.what.len > 0); // A line in the table
+    comptime assert(std.mem.indexOfScalar(u8, part.what, '|') == null); // One cell of it
+    return part;
+}
+
+/// The family's own module for feature `f`, or its stand-in when the family has none.
+fn resolved(comptime f: Feature) type {
+    const M = @field(parts.features, @tagName(f)) orelse feature_of(f).absent;
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    comptime assert(offers.has.contains(f) == (M != feature_of(f).absent));
+    return M;
+}
 
 /// A book's reading place as the device keeps it.
-pub const reading_place = reading_place_of(families.family(device.target));
+pub const reading_place = resolved(.reading_place);
 
 /// The screen, its refreshes sent by the family's panel driver.
-pub const Screen = epd.Screen(panel_of(families.family(device.target)));
-
-/// The family's own book formats, covers and pictures, as tables (src/formats.zig).
-pub const books = books_of(families.family(device.target));
-
-fn books_of(comptime family: families.Family) type {
-    return switch (family) {
-        .kindle => kindle_books,
-    };
-}
-
-/// Touch input with the family's own event sources.
-pub const Input = input.Input(events_of(families.family(device.target)));
-
-/// The device's own event sources: its lock and wake, a charger, a computer.
-fn events_of(comptime family: families.Family) type {
-    return switch (family) {
-        .kindle => kindle_events,
-    };
-}
+pub const Screen = epd.Screen(parts.panel);
 
 /// The panel driver, for what asks it directly (the doctor, whether it's the one there).
-pub const panel = panel_of(families.family(device.target));
+pub const panel = parts.panel;
 
-/// The panel driver: by family, as every Kindle noface knows has the same.
-fn panel_of(comptime family: families.Family) type {
-    return switch (family) {
-        .kindle => kindle_hwtcon,
-    };
+/// The family's own book formats, covers and pictures, as tables (src/formats.zig).
+pub const books = parts.books;
+
+/// The device's own event sources: its lock and wake, a charger, a computer.
+pub const events = parts.events;
+
+/// Touch input with the family's own event sources.
+pub const Input = input.Input(parts.events);
+
+/// The device as the screens name it: "this Kindle".
+pub const device_word: []const u8 = declared.device_word;
+
+/// The family's own unit tests, run on its layouts alone (src/tests.zig).
+pub const family_tests = declared.tests;
+
+/// What the family offers the screens: each feature it declares, and its name.
+pub const offers: offers_model.Offers = offers_of(declared);
+
+fn offers_of(comptime D: type) offers_model.Offers {
+    comptime {
+        var has: std.EnumSet(Feature) = .empty;
+        for (std.enums.values(Feature)) |f| {
+            if (@field(D.parts.features, @tagName(f)) != null) has.insert(f);
+        }
+        const result: offers_model.Offers = .{ .has = has, .device_word = D.device_word };
+        result.invariants();
+        assert(result.has.count() <= std.enums.values(Feature).len);
+        return result;
+    }
 }
 
-fn reading_place_of(comptime family: families.Family) type {
-    return switch (family) {
-        .kindle => kindle_reading_place,
-    };
+/// The name of feature `f`'s contract in platform/contracts.zig: its tag in TitleCase.
+fn contract_name(comptime f: Feature) []const u8 {
+    comptime {
+        const tag = @tagName(f);
+        var name: []const u8 = "";
+        var upper = true;
+        for (tag) |c| {
+            if (c == '_') {
+                upper = true;
+                continue;
+            }
+            name = name ++ &[1]u8{if (upper) std.ascii.toUpper(c) else c};
+            upper = false;
+        }
+        assert(name.len > 0);
+        assert(name.len <= tag.len); // Each underscore gone, no letter added
+        return name;
+    }
+}
+
+/// Feature `f`'s module (or stand-in) `M` keeps its contract and invariants.
+fn feature_conforms(comptime f: Feature, comptime M: type) void {
+    comptime {
+        assert(@typeInfo(M) == .@"struct"); // A module
+        const Contract = @field(contracts, contract_name(f));
+        assert(@typeInfo(Contract(M)) == .@"struct");
+        conforms(M, Contract(M));
+        @field(contracts, @tagName(f) ++ "_invariants")(M);
+    }
 }
 
 comptime {
-    // Every family's module, not only the one built, has what its contract asks
+    @setEvalBranchQuota(20_000);
     conforms(epub_format, contracts.Format(epub_format));
-    for (std.enums.values(families.Family)) |family| {
-        const M = reading_place_of(family);
-        conforms(M, contracts.ReadingPlace(M));
-        contracts.reading_place_invariants(M);
-        const P = panel_of(family);
-        conforms(P, contracts.Panel(P));
-        const E = events_of(family);
-        conforms(E, contracts.Events(E));
-        contracts.events_invariants(E);
-        const B = books_of(family);
-        for (B.natives) |F| conforms(F, contracts.Format(F));
-        for (B.covers) |C| conforms(C, contracts.Cover(C));
-        for (B.pictures) |D| conforms(D, contracts.Picture(D));
+    // Every family's parts, not only the one built, have what their contracts ask
+    for (std.enums.values(Family)) |f| {
+        const D = declared_of(f);
+        assert(D.device_word.len > 0);
+        const p: contracts.Parts = D.parts;
+        conforms(p.panel, contracts.Panel(p.panel));
+        conforms(p.events, contracts.Events(p.events));
+        contracts.events_invariants(p.events);
+        conforms(p.books, contracts.Books(p.books));
+        contracts.books_invariants(p.books);
+        for (std.enums.values(Feature)) |feature| {
+            const M = @field(p.features, @tagName(feature)) orelse continue;
+            feature_conforms(feature, M);
+        }
     }
+    // Every stand-in, used by a family or not
+    for (std.enums.values(Feature)) |feature| {
+        feature_conforms(feature, feature_of(feature).absent);
+    }
+}
+
+/// The table of what each family provides, in docs/DEVELOPING.md, as the code has it: a
+/// row a feature, a column a family.
+fn provides_table() []const u8 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var table: []const u8 = "| feature | what | contract | when absent";
+        for (std.enums.values(Family)) |f| table = table ++ " | " ++ @tagName(f);
+        table = table ++ " |\n|---|---|---|---";
+        for (std.enums.values(Family)) |_| table = table ++ "|---";
+        table = table ++ "|\n";
+        for (std.enums.values(Feature)) |feature| {
+            const tag = @tagName(feature);
+            table = table ++ "| " ++ tag ++ " | " ++ feature_of(feature).what ++ " | `" ++
+                contract_name(feature) ++ "` | `src/platform/absent/" ++ tag ++ ".zig`";
+            for (std.enums.values(Family)) |f| {
+                const has = @field(declared_of(f).parts.features, tag) != null;
+                table = table ++ " | " ++ (if (has) "yes" else "none");
+            }
+            table = table ++ " |\n";
+        }
+        assert(table.len > 0);
+        assert(table[table.len - 1] == '\n');
+        return table;
+    }
+}
+
+test "docs/DEVELOPING.md lists what each family provides, as the code declares it" {
+    const table = comptime provides_table();
+    if (std.mem.indexOf(u8, developing, table) == null) {
+        std.debug.print("docs/DEVELOPING.md's table is out of date; paste:\n{s}", .{table});
+        return error.TableOutOfDate;
+    }
+}
+
+test "the family built offers exactly the features it declares" {
+    for (std.enums.values(Feature)) |f| {
+        const declares = @field(parts.features, @tagName(f)) != null;
+        try std.testing.expectEqual(declares, offers.has.contains(f));
+    }
+    try std.testing.expect(offers.device_word.len > 0);
 }

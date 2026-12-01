@@ -6,8 +6,10 @@ const line_of = @import("../text/line.zig").of;
 const device = @import("device.zig");
 const check = @import("../base/check.zig");
 
-/// The Kindle's typefaces, by name. kindle/fonts.zig has their files, in the same order.
-pub const builtin_families = [_][]const u8{ "Ember", "Bookerly", "Baskerville", "Serif" };
+/// The device's typefaces, by name (device.zig `typeface_names`). kindle/fonts.zig has
+/// their files, in the same order.
+pub const builtin_families = device.typeface_names(device.target)[0..builtin_count].*;
+const builtin_count = device.typeface_names(device.target).len;
 /// The typefaces offered: the Kindle's, then the reader's own from the Kindle's fonts
 /// folder, as many as are there, found at start (kindle/fonts.zig).
 pub const Families = struct {

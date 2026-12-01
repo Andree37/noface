@@ -1,24 +1,24 @@
-//! The Kindles noface knows, and for each the facts about its screen that every layout
-//! is worked out from: its size and how densely its pixels sit. What drives a screen
-//! (its display driver and refresh modes) is kindle/'s to know; these are plain facts
-//! any folder may read. The interface's sizes are pixels at 300 to the inch, the
-//! density of every Kindle noface knows (style.zig, which checks it); turning
-//! millimetres and points into a screen's pixels is here for when a Kindle of another
-//! density joins them.
+//! The devices noface knows, and for each the facts every layout is worked out from:
+//! its screen's size and how densely its pixels sit, its memory, its lights and its
+//! own typefaces. What drives a screen (its display driver and refresh modes) is its
+//! family's to know; these are plain facts any folder may read. The interface's sizes
+//! are pixels at 300 to the inch, the density of every device noface lays out for
+//! (style.zig, which checks it); turning millimetres and points into a screen's pixels
+//! is here for when a device of another density joins them.
 const std = @import("std");
 const assert = std.debug.assert;
-/// Which Kindle this build is laid out for (`zig build -Dlayout=<model>`).
+/// Which device this build is laid out for (`zig build -Dlayout=<model>`).
 const layout = @import("layout");
 const models = @import("models.zig");
 
-/// The Kindles noface knows the screens of, declared where build.zig reads them too.
+/// The devices noface knows the screens of, declared where build.zig reads them too.
 pub const Model = models.Model;
 
-/// The Kindle this build is laid out for, and so the one it runs on: the Paperwhite,
+/// The device this build is laid out for, and so the one it runs on: the Paperwhite,
 /// unless the build asks for another. The others are known so `zig build layouts` can
 /// lay every screen out for each and check it fits.
 pub const target: Model = std.meta.stringToEnum(Model, layout.model) orelse
-    @compileError("-Dlayout names no Kindle in device.Model");
+    @compileError("-Dlayout names no model in device.Model");
 
 /// A screen's size in pixels, and its density in pixels to the inch.
 pub const Screen = struct {
@@ -44,12 +44,13 @@ pub const Screen = struct {
 const mm_per_inch = 25.4;
 const points_per_inch = 72;
 
-/// What the Kindle is called where room is short (the quick panel's header).
+/// What the device is called where room is short (the quick panel's header).
 pub fn short_name(model: Model) []const u8 {
     const result = switch (model) {
         .paperwhite_12 => "Kindle Paperwhite",
         .basic_11, .basic_10 => "Kindle",
         .scribe => "Kindle Scribe",
+        .pretend_reader => "Pretend",
     };
     assert(result.len > 0);
     // The start of its whole name
@@ -64,9 +65,10 @@ pub fn name(model: Model) []const u8 {
         .basic_11 => "Kindle (11th generation)",
         .scribe => "Kindle Scribe",
         .basic_10 => "Kindle (10th generation)",
+        .pretend_reader => "Pretend reader",
     };
     assert(result.len > 0);
-    assert(std.mem.startsWith(u8, result, "Kindle")); // Every model noface knows
+    assert(result.len <= name_bytes_max);
     return result;
 }
 
@@ -81,6 +83,8 @@ pub fn screen(model: Model) Screen {
         .scribe => .{ .width_px = 1860, .height_px = 2480, .dpi = 300 },
         // About 6 inches at 167 to the inch
         .basic_10 => .{ .width_px = 600, .height_px = 800, .dpi = 167 },
+        // A size no Kindle has, so the tests' second family is told by it
+        .pretend_reader => .{ .width_px = 1236, .height_px = 1648, .dpi = 300 },
     };
     assert(s.width_px < s.height_px); // Held upright
     assert(s.dpi > 0);
@@ -93,6 +97,8 @@ pub fn bytes_free_max(model: Model) u64 {
     const bytes: u64 = switch (model) {
         // About 480 MB free beside Amazon's services, on each Kindle
         .paperwhite_12, .basic_11, .scribe, .basic_10 => 480 << 20,
+        // As much as a Kindle, so the tests' second family runs within a device's
+        .pretend_reader => 480 << 20,
     };
     assert(bytes > 0);
     assert(bytes < 1 << 32); // A 32-bit device's, every one noface knows
@@ -106,7 +112,7 @@ pub const InputFallback = struct { touch: [:0]const u8, power: [:0]const u8 };
 pub fn input_fallback(model: Model) InputFallback {
     const fallback: InputFallback = switch (model) {
         // The Paperwhite 12th gen's: no Kindle has needed them yet
-        .paperwhite_12, .basic_11, .scribe, .basic_10 => .{
+        .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => .{
             .touch = "/dev/input/event1",
             .power = "/dev/input/event0",
         },
@@ -116,7 +122,8 @@ pub fn input_fallback(model: Model) InputFallback {
     return fallback;
 }
 
-/// The highest level each of a model's lights is set to.
+/// The highest level each of a model's lights is set to: a warmth of 0 for a model
+/// with no warm light, whose warmth row isn't shown.
 pub const LightLevels = struct { brightness_max: u32, warmth_max: u32 };
 
 pub fn light_levels(model: Model) LightLevels {
@@ -125,13 +132,35 @@ pub fn light_levels(model: Model) LightLevels {
             .brightness_max = 24,
             .warmth_max = 24,
         },
+        // No warm light, so a model without one is laid out and tested
+        .pretend_reader => .{ .brightness_max = 24, .warmth_max = 0 },
     };
     assert(levels.brightness_max > 0);
-    assert(levels.warmth_max > 0); // Every model's panel offers both sliders today
+    assert(levels.warmth_max <= levels.brightness_max);
     return levels;
 }
 
-/// The Kindle this build runs on, if its display driver reports that screen's size;
+/// The typefaces a model has of its own, by name, in the order its family's fonts list
+/// their files: the reader chooses among them, then among their own.
+pub fn typeface_names(model: Model) []const []const u8 {
+    const names: []const []const u8 = switch (model) {
+        .paperwhite_12, .basic_11, .scribe, .basic_10 => &kindle_typefaces,
+        // Three, so the typeface grid is laid out and tested for a count not a Kindle's
+        .pretend_reader => &.{ "Go", "Go Cubic", "Go Kern" },
+    };
+    assert(names.len > 0);
+    assert(names.len <= typefaces_max);
+    return names;
+}
+
+/// Every Kindle's own typefaces.
+const kindle_typefaces = [_][]const u8{ "Ember", "Bookerly", "Baskerville", "Serif" };
+/// The most typefaces of its own a model may have.
+const typefaces_max = 8;
+/// The longest name a model is given.
+const name_bytes_max = 64;
+
+/// The device this build runs on, if its display driver reports that screen's size;
 /// null for any other, which this build isn't laid out for and doesn't start on.
 pub fn with_screen(width_px: u32, height_px: u32) ?Model {
     const s = screen(target);

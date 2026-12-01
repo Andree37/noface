@@ -295,38 +295,63 @@ The exact rules are at the top of `tools/check/boundaries.zig`.
 
 ## Device families
 
-The Kindle is noface's one device family today; the code is shaped so another (a Kobo,
-or any Linux e-ink reader) is added as new folders and a few lines, never as a test of
-which device this is. `-Dlayout=<model>` is the one choice: the model says its family
-(`model/families.zig`), and everything else follows from it.
+The Kindle is the one device family noface ships for. The code is shaped so another (a
+Kobo, or any Linux e-ink reader) is added as new folders and a few lines, never as a
+test of which device this is. `-Dlayout=<model>` is the one choice: the model says its
+family (`model/families.zig`), and everything else follows from it. A second family,
+the pretend reader (`src/pretend/`), exists for the tests alone and never ships: it
+has every part a family must have and none of the features a family may have, so
+every contract is written for two families and every stand-in is used.
 
-- A family is switched on in three places: `src/platform.zig` for the app,
-  `scenarios/family.zig` for the scenarios (the pretend device and its own
-  scenarios), and `build.zig` for what may be built. `platform.zig` exports what was
-  chosen: `Screen` (with the family's panel driver), `Input` (with its event sources),
-  `books` (its own book formats, covers and picture decoders, as tables `formats.zig`
-  walks), `reading_place` and `panel`. Only those three may import
-  `model/families.zig`, and none but `platform.zig` asks what a family's module has
-  (`@hasDecl` or `@hasField` of `platform` or a name for it, read token by token by
-  `tools/check/boundaries.zig`).
-- Each part a family provides keeps a contract (`platform/contracts.zig`): every
-  declaration it names, of exactly that type, and no `pub var`, checked by
-  `platform/conforms.zig` for every family on every build, not only the one built. A
-  part gets a contract only once its shape doesn't depend on the one family there is:
-  the screen's refreshes, the event sources' two points in the wait, book formats and
-  pictures (EPUB and KFX both), reading places. Add one with its implementers in the
-  same commit.
+- Each family declares itself once, in `src/<family>/family.zig`: `parts`, a
+  `platform/contracts.zig` `Parts` value naming each part as a module (its panel
+  driver, its event sources, its book tables), and `parts.features`, each of the
+  family's own features as a module or a written `null` for a family without it; and
+  `device_word`, the device as the screens name it. Its imports are top-level consts.
+- A family is switched on in three places: `src/platform.zig` for the app
+  (`declared_of`), `scenarios/family.zig` for the scenarios (its own scenarios), and
+  `build.zig` for what is built (`family_builds`, one row a family: what its programs
+  are built for, its helper program, the files its package carries, and whether it
+  ships). Only those three may import `model/families.zig`.
+- `platform.zig` exports what was chosen: `Screen` (with the family's panel driver),
+  `Input` (with its event sources), `books` (its own book formats, covers and picture
+  decoders, as tables `formats.zig` walks), `panel`, `events`, `device_word`,
+  `family_tests`, and one line per feature (`reading_place`). It is the only place a
+  feature's `null` is looked at: `feature_of` holds each feature's stand-in in
+  `platform/absent/` and its line in the table below, and a feature is resolved to the
+  family's module or that stand-in. The app calls every verb with no condition. A
+  stand-in answers neutrally (null, false, nothing done) when a generic flow, saved
+  state or a setting can reach the verb, and may panic only for a verb whose every
+  caller is a control shown only when the feature is offered.
+- `platform.offers` is what the screens may show: each feature the family declares,
+  and its `device_word`. It is known at compile time, and the screens pass it to the
+  ui tables that filter by it; nothing else may depend on a feature. None but
+  `platform.zig` asks what a family's module has (`@hasDecl` or `@hasField` of
+  `platform` or a name for it, read token by token by `tools/check/boundaries.zig`).
+- Each part keeps a contract (`platform/contracts.zig`): every declaration it names,
+  of exactly that type, and no `pub var`, checked by `platform/conforms.zig` for every
+  family on every build, not only the one built, and every stand-in on its own. A
+  feature's contract is named as its tag in TitleCase (`ReadingPlace`), its
+  invariants as the tag with `_invariants`. A part gets a contract only once its
+  shape doesn't depend on the one family there is. Add one with its implementers in
+  the same commit.
 - What a device does differently is data in its profile (`model/device.zig`: memory
-  free, input fallbacks, lights) or a member of a family's table, never an `if`.
-- `tools/check/family_reach.zig` lists, exactly, the files outside `src/kindle/` and
-  `src/panels/` that reach them: the selectors, which stay, and
+  free, input fallbacks, lights, its own typefaces), a member of a family's table, or
+  a feature it declares, never an `if`.
+- Each family's folder has one boundary rule, made from
+  `tools/check/family_reach.zig` `device_family_folders`, and its own list of unit
+  tests, `src/<family>/tests.zig`, run through `platform.family_tests` on its layouts
+  alone. `src/tests.zig` lists the tests every layout runs.
+- `tools/check/family_reach.zig` lists, exactly, the files outside the families'
+  folders and `src/panels/` that reach them: the selectors, which stay, and
   `kindle_importers_left`, the files still to move behind the seam. That list only
   shrinks, held by `kindle_importers_most`, lowered as files move; `zig build check`
-  prints its length as `readiness`, and fails on a file reaching the Kindle's code
+  prints its length as `readiness`, and fails on a file reaching a family's code
   that it doesn't list, or one it lists that no longer does.
 - The build refuses to build, test (`zig build layouts`, in `gates`) or ship a model
   of another family while that list isn't empty, so a second family can't carry, or
-  need, a Kindle path that hasn't moved.
+  need, a Kindle path that hasn't moved. A model is shipped only if its family's
+  `family_builds` row says it ships, which the pretend reader's never does.
 - Every command a scenario asks of the pretend Kindle that changes it (a setting set,
   a job started, a store action, a database written) and every program it would have
   started is recorded and compared with `src/testdata/recorded/calls.txt`. What only
@@ -335,14 +360,45 @@ which device this is. `-Dlayout=<model>` is the one choice: the model says its f
   that makes one says why. The event loop's own turn, its waits and watchers, is
   tested on its own (`input/input.zig`) with a pretend family's sources.
 
-Adding a family: its models in `model/models.zig`, a `Family` member and its models'
-arms in `model/families.zig`, each model's profile in `model/device.zig`; a
-`src/<family>/` folder with its event sources, book tables and reading place, and a
-panel driver in `src/panels/`, each conforming to its contract (the compiler names
-what's missing); a pretend device for the tests, its scenarios in
-`scenarios/<family>/` and its arm in `scenarios/family.zig`; and its packaging. Before
-its models build, empty `kindle_importers_left`, one contract a commit, each written
-for both families together.
+### What each family provides
+
+Made from the code: a test in `src/platform.zig` fails while this table differs from
+what the families declare, and prints the table to paste. `pretend` is the tests'
+family, never shipped.
+
+| feature | what | contract | when absent | kindle | pretend |
+|---|---|---|---|---|---|
+| reading_place | Reading places kept and synced by the device's own software | `ReadingPlace` | `src/platform/absent/reading_place.zig` | yes | none |
+
+On the Kindle, `reading_place` is `src/kindle/reading_place.zig`: places kept in the
+annotation database, synced with Amazon's Kindle apps.
+
+### Adding a family
+
+Its models in `model/models.zig`, a `Family` member and its models' arms in
+`model/families.zig`, each model's profile in `model/device.zig` (its screen, memory,
+lights and typefaces); `src/<family>/family.zig` declaring every part and feature (the
+compiler names what's missing), with the folder's modules and its `tests.zig`; its
+folder in `device_family_folders`; a panel driver in `src/panels/`; a fake device for
+the tests in `src/testing/`, its scenarios and its arm in `scenarios/family.zig`; an
+arm in `platform.zig` `declared_of`; and its `family_builds` row. Before its models
+build, empty `kindle_importers_left`, one contract a commit, each written for every
+family together.
+
+### Adding a family-only feature
+
+1. Add its tag to `model/offers.zig` `Feature` and its field to
+   `platform/contracts.zig` `Features`, in the same place.
+2. Write its contract and invariants in `platform/contracts.zig`, named after the tag.
+3. Write its stand-in in `platform/absent/<tag>.zig`, saying whether each verb is
+   neutral or panics, and naming the offered control that is a panicking verb's only
+   caller.
+4. Add its arm to `platform.zig` `feature_of`, with its line for the table, and its
+   export.
+5. Add any assert on what it depends on.
+6. If it has a control, add it to its ui table, shown only when offered.
+7. Write it, or `null`, in every family's `family.zig`.
+8. Paste the table the test prints.
 - `device/`: what's installed on the Kindle besides the programs: KPM's `launch.sh`
   shim and the startup file, and `jxr2pgm`, the picture helper that decodes JPEG XR
   with the Kindle's own library.

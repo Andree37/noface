@@ -18,7 +18,7 @@ const catalog = @import("model/catalog.zig");
 const kindle_catalog = @import("kindle/catalog.zig");
 const annotation_db = @import("kindle/annotation_db.zig");
 const safe = @import("kindle/safe.zig");
-const annotations = @import("kindle/annotations.zig");
+const notes_model = @import("model/notes.zig");
 const settings_model = @import("model/settings.zig");
 const dictionary = @import("model/dictionary.zig");
 const paths = @import("kindle/paths.zig");
@@ -240,7 +240,7 @@ fn selftest_kindle_books(alloc: std.mem.Allocator) ![]const RealBook {
 fn all_lines(
     alloc: std.mem.Allocator,
     key: []const u8,
-    kind: annotations.Kind,
+    kind: notes_model.Kind,
     page: *annotation_db.Page,
 ) !?[]const u8 {
     assert(annotation_db.page_rows > 0);

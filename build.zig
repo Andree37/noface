@@ -33,12 +33,100 @@ comptime {
     }
 }
 
-/// What goes on the Kindle, as `zig build` makes it.
+/// What goes on the device, as `zig build` makes it.
 const App = struct {
     noface: Noface,
     launcher: *std.Build.Step.Compile,
-    jxr: *std.Build.Step.Compile,
+    /// The family's own helper program, if it has one (`Build.helper`).
+    helper: ?*std.Build.Step.Compile,
 };
+
+/// What a device family's build needs: what its programs are built for, the helper it
+/// runs beside the app, the files its package carries besides the programs, and
+/// whether a release carries its models at all.
+const Build = struct {
+    /// The device's system: the app and its launcher are static programs for it.
+    app: std.Target.Query,
+    helper: ?Helper,
+    package: []const Packed,
+    ships: bool,
+};
+
+/// A helper program in C, built against the device's own C library, which it loads.
+const Helper = struct { name: []const u8, source: []const u8, target: std.Target.Query };
+
+/// A file a package carries: its mode, its path in the zip, and its source in the repo.
+const Packed = struct { mode: []const u8, zip_path: []const u8, source: []const u8 };
+
+const executable_mode = "755";
+const plain_mode = "644";
+
+/// Every family's build, one row each: a new family fails here until it has one.
+const family_builds = std.EnumArray(families.Family, Build).init(.{
+    .kindle = .{
+        // Every Kindle noface knows: 32-bit ARM, Cortex-A7
+        .app = .{
+            .cpu_arch = .arm,
+            .os_tag = .linux,
+            .abi = .musleabihf,
+            .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
+        },
+        // The picture helper. Built against the Kindle's own glibc, because it loads the
+        // Kindle's JPEG XR decoder at run time, which a static musl program can't.
+        .helper = .{
+            .name = "jxr2pgm",
+            .source = "device/jxr/jxr2pgm.c",
+            .target = .{
+                .cpu_arch = .arm,
+                .os_tag = .linux,
+                .abi = .gnueabihf,
+                .glibc_version = .{ .major = 2, .minor = 35, .patch = 0 },
+                .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
+            },
+        },
+        .package = &.{
+            .{
+                .mode = plain_mode,
+                .zip_path = "noface/noface-autostart.conf",
+                .source = "device/noface-autostart.conf",
+            },
+            .{
+                .mode = executable_mode,
+                .zip_path = "noface/kpm/noface/launch.sh",
+                .source = "device/kpm/launch.sh",
+            },
+        },
+        .ships = true,
+    },
+    // The tests' second family, never shipped: built as a Kindle's system is
+    .pretend = .{
+        .app = .{
+            .cpu_arch = .arm,
+            .os_tag = .linux,
+            .abi = .musleabihf,
+            .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
+        },
+        .helper = null,
+        .package = &.{},
+        .ships = false,
+    },
+});
+
+comptime {
+    // Each family's folder in src/ is named as its tag, and has a boundary rule
+    const folders = family_reach.device_family_folders;
+    const tags = std.meta.fieldNames(families.Family);
+    assert(folders.len == tags.len);
+    for (folders, tags) |folder, tag| assert(std.mem.eql(u8, folder, tag));
+}
+
+/// The build of `model`'s family.
+fn family_build(model: Layout) Build {
+    const row = family_builds.get(families.family(model));
+    assert(row.app.os_tag == .linux);
+    assert(row.ships or row.package.len == 0); // A package only for a shipped family
+    return row;
+}
 
 /// The app, built once with its symbols and lines, and stripped of them for the Kindle:
 /// the same code at the same addresses, so the addresses a crash logs (main.zig
@@ -46,21 +134,11 @@ const App = struct {
 const Noface = struct { app: std.Build.LazyPath, symbols: std.Build.LazyPath };
 
 pub fn build(b: *std.Build) void {
-    const target = b.resolveTargetQuery(.{
-        .cpu_arch = .arm,
-        .os_tag = .linux,
-        .abi = .musleabihf,
-        .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
-    });
-    // The Kindle: its system calls are written for 32-bit ARM
-    assert(target.result.cpu.arch == .arm);
-    assert(target.result.ptrBitWidth() == 32);
-
-    // A name of no Kindle is refused here, the names it could be listed
+    // A name of no model is refused here, the names it could be listed
     const chosen = b.option(
         Layout,
         "layout",
-        "The Kindle to lay the interface out for, and run on (device.Model)",
+        "The device to lay the interface out for, and run on (device.Model)",
     ) orelse default_layout;
     layout_model = @tagName(chosen);
     if (!buildable(chosen)) {
@@ -69,6 +147,10 @@ pub fn build(b: *std.Build) void {
         std.debug.print(said, .{layout_model});
         std.process.exit(1);
     }
+    const target = b.resolveTargetQuery(family_build(chosen).app);
+    // Its system calls are written for 32-bit ARM
+    assert(target.result.cpu.arch == .arm);
+    assert(target.result.ptrBitWidth() == 32);
     // The app, with Zig's own bounds and overflow checks on: they cost page turns
     // nothing measurable. `-Dfast=true` builds without them.
     const fast = b.option(
@@ -78,15 +160,15 @@ pub fn build(b: *std.Build) void {
     ) orelse false;
     // The computer's tools, each built once whatever asks for it
     const host = HostTools.init(b);
-    const app = build_app(b, &host, target, fast);
+    build_app(b, &host, target, fast);
     const check = build_checks(b);
     const tools = build_tools(b, target);
     const host_tools = build_host_tools(b, &host);
-    build_package(b, &host, target, app.jxr);
+    build_package(b, &host);
     const scenarios = build_scenarios(b, target);
     const tests = build_tests(b, &host);
     build_clean(b);
-    const layouts = build_layouts(b, target);
+    const layouts = build_layouts(b);
     // The computer's tools built whole too: their tests alone compile only what they reach,
     // so a broken `main` would first show at a release's `zig build package`
     const gates = .{ b.getInstallStep(), check, tools, host_tools, scenarios, tests, layouts };
@@ -112,6 +194,7 @@ comptime {
     for (shipped, 0..) |model, index| {
         for (shipped[index + 1 ..]) |other| assert(model != other); // One zip each
         assert(buildable(model)); // Shipped only once it can be built
+        assert(family_build(model).ships); // Of a family a release carries
     }
 }
 
@@ -121,6 +204,7 @@ comptime {
 fn buildable(model: Layout) bool {
     return switch (families.family(model)) {
         .kindle => true,
+        .pretend => false,
     } or family_reach.kindle_importers_left.len == 0;
 }
 
@@ -163,14 +247,18 @@ fn src_imports(b: *std.Build, module: *std.Build.Module, model: []const u8) void
 /// nothing runs off the screen, every control takes a fingertip, every named place is
 /// a tap on its control: screens/places.zig), so a build that passes is a layout
 /// that fits that Kindle.
-fn build_layouts(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step {
-    assert(target.result.cpu.arch == .arm); // For a Kindle, like the app
+fn build_layouts(b: *std.Build) *std.Build.Step {
     assert(all_layouts.len > 1);
-    const layouts_step = b.step("layouts", "Lay out and test for every other Kindle's screen");
+    const layouts_step = b.step("layouts", "Lay out and test for every other model's screen");
+    var others: u32 = 0; // The layouts built here
     for (all_layouts) |model| {
         if (std.mem.eql(u8, model, layout_model)) continue; // Built and tested already
         // Another family's only once it may be built at all, as -Dlayout says
-        if (!buildable(std.meta.stringToEnum(Layout, model).?)) continue;
+        const layout = std.meta.stringToEnum(Layout, model).?;
+        if (!buildable(layout)) continue;
+        others += 1;
+        const target = b.resolveTargetQuery(family_build(layout).app);
+        assert(target.result.ptrBitWidth() == 32); // As the app's system calls are written
         const module = b.createModule(.{
             .root_source_file = b.path("src/layouts.zig"),
             .target = target,
@@ -188,9 +276,10 @@ fn build_layouts(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Ste
         const name = b.fmt("noface-scenarios-{s}", .{model});
         if (host_scenarios(b, name, model)) |run| layouts_step.dependOn(&run.step);
     }
-    // Built and tested for every Kindle but the one built, which must be one of them
-    assert(layouts_step.dependencies.items.len >= 2 * (all_layouts.len - 1));
-    assert(layouts_step.dependencies.items.len <= 3 * (all_layouts.len - 1));
+    // Built and tested for every buildable model but the one built
+    assert(others < all_layouts.len);
+    assert(layouts_step.dependencies.items.len >= 2 * others);
+    assert(layouts_step.dependencies.items.len <= 3 * others);
     return layouts_step;
 }
 
@@ -224,21 +313,21 @@ fn build_app(
     host: *const HostTools,
     target: std.Build.ResolvedTarget,
     fast: bool,
-) App {
+) void {
     assert(target.result.os.tag == .linux);
-    assert(target.result.abi == .musleabihf); // Static: it runs on any Kindle
+    assert(target.result.abi == .musleabihf); // Static: it runs on any of its devices
+    const model = std.meta.stringToEnum(Layout, layout_model).?;
     const app = App{
         .noface = noface_for(b, host, target, layout_model, fast),
         .launcher = launcher_for(b, target, layout_model),
-        .jxr = jxr_helper(b),
+        .helper = helper_for(b, family_build(model)),
     };
     b.getInstallStep().dependOn(&b.addInstallBinFile(app.noface.app, "noface").step);
     // Beside it, the same build with its symbols, to read a crash of this one in
     const symbols = b.addInstallBinFile(app.noface.symbols, "noface-symbols");
     b.getInstallStep().dependOn(&symbols.step);
     b.installArtifact(app.launcher);
-    b.installArtifact(app.jxr);
-    return app;
+    if (app.helper) |helper| b.installArtifact(helper);
 }
 
 /// The app laid out for `model`'s screen, with Zig's runtime safety checks unless
@@ -298,32 +387,26 @@ fn launcher_for(
     return launcher;
 }
 
-/// The picture helper, the same for every Kindle.
-fn jxr_helper(b: *std.Build) *std.Build.Step.Compile {
-    // The picture helper. Built against the Kindle's own glibc, because it loads the
-    // Kindle's JPEG XR decoder at run time, which a static musl program can't.
-    const jxr = b.addExecutable(.{
-        .name = "jxr2pgm",
+/// The family's helper program, the same for every model of it; null for a family
+/// with none.
+fn helper_for(b: *std.Build, family: Build) ?*std.Build.Step.Compile {
+    const helper = family.helper orelse return null;
+    const compiled = b.addExecutable(.{
+        .name = helper.name,
         .root_module = b.createModule(.{
-            .target = b.resolveTargetQuery(.{
-                .cpu_arch = .arm,
-                .os_tag = .linux,
-                .abi = .gnueabihf,
-                .glibc_version = .{ .major = 2, .minor = 35, .patch = 0 },
-                .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
-            }),
+            .target = b.resolveTargetQuery(helper.target),
             .optimize = .ReleaseFast,
             .strip = true,
             .link_libc = true,
         }),
     });
-    jxr.root_module.addCSourceFile(.{
-        .file = b.path("device/jxr/jxr2pgm.c"),
+    compiled.root_module.addCSourceFile(.{
+        .file = b.path(helper.source),
         .flags = &.{"-O2"},
     });
-    assert(jxr.root_module.link_libc.?); // The Kindle's glibc, as set above
-    assert(jxr.root_module.resolved_target.?.result.abi == .gnueabihf);
-    return jxr;
+    assert(compiled.root_module.link_libc.?); // The device's own C library, as set above
+    assert(compiled.root_module.resolved_target.?.result.os.tag == .linux);
+    return compiled;
 }
 
 /// Tools that run on this computer: the dictionary builder, the snapshot converter, the
@@ -382,12 +465,7 @@ const HostTools = struct {
 /// symbols and lines kept, to read a crash's addresses in (docs/DEVELOPING.md). The app
 /// and launcher are laid out for each Kindle, always with runtime safety checks (Zig's
 /// cache reuses what `zig build` made alike).
-fn build_package(
-    b: *std.Build,
-    host: *const HostTools,
-    target: std.Build.ResolvedTarget,
-    jxr: *std.Build.Step.Compile,
-) void {
+fn build_package(b: *std.Build, host: *const HostTools) void {
     // The version is build.zig.zon's: a release's tag, passed here, must say the same,
     // so no package ships with a version its source doesn't have
     const version_help = "The version a package is for: build.zig.zon's, checked";
@@ -407,14 +485,17 @@ fn build_package(
     table.addArg(version);
     for (shipped) |layout| {
         const model = @tagName(layout);
+        const family = family_build(layout);
+        assert(family.ships);
+        const target = b.resolveTargetQuery(family.app);
         const laid_out: App = .{
             .noface = noface_for(b, host, target, model, false),
             .launcher = launcher_for(b, target, model),
-            .jxr = jxr,
+            .helper = helper_for(b, family),
         };
         const zip_name = b.fmt("noface-{s}-{s}.zip", .{ version, model });
         const version_for = b.fmt("{s} for {s}", .{ version, model });
-        const zip = pack_for(b, host, laid_out, zip_name, version_for);
+        const zip = pack_for(b, host, laid_out, family.package, zip_name, version_for);
         package_step.dependOn(&b.addInstallFile(zip, zip_name).step);
         const symbols_name = b.fmt("noface-{s}-{s}-symbols", .{ version, model });
         package_step.dependOn(&b.addInstallFile(laid_out.noface.symbols, symbols_name).step);
@@ -429,6 +510,7 @@ fn pack_for(
     b: *std.Build,
     host: *const HostTools,
     app: App,
+    package: []const Packed,
     zip_name: []const u8,
     version: []const u8,
 ) std.Build.LazyPath {
@@ -436,15 +518,15 @@ fn pack_for(
     const pack = b.addRunArtifact(host.tool("package"));
     const zip = pack.addOutputFileArg(zip_name);
     pack.addArg(version);
-    const executable = "755";
-    const plain = "644";
-    pack_file(pack, executable, "noface/noface", app.noface.app);
-    pack_file(pack, executable, "noface/noface-launch", app.launcher.getEmittedBin());
-    pack_file(pack, executable, "noface/jxr2pgm", app.jxr.getEmittedBin());
-    pack_file(pack, plain, "noface/noface-autostart.conf", b.path("device/noface-autostart.conf"));
-    pack_file(pack, executable, "noface/kpm/noface/launch.sh", b.path("device/kpm/launch.sh"));
-    pack_file(pack, plain, "noface/LICENSE.md", b.path("LICENSE.md"));
-    pack_file(pack, plain, "noface/THIRD_PARTY_NOTICES.md", b.path("THIRD_PARTY_NOTICES.md"));
+    pack_file(pack, executable_mode, "noface/noface", app.noface.app);
+    pack_file(pack, executable_mode, "noface/noface-launch", app.launcher.getEmittedBin());
+    if (app.helper) |helper| {
+        const zip_path = b.fmt("noface/{s}", .{helper.name});
+        pack_file(pack, executable_mode, zip_path, helper.getEmittedBin());
+    }
+    for (package) |file| pack_file(pack, file.mode, file.zip_path, b.path(file.source));
+    pack_file(pack, plain_mode, "noface/LICENSE.md", b.path("LICENSE.md"));
+    pack_file(pack, plain_mode, "noface/THIRD_PARTY_NOTICES.md", b.path("THIRD_PARTY_NOTICES.md"));
     assert(pack.argv.items.len > 2);
     return zip;
 }
@@ -634,6 +716,10 @@ fn unit_tests(
     });
     tests.root_module.addAnonymousImport("autostart_conf", .{
         .root_source_file = b.path("device/noface-autostart.conf"),
+    });
+    // So src/platform.zig can check the docs' table of what each family provides
+    tests.root_module.addAnonymousImport("developing_md", .{
+        .root_source_file = b.path("docs/DEVELOPING.md"),
     });
     assert(tests.root_module.link_libc.?); // Asked for, as set above
     return tests;

@@ -9,6 +9,7 @@ const process = @import("../sys/process.zig");
 const annotation_db = @import("../kindle/annotation_db.zig");
 const lipc = @import("../kindle/lipc.zig");
 const annotations = @import("../kindle/annotations.zig");
+const notes_model = @import("../model/notes.zig");
 
 const Prop = struct { key: []const u8, value: []const u8 };
 
@@ -353,8 +354,9 @@ pub const FakeKindle = struct {
         assert(out.len > 0); // Room for an answer, as every command's
         if (std.mem.indexOf(u8, command, "sqlite3") == null) return null;
         if (std.mem.indexOf(u8, command, "select ") == null) return null; // A write
-        inline for (.{ annotations.Kind.highlight, annotations.Kind.bookmark }) |kind| {
-            const needle = std.fmt.comptimePrint("dataset={d} ", .{comptime kind.dataset()});
+        inline for (.{ notes_model.Kind.highlight, notes_model.Kind.bookmark }) |kind| {
+            const dataset = comptime annotations.dataset(kind);
+            const needle = std.fmt.comptimePrint("dataset={d} ", .{dataset});
             if (std.mem.indexOf(u8, command, needle) != null) {
                 const lines = switch (kind) {
                     .highlight => k.highlights,

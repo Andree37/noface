@@ -92,11 +92,11 @@ pub fn find_pages(
     // The catalog's percent is a page's width at best: only when the device kept no
     // exact place for the book
     const exact = options.outside == .found;
-    const from_kindle = !exact and state.prefer_outside(saved, entry.kindle_last);
+    const from_device = !exact and state.prefer_outside(saved, entry.device_last);
     // Without saved breaks, lay out a little from the reader's place and show it at
     // once; the rest follows in idle moments. Stock's place is a percent of the
     // pages, so that one needs them all first.
-    if (stored_pages == null and !from_kindle) {
+    if (stored_pages == null and !from_device) {
         options.progress.* = try progressive(a, alloc, book_text, went.open_at);
     }
     var pages: []const book_model.Pos = &.{};
@@ -116,13 +116,13 @@ pub fn find_pages(
     // A first open is laid out only from the reader's own place, never stock's
     const from: StartFrom = if (source == .@"first pages")
         .first_laid_out
-    else if (from_kindle) .kindle_percent else .saved_place;
+    else if (from_device) .device_percent else .saved_place;
     const start = start_page(pages, paragraphs, entry, &went.open_at, from);
     assert(start < pages.len);
     // Read elsewhere since: the place is elsewhere, and so is Back's
     var back: ?book_model.Pos = null;
     if (saved.back_para) |para| {
-        if (!from_kindle and !went.moved) back = place_in(paragraphs, para, saved.back_byte);
+        if (!from_device and !went.moved) back = place_in(paragraphs, para, saved.back_byte);
     }
     return .{
         .pages = pages,
@@ -224,7 +224,7 @@ fn place_in(paragraphs: []const book_model.Paragraph, text_para: u32, byte: u32)
 /// Where the page a book opens at comes from: the first page laid out on a first open
 /// (laid out from the reader's place), stock's percent when the Kindle's own reader
 /// was on the book last, else the saved place.
-const StartFrom = enum { first_laid_out, kindle_percent, saved_place };
+const StartFrom = enum { first_laid_out, device_percent, saved_place };
 
 /// Whether the place opened at, from `from`, is the top of the page it's on, `top`:
 /// nothing to read on the page before it. The book's first page is read from its top
@@ -240,7 +240,7 @@ fn opens_at_top(
     assert(top.byte <= paragraphs[top.para].text.len);
     return switch (from) {
         .first_laid_out => true, // Laid out from the place, so it starts the page
-        .kindle_percent => false, // Somewhere on the page, it can't say where
+        .device_percent => false, // Somewhere on the page, it can't say where
         .saved_place => nothing_before(paragraphs, top, .{
             .para = book_model.from_text_index(paragraphs, saved.para),
             .byte = saved.byte,
@@ -276,10 +276,10 @@ fn start_page(
     from: StartFrom,
 ) u32 {
     assert(pages.len > 0);
-    assert(entry.kindle_percent <= 100);
+    assert(entry.device_percent <= 100);
     return switch (from) {
         .first_laid_out => 0,
-        .kindle_percent => @intCast(@min(pages.len * entry.kindle_percent / 100, pages.len - 1)),
+        .device_percent => @intCast(@min(pages.len * entry.device_percent / 100, pages.len - 1)),
         .saved_place => @intCast(book_model.page_containing(
             pages,
             book_model.from_text_index(paragraphs, saved.para),

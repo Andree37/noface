@@ -1,5 +1,6 @@
-//! The library catalog: the books on this Kindle and in the cloud, how they sort,
-//! filter, and which one leads the home screen. Plain data, no drawing.
+//! The library catalog: the books on the device and in the cloud, how they sort,
+//! filter, and which one leads the home screen; and what the library is given to read
+//! the device's own list of books by (`Source`). Plain data, no drawing.
 const std = @import("std");
 const assert = std.debug.assert;
 const search = @import("search.zig");
@@ -7,6 +8,30 @@ const unicode = @import("../text/unicode.zig");
 const stats = @import("stats.zig");
 
 pub const Availability = enum { local, cloud, downloading };
+
+/// The longest id the device's catalog gives a book (its key, its kind, its GUID): one
+/// longer is never used, so whatever is built from them fits its buffer.
+pub const id_bytes_max = 64;
+
+/// One line of the device's own list of books read into a book, or null for a line that
+/// names none. Its texts are taken from `alloc`, which the caller owns (the library
+/// reads each line into a fixed buffer). The list is outside data: a line that can't
+/// be read is null, never asserted.
+pub const ParseRow = fn (std.mem.Allocator, []const u8) error{OutOfMemory}!?Entry;
+
+/// Where the library reads the device's own books, and how: the list file (null for a
+/// device with none), a line of it read into a book, and whether a book's file being
+/// downloaded is whole now. The one value the library (library/builder.zig) is given,
+/// as it can't ask the device itself; the screens make it from the family's catalog.
+pub const Source = struct {
+    path: ?[:0]const u8,
+    parse_row: *const ParseRow,
+    downloaded: *const fn ([:0]const u8) bool,
+};
+
+/// Where a book in the library came from: noface's own walk of the documents folder,
+/// or the device's catalog. Set by the library's build.
+pub const Origin = enum { walked, device };
 
 /// How far the reader is in a book: what reading or marking it changes, kept by the
 /// open book as it's read and saved into the library's record as it closes.
@@ -63,8 +88,8 @@ pub const Entry = struct {
     /// The book's own words a minute, once learned (stats.zig `BookSpeed`): time left
     /// goes by it, and by the reader's speed until then.
     wpm: ?u32 = null,
-    kindle_percent: u32 = 0,
-    kindle_last: u64 = 0,
+    device_percent: u32 = 0,
+    device_last: u64 = 0,
     thumbnail: ?[:0]const u8 = null, // Its cover's picture, if it has one
     added: u64 = 0,
     availability: Availability = .local,
@@ -79,6 +104,8 @@ pub const Entry = struct {
     /// knows where the book ends in that numbering (`sys/state.zig` `outside_end`).
     outside: ?OutsidePlace = null,
     series: ?Series = null, // The series it belongs to, if known
+    /// Listed by the device's catalog, or found by noface's own walk (`Origin`).
+    origin: Origin = .device,
     /// Hidden from the library (model/hidden.zig): shown only among the hidden books,
     /// and offered to be shown again.
     hidden: bool = false,
@@ -123,7 +150,7 @@ pub const Entry = struct {
         return e.key.len > 0;
     }
 
-    /// On this Kindle and complete, so it can be opened.
+    /// On the device and complete, so it can be opened.
     pub fn is_local(e: Entry) bool {
         return e.availability == .local;
     }
@@ -198,7 +225,7 @@ comptime {
 fn before(order: Order, a: Entry, b: Entry) bool {
     // A series stays together, downloaded or not
     if (order == .series) return by_series(a, b);
-    // Books on this Kindle always come first: cloud ones can't be opened yet.
+    // Books on the device always come first: cloud ones can't be opened yet.
     if (a.is_local() != b.is_local()) return a.is_local();
     return switch (order) {
         .recent => a.last > b.last,

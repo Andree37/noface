@@ -9,8 +9,7 @@ const book_actions = @import("../ui/book_actions.zig");
 const state = @import("../sys/state.zig");
 const outside_place = @import("reader/outside_place.zig");
 const file = @import("../sys/file.zig");
-const store = @import("../kindle/store.zig");
-const safe = @import("../kindle/safe.zig");
+const platform = @import("../platform.zig");
 const hidden = @import("../model/hidden.zig");
 const files = @import("../library/files.zig");
 const calls = @import("../sys/calls.zig");
@@ -39,11 +38,12 @@ comptime {
 /// the library, the book's place file, opened as a book opening would open it.
 pub const Place = union(enum) { closed, open: *sess.Session };
 
-/// Marks a book read or unread, from its sheet here or the reader's menu. The Kindle
-/// keeps this for its own books; an EPUB's is kept with its place. Marked unread, it
-/// starts again from the beginning: a book at its last page is read, marked or not.
-/// Whether it was marked: not when its place, needed for it, can't be saved, and then
-/// nothing changes, its journal neither. `progress` is the book's, which it changes.
+/// Marks a book read or unread, from its sheet here or the reader's menu. The device's
+/// store keeps this for the books it keeps the mark of; any other's is kept with its
+/// place. Marked unread, it starts again from the beginning: a book at its last page
+/// is read, marked or not. Whether it was marked: not when its place, needed for it,
+/// can't be saved, and then nothing changes, its journal neither. `progress` is the
+/// book's, which it changes.
 pub fn mark_read(
     a: *app.App,
     e: *const catalog.Entry,
@@ -52,14 +52,14 @@ pub fn mark_read(
     place: Place,
 ) bool {
     const counted = progress.finished; // The journal counts a book while it's finished
-    // Read, a Kindle book's mark is the Kindle's alone; anything else needs its place
-    if (e.is_epub() or (!done and e.is_local())) {
+    // Read, a mark the store keeps is the store's alone; anything else needs its place
+    if (!platform.store.keeps_mark(e) or (!done and e.is_local())) {
         save_marked(a, e, done, place) catch |err| {
             std.debug.print("mark not saved with its place: {s}\n", .{@errorName(err)});
             return false;
         };
     }
-    store.mark_read(e.key, e.kind, done);
+    platform.store.mark_read(e, done);
     progress.finished = done;
     if (!done) {
         progress.percent = 0;
@@ -81,17 +81,17 @@ pub const not_marked_notice = "Couldn't mark it: its place couldn't be saved.";
 /// Saves whether the book is finished with its place, in one write, through whoever
 /// owns the place: never written while it's unreadable, or while 0.2.0's isn't settled.
 fn save_marked(a: *app.App, e: *const catalog.Entry, done: bool, place: Place) !void {
-    assert(e.is_epub() or e.is_local()); // A file of its own to keep its place by
+    assert(e.origin == .walked or e.is_local()); // A file of its own to keep its place by
     const marked_at: u64 = switch (place) {
         .open => |s| at: {
-            if (!s.save_marked(done, e.kindle_last)) return error.PlaceNotSaved;
+            if (!s.save_marked(done, e.device_last)) return error.PlaceNotSaved;
             break :at s.saved.opened;
         },
         .closed => at: {
             var path_buffer: [file.own_path_bytes_max]u8 = undefined;
             const path = try a.state_path(&path_buffer, e.path);
             var own = state.open_own(path, state.adopt_by_name(path, e.path));
-            state.mark(&own.saved, done, e.kindle_last);
+            state.mark(&own.saved, done, e.device_last);
             if (!state.save(&own.kept, own.saved)) return error.PlaceNotSaved;
             break :at own.saved.opened;
         },
@@ -124,7 +124,7 @@ pub fn download(e: *const catalog.Entry) Change {
     assert(e.availability == .cloud); // Only a book in the cloud is offered it
     // Paired with the catalog's reading, which lists no book in the cloud without its key
     assert(e.in_store());
-    store.download_book(e.key, e.kind);
+    platform.store.download(e);
     std.debug.print("download requested: {s}\n", .{e.title});
     return .downloading;
 }
@@ -142,10 +142,10 @@ fn hide(a: *const app.App, e: *const catalog.Entry) bool {
     assert(e.in_store()); // And only one the store knows by its key
     assert(a.state_dir.len > 0);
     // Catalog data: names a line holds whole, or nothing written
-    if (!safe.safe_id(e.key) or !safe.safe_id(e.kind)) return false;
+    if (!hidden.holds(e.key, e.kind)) return false;
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
-    var name_buffer: [hidden.name_bytes_max(safe.id_size_max)]u8 = undefined;
+    var name_buffer: [hidden.name_bytes_max(catalog.id_bytes_max)]u8 = undefined;
     const book = hidden.name(&name_buffer, e.key, e.kind) catch return false;
     return file.append_line(path, book);
 }
@@ -160,7 +160,7 @@ fn unhide(a: *const app.App, e: *const catalog.Entry) bool {
     assert(a.state_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
-    var name_buffer: [hidden.name_bytes_max(safe.id_size_max)]u8 = undefined;
+    var name_buffer: [hidden.name_bytes_max(catalog.id_bytes_max)]u8 = undefined;
     const book = hidden.name(&name_buffer, e.key, e.kind) catch return false;
     var new_buffer: [file.own_path_bytes_max]u8 = undefined;
     const new = std.fmt.bufPrintSentinel(&new_buffer, "{s}.new", .{path}, 0) catch return false;
@@ -194,7 +194,7 @@ fn unhide(a: *const app.App, e: *const catalog.Entry) bool {
 const line_buffer_bytes = 4096;
 
 comptime {
-    assert(hidden.name_bytes_max(safe.id_size_max) + 1 <= line_buffer_bytes);
+    assert(hidden.name_bytes_max(catalog.id_bytes_max) + 1 <= line_buffer_bytes);
 }
 
 /// Writes every book `lines` names but `book` to `w`, a line each: how many.
@@ -276,12 +276,12 @@ pub const Sheet = struct {
         assert(s.round < sheet_rounds_max);
         assert((s.round == 1) == (s.asking != null)); // Asked on the second round only
         const e = s.e;
-        s.list = book_actions.options(e, s.asking, &s.list_buffer);
+        s.list = book_actions.options(e, s.asking, platform.offers, &s.list_buffer);
         assert(s.list.len <= s.list_buffer.len);
         // A book being downloaded has nothing to pick: its card says so, and a tap
         // above it closes it
-        const subtitle = book_actions.subtitle(&s.subtitle_buffer, e, s.asking);
-        const rows = book_actions.rows(s.list, &s.row_buffer);
+        const subtitle = book_actions.subtitle(&s.subtitle_buffer, e, s.asking, platform.offers);
+        const rows = book_actions.rows(s.list, platform.offers, &s.row_buffer);
         s.card = card_screen.over(s.a, s.background, e.title, subtitle, rows, null);
         s.phase = .card;
         return .{ .push = screen.open(&s.card, &s.card_ending) };
@@ -370,7 +370,7 @@ pub const Sheet = struct {
             .confirm_remove => {
                 assert(s.asking == .remove);
                 assert(e.in_store()); // Only a store's own book is offered it
-                store.remove_download(e.key, e.kind);
+                platform.store.remove_download(e);
                 std.debug.print("removed download: {s}\n", .{e.title});
                 return .{ .done = .other };
             },

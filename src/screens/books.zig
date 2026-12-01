@@ -1,5 +1,5 @@
-//! The books in the library: the Kindle's own, listed by its catalog, and EPUBs
-//! copied over the cable, found here.
+//! The books in the library: the device's own, listed by its catalog (the family's,
+//! src/platform.zig `catalog`), and EPUBs copied over the cable, found here.
 //!
 //! They're kept in an index on the user drive (library/index.zig), built when what
 //! it's built from changes, and mapped; their ids are sorted in memory, 8 bytes a book,
@@ -18,7 +18,7 @@ const calls = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
 const state = @import("../sys/state.zig");
-const paths = @import("../kindle/paths.zig");
+const platform = @import("../platform.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const hidden = @import("../model/hidden.zig");
 const files = @import("../library/files.zig");
@@ -46,23 +46,24 @@ pub const Sources = struct {
     shared: *view.Shared,
     budget: *memory.Budget, // The library's: outlives it
     scratch: *memory.Budget, // Bump: each EPUB as it's read, and a walk's folders
-    catalog_path: [*:0]const u8, // The Kindle's catalog, exported
+    catalog: catalog.Source, // The device's own list of books, and how it's read
     documents: []const u8, // Where EPUBs are found
     state_dir: []const u8, // Each book's place and cover, and the index's folder
     heartbeat: ?[*:0]const u8, // As `builder.Places.heartbeat`: null in the tests
 };
 
-/// What tells that the Kindle's catalog changed without reading it: the size and change
-/// time of its database and of the log its changes go to first.
+/// What tells that the device's catalog changed without reading it: the size and change
+/// time of each file it has watched (none where there's no catalog).
 pub const CatalogFacts = struct {
-    database: ?calls.Facts = null,
-    log: ?calls.Facts = null,
+    files: [watched.len]?calls.Facts = @splat(null),
+
+    const watched = platform.catalog.watched;
 
     pub fn read() CatalogFacts {
-        return .{
-            .database = file.facts_of(paths.catalog),
-            .log = file.facts_of(paths.catalog ++ "-wal"),
-        };
+        var facts: CatalogFacts = .{};
+        for (watched, &facts.files) |path, *facts_now| facts_now.* = file.facts_of(path);
+        assert(facts.files.len == watched.len);
+        return facts;
     }
 };
 
@@ -87,7 +88,7 @@ const State = struct {
     ix: ?index.Index = null, // Null for a library whose index won't read
     dir_buffer: [files.path_bytes_max]u8 = undefined,
     dir_len: u32 = 0,
-    /// The Kindle's catalog as it was just before the book list was last exported, the
+    /// The device's catalog as it was just before the book list was last exported, the
     /// list read from it since: a change after that is new. None as a library opens, so
     /// its first look at the catalog exports the list once, whatever came meanwhile.
     catalog_seen: CatalogFacts = .{},
@@ -191,14 +192,14 @@ pub const Library = struct {
                 // Its number first: the texts (a page of the drive each) only of one coming
                 if (ix.numbers(@intCast(id)).availability != .downloading) continue;
                 const e = ix.entry(@intCast(id));
-                if (builder.is_complete_book(e.path)) return .arrived;
+                if (l.sources.catalog.downloaded(e.path)) return .arrived;
             }
         }
         if (!l.catalog_changed()) return .waiting;
         return .catalog_changed;
     }
 
-    /// The Kindle's catalog taken as seen as it is now: an export found nothing new in it.
+    /// The device's catalog taken as seen as it is now: an export found nothing new in it.
     /// `before`, the catalog as read just before an export, taken as seen: what the
     /// export wrote out is the list read now. Never the catalog read after it, which a
     /// book landing during the export would leave unseen.
@@ -213,8 +214,8 @@ pub const Library = struct {
         l.state.build_again = true;
     }
 
-    /// Whether the Kindle's catalog changed since the library was read: two looks at
-    /// its files' size and time, cheap enough for every tick.
+    /// Whether the device's catalog changed since the library was read: a look at each
+    /// of its files' size and time, cheap enough for every tick.
     pub fn catalog_changed(l: *const Library) bool {
         assert(l.shared.in_use);
         return !std.meta.eql(CatalogFacts.read(), l.state.catalog_seen);
@@ -502,7 +503,11 @@ pub fn load_library(a: *app.App) !Library {
         .shared = &a.regions.library_shared,
         .budget = &a.regions.library_budget,
         .scratch = &a.regions.library_scratch_budget,
-        .catalog_path = a.library_path,
+        .catalog = .{
+            .path = std.mem.span(a.library_path),
+            .parse_row = platform.catalog.parse_row,
+            .downloaded = platform.catalog.downloaded,
+        },
         .documents = a.documents,
         .state_dir = a.state_dir,
         .heartbeat = heartbeat.path,
@@ -538,7 +543,7 @@ fn open_index(sources: Sources, s: *State) void {
     defer scratch.reset(.give_back);
     defer scratch.report();
     const places: builder.Places = .{
-        .catalog_path = sources.catalog_path,
+        .source = sources.catalog,
         .documents = sources.documents,
         .state_dir = sources.state_dir,
         .dir = s.dir(),
@@ -718,6 +723,58 @@ fn test_folder_remove(root: [:0]const u8) void {
     _ = process.run(&argv, &out); // Ignored: only /tmp is left fuller
 }
 
+/// A line of the lists the tests write, read into a book: the leading columns of the
+/// Kindle's list (kindle/catalog.zig), as many as the library's tests need, so they run
+/// on every family. Its path, title, author, percent, last opened, a column passed, its
+/// cover, when added, where it is (0 here, 1 in the cloud, 2 coming down), and its ids.
+fn test_parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!?catalog.Entry {
+    assert(line.len > 0);
+    var fields = std.mem.splitScalar(u8, line, '\t');
+    const path = try alloc.dupeSentinel(u8, fields.first(), 0);
+    const title = fields.next() orelse return null;
+    const author = fields.next() orelse return null;
+    const percent = @min(test_number(u32, fields.next()), 100);
+    const last = test_number(u64, fields.next());
+    _ = fields.next(); // The device's own read mark: none in the tests
+    _ = fields.next(); // A cover: none in the tests
+    const added = test_number(u64, fields.next());
+    const availability: catalog.Availability = switch (test_number(u32, fields.next())) {
+        1 => .cloud,
+        2 => .downloading,
+        else => .local,
+    };
+    return .{
+        .path = path,
+        .title = try alloc.dupe(u8, title),
+        .author = try alloc.dupe(u8, author),
+        .percent = percent,
+        .last = last,
+        .device_percent = percent,
+        .device_last = last,
+        .added = added,
+        .availability = availability,
+        .key = try alloc.dupe(u8, fields.next() orelse ""),
+        .kind = try alloc.dupe(u8, fields.next() orelse ""),
+        .guid = try alloc.dupe(u8, fields.next() orelse ""),
+        .series = catalog.series_from_file_name(path),
+    };
+}
+
+/// A number column of the tests' lists, 0 when it isn't there.
+fn test_number(comptime T: type, field: ?[]const u8) T {
+    return std.fmt.parseInt(T, field orelse "0", 10) catch 0;
+}
+
+/// What a test book being downloaded holds once whole.
+const test_whole_book = "a whole book";
+
+/// Whether a test book being downloaded is whole: its file holds `test_whole_book`.
+fn test_downloaded(path: [:0]const u8) bool {
+    const data = file.map(path) catch return false;
+    defer file.unmap(data);
+    return std.mem.eql(u8, data, test_whole_book);
+}
+
 /// A library read from `root`, as `test_folder` made it, in the regions the Kindle has.
 const TestLibrary = struct {
     region: memory.Region,
@@ -744,7 +801,11 @@ const TestLibrary = struct {
             .shared = t.shared,
             .budget = &t.budget,
             .scratch = &t.scratch_budget,
-            .catalog_path = try std.fmt.bufPrintSentinel(&t.paths[0], "{s}/catalog", .{root}, 0),
+            .catalog = .{
+                .path = try std.fmt.bufPrintSentinel(&t.paths[0], "{s}/catalog", .{root}, 0),
+                .parse_row = test_parse_row,
+                .downloaded = test_downloaded,
+            },
             .documents = try std.fmt.bufPrint(&t.paths[1], "{s}/documents", .{root}),
             .state_dir = try std.fmt.bufPrint(&t.paths[2], "{s}/state", .{root}),
             .heartbeat = null,
@@ -1261,7 +1322,7 @@ test "a book with a long path is listed, where one past 320 bytes was silently d
     const row = try std.fmt.bufPrint(&row_buffer, "/mnt/us/documents/{s}.kfx\tLong\tx\n", .{
         &name,
     });
-    try test_write(t.sources.catalog_path, row);
+    try test_write(t.sources.catalog.path.?, row);
     var library = try load(t.sources);
     defer library.deinit();
     library.arrange(.listed, .recent, .all, "");
@@ -1305,14 +1366,39 @@ test "a download is watched by its own file, not by reading the whole catalog ag
     const book = try std.fmt.bufPrintSentinel(&book_buffer, "{s}/documents/B.kfx", .{root}, 0);
     var row_buffer: [400]u8 = undefined;
     const row = try std.fmt.bufPrint(&row_buffer, "{s}\tB\tx\t0\t0\t0\t\t0\t2\n", .{book});
-    try test_write(t.sources.catalog_path, row);
+    try test_write(t.sources.catalog.path.?, row);
     var library = try load(t.sources);
     defer library.deinit();
     try std.testing.expectEqual(@as(u32, 1), library.downloading_count());
     // Its file not there yet, or partial: still coming, and nothing else is read
     try std.testing.expectEqual(Download.waiting, library.watch_download());
-    try test_write(book, "not a whole book");
+    try test_write(book, "not " ++ test_whole_book);
     try std.testing.expectEqual(Download.waiting, library.watch_download());
+    // Whole: it has arrived, though the list still has it coming
+    try test_write(book, test_whole_book);
+    try std.testing.expectEqual(Download.arrived, library.watch_download());
+}
+
+test "an EPUB the device's list gives is listed once, as the device's, not found again" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 2, 1 << 10);
+    defer test_folder_remove(root);
+    var t: TestLibrary = undefined;
+    try t.init(root);
+    defer t.deinit();
+    var row_buffer: [400]u8 = undefined;
+    const row = try std.fmt.bufPrint(&row_buffer, "{s}/documents/Book 0.epub\tListed\tx\n", .{
+        root,
+    });
+    try test_write(t.sources.catalog.path.?, row);
+    var library = try load(t.sources);
+    defer library.deinit();
+    library.arrange(.listed, .title, .all, "");
+    const listed = library.count() + @intFromBool(library.hero() != null);
+    try std.testing.expectEqual(@as(u32, 2), listed);
+    try std.testing.expect(test_shows(&library, "Listed"));
+    try std.testing.expect(test_shows(&library, "Book 1"));
+    try std.testing.expect(!test_shows(&library, "Book 0"));
 }
 
 test "an index torn, damaged or cut short is built again as it's loaded" {
@@ -1415,7 +1501,7 @@ test "every order lists the books as the catalog sorts the same books in a list"
             root, i, series[0], series[1], i, i % 11, percent, last, i * 31, cloud,
         });
     }
-    try test_write(t.sources.catalog_path, rows.items);
+    try test_write(t.sources.catalog.path.?, rows.items);
     var library = try load(t.sources);
     defer library.deinit();
     const entries = blk: {

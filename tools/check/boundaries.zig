@@ -527,7 +527,8 @@ test "imports are judged by folder" {
     try expect_problems(0, "scenarios/a.zig", "const t = @import(\"../testing/fake.zig\");");
     // A family's folder, file by file: a listed file may, any other may not
     try expect_problems(1, "screens/a.zig", "const k = @import(\"../kindle/kfx.zig\");");
-    try expect_problems(0, "screens/books.zig", "const k = @import(\"../kindle/kfx.zig\");");
+    const left = "screens/reader/controls.zig";
+    try expect_problems(0, left, "const k = @import(\"../kindle/kfx.zig\");");
     try expect_problems(1, "screens/a.zig", "const f = @import(\"../model/families.zig\");");
     try expect_problems(1, "screens/a.zig", "const b = @hasDecl(platform.books, \"x\");");
     // Through a name for it, or spread over lines, all the same

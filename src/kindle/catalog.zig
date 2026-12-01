@@ -1,19 +1,42 @@
-//! The Kindle's book catalog: exported by `noface-launch export` into library.tsv, and read
-//! back into the library model.
+//! The Kindle's book catalog, as the family's catalog (platform/contracts.zig
+//! `Catalog`): exported by `noface-launch export` into library.tsv, and read back a
+//! line at a time into the library model.
 //!
 //! The catalog is outside data: a row it can't read is skipped or read as empty, never
 //! asserted.
 const std = @import("std");
 const assert = std.debug.assert;
 const paths = @import("paths.zig");
+const own_paths = @import("../sys/paths.zig");
 const library = @import("../model/catalog.zig");
 const process = @import("../sys/process.zig");
 const os = @import("../sys/os.zig");
+const file = @import("../sys/file.zig");
 const catalog_export = @import("catalog_export.zig");
+const kfx = @import("kfx.zig");
 
 const read_state_finished = 2; // Kindle's own "finished" mark
 
 const percent_max = 100;
+
+/// The book list the export writes and the library reads.
+pub const path: ?[:0]const u8 = paths.data_dir ++ "/" ++ own_paths.data.library;
+
+/// Amazon's catalog, and the log its changes go to first: either changing says the
+/// list may be out of date.
+pub const watched: []const [:0]const u8 = &.{ paths.catalog, paths.catalog ++ "-wal" };
+
+/// Writes the book list from the catalog, as the launcher does before noface starts.
+pub const export_now = catalog_export.run;
+
+/// Whether a book being downloaded is whole: the catalog's flag can stay set long after
+/// a download ended, so the file decides, a partial book pointing past its own end.
+pub fn downloaded(book: [:0]const u8) bool {
+    if (book.len == 0) return false;
+    const data = file.map(book) catch return false;
+    defer file.unmap(data);
+    return kfx.is_complete(data);
+}
 
 /// Converted filenames look like "Title -- Author -- Year -- junk".
 pub fn clean_title(raw: []const u8) []const u8 {
@@ -23,8 +46,8 @@ pub fn clean_title(raw: []const u8) []const u8 {
     return result;
 }
 
-/// Rebuilds library.tsv from the catalog.
-pub fn export_library() void {
+/// Rebuilds library.tsv from the catalog, by the launcher.
+pub fn refresh() void {
     // By the launcher, which writes it the same way before noface starts
     // (src/kindle/catalog_export.zig).
     comptime assert(std.mem.endsWith(u8, paths.launcher, "/noface-launch"));
@@ -42,7 +65,7 @@ pub fn export_library() void {
 /// Filename conversion turned ":" into "_", and some titles carry a series prefix
 /// like "[Bobiverse 01] \u{2022} We Are Legion".
 // Assertions: it cleans a title from the Kindle's catalog, which is outside data.
-pub fn fix_title(alloc: std.mem.Allocator, raw: []const u8) ![]const u8 {
+pub fn fix_title(alloc: std.mem.Allocator, raw: []const u8) error{OutOfMemory}![]const u8 {
     var title = clean_title(raw);
     const bullet = "\u{2022} ";
     if (title.len > 0 and title[0] == '[') {
@@ -77,11 +100,11 @@ pub fn clean_author(raw: []const u8) []const u8 {
     return result;
 }
 
-pub fn parse(alloc: std.mem.Allocator, data: []const u8) ![]library.Entry {
+pub fn parse(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}![]library.Entry {
     var out: std.ArrayList(library.Entry) = .empty;
     var lines = std.mem.tokenizeScalar(u8, data, '\n');
     while (lines.next()) |line| {
-        const entry = try parse_line(alloc, line) orelse continue;
+        const entry = try parse_row(alloc, line) orelse continue;
         try out.append(alloc, entry);
     }
     for (out.items) |entry| {
@@ -92,11 +115,11 @@ pub fn parse(alloc: std.mem.Allocator, data: []const u8) ![]library.Entry {
 }
 
 /// One book's row: its fields, tab separated. Null for a row that names no book.
-pub fn parse_line(alloc: std.mem.Allocator, line: []const u8) !?library.Entry {
+pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!?library.Entry {
     assert(line.len > 0);
     assert(std.mem.indexOfScalar(u8, line, '\n') == null);
     var fields = std.mem.splitScalar(u8, line, '\t');
-    const path = fields.next() orelse return null;
+    const book_path = fields.next() orelse return null;
     const title = fields.next() orelse return null;
     const author = fields.next() orelse return null;
     // A percent that isn't a number counts as none, as one that isn't there does
@@ -120,14 +143,14 @@ pub fn parse_line(alloc: std.mem.Allocator, line: []const u8) !?library.Entry {
     // Amazon's latest place, from any device: none in a list from before the columns
     const outside_short = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch null;
     const outside_ms = std.fmt.parseInt(u64, fields.next() orelse "", 10) catch 0;
-    if (path.len == 0 and availability == .local) return null;
+    if (book_path.len == 0 and availability == .local) return null;
     // A book in the cloud the store has no key for can be neither downloaded nor opened:
     // not listed, as a book on the Kindle without a path isn't
     if (availability == .cloud and key.len == 0) return null;
     // The export lists only KFX files and cloud books, so never an EPUB; one that came
     // anyway is left to the library's own walk of the folder, which lists every EPUB
-    if (std.ascii.endsWithIgnoreCase(path, ".epub")) return null;
-    const owned_path = try alloc.dupeSentinel(u8, path, 0);
+    if (std.ascii.endsWithIgnoreCase(book_path, ".epub")) return null;
+    const owned_path = try alloc.dupeSentinel(u8, book_path, 0);
     // From the copy: its name borrows the path it's read from
     const series = library.series_from_file_name(owned_path);
     const percent_whole: u32 = @intFromFloat(std.math.clamp(percent, 0, percent_max));
@@ -140,8 +163,8 @@ pub fn parse_line(alloc: std.mem.Allocator, line: []const u8) !?library.Entry {
         .last = last,
         // The Kindle's own mark, which marking as unread clears.
         .finished = read_state == read_state_finished,
-        .kindle_percent = percent_whole,
-        .kindle_last = last,
+        .device_percent = percent_whole,
+        .device_last = last,
         .thumbnail = if (thumbnail.len > 0) try alloc.dupeSentinel(u8, thumbnail, 0) else null,
         .added = added,
         .availability = availability,

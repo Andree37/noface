@@ -1,9 +1,10 @@
 //! Checks on catalog values before they go into a shell command or SQL.
 const std = @import("std");
 const assert = std.debug.assert;
+const catalog = @import("../model/catalog.zig");
 
 /// The longest ID or GUID accepted, so commands built from them fit their buffers.
-pub const id_size_max = 64;
+pub const id_size_max = catalog.id_bytes_max;
 
 /// Besides letters and digits, the characters an ID or a GUID may hold.
 const id_extra = "-_.";

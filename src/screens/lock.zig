@@ -262,6 +262,8 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
     const width = a.display.screen.width;
     const height = a.display.screen.height;
     const stride = a.display.screen.stride;
+    // A format fact, not where the book came from: an EPUB is noface's own format, never
+    // in a covers table, so it isn't mapped for one at every lock
     if (e.is_local() and !e.is_epub()) {
         // A book that can't be read has no cover of its own to give: its thumbnail's
         // is tried next

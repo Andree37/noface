@@ -1,9 +1,9 @@
-//! Building the library's index (index.zig) from what's on the Kindle: the catalog the
-//! launcher exports, a line per Kindle book; the EPUBs under the documents folder; and
-//! the series set by hand. Every book is written one at a time, through fixed buffers,
-//! so a build takes the same memory for ten books or millions; finding books again (an
-//! EPUB in the last build, a book by its state file) sorts their ids in memory, 8 bytes
-//! a book, and looks them up by halves.
+//! Building the library's index (index.zig) from what's on the device: its own list of
+//! books (a `catalog.Source`, the family's catalog), a line per book; the EPUBs under
+//! the documents folder; and the series set by hand. Every book is written one at a
+//! time, through fixed buffers, so a build takes the same memory for ten books or
+//! millions; finding books again (an EPUB in the last build, a book by its state file)
+//! sorts their ids in memory, 8 bytes a book, and looks them up by halves.
 //!
 //! What noface keeps of each book it has opened (its state file: place, time read) is
 //! merged into the records at every load, from one listing of the data folder.
@@ -21,22 +21,22 @@ const os = @import("../sys/os.zig");
 const state = @import("../sys/state.zig");
 const dir = @import("../sys/dir.zig");
 const epub = @import("../epub/epub.zig");
-const catalog_db = @import("../kindle/catalog.zig");
-const kfx = @import("../kindle/kfx.zig");
-const safe = @import("../kindle/safe.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const index = @import("index.zig");
 
 const Item = index.Item;
 
+/// What noface's own walk of the documents folder finds: the books it reads itself.
+const walked_extension = ".epub";
+
 /// The buffers a build writes and reads its files through: taken once, at startup, and
 /// the same for any number of books.
 pub const Buffers = struct {
     records: []u8,
     text: []u8,
-    lines: []u8, // The catalog and the series file, a line at a time
-    row: []u8, // One catalog row's texts, as parsed
+    lines: []u8, // The device's list and the series file, a line at a time
+    row: []u8, // One row's texts, as parsed
     blob: *[index.blob_bytes_max]u8, // One book's texts, as written
 
     const stream_bytes: u32 = 64 << 10;
@@ -60,7 +60,7 @@ pub const Buffers = struct {
 
 /// Where the books are, and where their index is kept.
 pub const Places = struct {
-    catalog_path: [*:0]const u8, // The Kindle's catalog, exported
+    source: catalog.Source, // The device's own list of books, and how it's read
     documents: []const u8, // Where EPUBs are found
     state_dir: []const u8, // Each book's place and cover, and the series set by hand
     dir: []const u8, // The index's folder
@@ -70,7 +70,7 @@ pub const Places = struct {
     heartbeat: ?[*:0]const u8,
 };
 
-/// What an index built now would be built from: the catalog's and the series file's
+/// What an index built now would be built from: the device's list's and the series file's
 /// size and change time, and the EPUBs found (by their paths: one listing of the
 /// folders, no file opened).
 pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
@@ -78,7 +78,7 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     assert(scratch.region.?.kind == .bump); // Its listing goes, rewound, as it ends
     const start = scratch.mark();
     defer scratch.rewind(start);
-    const catalog_facts = file.facts_of(places.catalog_path);
+    const catalog_facts = if (places.source.path) |path| file.facts_of(path) else null;
     var series_buffer: [files.path_bytes_max]u8 = undefined;
     // A path too long to make: no overrides file to read
     const series_facts = if (overrides.file_path(&series_buffer, places.state_dir)) |p|
@@ -93,7 +93,8 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
         null;
     var hash: EpubHash = .{};
     const documents = places.documents;
-    const walked = dir.walk(scratch.allocator(), documents, ".epub", &hash, EpubHash.add) catch
+    const add = EpubHash.add;
+    const walked = dir.walk(scratch.allocator(), documents, walked_extension, &hash, add) catch
         dir.Walked{ .cut_short = true };
     // A folder not wholly listed never matches, so the next build tries again
     if (walked.cut_short) hash.sum +%= os.now_us();
@@ -126,9 +127,11 @@ const EpubHash = struct {
 /// writes the index differently, builds it again.
 fn places_hash(places: Places) u64 {
     assert(places.documents.len > 0);
-    assert(places.catalog_path[0] == '/'); // Never relative to where noface runs
     var hasher = std.hash.Wyhash.init(@sizeOf(index.Record) + @sizeOf(index.Header));
-    hasher.update(std.mem.span(places.catalog_path));
+    if (places.source.path) |path| {
+        assert(path[0] == '/'); // Never relative to where noface runs
+        hasher.update(path);
+    }
     hasher.update("\x00");
     hasher.update(places.documents);
     return hasher.final();
@@ -142,6 +145,9 @@ const Build = struct {
     records: files.Writer,
     text: files.Writer,
     last: ?LastBuild, // What the last build kept of each book
+    /// The paths the device's list gave that its walk would find too, sorted once the
+    /// list is read: its books, never listed twice.
+    given: Given = .{},
     beat_us: u64, // When it last beat, or started
     count: u32 = 0,
     local: u32 = 0,
@@ -153,7 +159,7 @@ const Build = struct {
 
     /// Adds book `e` to the index, as the next id. An EPUB read whole comes with its
     /// file's `facts`, so the next build reads it only if its file changed; without
-    /// them (a Kindle book, the catalog's; an EPUB whose cover couldn't be saved), the
+    /// them (a book of the device's list; an EPUB whose cover couldn't be saved), the
     /// next build reads it again.
     fn add(b: *Build, e: *const catalog.Entry, facts: ?calls.Facts) void {
         assert(b.count <= index.books_max);
@@ -212,12 +218,7 @@ pub fn build(
     errdefer abandon_data(places.dir, "records.new", &b.records);
     b.text = try create_data(places.dir, "text.new", generation, buffers.text);
     errdefer abandon_data(places.dir, "text.new", &b.text);
-    add_kindle_books(&b, .listed);
-    add_epubs(&b);
-    // The hidden last, so the books listed are the ids from 0, as every look through
-    // them takes them, and only the list of hidden books ever meets one
-    const listed = b.count;
-    add_kindle_books(&b, .hidden);
+    const listed = add_books(&b);
     assert(b.count >= listed);
     if (b.left_out > 0) log("library: {d} books past the most kept\n", .{b.left_out});
     _ = try b.records.finish();
@@ -283,39 +284,87 @@ fn create_data(folder: []const u8, name: []const u8, generation: u64, buffer: []
     return w;
 }
 
-/// The Kindle's books, a line of the exported catalog each: those listed, or those
-/// hidden (`part`).
-fn add_kindle_books(b: *Build, part: index.Part) void {
-    if (part == .listed) assert(b.count == 0);
+/// Every book, as ids: the device's listed, then the EPUBs found, then the device's
+/// hidden, last, so the books listed are the ids from 0, as every look through them
+/// takes them, and only the list of hidden books ever meets one. How many are listed.
+fn add_books(b: *Build) u32 {
+    assert(b.count == 0);
     assert(b.places.state_dir.len > 0); // Where the hidden books are listed
-    // In the scratch only while the catalog is read, as each EPUB after takes it
+    // In the scratch for the whole build: the hidden books' names, and the paths the
+    // list gave that the walk finds too; each EPUB read takes the scratch above them
     const start = b.scratch.mark();
     defer b.scratch.rewind(start);
-    // Read whole first, as the catalog reads through the same buffer
-    var books_hidden = read_hidden(b) catch {
-        b.incomplete = true; // Listed as they are, the hidden among them, until next time
-        if (part == .listed) add_catalog(b, null, .listed);
-        return;
-    };
-    switch (part) {
-        .listed => {
-            add_catalog(b, &books_hidden, .listed);
-            if (books_hidden.back > 0) let_back(b, &books_hidden);
-        },
-        // None hidden: the catalog isn't read a second time
-        .hidden => if (books_hidden.names.len > 0) add_catalog(b, &books_hidden, .hidden),
+    // Read whole first, as the list reads through the same buffer
+    var read = read_hidden(b);
+    const books_hidden: ?*Hidden = if (read) |*h| h else |_| null;
+    // Unread: listed as they are, the hidden among them, until next time
+    if (books_hidden == null) b.incomplete = true;
+    add_catalog(b, books_hidden, .listed);
+    b.given.sort();
+    if (books_hidden) |h| {
+        if (h.back > 0) let_back(b, h);
     }
+    add_epubs(b);
+    const listed = b.count;
+    if (books_hidden) |h| {
+        // None hidden: the list isn't read a second time
+        if (h.names.len > 0) add_catalog(b, h, .hidden);
+    }
+    assert(b.count >= listed);
+    return listed;
+}
+
+/// The paths of the device's books that noface's own walk would find too, as a list
+/// listing an EPUB would give: each the device's, and passed by the walk. Kept in the
+/// build's scratch, sorted once the list is read, to look up by halves.
+const Given = struct {
+    paths: std.ArrayList([]const u8) = .empty,
+    sorted: bool = false,
+
+    /// Notes `e`'s path, if the walk finds it too.
+    fn note(g: *Given, alloc: std.mem.Allocator, e: *const catalog.Entry) !void {
+        assert(!g.sorted); // Noted only while the listed books are read
+        if (!walk_finds(e.path)) return;
+        try g.paths.append(alloc, try alloc.dupe(u8, e.path));
+        assert(g.paths.items.len > 0);
+    }
+
+    fn sort(g: *Given) void {
+        assert(!g.sorted);
+        std.mem.sort([]const u8, g.paths.items, {}, path_less);
+        g.sorted = true;
+    }
+
+    /// Whether the device's list gave `path`.
+    fn has(g: *const Given, path: []const u8) bool {
+        assert(g.sorted);
+        assert(path.len > 0);
+        return std.sort.binarySearch([]const u8, g.paths.items, path, path_order) != null;
+    }
+
+    /// Whether noface's walk of the documents folder finds a book at `path`.
+    fn walk_finds(path: []const u8) bool {
+        return std.ascii.endsWithIgnoreCase(path, walked_extension);
+    }
+};
+
+fn path_less(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+fn path_order(path: []const u8, item: []const u8) std.math.Order {
+    return std.mem.order(u8, path, item);
 }
 
 /// The books hidden, by name (`hidden.name`), sorted, in the build's scratch, and
-/// which of them the catalog has on the Kindle now.
+/// which of them the device's list has on the device now.
 const Hidden = struct {
     names: []const []const u8,
-    here: []bool, // By `names`: on the Kindle now, so no longer hidden
+    here: []bool, // By `names`: on the device now, so no longer hidden
     back: u32 = 0, // How many are
 
     /// Whether book `e` is hidden: one in the cloud whose name is listed. One listed
-    /// that's on the Kindle now is noted, to let go of its line (`let_back`).
+    /// that's on the device now is noted, to let go of its line (`let_back`).
     fn hides(h: *Hidden, e: *const catalog.Entry) bool {
         assert(h.here.len == h.names.len);
         if (e.key.len == 0) return false; // Never hidden: it has no name to list
@@ -326,12 +375,12 @@ const Hidden = struct {
         assert(std.mem.eql(u8, h.names[at], book));
         if (e.availability == .cloud) return true;
         if (!h.here[at]) h.back += 1;
-        h.here[at] = true; // On the Kindle again: it shows, and stays shown
+        h.here[at] = true; // On the device again: it shows, and stays shown
         return false;
     }
 };
 
-const hidden_name_bytes_max = hidden.name_bytes_max(safe.id_size_max);
+const hidden_name_bytes_max = hidden.name_bytes_max(catalog.id_bytes_max);
 
 /// The books hidden, as `Hidden` keeps them: none without a file.
 fn read_hidden(b: *Build) !Hidden {
@@ -360,7 +409,7 @@ fn read_hidden(b: *Build) !Hidden {
     return .{ .names = names.items, .here = here };
 }
 
-/// The hidden books' file written again without the books on the Kindle now: hidden
+/// The hidden books' file written again without the books on the device now: hidden
 /// once, a book downloaded again is the reader's to see, and its download removed
 /// later doesn't hide it again. Not written, it's let go of at a later build.
 fn let_back(b: *Build, h: *const Hidden) void {
@@ -394,12 +443,14 @@ fn name_order(book: []const u8, item: []const u8) std.math.Order {
     return std.mem.order(u8, book, item);
 }
 
-/// The catalog's books in `part`: those `books_hidden` doesn't hide, or those it does
-/// (none hidden when it's null).
+/// The device's books in `part`, a line of its list each: those `books_hidden` doesn't
+/// hide, or those it does (none hidden when it's null).
 fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
     if (books_hidden == null) assert(part == .listed);
-    const reader = files.Reader.open(b.places.catalog_path, b.buffers.lines) catch |err| {
-        // No catalog: no Kindle books. One that's there but can't be read: some, later
+    const source = b.places.source;
+    const path = source.path orelse return; // No list: no books of the device's
+    const reader = files.Reader.open(path, b.buffers.lines) catch |err| {
+        // No list: none of the device's books. One there that can't be read: some, later
         if (err != error.NotFound) b.incomplete = true;
         return;
     };
@@ -407,22 +458,31 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
     defer lines.close();
     // Each line moves on through the file, so there are fewer than it has bytes
     for (0..lines_max(&lines)) |_| {
-        if (b.places.heartbeat) |path| heartbeat.beat_when_due(path, &b.beat_us);
+        if (b.places.heartbeat) |beat| heartbeat.beat_when_due(beat, &b.beat_us);
         const line = (lines.next() catch {
-            b.incomplete = true; // The rest of the catalog, next time
+            b.incomplete = true; // The rest of the list, next time
             break;
         }) orelse break;
         if (line.len == 0) continue;
         var row_memory = std.heap.FixedBufferAllocator.init(b.buffers.row);
         // A row whose texts don't fit (longer than the line, many times over) is passed
-        var e = (catalog_db.parse_line(row_memory.allocator(), line) catch continue) orelse
+        var e = (source.parse_row(row_memory.allocator(), line) catch continue) orelse
             continue;
+        e.origin = .device;
         // Before the file is looked at: a book coming down or here shows either way
         const hides = if (books_hidden) |h| h.hides(&e) else false; // From its card
         if (hides != (part == .hidden)) continue;
-        if (hides) assert(e.availability == .cloud); // On the Kindle, a book shows
-        // The catalog's flag can stay set long after a download ended: the file decides
-        if (e.availability == .downloading and is_complete_book(e.path)) e.availability = .local;
+        if (hides) assert(e.availability == .cloud); // On the device, a book shows
+        // The list's flag can stay set long after a download ended: the file decides
+        if (e.availability == .downloading and source.downloaded(e.path)) {
+            e.availability = .local;
+        }
+        if (part == .listed) {
+            // Without room to note it, the walk lists it too, this time
+            b.given.note(b.scratch.allocator(), &e) catch {
+                b.incomplete = true;
+            };
+        }
         if (b.last) |*last| {
             if (has_path(e)) {
                 if (last.find(e.path)) |id| kept_reading(&e, last.reading(id));
@@ -442,22 +502,15 @@ fn lines_max(lines: *const files.Lines) u32 {
     return most;
 }
 
-/// The catalog's downloading flag can stay set long after a download ended, so
-/// the file decides: a partial book points past its own end.
-pub fn is_complete_book(path: [:0]const u8) bool {
-    if (path.len == 0) return false;
-    const data = file.map(path) catch return false;
-    defer file.unmap(data);
-    return kfx.is_complete(data);
-}
-
-/// EPUBs copied over the cable, which the Kindle's catalog doesn't list: found under the
-/// documents folder, and read (or what the last build read of them kept) one at a time.
+/// EPUBs copied over the cable: found under the documents folder, and read (or what the
+/// last build read of them kept) one at a time; but those the device's list gave.
 fn add_epubs(b: *Build) void {
     assert(b.places.documents.len > 0);
+    assert(b.given.sorted);
     const start = b.scratch.mark();
     defer b.scratch.rewind(start);
-    const walked = dir.walk(b.scratch.allocator(), b.places.documents, ".epub", b, add_epub) catch
+    const documents = b.places.documents;
+    const walked = dir.walk(b.scratch.allocator(), documents, walked_extension, b, add_epub) catch
         dir.Walked{ .cut_short = true };
     if (walked.cut_short) {
         log("library: {s} only partly listed\n", .{b.places.documents});
@@ -469,6 +522,7 @@ fn add_epubs(b: *Build) void {
 fn add_epub(b: *Build, path: [:0]const u8) void {
     assert(b.count <= index.books_max);
     assert(path.len > 0);
+    if (b.given.has(path)) return; // The device's, listed already
     // Each EPUB, read or not: thousands, or a few slow to read, outlast the watchdog
     if (b.places.heartbeat) |beat_path| heartbeat.beat_when_due(beat_path, &b.beat_us);
     // Listed, then not there to look at: gone meanwhile, or the drive failed
@@ -556,27 +610,27 @@ fn read_about(scratch: *memory.Budget, data: []const u8, with_cover: bool) ?epub
     return about;
 }
 
-/// A Kindle book's row with how far noface had it, as the last build kept it: its time
+/// A device book's row with how far noface had it, as the last build kept it: its time
 /// read, and its percent, date and time left while they were noface's and the stock
 /// reader hasn't read it since. A place merged after replaces them all; one that can't
 /// be read leaves them, never the book shown unread.
 fn kept_reading(e: *catalog.Entry, last: Kept) void {
-    assert(!e.is_epub());
+    assert(e.origin == .device);
     assert(last.progress.percent <= 100);
     e.seconds_read = last.progress.seconds_read;
     e.wpm = last.progress.wpm; // The book's own speed, whoever's the place is
-    // The record's date the Kindle's own then: the catalog's numbers are the newer
-    if (!state.outside_newer(last.progress.last, last.kindle_last)) return;
+    // The record's date the device's own then: the list's numbers are the newer
+    if (!state.outside_newer(last.progress.last, last.device_last)) return;
     // The stock reader read it since
-    if (state.outside_newer(e.kindle_last, last.progress.last)) return;
+    if (state.outside_newer(e.device_last, last.progress.last)) return;
     e.percent = last.progress.percent;
     e.last = last.progress.last;
     e.words_left = last.progress.words_left;
 }
 
 /// What the last build's record kept of a book: how far the reader was, and the
-/// Kindle's own date then, to tell whose that was.
-const Kept = struct { progress: catalog.Progress, kindle_last: u64 };
+/// device's own date then, to tell whose that was.
+const Kept = struct { progress: catalog.Progress, device_last: u64 };
 
 /// An EPUB's entry: the book's own title and series, else its file name's.
 fn epub_entry(
@@ -600,6 +654,7 @@ fn epub_entry(
         .thumbnail = cover,
         .kind = "EPUB",
         .series = about.series orelse catalog.series_from_file_name(path),
+        .origin = .walked,
     };
     assert(e.is_epub());
     return e;
@@ -646,7 +701,7 @@ const LastBuild = struct {
     fn about_if(read: *const LastBuild, id: u32, facts: calls.Facts) ?About {
         assert(id < read.ix.header.count);
         const r = read.ix.record(id);
-        if (r.flags & index.Record.epub == 0) return null; // Not an EPUB then
+        if (r.flags & index.Record.walked == 0) return null; // Not walked to then
         if (r.file_size != facts.size or r.file_modified != facts.modified_s) return null;
         if (r.flags & index.Record.series_by_hand != 0) return null;
         const e = read.ix.entry(id);
@@ -663,7 +718,7 @@ const LastBuild = struct {
         assert(id < read.ix.header.count);
         const e = read.ix.entry(id);
         assert(e.percent <= 100); // The record's, checked as the index opened
-        return .{ .progress = .of(e), .kindle_last = e.kindle_last };
+        return .{ .progress = .of(e), .device_last = e.device_last };
     }
 
     fn path_key(path: []const u8) u32 {
@@ -1042,22 +1097,22 @@ const Merge = struct {
 };
 
 /// A local book's record with what noface saved of it, as the library has always
-/// merged them: an EPUB's place is noface's; a Kindle book's is the Kindle's unless
-/// noface read it since.
+/// merged them: a walked book's place is noface's; a device book's is the device's
+/// unless noface read it since.
 fn merged(r: *index.Record, saved: state.State) void {
     r.invariants();
     if (r.availability != @backingInt(catalog.Availability.local)) return;
     r.seconds_read = saved.seconds;
     r.set_words_left(saved.words_left);
     r.set_wpm(book_wpm(saved)); // The book's own, whoever's the place is
-    if (r.flags & index.Record.epub != 0) {
+    if (r.flags & index.Record.walked != 0) {
         r.percent = @intCast(@min(saved.percent orelse 0, 100));
         r.last = saved.opened;
         if (saved.finished) r.flags |= index.Record.finished else r.flags &= ~index.Record.finished;
         return;
     }
-    r.percent = r.kindle_percent;
-    r.last = r.kindle_last;
+    r.percent = r.device_percent;
+    r.last = r.device_last;
     // Read on another device since the stock reader here: as far in as its place is
     if (outside_percent(r, saved)) |percent| {
         r.percent = percent;
@@ -1081,8 +1136,8 @@ fn book_wpm(saved: state.State) ?u32 {
 /// How far in the device's latest place from any device is, when it's later than the
 /// stock reader's own and noface saved where the book ends in the device's numbering.
 fn outside_percent(r: *const index.Record, saved: state.State) ?u8 {
-    assert(r.flags & index.Record.epub == 0); // A Kindle book's
-    if (r.outside_last <= r.kindle_last) return null; // The stock reader's is as new
+    assert(r.flags & index.Record.walked == 0); // A device book's
+    if (r.outside_last <= r.device_last) return null; // The stock reader's is as new
     const end = saved.outside_end orelse return null;
     if (end == 0) return null; // A book of one place: nothing to say how far
     const percent = @min(@as(u64, r.outside_short) * 100 / end, 100);
@@ -1104,8 +1159,8 @@ test "a saved place's words left are kept, unless the stock reader read the book
         .author = "",
         .percent = 10,
         .last = 0,
-        .kindle_percent = 10,
-        .kindle_last = 1_800_000_000,
+        .device_percent = 10,
+        .device_last = 1_800_000_000,
     };
     const saved: state.State = .{
         .para = 4,
@@ -1129,6 +1184,7 @@ test "a saved place's words left are kept, unless the stock reader read the book
     // An EPUB's place is always noface's
     var an_epub = book;
     an_epub.path = "/mnt/us/documents/Dune.epub";
+    an_epub.origin = .walked;
     r = index.record_of(&an_epub, 0, 0);
     merged(&r, saved);
     try std.testing.expectEqual(@as(u64, 9000), r.words_left);
@@ -1141,8 +1197,8 @@ test "a place read on another device since shows how far in it is, by the book's
         .author = "",
         .percent = 10,
         .last = 0,
-        .kindle_percent = 10,
-        .kindle_last = 1_700_000_000,
+        .device_percent = 10,
+        .device_last = 1_700_000_000,
         .outside = .{ .short = 6000, .last = 1_900_000_000 },
     };
     const saved: state.State = .{

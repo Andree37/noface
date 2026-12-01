@@ -51,7 +51,7 @@ pub const FakePretend = struct {
         p: *FakePretend,
         device: *const world.Device,
         run_dir: []const u8,
-    ) error{OutOfMemory}!void {
+    ) world.StartError!void {
         assert(p.transcript.items.len == 0); // Nothing asked of it yet
         assert(run_dir.len > 0);
         _ = device;

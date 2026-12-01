@@ -15,7 +15,7 @@ pub fn FakeDevice(comptime F: type) type {
         pub const init = fn (std.mem.Allocator) error{OutOfMemory}!F;
         /// As the scenario's world says, the scenario's folder written `$RUN` in its
         /// transcript, as it differs every run.
-        pub const start = fn (*F, *const world.Device, []const u8) error{OutOfMemory}!void;
+        pub const start = fn (*F, *const world.Device, []const u8) world.StartError!void;
         /// Answers every program noface starts, until `release`.
         pub const install = fn (*F) void;
         pub const release = fn (*F) void;

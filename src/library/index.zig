@@ -1,6 +1,6 @@
 //! The library's index: every book as a record of fixed size and its texts, kept on the
 //! user drive in the data folder's "library" folder and mapped whole. The index is a
-//! cache, never the truth: it's built from the Kindle's catalog, the EPUBs found and the
+//! cache, never the truth: it's built from the device's catalog, the EPUBs found and the
 //! series set by hand (builder.zig), and built again whenever they change or any of its
 //! files doesn't read as whole.
 //!
@@ -40,7 +40,7 @@ pub const text_file_bytes_max: u64 = 1 << 30;
 pub const Record = extern struct {
     last: u64,
     added: u64,
-    kindle_last: u64,
+    device_last: u64,
     seconds_read: u64,
     /// Read only with `words_known`. A book's words fit 32 bits: a book is mapped
     /// whole, on a Kindle whose addresses are 32 bits.
@@ -50,7 +50,7 @@ pub const Record = extern struct {
     wpm: u32,
     text_offset: u64, // Where its texts start in the text file
     /// An EPUB's file as it was read, so the next build needn't open it again; 0 for a
-    /// Kindle book, which the catalog describes.
+    /// book of the device's, which its catalog describes.
     file_size: u64,
     file_modified: i64,
     text_len: u32,
@@ -60,7 +60,7 @@ pub const Record = extern struct {
     outside_short: u32,
     outside_last: u32,
     percent: u8,
-    kindle_percent: u8,
+    device_percent: u8,
     availability: u8, // A `catalog.Availability`
     flags: u8,
     /// Of every byte before it: a record torn by a crash while written in place
@@ -68,7 +68,8 @@ pub const Record = extern struct {
     checksum: u32 = 0,
 
     pub const finished: u8 = 1;
-    pub const epub: u8 = 2;
+    /// Found by noface's own walk, not listed by the device's catalog (`catalog.Origin`).
+    pub const walked: u8 = 2;
     /// Its series was set by hand: what the book itself says is no longer kept.
     pub const series_by_hand: u8 = 4;
     /// `words_left` is known.
@@ -122,8 +123,8 @@ pub const Record = extern struct {
 comptime {
     assert(@sizeOf(Record) == 88);
     // Where the device's own reading lies in a record, as indexes on the drive have it
-    assert(@offsetOf(Record, "kindle_last") == 16);
-    assert(@offsetOf(Record, "kindle_percent") == 81);
+    assert(@offsetOf(Record, "device_last") == 16);
+    assert(@offsetOf(Record, "device_percent") == 81);
     assert(@offsetOf(Record, "flags") == 83);
     // Words left and the speed share what was once words left alone
     assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
@@ -140,7 +141,7 @@ pub const FileHead = extern struct { magic: [8]u8 = file_magic, generation: u64 
 pub const file_head_bytes: u32 = @sizeOf(FileHead);
 
 /// Its version: an index written by a noface that wrote records differently is built
-/// again. 8: no book in the cloud without its store key (kindle/catalog.zig). 9: each
+/// again. 8: no book in the cloud without its store key (the device's catalog). 9: each
 /// book's own reading speed.
 pub const header_magic = "NFLIB009".*;
 
@@ -279,7 +280,7 @@ pub const Index = struct {
     fn check(ix: *const Index, id: u32) !void {
         const r = ix.record_unchecked(id);
         if (!r.sound()) return error.Damaged;
-        if (r.percent > 100 or r.kindle_percent > 100) return error.Damaged;
+        if (r.percent > 100 or r.device_percent > 100) return error.Damaged;
         if (r.availability > @backingInt(catalog.Availability.downloading)) {
             return error.Damaged;
         }
@@ -459,8 +460,8 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
         .seconds_read = r.seconds_read,
         .words_left = if (r.flags & Record.words_known != 0) r.words_left else null,
         .wpm = r.wpm_known(),
-        .kindle_percent = r.kindle_percent,
-        .kindle_last = r.kindle_last,
+        .device_percent = r.device_percent,
+        .device_last = r.device_last,
         // An empty path in the file: no cover
         .thumbnail = if (texts[@backingInt(Field.thumbnail)].len > 0)
             texts[@backingInt(Field.thumbnail)]
@@ -472,6 +473,7 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
         .kind = texts[@backingInt(Field.kind)],
         .guid = texts[@backingInt(Field.guid)],
         .sideloaded = r.flags & Record.sideloaded != 0,
+        .origin = if (r.flags & Record.walked != 0) .walked else .device,
         .outside = if (r.outside_last > 0)
             .{ .short = r.outside_short, .last = r.outside_last }
         else
@@ -566,7 +568,7 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
     var r: Record = .{
         .last = e.last,
         .added = e.added,
-        .kindle_last = e.kindle_last,
+        .device_last = e.device_last,
         .seconds_read = e.seconds_read,
         .words_left = 0,
         .wpm = 0,
@@ -578,10 +580,10 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
         .outside_short = if (e.outside) |o| o.short else 0,
         .outside_last = if (e.outside) |o| @intCast(@min(o.last, std.math.maxInt(u32))) else 0,
         .percent = @intCast(@min(e.percent, 100)),
-        .kindle_percent = @intCast(@min(e.kindle_percent, 100)),
+        .device_percent = @intCast(@min(e.device_percent, 100)),
         .availability = @backingInt(e.availability),
         .flags = (if (e.finished) Record.finished else 0) |
-            (if (e.is_epub()) Record.epub else 0) |
+            (if (e.origin == .walked) Record.walked else 0) |
             (if (e.sideloaded) Record.sideloaded else 0),
     };
     r.set_words_left(e.words_left);
@@ -602,8 +604,8 @@ test "a book's record and texts read back as the entry they were made from" {
         .seconds_read = 600,
         .words_left = 12000,
         .wpm = 240,
-        .kindle_percent = 30,
-        .kindle_last = 98,
+        .device_percent = 30,
+        .device_last = 98,
         .thumbnail = "/t/dune.jpg",
         .added = 5,
         .availability = .downloading,
@@ -673,7 +675,7 @@ fn test_check_path(path_len: u16) !void {
     var r: Record = .{
         .last = 0,
         .added = 0,
-        .kindle_last = 0,
+        .device_last = 0,
         .seconds_read = 0,
         .words_left = 0,
         .wpm = 0,
@@ -685,7 +687,7 @@ fn test_check_path(path_len: u16) !void {
         .outside_short = 0,
         .outside_last = 0,
         .percent = 0,
-        .kindle_percent = 0,
+        .device_percent = 0,
         .availability = 0,
         .flags = 0,
     };

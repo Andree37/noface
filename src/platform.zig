@@ -18,6 +18,8 @@ const conforms = @import("platform/conforms.zig").conforms;
 const contracts = @import("platform/contracts.zig");
 const absent_reading_place = @import("platform/absent/reading_place.zig");
 const absent_notes = @import("platform/absent/notes.zig");
+const absent_catalog = @import("platform/absent/catalog.zig");
+const absent_store = @import("platform/absent/store.zig");
 const absent_cloud_sync = @import("platform/absent/cloud_sync.zig");
 const absent_radio = @import("platform/absent/radio.zig");
 const absent_bluetooth = @import("platform/absent/bluetooth.zig");
@@ -68,6 +70,16 @@ fn feature_of(comptime f: Feature) FeaturePart {
             .what = "Highlights and bookmarks kept and sent by the device's own software",
             .warmth_only = false,
         },
+        .catalog => .{
+            .absent = absent_catalog,
+            .what = "The device's own list of its books, read beside the EPUBs found",
+            .warmth_only = false,
+        },
+        .store => .{
+            .absent = absent_store,
+            .what = "A store's cloud books: download, remove a download, mark read",
+            .warmth_only = false,
+        },
         .cloud_sync => .{
             .absent = absent_cloud_sync,
             .what = "The device's own sync, from the quick panel's Sync tile",
@@ -108,6 +120,12 @@ pub const reading_place = resolved(.reading_place);
 
 /// A book's highlights and bookmarks as the device keeps them.
 pub const notes = resolved(.notes);
+
+/// The device's own list of its books, for the library.
+pub const catalog = resolved(.catalog);
+
+/// The store the device's books are bought from and kept in.
+pub const store = resolved(.store);
 
 /// The device's own sync with its maker's service.
 pub const cloud_sync = resolved(.cloud_sync);
@@ -170,7 +188,7 @@ pub const device_word: []const u8 = declared.device_word;
 pub const family_tests = declared.tests;
 
 /// What the family offers the screens: each feature it declares (one that needs warmth
-/// only on a model with it), and its name.
+/// only on a model with it), its name, and its store's.
 pub const offers: offers_model.Offers = offers_of(declared);
 
 fn offers_of(comptime D: type) offers_model.Offers {
@@ -182,7 +200,12 @@ fn offers_of(comptime D: type) offers_model.Offers {
             if (feature_of(f).warmth_only and !warmth) continue;
             has.insert(f);
         }
-        const result: offers_model.Offers = .{ .has = has, .device_word = D.device_word };
+        const S = if (has.contains(.store)) D.parts.features.store.? else absent_store;
+        const result: offers_model.Offers = .{
+            .has = has,
+            .device_word = D.device_word,
+            .store_library = S.library_name,
+        };
         result.invariants();
         assert(result.has.count() <= std.enums.values(Feature).len);
         return result;
@@ -250,6 +273,8 @@ comptime {
             const M = @field(p.features, @tagName(feature)) orelse continue;
             feature_conforms(feature, M);
         }
+        // A store's books come only from the catalog, which lists those in the cloud
+        if (p.features.store != null) assert(p.features.catalog != null);
         // Airplane mode that cuts Bluetooth is a family's with Bluetooth to cut
         if (p.features.radio) |R| {
             if (R.cuts_bluetooth) assert(p.features.bluetooth != null);

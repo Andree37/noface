@@ -669,7 +669,7 @@ fn draw_schedule(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !voi
 }
 
 /// Every feature offered, as the tests lay the panel out: each tile and switch shown.
-const every: Offers = .{ .has = .full, .device_word = "reader" };
+const every: Offers = .{ .has = .full, .device_word = "reader", .store_library = "shop" };
 
 /// Where tests tap: inside a slider row left and right of its bar and on it, and on the
 /// schedule's line.
@@ -818,7 +818,7 @@ test "a row of tiles is spread evenly, and a short row centred" {
 }
 
 test "a family shows only the tiles and switches it offers, the rest no tap's" {
-    const none: Offers = .{ .has = .empty, .device_word = "reader" };
+    const none: Offers = .{ .has = .empty, .device_word = "reader", .store_library = "" };
     try std.testing.expectEqual(@as(usize, 1), comptime tiles(none).len); // Its way out alone
     for ([_]Hit{ .airplane, .wifi, .bluetooth, .sync, .schedule }) |h| {
         try std.testing.expect(place(none, h) == null);

@@ -46,6 +46,8 @@ pub const Parts = struct {
 pub const Features = struct {
     reading_place: ?type,
     notes: ?type,
+    catalog: ?type,
+    store: ?type,
     cloud_sync: ?type,
     radio: ?type,
     bluetooth: ?type,
@@ -282,6 +284,54 @@ pub fn notes_invariants(comptime M: type) void {
         assert(!std.mem.startsWith(u8, M.bookmark_prefix, M.highlight_prefix));
         assert(@typeInfo(M.Book) == .@"struct");
     }
+}
+
+/// The device's own list of its books, which the library reads beside the EPUBs it
+/// finds (library/builder.zig, given it as a `catalog.Source`): `path` the list file,
+/// a line of it read into a book by `parse_row`; `refresh` has the app ask for the list
+/// written afresh, `export_now` writes it (the launcher, before noface starts);
+/// `watched` the device's files whose change says the list is out of date; and
+/// `downloaded` whether a book's file being downloaded is whole. `parse_row` gives a
+/// book in the cloud only on a family with a store, the one way such a book is had.
+pub fn Catalog(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const path = ?[:0]const u8;
+        pub const refresh = fn () void;
+        pub const export_now = fn () void;
+        pub const parse_row = catalog.ParseRow;
+        pub const watched = []const [:0]const u8;
+        pub const downloaded = fn ([:0]const u8) bool;
+    };
+}
+
+/// Every file named is absolute, never one where noface runs.
+pub fn catalog_invariants(comptime M: type) void {
+    comptime {
+        if (M.path) |p| assert(std.fs.path.isAbsolutePosix(p));
+        for (M.watched) |p| assert(std.fs.path.isAbsolutePosix(p));
+    }
+}
+
+/// The store the device's books are bought from and kept in, by the catalog's names
+/// for them: `library_name` what the screens call the reader's books there;
+/// `keeps_mark` whether it keeps a book's read mark, else noface keeps it with the
+/// book's place; `mark_read` tells it; `download` asks for a book in the cloud;
+/// `remove_download` takes a book's copy off the device, leaving it in the store.
+pub fn Store(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const library_name = []const u8;
+        pub const keeps_mark = fn (*const catalog.Entry) bool;
+        pub const mark_read = fn (*const catalog.Entry, bool) void;
+        pub const download = fn (*const catalog.Entry) void;
+        pub const remove_download = fn (*const catalog.Entry) void;
+    };
+}
+
+/// Its name, if any, is one plain phrase the screens put in a sentence.
+pub fn store_invariants(comptime M: type) void {
+    comptime assert(std.mem.indexOfAny(u8, M.library_name, "\n{}") == null);
 }
 
 /// The device's own sync with its maker's service, as its own Sync button asks it:

@@ -13,6 +13,10 @@ const power = @import("power.zig");
 const lights = @import("lights.zig");
 const reading_place = @import("reading_place.zig");
 const notes = @import("notes.zig");
+const cloud_sync = @import("cloud_sync.zig");
+const radio = @import("radio.zig");
+const bluetooth = @import("bluetooth.zig");
+const warmth_schedule = @import("warmth_schedule.zig");
 /// This folder's unit tests, run only on a Kindle's layouts.
 pub const tests = @import("tests.zig");
 
@@ -33,5 +37,12 @@ pub const parts: contracts.Parts = .{
         .reading_place = reading_place,
         // Highlights and bookmarks in the annotation database, sent by Amazon's sync
         .notes = notes,
+        // The stock Sync (syncAndCheck), and whether one is under way
+        .cloud_sync = cloud_sync,
+        // Airplane mode, which cuts Bluetooth too
+        .radio = radio,
+        .bluetooth = bluetooth,
+        // The warmth schedule powerd keeps
+        .warmth_schedule = warmth_schedule,
     },
 };

@@ -15,6 +15,8 @@ pub const system_fonts = platform.system_fonts;
 pub const status = platform.status;
 /// Whether the device is awake, and keeping it so.
 pub const power = platform.power;
+/// What the device family offers the screens: the quick panel's tiles among it.
+pub const offers = platform.offers;
 
 // Linux.
 pub const calls = @import("sys/calls.zig");

@@ -3,6 +3,8 @@
 const std = @import("std");
 const input_mod = @import("../../input/action.zig");
 const menu_ui = @import("../../ui/menu.zig");
+const platform = @import("../../platform.zig");
+const Feature = @import("../../model/offers.zig").Feature;
 const harness = @import("../harness.zig");
 const Scenario = harness.Scenario;
 const expect = harness.expect;
@@ -20,6 +22,18 @@ const pull_down = taps.pull_down;
 const tap_on = taps.tap_on;
 const wait = taps.wait;
 
+const offers = platform.offers;
+
+/// A tap on the panel's control `h`, one the scenario's family offers (its `needs`).
+fn on_panel(h: menu_ui.Hit) Step {
+    return tap_on(menu_ui.place(offers, h).?);
+}
+
+/// What a scenario needs of the family: `features`, each offered.
+fn needs(comptime features: []const Feature) std.EnumSet(Feature) {
+    return .initMany(features);
+}
+
 /// The radio off, as in airplane mode.
 const radio_off: World.Device = .{ .radio = .{ .off = true } };
 /// The radio unanswered for a while once switched, as it can be going down.
@@ -36,7 +50,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
-                const sync = [_]Step{ pull_down, wait(100), tap_on(menu_ui.place(.sync).?) };
+                const sync = [_]Step{ pull_down, wait(100), on_panel(.sync) };
                 const alloc = arena.allocator();
                 const stopped: World = .{ .device = sync_stopped, .sets_into = alloc };
                 const restarted = try play_on(stopped, &sync);
@@ -46,6 +60,7 @@ pub const all = [_]Scenario{
                 try expect(!running.seen.cloud_sync.restarted, "archive was started though it ran");
             }
         }.run,
+        .needs = needs(&.{.cloud_sync}),
     },
     .{ .name = "leaving noface from the quick panel mid-book keeps the place", .run = struct {
         fn run() !void {
@@ -64,6 +79,7 @@ pub const all = [_]Scenario{
                 try expect(!r.wifi_note_left, "the note was left behind");
             }
         }.run,
+        .needs = needs(&.{.radio}),
     },
     .{
         .name = "Wi-Fi comes back even when the Kindle was slow to say it went off",
@@ -76,26 +92,27 @@ pub const all = [_]Scenario{
                 // launcher or the next start checks again, so it's kept until Wi-Fi is seen on
             }
         }.run,
+        .needs = needs(&.{.radio}),
     },
     .{ .name = "a quick look into a book leaves Wi-Fi alone", .run = struct {
         fn run() !void {
             const r = try play(&.{ wait(60_000), forward });
             try expect(!r.seen.radio.asked_off, "airplane mode was turned on");
         }
-    }.run },
+    }.run, .needs = needs(&.{.radio}) },
     .{ .name = "airplane mode the reader turned on stays on", .run = struct {
         fn run() !void {
             const r = try play_on(.{ .device = radio_off }, &.{ wait(150_000), forward });
             try expect(r.seen.radio.off_at_end, "noface turned the reader's airplane mode off");
             try expect(!r.wifi_note_left, "noface claimed the reader's airplane mode");
         }
-    }.run },
+    }.run, .needs = needs(&.{.radio}) },
     .{ .name = "with Bluetooth on, Wi-Fi is left alone", .run = struct {
         fn run() !void {
             const r = try play_on(.{ .device = bluetooth_on }, &.{ wait(150_000), forward });
             try expect(!r.seen.radio.asked_off, "airplane mode could cut Bluetooth off");
         }
-    }.run },
+    }.run, .needs = needs(&.{ .radio, .bluetooth }) },
     .{
         .name = "the quick panel's sliders, each dragged from its start to its end, set " ++
             "the Kindle's brightness and warmth to their highest",
@@ -105,7 +122,7 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const r = try play_on(.{ .sets_into = arena.allocator() }, &(.{pull_down} ++
                     along(menu_ui.brightness_row) ++ along(menu_ui.warmth_row) ++
-                    .{tap_on(menu_ui.place(.close).?)}));
+                    .{on_panel(.close)}));
                 const rows = [_]struct { []const u8, menu_ui.Row }{
                     .{ "flIntensity", menu_ui.brightness_row },
                     .{ "currentAmberLevel", menu_ui.warmth_row },
@@ -119,9 +136,10 @@ pub const all = [_]Scenario{
 
             /// A finger down at a slider's start, moved along to its end, and lifted.
             fn along(row: menu_ui.Row) [3]Step {
-                const end = menu_ui.level_place(row, row.max);
+                const end = menu_ui.level_place(offers, row, row.max);
                 const to: input_mod.Point = .{ .x = end.x, .y = end.y };
-                return .{ tap_on(menu_ui.level_place(row, 0)), .{ .act = .{ .drag = to } }, lift };
+                const start = tap_on(menu_ui.level_place(offers, row, 0));
+                return .{ start, .{ .act = .{ .drag = to } }, lift };
             }
         }.run,
     },
@@ -137,8 +155,8 @@ pub const all = [_]Scenario{
                 const r = try play_on(kindle, &.{
                     pull_down,
                     wait(100), // Seen, and its status read, before a finger reaches it
-                    tap_on(menu_ui.place(.wifi).?),
-                    tap_on(menu_ui.place(.close).?),
+                    on_panel(.wifi),
+                    on_panel(.close),
                     wait(150_000), // Past when noface would turn Wi-Fi off while reading
                     forward,
                 });
@@ -153,6 +171,7 @@ pub const all = [_]Scenario{
                 try expect(!r.wifi_note_left, "noface took the reader's choice for its own");
             }
         }.run,
+        .needs = needs(&.{.radio}),
     },
     .{
         .name = "Wi-Fi noface paused while reading comes back with one tap on its tile, and " ++
@@ -161,20 +180,21 @@ pub const all = [_]Scenario{
             fn run() !void {
                 // A couple of minutes into the book: noface has paused Wi-Fi
                 const paused = [_]Step{ wait(150_000), forward, pull_down, wait(100) };
-                const later = [_]Step{ tap_on(menu_ui.place(.close).?), wait(150_000), forward };
-                const back_on = try play(&(paused ++ .{tap_on(menu_ui.place(.wifi).?)} ++ later));
+                const later = [_]Step{ on_panel(.close), wait(150_000), forward };
+                const back_on = try play(&(paused ++ .{on_panel(.wifi)} ++ later));
                 try expect(back_on.seen.radio.asked_off, "noface didn't pause Wi-Fi to begin with");
                 const off = back_on.seen.radio.off_at_end;
                 try expect(!off, "Wi-Fi didn't come back on, or didn't stay");
                 try expect(!back_on.wifi_note_left, "noface still counts it as its own pause");
                 // Airplane mode, shown off while paused: tapped, it's on, and the reader's
-                const plane_tapped = paused ++ .{tap_on(menu_ui.place(.airplane).?)} ++ later;
+                const plane_tapped = paused ++ .{on_panel(.airplane)} ++ later;
                 const kept_off = try play(&plane_tapped);
                 try expect(kept_off.seen.radio.off_at_end, "the airplane tile turned the radio on");
                 try expect(!kept_off.wifi_note_left, "noface would turn the reader's airplane " ++
                     "mode off on leaving the book");
             }
         }.run,
+        .needs = needs(&.{.radio}),
     },
     .{
         .name = "with Bluetooth on, turning Wi-Fi off warns first, and a second tap does it",
@@ -183,13 +203,14 @@ pub const all = [_]Scenario{
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 const kindle: World = .{ .device = bluetooth_on, .sets_into = arena.allocator() };
-                const wifi = tap_on(menu_ui.place(.wifi).?);
+                const wifi = on_panel(.wifi);
                 const once = try play_on(kindle, &.{ pull_down, wait(100), wifi });
                 try expect(!once.seen.radio.asked_off, "the radio went off without a warning");
                 const twice = try play_on(kindle, &.{ pull_down, wait(100), wifi, wifi });
                 try expect(twice.seen.radio.asked_off, "the second tap didn't turn the radio off");
             }
         }.run,
+        .needs = needs(&.{ .radio, .bluetooth }),
     },
     .{
         .name = "the quick panel's controls each ask the Kindle for what they show: a " ++
@@ -201,7 +222,7 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const panel = struct {
                     fn tap_panel(h: menu_ui.Hit) Step {
-                        return tap_on(menu_ui.place(h).?);
+                        return on_panel(h);
                     }
                 }.tap_panel;
                 const r = try play_on(.{ .sets_into = arena.allocator() }, &.{
@@ -215,7 +236,7 @@ pub const all = [_]Scenario{
                     panel(.airplane),
                     panel(.bluetooth),
                     panel(.sync),
-                    tap_on(menu_ui.place(.close).?),
+                    on_panel(.close),
                 });
                 // Brightness and warmth a step up, then back down, each
                 for ([_][]const u8{ "flIntensity", "currentAmberLevel" }) |level| {
@@ -239,5 +260,6 @@ pub const all = [_]Scenario{
                 try expect(at == asked.len, "a control didn't ask the Kindle, or not in turn");
             }
         }.run,
+        .needs = needs(&.{ .radio, .bluetooth, .cloud_sync, .warmth_schedule }),
     },
 };

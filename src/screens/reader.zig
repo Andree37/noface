@@ -26,7 +26,7 @@ const goto = @import("reader/goto.zig");
 const more = @import("reader/more.zig");
 const book_actions = @import("book_actions.zig");
 const picture_view = @import("reader/picture.zig");
-const wifi_saver = @import("../kindle/wifi_saver.zig");
+const NotePath = @import("../sys/wifi_note.zig").NotePath;
 const wifi_pause = @import("../model/wifi_pause.zig");
 const paginate = @import("reader/paginate.zig");
 const search = @import("reader/search.zig");
@@ -74,9 +74,10 @@ pub const Leaving = struct {
     sends: bool = false, // The device's own place was asked for, so it's told of noface's
 
     /// Done, Wi-Fi put back by the note at `wifi_note`, the app's.
-    pub fn finish(l: *const Leaving, wifi_note: *const wifi_saver.NotePath) void {
+    pub fn finish(l: *const Leaving, wifi_note: *const NotePath) void {
         if (l.place) |*kept| kept.keep();
-        if (l.restores_wifi) wifi_saver.restore(wifi_note); // Leaving the book, Wi-Fi comes back
+        // Leaving the book, Wi-Fi comes back
+        if (l.restores_wifi) platform.wifi_saver.restore(wifi_note);
         if (l.sends) outside_place.send(); // With Wi-Fi back
     }
 };
@@ -746,17 +747,18 @@ pub const Reader = struct {
     }
 
     /// A couple of minutes into the book, and again after a dictionary's download,
-    /// Wi-Fi goes off (wifi_saver.zig).
+    /// Wi-Fi goes off (src/wifi_saver.zig).
     fn pause_wifi(r: *Reader) void {
         // Wi-Fi goes off only while the page alone is up
         assert(r.reading());
         const policy = &r.a.wifi_pause;
         const downloading = policy.due(now_us()) orelse return;
         const waits: wifi_pause.Waits = .{
-            .check_us = wifi_saver.check_us,
+            .check_us = platform.wifi_saver.check_us,
             .retry_us = wifi_retry_us,
         };
-        policy.settle(wifi_saver.pause(&r.a.wifi_note, downloading), now_us(), waits);
+        const outcome = platform.wifi_saver.pause(&r.a.wifi_note, downloading);
+        policy.settle(outcome, now_us(), waits);
     }
 
     // The page alone

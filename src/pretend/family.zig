@@ -29,5 +29,9 @@ pub const parts: contracts.Parts = .{
     .features = .{
         .reading_place = null,
         .notes = null,
+        .cloud_sync = null,
+        .radio = null,
+        .bluetooth = null,
+        .warmth_schedule = null,
     },
 };

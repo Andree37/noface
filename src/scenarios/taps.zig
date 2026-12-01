@@ -18,6 +18,7 @@ const places = @import("../screens/places.zig");
 const run_view = @import("../screens/reader/run_view.zig");
 const definition_ui = @import("../ui/definition.zig");
 const keyboard = @import("../ui/keyboard.zig");
+const platform = @import("../platform.zig");
 
 pub const Step = input_mod.Step;
 pub const width = style.screen_width;
@@ -89,7 +90,7 @@ pub const backspace = tap_on(keyboard.place(.backspace));
 pub const wake: Step = .{ .act = .unlock };
 /// The quick panel pulled down from the top, and its Kindle button, which leaves noface.
 pub const pull_down: Step = .{ .act = .pull };
-pub const panel_kindle = tap_on(menu_ui.place(.kindle).?);
+pub const panel_kindle = tap_on(menu_ui.place(platform.offers, .kindle).?);
 /// Series… on a book's card, held in the library: its third row, after Remove and Mark
 /// as read. Then the series lists' second row, "Not in a series", and "Library" along
 /// their top.
@@ -160,7 +161,8 @@ comptime {
     // A tap above a card of up to two rows closes it
     assert(above_sheet.act.tap.y < card.top(2));
     // The panel's Kindle button is where the scenarios tap it
-    assert(menu_ui.hit(panel_kindle.act.tap.x, panel_kindle.act.tap.y) == .kindle);
+    const kindle = panel_kindle.act.tap;
+    assert(menu_ui.hit(platform.offers, kindle.x, kindle.y) == .kindle);
     // The series lists' rows and their way back are where the scenarios tap them
     const none = not_in_a_series.act.tap;
     assert(goto_ui.hit(none.x, none.y, 0, 2).row == 1);

@@ -241,8 +241,8 @@ fn src_imports(b: *std.Build, module: *std.Build.Module, model: []const u8) void
 }
 
 /// `zig build layouts`: the whole interface laid out for every other Kindle's screen,
-/// built, with the unit tests and the scenarios run on each (where this computer runs
-/// scenarios), so none holds only on the Kindle built for.
+/// built with its launcher, with the unit tests and the scenarios run on each (where
+/// this computer runs scenarios), so none holds only on the Kindle built for.
 /// Every layout checks itself as it's built (nothing overlaps,
 /// nothing runs off the screen, every control takes a fingertip, every named place is
 /// a tap on its control: screens/places.zig), so a build that passes is a layout
@@ -272,14 +272,16 @@ fn build_layouts(b: *std.Build) *std.Build.Step {
             .root_module = module,
         });
         layouts_step.dependOn(&laid_out.step);
+        // The launcher too, which reaches the family's parts through platform.zig
+        layouts_step.dependOn(&launcher_for(b, target, model).step);
         layouts_step.dependOn(&b.addRunArtifact(unit_tests(b, b.graph.host, model)).step);
         const name = b.fmt("noface-scenarios-{s}", .{model});
         if (host_scenarios(b, name, model)) |run| layouts_step.dependOn(&run.step);
     }
     // Built and tested for every buildable model but the one built
     assert(others < all_layouts.len);
-    assert(layouts_step.dependencies.items.len >= 2 * others);
-    assert(layouts_step.dependencies.items.len <= 3 * others);
+    assert(layouts_step.dependencies.items.len >= 3 * others);
+    assert(layouts_step.dependencies.items.len <= 4 * others);
     return layouts_step;
 }
 

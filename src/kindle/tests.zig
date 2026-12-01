@@ -3,7 +3,6 @@
 test {
     _ = @import("reading_place.zig");
     _ = @import("notes.zig");
-    _ = @import("wifi_saver.zig");
     _ = @import("catalog.zig");
     _ = @import("jpegxr.zig");
     _ = @import("annotation_db.zig");

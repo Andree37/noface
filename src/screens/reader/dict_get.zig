@@ -1,4 +1,4 @@
-//! Getting a dictionary that isn't on the Kindle: asked the first time a word is held
+//! Getting a dictionary that isn't on the device: asked the first time a word is held
 //! in a book whose dictionary is missing, or from "Get dictionary" on the sheet. It
 //! downloads over Wi-Fi, showing how far it's got, and can be cancelled.
 const std = @import("std");
@@ -12,10 +12,11 @@ const display = @import("../../display.zig");
 const card = @import("../../ui/card.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const platform = @import("../../platform.zig");
-const wifi_saver = @import("../../kindle/wifi_saver.zig");
 const dict_download = @import("../../dict_download.zig");
 const os = @import("../../sys/os.zig");
 const screen = @import("../screen.zig");
+
+const wifi_saver = platform.wifi_saver;
 
 /// How long to wait for Wi-Fi to connect before giving up.
 const connect_us_max = 30 * std.time.us_per_s;
@@ -43,7 +44,7 @@ pub fn language_of(lang: hyphen.Lang) dict_download.Language {
             .size_mb = 38,
         },
     };
-    // Compressed for the download, so smaller than on the Kindle
+    // Compressed for the download, so smaller than on the device
     assert(language.download_mb > 0);
     assert(language.download_mb < language.size_mb);
     return language;
@@ -66,7 +67,8 @@ pub fn ask(
     });
     const subtitle = line_of(
         &asking.subtitle_buffer,
-        "A {d} MB download over Wi-Fi, {d} MB on the Kindle. Definitions from Wiktionary.",
+        "A {d} MB download over Wi-Fi, {d} MB on the " ++ platform.device_word ++
+            ". Definitions from Wiktionary.",
         .{ l.download_mb, l.size_mb },
     );
     assert(title.len > 0);
@@ -149,11 +151,11 @@ pub const Getting = struct {
             ),
             .noface, .off, .unknown => {},
         }
-        // The pause noface made, known by its note whatever the Kindle answered, is undone
+        // The pause noface made, known by its note whatever the device answered, is undone
         const paused = wifi_saver.marked(&a.wifi_note);
         if (paused) wifi_saver.restore(&a.wifi_note);
         g.wifi_lifted = paused;
-        // Held awake while it comes down, which can take longer than the Kindle waits
+        // Held awake while it comes down, which can take longer than the device waits
         // untouched before it locks, and a lock would end it. Running mode, the one other
         // holder, never looks a word up, so the two never overlap
         platform.power.hold_awake(true);
@@ -235,7 +237,7 @@ pub const Getting = struct {
         return .{ .push = screen.open(&g.told, &g.told_ending) };
     }
 
-    /// Done: noface's Wi-Fi pause put back, if it lifted it, and the Kindle let sleep
+    /// Done: noface's Wi-Fi pause put back, if it lifted it, and the device let sleep
     /// again, if it was held awake for the download.
     fn finish(g: *Getting, ready: bool) screen.Step(bool) {
         assert(g.phase != .starting); // Something it opened has ended

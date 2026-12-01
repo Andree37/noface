@@ -1,6 +1,6 @@
 //! When the radio goes off while a book is read: a couple of minutes in, unless the
 //! reader took charge, and not while a download is coming. Plain policy, on any device;
-//! the device's own switch is turned elsewhere (kindle/wifi_saver.zig).
+//! the device's own switch is turned elsewhere (src/wifi_saver.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -12,11 +12,15 @@ comptime {
     assert(after_us >= 60 * 1000 * 1000);
 }
 
+/// Whose airplane mode is on, if it is: noface's own pause (its note is there), which
+/// noface undoes, or the reader's, which is theirs. Unknown when the device didn't say.
+pub const Airplane = enum { off, noface, reader, unknown };
+
 /// What asking for the radio off came to.
 pub const Outcome = enum {
     paused, // Off, seen so
     asked, // Asked off just now: looked at again `Waits.check_us` later, never waited for here
-    later, // Not now (a download, Bluetooth, lipc not answering, or an ask that didn't take)
+    later, // Not now (a download, Bluetooth, no answer, or an ask that didn't take)
     never, // Airplane mode is the reader's own, or noface couldn't note that it acted
 };
 

@@ -1,13 +1,12 @@
 //! Amazon's lipc services, as the Kindle's own parts ask them (status.zig, power.zig,
-//! lights.zig): a property read or set with the lipc command line tools, given up on
-//! after one short wait, and the watchers of its events. Wireless, Bluetooth and sync
-//! are asked here too.
+//! lights.zig, radio.zig, bluetooth.zig, warmth_schedule.zig, cloud_sync.zig): a
+//! property read or set with the lipc command line tools, given up on after one short
+//! wait, and the watchers of its events.
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
-const archive = @import("archive.zig");
 
 /// Reads a property.
 pub const get_program: [*:0]const u8 = "/usr/bin/lipc-get-prop";
@@ -144,61 +143,6 @@ pub fn watch_usb_events() ?process.Child {
 /// True while USB carries a network (as Jobman's SSH does) rather than file transfer.
 pub fn usb_for_network() bool {
     return (get("com.lab126.volumd", "useUsbForNetwork", deadline()) orelse 0) == 1;
-}
-
-/// Same as the Sync button in the stock panel, with the service that lists new books
-/// started again first if it had stopped (kindle/archive.zig).
-pub fn sync_now() void {
-    archive.ensure_running();
-    const service = "com.lab126.quickactions";
-    comptime assert(std.mem.startsWith(u8, service, service_prefix));
-    const argv = [_:null]?[*:0]const u8{ set_program, "-s", service, "syncAndCheck", "1" };
-    var out: [32]u8 = undefined;
-    // Given up on as fast as every other setting, so a hung lipc can't hold the panel.
-    // Ignored: the sync runs on its own; what the command prints says nothing of it
-    _ = process.run_until(&argv, &out, deadline());
-}
-
-/// Whether a sync asked for is still under way, as the Kindle's own Sync button shows
-/// it: null when it can't be asked.
-pub fn syncing() ?bool {
-    var buffer: [8]u8 = undefined;
-    const state = get_text("com.lab126.quickactions", "getSyncState", &buffer, deadline());
-    assert(state.len <= buffer.len); // Read into `buffer`
-    if (std.mem.eql(u8, state, "0")) return false;
-    if (std.mem.eql(u8, state, "1")) return true;
-    return null;
-}
-
-pub fn set_schedule(on: bool) void {
-    set("com.lab126.powerd", "amberSchedEnable", if (on) 1 else 0);
-}
-
-pub fn set_airplane(on: bool) void {
-    set("com.lab126.cmd", "wirelessEnable", if (on) 0 else 1);
-}
-
-pub fn airplane_on() ?bool {
-    const value = get("com.lab126.cmd", "wirelessEnable", deadline()) orelse return null;
-    return value == 0;
-}
-
-pub const bluetooth_service: [*:0]const u8 = "com.lab126.btfd";
-
-/// Null when btfd can't be asked. Its state is 0 off, 1 on, 2 connected.
-pub fn bluetooth_on() ?bool {
-    const value = get(bluetooth_service, "BTstate", deadline()) orelse return null;
-    return value != 0;
-}
-
-/// The Bluetooth daemon takes "<on>:<mode>". Mode 2 is the user's own switch, which
-/// it remembers across reboots; mode 1 belongs to VoiceView, and other modes are refused.
-pub fn set_bluetooth(on: bool) void {
-    const value: [*:0]const u8 = if (on) "1:2" else "0:2";
-    const argv = [_:null]?[*:0]const u8{ set_program, "-s", bluetooth_service, "BTenable", value };
-    var buffer: [32]u8 = undefined;
-    // Ignored: whether it took is read back with `bluetooth_on`, as the panel does
-    _ = process.run_until(&argv, &buffer, deadline());
 }
 
 test "tool output parses" {

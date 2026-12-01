@@ -10,7 +10,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const annotation_db = @import("annotation_db.zig");
 const annotations = @import("annotations.zig");
-const lipc = @import("lipc.zig");
+const cloud_sync = @import("cloud_sync.zig");
 const safe = @import("safe.zig");
 const os = @import("../sys/os.zig");
 const dry_run = @import("../sys/dry_run.zig");
@@ -141,7 +141,7 @@ const book_start = 0;
 
 /// Asks the Kindle to send what was queued: once, as a book closes.
 pub fn send() void {
-    lipc.sync_now();
+    cloud_sync.sync_now();
 }
 
 /// Amazon's position for `at`, or for the start of the nearest paragraph before it that

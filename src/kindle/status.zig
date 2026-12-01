@@ -9,6 +9,7 @@ const process = @import("../sys/process.zig");
 const power_supply = @import("../sys/power_supply.zig");
 const quick_model = @import("../model/quick.zig");
 const lipc = @import("lipc.zig");
+const bluetooth = @import("bluetooth.zig");
 
 /// As long as a reading waits for its answer, in µs: what a setting is given to take.
 pub const answer_us: u64 = lipc.answer_us;
@@ -244,7 +245,7 @@ pub const readings = [_]Reading{
     },
     // 0 off, 1 on, 2 connected
     .{
-        .argv = &.{ lipc.get_program, lipc.bluetooth_service, "BTstate" },
+        .argv = &.{ lipc.get_program, bluetooth.service, "BTstate" },
         .healthy = "0",
         .apply = flag("bluetooth", .not_zero),
     },

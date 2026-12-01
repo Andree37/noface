@@ -37,14 +37,13 @@ pub const family_importers = [_][]const u8{
 /// Every other file that still reaches src/kindle/: only ever shortened.
 /// The most `kindle_importers_left` may list: lowered as files move behind the seam,
 /// never raised, so the list can't grow by a name added beside a new import.
-const kindle_importers_most = 13;
+const kindle_importers_most = 8;
 
 comptime {
     assert(kindle_importers_left.len <= kindle_importers_most);
 }
 
 pub const kindle_importers_left = [_][]const u8{
-    "app.zig",
     "launch.zig",
     "library/builder.zig",
     "main.zig",
@@ -52,11 +51,7 @@ pub const kindle_importers_left = [_][]const u8{
     "screens/book_actions.zig",
     "screens/books.zig",
     "screens/library.zig",
-    "screens/panel.zig",
-    "screens/reader.zig",
     "screens/reader/controls.zig",
-    "screens/reader/dict_get.zig",
-    "setup.zig",
 };
 
 /// The files that may name a family (model/families.zig): the selector, the scenarios'

@@ -24,6 +24,7 @@ const run_view = @import("reader/run_view.zig");
 const back_button = @import("reader/back_button.zig");
 const more = @import("reader/more.zig");
 const picture = @import("reader/picture.zig");
+const platform = @import("../platform.zig");
 
 pub const Point = style.Point;
 pub const Place = struct { name: []const u8, point: Point };
@@ -129,9 +130,9 @@ pub const all = places: {
         if (o == .unread) continue; // Where Finished is, for a finished book
         list = list ++ .{Place{ .name = "more." ++ @tagName(o), .point = more.place(o) }};
     }
-    // Every control the panel has, as its `place` says
+    // Every control the panel has, as its `place` says, for what the family offers
     for (std.enums.values(menu.Hit)) |h| {
-        const point = menu.place(h) orelse continue;
+        const point = menu.place(platform.offers, h) orelse continue;
         list = list ++ .{Place{ .name = "panel." ++ @tagName(h), .point = point }};
     }
     for (std.enums.values(goto.Tab)) |t| {

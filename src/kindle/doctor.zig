@@ -9,7 +9,8 @@ const power_supply = @import("../sys/power_supply.zig");
 const fb = @import("../epd/fb.zig");
 const paths = @import("paths.zig");
 const device = @import("../model/device.zig");
-const lipc = @import("lipc.zig");
+const radio = @import("radio.zig");
+const bluetooth = @import("bluetooth.zig");
 const linux = @import("../sys/calls.zig");
 
 fn read_trim(path: [*:0]const u8, buffer: []u8) []const u8 {
@@ -134,10 +135,10 @@ pub fn report(fd: i32, accepts: *const fn ([]const u8) bool) bool {
         report_line(fd, &line_buffer, "battery:      not found", .{});
     }
 
-    const services = if (lipc.airplane_on() != null) "answer" else "don't answer";
+    const services = if (radio.off() != null) "answer" else "don't answer";
     report_line(fd, &line_buffer, "system:       Kindle services {s} (lipc)", .{services});
-    const bluetooth = if (lipc.bluetooth_on() != null) "yes" else "no";
-    report_line(fd, &line_buffer, "bluetooth:    {s}", .{bluetooth});
+    const answers = if (bluetooth.on() != null) "yes" else "no";
+    report_line(fd, &line_buffer, "bluetooth:    {s}", .{answers});
 
     const ok = driver_ok and size_ok and found.touch != null;
     report_line(fd, &line_buffer, "", .{});

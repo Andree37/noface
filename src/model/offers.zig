@@ -13,6 +13,14 @@ pub const Feature = enum {
     reading_place,
     /// Highlights and bookmarks kept by the device's own software, and sent by it.
     notes,
+    /// The device's own sync of its books and places with its maker's service.
+    cloud_sync,
+    /// A switch for the wireless radio: airplane mode.
+    radio,
+    /// A switch for Bluetooth.
+    bluetooth,
+    /// The front light's warmth following a schedule the device keeps.
+    warmth_schedule,
 };
 
 /// What the family offers: its features, and what the device is called.

@@ -9,6 +9,7 @@ const book_model = @import("../../model/book.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const app = @import("../../app.zig");
 const display = @import("../../display.zig");
+const platform = @import("../../platform.zig");
 const sess = @import("session.zig");
 const dict_get = @import("dict_get.zig");
 const screen = @import("../screen.zig");
@@ -34,7 +35,7 @@ const Sheet = struct {
         const a = sh.a;
         assert(sh.page_copy.len == a.display.screen.pixels.len);
         @memcpy(a.display.screen.pixels, sh.page_copy); // Not over a card that was just answered
-        try definition.render(a.ui, a.display.on_screen(), sh.found);
+        try definition.render(platform.offers, a.ui, a.display.on_screen(), sh.found);
         try a.display.show_band(0, a.display.screen.height);
     }
 

@@ -324,17 +324,22 @@ every contract is written for two families and every stand-in is used.
   typeface for missing characters are, if it has them; `font_files.zig` offers
   them), `status` (what the status bar and quick panel show, read at once), `power`
   (whether the device is awake, asked by the app and the launcher's watchdog alike,
-  and keeping it so), `lights` (the front light and its warmth), `device_word`, `family_tests`, and one line per feature (`reading_place`,
-  `notes`). It is the only place a feature's `null` is looked at: `feature_of` holds
+  and keeping it so), `lights` (the front light and its warmth), `device_word`,
+  `family_tests`, one line per feature (`reading_place`, `notes`, `cloud_sync`,
+  `radio`, `bluetooth`, `warmth_schedule`), and `wifi_saver`. It is the only place a feature's `null` is looked at: `feature_of` holds
   each feature's stand-in in `platform/absent/` and its line in the table below, and
   a feature is resolved to the family's module or that stand-in. The app calls every verb with no condition. A
   stand-in answers neutrally (null, false, nothing done) when a generic flow, saved
   state or a setting can reach the verb, and may panic only for a verb whose every
   caller is a control shown only when the feature is offered, or one taking a book
   as the feature names it, which its stand-in never makes.
-- `platform.offers` is what the screens may show: each feature the family declares,
-  and its `device_word`. It is known at compile time, and the screens pass it to the
-  ui tables that filter by it; nothing else may depend on a feature. None but
+- `platform.offers` is what the screens may show: each feature the family declares
+  (one a model can't use, as the warmth's schedule on a model without warmth, left
+  out by its profile), and its `device_word`. It is known at compile time, and the
+  screens pass it to the ui tables that filter by it (the quick panel's tiles and
+  switches, `ui/menu.zig`, each with the feature it `needs`); nothing else may depend
+  on a feature. A scenario says the features it `needs`, and runs only where they are
+  all offered. None but
   `platform.zig` asks what a family's module has (`@hasDecl` or `@hasField` of
   `platform` or a name for it, read token by token by `tools/check/boundaries.zig`).
 - Each part keeps a contract (`platform/contracts.zig`): every declaration it names,
@@ -348,7 +353,9 @@ every contract is written for two families and every stand-in is used.
   free, input fallbacks, lights, its own typefaces), a member of a family's table, or
   a feature it declares, never an `if`.
 - Each family's folder has one boundary rule, made from
-  `tools/check/family_reach.zig` `device_family_folders`, and its own list of unit
+  `tools/check/family_reach.zig` `device_family_folders` (for now it may also import
+  `src/wifi_saver.zig`, which the Kindle's stock-screen restore runs, until that
+  restore moves to the launcher), and its own list of unit
   tests, `src/<family>/tests.zig`, run through `platform.family_tests` on its layouts
   alone. `src/tests.zig` lists the tests every layout runs.
 - `tools/check/family_reach.zig` lists, exactly, the files outside the families'
@@ -379,6 +386,10 @@ family, never shipped.
 |---|---|---|---|---|---|
 | reading_place | Reading places kept and synced by the device's own software | `ReadingPlace` | `src/platform/absent/reading_place.zig` | yes | none |
 | notes | Highlights and bookmarks kept and sent by the device's own software | `Notes` | `src/platform/absent/notes.zig` | yes | none |
+| cloud_sync | The device's own sync, from the quick panel's Sync tile | `CloudSync` | `src/platform/absent/cloud_sync.zig` | yes | none |
+| radio | Airplane mode, its tiles, and Wi-Fi off while reading | `Radio` | `src/platform/absent/radio.zig` | yes | none |
+| bluetooth | Bluetooth's tile | `Bluetooth` | `src/platform/absent/bluetooth.zig` | yes | none |
+| warmth_schedule | The warmth's schedule switch, on a model with warmth | `WarmthSchedule` | `src/platform/absent/warmth_schedule.zig` | yes | none |
 
 On the Kindle, `reading_place` is `src/kindle/reading_place.zig`: places kept in the
 annotation database, synced with Amazon's Kindle apps. `notes` is
@@ -386,7 +397,17 @@ annotation database, synced with Amazon's Kindle apps. `notes` is
 the same database, sent by Amazon's sync. A book the family's notes name none of (on
 the Kindle, an EPUB copied over the cable; on a family without `notes`, every book)
 keeps its notes in noface's own file beside its state
-(`screens/reader/note_store.zig`).
+(`screens/reader/note_store.zig`). `cloud_sync` is `src/kindle/cloud_sync.zig`, the
+stock Sync, which the Kindle's places and notes are sent by too; `radio` is
+`src/kindle/radio.zig`, airplane mode, which cuts Bluetooth (`cuts_bluetooth`, so the
+family must have `bluetooth`, `src/kindle/bluetooth.zig`); `warmth_schedule` is
+`src/kindle/warmth_schedule.zig`, powerd's schedule, offered only on a model whose
+profile has warmth.
+
+Wi-Fi off while reading (`src/wifi_saver.zig` `Saver`) is made by `platform.zig` over
+the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a
+radio has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note
+is `sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio.
 
 ### Adding a family
 
@@ -413,7 +434,8 @@ family together.
 4. Add its arm to `platform.zig` `feature_of`, with its line for the table, and its
    export.
 5. Add any assert on what it depends on.
-6. If it has a control, add it to its ui table, shown only when offered.
+6. If it has a control, add it to its ui table with the feature it `needs`, shown only
+   when offered, and give the scenarios that use it their `needs`.
 7. Write it, or `null`, in every family's `family.zig`.
 8. Paste the table the test prints.
 - `device/`: what's installed on the Kindle besides the programs: KPM's `launch.sh`

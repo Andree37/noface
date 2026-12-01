@@ -12,6 +12,7 @@ const pgm = @import("../base/pgm.zig");
 const library_ui = @import("../ui/library.zig");
 const app = @import("../app.zig");
 const platform = @import("../platform.zig");
+const offers_model = @import("../model/offers.zig");
 const touch_zones = @import("../input/touch.zig");
 const input_mod = @import("../input/input.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
@@ -1157,7 +1158,29 @@ pub fn same_place(a: state.State, b: state.State) bool {
     return a.para == b.para and a.byte == b.byte;
 }
 
-pub const Scenario = struct { name: []const u8, run: *const fn () anyerror!void };
+/// A scenario: its name, what it plays, and the features it needs of the device family
+/// (model/offers.zig), run only where the family offers them all (`runnable`).
+pub const Scenario = struct {
+    name: []const u8,
+    run: *const fn () anyerror!void,
+    needs: std.EnumSet(offers_model.Feature) = .empty,
+};
+
+/// Those of `all` whose needs the family built offers, in their order.
+pub fn runnable(comptime all: []const Scenario) []const Scenario {
+    comptime {
+        @setEvalBranchQuota(20_000);
+        assert(all.len > 0);
+        var kept: []const Scenario = &.{};
+        for (all) |s| {
+            if (platform.offers.has.supersetOf(s.needs)) kept = kept ++ .{s};
+        }
+        assert(kept.len <= all.len);
+        for (kept) |s| assert(s.needs.subsetOf(platform.offers.has));
+        const frozen = kept[0..kept.len].*;
+        return &frozen;
+    }
+}
 
 /// Whether two of the pages shown are next to each other in the book.
 pub fn adjacent_pages(shown: [3]?Shown) bool {

@@ -9,7 +9,7 @@ const aa = @import("../ui/aa.zig");
 const paths = @import("../sys/paths.zig");
 const setup = @import("../setup.zig");
 const harness = @import("harness.zig");
-const Kindle = harness.Kindle;
+const World = harness.World;
 const ReadBefore = harness.ReadBefore;
 const Scenario = harness.Scenario;
 const app_memory = harness.app_memory;
@@ -152,7 +152,7 @@ pub const all = [_]Scenario{
                 // Past the highlights, all in the first few pages on the smallest screen,
                 // so the toolbar's tap at the top of the page reaches no highlighted word
                 const turns: [8]Step = @splat(swipe(1));
-                const kindle: Kindle = .{ .notes_before = notes };
+                const kindle: World = .{ .notes_before = notes };
                 // Go To's notes listed with them
                 const listed_steps = turns ++ .{ top, tool(.goto) };
                 const listed = try play_on(kindle, &listed_steps);
@@ -201,7 +201,7 @@ pub const all = [_]Scenario{
         .name = "a reading journal that's there but can't be read is never written over",
         .run = struct {
             fn run() !void {
-                const unreadable: Kindle = .{ .unreadable = &.{paths.data.journal} };
+                const unreadable: World = .{ .unreadable = &.{paths.data.journal} };
                 const r = try play_on(unreadable, &.{ wait(60_000), forward });
                 try expect(r.unreadable_kept, "the journal was written over");
                 try expect(r.saved.seconds > 0, "the reading wasn't saved");
@@ -231,7 +231,7 @@ pub const all = [_]Scenario{
                 const a_word = try word_held(.{ .dictionary = true }, &.{});
                 const define = [_]Step{ a_word, lift };
                 // No room left in the app's budget: Define's copy of the page can't be made
-                const starved: Kindle = .{ .dictionary = true, .app_bytes_spare = 0 };
+                const starved: World = .{ .dictionary = true, .app_bytes_spare = 0 };
                 const app_before = (try app_memory()).live;
                 const broken = play_on(starved, &define);
                 // Everything the stopped book held of the app's memory given back

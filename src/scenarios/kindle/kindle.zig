@@ -6,10 +6,10 @@ const menu_ui = @import("../../ui/menu.zig");
 const harness = @import("../harness.zig");
 const Scenario = harness.Scenario;
 const expect = harness.expect;
-const levels_set = harness.levels_set;
+const levels_set = @import("../../testing/fake_kindle.zig").FakeKindle.light_levels_set;
 const play = harness.play;
 const play_on = harness.play_on;
-const Kindle = harness.Kindle;
+const World = harness.World;
 const same_place = harness.same_place;
 const taps = @import("../taps.zig");
 const Step = taps.Step;
@@ -19,6 +19,14 @@ const panel_kindle = taps.panel_kindle;
 const pull_down = taps.pull_down;
 const tap_on = taps.tap_on;
 const wait = taps.wait;
+
+/// The radio off, as in airplane mode.
+const radio_off: World.Device = .{ .radio = .{ .off = true } };
+/// The radio unanswered for a while once switched, as it can be going down.
+const radio_slow: World.Device = .{ .radio = .{ .slow = true } };
+const bluetooth_on: World.Device = .{ .bluetooth = .{ .on = true } };
+/// The job a sync needs stopped, as after the device restarted it.
+const sync_stopped: World.Device = .{ .cloud_sync = .{ .stopped = true } };
 
 pub const all = [_]Scenario{
     .{
@@ -30,12 +38,12 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const sync = [_]Step{ pull_down, wait(100), tap_on(menu_ui.place(.sync).?) };
                 const alloc = arena.allocator();
-                const stopped: Kindle = .{ .archive_stopped = true, .sets_into = alloc };
+                const stopped: World = .{ .device = sync_stopped, .sets_into = alloc };
                 const restarted = try play_on(stopped, &sync);
-                try expect(restarted.archive_started, "archive wasn't started again");
-                try expect(restarted.sets.len > 0, "no sync was asked for");
+                try expect(restarted.seen.cloud_sync.restarted, "archive wasn't started again");
+                try expect(restarted.seen.sets.len > 0, "no sync was asked for");
                 const running = try play_on(.{}, &sync);
-                try expect(!running.archive_started, "archive was started though it ran");
+                try expect(!running.seen.cloud_sync.restarted, "archive was started though it ran");
             }
         }.run,
     },
@@ -51,8 +59,8 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const r = try play(&.{ wait(150_000), forward });
-                try expect(r.airplane_asked_on, "airplane mode wasn't turned on");
-                try expect(!r.airplane_at_end, "Wi-Fi wasn't put back");
+                try expect(r.seen.radio.asked_off, "airplane mode wasn't turned on");
+                try expect(!r.seen.radio.off_at_end, "Wi-Fi wasn't put back");
                 try expect(!r.wifi_note_left, "the note was left behind");
             }
         }.run,
@@ -61,9 +69,9 @@ pub const all = [_]Scenario{
         .name = "Wi-Fi comes back even when the Kindle was slow to say it went off",
         .run = struct {
             fn run() !void {
-                const r = try play_on(.{ .radio_slow = true }, &.{ wait(150_000), forward });
-                try expect(r.airplane_asked_on, "airplane mode wasn't turned on");
-                try expect(!r.airplane_at_end, "Wi-Fi was left off");
+                const r = try play_on(.{ .device = radio_slow }, &.{ wait(150_000), forward });
+                try expect(r.seen.radio.asked_off, "airplane mode wasn't turned on");
+                try expect(!r.seen.radio.off_at_end, "Wi-Fi was left off");
                 // The note may stay, as Wi-Fi coming back went unconfirmed too: the
                 // launcher or the next start checks again, so it's kept until Wi-Fi is seen on
             }
@@ -72,20 +80,20 @@ pub const all = [_]Scenario{
     .{ .name = "a quick look into a book leaves Wi-Fi alone", .run = struct {
         fn run() !void {
             const r = try play(&.{ wait(60_000), forward });
-            try expect(!r.airplane_asked_on, "airplane mode was turned on");
+            try expect(!r.seen.radio.asked_off, "airplane mode was turned on");
         }
     }.run },
     .{ .name = "airplane mode the reader turned on stays on", .run = struct {
         fn run() !void {
-            const r = try play_on(.{ .airplane = true }, &.{ wait(150_000), forward });
-            try expect(r.airplane_at_end, "noface turned the reader's airplane mode off");
+            const r = try play_on(.{ .device = radio_off }, &.{ wait(150_000), forward });
+            try expect(r.seen.radio.off_at_end, "noface turned the reader's airplane mode off");
             try expect(!r.wifi_note_left, "noface claimed the reader's airplane mode");
         }
     }.run },
     .{ .name = "with Bluetooth on, Wi-Fi is left alone", .run = struct {
         fn run() !void {
-            const r = try play_on(.{ .bluetooth = true }, &.{ wait(150_000), forward });
-            try expect(!r.airplane_asked_on, "airplane mode could cut Bluetooth off");
+            const r = try play_on(.{ .device = bluetooth_on }, &.{ wait(150_000), forward });
+            try expect(!r.seen.radio.asked_off, "airplane mode could cut Bluetooth off");
         }
     }.run },
     .{
@@ -103,7 +111,7 @@ pub const all = [_]Scenario{
                     .{ "currentAmberLevel", menu_ui.warmth_row },
                 };
                 for (rows) |row| {
-                    const levels = try levels_set(arena.allocator(), r.sets, row[0]);
+                    const levels = try levels_set(arena.allocator(), r.seen.sets, row[0]);
                     try expect(levels.len > 0, "a slider set no level");
                     try expect(levels[levels.len - 1] == row[1].max, "a drag stopped short");
                 }
@@ -125,7 +133,7 @@ pub const all = [_]Scenario{
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 // In airplane mode, as noface leaves it a while into a book
-                const kindle: Kindle = .{ .airplane = true, .sets_into = arena.allocator() };
+                const kindle: World = .{ .device = radio_off, .sets_into = arena.allocator() };
                 const r = try play_on(kindle, &.{
                     pull_down,
                     wait(100), // Seen, and its status read, before a finger reaches it
@@ -135,13 +143,13 @@ pub const all = [_]Scenario{
                     forward,
                 });
                 var turned_on = false;
-                for (r.sets) |set| {
+                for (r.seen.sets) |set| {
                     // Only noface's own screens: the Kindle's settings never asked for
                     try expect(std.mem.indexOf(u8, set, "appmgrd") == null, "noface left");
                     if (std.mem.eql(u8, set, "com.lab126.cmd wirelessEnable 1")) turned_on = true;
                 }
                 try expect(turned_on, "the Wi-Fi tile didn't turn the radio on");
-                try expect(!r.airplane_at_end, "Wi-Fi was turned off again while reading");
+                try expect(!r.seen.radio.off_at_end, "Wi-Fi was turned off again while reading");
                 try expect(!r.wifi_note_left, "noface took the reader's choice for its own");
             }
         }.run,
@@ -155,13 +163,14 @@ pub const all = [_]Scenario{
                 const paused = [_]Step{ wait(150_000), forward, pull_down, wait(100) };
                 const later = [_]Step{ tap_on(menu_ui.place(.close).?), wait(150_000), forward };
                 const back_on = try play(&(paused ++ .{tap_on(menu_ui.place(.wifi).?)} ++ later));
-                try expect(back_on.airplane_asked_on, "noface didn't pause Wi-Fi to begin with");
-                try expect(!back_on.airplane_at_end, "Wi-Fi didn't come back on, or didn't stay");
+                try expect(back_on.seen.radio.asked_off, "noface didn't pause Wi-Fi to begin with");
+                const off = back_on.seen.radio.off_at_end;
+                try expect(!off, "Wi-Fi didn't come back on, or didn't stay");
                 try expect(!back_on.wifi_note_left, "noface still counts it as its own pause");
                 // Airplane mode, shown off while paused: tapped, it's on, and the reader's
                 const plane_tapped = paused ++ .{tap_on(menu_ui.place(.airplane).?)} ++ later;
                 const kept_off = try play(&plane_tapped);
-                try expect(kept_off.airplane_at_end, "the airplane tile turned the radio on");
+                try expect(kept_off.seen.radio.off_at_end, "the airplane tile turned the radio on");
                 try expect(!kept_off.wifi_note_left, "noface would turn the reader's airplane " ++
                     "mode off on leaving the book");
             }
@@ -173,12 +182,12 @@ pub const all = [_]Scenario{
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
-                const kindle: Kindle = .{ .bluetooth = true, .sets_into = arena.allocator() };
+                const kindle: World = .{ .device = bluetooth_on, .sets_into = arena.allocator() };
                 const wifi = tap_on(menu_ui.place(.wifi).?);
                 const once = try play_on(kindle, &.{ pull_down, wait(100), wifi });
-                try expect(!once.airplane_asked_on, "the radio went off without a warning");
+                try expect(!once.seen.radio.asked_off, "the radio went off without a warning");
                 const twice = try play_on(kindle, &.{ pull_down, wait(100), wifi, wifi });
-                try expect(twice.airplane_asked_on, "the second tap didn't turn the radio off");
+                try expect(twice.seen.radio.asked_off, "the second tap didn't turn the radio off");
             }
         }.run,
     },
@@ -210,7 +219,7 @@ pub const all = [_]Scenario{
                 });
                 // Brightness and warmth a step up, then back down, each
                 for ([_][]const u8{ "flIntensity", "currentAmberLevel" }) |level| {
-                    const steps = try levels_set(arena.allocator(), r.sets, level);
+                    const steps = try levels_set(arena.allocator(), r.seen.sets, level);
                     try expect(steps.len == 2, "a level wasn't stepped twice");
                     try expect(steps[0] > steps[1], "a level didn't step up, then down");
                 }
@@ -224,7 +233,7 @@ pub const all = [_]Scenario{
                     "com.lab126.quickactions syncAndCheck 1",
                 };
                 var at: u32 = 0;
-                for (r.sets) |set| {
+                for (r.seen.sets) |set| {
                     if (at < asked.len and std.mem.eql(u8, set, asked[at])) at += 1;
                 }
                 try expect(at == asked.len, "a control didn't ask the Kindle, or not in turn");

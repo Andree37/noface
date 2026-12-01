@@ -11,7 +11,7 @@ const state = @import("../sys/state.zig");
 const highlights = @import("../model/highlights.zig");
 const menu = @import("../ui/menu.zig");
 const selection = @import("../ui/selection.zig");
-const lipc = @import("../kindle/lipc.zig");
+const platform = @import("../platform.zig");
 const hyphen = @import("../layout/hyphen.zig");
 const define = @import("reader/define.zig");
 const aa = @import("../ui/aa.zig");
@@ -652,7 +652,7 @@ pub const Reader = struct {
     fn read_status(r: *Reader) !void {
         assert(r.status_due());
         r.status_stale = false;
-        const fresh = lipc.read(r.a.quick);
+        const fresh = platform.status.read(r.a.quick);
         if (fresh.same(&r.a.quick)) return;
         r.a.quick = fresh;
         try r.draw_toolbar(false);

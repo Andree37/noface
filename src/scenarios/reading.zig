@@ -9,7 +9,7 @@ const goto_ui = @import("../ui/goto.zig");
 const back_button_ui = @import("../screens/reader/back_button.zig");
 const more = @import("../screens/reader/more.zig");
 const harness = @import("harness.zig");
-const Kindle = harness.Kindle;
+const World = harness.World;
 const Scenario = harness.Scenario;
 const adjacent_pages = harness.adjacent_pages;
 const breaks_digest = harness.breaks_digest;
@@ -243,7 +243,7 @@ pub const all = [_]Scenario{
                 const back_button = tap_on(back_button_ui.place(height));
                 const home = tool(.home);
                 const hero = tap_in(library_ui.hero_rect(width));
-                const library: Kindle = .{ .library = true, .read_before = .{} };
+                const library: World = .{ .library = true, .read_before = .{} };
                 const kept_on = try play_on(library, &.{
                     hero, wait(2_000), forward, forward, forward, top, home,
                 });

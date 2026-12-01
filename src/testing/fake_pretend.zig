@@ -4,21 +4,24 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const process = @import("../sys/process.zig");
+const world = @import("world.zig");
 
 pub const FakePretend = struct {
     alloc: std.mem.Allocator,
     /// Every command asked of it, a line each, its arguments as given.
-    calls: std.ArrayList(u8) = .empty,
+    transcript: std.ArrayList(u8) = .empty,
+    /// The scenario's folder, as it appears in arguments: written `$RUN` in `transcript`.
+    run_dir: []const u8 = "",
     /// More was asked than `calls_bytes_max` holds: the scenario fails, rather than
     /// compare a transcript cut short.
     calls_overflow: bool = false,
 
     /// The most a scenario's transcript holds, all its runs together.
-    pub const calls_bytes_max = 4 << 20;
+    pub const calls_bytes_max: u32 = 4 << 20;
 
-    pub fn init(alloc: std.mem.Allocator) !FakePretend {
+    pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!FakePretend {
         const p: FakePretend = .{ .alloc = alloc };
-        assert(p.calls.items.len == 0);
+        assert(p.transcript.items.len == 0);
         assert(!p.calls_overflow);
         return p;
     }
@@ -42,37 +45,84 @@ pub const FakePretend = struct {
         process.fake = null;
     }
 
+    /// Its own software has none of the features the world starts (src/pretend/family.zig
+    /// declares none), so only the folder is kept: written `$RUN` in the transcript.
+    pub fn start(
+        p: *FakePretend,
+        device: *const world.Device,
+        run_dir: []const u8,
+    ) error{OutOfMemory}!void {
+        assert(p.transcript.items.len == 0); // Nothing asked of it yet
+        assert(run_dir.len > 0);
+        _ = device;
+        p.run_dir = run_dir;
+    }
+
+    /// Every command asked of it, or null once more was asked than a transcript holds.
+    pub fn calls(p: *const FakePretend) ?[]const u8 {
+        assert(p.transcript.items.len <= calls_bytes_max);
+        if (p.calls_overflow) return null;
+        return p.transcript.items;
+    }
+
+    /// Nothing of any feature: it has none.
+    pub fn seen(p: *const FakePretend) world.Seen {
+        assert(p.transcript.items.len <= calls_bytes_max);
+        return .{};
+    }
+
     /// Never held awake: it has no way to be asked.
     pub fn held_awake(p: *const FakePretend) bool {
-        assert(p.calls.items.len <= calls_bytes_max);
-        assert(p.calls.capacity >= p.calls.items.len);
+        assert(p.transcript.items.len <= calls_bytes_max);
+        assert(p.transcript.capacity >= p.transcript.items.len);
         return false;
     }
 
-    /// Adds `argv` to the transcript as a line.
+    /// Adds `argv` to the transcript as a line, the scenario's folder written `$RUN`.
     fn record(p: *FakePretend, argv: []const []const u8) void {
         assert(argv.len > 0);
-        assert(p.calls.items.len <= calls_bytes_max);
+        assert(p.transcript.items.len <= calls_bytes_max);
         if (p.calls_overflow) return;
         var bytes: u64 = 1; // The line's end
         for (argv) |argument| bytes += argument.len + 1;
-        if (p.calls.items.len + bytes > calls_bytes_max) {
+        if (p.transcript.items.len + bytes > calls_bytes_max) {
             p.calls_overflow = true;
             return;
         }
         for (argv, 0..) |argument, i| {
             if (i > 0) p.append(" ");
-            p.append(argument);
+            p.append_argument(argument);
         }
         p.append("\n");
     }
 
+    /// `argument`, the scenario's folder in it written `$RUN`: never longer than given,
+    /// as the folder's name is longer than that.
+    fn append_argument(p: *FakePretend, argument: []const u8) void {
+        assert(p.run_dir.len == 0 or p.run_dir.len > run_mark.len);
+        const before = p.transcript.items.len;
+        var rest = argument;
+        // Bounded: each pass takes at least the folder's length, or ends
+        for (0..argument.len + 1) |_| {
+            const at = if (p.run_dir.len > 0) std.mem.indexOf(u8, rest, p.run_dir) else null;
+            const found = at orelse break;
+            p.append(rest[0..found]);
+            p.append(run_mark);
+            rest = rest[found + p.run_dir.len ..];
+        }
+        p.append(rest);
+        assert(p.calls_overflow or p.transcript.items.len - before <= argument.len);
+    }
+
+    /// The scenario's folder, as the transcript writes it.
+    const run_mark = "$RUN";
+
     fn append(p: *FakePretend, bytes: []const u8) void {
-        assert(p.calls.items.len + bytes.len <= calls_bytes_max);
-        p.calls.appendSlice(p.alloc, bytes) catch {
+        assert(p.transcript.items.len + bytes.len <= calls_bytes_max);
+        p.transcript.appendSlice(p.alloc, bytes) catch {
             p.calls_overflow = true;
         };
-        assert(p.calls_overflow or p.calls.items.len <= calls_bytes_max);
+        assert(p.calls_overflow or p.transcript.items.len <= calls_bytes_max);
     }
 
     /// Every command is recorded, and answered with nothing.
@@ -117,6 +167,6 @@ test "the pretend reader answers nothing and records every command" {
     const fake = process.fake.?;
     try std.testing.expectEqual(@as(?u32, null), fake.answer(fake.ctx, &.{ "ctl", "on" }, &out));
     fake.spawned(fake.ctx, &.{"watch"});
-    try std.testing.expectEqualStrings("ctl on\nwatch\n", p.calls.items);
+    try std.testing.expectEqualStrings("ctl on\nwatch\n", p.transcript.items);
     try std.testing.expect(!p.held_awake());
 }

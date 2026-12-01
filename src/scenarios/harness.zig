@@ -1,6 +1,6 @@
-//! What runs a scenario: a pretend Kindle in a folder of its own, the real app on a
-//! screen in memory, the steps played on a clock it moves itself, and what came of
-//! them, read back for the checks.
+//! What runs a scenario: the family's fake device (scenarios/family.zig `Fake`) in a
+//! folder of its own, the real app on a screen in memory, the steps played on a clock
+//! it moves itself, and what came of them, read back for the checks.
 const std = @import("std");
 const layout = @import("layout");
 const assert = std.debug.assert;
@@ -24,12 +24,12 @@ const user_data = @import("../user_data.zig");
 const page_store = @import("../screens/reader/page_store.zig");
 const os = @import("../sys/os.zig");
 const reader = @import("../screens/reader.zig");
-const lipc = @import("../kindle/lipc.zig");
 const library_screen = @import("../screens/library.zig");
 const style = @import("../ui/style.zig");
 const toolbar = @import("../ui/toolbar.zig");
 const dictionary = @import("../model/dictionary.zig");
-const FakeKindle = @import("../testing/fake_kindle.zig").FakeKindle;
+const Fake = @import("family.zig").Fake;
+const world_model = @import("../testing/world.zig");
 const setup = @import("../setup.zig");
 const linux = @import("../sys/calls.zig");
 const book_model = @import("../model/book.zig");
@@ -86,8 +86,6 @@ pub const TestBook = enum {
 pub const Outcome = struct {
     saved: state.State,
     updates: u32,
-    airplane_asked_on: bool, // Whether noface asked for airplane mode at some point
-    airplane_at_end: bool, // The Kindle's airplane mode when it was over
     wifi_note_left: bool, // Whether noface's "I turned Wi-Fi off" note is still there
     looked_up: bool, // The dictionary was opened for a word
     offers_dictionary: bool, // Still asks to download a missing dictionary
@@ -113,21 +111,16 @@ pub const Outcome = struct {
     book_last: u64,
     saved_speed_pages: u32, // Pages the speed saved in its file has counted
     app_peak: u64, // The most of the app's region in use at once, this run or before
-    shown: [3]?Shown, // As `Kindle.pages_into` asks: the pages buffered at the end
+    shown: [3]?Shown, // As `World.pages_into` asks: the pages buffered at the end
     running_pace: ?f64, // Running's pace, once it has one
     awake_at_end: bool, // The Kindle held awake as the steps ran out, before noface stopped
     speed_pages: u32, // Pages the reader's speed in the hand has counted
     /// Where the app last placed what moves with the page, by `placed.What`: a note's
     /// mark, a picture, a highlight's Delete bubble.
     placed: [placed_kinds]?style.Point,
-    /// Every "service property value" noface set on the Kindle, in order, as
-    /// `Kindle.sets_into` asks; none otherwise.
-    sets: []const []const u8,
-    /// Writes queued in the device's annotation database: a place kept outside noface,
-    /// or a note.
-    annotation_writes: u32,
-    archive_started: bool, // noface started the Kindle's `archive` job, found stopped
-    downloads_asked: u32, // Books asked of the store to download
+    /// What the fake device saw noface do, by feature; its `sets` copied as
+    /// `World.sets_into` asks, none otherwise.
+    seen: World.Seen,
     settings: settings_model.Settings, // In use at the end
     saved_settings: settings_model.Settings, // As the settings file has them
 };
@@ -145,18 +138,22 @@ pub const Shown = struct { page: u32, words: []const book_model.Word };
 pub const books_max = @max(shelf_books, 1 + library_ui.grid_size(true) + 1);
 pub const shelf_books = 6;
 
-/// How the pretend Kindle starts, and where a scenario begins.
-pub const Kindle = struct {
-    airplane: bool = false,
-    bluetooth: bool = false,
+/// Where a scenario begins: the app's folder and books, and how the fake device starts.
+pub const World = struct {
+    /// How the device's own software starts, by feature (testing/world.zig).
+    pub const Device = world_model.Device;
+    /// What it saw noface do, by feature.
+    pub const Seen = world_model.Seen;
+
+    device: Device = .{},
     dictionary: bool = false,
     /// The books in the documents folder, all the scenario book under these names. A
     /// scenario that starts in a book opens the first.
     books: []const []const u8 = &.{"book.epub"},
     /// What each of them is.
     book: TestBook = .scenario,
-    /// Keeps every "service property value" noface set on the Kindle, in this memory,
-    /// for the outcome's `sets`.
+    /// Keeps every setting noface changed on the device, in this memory, for the
+    /// outcome's `seen.sets`.
     sets_into: ?std.mem.Allocator = null,
     /// Starts in the library instead of the first book.
     library: bool = false,
@@ -187,10 +184,8 @@ pub const Kindle = struct {
     /// that looks at the words drawn: the run's own memory is gone once it returns.
     pages_into: ?std.mem.Allocator = null,
     /// One of the reader's own books, opened where it is (never written to), with the
-    /// Kindle's own fonts and its own highlights: the self-test's real books.
-    real_book: ?RealBook = null,
-    /// Wi-Fi's on/off goes unanswered right after it's set.
-    radio_slow: bool = false,
+    /// device's own fonts, its notes as `device.notes` has them: the self-test's.
+    real_book: ?catalog.Entry = null,
     /// The reader has bold word starts on, which lay words out at other widths.
     bold_starts: bool = false,
     /// The reader's text size (settings.zig `sizes`): the largest makes the most pages
@@ -198,15 +193,6 @@ pub const Kindle = struct {
     text_size: u32 = (settings_model.Settings{}).size,
     /// Compares the screen at the end with the reference image of this name.
     snapshot: ?Snapshot = null,
-    /// The device's own places for the first book, as its database answers as the book
-    /// opens: "<dataset>|<position>|<time ms>|<device>" lines (kindle/reading_place.zig).
-    /// Only a book the device names is asked about (`TestBook.sent`).
-    outside_places: []const u8 = "",
-    /// The Kindle's own books, as the catalog export lists them (kindle/catalog.zig):
-    /// lines of library.tsv, such as books in the cloud. None by default.
-    catalog: []const u8 = "",
-    /// The Kindle's `archive` job stopped, as after dpmd restarted (kindle/archive.zig).
-    archive_stopped: bool = false,
     /// The reader's speed, as learned before the run: a new reader's by default.
     speed: stats.Speed = .{},
     /// "Show time left" (Aa, More), on as shipped.
@@ -226,13 +212,10 @@ pub const ReadBefore = struct {
 pub const RealBook = struct {
     /// Its row in the book list, whose key finds its notes; an EPUB's made from its path
     entry: catalog.Entry,
-    /// The annotation database's answers for it (annotation_db.read_lines), read before
-    /// the run: during it the pretend Kindle answers every program noface starts.
-    highlights: []const u8 = "",
-    bookmarks: []const u8 = "",
-    /// The database gave no whole answer for its notes: it opens as the app opens it
-    /// then, its notes off.
-    notes_unreadable: bool = false,
+    /// The device's answers for its notes, read before the run: during it the fake
+    /// device answers every program noface starts. Unreadable when the database gave no
+    /// whole answer: it opens as the app opens it then, its notes off.
+    notes: world_model.NotesStart = .{},
 };
 
 /// Built as noface-scenarios (GitHub's tests) rather than inside noface: only then are
@@ -262,7 +245,7 @@ pub const recorded_breaks: Breaks = breaks: {
 /// <name>.pgm, to make new reference images, instead of comparing.
 pub var write_snapshots: ?[]const u8 = null;
 
-/// Every command each scenario asked of the pretend Kindle that changes it, and every
+/// Every command each scenario asked of the fake device that changes it, and every
 /// program it would have started: a "## <scenario>" line, then each run's after a
 /// "-- run" line. One file for every model: what noface does to the device doesn't
 /// hang on its screen. A scenario's commands that differ from these fail it, so a
@@ -278,17 +261,18 @@ var calls_overflow: bool = false;
 var calls_written: std.ArrayList(u8) = .empty;
 
 /// A run's commands, kept as it ends.
-fn calls_keep(fake: *const FakeKindle) void {
-    if (fake.calls_overflow) calls_overflow = true;
-    if (calls_now.items.len + fake.calls.items.len > FakeKindle.calls_bytes_max) {
-        calls_overflow = true;
-    }
+fn calls_keep(fake: *const Fake) void {
+    const calls = fake.calls() orelse {
+        calls_overflow = true; // Its own transcript was cut short
+        return;
+    };
+    if (calls_now.items.len + calls.len > Fake.calls_bytes_max) calls_overflow = true;
     if (calls_overflow) return;
     const alloc = std.heap.smp_allocator;
     calls_now.appendSlice(alloc, "-- run\n") catch {
         calls_overflow = true;
     };
-    calls_now.appendSlice(alloc, fake.calls.items) catch {
+    calls_now.appendSlice(alloc, calls) catch {
         calls_overflow = true;
     };
 }
@@ -530,14 +514,14 @@ pub fn play(steps: []const Step) !Outcome {
     return play_on(.{}, steps);
 }
 
-/// Opens the scenario book in a fresh app on a pretend Kindle, plays `steps`, and
+/// Opens the scenario book in a fresh app on a fake device, plays `steps`, and
 /// returns what was saved and what the Kindle was asked to do. The app's memory is
 /// reserved and sealed as on the Kindle, so one asked of the system as it runs fails
-/// the scenario; the harness's own (the pretend Kindle, the folder) is apart from it.
-pub fn play_on(kindle: Kindle, steps: []const Step) !Outcome {
-    assert(kindle.books.len > 0);
-    assert(kindle.books.len <= books_max);
-    if (kindle.read_before) |before| assert(before.book < kindle.books.len);
+/// the scenario; the harness's own (the fake device, the folder) is apart from it.
+pub fn play_on(world: World, steps: []const Step) !Outcome {
+    assert(world.books.len > 0);
+    assert(world.books.len <= books_max);
+    if (world.read_before) |before| assert(before.book < world.books.len);
     var harness_arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
     defer harness_arena.deinit();
     const harness = harness_arena.allocator();
@@ -546,17 +530,17 @@ pub fn play_on(kindle: Kindle, steps: []const Step) !Outcome {
     const dir = try play_on_dir(&dir_buf);
     defer clean_up(dir);
     var book_paths: [books_max][:0]const u8 = undefined;
-    try play_on_folder(harness, kindle, dir, &book_paths);
+    try play_on_folder(harness, world, dir, &book_paths);
     var library_buf: [128]u8 = undefined;
     const library_path = try std.fmt.bufPrintSentinel(&library_buf, "{s}/library.tsv", .{dir}, 0);
 
     os.fake_us = 1_000_000_000;
     defer os.fake_us = null;
 
-    // Nothing reaches the real Kindle: its tools are answered by a pretend one, and
+    // Nothing reaches the real device: its own software is answered by a fake, and
     // the Wi-Fi saver's note goes in this folder
-    var fake = try play_on_fake(harness, kindle);
-    fake.run_dir = dir;
+    var fake = try Fake.init(harness);
+    try fake.start(&world.device, dir);
     fake.install();
     defer fake.release();
     defer calls_keep(&fake);
@@ -570,7 +554,7 @@ pub fn play_on(kindle: Kindle, steps: []const Step) !Outcome {
     defer decoder_memory.stop_using(decoders_budget);
     try setup.use_glyph_cache();
 
-    return play_on_app(kindle, steps, .{
+    return play_on_app(world, steps, .{
         .harness = harness,
         .dir = dir,
         .library_path = library_path,
@@ -587,15 +571,15 @@ pub const Stage = struct {
     dir: [:0]const u8,
     library_path: [*:0]const u8,
     book_paths: *const [books_max][:0]const u8,
-    fake: *const FakeKindle,
+    fake: *const Fake,
     devices: Devices,
     decoders_budget: *memory.Budget,
 };
 
 /// Assembles the scenario's app on the Kindle's budget, plays the steps in it, and
 /// lets it go: what it left, once it has given all of its memory back.
-pub fn play_on_app(kindle: Kindle, steps: []const Step, stage: Stage) !Outcome {
-    assert(kindle.pages_bytes <= setup.region_bytes.pages); // Within the pages' region
+pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
+    assert(world.pages_bytes <= setup.region_bytes.pages); // Within the pages' region
     const kept = try play_on_kept(stage.harness, stage.dir);
     const app_budget = try app_memory();
     // What an earlier scenario's app kept, which that scenario reported
@@ -611,18 +595,18 @@ pub fn play_on_app(kindle: Kindle, steps: []const Step, stage: Stage) !Outcome {
         .data_dir = stage.dir,
         .files = kept.files,
         .library_path = stage.library_path,
-        .offered = try own_offered(stage.harness, stage.dir, kindle.own_typefaces),
+        .offered = try own_offered(stage.harness, stage.dir, world.own_typefaces),
     });
     const outcome = outcome: {
         defer a.release();
-        if (kindle.app_bytes_spare) |spare| app_budget.limit_to(app_budget.live + spare);
-        try play_on_start(&a, kindle, stage.dir, stage.book_paths);
-        const run = try play_on_sealed(&a, kindle, stage.book_paths[0], stage.dir);
+        if (world.app_bytes_spare) |spare| app_budget.limit_to(app_budget.live + spare);
+        try play_on_start(&a, world, stage.dir, stage.book_paths);
+        const run = try play_on_sealed(&a, world, stage.book_paths[0], stage.dir);
         // Every step was played: the steps ran out and noface was told to stop, or the
         // last one left noface itself
         const played = stage.devices.script.at == steps.len;
         try expect(played, "noface left before the script ended");
-        break :outcome try play_on_outcome(&a, kindle, stage.book_paths, .{
+        break :outcome try play_on_outcome(&a, world, stage.book_paths, .{
             .alloc = stage.harness,
             .fake = stage.fake,
             .last_screen = stage.devices.last_screen,
@@ -660,7 +644,7 @@ pub fn app_memory() !*memory.Budget {
 /// system from here on fails the scenario.
 pub fn play_on_sealed(
     a: *app.App,
-    kindle: Kindle,
+    world: World,
     book_path: [:0]const u8,
     dir: []const u8,
 ) !Played {
@@ -669,7 +653,7 @@ pub fn play_on_sealed(
     const late_before = memory.late_requests;
     memory.seal();
     defer memory.sealed = false;
-    const run = try play_on_run(a, kindle, book_path, dir);
+    const run = try play_on_run(a, world, book_path, dir);
     try expect(memory.late_requests == late_before, "memory was asked of the system after startup");
     return run;
 }
@@ -692,24 +676,6 @@ pub fn play_on_dir(buffer: []u8) ![:0]const u8 {
     return dir;
 }
 
-/// The pretend Kindle, as the scenario has it start.
-pub fn play_on_fake(alloc: std.mem.Allocator, kindle: Kindle) !FakeKindle {
-    var fake = try FakeKindle.init(alloc);
-    if (kindle.airplane) try fake.start_in_airplane_mode();
-    if (kindle.bluetooth) try fake.start_with_bluetooth();
-    if (kindle.radio_slow) fake.radio_slow();
-    fake.places = kindle.outside_places;
-    fake.archive_stopped = kindle.archive_stopped;
-    if (kindle.real_book) |real| {
-        fake.highlights = real.highlights;
-        fake.bookmarks = real.bookmarks;
-        fake.notes_unreadable = real.notes_unreadable;
-    }
-    assert(fake.sets.items.len == 0); // Nothing asked of it yet
-    assert(!fake.busy);
-    return fake;
-}
-
 /// The screen and touches a scenario plays on, and where the screen is kept as the
 /// steps left it.
 pub const Devices = struct {
@@ -724,7 +690,7 @@ pub const Devices = struct {
 pub fn play_on_devices(
     alloc: std.mem.Allocator,
     steps: []const Step,
-    fake: *const FakeKindle,
+    fake: *const Fake,
 ) !Devices {
     const screen = try alloc.create(platform.Screen);
     screen.* = try platform.Screen.fake(alloc, width, height);
@@ -806,7 +772,7 @@ pub fn play_on_kept(alloc: std.mem.Allocator, dir: [:0]const u8) !Kept {
 pub const Keep = struct {
     screen: *platform.Screen,
     into: []u8,
-    fake: *const FakeKindle,
+    fake: *const Fake,
     /// Whether the Kindle was held awake as the steps ran out, before noface was told
     /// to stop, which lets it sleep whatever was before
     awake: bool = false,
@@ -824,27 +790,28 @@ pub const Keep = struct {
 /// if asked for. `book_paths` gets each book's path, the first the one opened.
 pub fn play_on_folder(
     alloc: std.mem.Allocator,
-    kindle: Kindle,
+    world: World,
     dir: [:0]const u8,
     book_paths: *[books_max][:0]const u8,
 ) !void {
-    assert(kindle.books.len <= book_paths.len);
+    assert(world.books.len <= book_paths.len);
     assert(std.mem.startsWith(u8, dir, "/tmp/"));
-    for (kindle.books, 0..) |name, i| {
+    for (world.books, 0..) |name, i| {
         book_paths[i] = try std.fmt.allocPrintSentinel(alloc, "{s}/{s}", .{ dir, name }, 0);
-        if (kindle.real_book == null) try write_file(book_paths[i], try kindle.book.bytes(alloc));
+        if (world.real_book == null) try write_file(book_paths[i], try world.book.bytes(alloc));
     }
-    if (kindle.real_book) |real| book_paths[0] = real.entry.path;
+    if (world.real_book) |real| book_paths[0] = real.path;
     var library_buf: [128]u8 = undefined;
     const library_path = try std.fmt.bufPrintSentinel(&library_buf, "{s}/library.tsv", .{dir}, 0);
-    // The Kindle's own books as given, or none: only the EPUBs in the folder
-    try write_file(library_path, if (kindle.catalog.len > 0) kindle.catalog else "\n");
-    if (kindle.dictionary) {
+    // The device's own books as given, or none: only the books in the folder
+    const rows = world.device.catalog.rows;
+    try write_file(library_path, if (rows.len > 0) rows else "\n");
+    if (world.dictionary) {
         var dict_buf: [128]u8 = undefined;
         const dict_path = try std.fmt.bufPrintSentinel(&dict_buf, "{s}/dict-en", .{dir}, 0);
         try write_dictionary(alloc, dict_path);
     }
-    for (kindle.unreadable) |name| {
+    for (world.unreadable) |name| {
         const link = try std.fmt.allocPrintSentinel(alloc, "{s}/{s}", .{ dir, name }, 0);
         if (os.failed(linux.symlink(link, link))) return error.CantWrite;
     }
@@ -852,10 +819,10 @@ pub fn play_on_folder(
 
 /// Whether every file the scenario made unreadable is still the link it was: open
 /// fails on it, where noface renaming its own file over it would make it readable.
-pub fn unreadable_kept(alloc: std.mem.Allocator, kindle: Kindle, dir: []const u8) !bool {
+pub fn unreadable_kept(alloc: std.mem.Allocator, world: World, dir: []const u8) !bool {
     assert(dir.len > 0);
     assert(std.fs.path.isAbsolute(dir)); // The scenario's own folder, under /tmp
-    for (kindle.unreadable) |name| {
+    for (world.unreadable) |name| {
         const link = try std.fmt.allocPrintSentinel(alloc, "{s}/{s}", .{ dir, name }, 0);
         if (!still_unopened(link)) return false;
     }
@@ -882,7 +849,7 @@ fn saved_speed_pages(a: *const app.App) u32 {
 /// Sets the App up as a new reader's, in the scenario's folder.
 pub fn play_on_start(
     a: *app.App,
-    kindle: Kindle,
+    world: World,
     dir: [:0]const u8,
     book_paths: *const [books_max][:0]const u8,
 ) !void {
@@ -893,31 +860,31 @@ pub fn play_on_start(
     // Each run starts as a new reader: nothing read before, every setting as shipped,
     // and the regions' peaks its own
     a.regions.book.restart_peak();
-    a.regions.pages_budget.limit_to(kindle.pages_bytes);
-    assert(kindle.text_size < settings_model.sizes.len);
+    a.regions.pages_budget.limit_to(world.pages_bytes);
+    assert(world.text_size < settings_model.sizes.len);
     a.user.settings = .{
-        .bold_starts = kindle.bold_starts,
-        .size = kindle.text_size,
-        .time_left = kindle.time_left,
+        .bold_starts = world.bold_starts,
+        .size = world.text_size,
+        .time_left = world.time_left,
     };
     a.user.running_pace = null;
-    a.user.speed = kindle.speed;
+    a.user.speed = world.speed;
     a.user.journal = .{};
     // Every typeface the settings could pick is the test font: no Kindle fonts needed.
     // A real book is set in the Kindle's own, found by the app as it always does.
-    if (kindle.real_book == null) {
+    if (world.real_book == null) {
         a.typefaces.stand_in = .{ go_regular, go_bold, go_regular, go_bold };
     }
     try a.apply_settings();
 
-    if (kindle.notes_before.len > 0) {
+    if (world.notes_before.len > 0) {
         var state_buf: [file.own_path_bytes_max]u8 = undefined;
         const state_path = try a.state_path(&state_buf, book_paths[0]);
         var notes_buf: [file.own_path_bytes_max]u8 = undefined;
         const notes_path = try state.sibling(&notes_buf, state_path, .notes);
-        try write_file(notes_path, kindle.notes_before);
+        try write_file(notes_path, world.notes_before);
     }
-    if (kindle.read_before) |before| {
+    if (world.read_before) |before| {
         var before_buf: [file.own_path_bytes_max]u8 = undefined;
         const before_path = try a.state_path(&before_buf, book_paths[before.book]);
         const saved_before = state.save(&file.Kept.at(before_path), .{
@@ -930,12 +897,12 @@ pub fn play_on_start(
         });
         if (!saved_before) return error.CantWrite; // The scenario's setting, not the app's
     }
-    if (kindle.place_unreadable) {
+    if (world.place_unreadable) {
         var place_buf: [file.own_path_bytes_max]u8 = undefined;
         const place_path = try a.state_path(&place_buf, book_paths[0]);
         if (os.failed(linux.symlink(place_path, place_path))) return error.CantWrite;
     }
-    if (kindle.place_unwritable) {
+    if (world.place_unwritable) {
         var place_buf: [file.own_path_bytes_max]u8 = undefined;
         const place_path = try a.state_path(&place_buf, book_paths[0]);
         var beside_buf: [file.own_path_bytes_max + ".tmp".len]u8 = undefined;
@@ -947,11 +914,11 @@ pub fn play_on_start(
 /// Plays the script in the library or the first book, the app's own messages kept out
 /// of the run's in the scenario folder's log, which says where it placed what moves
 /// with the page (screens/placed.zig).
-pub fn play_on_run(a: *app.App, kindle: Kindle, book_path: [:0]const u8, dir: []const u8) !Played {
+pub fn play_on_run(a: *app.App, world: World, book_path: [:0]const u8, dir: []const u8) !Played {
     assert(book_path.len > 0);
     assert(hidden_stderr == -1); // One scenario at a time
-    const names = kindle.book.names();
-    var entry = if (kindle.real_book) |real| real.entry else catalog.Entry{
+    const names = world.book.names();
+    var entry = if (world.real_book) |real| real else catalog.Entry{
         .path = book_path,
         .title = "Scenario Book",
         .author = "noface tests",
@@ -983,11 +950,11 @@ pub fn play_on_run(a: *app.App, kindle: Kindle, book_path: [:0]const u8, dir: []
         _ = linux.close(@intCast(quiet));
     }
     const t0 = real_ms();
-    if (kindle.library) {
+    if (world.library) {
         try library_screen.run_library(a);
     } else {
         // Read once up front, as noface's start does in the library before any book
-        a.quick = lipc.read(a.quick);
+        a.quick = platform.status.read(a.quick);
         const progress = try reader.read_book(a, &entry);
         return .{ .ms = real_ms() - t0, .book_last = progress.last };
     }
@@ -1001,7 +968,7 @@ pub const Played = struct { ms: u64, book_last: u64 };
 /// What `play_on_outcome` reads besides the App.
 pub const Ran = struct {
     alloc: std.mem.Allocator,
-    fake: *const FakeKindle,
+    fake: *const Fake,
     last_screen: []const u8,
     awake_at_end: bool, // As `Keep` found it when the steps ran out
     ms: u64,
@@ -1030,18 +997,24 @@ pub fn placed_logged(dir: []const u8) ![placed_kinds]?style.Point {
     return placed_at;
 }
 
-/// What the pretend Kindle was set to, copied into `into` to outlive it.
-pub fn sets_kept(into: std.mem.Allocator, fake: *const FakeKindle) ![]const []const u8 {
-    const copied = try into.alloc([]const u8, fake.sets.items.len);
-    for (copied, fake.sets.items) |*c, set| c.* = try into.dupe(u8, set);
-    assert(copied.len == fake.sets.items.len);
-    return copied;
+/// What the fake device saw, its settings copied into `into` to outlive it, or none.
+pub fn seen_kept(into: ?std.mem.Allocator, fake: *const Fake) !World.Seen {
+    var seen = fake.seen();
+    const alloc = into orelse {
+        seen.sets = &.{};
+        return seen;
+    };
+    const copied = try alloc.alloc([]const u8, seen.sets.len);
+    for (copied, seen.sets) |*c, set| c.* = try alloc.dupe(u8, set);
+    assert(copied.len == seen.sets.len);
+    seen.sets = copied;
+    return seen;
 }
 
-/// What a finished run left: in the App, its folder and the pretend Kindle.
+/// What a finished run left: in the App, its folder and the fake device.
 pub fn play_on_outcome(
     a: *app.App,
-    kindle: Kindle,
+    world: World,
     book_paths: *const [books_max][:0]const u8,
     ran: Ran,
 ) !Outcome {
@@ -1053,7 +1026,7 @@ pub fn play_on_outcome(
     const state_path = try a.state_path(&state_buf, book_paths[0]);
     var opened: [2]bool = @splat(false);
     var finished: [2]bool = @splat(false);
-    for (kindle.books[0..@min(2, kindle.books.len)], 0..) |_, i| {
+    for (world.books[0..@min(2, world.books.len)], 0..) |_, i| {
         var b: [file.own_path_bytes_max]u8 = undefined;
         const s = state.look(try a.state_path(&b, book_paths[i]));
         // Opened in the run, after the time a place read before it says
@@ -1061,14 +1034,11 @@ pub fn play_on_outcome(
         finished[i] = s.finished;
     }
     var looks_right = true;
-    if (kindle.snapshot) |name| {
+    if (world.snapshot) |name| {
         looks_right = try matches_reference(ran.alloc, name, ran.last_screen);
     }
     return .{
-        .sets = if (kindle.sets_into) |into| try sets_kept(into, ran.fake) else &.{},
-        .annotation_writes = ran.fake.writes,
-        .archive_started = ran.fake.archive_started,
-        .downloads_asked = ran.fake.downloads_asked,
+        .seen = try seen_kept(world.sets_into, ran.fake),
         .placed = try placed_logged(ran.dir),
         .ms = ran.ms,
         .looks_right = looks_right,
@@ -1085,21 +1055,19 @@ pub fn play_on_outcome(
         .breaks = breaks_digest(state_path),
         .notes = notes_digest(state_path),
         .hidden = hidden_count(a),
-        .unreadable_kept = try unreadable_kept(ran.alloc, kindle, ran.dir),
+        .unreadable_kept = try unreadable_kept(ran.alloc, world, ran.dir),
         // Still the link: nothing was renamed over it
-        .place_kept = !kindle.place_unreadable or still_unopened(state_path),
+        .place_kept = !world.place_unreadable or still_unopened(state_path),
         .book_last = ran.book_last,
         .saved_speed_pages = saved_speed_pages(a),
         .app_peak = a.app_budget.peak,
-        .shown = if (kindle.pages_into) |into| try pages_shown(into, a) else @splat(null),
+        .shown = if (world.pages_into) |into| try pages_shown(into, a) else @splat(null),
         .updates = a.display.screen.updates,
         .running_pace = a.user.running_pace,
         .awake_at_end = ran.awake_at_end,
         .speed_pages = a.user.speed.pages,
         .settings = a.user.settings,
         .saved_settings = a.user.saved_settings(),
-        .airplane_asked_on = ran.fake.radio_asked_off(),
-        .airplane_at_end = ran.fake.radio_off(),
         .wifi_note_left = file.read_system(a.wifi_note.path(), &note_buf).len > 0,
     };
 }
@@ -1216,8 +1184,8 @@ pub fn shown_words(shown: [3]?Shown, page: u32) []const book_model.Word {
 
 /// A hold on the first word of the page `before` leaves the book on, where the app's
 /// log says it drew it (screens/placed.zig): a word wherever the layout puts it.
-pub fn word_held(kindle: Kindle, before: []const Step) !Step {
-    const shown = try play_on(kindle, before);
+pub fn word_held(world: World, before: []const Step) !Step {
+    const shown = try play_on(world, before);
     const at = shown.placed[@backingInt(placed.What.word)] orelse return error.WordNotPlaced;
     // Below the top edge's strip, where a touch reaches words, and far enough above
     // `away_from_word` that a tap there misses its line and the handles under it
@@ -1227,9 +1195,6 @@ pub fn word_held(kindle: Kindle, before: []const Step) !Step {
     try expect(clear, "a tap away from the word would land on it");
     return hold(at.x, at.y);
 }
-
-/// The values a light level was set to, in order (the pretend Kindle's reading of them).
-pub const levels_set = FakeKindle.light_levels_set;
 
 /// The word drawn at a point, if any.
 pub fn word_at(words: []const book_model.Word, x: i32, y: i32) ?book_model.Word {

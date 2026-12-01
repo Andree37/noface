@@ -5,6 +5,7 @@ const drag = @import("drag.zig");
 const menu = @import("../ui/menu.zig");
 const wifi_saver = @import("../kindle/wifi_saver.zig");
 const lipc = @import("../kindle/lipc.zig");
+const platform = @import("../platform.zig");
 const quick_model = @import("../model/quick.zig");
 const app = @import("../app.zig");
 const display = @import("../display.zig");
@@ -28,13 +29,13 @@ comptime {
 /// Reads the status again (about a quarter second of lipc calls), and redraws the
 /// panel only if something changed.
 fn refresh_status(a: *app.App, background: display.Backdrop) !void {
-    var fresh = lipc.read(a.quick);
+    var fresh = platform.status.read(a.quick);
     fresh.wifi_paused = paused_by_noface(fresh.airplane, &a.wifi_note);
     // Asked only while connected: off, or with wifid not answering (its state read
     // timed out), there's no name, and no second wait for one
     fresh.network_len = 0;
     if (fresh.wifi_on and !fresh.airplane) {
-        fresh.network_len = @intCast(lipc.network_name(&fresh.network).len);
+        fresh.network_len = @intCast(platform.status.network_name(&fresh.network).len);
     }
     if (fresh.wifi_paused) assert(fresh.airplane); // A pause is airplane mode, noface's
     if (fresh.same(&a.quick)) return;
@@ -73,11 +74,11 @@ fn set_row_value(a: *app.App, row: menu.Row, level: u32) void {
     switch (row.light) {
         .warmth => {
             a.quick.warmth = level;
-            lipc.set_warmth(level, a.quick.schedule);
+            platform.lights.set_warmth(level, a.quick.schedule);
         },
         .brightness => {
             a.quick.brightness = level;
-            lipc.set_brightness(level);
+            platform.lights.set_brightness(level);
         },
     }
     assert(row_value(a, row) == level);

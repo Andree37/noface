@@ -3,7 +3,7 @@ const std = @import("std");
 const settings_model = @import("../model/settings.zig");
 const running_model = @import("../model/running.zig");
 const harness = @import("harness.zig");
-const Kindle = harness.Kindle;
+const World = harness.World;
 const Scenario = harness.Scenario;
 const expect = harness.expect;
 const play = harness.play;
@@ -134,7 +134,7 @@ pub const all = [_]Scenario{
                 const paused = try play(&(start_running ++ [_]Step{ wait(2_000), running_middle }));
                 try expect(!paused.awake_at_end, "the Kindle was held awake while paused");
                 // Near the book's end: run past its last phrase, then lock and wake
-                const near_end: Kindle = .{ .read_before = .{ .para = 120 } };
+                const near_end: World = .{ .read_before = .{ .para = 120 } };
                 const to_end = start_running ++ [_]Step{wait(600_000)};
                 const ended = try play_on(near_end, &to_end);
                 try expect(!ended.awake_at_end, "the Kindle was held awake at the book's end");

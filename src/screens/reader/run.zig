@@ -24,7 +24,7 @@ const display = @import("../../display.zig");
 const sess = @import("session.zig");
 const view = @import("run_view.zig");
 const run_icons = @import("../../ui/run_icons.zig");
-const lipc = @import("../../kindle/lipc.zig");
+const platform = @import("../../platform.zig");
 const card_screen = @import("../card.zig");
 const screen = @import("../screen.zig");
 
@@ -70,7 +70,7 @@ pub const Run = struct {
     /// Where what's on screen is in the book: the phrase's start, or past the last
     /// phrase at the book's end. The reader's place follows it.
     place: ?book_model.Pos = null,
-    /// The Kindle held awake, as running last asked (lipc.hold_awake).
+    /// The Kindle held awake, as running last asked (platform.power.hold_awake).
     awake: bool = false,
 
     /// The pace just moved, shown as the dial's arrow.
@@ -269,14 +269,14 @@ pub const Run = struct {
     pub fn sync_awake(run: *Run) void {
         const wanted = !run.stopped();
         if (wanted == run.awake) return;
-        lipc.hold_awake(wanted);
+        platform.power.hold_awake(wanted);
         run.awake = wanted;
         assert(run.awake == !run.stopped());
     }
 
     /// Let go of: the Kindle free to sleep again.
     pub fn release_awake(run: *Run) void {
-        if (run.awake) lipc.hold_awake(false);
+        if (run.awake) platform.power.hold_awake(false);
         run.awake = false;
     }
 

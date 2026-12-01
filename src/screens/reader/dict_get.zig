@@ -11,7 +11,7 @@ const languages = @import("../../languages.zig");
 const display = @import("../../display.zig");
 const card = @import("../../ui/card.zig");
 const hyphen = @import("../../layout/hyphen.zig");
-const lipc = @import("../../kindle/lipc.zig");
+const platform = @import("../../platform.zig");
 const wifi_saver = @import("../../kindle/wifi_saver.zig");
 const dict_download = @import("../../dict_download.zig");
 const os = @import("../../sys/os.zig");
@@ -156,7 +156,7 @@ pub const Getting = struct {
         // Held awake while it comes down, which can take longer than the Kindle waits
         // untouched before it locks, and a lock would end it. Running mode, the one other
         // holder, never looks a word up, so the two never overlap
-        lipc.hold_awake(true);
+        platform.power.hold_awake(true);
         g.phase = .waiting;
         var title_buffer: [64]u8 = undefined;
         const title_format = "Getting the {s} dictionary";
@@ -170,7 +170,7 @@ pub const Getting = struct {
             .connect_until = os.now_us() + connect_us_max,
         };
         // No answer: not yet, and the card asks again each second
-        if (lipc.wifi_connected() orelse false) {
+        if (platform.status.wifi_connected() orelse false) {
             if (!g.progress.start()) return g.cant_start();
         }
         return .{ .push = screen.open(&g.progress, &g.progress_ending) };
@@ -240,7 +240,7 @@ pub const Getting = struct {
     fn finish(g: *Getting, ready: bool) screen.Step(bool) {
         assert(g.phase != .starting); // Something it opened has ended
         assert(g.background.holds(&g.a.display));
-        if (g.wifi_lifted != null) lipc.hold_awake(false); // Held as it started waiting
+        if (g.wifi_lifted != null) platform.power.hold_awake(false); // Held as it started waiting
         // Off again for reading, by the book's timer, which tries again until it can
         if (g.wifi_lifted orelse false) g.a.wifi_pause.resume_soon(os.now_us());
         return .{ .done = ready };
@@ -308,7 +308,7 @@ const Progress = struct {
         assert(p.background.holds(&p.a.display)); // What its card is drawn over
         const r = p.running orelse {
             // No answer: not yet, asked again next second until `connect_until`
-            if (lipc.wifi_connected() orelse false) {
+            if (platform.status.wifi_connected() orelse false) {
                 if (!p.start()) return .{ .done = .cant_start };
             } else if (now >= p.connect_until) {
                 return .{ .done = .no_wifi };

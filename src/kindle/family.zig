@@ -8,6 +8,9 @@ const events = @import("events.zig");
 const books = @import("books.zig");
 const paths = @import("paths.zig");
 const fonts = @import("fonts.zig");
+const status = @import("status.zig");
+const power = @import("power.zig");
+const lights = @import("lights.zig");
 const reading_place = @import("reading_place.zig");
 const notes = @import("notes.zig");
 /// This folder's unit tests, run only on a Kindle's layouts.
@@ -22,6 +25,9 @@ pub const parts: contracts.Parts = .{
     .books = books,
     .storage = paths,
     .system_fonts = fonts,
+    .status = status,
+    .power = power,
+    .lights = lights,
     .features = .{
         // Places kept in the annotation database, synced with Amazon's Kindle apps
         .reading_place = reading_place,

@@ -93,6 +93,15 @@ pub const storage = parts.storage;
 /// The device's own typefaces, and where the reader's own are.
 pub const system_fonts = parts.system_fonts;
 
+/// What the status bar and quick panel show, as the device says it.
+pub const status = parts.status;
+
+/// Whether the device is awake, and keeping it so.
+pub const power = parts.power;
+
+/// The front light and its warmth.
+pub const lights = parts.lights;
+
 /// The device's own event sources: its lock and wake, a charger, a computer.
 pub const events = parts.events;
 
@@ -168,6 +177,12 @@ comptime {
         conforms(p.storage, contracts.Storage(p.storage));
         contracts.storage_invariants(p.storage);
         conforms(p.system_fonts, contracts.SystemFonts(p.system_fonts));
+        conforms(p.status, contracts.Status(p.status));
+        contracts.status_invariants(p.status);
+        conforms(p.power, contracts.Power(p.power));
+        contracts.power_invariants(p.power);
+        conforms(p.lights, contracts.Lights(p.lights));
+        contracts.lights_invariants(p.lights);
         for (std.enums.values(device.Model)) |m| {
             if (families.family(m) != f) continue;
             contracts.system_fonts_invariants(p.system_fonts, device.typeface_names(m));

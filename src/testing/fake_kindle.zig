@@ -7,7 +7,8 @@ const assert = std.debug.assert;
 const paths = @import("../kindle/paths.zig");
 const process = @import("../sys/process.zig");
 const annotation_db = @import("../kindle/annotation_db.zig");
-const lipc = @import("../kindle/lipc.zig");
+const status = @import("../kindle/status.zig");
+const world = @import("world.zig");
 const annotations = @import("../kindle/annotations.zig");
 const notes_model = @import("../model/notes.zig");
 
@@ -54,7 +55,7 @@ pub const FakeKindle = struct {
     downloads_asked: u32 = 0,
     /// Every command asked of it, a line each, its arguments as given, the scenario's
     /// folder written `$RUN` (it differs every run): what calls.txt compares.
-    calls: std.ArrayList(u8) = .empty,
+    transcript: std.ArrayList(u8) = .empty,
     /// The scenario's folder, as it appears in arguments: written `$RUN` in `calls`.
     run_dir: []const u8 = "",
     /// More was asked than `calls_bytes_max` holds: the scenario fails, rather than
@@ -62,10 +63,10 @@ pub const FakeKindle = struct {
     calls_overflow: bool = false,
 
     /// A Kindle awake, on Wi-Fi, Bluetooth off, not in airplane mode.
-    pub fn init(alloc: std.mem.Allocator) !FakeKindle {
+    pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!FakeKindle {
         var k = FakeKindle{ .alloc = alloc };
-        // What the status bar reads, as lipc.zig's own table says a healthy Kindle answers
-        for (lipc.readings) |r| {
+        // What the status bar reads, as status.zig's own table says a healthy Kindle answers
+        for (status.readings) |r| {
             var buf: [96]u8 = undefined;
             const key = r.key(&buf);
             if (key.len > 0) try k.put(key, r.healthy);
@@ -80,12 +81,12 @@ pub const FakeKindle = struct {
         for (others) |d| try k.put(d[0], d[1]);
         // Each key once: a later put of the same key replaces it
         assert(k.props.items.len >= others.len);
-        assert(k.props.items.len <= lipc.readings.len + others.len);
+        assert(k.props.items.len <= status.readings.len + others.len);
         assert(k.sets.items.len == 0); // Nothing set yet
         return k;
     }
 
-    pub fn put(k: *FakeKindle, key: []const u8, value: []const u8) !void {
+    pub fn put(k: *FakeKindle, key: []const u8, value: []const u8) error{OutOfMemory}!void {
         assert(key.len > 0);
         assert(std.mem.indexOfScalar(u8, key, ' ') != null); // "service prop"
         for (k.props.items) |*p| {
@@ -129,13 +130,13 @@ pub const FakeKindle = struct {
     }
 
     /// Starts in airplane mode.
-    pub fn start_in_airplane_mode(k: *FakeKindle) !void {
+    pub fn start_in_airplane_mode(k: *FakeKindle) error{OutOfMemory}!void {
         try k.put(radio_key, "0");
         assert(k.radio_off());
     }
 
     /// Starts with Bluetooth on.
-    pub fn start_with_bluetooth(k: *FakeKindle) !void {
+    pub fn start_with_bluetooth(k: *FakeKindle) error{OutOfMemory}!void {
         try k.put(bluetooth_key, "1");
         assert(std.mem.eql(u8, k.get(bluetooth_key), "1"));
     }
@@ -159,6 +160,45 @@ pub const FakeKindle = struct {
     /// Whether noface holds the Kindle awake now.
     pub fn held_awake(k: *const FakeKindle) bool {
         return std.mem.eql(u8, k.get(awake_key), "1");
+    }
+
+    /// Starts as the scenario's world says: its radio, Bluetooth, sync job, and the
+    /// database's places and notes; `run_dir` written `$RUN` in the transcript.
+    pub fn start(
+        k: *FakeKindle,
+        device: *const world.Device,
+        run_dir: []const u8,
+    ) error{OutOfMemory}!void {
+        assert(k.sets.items.len == 0); // Nothing asked of it yet
+        assert(!k.busy);
+        if (device.radio.off) try k.start_in_airplane_mode();
+        if (device.bluetooth.on) try k.start_with_bluetooth();
+        if (device.radio.slow) k.radio_slow();
+        k.places = device.reading_place.places;
+        k.archive_stopped = device.cloud_sync.stopped;
+        k.highlights = device.notes.highlights;
+        k.bookmarks = device.notes.bookmarks;
+        k.notes_unreadable = device.notes.unreadable;
+        k.run_dir = run_dir;
+    }
+
+    /// Every command asked of it, or null once more was asked than a transcript holds.
+    pub fn calls(k: *const FakeKindle) ?[]const u8 {
+        assert(k.transcript.items.len <= calls_bytes_max);
+        if (k.calls_overflow) return null;
+        return k.transcript.items;
+    }
+
+    /// What it saw noface do, its `sets` its own, kept while it lives.
+    pub fn seen(k: *const FakeKindle) world.Seen {
+        assert(k.sets.items.len <= k.sets.capacity);
+        return .{
+            .radio = .{ .asked_off = k.radio_asked_off(), .off_at_end = k.radio_off() },
+            .cloud_sync = .{ .restarted = k.archive_started },
+            .store = .{ .downloads_asked = k.downloads_asked },
+            .writes = k.writes,
+            .sets = k.sets.items,
+        };
     }
 
     /// Whether a sync was asked for, among `sets` kept of a run.
@@ -207,12 +247,12 @@ pub const FakeKindle = struct {
     }
 
     /// The most a scenario's transcript holds, all its runs together.
-    pub const calls_bytes_max = 4 << 20;
+    pub const calls_bytes_max: u32 = 4 << 20;
 
     /// Adds `argv` to the transcript as a line, the scenario's folder written `$RUN`.
     fn record(k: *FakeKindle, argv: []const []const u8) void {
         assert(argv.len > 0);
-        const before = k.calls.items.len;
+        const before = k.transcript.items.len;
         for (argv, 0..) |argument, i| {
             if (i > 0) k.record_bytes(" ");
             var rest = argument;
@@ -227,13 +267,13 @@ pub const FakeKindle = struct {
             k.record_line_bytes(rest);
         }
         k.record_bytes("\n");
-        assert(k.calls_overflow or k.calls.items.len > before);
+        assert(k.calls_overflow or k.transcript.items.len > before);
     }
 
     /// `bytes` kept on the one line: a line break in them (a script's) written as a
     /// backslash and an n, so no command reads as two, nor as a section's heading.
     fn record_line_bytes(k: *FakeKindle, bytes: []const u8) void {
-        const before = k.calls.items.len;
+        const before = k.transcript.items.len;
         var lines = std.mem.splitScalar(u8, bytes, '\n');
         k.record_bytes(lines.first());
         while (lines.next()) |line| {
@@ -241,22 +281,22 @@ pub const FakeKindle = struct {
             k.record_bytes(line);
         }
         // Each byte kept, a line break as two: never fewer than were given
-        assert(k.calls_overflow or k.calls.items.len >= before + bytes.len);
-        const kept = k.calls.items[before..];
+        assert(k.calls_overflow or k.transcript.items.len >= before + bytes.len);
+        const kept = k.transcript.items[before..];
         if (!k.calls_overflow) assert(std.mem.indexOfScalar(u8, kept, '\n') == null);
     }
 
     fn record_bytes(k: *FakeKindle, bytes: []const u8) void {
-        assert(k.calls.items.len <= calls_bytes_max);
+        assert(k.transcript.items.len <= calls_bytes_max);
         if (k.calls_overflow) return;
-        if (k.calls.items.len + bytes.len > calls_bytes_max) {
+        if (k.transcript.items.len + bytes.len > calls_bytes_max) {
             k.calls_overflow = true;
             return;
         }
-        k.calls.appendSlice(k.alloc, bytes) catch {
+        k.transcript.appendSlice(k.alloc, bytes) catch {
             k.calls_overflow = true;
         };
-        assert(k.calls_overflow or k.calls.items.len <= calls_bytes_max);
+        assert(k.calls_overflow or k.transcript.items.len <= calls_bytes_max);
     }
 
     // Assertions: it answers whatever command noface runs, and each answer checks its own
@@ -440,20 +480,20 @@ pub const FakeKindle = struct {
         const opening = "annotation_id > '";
         const at = (std.mem.indexOf(u8, command, opening) orelse return lines) + opening.len;
         const after = command[at .. at + (std.mem.indexOfScalar(u8, command[at..], '\'') orelse 0)];
-        var start: ?usize = null; // usize: an index into `lines`, as `for` counts them
-        var line_start: usize = 0; // usize: as `start`
+        var first: ?usize = null; // usize: an index into `lines`, as `for` counts them
+        var line_start: usize = 0; // usize: as `first`
         var taken: u64 = 0;
         // A row a line, each passed once
         for (lines, 0..) |c, i| {
             if (c != '\n') continue;
             const line = lines[line_start..i];
             const id = line[0 .. std.mem.indexOfScalar(u8, line, '|') orelse line.len];
-            if (start == null and std.mem.lessThan(u8, after, id)) start = line_start;
-            if (start != null) taken += 1;
+            if (first == null and std.mem.lessThan(u8, after, id)) first = line_start;
+            if (first != null) taken += 1;
             line_start = i + 1;
-            if (taken == limit) return lines[start.? .. i + 1];
+            if (taken == limit) return lines[first.? .. i + 1];
         }
-        return lines[start orelse lines.len ..];
+        return lines[first orelse lines.len ..];
     }
 
     fn number_after(text: []const u8, word: []const u8) ?u64 {

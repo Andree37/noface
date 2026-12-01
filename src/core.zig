@@ -2,9 +2,7 @@
 
 // Amazon: the Kindle's formats, services and hardware.
 pub const catalog_db = @import("kindle/catalog.zig");
-pub const ion = @import("kindle/ion.zig");
 pub const kfx = @import("kindle/kfx.zig");
-pub const lipc = @import("kindle/lipc.zig");
 pub const own_paths = @import("sys/paths.zig");
 
 // The device, whichever family the build is for (src/platform.zig).
@@ -13,6 +11,10 @@ const platform = @import("platform.zig");
 pub const storage = platform.storage;
 /// The device's own typefaces.
 pub const system_fonts = platform.system_fonts;
+/// What the status bar shows, as the device says it.
+pub const status = platform.status;
+/// Whether the device is awake, and keeping it so.
+pub const power = platform.power;
 
 // Linux.
 pub const calls = @import("sys/calls.zig");

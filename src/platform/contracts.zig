@@ -21,6 +21,8 @@ const offers = @import("../model/offers.zig");
 const notes = @import("../model/notes.zig");
 const highlights = @import("../model/highlights.zig");
 const own_paths = @import("../sys/paths.zig");
+const quick = @import("../model/quick.zig");
+const power = @import("../model/power.zig");
 
 /// What a device family provides, as its src/<family>/family.zig declares it: every
 /// part a module, each conforming to its contract below. No field has a default, so a
@@ -31,6 +33,9 @@ pub const Parts = struct {
     books: type,
     storage: type,
     system_fonts: type,
+    status: type,
+    power: type,
+    lights: type,
     features: Features,
 };
 
@@ -139,6 +144,66 @@ pub fn system_fonts_invariants(comptime M: type, comptime typefaces: []const []c
         if (M.fallback) |path| assert(std.fs.path.isAbsolutePosix(path));
         if (M.own_dir) |path| assert(std.fs.path.isAbsolutePosix(path));
     }
+}
+
+/// What the status bar and quick panel show, as the device's own software says it:
+/// `read` gives every value at once, one that can't be read kept as `previous` had it;
+/// `network_name` the Wi-Fi network's name into the buffer, empty when not connected;
+/// `wifi_connected` null when it can't be asked. `answer_us` is as long as a reading
+/// waits for its answer, which is what a setting is given to take.
+pub fn Status(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const read = fn (quick.Quick) quick.Quick;
+        pub const network_name = fn ([]u8) []const u8;
+        pub const wifi_connected = fn () ?bool;
+        pub const answer_us = u64;
+    };
+}
+
+/// A reading is waited for, however briefly.
+pub fn status_invariants(comptime M: type) void {
+    comptime assert(M.answer_us > 0);
+}
+
+/// Whether the device is awake, and keeping it so. `state` asks now, null when it
+/// can't say; `awake_argv` is the command that asks, whose answer `state_of` reads, so
+/// the launcher's watchdog asks without waiting the same way; `hold_awake` keeps the
+/// device from sleeping while noface moves on by itself, and lets it again.
+pub fn Power(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const state = fn () ?power.PowerState;
+        pub const hold_awake = fn (bool) void;
+        pub const awake_argv = [*:null]const ?[*:0]const u8;
+        pub const state_of = fn ([]const u8) ?power.PowerState;
+    };
+}
+
+/// The command that asks names its program by its path, as every program noface starts
+/// is named; and no answer is never read as awake, nor as locked.
+pub fn power_invariants(comptime M: type) void {
+    comptime {
+        const program = M.awake_argv[0].?; // A command names its program
+        assert(std.fs.path.isAbsolutePosix(std.mem.span(program)));
+        assert(M.state_of("") == null);
+    }
+}
+
+/// The device's lights: the front light's level, and its warmth's, `scheduled` when
+/// the warmth schedule is on, which a device may keep a level of its own for. A model
+/// with no warmth (model/device.zig `light_levels`) never has it set.
+pub fn Lights(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const set_brightness = fn (u32) void;
+        pub const set_warmth = fn (u32, bool) void;
+    };
+}
+
+/// Nothing beyond their types.
+pub fn lights_invariants(comptime M: type) void {
+    comptime assert(@typeInfo(M) == .@"struct");
 }
 
 /// A book's reading place as the device keeps it. `Book` is the family's own name for a

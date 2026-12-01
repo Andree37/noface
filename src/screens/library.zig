@@ -959,6 +959,7 @@ test "a place not saved is said however the book ended, and only then" {
         .finished = false,
         .seconds_read = 60,
         .words_left = null,
+        .wpm = null,
     };
     const read: closed = .{
         .outcome = .library,

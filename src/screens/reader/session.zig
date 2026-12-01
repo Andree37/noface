@@ -39,6 +39,8 @@ const footer_height_px = style.space.band;
 const footer_baseline_above_bottom_px = style.space.wider;
 
 comptime {
+    // The spans read are saved with the place as they're kept
+    assert(stats.read_spans_max == state.read_spans_max);
     assert(footer_baseline_above_bottom_px < footer_height_px);
     // The Back button sits in the footer, its clearing over the footer's top at most
     assert(back_button.above_bottom_px <= footer_height_px + back_button.clear_above_px);
@@ -73,6 +75,17 @@ pub const Session = struct {
     progress: ?*paginate.Progressive = null,
     chapters: []const book_model.Chapter = &.{},
     words: Words = .{}, // Counted as the book opens, for time left and the speed
+    /// The book's own reading speed, as saved with its place (book_open.zig
+    /// `read_notes`), and learned as it's read.
+    book_speed: stats.BookSpeed = .{},
+    /// The book's words read already, in this sitting and before, as saved with its
+    /// place: a page reaching into them is being read again, so it teaches no speed.
+    read: stats.ReadSpans = .{},
+    /// Whether the page on screen is being read for the first time from its top: it
+    /// was arrived at, while learning, with none of it read before. Only such a page,
+    /// read through to the next, teaches the speed. Not for one the book opened at
+    /// partway down, nor once running or a new layout moved what's on screen.
+    fresh: bool = false,
     clock: reading_clock.Clock = .{},
     /// Where the reader was before jumping elsewhere, for the Back button.
     back: back_button.Back = .{},
@@ -162,13 +175,14 @@ pub const Session = struct {
     pub fn time_left(s: *const Session, index: u32) struct { chapter: ?u64, book: ?u64 } {
         assert(index < s.pages.len);
         const here = s.words.at(s.paragraphs, s.pages[index]);
-        const speed = s.app.user.speed;
-        const book_minutes = speed.minutes_for(s.words.total() -| here);
+        const reader = s.app.user.speed;
+        const book_wpm = s.book_speed.wpm();
+        const book_minutes = stats.minutes_left(book_wpm, reader, s.words.total() -| here);
         // Past the last chapter's start, the chapter runs to the book's end
         const chapter_minutes: ?u64 = if (s.chapters.len == 0)
             null
         else
-            speed.minutes_for(s.words.chapter_left(s.chapters, here));
+            stats.minutes_left(book_wpm, reader, s.words.chapter_left(s.chapters, here));
         return .{ .chapter = chapter_minutes, .book = book_minutes };
     }
 
@@ -198,11 +212,14 @@ pub const Session = struct {
         return in_percent;
     }
 
-    /// The page being left: its time goes to the book and the day's journal, and a
-    /// page read forward teaches the reading speed.
+    /// The page being left for page `to`: its time goes to the book and the day's
+    /// journal, a page read for the first time and through to the next teaches the
+    /// book's speed and the reader's, and a page on screen long enough to be read is
+    /// read, however it was left.
     fn leave_page(s: *Session, to: u32) void {
         assert(to < s.pages.len);
         assert(s.current < s.pages.len);
+        assert(to != s.current); // Staying on the page isn't leaving it (`set_page`)
         const left_page = s.clock.leave_page(now_us());
         const us = left_page.us;
         const counted = left_page.counted_seconds;
@@ -210,18 +227,75 @@ pub const Session = struct {
         const read_on = to == s.current + 1 and counted > 0;
         const journal_seconds: u32 = @intCast(@min(counted, std.math.maxInt(u32)));
         s.app.user.journal.add(s.app.today(), journal_seconds, if (read_on) 1 else 0);
-        if (to != s.current + 1 or us == 0) return;
-        // Pages gone past by running mode take its pace's time, which says nothing of
-        // the reader's speed in the hand
-        if (!s.learns_speed) return;
         const left = s.current;
-        // Time on a picture isn't reading speed
-        if (s.page_has_picture(left)) return;
+        const words = s.words_on_page(left);
+        const start = s.words.at(s.paragraphs, s.pages[left]);
+        // Read through to the next page, from its top, the first time; time on a
+        // picture isn't reading speed
+        if (to == left + 1) {
+            if (!s.fresh) {
+                std.debug.print("speed: page {d} not taught, read before\n", .{left + 1});
+            } else if (s.page_has_picture(left)) {
+                std.debug.print("speed: page {d} not taught, a picture\n", .{left + 1});
+            } else {
+                s.learn(left, words, us);
+            }
+        }
+        if (words > 0 and stats.seen(us)) s.read.add(start, start + words);
+        s.fresh = s.arrives_fresh(to);
+    }
+
+    /// Whether page `index`, arrived at now, is read for the first time from its top:
+    /// none of it read before, while the reader's speed is being learned. Pages gone
+    /// past by running mode take its pace's time, which says nothing of the reader's
+    /// speed in the hand.
+    fn arrives_fresh(s: *const Session, index: u32) bool {
+        assert(index < s.pages.len);
+        if (!s.learns_speed) return false;
+        const start = s.words.at(s.paragraphs, s.pages[index]);
+        const words = s.words_on_page(index);
+        if (words == 0) return false;
+        return !s.read.overlaps(start, start + words);
+    }
+
+    /// Page `index`, of `words`, read for the first time in `us`, teaches the book's
+    /// speed and the reader's. Pages drawn ahead show time left by them, so they're
+    /// drawn again whenever the minutes they'd show change.
+    fn learn(s: *Session, index: u32, words: u64, us: u64) void {
+        assert(s.learns_speed);
+        assert(index < s.pages.len);
         const speed = &s.app.user.speed;
         const was_known = speed.known();
-        speed.record(s.words_on_page(left), us);
-        // Pages already drawn have no time left on them yet.
-        if (!was_known and speed.known()) s.app.display.forget_pages();
+        const book_wpm_was = s.book_speed.wpm();
+        const book_pages_was = s.book_speed.pages;
+        s.book_speed.record(words, us);
+        speed.record(words, us);
+        // Said, so the on-device tests can follow it (tools/e2e/speed.e2e)
+        const taught = s.book_speed.pages != book_pages_was;
+        const said = if (taught) "taught" else "not taught, doesn't look like reading";
+        std.debug.print("speed: page {d} {s}\n", .{ index + 1, said });
+        if (book_wpm_was == null) {
+            if (s.book_speed.wpm()) |w| std.debug.print("speed: book learned, {d} wpm\n", .{w});
+        }
+        const reader_learned = !was_known and speed.known();
+        const book_moved = !std.meta.eql(book_wpm_was, s.book_speed.wpm());
+        // The reader's speed counts only while the book's isn't learned
+        const reader_counts = s.book_speed.wpm() == null;
+        if (book_moved or (reader_learned and reader_counts)) s.app.display.forget_pages();
+    }
+
+    /// The book opened at `index`, from its top when `at_top`: whether it's read for
+    /// the first time there. Pages before it were read before only if saved so.
+    pub fn opened_at(s: *Session, index: u32, at_top: bool) void {
+        assert(index == s.current);
+        s.fresh = at_top and s.arrives_fresh(index);
+    }
+
+    /// Running took over from the reader, or a new layout changed what's on screen:
+    /// the page now shown isn't read from its top, so it teaches no speed.
+    pub fn not_fresh(s: *Session) void {
+        s.fresh = false;
+        assert(!s.fresh);
     }
 
     fn page_has_picture(s: *const Session, index: u32) bool {
@@ -335,14 +409,16 @@ pub const Session = struct {
         return a.display.screen.show_region(0, top, a.display.screen.width, height, .page);
     }
 
-    /// Every move to another page comes through here, so reading time stays right.
+    /// Every move to another page comes through here, so reading time stays right. A
+    /// move to the page on screen (running stopped on it, a refresh, Go To's row for
+    /// it) is none: its time on screen goes on.
     pub fn set_page(s: *Session, index: u32, move: Move) void {
         check.thatf(index < s.pages.len, "page {d} of {d}", .{ index, s.pages.len });
         const settled = s.progress == null;
         // Pages are kept drawn with the button on or off: draw them again
         const back_changed = s.back.note_move(s.pages, s.current, index, move, settled);
         if (back_changed) s.app.display.forget_pages();
-        s.leave_page(index);
+        if (index != s.current) s.leave_page(index);
         s.current = index;
         s.anchor = s.pages[index];
         assert(s.current == index);
@@ -649,6 +725,10 @@ pub fn save_progress(progress: *catalog.Progress, s: *Session, percent_read: ?u3
     saved.back_turns = s.back.turns_since_jump;
     saved.numbering = state.numbering_now; // The places above are numbered as now
     saved.outside_end = platform.reading_place.end(s.paragraphs);
+    saved.speed_pages = s.book_speed.pages;
+    saved.speed_words = s.book_speed.words;
+    saved.speed_ms = s.book_speed.ms;
+    saved.read_spans = s.read.to_saved();
     const place_saved = state.save(&s.place, saved);
     s.saved = saved; // What the next save changes, whether this one landed or not
     // The library shows what's saved: a place unreadable as the book opened isn't, nor
@@ -658,6 +738,7 @@ pub fn save_progress(progress: *catalog.Progress, s: *Session, percent_read: ?u3
     progress.last = now;
     progress.seconds_read = seconds;
     progress.words_left = words_left;
+    progress.wpm = s.book_speed.wpm();
     return true;
 }
 
@@ -709,6 +790,7 @@ pub fn relayout(a: *app.App, s: *Session) !void {
     s.progress = null; // A layout still running was for the old settings
     s.pages = &pages_fallback;
     s.current = 0;
+    s.not_fresh(); // The page now shown starts where the old one did, partway read
     a.regions.pages_budget.reset(.keep);
     const alloc = a.regions.pages_budget.allocator();
     const stored = page_store.load(alloc, s.pages_path, pages_key, s.paragraphs);

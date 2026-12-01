@@ -27,6 +27,7 @@ const height = taps.height;
 const lift = taps.lift;
 const lock_it = taps.lock_it;
 const page_middle = taps.page_middle;
+const Step = taps.Step;
 const swipe = taps.swipe;
 const tap = taps.tap;
 const tap_in = taps.tap_in;
@@ -100,34 +101,65 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "only a page read through the first time, from its top, teaches the " ++
+            "speed: not one read again after going back, nor a page flicked past then " ++
+            "read; and the book keeps its own speed and the words read with its place",
+        .run = struct {
+            // Waits clear of the Wi-Fi pause (`wifi_pause.after_us`), which this isn't about
+            fn run() !void {
+                const once = try play(&.{ wait(40_000), forward });
+                try expect(once.speed_pages == 1, "a page read didn't teach the speed");
+                try expect(once.saved.speed_pages == 1, "the book's speed wasn't saved");
+                try expect(once.saved.read_spans[0][1] > 0, "the words read weren't saved");
+                // The first page again, quicker the second time, then on past it
+                const again = try play(&.{
+                    wait(40_000), forward, wait(20_000), back, wait(20_000), forward,
+                });
+                try expect(again.speed_pages == 1, "a page read again taught the speed");
+                try expect(again.saved.speed_pages == 1, "a page read again taught the book's");
+                try expect(again.saved.speed_ms == once.saved.speed_ms, "the book's time moved");
+                // Three pages flicked past and back, then two read: both teach
+                const flicked = try play(&.{
+                    forward,      forward, forward,      back,    back, back,
+                    wait(40_000), forward, wait(40_000), forward,
+                });
+                try expect(flicked.speed_pages == 2, "a page flicked past taught nothing after");
+                // The second page read, gone back from, then turned to again: read
+                const left_back = try play(&.{
+                    wait(40_000), forward, wait(30_000), back,
+                    wait(5_000),  forward, wait(20_000), forward,
+                });
+                try expect(left_back.speed_pages == 1, "a page gone back from taught again");
+            }
+        }.run,
+    },
+    .{
         .name = "common actions on a page run and leave the place alone",
         .run = struct {
             fn run() !void {
                 const a_word = try word_held(.{}, &.{forward});
                 const plain = try play(&.{forward});
-                const busy = try play(&.{
-                    forward,
-                    // The dictionary question, then the definition, each closed above it
-                    a_word,
-                    lift,
-                    above_sheet,
-                    above_sheet,
-                    // The text settings, closed
-                    top,
-                    tool(.text),
-                    page_middle,
-                    // Contents, closed above it
-                    top,
-                    tool(.goto),
-                    tap_on(goto_ui.place(.close)),
-                    // The menu, closed above the card
-                    top,
-                    tool(.more),
-                    tap_on(card.place_above()),
+                // The dictionary question, then the definition, each closed above it
+                const defined = [_]Step{ forward, a_word, lift, above_sheet, above_sheet };
+                // The text settings, closed under the sheet
+                const set = defined ++ [_]Step{
+                    top, tool(.text), tap_on(toolbar.close_under_sheet()),
+                };
+                // Contents, closed above it
+                const went = set ++ [_]Step{ top, tool(.goto), tap_on(goto_ui.place(.close)) };
+                // The menu, closed above the card
+                const busy_steps = went ++ [_]Step{
+                    top, tool(.more), tap_on(card.place_above()),
                     wait(130_000), // Past the Wi-Fi pause
-                });
-                try expect(same_place(plain.saved, busy.saved), "the place moved");
-                try expect(busy.updates > plain.updates, "nothing was drawn");
+                };
+                // Each step on draws more: every screen opened, none landed on another
+                var updates = plain.updates;
+                inline for (.{ &defined, &set, &went, &busy_steps }) |steps| {
+                    const r = try play(steps);
+                    try expect(same_place(plain.saved, r.saved), "the place moved");
+                    try expect(r.updates > updates, "a screen didn't open");
+                    updates = r.updates;
+                }
             }
         }.run,
     },

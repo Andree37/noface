@@ -29,7 +29,20 @@ pub const State = struct {
     /// place: the library turns a place made outside noface into how far in it is by it
     /// (library/builder.zig `merged`). Null for a book the device doesn't number.
     outside_end: ?u32 = null,
+    /// The book's own reading speed (model/stats.zig `BookSpeed`): the pages counted,
+    /// their words, and the milliseconds spent on them.
+    speed_pages: u32 = 0,
+    speed_words: u64 = 0,
+    speed_ms: u64 = 0,
+    /// The spans of the book's words already read (model/stats.zig `ReadSpans`): each
+    /// span's first word and the word after its last, by words from the book's start;
+    /// unused ones 0 0.
+    read_spans: Spans = @splat(.{ 0, 0 }),
 };
+
+/// The most spans of words read a state keeps (`State.read_spans`).
+pub const read_spans_max = 8;
+pub const Spans = [read_spans_max][2]u64;
 
 /// The paragraphs as 0.2.0 numbered them, and as noface does since.
 pub const numbering_0_2 = 1;
@@ -275,13 +288,32 @@ pub fn parse(content: []const u8) State {
 
 fn read_value(comptime T: type, text: []const u8) ?T {
     // The kinds of value a state holds
-    comptime assert(T == bool or T == ?u32 or T == ?u64 or @typeInfo(T) == .int);
+    comptime assert(T == bool or T == ?u32 or T == ?u64 or T == Spans or @typeInfo(T) == .int);
     return switch (T) {
         bool => std.mem.eql(u8, text, "1"),
+        Spans => read_spans(text),
         ?u32 => std.fmt.parseInt(u32, text, 10) catch null,
         ?u64 => std.fmt.parseInt(u64, text, 10) catch null,
         else => std.fmt.parseInt(T, text, 10) catch null,
     };
+}
+
+/// Spans as written, "from-to" apart by commas: null for any that can't be read, so
+/// none of them are taken.
+// Assertions: it reads a state file, which is outside data.
+fn read_spans(text: []const u8) ?Spans {
+    var spans: Spans = @splat(.{ 0, 0 });
+    var each = std.mem.tokenizeScalar(u8, text, ',');
+    var i: u32 = 0;
+    while (each.next()) |span| : (i += 1) {
+        if (i == read_spans_max) return null;
+        const dash = std.mem.indexOfScalar(u8, span, '-') orelse return null;
+        const from = std.fmt.parseInt(u64, span[0..dash], 10) catch return null;
+        const to = std.fmt.parseInt(u64, span[dash + 1 ..], 10) catch return null;
+        spans[i] = .{ from, to };
+    }
+    assert(i <= read_spans_max);
+    return spans;
 }
 
 /// The longest a state file can be: every value at its longest, each "<name> <value>\n".
@@ -292,6 +324,8 @@ const file_bytes_max = longest: {
             bool => 1,
             ?u32, u32 => std.fmt.count("{d}", .{std.math.maxInt(u32)}),
             ?u64, u64 => std.fmt.count("{d}", .{std.math.maxInt(u64)}),
+            // Each span's two numbers, a dash between and a comma after
+            Spans => read_spans_max * (2 * std.fmt.count("{d}", .{std.math.maxInt(u64)}) + 2),
             else => @compileError("a kind of value state files don't hold: " ++ @typeName(T)),
         };
         total += name.len + " ".len + digits_max + "\n".len;
@@ -323,12 +357,44 @@ pub fn save(kept: *const file.Kept, s: State) bool {
         switch (@TypeOf(value)) {
             bool => w.print(field ++ " {d}\n", .{@intFromBool(value)}) catch return false,
             ?u32, ?u64 => if (value) |v| w.print(field ++ " {d}\n", .{v}) catch return false,
+            Spans => if (!write_spans(&w, field, value)) return false,
             else => w.print(field ++ " {d}\n", .{value}) catch return false,
         }
     }
     // What's written reads back as the same state
     assert(std.meta.eql(parse(w.buffered()), s));
     return kept.write(&.{w.buffered()});
+}
+
+/// Writes the spans used, "<field> from-to,from-to\n", nothing when none is. Whether
+/// it fit.
+fn write_spans(w: *std.Io.Writer, comptime field: []const u8, spans: Spans) bool {
+    comptime assert(field.len > 0);
+    var used: u32 = 0;
+    for (spans) |s| {
+        if (s[0] == 0 and s[1] == 0) continue;
+        const lead: []const u8 = if (used == 0) field ++ " " else ",";
+        w.print("{s}{d}-{d}", .{ lead, s[0], s[1] }) catch return false;
+        used += 1;
+    }
+    if (used > 0) w.writeByte('\n') catch return false;
+    assert(used <= read_spans_max);
+    if (used > 0) assert(w.buffered().len > 0);
+    return true;
+}
+
+test "the spans read are written in a line and read back" {
+    var s: State = .{};
+    s.read_spans[0] = .{ 0, 1200 };
+    s.read_spans[1] = .{ 3000, 4500 };
+    var buf: [file_bytes_max]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try std.testing.expect(write_spans(&w, "read_spans", s.read_spans));
+    try std.testing.expectEqualStrings("read_spans 0-1200,3000-4500\n", w.buffered());
+    try std.testing.expectEqual(s.read_spans, parse(w.buffered()).read_spans);
+    // One that can't be read leaves them all unread
+    const none: Spans = @splat(.{ 0, 0 });
+    try std.testing.expectEqual(none, parse("read_spans 0-12,x-4\n").read_spans);
 }
 
 test "a book's files are named by its whole path, as they were by its file name" {
@@ -423,6 +489,7 @@ test "the longest state there can be is saved whole" {
             bool => true,
             ?u32, u32 => std.math.maxInt(u32),
             ?u64, u64 => std.math.maxInt(u64),
+            Spans => @splat(.{ std.math.maxInt(u64) - 1, std.math.maxInt(u64) }),
             else => @compileError("a kind of value state files don't hold"),
         };
     }

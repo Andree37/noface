@@ -830,7 +830,8 @@ pub const Books = struct {
     shown: []catalog.Entry,
     hero: ?*catalog.Entry,
     count: u32,
-    /// How long the hero has left at the reader's speed, when both are known.
+    /// How long the hero has left, at its own speed once learned, else the reader's:
+    /// null while neither is known, or its words left aren't.
     hero_minutes_left: ?u64 = null,
 };
 

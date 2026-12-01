@@ -52,6 +52,9 @@ pub const Opened = struct {
     place: file.Kept, // The place's file, as read: never saved over if unreadable
     /// The place as read, renumbered as the book is now: what each save changes.
     saved: state.State,
+    /// Whether the book opens at its page's top, so the page is read from there: not
+    /// at a place partway down it, nor at a page found by the device's percent.
+    at_top: bool,
     /// A later place another device read the book to, asked about as it opens.
     offer: ?outside_model.Outside,
 };
@@ -131,6 +134,7 @@ pub fn find_pages(
         .back_turns = saved.back_turns,
         .place = place,
         .saved = saved,
+        .at_top = start == 0 or opens_at_top(pages[start], paragraphs, &went.open_at, from),
         .offer = went.offer,
     };
 }
@@ -222,6 +226,47 @@ fn place_in(paragraphs: []const book_model.Paragraph, text_para: u32, byte: u32)
 /// was on the book last, else the saved place.
 const StartFrom = enum { first_laid_out, kindle_percent, saved_place };
 
+/// Whether the place opened at, from `from`, is the top of the page it's on, `top`:
+/// nothing to read on the page before it. The book's first page is read from its top
+/// however it's found: a book new to noface opens there by the device's percent.
+fn opens_at_top(
+    top: book_model.Pos,
+    paragraphs: []const book_model.Paragraph,
+    saved: *const state.State,
+    from: StartFrom,
+) bool {
+    // A page's top is a place on the book; the saved place is only read from a file
+    assert(top.para < paragraphs.len);
+    assert(top.byte <= paragraphs[top.para].text.len);
+    return switch (from) {
+        .first_laid_out => true, // Laid out from the place, so it starts the page
+        .kindle_percent => false, // Somewhere on the page, it can't say where
+        .saved_place => nothing_before(paragraphs, top, .{
+            .para = book_model.from_text_index(paragraphs, saved.para),
+            .byte = saved.byte,
+        }),
+    };
+}
+
+/// Whether there's nothing to read from `top` to `place`, on the page `top` starts: the
+/// same place, or only pictures and blank lines before it, as a book's start has
+/// before its first text, which is where its place is numbered from.
+fn nothing_before(
+    paragraphs: []const book_model.Paragraph,
+    top: book_model.Pos,
+    place: book_model.Pos,
+) bool {
+    assert(top.para < paragraphs.len);
+    if (place.para == top.para) return place.byte == top.byte;
+    if (place.para < top.para or top.byte != 0 or place.byte != 0) return false;
+    if (place.para > paragraphs.len) return false; // Past the book: not a place on it
+    assert(place.para > top.para); // Paragraphs between them to look through
+    for (paragraphs[top.para..place.para]) |p| {
+        if (p.image == null and !book_model.is_blank(p.text)) return false;
+    }
+    return true;
+}
+
 /// The page to open at, from `from`.
 fn start_page(
     pages: []const book_model.Pos,
@@ -244,8 +289,9 @@ fn start_page(
 }
 
 /// What the reader counts and keeps with the book: words before each paragraph, for
-/// time left, and the highlights and bookmarks, from the Kindle's database or, for
-/// a book Amazon doesn't sync, from noface's own notes.
+/// time left, the book's own speed and the words read as saved with its place, and the
+/// highlights and bookmarks, from the Kindle's database or, for a book Amazon doesn't
+/// sync, from noface's own notes.
 pub fn read_notes(
     a: *app.App,
     alloc: std.mem.Allocator,
@@ -257,6 +303,9 @@ pub fn read_notes(
     assert(paragraphs.len > 0); // Parsing refuses a book without any
     session.words = try .count(alloc, paragraphs);
     assert(session.words.before.len == paragraphs.len + 1);
+    const saved = session.saved;
+    session.book_speed = .of(saved.speed_pages, saved.speed_words, saved.speed_ms);
+    session.read = .of(saved.read_spans);
     try session.notes.load(alloc, entry, files, paragraphs);
     try hl.refresh_marks(a, session, alloc);
 }

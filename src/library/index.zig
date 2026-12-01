@@ -42,7 +42,12 @@ pub const Record = extern struct {
     added: u64,
     kindle_last: u64,
     seconds_read: u64,
-    words_left: u64, // Read only with `words_known`
+    /// Read only with `words_known`. A book's words fit 32 bits: a book is mapped
+    /// whole, on a Kindle whose addresses are 32 bits.
+    words_left: u32,
+    /// The book's own words a minute (`catalog.Entry.wpm`), 0 while still learning:
+    /// a learned speed is never under `stats.min_wpm`.
+    wpm: u32,
     text_offset: u64, // Where its texts start in the text file
     /// An EPUB's file as it was read, so the next build needn't open it again; 0 for a
     /// Kindle book, which the catalog describes.
@@ -71,9 +76,20 @@ pub const Record = extern struct {
     /// Copied onto the device rather than bought or sent (`catalog.Entry.sideloaded`).
     pub const sideloaded: u8 = 16;
 
+    /// The book's own speed, or that it isn't learned yet.
+    pub fn set_wpm(r: *Record, wpm: ?u32) void {
+        r.wpm = wpm orelse 0;
+        assert((r.wpm != 0) == (wpm != null and wpm.? > 0));
+    }
+
+    /// The book's own speed, when learned.
+    pub fn wpm_known(r: *const Record) ?u32 {
+        return if (r.wpm == 0) null else r.wpm;
+    }
+
     /// The words left from the book's place, or that they aren't known.
     pub fn set_words_left(r: *Record, words: ?u64) void {
-        r.words_left = words orelse 0;
+        r.words_left = @intCast(@min(words orelse 0, std.math.maxInt(u32)));
         if (words != null) r.flags |= words_known else r.flags &= ~words_known;
         assert((r.flags & words_known != 0) == (words != null));
     }
@@ -109,6 +125,8 @@ comptime {
     assert(@offsetOf(Record, "kindle_last") == 16);
     assert(@offsetOf(Record, "kindle_percent") == 81);
     assert(@offsetOf(Record, "flags") == 83);
+    // Words left and the speed share what was once words left alone
+    assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
     assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= 1400 << 20);
     assert(blob_bytes_max < std.math.maxInt(u16) * 8);
 }
@@ -122,8 +140,9 @@ pub const FileHead = extern struct { magic: [8]u8 = file_magic, generation: u64 
 pub const file_head_bytes: u32 = @sizeOf(FileHead);
 
 /// Its version: an index written by a noface that wrote records differently is built
-/// again. 8: no book in the cloud without its store key (kindle/catalog.zig).
-pub const header_magic = "NFLIB008".*;
+/// again. 8: no book in the cloud without its store key (kindle/catalog.zig). 9: each
+/// book's own reading speed.
+pub const header_magic = "NFLIB009".*;
 
 pub const Header = extern struct {
     magic: [8]u8 = header_magic,
@@ -439,6 +458,7 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
         .finished = r.flags & Record.finished != 0,
         .seconds_read = r.seconds_read,
         .words_left = if (r.flags & Record.words_known != 0) r.words_left else null,
+        .wpm = r.wpm_known(),
         .kindle_percent = r.kindle_percent,
         .kindle_last = r.kindle_last,
         // An empty path in the file: no cover
@@ -549,6 +569,7 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
         .kindle_last = e.kindle_last,
         .seconds_read = e.seconds_read,
         .words_left = 0,
+        .wpm = 0,
         .text_offset = text_offset,
         .file_size = 0,
         .file_modified = 0,
@@ -564,6 +585,7 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
             (if (e.sideloaded) Record.sideloaded else 0),
     };
     r.set_words_left(e.words_left);
+    r.set_wpm(e.wpm);
     r.seal();
     assert(r.text_offset == text_offset);
     return r;
@@ -579,6 +601,7 @@ test "a book's record and texts read back as the entry they were made from" {
         .finished = true,
         .seconds_read = 600,
         .words_left = 12000,
+        .wpm = 240,
         .kindle_percent = 30,
         .kindle_last = 98,
         .thumbnail = "/t/dune.jpg",
@@ -653,6 +676,7 @@ fn test_check_path(path_len: u16) !void {
         .kindle_last = 0,
         .seconds_read = 0,
         .words_left = 0,
+        .wpm = 0,
         .text_offset = file_head_bytes,
         .file_size = 0,
         .file_modified = 0,

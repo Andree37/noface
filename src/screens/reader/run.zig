@@ -93,6 +93,7 @@ pub const Run = struct {
         const user = &a.user;
         if (user.running_pace == null) user.running_pace = running_model.first_pace(user.speed);
         s.learns_speed = false;
+        s.not_fresh(); // The page on screen is read at running's pace from here
         std.debug.print("running: on, {d:.0} words a minute\n", .{user.running_pace.?});
         assert(user.running_pace != null);
         return .{ .started_us = now };

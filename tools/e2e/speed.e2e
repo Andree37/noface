@@ -1,0 +1,76 @@
+# The book's own reading speed on the test book (tools/e2e.zig plays it): only a page
+# read through the first time, from its top, teaches it. Not one read again after going
+# back, nor one flicked past; a page flicked past is still taught when read after. Five
+# pages read, two minutes of them, and the book has its speed.
+# Start from a fresh test folder: noface on its library, the book not opened before,
+# no speed learned. Pages are read for 30 s each: the test book's pages hold about 200
+# words, so about 400 a minute, a speed someone reads at.
+
+# Opening the book from the library's hero, at its start: its first page read from the
+# top
+tap library.hero
+log screen: Reader opened
+drawn 600
+still
+
+# The first page read, and turned: taught
+wait 30000
+tap page.forward
+log speed: page 1 taught
+still
+
+# The second page looked at, then back to the first and on again: both were read
+# before, so neither teaches
+wait 10000
+tap page.back
+still
+wait 5000
+tap page.forward
+log speed: page 1 not taught, read before
+still
+wait 20000
+tap page.forward
+log speed: page 2 not taught, read before
+still
+
+# Pages three and four flicked past and back: too quick to be read
+tap page.forward
+log speed: page 3 not taught, doesn't look like reading
+still
+tap page.forward
+log speed: page 4 not taught, doesn't look like reading
+still
+tap page.back
+still
+tap page.back
+still
+
+# Then read: each teaches, and the fifth page taught, past two minutes, gives the book
+# its speed
+wait 30000
+tap page.forward
+log speed: page 3 taught
+still
+wait 30000
+tap page.forward
+log speed: page 4 taught
+still
+wait 30000
+tap page.forward
+log speed: page 5 taught
+still
+wait 30000
+tap page.forward
+log speed: page 6 taught
+log speed: book learned
+still
+shot learned
+
+# Home, from the toolbar: the book closes with its speed
+tap page.top
+drawn 200
+still
+tap toolbar.home
+log screen: Reader done
+still
+shot library

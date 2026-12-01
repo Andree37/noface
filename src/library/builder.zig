@@ -11,6 +11,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
+const stats = @import("../model/stats.zig");
 const overrides = @import("../model/series_override.zig");
 const hidden = @import("../model/hidden.zig");
 const memory = @import("../base/memory.zig");
@@ -563,6 +564,7 @@ fn kept_reading(e: *catalog.Entry, last: Kept) void {
     assert(!e.is_epub());
     assert(last.progress.percent <= 100);
     e.seconds_read = last.progress.seconds_read;
+    e.wpm = last.progress.wpm; // The book's own speed, whoever's the place is
     // The record's date the Kindle's own then: the catalog's numbers are the newer
     if (!state.outside_newer(last.progress.last, last.kindle_last)) return;
     // The stock reader read it since
@@ -594,6 +596,7 @@ fn epub_entry(
         .finished = reading.finished,
         .seconds_read = reading.seconds_read,
         .words_left = reading.words_left,
+        .wpm = reading.wpm,
         .thumbnail = cover,
         .kind = "EPUB",
         .series = about.series orelse catalog.series_from_file_name(path),
@@ -1032,7 +1035,9 @@ const Merge = struct {
         var r = m.ix.record(id);
         const before = r;
         merged(&r, saved);
-        if (!std.meta.eql(before, r)) try m.ix.write_record(id, &r);
+        // By bytes: a series with no number keeps NaN, which no float equals
+        const same = std.mem.eql(u8, std.mem.asBytes(&before), std.mem.asBytes(&r));
+        if (!same) try m.ix.write_record(id, &r);
     }
 };
 
@@ -1044,6 +1049,7 @@ fn merged(r: *index.Record, saved: state.State) void {
     if (r.availability != @backingInt(catalog.Availability.local)) return;
     r.seconds_read = saved.seconds;
     r.set_words_left(saved.words_left);
+    r.set_wpm(book_wpm(saved)); // The book's own, whoever's the place is
     if (r.flags & index.Record.epub != 0) {
         r.percent = @intCast(@min(saved.percent orelse 0, 100));
         r.last = saved.opened;
@@ -1065,6 +1071,11 @@ fn merged(r: *index.Record, saved: state.State) void {
     if (saved.percent) |p| r.percent = @intCast(@min(p, 100));
     r.last = @max(r.last, saved.opened);
     assert(r.percent <= 100);
+}
+
+/// The book's own speed saved with its place, once learned.
+fn book_wpm(saved: state.State) ?u32 {
+    return stats.BookSpeed.of(saved.speed_pages, saved.speed_words, saved.speed_ms).wpm();
 }
 
 /// How far in the device's latest place from any device is, when it's later than the

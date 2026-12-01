@@ -1,8 +1,11 @@
 //! Reading statistics: how fast this reader reads, and so how long is left.
 //! Like the Kindle's own reading timer, speed is words per minute learned from page
-//! turns, and pages that don't look like reading are left out. Unlike it, speed is
-//! total words over total time (an average of per-page speeds reads fast whenever page
-//! times vary), and older pages fade, so a slower or harder book is followed.
+//! turns, pages that don't look like reading are left out, and each book has its own
+//! (`BookSpeed`), every page of it counted alike, so it settles as the book goes on.
+//! Unlike it, speed is total words over total time (an average of per-page speeds
+//! reads fast whenever page times vary), and until a book's own is learned, the
+//! reader's across every book (`Speed`) stands in, older pages fading in that one so a
+//! slower or harder book is followed.
 const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;
@@ -37,12 +40,13 @@ comptime {
     assert(learn_seconds < max_seconds);
 }
 
-/// This reader's speed, over every book.
+/// This reader's speed, over every book: what a book's time left goes by until the book
+/// has its own (`BookSpeed`), and the speed the reader's statistics show.
 pub const Speed = struct {
     pages: u32 = 0, // Pages counted
     words: f64 = 0, // Words read, older pages fading
     seconds: f64 = 0, // Time spent reading them, fading alike
-    flukes_in_row: u8 = 0, // Not saved
+    flukes: Flukes = .{}, // Not saved
 
     pub fn wpm(s: Speed) f64 {
         // `record` and `parse` keep both sums from going negative.
@@ -53,23 +57,11 @@ pub const Speed = struct {
 
     /// Counts one page read forward, unless it doesn't look like reading.
     pub fn record(s: *Speed, words: u64, us: u64) void {
-        // A run of flukes long enough to believe is counted, which ends the run.
-        assert(s.flukes_in_row < flukes_to_believe);
-        const seconds = @as(f64, @floatFromInt(us)) / 1e6;
-        if (words < min_page_words) return;
-        if (seconds < min_page_seconds or seconds > max_page_seconds) return;
-        const page_wpm = @as(f64, @floatFromInt(words)) * 60 / seconds;
-        if (page_wpm < min_wpm or page_wpm > max_wpm) return;
-        if (s.known()) {
-            const ratio = page_wpm / s.wpm();
-            if (ratio > fluke_ratio or ratio < 1.0 / fluke_ratio) {
-                s.flukes_in_row += 1;
-                if (s.flukes_in_row < flukes_to_believe) return;
-            }
-        }
-        s.flukes_in_row = 0;
+        const page_wpm = reading_wpm(words, us) orelse return;
+        const usual: ?f64 = if (s.known()) s.wpm() else null;
+        if (!s.flukes.believed(page_wpm, usual)) return;
         s.words = s.words * fade + @as(f64, @floatFromInt(words));
-        s.seconds = s.seconds * fade + seconds;
+        s.seconds = s.seconds * fade + @as(f64, @floatFromInt(us)) / 1e6;
         s.pages +|= 1;
         assert(s.seconds <= max_seconds + 1); // As `parse` allows
     }
@@ -86,6 +78,210 @@ pub const Speed = struct {
         // Every page counted reads at `min_wpm` or more, so a known speed isn't zero.
         assert(s.wpm() > 0);
         return minutes_at(s.wpm(), words);
+    }
+};
+
+/// A book's own speed: every page read in it for the first time counted alike, total
+/// words over total time, so the more of it is read, the less a page moves it, and its
+/// time left settles instead of following the last few pages. Saved with the book's
+/// place (sys/state.zig).
+pub const BookSpeed = struct {
+    pages: u32 = 0, // Pages counted
+    words: u64 = 0, // Words read on them
+    ms: u64 = 0, // Time spent reading them
+    flukes: Flukes = .{}, // Not saved
+
+    /// The speed saved for a book. It sits on the USB drive, so sums that couldn't come
+    /// from `record` mean none learned yet; it must never stop the reader.
+    pub fn of(pages: u32, words: u64, ms: u64) BookSpeed {
+        const none: BookSpeed = .{};
+        if (ms == 0) return none; // Nothing read: nothing learned
+        // Each page counted took a time a page can take
+        const page_ms_max: u64 = max_page_seconds * std.time.ms_per_s;
+        const page_ms_min: u64 = min_page_seconds * std.time.ms_per_s;
+        if (ms > @as(u64, pages) * page_ms_max) return none;
+        if (ms < @as(u64, pages) * page_ms_min) return none;
+        const page_wpm = @as(f64, @floatFromInt(words)) * 60_000 / @as(f64, @floatFromInt(ms));
+        if (!(page_wpm >= min_wpm * 0.99 and page_wpm <= max_wpm * 1.01)) return none;
+        const b: BookSpeed = .{ .pages = pages, .words = words, .ms = ms };
+        assert(b.ms > 0);
+        return b;
+    }
+
+    /// Words a minute, whole, once learned: what the book's time left goes by, in the
+    /// reader and in the library alike. Null while still learning.
+    pub fn wpm(b: BookSpeed) ?u32 {
+        if (!b.known()) return null;
+        assert(b.ms > 0); // Known only after reading time
+        const words_a_minute = @as(f64, @floatFromInt(b.words)) * 60_000 /
+            @as(f64, @floatFromInt(b.ms));
+        // As `record` and `of` bound every speed counted
+        assert(words_a_minute >= min_wpm * 0.99);
+        assert(words_a_minute <= max_wpm * 1.01);
+        return @intFromFloat(@round(words_a_minute));
+    }
+
+    /// Counts one page read through for the first time, unless it doesn't look like
+    /// reading. Until the book's own is learned, every page that looks like reading
+    /// counts: a book far slower or quicker than the reader's others is the one a
+    /// speed of its own is for, so the reader's isn't what it's judged against.
+    pub fn record(b: *BookSpeed, words: u64, us: u64) void {
+        const page_wpm = reading_wpm(words, us) orelse return;
+        const usual: ?f64 = if (b.wpm()) |w| @floatFromInt(w) else null;
+        if (!b.flukes.believed(page_wpm, usual)) return;
+        b.words +|= words;
+        b.ms +|= us / std.time.us_per_ms;
+        b.pages +|= 1;
+        assert(b.ms > 0); // A page counted takes `min_page_seconds` at least
+    }
+
+    /// Enough of this book read to give honest estimates by it.
+    pub fn known(b: BookSpeed) bool {
+        const enough = b.pages >= learn_pages and b.ms >= learn_seconds * std.time.ms_per_s;
+        return enough;
+    }
+};
+
+/// Whether a page was on screen long enough to have been read, not flicked past: one
+/// that was is read, however it was left, and never teaches a speed again.
+pub fn seen(us: u64) bool {
+    return us >= min_page_seconds * std.time.us_per_s;
+}
+
+/// The most spans of a book's words read kept apart (`ReadSpans`).
+pub const read_spans_max = 8;
+
+/// The spans of a book's words already read, by words from its start: a page that
+/// reaches into one is being read again, quicker than the first time, so it teaches
+/// no speed. Saved with the book's place, so a page read in an earlier sitting is
+/// known too. Kept sorted, apart, and at most `read_spans_max`: past that, the two
+/// spans nearest each other are joined, the few words between them taken as read.
+pub const ReadSpans = struct {
+    spans: [read_spans_max]Span = undefined,
+    count: u8 = 0,
+
+    pub const Span = struct { from: u64, to: u64 };
+    /// As saved: each span's first word and the word after its last, unused ones 0 0.
+    pub const Saved = [read_spans_max][2]u64;
+
+    /// The spans saved. They come from the USB drive, so they're put in order again,
+    /// and an empty or backward one is passed over.
+    pub fn of(saved: Saved) ReadSpans {
+        var r: ReadSpans = .{};
+        for (saved) |s| {
+            if (s[1] > s[0]) r.add(s[0], s[1]);
+        }
+        return r;
+    }
+
+    pub fn to_saved(r: *const ReadSpans) Saved {
+        var out: Saved = @splat(.{ 0, 0 });
+        for (r.spans[0..r.count], 0..) |s, i| out[i] = .{ s.from, s.to };
+        return out;
+    }
+
+    /// Whether any of the words from `from` up to `to` were read already.
+    pub fn overlaps(r: *const ReadSpans, from: u64, to: u64) bool {
+        assert(from < to);
+        for (r.spans[0..r.count]) |s| {
+            if (s.from < to and from < s.to) return true;
+        }
+        return false;
+    }
+
+    /// The words from `from` up to `to` read: joined with any span they touch.
+    pub fn add(r: *ReadSpans, from: u64, to: u64) void {
+        assert(from < to);
+        assert(r.count <= read_spans_max);
+        var joined: Span = .{ .from = from, .to = to };
+        var all: [read_spans_max + 1]Span = undefined;
+        var n: u32 = 0;
+        // Sorted and apart, so one pass joins every span touching the new one
+        for (r.spans[0..r.count]) |s| {
+            if (s.to >= joined.from and s.from <= joined.to) {
+                joined = .{ .from = @min(s.from, joined.from), .to = @max(s.to, joined.to) };
+            } else {
+                all[n] = s;
+                n += 1;
+            }
+        }
+        all[n] = joined;
+        n += 1;
+        std.sort.insertion(Span, all[0..n], {}, span_before);
+        if (n > read_spans_max) n = join_nearest(all[0..n]);
+        assert(n <= read_spans_max);
+        @memcpy(r.spans[0..n], all[0..n]);
+        r.count = @intCast(n);
+        r.invariants();
+    }
+
+    fn invariants(r: *const ReadSpans) void {
+        assert(r.count <= read_spans_max);
+        for (r.spans[0..r.count], 0..) |s, i| {
+            assert(s.from < s.to);
+            if (i > 0) assert(r.spans[i - 1].to < s.from); // Apart, never touching
+        }
+    }
+
+    fn span_before(_: void, a: Span, b: Span) bool {
+        return a.from < b.from;
+    }
+
+    /// Joins the two sorted spans with the fewest words between them: how many spans
+    /// are left.
+    fn join_nearest(spans: []Span) u32 {
+        assert(spans.len >= 2);
+        var nearest: u32 = 0;
+        for (1..spans.len - 1) |i| {
+            const gap = spans[i + 1].from - spans[i].to;
+            if (gap < spans[nearest + 1].from - spans[nearest].to) nearest = @intCast(i);
+        }
+        spans[nearest].to = spans[nearest + 1].to;
+        const after = nearest + 1;
+        std.mem.copyForwards(Span, spans[after .. spans.len - 1], spans[after + 1 ..]);
+        return @intCast(spans.len - 1);
+    }
+};
+
+/// Minutes to read `words` more of a book: at its own speed once learned, else at the
+/// reader's. Null while both are still learning.
+pub fn minutes_left(book_wpm: ?u32, reader: Speed, words: u64) ?u64 {
+    const w = book_wpm orelse return reader.minutes_for(words);
+    assert(w > 0); // Learned speeds are `min_wpm` or more
+    return minutes_at(@floatFromInt(w), words);
+}
+
+/// A page's words a minute, when it looks like reading: enough words, a time neither
+/// flicked past nor left open, and a speed someone reads at. Null for one that doesn't.
+fn reading_wpm(words: u64, us: u64) ?f64 {
+    const seconds = @as(f64, @floatFromInt(us)) / 1e6;
+    if (words < min_page_words) return null;
+    if (seconds < min_page_seconds or seconds > max_page_seconds) return null;
+    const page_wpm = @as(f64, @floatFromInt(words)) * 60 / seconds;
+    if (page_wpm < min_wpm or page_wpm > max_wpm) return null;
+    assert(page_wpm > 0);
+    return page_wpm;
+}
+
+/// Pages far from the usual speed in a row: each a fluke, until there are enough of
+/// them to believe the reader changed.
+pub const Flukes = struct {
+    in_row: u8 = 0,
+
+    /// Whether a page read at `page_wpm` counts, against the `usual` speed when there
+    /// is one: a run of flukes long enough to believe is counted, which ends the run.
+    fn believed(f: *Flukes, page_wpm: f64, usual: ?f64) bool {
+        assert(f.in_row < flukes_to_believe);
+        assert(page_wpm > 0);
+        if (usual) |u| {
+            const ratio = page_wpm / u;
+            if (ratio > fluke_ratio or ratio < 1.0 / fluke_ratio) {
+                f.in_row += 1;
+                if (f.in_row < flukes_to_believe) return false;
+            }
+        }
+        f.in_row = 0;
+        return true;
     }
 };
 
@@ -497,6 +693,116 @@ test "speed survives a save" {
     try std.testing.expectEqual(s.pages, back.pages);
     try std.testing.expectApproxEqAbs(s.words, back.words, 0.01);
     try std.testing.expectApproxEqAbs(s.seconds, back.seconds, 0.01);
+}
+
+fn book_page(b: *BookSpeed, words: u64, seconds: f64) void {
+    b.record(words, @intFromFloat(seconds * 1e6));
+}
+
+test "a book's time left goes by the reader's speed until the book's own is learned" {
+    const reader = learned(300);
+    var b: BookSpeed = .{};
+    // 1000 words: 4 minutes at the reader's 300 a minute
+    try std.testing.expectEqual(@as(?u64, 4), minutes_left(b.wpm(), reader, 1000));
+    for (0..learn_pages) |_| book_page(&b, 200, 60); // A denser book
+    try std.testing.expectEqual(@as(?u32, 200), b.wpm());
+    try std.testing.expectEqual(@as(?u64, 5), minutes_left(b.wpm(), reader, 1000));
+    // Neither learned: nothing to say
+    try std.testing.expectEqual(@as(?u64, null), minutes_left(null, .{}, 1000));
+}
+
+test "a book's speed settles as it's read, a few quick pages late in it barely moving it" {
+    var b: BookSpeed = .{};
+    for (0..200) |_| book_page(&b, 250, 60);
+    try std.testing.expectEqual(@as(?u32, 250), b.wpm());
+    // Ten pages at twice the speed: the reader's own speed fading would follow them
+    var reader = learned(250);
+    for (0..200) |_| page(&reader, 250, 60);
+    for (0..10) |_| {
+        book_page(&b, 500, 60);
+        page(&reader, 500, 60);
+    }
+    try std.testing.expect(b.wpm().? <= 262);
+    try std.testing.expect(reader.wpm() > 290);
+}
+
+test "a book far slower than the reader's others learns its own speed all the same" {
+    // The reader reads 300 a minute elsewhere; this book, 80: under a third of that
+    var b: BookSpeed = .{};
+    for (0..learn_pages) |_| book_page(&b, 80, 60);
+    try std.testing.expectEqual(@as(?u32, 80), b.wpm());
+}
+
+test "the spans read join as they touch, and keep apart otherwise" {
+    var r: ReadSpans = .{};
+    r.add(100, 200);
+    try std.testing.expect(r.overlaps(150, 160));
+    try std.testing.expect(r.overlaps(50, 101));
+    try std.testing.expect(!r.overlaps(200, 300)); // The next page, from the word after
+    try std.testing.expect(!r.overlaps(0, 100));
+    r.add(300, 400);
+    r.add(200, 300); // The page between: one span
+    try std.testing.expectEqual(@as(u8, 1), r.count);
+    try std.testing.expectEqual(@as(u64, 100), r.spans[0].from);
+    try std.testing.expectEqual(@as(u64, 400), r.spans[0].to);
+    // A page far ahead stays apart, and reads back as saved
+    r.add(9000, 9300);
+    const back = ReadSpans.of(r.to_saved());
+    try std.testing.expectEqual(@as(u8, 2), back.count);
+    try std.testing.expect(!back.overlaps(400, 8999));
+}
+
+test "past the most spans kept, the two nearest are joined" {
+    var r: ReadSpans = .{};
+    // Spans 1000 words apart, but the last two only 10
+    for (0..read_spans_max) |i| r.add(i * 1000, i * 1000 + 100);
+    r.add(read_spans_max * 1000 - 890, read_spans_max * 1000 - 800);
+    try std.testing.expectEqual(@as(u8, read_spans_max), r.count);
+    try std.testing.expect(r.overlaps(read_spans_max * 1000 - 895, read_spans_max * 1000 - 894));
+    try std.testing.expect(!r.overlaps(150, 900)); // The others still apart
+}
+
+test "spans saved out of order or backward read back sorted, the bad ones passed over" {
+    var saved: ReadSpans.Saved = @splat(.{ 0, 0 });
+    saved[0] = .{ 500, 600 };
+    saved[1] = .{ 100, 200 };
+    saved[2] = .{ 900, 800 }; // Backward
+    saved[3] = .{ 150, 550 }; // Joins the two
+    const r = ReadSpans.of(saved);
+    try std.testing.expectEqual(@as(u8, 1), r.count);
+    try std.testing.expectEqual(@as(u64, 100), r.spans[0].from);
+    try std.testing.expectEqual(@as(u64, 600), r.spans[0].to);
+}
+
+test "a book's speed keeps to the pages that look like reading" {
+    var b: BookSpeed = .{};
+    for (0..learn_pages) |_| book_page(&b, 250, 60);
+    const before = b;
+    book_page(&b, 250, 2); // Flicked past
+    book_page(&b, 2000, 301); // Left open
+    book_page(&b, 10, 30); // A title page
+    book_page(&b, 900, 60); // A fluke, far from the book's 250
+    try std.testing.expectEqual(before.pages, b.pages);
+    try std.testing.expectEqual(before.words, b.words);
+}
+
+test "a book's speed saved reads back, and sums that couldn't be are none learned" {
+    var b: BookSpeed = .{};
+    for (0..learn_pages) |_| book_page(&b, 250, 60);
+    const back = BookSpeed.of(b.pages, b.words, b.ms);
+    try std.testing.expectEqual(b.wpm(), back.wpm());
+    const bad = [_][3]u64{
+        .{ 5, 1250, 0 }, // Words in no time
+        .{ 5, 1, 300_000 }, // Slower than reading
+        .{ 5, 1_000_000, 300_000 }, // Faster than anyone reads
+        .{ 1, 4000, 600_000 }, // A page longer than a page is counted (400 a minute)
+        .{ 5, 50, 5_000 }, // Pages quicker than a page is counted
+    };
+    for (bad) |c| {
+        const of = BookSpeed.of(@intCast(c[0]), c[1], c[2]);
+        try std.testing.expectEqual(@as(u32, 0), of.pages);
+        try std.testing.expectEqual(@as(?u32, null), of.wpm());
+    }
 }
 
 test "a damaged speed file starts over instead of stopping the reader" {

@@ -13,6 +13,7 @@ const device = @import("../model/device.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const devices = @import("devices.zig");
 const lipc = @import("lipc.zig");
+const power = @import("power.zig");
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
@@ -222,7 +223,7 @@ fn nudge_powerd(s: *Sources) void {
         if (process.exited(last.pid) == null) process.stop(last.pid);
         _ = linux.close(last.out); // Ignored: our end of its pipe, never read
     }
-    s.powerd_nudge = lipc.tell_still_active();
+    s.powerd_nudge = power.tell_still_active();
 }
 
 /// The power key is powerd's to act on: it's read only so presses don't pile up,
@@ -247,7 +248,7 @@ fn restart_watcher_if_dead(s: *Sources, m: Moment) ?Action {
     if (!m.locked) return null;
     // No answer: still locked as far as anyone knows, till powerd's next event reaches
     // the new watcher (there's no restart after this one to ask again)
-    const state = lipc.power_state() orelse return null;
+    const state = power.state() orelse return null;
     return switch (state) {
         .awake => unlocked(s),
         .asleep => null,

@@ -227,9 +227,11 @@ fn selftest_kindle_books(alloc: std.mem.Allocator) ![]const RealBook {
         const bookmarks = try all_lines(alloc, entry.key, .bookmark, page);
         try books.append(alloc, .{
             .entry = entry,
-            .highlights = highlights orelse "",
-            .bookmarks = bookmarks orelse "",
-            .notes_unreadable = highlights == null or bookmarks == null,
+            .notes = .{
+                .highlights = highlights orelse "",
+                .bookmarks = bookmarks orelse "",
+                .unreadable = highlights == null or bookmarks == null,
+            },
         });
     }
     std.sort.block(RealBook, books.items, {}, more_highlighted);
@@ -264,7 +266,7 @@ fn read_later(_: void, a: catalog.Entry, b: catalog.Entry) bool {
 }
 
 fn more_highlighted(_: void, a: RealBook, b: RealBook) bool {
-    return a.highlights.len > 0 and b.highlights.len == 0;
+    return a.notes.highlights.len > 0 and b.notes.highlights.len == 0;
 }
 
 /// Opens up to `selftest_books_opened_max` of `books`. Protected ones (most bought from
@@ -282,8 +284,12 @@ fn selftest_open(kind: []const u8, books: []const RealBook) bool {
     for (books, 1..) |book, number| {
         assert(opened <= selftest_books_opened_max);
         if (opened == selftest_books_opened_max) break;
-        if (play_on(.{ .real_book = book }, &.{})) |r| {
-            const highlights = std.mem.count(u8, book.highlights, "\n");
+        const opening: harness.World = .{
+            .real_book = book.entry,
+            .device = .{ .notes = book.notes },
+        };
+        if (play_on(opening, &.{})) |r| {
+            const highlights = std.mem.count(u8, book.notes.highlights, "\n");
             const line = "ok    opened {s} book {d} ({d} ms, {d} highlights)\n";
             std.debug.print(line, .{ kind, number, r.ms, highlights });
             opened += 1;

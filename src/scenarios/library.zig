@@ -4,7 +4,7 @@ const library_ui = @import("../ui/library.zig");
 const more = @import("../screens/reader/more.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const harness = @import("harness.zig");
-const Kindle = harness.Kindle;
+const World = harness.World;
 const Scenario = harness.Scenario;
 const expect = harness.expect;
 const play_on = harness.play_on;
@@ -29,19 +29,23 @@ const keyboard = @import("../ui/keyboard.zig");
 const wait = taps.wait;
 const width = taps.width;
 
+/// A device whose catalog lists one book in the cloud, not on it.
+const cloud: World.Device = .{ .catalog = .{
+    .rows = "\tAway Book\tSome Author\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n",
+} };
+
 pub const all = [_]Scenario{
     .{
         .name = "a tap on a book in the cloud asks the store for it, as its card's " ++
             "Download does",
         .run = struct {
             fn run() !void {
-                const away = "\tAway Book\tSome Author\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n";
-                const r = try play_on(.{ .library = true, .catalog = away }, &.{
+                const r = try play_on(.{ .library = true, .device = cloud }, &.{
                     wait(2_000),
                     tap_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
                     wait(2_000),
                 });
-                try expect(r.downloads_asked == 1, "the tap didn't ask for the book");
+                try expect(r.seen.store.downloads_asked == 1, "the tap didn't ask for the book");
                 try expect(!r.opened[0], "a book not here was opened");
             }
         }.run,
@@ -51,7 +55,6 @@ pub const all = [_]Scenario{
             "deleting it is the Kindle's own screens', and the library no longer lists it",
         .run = struct {
             fn run() !void {
-                const away = "\tAway Book\tSome Author\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n";
                 const asked_steps = [_]Step{
                     wait(2_000),
                     hold_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
@@ -60,11 +63,11 @@ pub const all = [_]Scenario{
                     card_row(3, 2), // Hide from this library
                     wait(2_000),
                 };
-                const asking: Kindle = .{ .library = true, .catalog = away, .snapshot = .hide };
+                const asking: World = .{ .library = true, .device = cloud, .snapshot = .hide };
                 const asked = try play_on(asking, &asked_steps);
                 try expect(asked.looks_right, "the question to hide looks different");
                 try expect(asked.hidden == 0, "it was hidden before it was asked");
-                const hiding: Kindle = .{ .library = true, .catalog = away };
+                const hiding: World = .{ .library = true, .device = cloud };
                 const hidden = try play_on(hiding, &(asked_steps ++ [_]Step{
                     card_row(2, 0), // Hide it
                     wait(2_000),
@@ -78,7 +81,6 @@ pub const all = [_]Scenario{
             "on their own under a heading, and one is shown in the library again from its card",
         .run = struct {
             fn run() !void {
-                const away = "\tAway Book\tSome Author\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n";
                 const hide_steps = [_]Step{
                     wait(2_000),
                     hold_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
@@ -91,9 +93,9 @@ pub const all = [_]Scenario{
                     tap_on(library_ui.place(.search)),
                     wait(2_000),
                 };
-                const offering: Kindle = .{
+                const offering: World = .{
                     .library = true,
-                    .catalog = away,
+                    .device = cloud,
                     .snapshot = .@"search-hidden",
                 };
                 const offered = try play_on(offering, &hide_steps);
@@ -102,15 +104,15 @@ pub const all = [_]Scenario{
                     tap_on(search_sheet.place_hidden()),
                     wait(2_000),
                 };
-                const listing: Kindle = .{
+                const listing: World = .{
                     .library = true,
-                    .catalog = away,
+                    .device = cloud,
                     .snapshot = .@"hidden-books",
                 };
                 const listed = try play_on(listing, &list_steps);
                 try expect(listed.looks_right, "the hidden books look different");
                 try expect(listed.hidden == 1, "the book wasn't hidden");
-                const shown = try play_on(.{ .library = true, .catalog = away }, &(list_steps ++
+                const shown = try play_on(.{ .library = true, .device = cloud }, &(list_steps ++
                     [_]Step{
                         hold_in(library_ui.book_rect(0, 0)), // The hidden book, alone
                         lift,
@@ -223,7 +225,7 @@ pub const all = [_]Scenario{
                 const speed: stats.Speed = .{ .pages = 10, .words = 3000, .seconds = 600 };
                 const before: harness.ReadBefore = .{ .words_left = at_start };
                 const known = try play_on(.{ .library = true, .read_before = before }, &.{});
-                const timed: Kindle = .{ .library = true, .read_before = before, .speed = speed };
+                const timed: World = .{ .library = true, .read_before = before, .speed = speed };
                 const shown = try play_on(timed, &.{});
                 try expect(known.screen_hash != shown.screen_hash, "no time left shown");
                 // Time left turned off: none on the card either
@@ -240,7 +242,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const stats_button = tap_on(library_ui.place(.stats));
                 const hero = tap_in(library_ui.hero_rect(width));
-                const kindle: Kindle = .{ .library = true, .read_before = .{} };
+                const kindle: World = .{ .library = true, .read_before = .{} };
                 // The second tap touched as the first closed them, before the library
                 // was back: meant for the stats, it opens nothing
                 const twice = try play_on(kindle, &.{

@@ -6,7 +6,7 @@ const selection = @import("../ui/selection.zig");
 const places = @import("../screens/places.zig");
 const placed = @import("../screens/placed.zig");
 const harness = @import("harness.zig");
-const Kindle = harness.Kindle;
+const World = harness.World;
 const Scenario = harness.Scenario;
 const expect = harness.expect;
 const play = harness.play;
@@ -150,7 +150,7 @@ pub const all = [_]Scenario{
                 try expect(brought_back, "Go To didn't bring it back");
                 // Tapped, it's selected: its handles and its Delete bubble
                 const selected_steps = found ++ .{tap(held_at.x, held_at.y)};
-                const kindle: Kindle = .{ .dictionary = true, .snapshot = .highlight };
+                const kindle: World = .{ .dictionary = true, .snapshot = .highlight };
                 const selected = try play_on(kindle, &selected_steps);
                 try expect(selected.looks_right, "the selected highlight looks different");
                 const bubble = selected.placed[@backingInt(placed.What.delete)] orelse
@@ -169,7 +169,7 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 // Read before, so it opens with its first pages and lays out the rest on
                 // ticks, as a book opened again after a layout change does
-                const read: Kindle = .{ .dictionary = true, .read_before = .{} };
+                const read: World = .{ .dictionary = true, .read_before = .{} };
                 const a_word = try word_held(read, &.{});
                 const held_at = a_word.act.hold;
                 const highlighted = [_]Step{ a_word, lift, highlight_button, away_from_word };

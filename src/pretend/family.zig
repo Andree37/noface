@@ -8,6 +8,9 @@ const events = @import("events.zig");
 const books = @import("books.zig");
 const paths = @import("paths.zig");
 const fonts = @import("fonts.zig");
+const status = @import("status.zig");
+const power = @import("power.zig");
+const lights = @import("lights.zig");
 /// This folder's unit tests, run only on the pretend reader's layout.
 pub const tests = @import("tests.zig");
 
@@ -20,6 +23,9 @@ pub const parts: contracts.Parts = .{
     .books = books,
     .storage = paths,
     .system_fonts = fonts,
+    .status = status,
+    .power = power,
+    .lights = lights,
     .features = .{
         .reading_place = null,
         .notes = null,

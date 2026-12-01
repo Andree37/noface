@@ -14,7 +14,7 @@ const paths = @import("paths.zig");
 const own_paths = @import("../sys/paths.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const stock_ui = @import("stock_ui.zig");
-const lipc = @import("lipc.zig");
+const power = @import("power.zig");
 const wifi_saver = @import("wifi_saver.zig");
 const process = @import("../sys/process.zig");
 const service = @import("../sys/service.zig");
@@ -106,17 +106,12 @@ const watch_every_ms = 30_000;
 /// beaten, after a lock longer than the heartbeat's stale limit.
 const stale_looks_max = 2;
 /// The longest the watchdog waits for powerd to say whether the Kindle is awake, as
-/// src/kindle/lipc.zig waits for any answer.
+/// src/kindle/lipc.zig waits for any answer (`power.awake_argv` asks it).
 const power_check_ms = 3_000;
 /// While that question is out, the loop looks for its answer this often.
 const power_poll_ms = 50;
 /// What a shell's `$?` gives for a program that couldn't be started.
 const exit_not_started = 127;
-
-/// What asks powerd whether the Kindle is awake.
-const power_argv = [_:null]?[*:0]const u8{
-    "/usr/bin/lipc-get-prop", "-s", "com.lab126.powerd", "state",
-};
 
 /// When the watchdog looks, and how long it waits for powerd. The test runs it faster.
 const Timing = struct { good_start_ms: u32, watch_every_ms: u32, power_check_ms: u32 };
@@ -160,7 +155,7 @@ pub fn run(envp: [*:null]const ?[*:0]const u8, folders: Folders, flash: *const f
     stock_ui.pause(&wifi_note);
     rotate_log();
     const code = if (service.spawn_to_file(&reader_argv, reader_envp, p.log, .append, true)) |pid|
-        watch(pid, listening, timing_kindle, &power_argv, heartbeat.path)
+        watch(pid, listening, timing_kindle, power.awake_argv, heartbeat.path)
     else
         exit_not_started;
     var line: [32]u8 = undefined;
@@ -209,7 +204,7 @@ fn watch(
     pid: i32,
     listening: bool,
     timing: Timing,
-    power: [*:null]const ?[*:0]const u8,
+    awake_argv: [*:null]const ?[*:0]const u8,
     beat_path: [*:0]const u8,
 ) u32 {
     assert(pid > 0);
@@ -250,7 +245,7 @@ fn watch(
             // With the last question still out, this look waits for its answer instead
             if (good_start_noted and check == null) {
                 const deadline_us = now_us + @as(u64, timing.power_check_ms) * 1000;
-                check = PowerCheck.ask(power, deadline_us);
+                check = PowerCheck.ask(awake_argv, deadline_us);
             }
             good_start_noted = true;
             next_look_us = now_us + @as(u64, timing.watch_every_ms) * std.time.us_per_ms;
@@ -297,8 +292,8 @@ const PowerCheck = struct {
         _ = linux.close(out); // Ignored: our end of the pipe: nothing to do if it fails
         if (failed(got) or got == 0) return .unknown;
         const text = std.mem.trimEnd(u8, said[0..got], "\n");
-        // As noface reads powerd (src/kindle/lipc.zig): only awake is looked at
-        return if (lipc.power_state_of(text) == .awake) .awake else .unknown;
+        // As noface reads powerd (src/kindle/power.zig): only awake is looked at
+        return if (power.state_of(text) == .awake) .awake else .unknown;
     }
 
     /// Ends the question unanswered: its program stopped and reaped, its pipe closed.

@@ -4,7 +4,7 @@ const assert = std.debug.assert;
 const library_ui = @import("../ui/library.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const harness = @import("harness.zig");
-const Kindle = harness.Kindle;
+const World = harness.World;
 const Scenario = harness.Scenario;
 const Snapshot = harness.Snapshot;
 const expect = harness.expect;
@@ -82,7 +82,7 @@ pub const all = [_]Scenario{
                 // Shelf enough for the grid's whole first row and part of its second, so
                 // its columns are seen as well as the hero, read a while: when it was last
                 // read, and at 300 words a minute, 1 h 40 min left
-                const shelf: Kindle = .{
+                const shelf: World = .{
                     .library = true,
                     .books = &shelf_books,
                     .snapshot = .library,
@@ -92,12 +92,12 @@ pub const all = [_]Scenario{
                 const lib = try play_on(shelf, &.{});
                 try expect(lib.looks_right, "library looks different");
                 const search_books = tap_on(library_ui.place(.search));
-                const found: Kindle = .{ .library = true, .snapshot = .@"library-search" };
+                const found: World = .{ .library = true, .snapshot = .@"library-search" };
                 const lib_search = try play_on(found, &.{search_books});
                 try expect(lib_search.looks_right, "the library's search looks different");
                 const hold_hero = hold_in(library_ui.hero_rect(width));
                 const series_list = [_]Step{ hold_hero, lift, book_series };
-                const found_series: Kindle = .{ .library = true, .snapshot = .series };
+                const found_series: World = .{ .library = true, .snapshot = .series };
                 const series = try play_on(found_series, &series_list);
                 try expect(series.looks_right, "the series list looks different");
             }

@@ -306,22 +306,25 @@ every contract is written for two families and every stand-in is used.
 
 - Each family declares itself once, in `src/<family>/family.zig`: `parts`, a
   `platform/contracts.zig` `Parts` value naming each part as a module (its panel
-  driver, its event sources, its book tables, its `storage`, its `system_fonts`), and
+  driver, its event sources, its book tables, its `storage`, its `system_fonts`, its
+  `status`, `power` and `lights`), and
   `parts.features`, each of the
   family's own features as a module or a written `null` for a family without it; and
   `device_word`, the device as the screens name it. Its imports are top-level consts.
 - A family is switched on in three places: `src/platform.zig` for the app
-  (`declared_of`), `scenarios/family.zig` for the scenarios (its own scenarios), and
-  `build.zig` for what is built (`family_builds`, one row a family: what its programs
-  are built for, its helper program, the files its package carries, and whether it
-  ships). Only those three may import `model/families.zig`.
+  (`declared_of`), `scenarios/family.zig` for the scenarios (its own scenarios and
+  its fake device), and `build.zig` for what is built (`family_builds`, one row a
+  family: what its programs are built for, its helper program, the files its package
+  carries, and whether it ships). Only those three may import `model/families.zig`.
 - `platform.zig` exports what was chosen: `Screen` (with the family's panel driver),
   `Input` (with its event sources), `books` (its own book formats, covers and picture
   decoders, as tables `formats.zig` walks), `panel`, `events`, `storage` (where the
   app, its data and the books are), `system_fonts` (the device's typefaces' files, in
   the order its models' profiles name them, and where the reader's own and a
   typeface for missing characters are, if it has them; `font_files.zig` offers
-  them), `device_word`, `family_tests`, and one line per feature (`reading_place`,
+  them), `status` (what the status bar and quick panel show, read at once), `power`
+  (whether the device is awake, asked by the app and the launcher's watchdog alike,
+  and keeping it so), `lights` (the front light and its warmth), `device_word`, `family_tests`, and one line per feature (`reading_place`,
   `notes`). It is the only place a feature's `null` is looked at: `feature_of` holds
   each feature's stand-in in `platform/absent/` and its line in the table below, and
   a feature is resolved to the family's module or that stand-in. The app calls every verb with no condition. A
@@ -392,8 +395,10 @@ Its models in `model/models.zig`, a `Family` member and its models' arms in
 lights and typefaces); `src/<family>/family.zig` declaring every part and feature (the
 compiler names what's missing), with the folder's modules and its `tests.zig`; its
 folder in `device_family_folders`; a panel driver in `src/panels/`; a fake device for
-the tests in `src/testing/`, its scenarios and its arm in `scenarios/family.zig`; an
-arm in `platform.zig` `declared_of`; and its `family_builds` row. Before its models
+the tests in `src/testing/`, keeping `scenarios/fake_device.zig` `FakeDevice` (it starts
+as the scenario's `World.device` says and tells what it saw, `World.Seen`, both keyed
+by feature in `testing/world.zig`), its scenarios and its arm in
+`scenarios/family.zig`; an arm in `platform.zig` `declared_of`; and its `family_builds` row. Before its models
 build, empty `kindle_importers_left`, one contract a commit, each written for every
 family together.
 
@@ -503,7 +508,7 @@ and takes the same time in both, so it's left out.
   footnote and a picture, which a scenario opens with `.book = .notes`. A book sent to
   the Kindle, in Amazon's format with Amazon's positions, is written by
   `src/testing/kfx_book.zig` from words of its own (`.book = .sent`); with it the
-  pretend Kindle answers the device's own places for it (`.outside_places`), so
+  fake device answers the device's own places for it (`.device.reading_place`), so
   `src/scenarios/kindle/elsewhere.zig` plays the place kept in step with the Kindle and other
   devices, and the card offering another's. When a screen changes on purpose, write
   new ones for each Kindle (`-Dlayout=<model>`), look at them, and convert them. When
@@ -530,7 +535,7 @@ it. The build or a test fails if a second place is needed and missed.
 |---|---|---|
 | A switch in Aa | a field in `Settings` (`model/settings.zig`), a line in `saved` there, a line in `switches` (`ui/aa.zig`) | its place on the tab, drawing, taps, saving; the page-break key counts it unless it's in `not_layout` |
 | A tile in the quick panel | a `Hit`, a line in `tiles` (`ui/menu.zig`), its action in `panel_control` (`screens/panel.zig`) | its place, icon, on/off look and label; the compiler wants the action |
-| A value from the Kindle in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/lipc.zig`) | reading it with the others, the redraw when it changes, the pretend Kindle's answer |
+| A value from the Kindle in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/status.zig`) | reading it with the others, the redraw when it changes, the pretend Kindle's answer |
 | A value kept per book | a field in `State` (`sys/state.zig`) | saving and reading it by name; older files read it as its default |
 | A file noface keeps | `sys/paths.zig` | the app and the launcher both use it |
 | A place on the device | its family's `storage` (`kindle/paths.zig`) | the app and the launcher both use it |

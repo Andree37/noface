@@ -2,4 +2,5 @@
 //! its layout only, through src/platform.zig `family_tests`.
 test {
     _ = @import("events.zig");
+    _ = @import("status.zig");
 }

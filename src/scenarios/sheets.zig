@@ -9,7 +9,7 @@ const more = @import("../screens/reader/more.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const harness = @import("harness.zig");
-const Kindle = harness.Kindle;
+const World = harness.World;
 const Scenario = harness.Scenario;
 const expect = harness.expect;
 const play = harness.play;
@@ -83,7 +83,7 @@ pub const all = [_]Scenario{
                 break :steps steps;
             };
             /// The largest text, so the book has a page to mark for each, on any screen
-            const largest: Kindle = .{ .text_size = settings_model.sizes.len - 1 };
+            const largest: World = .{ .text_size = settings_model.sizes.len - 1 };
             fn run() !void {
                 const all_marked = try play_on(largest, &marking);
                 try expect(all_marked.bookmarks == marked, "not every page was bookmarked");
@@ -188,7 +188,7 @@ pub const all = [_]Scenario{
                 // The grid's last cell turns the page; the next page's first is chosen
                 const pager = tap_on(aa.family_place(families, per_page));
                 const first_of_next = tap_on(aa.family_place(families, 0));
-                const kindle: Kindle = .{ .own_typefaces = own };
+                const kindle: World = .{ .own_typefaces = own };
                 const aa_sheet = [_]Step{ top, text_settings_button };
                 const r = try play_on(kindle, &(aa_sheet ++ .{ pager, first_of_next }));
                 const expected = families.names[per_page];

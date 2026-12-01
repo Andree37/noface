@@ -565,12 +565,12 @@ fn start_noface(folder: Folder) !void {
     assert(std.mem.startsWith(u8, folder.log, folder.data));
     assert(folder.out.len > folder.root.len);
     // A Kindle in its screensaver shows noface's lock, which would take the touches
-    if (core.lipc.power_state() == .asleep) {
+    if (core.power.state() == .asleep) {
         press_power() catch return error.CantWake;
         sleep_ms(wake_ms);
     }
-    core.lipc.hold_awake(true);
-    errdefer core.lipc.hold_awake(false);
+    core.power.hold_awake(true);
+    errdefer core.power.hold_awake(false);
     var out: [64]u8 = undefined;
     const remove = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", folder.data, folder.out };
     _ = core.process.run(&remove, &out) orelse return error.CantClear;
@@ -595,7 +595,7 @@ fn start_noface(folder: Folder) !void {
 
 /// Stops noface, its launcher with it, and lets the Kindle sleep again.
 fn stop_noface() void {
-    defer core.lipc.hold_awake(false);
+    defer core.power.hold_awake(false);
     const pid = pid_of("noface") orelse return;
     assert(pid > 0); // A process's, never 0 or -1, which would signal many
     _ = linux.kill(pid, linux.SIG.TERM); // Ignored: already gone: nothing to stop

@@ -20,7 +20,6 @@ const library = core.library;
 const menu = core.menu;
 const notes = core.notes;
 const sheet = core.book_actions;
-const lipc = core.lipc;
 const text = core.text;
 const toolbar = core.toolbar;
 
@@ -167,7 +166,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     assert(pixels.len == screen_width * screen_height); // The whole screen, as Shot draws
     @memset(pixels, 0xff);
     const mode = if (argv.len > 1) std.mem.sliceTo(argv[1], 0) else "panel";
-    var quick = lipc.read(.{});
+    var quick = core.status.read(.{});
     const covers_bytes_max = 64 << 20;
     var covers_budget = core.memory.Budget{
         .name = "covers",

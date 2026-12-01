@@ -10,6 +10,8 @@ test {
     _ = @import("store.zig");
     _ = @import("safe.zig");
     _ = @import("lipc.zig");
+    _ = @import("status.zig");
+    _ = @import("power.zig");
     _ = @import("archive.zig");
     _ = @import("paths.zig");
     _ = @import("devices.zig");

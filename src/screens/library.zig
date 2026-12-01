@@ -7,7 +7,7 @@ const os = @import("../sys/os.zig");
 const file = @import("../sys/file.zig");
 const library = @import("../ui/library.zig");
 const catalog_db = @import("../kindle/catalog.zig");
-const lipc = @import("../kindle/lipc.zig");
+const platform = @import("../platform.zig");
 const now_us = os.now_us;
 const app = @import("../app.zig");
 const user_data = @import("../user_data.zig");
@@ -196,11 +196,12 @@ pub fn run_library(a: *app.App) !void {
     // would sit under a locked Kindle with touch switched off.
     // No answer, or a state powerd passes through: taken as awake, the library shown,
     // as the stock screens are
-    if (lipc.power_state()) |state| switch (state) {
+    if (platform.power.state()) |state| switch (state) {
         .asleep => a.input.hold_back(.lock),
         .awake => {},
     };
-    a.quick = lipc.read(a.quick); // Once up front, so the first screen never shows blanks
+    // Once up front, so the first screen never shows blanks
+    a.quick = platform.status.read(a.quick);
     const ending = try screen.run_root(a, &b);
     // Only leaving ends it: a lock or a stop goes to it, never past it
     assert(ending == .done);
@@ -521,7 +522,7 @@ const Browser = struct {
     /// flash, and a notice on the page stays).
     fn refresh_status(b: *Browser, area: enum { screen, strip }) !void {
         const a = b.a;
-        const fresh = lipc.read(a.quick);
+        const fresh = platform.status.read(a.quick);
         b.status_minute = os.unix_time() / std.time.s_per_min;
         if (fresh.same(&a.quick)) return;
         a.quick = fresh;

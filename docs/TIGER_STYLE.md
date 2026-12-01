@@ -151,7 +151,7 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   free, shared with Amazon's services), the CPU (two Cortex-A53 cores, 32-bit). Optimise
   the slowest first, by how often it's used.
 - Batch: lay out a chapter at a time, read every status value in one go
-  (`lipc.read`), draw a page whole and show it with one refresh.
+  (`status.read`), draw a page whole and show it with one refresh.
 - Hot loops in standalone functions with plain arguments, not `self`, so the compiler
   keeps values in registers and the reader sees what's recomputed.
 

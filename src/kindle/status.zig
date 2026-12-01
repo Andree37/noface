@@ -1,0 +1,299 @@
+//! What the Kindle's status bar and quick panel show, as Amazon's services say it (lipc):
+//! its Wi-Fi, lights, airplane mode, Bluetooth, battery and the time, all read at once.
+//! Conforms to platform/contracts.zig `Status`.
+const std = @import("std");
+const assert = std.debug.assert;
+const line_of = @import("../text/line.zig").of;
+const unicode = @import("../text/unicode.zig");
+const process = @import("../sys/process.zig");
+const power_supply = @import("../sys/power_supply.zig");
+const quick_model = @import("../model/quick.zig");
+const lipc = @import("lipc.zig");
+
+/// As long as a reading waits for its answer, in µs: what a setting is given to take.
+pub const answer_us: u64 = lipc.answer_us;
+
+/// The most commands `process.run_all` runs at once.
+const commands_at_once_max = 16;
+
+/// The name of the Wi-Fi network the Kindle is connected to, into `out`: empty when it
+/// isn't connected or wifid doesn't say. Never logged: it's the reader's own.
+pub fn network_name(out: []u8) []const u8 {
+    assert(out.len > 0);
+    // The table is answered only when asked with one: an empty table, on the input
+    const command = "echo '{}' | " ++ lipc.hash_program ++ " com.lab126.wifid currentEssid";
+    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", command };
+    var answer: [network_answer_bytes_max]u8 = undefined;
+    const length = process.run_until(&argv, &answer, lipc.deadline()) orelse return out[0..0];
+    assert(length <= answer.len);
+    return essid_of(answer[0..length], out);
+}
+
+/// The most of wifid's table read: a network's fields, each a short line.
+const network_answer_bytes_max = 512;
+
+/// The network's name in wifid's table (`\tessid = "Home"`, with `\tconnected =
+/// "yes"`), into `out`, cut at a character's end where it doesn't fit; empty when it
+/// isn't connected.
+pub fn essid_of(answer: []const u8, out: []u8) []const u8 {
+    assert(out.len > 0);
+    var name: []const u8 = "";
+    var connected = false;
+    var lines = std.mem.splitScalar(u8, answer, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (std.mem.startsWith(u8, trimmed, "connected = ")) {
+            connected = std.mem.eql(u8, trimmed["connected = ".len..], "\"yes\"");
+        }
+        if (!std.mem.startsWith(u8, trimmed, "essid = \"")) continue;
+        const quoted = trimmed["essid = ".len..];
+        // Between its quotes: the last one on the line ends it
+        const end = std.mem.lastIndexOfScalar(u8, quoted, '"') orelse continue;
+        if (end > 0) name = quoted[1..end];
+    }
+    if (!connected) return out[0..0];
+    // A name not in UTF-8 (an old router's Latin-1) can't be drawn: none, so "On" shows
+    if (!unicode.is_utf8(name)) return out[0..0];
+    // Never inside a character
+    const length = unicode.start_at_or_before(name, @intCast(@min(name.len, out.len)));
+    @memcpy(out[0..length], name[0..length]);
+    assert(length <= out.len);
+    return out[0..length];
+}
+
+test "the network's name is read from wifid's table while it's connected" {
+    const answer = "Hash Index: 0\n\tnetid = 0\n\tessid = \"Casa Nova\"\n" ++
+        "\tbssid = \"aa:bb:cc:dd:ee:ff\"\n\tconnected = \"yes\"\n";
+    var out: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("Casa Nova", essid_of(answer, &out));
+    // Not connected, or no name: none
+    const off = "\tessid = \"Casa\"\n\tconnected = \"no\"\n";
+    try std.testing.expectEqualStrings("", essid_of(off, &out));
+    try std.testing.expectEqualStrings("", essid_of("\tconnected = \"yes\"\n", &out));
+    try std.testing.expectEqualStrings("", essid_of("", &out));
+    // Cut to fit, never inside a character
+    var short: [5]u8 = undefined;
+    const accented = "\tessid = \"Caf\u{e9}s\"\n\tconnected = \"yes\"\n";
+    try std.testing.expectEqualStrings("Caf\u{e9}", essid_of(accented, &short));
+    var shorter: [4]u8 = undefined;
+    try std.testing.expectEqualStrings("Caf", essid_of(accented, &shorter));
+    // Not UTF-8: no name, so the tile says On
+    const latin1 = "\tessid = \"Caf\xe9\"\n\tconnected = \"yes\"\n";
+    try std.testing.expectEqualStrings("", essid_of(latin1, &out));
+}
+
+/// The most the Wi-Fi daemon says the signal is.
+const signal_max = 5;
+
+/// Maps wifid's "5/5" to the arcs of the icon.
+pub fn signal_bars(signal: []const u8) u32 {
+    comptime assert(quick_model.Quick.wifi_bars_max * 2 - 1 == signal_max); // Two steps an arc
+    const slash = std.mem.indexOfScalar(u8, signal, '/') orelse return 0;
+    const value = std.fmt.parseInt(u32, signal[0..slash], 10) catch return 0;
+    // Out of 5, rounded up to the arcs. wifid's number is outside data: clamped first,
+    // so rounding it up can't overflow
+    const bars = @divFloor(@min(value, signal_max) + 1, 2);
+    assert(bars <= quick_model.Quick.wifi_bars_max);
+    return bars;
+}
+
+/// Everything the panel and status bar show. All reads share one short deadline,
+/// so a hung lipc costs one wait, not one per value. A value that can't be read keeps
+/// what `previous` had, so the panel never acts on a made-up zero.
+pub fn read(previous: quick_model.Quick) quick_model.Quick {
+    // Every value at once: ten small programs side by side take about as long as one
+    var argvs: [readings.len][*:null]const ?[*:0]const u8 = undefined;
+    for (readings, &argvs) |reading, *argv| argv.* = reading.argv;
+    var buffers: [readings.len][40]u8 = undefined;
+    var outs: [readings.len][]u8 = undefined;
+    for (&outs, &buffers) |*out, *buffer| out.* = buffer;
+    // How much each printed, as `process.run_all` counts it
+    var lengths: [readings.len]?u32 = undefined;
+    process.run_all(&argvs, &outs, &lengths, lipc.deadline());
+
+    // In the table's order. A value that couldn't be read keeps what `previous` had
+    var quick = previous;
+    for (readings, buffers, lengths) |reading, buffer, length| {
+        if (length) |printed| assert(printed <= buffer.len);
+        const text = std.mem.trim(u8, buffer[0 .. length orelse 0], " \n");
+        if (text.len > 0) reading.apply(&quick, text);
+    }
+    assert(quick.wifi_bars <= 3);
+    assert(quick.clock_len <= quick.clock.len);
+    // Plugged in, whether or not it's charging: a computer's port can be too weak to
+    // charge, and a full battery stops; the stock Kindle shows the bolt either way.
+    // The usbState of powerd stays 1 after the cable is pulled, so the charger's own
+    // file decides
+    if (power_supply.power()) |power| quick.plugged = power.plugged;
+    return quick;
+}
+
+/// One value the status bar and quick panel show: the command that reads it, what a
+/// healthy Kindle answers (for the scenario tests' pretend one), and where it goes.
+/// Room for a property's key: its service's name and its own.
+pub const Key = [key_bytes_max]u8;
+const key_bytes_max = 96;
+
+pub const Reading = struct {
+    argv: [*:null]const ?[*:0]const u8,
+    healthy: []const u8,
+    apply: *const fn (quick: *quick_model.Quick, text: []const u8) void,
+
+    /// "service prop", as the pretend Kindle names a property. Empty for `date`.
+    pub fn key(r: Reading, buffer: *Key) []const u8 {
+        const argv = r.argv;
+        assert(argv[0] != null); // A command names its program
+        if (argv[0] != lipc.get_program) return "";
+        const at: u8 = if (std.mem.eql(u8, std.mem.span(argv[1].?), "-s")) 2 else 1;
+        const service = argv[at].?;
+        assert(std.mem.startsWith(u8, std.mem.span(service), lipc.service_prefix));
+        const named = line_of(buffer, "{s} {s}", .{ service, argv[at + 1].? });
+        assert(named.len <= buffer.len);
+        return named;
+    }
+};
+
+const Apply = *const fn (*quick_model.Quick, []const u8) void;
+
+/// Sets a number in the Quick from the value read, at most `max`: what the Kindle says
+/// is outside data, which the screens draw and step from as a level they know.
+fn number(comptime field: []const u8, comptime max: u32) Apply {
+    comptime assert(@FieldType(quick_model.Quick, field) == u32);
+    comptime assert(field.len > 0);
+    return struct {
+        fn apply(quick: *quick_model.Quick, text: []const u8) void {
+            assert(text.len > 0);
+            if (lipc.parse_int(text)) |value| @field(quick, field) = @min(value, max);
+            assert(@field(quick, field) <= max);
+        }
+    }.apply;
+}
+
+/// Which values of a number mean a switch is on.
+const OnWhen = enum { one, zero, not_zero };
+
+/// Sets a switch in the Quick from the number read: on when it's `on_when`.
+fn flag(comptime field: []const u8, comptime on_when: OnWhen) Apply {
+    comptime assert(@FieldType(quick_model.Quick, field) == bool);
+    comptime assert(field.len > 0);
+    return struct {
+        // Assertions: `text` is the device's answer, outside data: any number is taken
+        fn apply(quick: *quick_model.Quick, text: []const u8) void {
+            assert(text.len > 0);
+            const value = lipc.parse_int(text) orelse return;
+            @field(quick, field) = switch (on_when) {
+                .one => value == 1,
+                .zero => value == 0,
+                .not_zero => value != 0,
+            };
+        }
+    }.apply;
+}
+
+fn apply_wifi_state(quick: *quick_model.Quick, text: []const u8) void {
+    assert(text.len > 0);
+    quick.wifi_on = std.mem.eql(u8, text, "CONNECTED");
+}
+
+fn apply_wifi_signal(quick: *quick_model.Quick, text: []const u8) void {
+    assert(text.len > 0);
+    quick.wifi_bars = signal_bars(text);
+    assert(quick.wifi_bars <= 3);
+}
+
+fn apply_clock(quick: *quick_model.Quick, text: []const u8) void {
+    assert(text.len > 0);
+    const length: u32 = @intCast(@min(text.len, quick.clock.len));
+    assert(length <= quick.clock.len);
+    @memcpy(quick.clock[0..length], text[0..length]);
+    quick.clock_len = length;
+}
+
+/// Everything `read` asks, each applied on its own: Wi-Fi's signal is kept whether or
+/// not it's connected, and drawn only while it is (`Quick.wifi_shown`).
+pub const readings = [_]Reading{
+    .{
+        .argv = &.{ lipc.get_program, "-s", "com.lab126.wifid", "cmState" },
+        .healthy = "CONNECTED",
+        .apply = apply_wifi_state,
+    },
+    .{
+        .argv = &.{ lipc.get_program, "-s", "com.lab126.wifid", "signalStrength" },
+        .healthy = "5/5",
+        .apply = apply_wifi_signal,
+    },
+    .{
+        .argv = &.{ lipc.get_program, "com.lab126.powerd", "flIntensity" },
+        .healthy = "12",
+        .apply = number("brightness", quick_model.max_brightness),
+    },
+    .{
+        .argv = &.{ lipc.get_program, "com.lab126.powerd", "currentAmberLevel" },
+        .healthy = "0",
+        .apply = number("warmth", quick_model.max_warmth),
+    },
+    .{
+        .argv = &.{ lipc.get_program, "com.lab126.powerd", "amberSchedEnable" },
+        .healthy = "0",
+        .apply = flag("schedule", .one),
+    },
+    .{
+        .argv = &.{ lipc.get_program, "com.lab126.cmd", "wirelessEnable" },
+        .healthy = "1",
+        .apply = flag("airplane", .zero),
+    },
+    // 0 off, 1 on, 2 connected
+    .{
+        .argv = &.{ lipc.get_program, lipc.bluetooth_service, "BTstate" },
+        .healthy = "0",
+        .apply = flag("bluetooth", .not_zero),
+    },
+    .{
+        .argv = &.{ lipc.get_program, "com.lab126.powerd", "battLevel" },
+        .healthy = "80",
+        .apply = number("battery", quick_model.battery_full),
+    },
+    .{
+        .argv = &.{ lipc.get_program, "com.lab126.powerd", "usbState" },
+        .healthy = "0",
+        .apply = flag("plugged", .not_zero),
+    },
+    .{
+        .argv = &.{ "/bin/date", "+%H:%M - %d %b %Y" },
+        .healthy = "",
+        .apply = apply_clock,
+    },
+};
+
+comptime {
+    // All at once, as `read` asks them
+    assert(readings.len <= commands_at_once_max);
+}
+
+/// Whether Wi-Fi has a connection. Null when wifid can't be asked.
+pub fn wifi_connected() ?bool {
+    var buffer: [32]u8 = undefined;
+    const state = lipc.get_text("com.lab126.wifid", "cmState", &buffer, lipc.deadline());
+    assert(state.len <= buffer.len); // Read into `buffer`
+    if (state.len == 0) return null;
+    return std.mem.eql(u8, state, "CONNECTED");
+}
+
+test "a light or battery level past its end is read as its end" {
+    var quick: quick_model.Quick = .{};
+    number("brightness", quick_model.max_brightness)(&quick, "25\n");
+    try std.testing.expectEqual(@as(u32, quick_model.max_brightness), quick.brightness);
+    number("warmth", quick_model.max_warmth)(&quick, "7\n");
+    try std.testing.expectEqual(@as(u32, 7), quick.warmth);
+    number("battery", quick_model.battery_full)(&quick, "101\n");
+    try std.testing.expectEqual(@as(u32, quick_model.battery_full), quick.battery);
+}
+
+test "signal maps to icon arcs" {
+    try std.testing.expectEqual(@as(u32, 3), signal_bars("5/5"));
+    try std.testing.expectEqual(@as(u32, 2), signal_bars("3/5"));
+    try std.testing.expectEqual(@as(u32, 1), signal_bars("1/5"));
+    try std.testing.expectEqual(@as(u32, 0), signal_bars("none"));
+    try std.testing.expectEqual(@as(u32, 0), signal_bars("0/5"));
+    try std.testing.expectEqual(@as(u32, 3), signal_bars("4294967295/5")); // Not an overflow
+}

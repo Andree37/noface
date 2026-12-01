@@ -9,6 +9,7 @@ const style = @import("style.zig");
 const hyphen = @import("../layout/hyphen.zig");
 const dictionary = @import("../model/dictionary.zig");
 const Fonts = @import("fonts.zig").Fonts;
+const Offers = @import("../model/offers.zig").Offers;
 
 pub const height = style.screen_height / 2;
 pub const top = style.screen_height - height;
@@ -101,7 +102,7 @@ pub const Found = struct {
     looked_up: Lookup,
 };
 
-/// What the dictionary said: there's none for the book's language on the Kindle (with
+/// What the dictionary said: there's none for the book's language on the device (with
 /// the one that could be downloaded, if any), it hasn't the word, or its entry, with
 /// the entry for the word it's a form of.
 pub const Lookup = union(enum) {
@@ -182,8 +183,9 @@ const Writer = struct {
     }
 };
 
-/// Draws the sheet over `page`, which holds the book page; that gets dimmed.
-pub fn render(fonts: Fonts, page: Page, found: Found) !void {
+/// Draws the sheet over `page`, which holds the book page; that gets dimmed. The device
+/// is named as `offers` says.
+pub fn render(comptime offers: Offers, fonts: Fonts, page: Page, found: Found) !void {
     assert(page.height > top);
     assert(page.width > 2 * style.margin);
     page.dim(0, 0, page.width, top);
@@ -199,7 +201,7 @@ pub fn render(fonts: Fonts, page: Page, found: Found) !void {
     switch (found.looked_up) {
         .no_dictionary => |to_get| if (to_get) |g| {
             var buffer: [96]u8 = undefined;
-            const missing = "The {s} dictionary isn't on this Kindle yet.";
+            const missing = "The {s} dictionary isn't on this " ++ offers.device_word ++ " yet.";
             const line = line_of(&buffer, missing, .{g.name});
             try fonts.small.draw(page, style.margin, w.y, line);
         } else {

@@ -17,7 +17,8 @@
 //!   kindle, pretend  Each device family's own code (family_reach.zig
 //!           `device_family_folders`): the Kindle's knows Amazon; the pretend reader
 //!           is the tests' second family. One rule for each, made from that list:
-//!           imports its own folder, platform, input, epd, sys and model.
+//!           imports its own folder, platform, input, epd, sys and model, and the
+//!           files at the top of src/ that `family_top_files` names.
 //!   platform The contracts each device family's code keeps, the check of them, and
 //!           the stand-ins for a feature a family lacks (platform/absent/). Imports
 //!           platform, input, epd, sys and model.
@@ -59,7 +60,12 @@ const std = @import("std");
 const assert = std.debug.assert;
 const family_reach = @import("family_reach.zig");
 
-const Rule = struct { folder: []const u8, allowed: []const []const u8 };
+/// A folder, the folders it may import, and the files at the top of src/ it may too.
+const Rule = struct {
+    folder: []const u8,
+    allowed: []const []const u8,
+    top_files: []const []const u8 = &.{},
+};
 
 const rules = fixed_rules ++ family_rules;
 
@@ -67,12 +73,21 @@ const rules = fixed_rules ++ family_rules;
 /// declares its parts by, and what every device has.
 const family_parts = .{ "platform", "input", "epd", "sys", "model" };
 
+/// The files at the top of src/ a device family's folder may import: the Wi-Fi saver,
+/// which the stock screens' restore runs (kindle/stock_ui.zig) until that restore moves
+/// to the launcher, when the list is empty again.
+const family_top_files = [_][]const u8{"wifi_saver.zig"};
+
 /// One rule for each device family's folder, alike.
 const family_rules = rules: {
     const folders = family_reach.device_family_folders;
     var made: [folders.len]Rule = undefined;
     for (folders, &made) |folder, *rule| {
-        rule.* = .{ .folder = folder, .allowed = &(.{folder} ++ family_parts) };
+        rule.* = .{
+            .folder = folder,
+            .allowed = &(.{folder} ++ family_parts),
+            .top_files = &family_top_files,
+        };
     }
     break :rules made;
 };
@@ -222,7 +237,10 @@ fn check_reach(
         const everyones = for (shared) |folder| {
             if (std.mem.eql(u8, folder, to)) break true;
         } else false;
-        const ok = everyones or for (rule.allowed) |allowed| {
+        const listed_file = to.len == 0 and for (rule.top_files) |top_file| {
+            if (std.mem.eql(u8, top_file, resolved)) break true;
+        } else false;
+        const ok = everyones or listed_file or for (rule.allowed) |allowed| {
             if (std.mem.eql(u8, allowed, to)) break true;
         } else false;
         if (!ok) {

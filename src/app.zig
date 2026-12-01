@@ -31,7 +31,7 @@ const os = @import("sys/os.zig");
 const battery_model = @import("model/battery.zig");
 const battery_log = @import("battery_log.zig");
 const dict_download = @import("dict_download.zig");
-const wifi_saver = @import("kindle/wifi_saver.zig");
+const NotePath = @import("sys/wifi_note.zig").NotePath;
 const platform = @import("platform.zig");
 const Input = platform.Input;
 const unix_time = os.unix_time;
@@ -93,10 +93,10 @@ pub const App = struct {
     logs_placed: bool = false,
     battery_last: ?battery_model.Sample = null, // Last level noted, so only changes are logged
     dictionary_base: []const u8 = dict_download.default_base, // Where dictionaries download from
-    /// When Wi-Fi goes off while a book is read (kindle/wifi_saver.zig).
+    /// When Wi-Fi goes off while a book is read (src/wifi_saver.zig).
     wifi_pause: wifi_pause_policy.Pause = .{},
     /// Where noface notes that it has the radio off while reading: in its data folder.
-    wifi_note: wifi_saver.NotePath,
+    wifi_note: NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages
     /// The reader's settings, speed and journal, and their files (user_data.zig).
     user: user_data.UserData,

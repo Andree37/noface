@@ -18,6 +18,12 @@ const conforms = @import("platform/conforms.zig").conforms;
 const contracts = @import("platform/contracts.zig");
 const absent_reading_place = @import("platform/absent/reading_place.zig");
 const absent_notes = @import("platform/absent/notes.zig");
+const absent_cloud_sync = @import("platform/absent/cloud_sync.zig");
+const absent_radio = @import("platform/absent/radio.zig");
+const absent_bluetooth = @import("platform/absent/bluetooth.zig");
+const absent_warmth_schedule = @import("platform/absent/warmth_schedule.zig");
+const absent_wifi_saver = @import("platform/absent/wifi_saver.zig");
+const saver = @import("wifi_saver.zig");
 const kindle_family = @import("kindle/family.zig");
 const pretend_family = @import("pretend/family.zig");
 const epd = @import("epd/screen.zig");
@@ -43,20 +49,44 @@ const declared = declared_of(families.family(device.target));
 const parts = declared.parts;
 
 /// What a family-only feature is besides its contract: its stand-in for a family that
-/// writes `null`, and the line docs/DEVELOPING.md's table says of it. Its contract is
-/// platform/contracts.zig's declaration named as the tag in TitleCase, its invariants
-/// the tag with `_invariants` (`contract_name`).
-const FeaturePart = struct { absent: type, what: []const u8 };
+/// writes `null`, the line docs/DEVELOPING.md's table says of it, and whether it's
+/// offered only on a model with warmth (model/device.zig `light_levels`), as a model
+/// without has nothing for it to set. Its contract is platform/contracts.zig's
+/// declaration named as the tag in TitleCase, its invariants the tag with `_invariants`
+/// (`contract_name`).
+const FeaturePart = struct { absent: type, what: []const u8, warmth_only: bool };
 
 fn feature_of(comptime f: Feature) FeaturePart {
     const part: FeaturePart = switch (f) {
         .reading_place => .{
             .absent = absent_reading_place,
             .what = "Reading places kept and synced by the device's own software",
+            .warmth_only = false,
         },
         .notes => .{
             .absent = absent_notes,
             .what = "Highlights and bookmarks kept and sent by the device's own software",
+            .warmth_only = false,
+        },
+        .cloud_sync => .{
+            .absent = absent_cloud_sync,
+            .what = "The device's own sync, from the quick panel's Sync tile",
+            .warmth_only = false,
+        },
+        .radio => .{
+            .absent = absent_radio,
+            .what = "Airplane mode, its tiles, and Wi-Fi off while reading",
+            .warmth_only = false,
+        },
+        .bluetooth => .{
+            .absent = absent_bluetooth,
+            .what = "Bluetooth's tile",
+            .warmth_only = false,
+        },
+        .warmth_schedule => .{
+            .absent = absent_warmth_schedule,
+            .what = "The warmth's schedule switch, on a model with warmth",
+            .warmth_only = true,
         },
     };
     comptime assert(part.what.len > 0); // A line in the table
@@ -64,11 +94,12 @@ fn feature_of(comptime f: Feature) FeaturePart {
     return part;
 }
 
-/// The family's own module for feature `f`, or its stand-in when the family has none.
+/// The family's own module for feature `f` where it's offered, else its stand-in.
 fn resolved(comptime f: Feature) type {
-    const M = @field(parts.features, @tagName(f)) orelse feature_of(f).absent;
+    if (!offers.has.contains(f)) return feature_of(f).absent;
+    const M = @field(parts.features, @tagName(f)).?; // Offered only where declared
     comptime assert(@typeInfo(M) == .@"struct"); // A module
-    comptime assert(offers.has.contains(f) == (M != feature_of(f).absent));
+    comptime assert(M != feature_of(f).absent);
     return M;
 }
 
@@ -77,6 +108,30 @@ pub const reading_place = resolved(.reading_place);
 
 /// A book's highlights and bookmarks as the device keeps them.
 pub const notes = resolved(.notes);
+
+/// The device's own sync with its maker's service.
+pub const cloud_sync = resolved(.cloud_sync);
+
+/// The radio's switch: airplane mode.
+pub const radio = resolved(.radio);
+
+/// Bluetooth's switch.
+pub const bluetooth = resolved(.bluetooth);
+
+/// The warmth's schedule.
+pub const warmth_schedule = resolved(.warmth_schedule);
+
+/// Wi-Fi off while reading, over the family's radio and Bluetooth: src/wifi_saver.zig,
+/// or its stand-in for a family with no radio.
+pub const wifi_saver = wifi_saver_of(parts);
+
+/// The Wi-Fi saver of a family with parts `p`.
+fn wifi_saver_of(comptime p: contracts.Parts) type {
+    const answer_us = p.status.answer_us;
+    const R = p.features.radio orelse return absent_wifi_saver.Saver(answer_us);
+    const B = p.features.bluetooth orelse feature_of(.bluetooth).absent;
+    return saver.Saver(R, B, answer_us);
+}
 
 /// The screen, its refreshes sent by the family's panel driver.
 pub const Screen = epd.Screen(parts.panel);
@@ -114,14 +169,18 @@ pub const device_word: []const u8 = declared.device_word;
 /// The family's own unit tests, run on its layouts alone (src/tests.zig).
 pub const family_tests = declared.tests;
 
-/// What the family offers the screens: each feature it declares, and its name.
+/// What the family offers the screens: each feature it declares (one that needs warmth
+/// only on a model with it), and its name.
 pub const offers: offers_model.Offers = offers_of(declared);
 
 fn offers_of(comptime D: type) offers_model.Offers {
     comptime {
+        const warmth = device.light_levels(device.target).warmth_max > 0;
         var has: std.EnumSet(Feature) = .empty;
         for (std.enums.values(Feature)) |f| {
-            if (@field(D.parts.features, @tagName(f)) != null) has.insert(f);
+            if (@field(D.parts.features, @tagName(f)) == null) continue;
+            if (feature_of(f).warmth_only and !warmth) continue;
+            has.insert(f);
         }
         const result: offers_model.Offers = .{ .has = has, .device_word = D.device_word };
         result.invariants();
@@ -191,11 +250,21 @@ comptime {
             const M = @field(p.features, @tagName(feature)) orelse continue;
             feature_conforms(feature, M);
         }
+        // Airplane mode that cuts Bluetooth is a family's with Bluetooth to cut
+        if (p.features.radio) |R| {
+            if (R.cuts_bluetooth) assert(p.features.bluetooth != null);
+        }
+        const W = wifi_saver_of(p);
+        conforms(W, contracts.WifiSaver(W));
+        contracts.wifi_saver_invariants(W);
     }
     // Every stand-in, used by a family or not
     for (std.enums.values(Feature)) |feature| {
         feature_conforms(feature, feature_of(feature).absent);
     }
+    const no_radio = absent_wifi_saver.Saver(parts.status.answer_us);
+    conforms(no_radio, contracts.WifiSaver(no_radio));
+    contracts.wifi_saver_invariants(no_radio);
 }
 
 /// The table of what each family provides, in docs/DEVELOPING.md, as the code has it: a
@@ -233,9 +302,11 @@ test "docs/DEVELOPING.md lists what each family provides, as the code declares i
 }
 
 test "the family built offers exactly the features it declares" {
+    const warmth = device.light_levels(device.target).warmth_max > 0;
     inline for (comptime std.enums.values(Feature)) |f| {
         const declares = @field(parts.features, @tagName(f)) != null;
-        try std.testing.expectEqual(declares, offers.has.contains(f));
+        const shown = declares and (warmth or !feature_of(f).warmth_only);
+        try std.testing.expectEqual(shown, offers.has.contains(f));
     }
     try std.testing.expect(offers.device_word.len > 0);
 }

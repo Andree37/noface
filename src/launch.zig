@@ -25,7 +25,8 @@ const catalog_export = @import("kindle/catalog_export.zig");
 const stock_ui = @import("kindle/stock_ui.zig");
 const platform = @import("platform.zig");
 const supervisor = @import("kindle/supervisor.zig");
-const wifi_saver = @import("kindle/wifi_saver.zig");
+const NotePath = @import("sys/wifi_note.zig").NotePath;
+const wifi_saver = platform.wifi_saver;
 const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
 const file = @import("sys/file.zig");
@@ -123,7 +124,9 @@ fn autostart(envp: [*:null]const ?[*:0]const u8) void {
     // Airplane mode noface turned on for reading, left on by a hard restart mid-book:
     // undo it now, at boot, before the reader can make airplane mode their own choice.
     // In the background, as the connection manager may not be up yet.
-    const wifi_note = wifi_saver.NotePath.readers();
+    comptime assert(platform.storage.data_dir.len <= file.own_path_bytes_max);
+    const data_dir = platform.storage.data_dir;
+    const wifi_note = NotePath.in(data_dir) catch unreachable; // Ignored: fits, as asserted
     if (wifi_saver.marked(&wifi_note)) {
         const side = service.detach("/dev/null") catch .parent; // Not forked: tried next start
         if (side == .child) {

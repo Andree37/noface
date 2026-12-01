@@ -24,7 +24,6 @@ const input_mod = @import("input/input.zig");
 const heartbeat = @import("sys/heartbeat.zig");
 const app = @import("app.zig");
 const library_screen = @import("screens/library.zig");
-const wifi_saver = @import("kindle/wifi_saver.zig");
 const doctor = @import("kindle/doctor.zig");
 const autostart = @import("kindle/autostart.zig");
 const dict_download = @import("dict_download.zig");
@@ -172,7 +171,7 @@ fn main_reader(init: std.process.Init.Minimal) !void {
         .library_path = argv[@backingInt(own_paths.ReaderArg.library)],
         .offered = offered,
     });
-    wifi_saver.restore(&shared.wifi_note); // Left off by a crash or a reboot mid-book
+    platform.wifi_saver.restore(&shared.wifi_note); // Left off by a crash or a reboot mid-book
     try main_reader_configure(&shared, init, &files);
     memory.seal(); // From here on, every allocation comes out of a region reserved above
     try library_screen.run_library(&shared);

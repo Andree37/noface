@@ -23,6 +23,8 @@ const highlights = @import("../model/highlights.zig");
 const own_paths = @import("../sys/paths.zig");
 const quick = @import("../model/quick.zig");
 const power = @import("../model/power.zig");
+const wifi_pause = @import("../model/wifi_pause.zig");
+const NotePath = @import("../sys/wifi_note.zig").NotePath;
 
 /// What a device family provides, as its src/<family>/family.zig declares it: every
 /// part a module, each conforming to its contract below. No field has a default, so a
@@ -44,6 +46,10 @@ pub const Parts = struct {
 pub const Features = struct {
     reading_place: ?type,
     notes: ?type,
+    cloud_sync: ?type,
+    radio: ?type,
+    bluetooth: ?type,
+    warmth_schedule: ?type,
 };
 
 comptime {
@@ -276,6 +282,90 @@ pub fn notes_invariants(comptime M: type) void {
         assert(!std.mem.startsWith(u8, M.bookmark_prefix, M.highlight_prefix));
         assert(@typeInfo(M.Book) == .@"struct");
     }
+}
+
+/// The device's own sync with its maker's service, as its own Sync button asks it:
+/// `sync_now` asks for one; `syncing` whether one asked for is still under way, null
+/// when it can't be asked.
+pub fn CloudSync(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const sync_now = fn () void;
+        pub const syncing = fn () ?bool;
+    };
+}
+
+/// Nothing beyond their types.
+pub fn cloud_sync_invariants(comptime M: type) void {
+    comptime assert(@typeInfo(M) == .@"struct");
+}
+
+/// The wireless radio's switch, as the reader's airplane mode: `off` whether it's off,
+/// null when the device can't say; `set_off` turns it off or on. `cuts_bluetooth` when
+/// turning it off takes Bluetooth with it, so the family has Bluetooth too (checked in
+/// src/platform.zig).
+pub fn Radio(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const off = fn () ?bool;
+        pub const set_off = fn (bool) void;
+        pub const cuts_bluetooth = bool;
+    };
+}
+
+/// Nothing beyond their types.
+pub fn radio_invariants(comptime M: type) void {
+    comptime assert(@typeInfo(M) == .@"struct");
+}
+
+/// Bluetooth's switch: `on` whether it's on, null when the device can't say; `set`
+/// turns it on or off.
+pub fn Bluetooth(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const on = fn () ?bool;
+        pub const set = fn (bool) void;
+    };
+}
+
+/// Nothing beyond their types.
+pub fn bluetooth_invariants(comptime M: type) void {
+    comptime assert(@typeInfo(M) == .@"struct");
+}
+
+/// The front light's warmth following a schedule the device keeps, turned on or off.
+/// Offered only on a model with warmth (src/platform.zig).
+pub fn WarmthSchedule(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const set = fn (bool) void;
+    };
+}
+
+/// Nothing beyond their types.
+pub fn warmth_schedule_invariants(comptime M: type) void {
+    comptime assert(@typeInfo(M) == .@"struct");
+}
+
+/// Wi-Fi off while reading (src/wifi_saver.zig), over the family's radio, or its
+/// stand-in for a family with none: whose airplane mode is on; the radio off a while
+/// into a book; whether noface has it off by its note, and back on; the reader's
+/// choice taken as theirs. `check_us` is how long after asking it's looked at again.
+pub fn WifiSaver(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const check_us = u64;
+        pub const airplane = fn (*const NotePath) wifi_pause.Airplane;
+        pub const pause = fn (*const NotePath, bool) wifi_pause.Outcome;
+        pub const marked = fn (*const NotePath) bool;
+        pub const restore = fn (*const NotePath) void;
+        pub const forget = fn (*const NotePath) void;
+    };
+}
+
+/// An ask is looked at again, however soon.
+pub fn wifi_saver_invariants(comptime M: type) void {
+    comptime assert(M.check_us > 0);
 }
 
 /// A panel driver: whether the framebuffer's driver is it (by the name it gives), and

@@ -15,7 +15,7 @@ const own_paths = @import("../sys/paths.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const stock_ui = @import("stock_ui.zig");
 const power = @import("power.zig");
-const wifi_saver = @import("wifi_saver.zig");
+const NotePath = @import("../sys/wifi_note.zig").NotePath;
 const process = @import("../sys/process.zig");
 const service = @import("../sys/service.zig");
 const calls = @import("../sys/calls.zig");
@@ -141,7 +141,7 @@ pub fn run(envp: [*:null]const ?[*:0]const u8, folders: Folders, flash: *const f
     run_paths.make(folders) catch return exit_not_started;
     // Where noface keeps its Wi-Fi note (src/main.zig): a test's folder too, so the
     // stock screens put back below turn on a radio a test's noface left off
-    const wifi_note = wifi_saver.NotePath.in(folders.data) catch return exit_not_started;
+    const wifi_note = NotePath.in(folders.data) catch return exit_not_started;
     const p = &run_paths;
     // Everything noface writes goes in its data folder, its log too, so a new one (a
     // test's, a first install's) is made here

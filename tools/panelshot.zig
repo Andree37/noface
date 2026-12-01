@@ -219,7 +219,7 @@ fn render(shot: *const Shot, mode: Mode) !void {
         .goto => return render_goto(shot),
         .toolbar => return render_toolbar(shot),
         .panel => {
-            try menu.render(shot.fonts, shot.page, shot.quick, null);
+            try menu.render(core.offers, shot.fonts, shot.page, shot.quick, null);
             const panel = shot.page.buf[0 .. screen_width * menu.height];
             try write_image(panel, screen_width, menu.height);
         },

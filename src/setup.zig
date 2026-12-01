@@ -15,7 +15,7 @@ const paths = @import("sys/paths.zig");
 const memory = @import("base/memory.zig");
 const picture_cache = @import("gfx/picture_cache.zig");
 const platform = @import("platform.zig");
-const wifi_saver = @import("kindle/wifi_saver.zig");
+const NotePath = @import("sys/wifi_note.zig").NotePath;
 const Input = platform.Input;
 const Font = @import("gfx/font.zig").Font;
 const Fonts = @import("ui/fonts.zig").Fonts;
@@ -382,7 +382,7 @@ pub fn assemble(p: Parts) !app.App {
         .ui = ui,
         .lock_kept = try .init(p.alloc, @intCast(pixels)),
         .state_dir = p.data_dir,
-        .wifi_note = try wifi_saver.NotePath.in(p.data_dir),
+        .wifi_note = try NotePath.in(p.data_dir),
         .languages = .{ .dir = p.data_dir },
         .typefaces = .{ .offered = p.offered },
         .library_path = p.library_path,

@@ -1,0 +1,138 @@
+//! Wi-Fi off while reading. The radio is the biggest drain a reader has besides the
+//! screen, and an open book needs no network. A couple of minutes into a book the
+//! device goes into airplane mode, and comes out of it on leaving the book, so the
+//! library can sync and download. Where airplane mode cuts Bluetooth too
+//! (`cuts_bluetooth`), it's left alone while Bluetooth is on.
+//!
+//! Only a radio noface turned off is turned back on, which a note in its data folder
+//! remembers (sys/wifi_note.zig). That way it's put back even after a crash or a
+//! reboot: the launcher does it on the way out and at boot (src/launch.zig), and noface
+//! on its way in.
+//!
+//! Made for a family's radio and Bluetooth (platform/contracts.zig `Radio` and
+//! `Bluetooth`) by src/platform.zig, as `platform.wifi_saver`; a family without a radio
+//! has the stand-in, platform/absent/wifi_saver.zig. Never imports platform.
+const std = @import("std");
+const assert = std.debug.assert;
+const file = @import("sys/file.zig");
+const linux = @import("sys/calls.zig");
+const NotePath = @import("sys/wifi_note.zig").NotePath;
+const wifi_pause = @import("model/wifi_pause.zig");
+
+const Airplane = wifi_pause.Airplane;
+
+/// The Wi-Fi saver over `Radio` and `Bluetooth`, which `Radio.cuts_bluetooth` says
+/// whether to ask. `answer_us` is as long as the device is given to answer.
+pub fn Saver(comptime Radio: type, comptime Bluetooth: type, comptime answer_us: u64) type {
+    comptime assert(answer_us > 0);
+    comptime assert(@TypeOf(Radio.cuts_bluetooth) == bool);
+    return struct {
+        /// How long after asking for airplane mode it's looked at again: as long as a call
+        /// to the device is given to answer, so the radio has had that long to go down.
+        pub const check_us: u64 = answer_us;
+        pub const marked = note_marked;
+        pub const forget = note_forget;
+
+        pub fn airplane(note: *const NotePath) Airplane {
+            return airplane_of(Radio, note);
+        }
+
+        pub fn pause(note: *const NotePath, downloading: bool) wifi_pause.Outcome {
+            return pause_radio(Radio, Bluetooth, note, downloading);
+        }
+
+        pub fn restore(note: *const NotePath) void {
+            restore_radio(Radio, note);
+        }
+    };
+}
+
+/// Whose airplane mode is on, if it is, by `Radio`'s answer and the note.
+// Assertions: it reads the device's answer and the drive, outside data; the note is
+// checked whole by `NotePath.invariants`.
+fn airplane_of(comptime Radio: type, note: *const NotePath) Airplane {
+    note.invariants();
+    const on = Radio.off() orelse return .unknown;
+    if (!on) return .off;
+    // Whose, by the note: one that can't be looked at says neither
+    return switch (file.presence(note.path())) {
+        .here => .noface,
+        .absent => .reader,
+        .unknown => .unknown,
+    };
+}
+
+/// Turns the radio off, if airplane mode is off, Bluetooth (where airplane mode cuts
+/// it) too, and nothing is downloading. The note goes down first and must land: without
+/// it nothing would ever turn the radio on again. Asked once, it's `.asked`: the next
+/// try, moments later, sees airplane mode on with noface's note and settles it, never
+/// waiting on the radio.
+// Assertions: it reads the device's answers, outside data; the note is checked whole by
+// `NotePath.invariants`.
+fn pause_radio(
+    comptime Radio: type,
+    comptime Bluetooth: type,
+    note: *const NotePath,
+    downloading: bool,
+) wifi_pause.Outcome {
+    note.invariants();
+    if (downloading) return .later;
+    // On already: noface's own doing if its note is there (the ask made at the last
+    // try), else the reader's
+    switch (airplane_of(Radio, note)) {
+        // Still off with noface's note: the last ask didn't take. The note goes, as it's
+        // no pause of noface's, and the next try asks again
+        .off => if (note_marked(note)) {
+            note_forget(note);
+            return .later;
+        },
+        .noface => {
+            std.debug.print("wifi: off while reading\n", .{});
+            return .paused;
+        },
+        .reader => return .never,
+        .unknown => return .later,
+    }
+    if (Radio.cuts_bluetooth) {
+        if (Bluetooth.on() orelse return .later) return .later;
+    }
+    // Unwritten, it's never paused: noface couldn't put it back
+    if (!file.write_small(note.path(), "1\n")) return .never;
+    Radio.set_off(true);
+    // Not read back now: the radio going down is what's slow to answer. The note stays,
+    // as noface may well have turned it off and must be the one to turn it back on
+    return .asked;
+}
+
+/// Whether noface has the radio off right now, so it may turn it back on: its note is
+/// seen there. One that can't be looked at is neither: nothing is turned on for it, as
+/// only a radio noface turned off is turned back on, and the note stays for next time.
+fn note_marked(note: *const NotePath) bool {
+    note.invariants();
+    return file.presence(note.path()) == .here;
+}
+
+/// Turns the radio back on, if noface is the one that turned it off. The note stays
+/// until airplane mode is seen off, so the launcher or the next start can try again.
+// Assertions: it reads the device's answer, outside data; the note is checked whole by
+// `NotePath.invariants`.
+fn restore_radio(comptime Radio: type, note: *const NotePath) void {
+    note.invariants();
+    if (!note_marked(note)) return;
+    Radio.set_off(false);
+    // Seen off: the note goes. Still on, or no answer: it stays, to try again
+    switch (airplane_of(Radio, note)) {
+        .off => {
+            note_forget(note);
+            std.debug.print("wifi: back on\n", .{});
+        },
+        .noface, .reader, .unknown => std.debug.print("wifi: couldn't turn it back on yet\n", .{}),
+    }
+}
+
+/// The reader switched airplane mode themselves: theirs now, not noface's to undo.
+fn note_forget(note: *const NotePath) void {
+    note.invariants();
+    // Ignored: A note already gone is what forgetting wants, so its failing to go is no matter
+    _ = linux.unlink(note.path());
+}

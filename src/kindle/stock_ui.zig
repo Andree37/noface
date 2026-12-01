@@ -10,7 +10,11 @@ const assert = std.debug.assert;
 const linux = std.os.linux;
 const process = @import("../sys/process.zig");
 const service = @import("../sys/service.zig");
-const wifi_saver = @import("wifi_saver.zig");
+const wifi_saver = @import("../wifi_saver.zig");
+const NotePath = @import("../sys/wifi_note.zig").NotePath;
+const radio = @import("radio.zig");
+const bluetooth = @import("bluetooth.zig");
+const status = @import("status.zig");
 const lipc = @import("lipc.zig");
 const os = @import("../sys/os.zig");
 
@@ -44,11 +48,15 @@ var restoring = false;
 /// Where noface notes it has the radio off, while the stock screens are paused: a copy
 /// of the launcher's, its own, so `restore`, which a crash reaches too, never reads
 /// another's frame.
-var wifi_note: ?wifi_saver.NotePath = null;
+var wifi_note: ?NotePath = null;
+
+/// The Wi-Fi saver over the Kindle's own radio, as src/platform.zig makes it, to put the
+/// radio back as the stock screens come back.
+const saver = wifi_saver.Saver(radio, bluetooth, status.answer_us);
 
 /// Pauses the stock screens, so noface can take the screen and the touch panel; the
 /// radio noface turns off, its note at `note`, is turned back on as they're put back.
-pub fn pause(note: *const wifi_saver.NotePath) void {
+pub fn pause(note: *const NotePath) void {
     assert(!paused);
     assert(!restoring);
     assert(wifi_note == null);
@@ -75,7 +83,7 @@ pub fn restore(flash: *const fn () void) void {
     const stopped = service.each_named("lipc-wait-event", @as(u8, 0), stop_watcher);
     if (stopped > 0) std.debug.print("restore: ended {d} watcher(s)\n", .{stopped});
     // In case noface couldn't turn it back on itself
-    if (wifi_note) |*note| wifi_saver.restore(note);
+    if (wifi_note) |*note| saver.restore(note);
     wifi_note = null;
     repaint(flash);
     paused = false;

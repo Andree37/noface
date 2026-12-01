@@ -29,7 +29,7 @@ pub const Quick = struct {
     schedule: bool = false,
     airplane: bool = false,
     /// Airplane mode is noface's own, turned on a while into a book to save the battery
-    /// (kindle/wifi_saver.zig): Wi-Fi paused, not the reader's airplane mode.
+    /// (src/wifi_saver.zig): Wi-Fi paused, not the reader's airplane mode.
     wifi_paused: bool = false,
     bluetooth: bool = false,
     syncing: bool = false,

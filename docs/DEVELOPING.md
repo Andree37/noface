@@ -287,9 +287,10 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   because a Zig program's main file can only import files below it.
 - What a screen keeps between openings sits beside the drawing it serves, in `ui/`
   (`aa.Kept`, `lock.Kept`), and the App holds it.
-- Every place on the Kindle noface reads or writes is named in `src/kindle/paths.zig`,
-  for the app and its launcher alike; a test checks that KPM's `launch.sh` and the
-  startup file name the launcher it does.
+- Where noface, the reader's things and the books are on a device is its family's
+  `storage` part (`src/kindle/paths.zig` on the Kindle), for the app and its launcher
+  alike; a test checks that KPM's `launch.sh` and the startup file name the launcher
+  it does. The names of noface's own files in its data folder are in `sys/paths.zig`.
 
 The exact rules are at the top of `tools/check/boundaries.zig`.
 
@@ -305,7 +306,8 @@ every contract is written for two families and every stand-in is used.
 
 - Each family declares itself once, in `src/<family>/family.zig`: `parts`, a
   `platform/contracts.zig` `Parts` value naming each part as a module (its panel
-  driver, its event sources, its book tables), and `parts.features`, each of the
+  driver, its event sources, its book tables, its `storage`, its `system_fonts`), and
+  `parts.features`, each of the
   family's own features as a module or a written `null` for a family without it; and
   `device_word`, the device as the screens name it. Its imports are top-level consts.
 - A family is switched on in three places: `src/platform.zig` for the app
@@ -315,8 +317,11 @@ every contract is written for two families and every stand-in is used.
   ships). Only those three may import `model/families.zig`.
 - `platform.zig` exports what was chosen: `Screen` (with the family's panel driver),
   `Input` (with its event sources), `books` (its own book formats, covers and picture
-  decoders, as tables `formats.zig` walks), `panel`, `events`, `device_word`,
-  `family_tests`, and one line per feature (`reading_place`). It is the only place a
+  decoders, as tables `formats.zig` walks), `panel`, `events`, `storage` (where the
+  app, its data and the books are), `system_fonts` (the device's typefaces' files, in
+  the order its models' profiles name them, and where the reader's own and a
+  typeface for missing characters are, if it has them; `font_files.zig` offers
+  them), `device_word`, `family_tests`, and one line per feature (`reading_place`). It is the only place a
   feature's `null` is looked at: `feature_of` holds each feature's stand-in in
   `platform/absent/` and its line in the table below, and a feature is resolved to the
   family's module or that stand-in. The app calls every verb with no condition. A
@@ -521,7 +526,7 @@ it. The build or a test fails if a second place is needed and missed.
 | A value from the Kindle in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/lipc.zig`) | reading it with the others, the redraw when it changes, the pretend Kindle's answer |
 | A value kept per book | a field in `State` (`sys/state.zig`) | saving and reading it by name; older files read it as its default |
 | A file noface keeps | `sys/paths.zig` | the app and the launcher both use it |
-| A place on the Kindle | `kindle/paths.zig` | the app and the launcher both use it |
+| A place on the device | its family's `storage` (`kindle/paths.zig`) | the app and the launcher both use it |
 | A tone, corner or the status strip's height | `ui/style.zig` | every screen using it |
 | An item in the reader's ⋮ menu | `screens/reader/more.zig` | |
 | A sheet, card or list | a struct opened with `screen.open` (see above) | its waiting, touches and redraws |

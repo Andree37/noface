@@ -7,7 +7,7 @@ const assert = std.debug.assert;
 const app = @import("app.zig");
 const aa = @import("ui/aa.zig");
 const user_data = @import("user_data.zig");
-const fonts_db = @import("kindle/fonts.zig");
+const font_files = @import("font_files.zig");
 const Regions = @import("regions.zig").Regions;
 const display = @import("display.zig");
 const lock_ui = @import("ui/lock.zig");
@@ -329,8 +329,8 @@ pub const Parts = struct {
     data_dir: []const u8,
     files: *const DataFiles,
     library_path: [*:0]const u8,
-    /// The typefaces on offer: the Kindle's alone unless the reader's own were found.
-    offered: fonts_db.Offered = .{},
+    /// The typefaces on offer: the device's alone unless the reader's own were found.
+    offered: font_files.Offered = .{},
 };
 
 /// An App with its buffers made and its saved settings, speed and journal read. The
@@ -386,6 +386,7 @@ pub fn assemble(p: Parts) !app.App {
         .languages = .{ .dir = p.data_dir },
         .typefaces = .{ .offered = p.offered },
         .library_path = p.library_path,
+        .documents = platform.storage.documents,
         .battery_path = p.files.battery,
         .user = user,
         // The Aa sheet opens on the page of typefaces with the one chosen, and stays on

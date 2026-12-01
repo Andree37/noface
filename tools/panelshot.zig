@@ -27,8 +27,11 @@ const toolbar = core.toolbar;
 /// The panel noface is laid out for (`-Dlayout`), which the pictures are drawn on.
 const screen_width = core.style.screen.width_px;
 const screen_height = core.style.screen.height_px;
-const font_folder = core.paths.kindle_fonts ++ "/";
-const library_path = core.paths.data_dir ++ "/" ++ core.own_paths.data.library;
+/// The device's typefaces the app starts with: the book's and the interface's, each
+/// regular, bold, italic and bold italic.
+const book_files = core.system_fonts.faces[core.system_fonts.book_face];
+const ui_files = core.system_fonts.faces[core.system_fonts.ui_face];
+const library_path = core.storage.data_dir ++ "/" ++ core.own_paths.data.library;
 const stdout_fd = 1;
 /// What it draws, by the name it's asked for.
 const Mode = enum {
@@ -121,7 +124,7 @@ fn write_image(pixels: []const u8, width: u32, height: u32) !void {
     if (!file.write_all(stdout_fd, pixels)) return error.WriteFailed;
 }
 
-/// Faces for the format preview: the four Bookerly files at any size, made on first use.
+/// Faces for the format preview: the book typeface's four files at any size, made on first use.
 const PreviewFaces = struct {
     files: [4][]const u8,
     fonts: [4][core.book.size_scales.len]?Font = @splat(@splat(null)),
@@ -148,10 +151,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     // A tool takes its memory from the system as it goes: its decoders too
     var decoders = core.memory.Budget{ .name = "decoders", .child = allocator, .limit = 256 << 20 };
     core.decoder_memory.use(&decoders);
-    const book_regular = try file.map(font_folder ++ "Bookerly-Regular.ttf");
-    const book_bold = try file.map(font_folder ++ "Bookerly-Bold.ttf");
-    const ui_regular = try file.map(font_folder ++ "Amazon-Ember-Regular.ttf");
-    const ui_bold = try file.map(font_folder ++ "Amazon-Ember-Bold.ttf");
+    const book_regular = try file.map(book_files[0]);
+    const book_bold = try file.map(book_files[1]);
+    const ui_regular = try file.map(ui_files[0]);
+    const ui_bold = try file.map(ui_files[1]);
     assert(argv.len > 0); // The program's own name, at least
     // The app's own fonts, at the sizes it sets them (src/setup.zig `Kit`)
     var kit = try core.setup.Kit.init(.{
@@ -382,14 +385,8 @@ fn render_lock(shot: *const Shot) !void {
 /// Invented text, set the way a chapter opening is.
 fn render_format(shot: *const Shot) !void {
     var faces = PreviewFaces{ .allocator = shot.allocator, .files = undefined };
-    const paths = [_][*:0]const u8{
-        font_folder ++ "Bookerly-Regular.ttf",
-        font_folder ++ "Bookerly-Bold.ttf",
-        font_folder ++ "Bookerly-Italic.ttf",
-        font_folder ++ "Bookerly-BoldItalic.ttf",
-    };
-    assert(paths.len == faces.files.len); // A file for each of the four faces
-    for (paths, &faces.files) |path, *face_file| face_file.* = try file.map(path);
+    assert(book_files.len == faces.files.len); // A file for each of the four faces
+    for (book_files, &faces.files) |path, *face_file| face_file.* = try file.map(path);
     const chapter_look: core.book.Look = .{
         .bold = true,
         .size = 4,

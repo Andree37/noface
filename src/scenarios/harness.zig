@@ -5,7 +5,7 @@ const std = @import("std");
 const layout = @import("layout");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
-const fonts_db = @import("../kindle/fonts.zig");
+const font_files = @import("../font_files.zig");
 const process = @import("../sys/process.zig");
 const image = @import("../gfx/image.zig");
 const pgm = @import("../base/pgm.zig");
@@ -762,7 +762,7 @@ pub const own_typefaces_max = 16;
 /// The Kindle's typefaces, then `count` of the reader's own, each the test font written
 /// into the scenario's folder `dir`, under its own name. Kept in `alloc`, which outlives
 /// the App, as main.zig keeps the ones it finds.
-pub fn own_offered(alloc: std.mem.Allocator, dir: []const u8, count: u32) !fonts_db.Offered {
+pub fn own_offered(alloc: std.mem.Allocator, dir: []const u8, count: u32) !font_files.Offered {
     assert(count <= own_typefaces_max);
     if (count == 0) return .{};
     const regular = try std.fmt.allocPrintSentinel(alloc, "{s}/own-regular.ttf", .{dir}, 0);
@@ -776,7 +776,7 @@ pub fn own_offered(alloc: std.mem.Allocator, dir: []const u8, count: u32) !fonts
         name.* = try std.fmt.allocPrint(alloc, "Own {d}", .{n});
         files.* = .{ regular, bold, regular, bold }; // Regular, bold, italic, bold italic
     }
-    const offered: fonts_db.Offered = .{ .families = .offer(names), .own = own };
+    const offered: font_files.Offered = .{ .families = .offer(names), .own = own };
     assert(offered.families.count() == settings_model.builtin_families.len + count);
     return offered;
 }

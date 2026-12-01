@@ -1,5 +1,5 @@
 //! The noface app: a fast reader with its own home screen.
-//! Usage: noface <library.tsv> <data-dir> (kindle/paths.zig `ReaderArg`)
+//! Usage: noface <library.tsv> <data-dir> (sys/paths.zig `ReaderArg`)
 //!
 //! In a book, touch-down turns the page: left third goes back, the rest forward.
 //! Tapping the top of a page opens the toolbar. Dragging down from the top opens
@@ -10,10 +10,9 @@ const std = @import("std");
 const crash = @import("sys/crash.zig");
 const assert = std.debug.assert;
 const scenarios = @import("scenarios.zig");
-const paths = @import("kindle/paths.zig");
 const own_paths = @import("sys/paths.zig");
 const setup = @import("setup.zig");
-const fonts_db = @import("kindle/fonts.zig");
+const font_files = @import("font_files.zig");
 const memory = @import("base/memory.zig");
 const decoder_memory = @import("gfx/decoder_memory.zig");
 const Font = @import("gfx/font.zig").Font;
@@ -129,19 +128,19 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     decoder_memory.use(decoders_budget);
     try setup.use_glyph_cache();
     // Characters the reading fonts haven't got, a Chinese name or note in an English
-    // book, come from the Kindle's own Chinese typeface rather than as empty boxes
+    // book, come from the device's own typeface for them rather than as empty boxes
     main_reader_fallback();
 
     const state_dir = std.mem.sliceTo(argv[@backingInt(own_paths.ReaderArg.data)], 0);
 
-    const font_files = try main_reader_fonts();
+    const startup_fonts = try main_reader_fonts();
     // A display noface can't drive: say why in the log, and hand back to the Kindle
     var screen = platform.Screen.open() catch |err| {
         std.debug.print("noface can't start: {s}\n", .{@errorName(err)});
         _ = doctor.report(2, platform.panel.accepts);
         return err;
     };
-    var kit = try setup.Kit.init(font_files);
+    var kit = try setup.Kit.init(startup_fonts);
 
     var input = try platform.Input.open(screen.width, screen.height);
     defer input.release();
@@ -180,11 +179,12 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     std.debug.print("quit\n", .{});
 }
 
-/// Gives the fonts the Kindle's Chinese typeface for characters they haven't got. A
-/// Kindle without it draws those as the fonts' empty boxes, as before.
-// Assertions: none; what it reads is the Kindle's file, checked by `Font.use_fallback`.
+/// Gives the fonts the device's typeface for characters they haven't got. A device
+/// without one draws those as the fonts' empty boxes, as before.
+// Assertions: none; what it reads is the device's file, checked by `Font.use_fallback`.
 fn main_reader_fallback() void {
-    const data = file.map(paths.fallback_font) catch |err| {
+    const fallback = platform.system_fonts.fallback orelse return;
+    const data = file.map(fallback) catch |err| {
         std.debug.print("no fallback font: {s}\n", .{@errorName(err)});
         return;
     };
@@ -195,13 +195,13 @@ fn main_reader_fallback() void {
     if (!opened) std.debug.print("no fallback font: not a font\n", .{});
 }
 
-/// The four fonts noface starts with, mapped: a Kindle without them doesn't start it.
+/// The four fonts noface starts with, mapped: a device without them doesn't start it.
 fn main_reader_fonts() !setup.FontFiles {
     const files: setup.FontFiles = .{
-        .book = try file.map(fonts_db.startup.book),
-        .book_bold = try file.map(fonts_db.startup.book_bold),
-        .ui = try file.map(fonts_db.startup.ui),
-        .ui_bold = try file.map(fonts_db.startup.ui_bold),
+        .book = try file.map(font_files.startup.book),
+        .book_bold = try file.map(font_files.startup.book_bold),
+        .ui = try file.map(font_files.startup.ui),
+        .ui_bold = try file.map(font_files.startup.ui_bold),
     };
     // An empty file is an error from file.map
     assert(files.book.len > 0);
@@ -211,18 +211,21 @@ fn main_reader_fonts() !setup.FontFiles {
     return files;
 }
 
-/// The typefaces offered: the Kindle's, then the reader's own. A test run offers the
-/// Kindle's alone: its tests tap them where they are with none of the reader's own
-/// (screens/places.zig), whatever this Kindle has.
-fn main_reader_offered(init: std.process.Init.Minimal, alloc: std.mem.Allocator) fonts_db.Offered {
+/// The typefaces offered: the device's, then the reader's own. A test run offers the
+/// device's alone: its tests tap them where they are with none of the reader's own
+/// (screens/places.zig), whatever this device has.
+fn main_reader_offered(
+    init: std.process.Init.Minimal,
+    alloc: std.mem.Allocator,
+) font_files.Offered {
     if (test_run(init)) return .{};
-    return fonts_db.find_own(alloc, sets_text);
+    return font_files.find_own(alloc, sets_text);
 }
 
 /// Whether noface runs on a test folder's books rather than the reader's own: it then
-/// keeps to what its tests expect (the Kindle's typefaces alone) and logs what they tap.
+/// keeps to what its tests expect (the device's typefaces alone) and logs what they tap.
 fn test_run(init: std.process.Init.Minimal) bool {
-    return init.environ.getPosix(paths.test_documents_env) != null;
+    return init.environ.getPosix(own_paths.test_documents_env) != null;
 }
 
 /// What differs on the Kindle from an App as assembled: where books and dictionaries
@@ -234,8 +237,9 @@ fn main_reader_configure(
 ) !void {
     assert(shared.user.files.settings.path == files.settings.ptr); // Assembled from these files
     // A different folder for EPUBs, for a demo or test run beside the real library
-    const documents = init.environ.getPosix(paths.test_documents_env);
-    shared.documents = documents orelse paths.documents;
+    if (init.environ.getPosix(own_paths.test_documents_env)) |documents| {
+        shared.documents = documents;
+    }
     shared.logs_placed = test_run(init);
     shared.input.panel.says_idle_in_log(test_run(init));
     shared.dictionary_base = init.environ.getPosix("NOFACE_DICT_URL") orelse

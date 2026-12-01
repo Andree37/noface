@@ -6,16 +6,16 @@ const line_of = @import("../text/line.zig").of;
 const device = @import("device.zig");
 const check = @import("../base/check.zig");
 
-/// The device's typefaces, by name (device.zig `typeface_names`). kindle/fonts.zig has
-/// their files, in the same order.
+/// The device's typefaces, by name (device.zig `typeface_names`). Its family's
+/// system fonts have their files, in the same order (src/font_files.zig).
 pub const builtin_families = device.typeface_names(device.target)[0..builtin_count].*;
 const builtin_count = device.typeface_names(device.target).len;
-/// The typefaces offered: the Kindle's, then the reader's own from the Kindle's fonts
-/// folder, as many as are there, found at start (kindle/fonts.zig).
+/// The typefaces offered: the device's, then the reader's own from the device's fonts
+/// folder, as many as are there, found at start (src/font_files.zig).
 pub const Families = struct {
     names: []const []const u8 = &builtin_families,
 
-    /// Offers `all`: the Kindle's typefaces, then the reader's own, each name once.
+    /// Offers `all`: the device's typefaces, then the reader's own, each name once.
     /// `all` must stay as long as it's offered.
     pub fn offer(all: []const []const u8) Families {
         assert(all.len >= builtin_families.len);
@@ -306,10 +306,13 @@ fn on_off(on: bool) []const u8 {
 
 test "settings survive being saved" {
     var buf: [file_bytes_max]u8 = undefined;
+    // The device's last typeface: not the default, its first
+    const last = builtin_families[builtin_families.len - 1];
+    comptime assert(builtin_families.len > 1);
     const s = Settings{
         .size = 4,
         .spacing = 3,
-        .font = Family.of("Baskerville").?,
+        .font = Family.of(last).?,
         .margin = 3,
         .bold = true,
         .left_align = true,
@@ -323,7 +326,8 @@ test "settings survive being saved" {
     };
     try std.testing.expectEqual(s, parse(format(&buf, &s)));
     try std.testing.expectEqual(Settings{}, parse(format(&buf, &Settings{})));
-    try std.testing.expect(std.mem.indexOf(u8, format(&buf, &s), "font Baskerville\n") != null);
+    const line = std.fmt.comptimePrint("font {s}\n", .{last});
+    try std.testing.expect(std.mem.indexOf(u8, format(&buf, &s), line) != null);
 }
 
 test "bad or unknown lines change nothing; a typeface not on offer is kept by name" {
@@ -342,9 +346,11 @@ test "defaults match the original reader" {
     try std.testing.expectEqual(@as(i32, @intFromFloat(s.px() * 1.35)), s.line_height());
 }
 
-test "the reader's own typefaces are offered after the Kindle's, by name" {
+test "the reader's own typefaces are offered after the device's, by name" {
     const builtin: Families = .{};
-    try std.testing.expect(builtin.named("Bookerly") != null);
+    for (builtin_families, 0..) |name, i| {
+        try std.testing.expectEqual(@as(?u32, @intCast(i)), builtin.named(name));
+    }
     try std.testing.expect(builtin.named("Open Sans") == null);
     // Many more than the two there once was room for
     var all: [builtin_families.len + 40][]const u8 = undefined;

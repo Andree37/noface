@@ -18,6 +18,7 @@ const linux = @import("../sys/calls.zig");
 const memory = @import("../base/memory.zig");
 const gray = @import("../base/gray.zig");
 const offers = @import("../model/offers.zig");
+const own_paths = @import("../sys/paths.zig");
 
 /// What a device family provides, as its src/<family>/family.zig declares it: every
 /// part a module, each conforming to its contract below. No field has a default, so a
@@ -26,6 +27,8 @@ pub const Parts = struct {
     panel: type,
     events: type,
     books: type,
+    storage: type,
+    system_fonts: type,
     features: Features,
 };
 
@@ -67,6 +70,71 @@ pub fn books_invariants(comptime M: type) void {
         for (M.natives) |F| conforms(F, Format(F));
         for (M.covers) |C| conforms(C, Cover(C));
         for (M.pictures) |P| conforms(P, Picture(P));
+    }
+}
+
+/// Where noface and the reader's things are on the device: the app's folder, which an
+/// update replaces whole; the data folder, which none touches; the books; the program
+/// and its launcher; and the device's own files the self-test looks for.
+pub fn Storage(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const app_dir = [:0]const u8;
+        pub const data_dir = [:0]const u8;
+        pub const documents = [:0]const u8;
+        pub const reader = [:0]const u8;
+        pub const launcher = [:0]const u8;
+        pub const checked_files = []const own_paths.Checked;
+    };
+}
+
+/// Every place is absolute; the data folder is outside the app's, so an update keeps
+/// it; the program and its launcher are inside it, so an update brings them.
+pub fn storage_invariants(comptime M: type) void {
+    comptime {
+        for ([_][:0]const u8{ M.app_dir, M.data_dir, M.documents, M.reader, M.launcher }) |p| {
+            assert(std.fs.path.isAbsolutePosix(p));
+        }
+        for (M.checked_files) |checked| {
+            assert(checked.what.len > 0);
+            assert(std.fs.path.isAbsolutePosix(checked.path));
+        }
+        const inside = M.app_dir ++ "/";
+        assert(!std.mem.eql(u8, M.data_dir, M.app_dir));
+        assert(!std.mem.startsWith(u8, M.data_dir, inside));
+        assert(std.mem.startsWith(u8, M.reader, inside));
+        assert(std.mem.startsWith(u8, M.launcher, inside));
+    }
+}
+
+/// The device's own typefaces: each one's four files (regular, bold, italic and bold
+/// italic), in the order model/device.zig `typeface_names` names them; the one a book is
+/// set in before the reader chooses, and the interface's; a typeface for characters
+/// they haven't got, and the folder of the reader's own, where the device has them.
+pub fn SystemFonts(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const faces = []const [4][:0]const u8;
+        pub const book_face = u32;
+        pub const ui_face = u32;
+        pub const fallback = ?[:0]const u8;
+        pub const own_dir = ?[:0]const u8;
+    };
+}
+
+/// A file for each typeface a model of the family names (`typefaces`), every one
+/// absolute; the book's typeface among them, and the interface's the first, which the
+/// settings always offer (model/settings.zig `Families`).
+pub fn system_fonts_invariants(comptime M: type, comptime typefaces: []const []const u8) void {
+    comptime {
+        assert(M.faces.len == typefaces.len);
+        assert(M.book_face < M.faces.len);
+        assert(M.ui_face == 0);
+        for (M.faces) |files| {
+            for (files) |path| assert(std.fs.path.isAbsolutePosix(path));
+        }
+        if (M.fallback) |path| assert(std.fs.path.isAbsolutePosix(path));
+        if (M.own_dir) |path| assert(std.fs.path.isAbsolutePosix(path));
     }
 }
 

@@ -262,11 +262,13 @@ const family_name_gap = style.space.medium;
 const pager_arrow_gap = style.space.roomy;
 const pager_arrow_half = style.space.tiny;
 const pager_arrow_stroke = style.space.hair;
-const family_rows = 2;
 const family_columns_builtin = 2;
 const family_columns_with_own = family_columns_builtin + 1;
+/// As many rows as the device's typefaces fill, two to a row.
+const family_rows: u32 =
+    (settings_model.builtin_families.len + family_columns_builtin - 1) / family_columns_builtin;
 
-/// Two columns for the Kindle's four typefaces; three once the reader's own join them.
+/// Two columns for the device's typefaces; three once the reader's own join them.
 fn family_columns(families: Families) u32 {
     const own = families.count() > settings_model.builtin_families.len;
     const result: u32 = if (own) family_columns_with_own else family_columns_builtin;
@@ -449,8 +451,10 @@ comptime {
     // No two themes alike, so at most one is ever in use
     for (themes[0 .. themes.len - 1], themes[1..]) |a, b| assert(a.size != b.size);
     assert(margin_names.len == settings_model.margins.len);
-    // The Kindle's typefaces fill two columns, and a page of three shows one more
-    assert(2 * family_rows == settings_model.builtin_families.len);
+    // The device's typefaces fill the rows of two columns, the last at least partly, and
+    // a page of three columns shows one more
+    assert(family_columns_builtin * family_rows >= settings_model.builtin_families.len);
+    assert(family_columns_builtin * (family_rows - 1) < settings_model.builtin_families.len);
     assert(family_cells_max - 1 > settings_model.builtin_families.len);
 }
 
@@ -895,51 +899,68 @@ const test_x = screen_width / 2; // Across the sheet, clear of anything at its s
 test "with the reader's own typefaces, three to a row" {
     const families = Families.offer(&(settings_model.builtin_families ++ .{"Literata"}));
     const grid: Grid = .{ .families = families };
-    for (0..5) |cell| {
-        const at = family_place(families, @intCast(cell));
-        try std.testing.expectEqual(
-            Hit{ .family = @intCast(cell) },
-            hit(.font, grid, at.x, at.y),
-        );
+    // Every cell of the grid on its one page, those past the last typeface no typeface
+    comptime assert(settings_model.builtin_families.len + 1 < family_cells_max);
+    try std.testing.expectEqual(@as(u32, family_cells_max), families_per_page(families));
+    for (0..family_cells_max) |index| {
+        const cell: u32 = @intCast(index);
+        const shown = cell < families.count();
+        // An empty cell has no place of its own: its column's in the first row, and its
+        // row's in the first column, each a typeface's
+        const column = family_place(families, cell % family_columns_with_own);
+        const row = family_place(families, cell - cell % family_columns_with_own);
+        const want: Hit = if (shown) .{ .family = cell } else .none;
+        try std.testing.expectEqual(want, hit(.font, grid, column.x, row.y));
     }
-    // No sixth
-    // The second row's third cell: the first row's third, down to the second row
-    const sixth_x = family_place(families, 2).x;
-    const sixth_y = family_place(families, 3).y;
-    try std.testing.expectEqual(Hit.none, hit(.font, grid, sixth_x, sixth_y));
-    try std.testing.expectEqual(@as(u32, 6), families_per_page(families));
+    // The fourth cell starts the second row, under the first
+    const first = family_place(families, 0);
+    const fourth = family_place(families, family_columns_with_own);
+    try std.testing.expectEqual(first.x, fourth.x);
+    try std.testing.expect(fourth.y > first.y);
 }
 
+/// Names for the reader's own typefaces in the tests, as many as they offer.
+const test_own_names = [_][]const u8{ "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K" };
+
 test "with more typefaces than cells, the last cell turns the page, round to the first" {
-    const own = .{ "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K" };
-    const families = Families.offer(&(settings_model.builtin_families ++ own));
+    const families = Families.offer(&(settings_model.builtin_families ++ test_own_names));
     const grid: Grid = .{ .families = families };
-    const last = family_place(families, 5);
+    const per_page: u32 = family_cells_max - 1;
+    comptime assert(settings_model.builtin_families.len + test_own_names.len > 2 * per_page);
+    const last = family_place(families, per_page);
     try std.testing.expectEqual(Hit.more_families, hit(.font, grid, last.x, last.y));
-    const fifth = family_place(families, 4);
-    try std.testing.expectEqual(Hit{ .family = 4 }, hit(.font, grid, fifth.x, fifth.y));
-    try std.testing.expectEqual(@as(u32, 5), families_per_page(families));
-    // Fifteen typefaces, five a page
-    try std.testing.expectEqual(@as(u32, 5), next_family_page(families, 0));
-    try std.testing.expectEqual(@as(u32, 10), next_family_page(families, 5));
-    try std.testing.expectEqual(@as(u32, 0), next_family_page(families, 10));
-    try std.testing.expectEqual(@as(u32, 10), family_page_of(families, 14));
-    try std.testing.expectEqual(@as(u32, 5), family_page_of(families, 5));
-    // On the second page, the second cell is the seventh typeface
-    const on_second: Grid = .{ .families = families, .first = 5 };
+    const before = family_place(families, per_page - 1);
+    const before_hit: Hit = .{ .family = per_page - 1 };
+    try std.testing.expectEqual(before_hit, hit(.font, grid, before.x, before.y));
+    try std.testing.expectEqual(per_page, families_per_page(families));
+    // Each page in turn, then round to the first
+    var first: u32 = 0;
+    while (first + per_page < families.count()) : (first += per_page) {
+        try std.testing.expectEqual(first + per_page, next_family_page(families, first));
+        try std.testing.expectEqual(first, family_page_of(families, first + per_page - 1));
+    }
+    try std.testing.expectEqual(@as(u32, 0), next_family_page(families, first));
+    try std.testing.expectEqual(first, family_page_of(families, families.count() - 1));
+    // On the second page, the second cell is the typeface after the second page's first
+    const on_second: Grid = .{ .families = families, .first = per_page };
     const second = family_place(families, 1);
-    try std.testing.expectEqual(Hit{ .family = 6 }, hit(.font, on_second, second.x, second.y));
+    const want: Hit = .{ .family = per_page + 1 };
+    try std.testing.expectEqual(want, hit(.font, on_second, second.x, second.y));
 }
 
 test "a cell the last page leaves empty is no typeface" {
-    // Seven typefaces, five a page: the second page shows two
-    const own = .{ "A", "B", "C" };
+    // One more typeface than the grid has cells: the second page shows two
+    const own_count = family_cells_max + 1 - settings_model.builtin_families.len;
+    comptime assert(own_count <= test_own_names.len);
+    const own = test_own_names[0..own_count].*;
     const families = Families.offer(&(settings_model.builtin_families ++ own));
-    try std.testing.expectEqual(@as(u32, 7), families.count());
-    try std.testing.expectEqual(@as(u32, 5), families_per_page(families));
-    const last_page: Grid = .{ .families = families, .first = 5 };
+    const per_page: u32 = family_cells_max - 1;
+    try std.testing.expectEqual(@as(u32, family_cells_max + 1), families.count());
+    try std.testing.expectEqual(per_page, families_per_page(families));
+    const last_page: Grid = .{ .families = families, .first = per_page };
     const shown = family_place(families, 1);
-    try std.testing.expectEqual(Hit{ .family = 6 }, hit(.font, last_page, shown.x, shown.y));
+    const want: Hit = .{ .family = per_page + 1 };
+    try std.testing.expectEqual(want, hit(.font, last_page, shown.x, shown.y));
     const empty = family_place(families, 2);
     try std.testing.expectEqual(Hit.none, hit(.font, last_page, empty.x, empty.y));
 }
@@ -956,7 +977,7 @@ test "the tabs' and the Running button's places are taps on them" {
 }
 
 test "tabs split the top row evenly" {
-    const families: Families = .{}; // The Kindle's typefaces alone
+    const families: Families = .{}; // The device's typefaces alone
     const cell = screen_width / tab_labels.len;
     const grid: Grid = .{ .families = families };
     const y = top + tabs_height / 2;
@@ -967,7 +988,7 @@ test "tabs split the top row evenly" {
 }
 
 test "each tab maps its own controls" {
-    const families: Families = .{}; // The Kindle's typefaces alone
+    const families: Families = .{}; // The device's typefaces alone
     const grid: Grid = .{ .families = families };
     for (0..themes.len) |i| {
         const x: i32 = @intCast(margin + i * (theme_width + theme_gap) + theme_width / 2);
@@ -1013,7 +1034,7 @@ test "the sheet stays inside itself" {
 }
 
 test "switches and fonts take a fingertip of height" {
-    const families: Families = .{}; // The Kindle's typefaces alone
+    const families: Families = .{}; // The device's typefaces alone
     // Inside a switch's reach above and below what's drawn of it, and above the grid
     const bold = switch_for(.bold);
     const grid: Grid = .{ .families = families };
@@ -1041,7 +1062,7 @@ test "sliders say what they're set to" {
 }
 
 test "every control on every tab takes a fingertip of taps, top to bottom" {
-    const families: Families = .{}; // The Kindle's typefaces alone
+    const families: Families = .{}; // The device's typefaces alone
     // Down the first column, where every row of every tab has a control, each run of
     // taps landing on one control is a fingertip tall at least
     const x: i32 = @intCast(margin + family_width(families) / 2);
@@ -1064,7 +1085,7 @@ test "every control on every tab takes a fingertip of taps, top to bottom" {
 }
 
 test "a switch keeps a fingertip's taps where a slider row is next to it" {
-    const families: Families = .{}; // The Kindle's typefaces alone
+    const families: Families = .{}; // The device's typefaces alone
     // Sliders are asked first, so a row running into a switch's reach took its taps
     const bold_starts = switch_for(.bold_starts);
     const grid: Grid = .{ .families = families };

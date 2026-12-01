@@ -577,7 +577,7 @@ fn start_noface(folder: Folder) !void {
     // Its output says nothing of how it went: the data folder gone does
     if (core.file.presence(folder.data) != .absent) return error.CantClear;
     if (core.os.failed(core.calls.mkdir(folder.out, 0o755))) return error.CantClear;
-    const launch = [_:null]?[*:0]const u8{ core.paths.launcher, "e2e", folder.root };
+    const launch = [_:null]?[*:0]const u8{ core.storage.launcher, "e2e", folder.root };
     _ = core.process.run(&launch, &out) orelse return error.CantStart;
     // Started, or starting: stopped again if it never gets ready, so no noface is left
     // on the test folder for the reader's own to start beside

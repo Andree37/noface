@@ -79,6 +79,12 @@ pub const panel = parts.panel;
 /// The family's own book formats, covers and pictures, as tables (src/formats.zig).
 pub const books = parts.books;
 
+/// Where noface, the reader's things and the books are on the device.
+pub const storage = parts.storage;
+
+/// The device's own typefaces, and where the reader's own are.
+pub const system_fonts = parts.system_fonts;
+
 /// The device's own event sources: its lock and wake, a charger, a computer.
 pub const events = parts.events;
 
@@ -151,6 +157,13 @@ comptime {
         contracts.events_invariants(p.events);
         conforms(p.books, contracts.Books(p.books));
         contracts.books_invariants(p.books);
+        conforms(p.storage, contracts.Storage(p.storage));
+        contracts.storage_invariants(p.storage);
+        conforms(p.system_fonts, contracts.SystemFonts(p.system_fonts));
+        for (std.enums.values(device.Model)) |m| {
+            if (families.family(m) != f) continue;
+            contracts.system_fonts_invariants(p.system_fonts, device.typeface_names(m));
+        }
         for (std.enums.values(Feature)) |feature| {
             const M = @field(p.features, @tagName(feature)) orelse continue;
             feature_conforms(feature, M);

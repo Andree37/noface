@@ -6,6 +6,8 @@ const contracts = @import("../platform/contracts.zig");
 const panel = @import("../panels/kindle_hwtcon.zig");
 const events = @import("events.zig");
 const books = @import("books.zig");
+const paths = @import("paths.zig");
+const fonts = @import("fonts.zig");
 const reading_place = @import("reading_place.zig");
 /// This folder's unit tests, run only on a Kindle's layouts.
 pub const tests = @import("tests.zig");
@@ -17,6 +19,8 @@ pub const parts: contracts.Parts = .{
     .panel = panel,
     .events = events,
     .books = books,
+    .storage = paths,
+    .system_fonts = fonts,
     .features = .{
         // Places kept in the annotation database, synced with Amazon's Kindle apps
         .reading_place = reading_place,

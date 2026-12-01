@@ -1,11 +1,11 @@
 //! The names noface gives its own things, on any device: the files it keeps in its data
-//! folder, the arguments it's started with, and its heartbeat in RAM. Where the data folder and the
-//! books are is the device's (kindle/paths.zig).
+//! folder, the arguments it's started with, and its heartbeat in RAM. Where the data
+//! folder and the books are is the device's (its family's storage, src/platform.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 
 /// What the reader is started with after its own name, by position: what src/main.zig
-/// reads and the launcher (supervisor.zig) gives. Its fonts it knows (fonts.zig).
+/// reads and the launcher (supervisor.zig) gives. Its fonts it knows (font_files.zig).
 pub const ReaderArg = enum(u8) { library = 1, data = 2 };
 /// The reader's whole command line: its own name, then each `ReaderArg`.
 pub const reader_args_count = 1 + @typeInfo(ReaderArg).@"enum".field_names.len;
@@ -32,6 +32,14 @@ pub const data = struct {
     /// Boots in a row that started noface without it running a minute.
     pub const boot_attempts = "boot-attempts";
 };
+
+/// The variable naming a test run's books (`noface-launch e2e`): set only for a run on
+/// a test folder, never the reader's own.
+pub const test_documents_env: [:0]const u8 = "NOFACE_DOCUMENTS";
+
+/// A file of the device's own that noface needs, which the self-test looks for, by
+/// what it is to the reader ("picture helper (jxr2pgm)").
+pub const Checked = struct { what: []const u8, path: [:0]const u8 };
 
 /// Refreshed every 30 s while noface's loop runs; the launcher's watchdog reads it.
 pub const heartbeat = "/tmp/noface-alive";

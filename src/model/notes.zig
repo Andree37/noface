@@ -1,8 +1,37 @@
-//! Telling footnotes from body text, so notes leave the flow and open from their mark.
+//! Telling footnotes from body text, so notes leave the flow and open from their mark;
+//! and the reader's own notes, highlights and bookmarks: what kind each is and where in
+//! the text it sits, on any device.
 const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("book.zig");
 const unicode = @import("../text/unicode.zig");
+
+/// What a reader's note is: a highlight or a bookmark.
+pub const Kind = enum {
+    highlight,
+    bookmark,
+
+    /// The kind's word in the reader's own notes file (screens/reader/note_store.zig):
+    /// the format's, kept here so renaming a tag never changes what's on the drive.
+    pub fn file_word(k: Kind) []const u8 {
+        return switch (k) {
+            .highlight => "highlight",
+            .bookmark => "bookmark",
+        };
+    }
+
+    /// The kind a notes file's word names, or null for a word that names none.
+    pub fn from_file_word(word: []const u8) ?Kind {
+        for (std.enums.values(Kind)) |k| {
+            if (std.mem.eql(u8, word, k.file_word())) return k;
+        }
+        return null;
+    }
+};
+
+/// A place in a book's text by its own numbering: the element and the character offset
+/// in it, and the short position the book's paragraphs carry (model/highlights.zig).
+pub const Point = struct { element: u32, offset: u32, short: u32 };
 
 const max_reference_bytes = 12;
 
@@ -13,6 +42,8 @@ const max_note_gap = 3;
 pub const max_note_parts = 8;
 
 comptime {
+    // Each kind has its own word in the reader's notes file
+    assert(!std.mem.eql(u8, Kind.highlight.file_word(), Kind.bookmark.file_word()));
     assert(max_label_bytes <= max_reference_bytes);
     assert(max_note_gap < max_note_parts);
 }
@@ -336,4 +367,13 @@ test "a note's mark matches its note by whole characters, and a symbol matches a
     // Marks in other scripts, around no-break spaces
     try std.testing.expect(opens_with("\u{a0}\u{8a33}\u{a0}See", "\u{8a33}"));
     try std.testing.expect(!opens_with("\u{8a33}\u{6ce8} See", "\u{8a33}"));
+}
+
+test "a notes file's word names its kind, and no other word does" {
+    for (std.enums.values(Kind)) |k| {
+        try std.testing.expectEqual(@as(?Kind, k), Kind.from_file_word(k.file_word()));
+    }
+    // The numbering line the notes file starts with is never a note
+    try std.testing.expectEqual(@as(?Kind, null), Kind.from_file_word("numbering-5"));
+    try std.testing.expectEqual(@as(?Kind, null), Kind.from_file_word(""));
 }

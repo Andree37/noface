@@ -5,11 +5,12 @@
 //! can't be read switches notes off for that opening, so it's never written over.
 //!
 //! The file has a line per note: "<kind> <id> <start> <end>", its kind the word
-//! `annotations.Kind.file_word` gives ("highlight" or "bookmark"), with
+//! `notes_model.Kind.file_word` gives ("highlight" or "bookmark"), with
 //! character positions like Amazon's.
 const std = @import("std");
 const assert = std.debug.assert;
 const annotations = @import("../../kindle/annotations.zig");
+const notes_model = @import("../../model/notes.zig");
 const annotation_db = @import("../../kindle/annotation_db.zig");
 const lipc = @import("../../kindle/lipc.zig");
 const safe = @import("../../kindle/safe.zig");
@@ -28,7 +29,7 @@ pub const Note = highlights.Note;
 
 comptime {
     // A highlight's id, made in the model, starts as the Kindle's database wants it
-    assert(std.mem.startsWith(u8, highlights.id_format, annotations.Kind.highlight.prefix()));
+    assert(std.mem.startsWith(u8, highlights.id_format, annotations.prefix(.highlight)));
 }
 
 /// Where a book's own files are, and whether 0.2.0's are settled (`state.adopt_by_name`):
@@ -69,7 +70,7 @@ pub const NoteStore = union(enum) {
     pub fn read(
         store: *NoteStore,
         alloc: std.mem.Allocator,
-        kind: annotations.Kind,
+        kind: notes_model.Kind,
     ) ![]const Note {
         const found: ?[]const Note = switch (store.*) {
             .amazon => |entry| try annotation_db.read_notes(alloc, entry.key, kind),
@@ -119,10 +120,10 @@ pub const NoteStore = union(enum) {
     /// Saves a note, replacing any with the same id. True when it was kept.
     pub fn put(
         store: NoteStore,
-        kind: annotations.Kind,
+        kind: notes_model.Kind,
         id: []const u8,
-        start: annotations.Point,
-        end: annotations.Point,
+        start: notes_model.Point,
+        end: notes_model.Point,
     ) bool {
         if (kind == .bookmark) assert(start.short == end.short); // A bookmark is a point
         assert(id.len > 0);
@@ -139,7 +140,7 @@ pub const NoteStore = union(enum) {
     }
 
     /// Removes a note. True when it's gone, even if it wasn't there.
-    pub fn remove(store: NoteStore, kind: annotations.Kind, id: []const u8) bool {
+    pub fn remove(store: NoteStore, kind: notes_model.Kind, id: []const u8) bool {
         assert(id.len > 0);
         if (store == .own_file) assert(store.own_file[0] == '/'); // Never relative
         return switch (store) {
@@ -161,10 +162,10 @@ pub const NoteStore = union(enum) {
 
 fn put_amazon(
     entry: *const catalog.Entry,
-    kind: annotations.Kind,
+    kind: notes_model.Kind,
     id: []const u8,
-    start: annotations.Point,
-    end: annotations.Point,
+    start: notes_model.Point,
+    end: notes_model.Point,
 ) bool {
     assert(!entry.is_epub());
     const book = annotations.name_of(entry);
@@ -182,7 +183,7 @@ fn put_amazon(
     return annotation_db.run_annotation_sql(sql);
 }
 
-fn remove_amazon(entry: *const catalog.Entry, kind: annotations.Kind, id: []const u8) bool {
+fn remove_amazon(entry: *const catalog.Entry, kind: notes_model.Kind, id: []const u8) bool {
     assert(!entry.is_epub());
     if (!safe.safe_id(id) or !safe.safe_id(entry.key)) return false;
     var buffer: [900]u8 = undefined;
@@ -193,7 +194,7 @@ fn remove_amazon(entry: *const catalog.Entry, kind: annotations.Kind, id: []cons
 }
 
 /// A note as the file keeps it.
-const Line = struct { kind: annotations.Kind, start: u32, end: u32 };
+const Line = struct { kind: notes_model.Kind, start: u32, end: u32 };
 
 /// The file's first line since 0.2.0: how its notes' places are numbered. One word, so
 /// no reader of notes takes it for one; a file without it is 0.2.0's (`renumber`).
@@ -209,7 +210,7 @@ fn numbered_now(data: []const u8) bool {
 fn read_file(
     alloc: std.mem.Allocator,
     path: [*:0]const u8,
-    kind: annotations.Kind,
+    kind: notes_model.Kind,
 ) !?[]const Note {
     assert(path[0] == '/');
     const data = file.map(path) catch |err| switch (err) {
@@ -222,7 +223,7 @@ fn read_file(
     var lines = std.mem.tokenizeScalar(u8, data, '\n');
     while (lines.next()) |text| {
         var words = std.mem.tokenizeScalar(u8, text, ' ');
-        const named = annotations.Kind.from_file_word(words.next() orelse continue);
+        const named = notes_model.Kind.from_file_word(words.next() orelse continue);
         if (named != kind) continue;
         const id = words.next() orelse continue;
         const start = std.fmt.parseInt(u32, words.next() orelse continue, 10) catch continue;
@@ -340,7 +341,7 @@ fn test_store(buffer: []u8, name: []const u8) !NoteStore {
     return .{ .own_file = path };
 }
 
-fn point(short: u32) annotations.Point {
+fn point(short: u32) notes_model.Point {
     return .{ .element = 1, .offset = 0, .short = short };
 }
 

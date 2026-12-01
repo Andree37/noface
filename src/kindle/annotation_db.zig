@@ -6,6 +6,7 @@ const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const failed = os.failed;
 const annotations = @import("annotations.zig");
+const notes_model = @import("../model/notes.zig");
 const process = @import("../sys/process.zig");
 const safe = @import("safe.zig");
 const check = @import("../base/check.zig");
@@ -83,7 +84,7 @@ pub fn dry_run() bool {
 pub fn read_notes(
     alloc: std.mem.Allocator,
     key: []const u8,
-    kind: annotations.Kind,
+    kind: notes_model.Kind,
 ) !?[]const Note {
     var page: Page = undefined;
     var after: After = .{};
@@ -137,12 +138,12 @@ pub const After = struct {
 /// answers them, and moves `after` to its last: the self-test hands them to its pretend
 /// Kindle, to open a book with its own. Null when there's no whole answer: the database
 /// couldn't be asked, or didn't say its end mark (locked, missing, cut short, too slow).
-pub fn read_page(key: []const u8, kind: annotations.Kind, page: *Page, after: *After) ?Read {
+pub fn read_page(key: []const u8, kind: notes_model.Kind, page: *Page, after: *After) ?Read {
     if (!safe.safe_id(key)) return null; // Not a book this database could name
     var match_buf: [book_match_bytes_max]u8 = undefined;
     const book = annotations.book_match(&match_buf, key) catch return null;
     var buf: [read_command_bytes_max]u8 = undefined;
-    const dataset = kind.dataset();
+    const dataset = annotations.dataset(kind);
     const command = std.fmt.bufPrintSentinel(&buf, read_format, .{
         record_fields, dataset, book, book, record_fields, dataset, book, after.id(), page_rows,
     }, 0) catch return null;

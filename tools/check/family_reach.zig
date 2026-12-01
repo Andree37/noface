@@ -1,5 +1,6 @@
-//! Who may reach a device family's own code (src/kindle/, and each family's folder to
-//! come), file by file, read by the boundary check and by build.zig. Two exact lists:
+//! Who may reach a device family's own code (src/kindle/, src/pretend/, and each
+//! family's folder to come), file by file, read by the boundary check and by build.zig.
+//! Two exact lists:
 //!   family_importers       the selectors: they pick a family's code, or stand in for
 //!                          the device in the tests. They stay.
 //!   kindle_importers_left  every other file that still reaches the Kindle's code
@@ -12,23 +13,31 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
+/// Each device family's own folder inside src/, named as its model/families.zig
+/// `Family` tag (build.zig checks they're the same): each has one boundary rule
+/// (tools/check/boundaries.zig), and its own list of unit tests, `<folder>/tests.zig`.
+pub const device_family_folders = [_][]const u8{ "kindle", "pretend" };
+
 /// The folders of a family's own code, and of the panel drivers, inside src/: reached
 /// only by the selectors, and by what's still to move.
-pub const family_folders = [_][]const u8{ "kindle", "panels" };
+pub const family_folders = device_family_folders ++ [_][]const u8{"panels"};
 
-/// The files that pick a family's code or stand in for the device: they stay.
+/// The files that pick a family's code or stand in for the device: they stay. A
+/// family's declaration picks its panel driver.
 pub const family_importers = [_][]const u8{
     "platform.zig",
     "core.zig",
     "tests.zig",
     "testing/fake_kindle.zig",
     "testing/kfx_book.zig",
+    "kindle/family.zig",
+    "pretend/family.zig",
 };
 
 /// Every other file that still reaches src/kindle/: only ever shortened.
 /// The most `kindle_importers_left` may list: lowered as files move behind the seam,
 /// never raised, so the list can't grow by a name added beside a new import.
-const kindle_importers_most = 19;
+const kindle_importers_most = 18;
 
 comptime {
     assert(kindle_importers_left.len <= kindle_importers_most);
@@ -50,7 +59,6 @@ pub const kindle_importers_left = [_][]const u8{
     "screens/reader/controls.zig",
     "screens/reader/dict_get.zig",
     "screens/reader/note_store.zig",
-    "screens/reader/records.zig",
     "screens/reader/run.zig",
     "setup.zig",
     "typefaces.zig",
@@ -96,5 +104,7 @@ test "the lists are read as exact names" {
     try std.testing.expect(may_reach_family("platform.zig"));
     try std.testing.expect(!may_reach_family("screens/stats.zig"));
     try std.testing.expect(is_family_folder("kindle"));
+    try std.testing.expect(is_family_folder("pretend"));
+    try std.testing.expect(is_family_folder("panels"));
     try std.testing.expect(!is_family_folder("input"));
 }

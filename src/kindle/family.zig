@@ -1,0 +1,24 @@
+//! The Kindle: every part noface asks of a device family, each a module of this folder
+//! (or its panel driver in src/panels/), and its own features. Read only by
+//! src/platform.zig, which checks every part against its platform/contracts.zig
+//! contract and resolves each feature, the Kindle's own or a stand-in.
+const contracts = @import("../platform/contracts.zig");
+const panel = @import("../panels/kindle_hwtcon.zig");
+const events = @import("events.zig");
+const books = @import("books.zig");
+const reading_place = @import("reading_place.zig");
+/// This folder's unit tests, run only on a Kindle's layouts.
+pub const tests = @import("tests.zig");
+
+/// The device as the screens name it.
+pub const device_word: []const u8 = "Kindle";
+
+pub const parts: contracts.Parts = .{
+    .panel = panel,
+    .events = events,
+    .books = books,
+    .features = .{
+        // Places kept in the annotation database, synced with Amazon's Kindle apps
+        .reading_place = reading_place,
+    },
+};

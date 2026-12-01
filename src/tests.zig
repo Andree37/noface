@@ -1,8 +1,16 @@
+//! Every unit test that runs on every layout; a device family's own are listed in its
+//! src/<family>/tests.zig and run through src/platform.zig `family_tests`, on its
+//! layouts alone.
+const platform = @import("platform.zig");
+
 test {
+    _ = platform.family_tests;
     _ = @import("screens/reader/book_open.zig");
     _ = @import("platform.zig");
+    _ = @import("model/offers.zig");
+    _ = @import("panels/pretend.zig");
+    _ = @import("testing/fake_pretend.zig");
     _ = @import("model/place.zig");
-    _ = @import("kindle/reading_place.zig");
     _ = @import("screens/reader/note_store.zig");
     _ = @import("epub/epub.zig");
     _ = @import("epub/picture.zig");
@@ -34,8 +42,6 @@ test {
     _ = @import("model/device.zig");
     _ = @import("model/phrases.zig");
     _ = @import("screens/reader/run.zig");
-    _ = @import("kindle/fonts.zig");
-    _ = @import("kindle/wifi_saver.zig");
     _ = @import("sys/heartbeat.zig");
     _ = @import("gfx/page.zig");
     _ = @import("gfx/rows.zig");
@@ -46,19 +52,12 @@ test {
     _ = @import("gfx/truetype.zig");
     _ = @import("model/book.zig");
     _ = @import("model/notes.zig");
-    _ = @import("kindle/catalog.zig");
-    _ = @import("kindle/jpegxr.zig");
-    _ = @import("kindle/annotation_db.zig");
-    _ = @import("kindle/store.zig");
-    _ = @import("kindle/safe.zig");
-    _ = @import("kindle/lipc.zig");
     _ = @import("model/quick.zig");
     _ = @import("sys/clock.zig");
     _ = @import("screens/lock.zig");
     _ = @import("testing/fake_kindle.zig");
     _ = @import("testing/kfx_book.zig");
     _ = @import("model/hidden.zig");
-    _ = @import("kindle/archive.zig");
     _ = @import("screens/screen.zig");
     _ = @import("screens/places.zig");
     _ = @import("screens/drag.zig");
@@ -69,7 +68,6 @@ test {
     _ = @import("languages.zig");
     _ = @import("display.zig");
     _ = @import("gfx/picture_cache.zig");
-    _ = @import("kindle/paths.zig");
     _ = @import("setup.zig");
     _ = @import("input/idle.zig");
     _ = @import("text/unicode.zig");
@@ -85,7 +83,6 @@ test {
     _ = @import("model/search.zig");
     _ = @import("model/battery.zig");
     _ = @import("model/series_override.zig");
-    _ = @import("kindle/devices.zig");
     _ = @import("sys/inputs.zig");
     _ = @import("sys/power_supply.zig");
     _ = @import("sys/sysfs.zig");
@@ -94,10 +91,8 @@ test {
     _ = @import("platform/conforms.zig");
     _ = @import("formats.zig");
     _ = @import("epub/format.zig");
-    _ = @import("kindle/kfx_format.zig");
     _ = @import("epd/screen.zig");
     _ = @import("panels/kindle_hwtcon.zig");
-    _ = @import("kindle/doctor.zig");
     _ = @import("screens/battery.zig");
     _ = @import("screens/reader/picture.zig");
     _ = @import("ui/keyboard.zig");
@@ -113,16 +108,12 @@ test {
     _ = @import("model/catalog.zig");
     _ = @import("input/input.zig");
     _ = @import("input/gestures.zig");
-    _ = @import("kindle/events.zig");
     _ = @import("sys/os.zig");
     _ = @import("ui/aa.zig");
-    _ = @import("kindle/annotations.zig");
     _ = @import("layout/page_cache.zig");
     _ = @import("gfx/image.zig");
     _ = @import("model/highlights.zig");
-    _ = @import("kindle/ion.zig");
     _ = @import("ui/icons.zig");
-    _ = @import("kindle/kfx.zig");
     _ = @import("ui/library.zig");
     _ = @import("ui/menu.zig");
     _ = @import("ui/notes.zig");
@@ -139,10 +130,6 @@ test {
     _ = @import("input/modes.zig");
     _ = @import("sys/evdev.zig");
     _ = @import("launch.zig");
-    _ = @import("kindle/boot.zig");
-    _ = @import("kindle/catalog_export.zig");
-    _ = @import("kindle/stock_ui.zig");
-    _ = @import("kindle/supervisor.zig");
     _ = @import("sys/service.zig");
     _ = @import("library/files.zig");
     _ = @import("library/index.zig");

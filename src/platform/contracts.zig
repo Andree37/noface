@@ -1,9 +1,13 @@
-//! What a family's module must have, one contract per part: each a function of the
-//! module, giving the type every declaration must have (`conforms`), and any rule its
-//! types must keep beyond that (`invariants`). A part is given a contract only once its
+//! What a device family declares (`Parts`, in src/<family>/family.zig), and what each
+//! part's module must have, one contract per part: each a function of the module,
+//! giving the type every declaration must have (`conforms`), and any rule its types
+//! must keep beyond that (`invariants`). A family-only feature's contract is named as
+//! its `Feature` tag in TitleCase, its invariants as the tag with `_invariants`, so
+//! src/platform.zig finds both by the tag. A part is given a contract only once its
 //! shape doesn't depend on the one family there is.
 const std = @import("std");
 const assert = std.debug.assert;
+const conforms = @import("conforms.zig").conforms;
 const book_model = @import("../model/book.zig");
 const catalog = @import("../model/catalog.zig");
 const place = @import("../model/place.zig");
@@ -13,11 +17,63 @@ const inputs = @import("../sys/inputs.zig");
 const linux = @import("../sys/calls.zig");
 const memory = @import("../base/memory.zig");
 const gray = @import("../base/gray.zig");
+const offers = @import("../model/offers.zig");
+
+/// What a device family provides, as its src/<family>/family.zig declares it: every
+/// part a module, each conforming to its contract below. No field has a default, so a
+/// family writes every line.
+pub const Parts = struct {
+    panel: type,
+    events: type,
+    books: type,
+    features: Features,
+};
+
+/// A family's own features, each its module or a written `null` for a family without
+/// it: one field per `offers.Feature` tag, in its order.
+pub const Features = struct {
+    reading_place: ?type,
+};
+
+comptime {
+    // The features declared are exactly those the screens can be offered, in order
+    const info = @typeInfo(Features).@"struct";
+    const tags = std.enums.values(offers.Feature);
+    assert(info.field_names.len == tags.len);
+    for (info.field_names, info.field_types, tags) |name, field_type, tag| {
+        assert(std.mem.eql(u8, name, @tagName(tag)));
+        assert(field_type == ?type);
+    }
+}
+
+/// A family's own book formats, covers and pictures, as tuples of modules
+/// src/formats.zig walks: each member conforms to `Format`, `Cover` or `Picture`
+/// (`books_invariants`). A family with none of one kind writes an empty tuple.
+pub fn Books(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const natives = @TypeOf(M.natives);
+        pub const covers = @TypeOf(M.covers);
+        pub const pictures = @TypeOf(M.pictures);
+    };
+}
+
+/// Every member of a family's book tables keeps its own contract.
+pub fn books_invariants(comptime M: type) void {
+    comptime {
+        assert(@typeInfo(@TypeOf(M.natives)) == .@"struct");
+        assert(@typeInfo(@TypeOf(M.covers)) == .@"struct");
+        assert(@typeInfo(@TypeOf(M.pictures)) == .@"struct");
+        for (M.natives) |F| conforms(F, Format(F));
+        for (M.covers) |C| conforms(C, Cover(C));
+        for (M.pictures) |P| conforms(P, Picture(P));
+    }
+}
 
 /// A book's reading place as the device keeps it. `Book` is the family's own name for a
-/// book, copied as it opens. Places are in noface's own numbering, but for `position`
-/// and `end`, which turn a place and the book's end into the device's own, as `keep`
-/// takes it and the library reads it.
+/// book, copied as it opens; an empty struct for a device that names none. Places are in
+/// noface's own numbering, but for `position` and `end`, which turn a place and the
+/// book's end into the device's own, as `keep` takes it and the library reads it.
 pub fn ReadingPlace(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     comptime assert(@typeInfo(M.Book) == .@"struct");

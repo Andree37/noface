@@ -7,12 +7,15 @@ const std = @import("std");
 const assert = std.debug.assert;
 const models = @import("models.zig");
 
-pub const Family = enum { kindle };
+/// Each family, named as its folder in src/ (tools/check/family_reach.zig): the
+/// Kindle, and the pretend reader the tests run as a second family, never shipped.
+pub const Family = enum { kindle, pretend };
 
 /// The family a model belongs to.
 pub fn family(m: models.Model) Family {
     return switch (m) {
         .paperwhite_12, .basic_11, .scribe, .basic_10 => .kindle,
+        .pretend_reader => .pretend,
     };
 }
 

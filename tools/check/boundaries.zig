@@ -1,5 +1,6 @@
 //! Fails when a source file imports across an ownership boundary, or has tests that
-//! src/tests.zig doesn't list (they'd never run). Run with `zig build check`.
+//! src/tests.zig doesn't list, nor its family's src/<family>/tests.zig for a file of a
+//! family's own folder (they'd never run). Run with `zig build check`.
 //! Usage: boundaries <src dir>
 //!
 //! Who may import whom, by top-level folder of src/:
@@ -13,9 +14,13 @@
 //!   input   What touches become for the screens, on any device: taps, holds, strokes,
 //!           the zones a thumb rests in, how a screen takes them. Imports input, sys
 //!           and model.
-//!   kindle  Everything that knows Amazon. Imports kindle, input, epd, sys and model.
-//!   platform The contracts each device family's code keeps, and the check of them.
-//!           Imports platform, input, epd, sys and model.
+//!   kindle, pretend  Each device family's own code (family_reach.zig
+//!           `device_family_folders`): the Kindle's knows Amazon; the pretend reader
+//!           is the tests' second family. One rule for each, made from that list:
+//!           imports its own folder, platform, input, epd, sys and model.
+//!   platform The contracts each device family's code keeps, the check of them, and
+//!           the stand-ins for a feature a family lacks (platform/absent/). Imports
+//!           platform, input, epd, sys and model.
 //!   epd     The e-ink screen on any device: the framebuffer, its pixels, and the
 //!           refreshes asked of its panel by what they're for. Imports epd, sys and
 //!           model.
@@ -24,7 +29,7 @@
 //!   epub    The open EPUB format, read into our model. Imports epub and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
 //!           read back in memory of a fixed size. Imports library, sys, model and epub.
-//!   testing What only the tests use: the pretend Kindle. Imports
+//!   testing What only the tests use: the pretend devices. Imports
 //!           testing, sys and model. No folder above may import it.
 //!   scenarios The scenario tests: the app driven by scripted touches on the pretend
 //!           Kindle. Imports anything, the pretend Kindle too.
@@ -56,7 +61,23 @@ const family_reach = @import("family_reach.zig");
 
 const Rule = struct { folder: []const u8, allowed: []const []const u8 };
 
-const rules = [_]Rule{
+const rules = fixed_rules ++ family_rules;
+
+/// What a device family's folder may import besides its own files: the contracts it
+/// declares its parts by, and what every device has.
+const family_parts = .{ "platform", "input", "epd", "sys", "model" };
+
+/// One rule for each device family's folder, alike.
+const family_rules = rules: {
+    const folders = family_reach.device_family_folders;
+    var made: [folders.len]Rule = undefined;
+    for (folders, &made) |folder, *rule| {
+        rule.* = .{ .folder = folder, .allowed = &(.{folder} ++ family_parts) };
+    }
+    break :rules made;
+};
+
+const fixed_rules = [_]Rule{
     .{ .folder = "base", .allowed = &.{"base"} },
     .{ .folder = "text", .allowed = &.{"text"} },
     .{ .folder = "sys", .allowed = &.{"sys"} },
@@ -65,7 +86,6 @@ const rules = [_]Rule{
     .{ .folder = "layout", .allowed = &.{ "layout", "model", "gfx" } },
     .{ .folder = "ui", .allowed = &.{ "ui", "model", "layout", "gfx" } },
     .{ .folder = "input", .allowed = &.{ "input", "sys", "model" } },
-    .{ .folder = "kindle", .allowed = &.{ "kindle", "input", "epd", "sys", "model" } },
     .{ .folder = "platform", .allowed = &.{ "platform", "input", "epd", "sys", "model" } },
     .{ .folder = "epd", .allowed = &.{ "epd", "sys", "model" } },
     .{ .folder = "panels", .allowed = &.{ "panels", "epd", "sys", "model" } },
@@ -372,6 +392,22 @@ fn has_tests(source: []const u8) bool {
         std.mem.indexOf(u8, source, "\ntest {") != null;
 }
 
+/// Whether `file`'s tests run: listed in src/tests.zig, or, in a device family's own
+/// folder, in that folder's tests.zig by its name there (`family_lists`, read in
+/// `device_family_folders` order). The lists themselves are no files of tests.
+fn tests_run(tests_source: []const u8, family_lists: []const []const u8, file: []const u8) bool {
+    assert(family_lists.len == family_reach.device_family_folders.len);
+    if (std.mem.eql(u8, file, "tests.zig")) return true;
+    if (listed(tests_source, file)) return true;
+    const folder = folder_of(file);
+    for (family_reach.device_family_folders, family_lists) |family, list| {
+        if (!std.mem.eql(u8, folder, family)) continue;
+        const name = file[folder.len + 1 ..];
+        return std.mem.eql(u8, name, "tests.zig") or listed(list, name);
+    }
+    return false;
+}
+
 /// Whether src/tests.zig lists `file`, so its tests run with `zig build test`.
 fn listed(tests_source: []const u8, file: []const u8) bool {
     assert(file.len > 0);
@@ -398,6 +434,11 @@ pub fn main(init: std.process.Init) !void {
     var out: std.ArrayList(u8) = .empty;
     var problems: u32 = 0;
     const tests_source = try dir.readFileAlloc(io, "tests.zig", allocator, .limited(1 << 20));
+    var family_lists: [family_reach.device_family_folders.len][]const u8 = undefined;
+    for (family_reach.device_family_folders, &family_lists) |family, *list| {
+        const path = try std.fmt.allocPrint(allocator, "{s}/tests.zig", .{family});
+        list.* = try dir.readFileAlloc(io, path, allocator, .limited(1 << 20));
+    }
     var unlisted: u32 = 0;
     var reaching: std.ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
@@ -406,8 +447,7 @@ pub fn main(init: std.process.Init) !void {
         var reached = false;
         problems += try check_reach(entry.path, source, &out, allocator, &reached);
         if (reached) try reaching.append(allocator, try allocator.dupe(u8, entry.path));
-        const is_list = std.mem.eql(u8, entry.path, "tests.zig");
-        if (has_tests(source) and !is_list and !listed(tests_source, entry.path)) {
+        if (has_tests(source) and !tests_run(tests_source, &family_lists, entry.path)) {
             unlisted += 1;
             const format = "{s}: has tests, but src/tests.zig doesn't list it, so they never run\n";
             try out.print(allocator, format, .{entry.path});
@@ -507,4 +547,11 @@ test "a file with tests must be listed" {
     try std.testing.expect(listed(list, "model/book.zig"));
     try std.testing.expect(!listed(list, "book.zig"));
     try std.testing.expect(!listed(list, "model/catalog.zig"));
+    // A family's own file, by its name in that family's list
+    var family_lists: [family_reach.device_family_folders.len][]const u8 = undefined;
+    for (&family_lists) |*l| l.* = "    _ = @import(\"events.zig\");\n";
+    try std.testing.expect(tests_run(list, &family_lists, "kindle/events.zig"));
+    try std.testing.expect(tests_run(list, &family_lists, "kindle/tests.zig"));
+    try std.testing.expect(!tests_run(list, &family_lists, "kindle/lipc.zig"));
+    try std.testing.expect(!tests_run(list, &family_lists, "screens/events.zig"));
 }

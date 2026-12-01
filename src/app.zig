@@ -1,7 +1,6 @@
 //! What every screen shares: the screen, input, fonts, settings and page buffers.
 const std = @import("std");
 const assert = std.debug.assert;
-const paths = @import("kindle/paths.zig");
 const wifi_pause_policy = @import("model/wifi_pause.zig");
 const memory = @import("base/memory.zig");
 const typefaces = @import("typefaces.zig");
@@ -88,7 +87,7 @@ pub const App = struct {
     state_dir: []const u8,
     library_path: [*:0]const u8,
     battery_path: [*:0]const u8,
-    documents: []const u8 = paths.documents, // Where EPUBs copied over USB are found
+    documents: []const u8, // Where EPUBs copied over USB are found (setup.zig)
     /// A test run, on a test folder's books: where what moves with the text was drawn
     /// goes in the log for its tests to tap (screens/placed.zig). Never the reader's own.
     logs_placed: bool = false,

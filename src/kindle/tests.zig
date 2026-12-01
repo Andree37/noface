@@ -2,7 +2,6 @@
 //! layouts only, through src/platform.zig `family_tests` (src/tests.zig lists the rest).
 test {
     _ = @import("reading_place.zig");
-    _ = @import("fonts.zig");
     _ = @import("wifi_saver.zig");
     _ = @import("catalog.zig");
     _ = @import("jpegxr.zig");

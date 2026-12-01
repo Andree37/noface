@@ -12,7 +12,7 @@ const folders = @import("sys/dir.zig");
 const hyphen = @import("layout/hyphen.zig");
 const languages = @import("languages.zig");
 const file = @import("sys/file.zig");
-const fonts_db = @import("kindle/fonts.zig");
+const font_files = @import("font_files.zig");
 const Font = @import("gfx/font.zig").Font;
 const catalog = @import("model/catalog.zig");
 const kindle_catalog = @import("kindle/catalog.zig");
@@ -21,7 +21,8 @@ const safe = @import("kindle/safe.zig");
 const notes_model = @import("model/notes.zig");
 const settings_model = @import("model/settings.zig");
 const dictionary = @import("model/dictionary.zig");
-const paths = @import("kindle/paths.zig");
+const platform = @import("platform.zig");
+const storage = platform.storage;
 const own_paths = @import("sys/paths.zig");
 const harness = @import("scenarios/harness.zig");
 const RealBook = harness.RealBook;
@@ -116,7 +117,7 @@ fn selftest_files() bool {
     comptime assert(settings_model.builtin_families.len > 0);
     var ok = true;
     for (settings_model.builtin_families, 0..) |name, i| {
-        const path = (fonts_db.Offered{}).path(@intCast(i), false, false);
+        const path = (font_files.Offered{}).path(@intCast(i), false, false);
         const usable = if (file.map(path)) |data| usable: {
             defer file.unmap(data);
             break :usable Font.usable(data);
@@ -135,7 +136,7 @@ fn selftest_files() bool {
         var buf: [file.own_path_bytes_max]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(
             &buf,
-            paths.data_dir ++ "/{s}",
+            storage.data_dir ++ "/{s}",
             .{name},
             0,
         ) catch continue;
@@ -148,9 +149,12 @@ fn selftest_files() bool {
         std.debug.print("{s}  {s}\n", .{ if (readable) "ok  " else "FAIL", name });
         ok = ok and readable;
     }
-    const helper = file.exists(paths.jxr_helper);
-    std.debug.print("{s}  picture helper (jxr2pgm)\n", .{if (helper) "ok  " else "FAIL"});
-    return ok and helper;
+    for (storage.checked_files) |checked| {
+        const there = file.exists(checked.path);
+        std.debug.print("{s}  {s}\n", .{ if (there) "ok  " else "FAIL", checked.what });
+        ok = ok and there;
+    }
+    return ok;
 }
 
 /// A few of the reader's books, each opened to its first page with its own highlights
@@ -181,7 +185,7 @@ fn selftest_books() bool {
 /// The first EPUBs in the documents folder. Their notes are in noface's own files,
 /// beside places a run never reads, so they open without any.
 fn selftest_epubs(alloc: std.mem.Allocator) ![]const RealBook {
-    const found = try folders.find_files(alloc, paths.documents, ".epub");
+    const found = try folders.find_files(alloc, storage.documents, ".epub");
     const books = try alloc.alloc(RealBook, @min(found.len, selftest_books_tried_max));
     assert(books.len <= selftest_books_tried_max);
     for (books, found[0..books.len]) |*book, path| {
@@ -202,7 +206,7 @@ fn selftest_epubs(alloc: std.mem.Allocator) ![]const RealBook {
 /// The Kindle books read last, from the book list, with their notes as the database
 /// has them: those with highlights first.
 fn selftest_kindle_books(alloc: std.mem.Allocator) ![]const RealBook {
-    const list_path = paths.data_dir ++ "/" ++ own_paths.data.library;
+    const list_path = storage.data_dir ++ "/" ++ own_paths.data.library;
     const mapped = file.map(list_path) catch |err| switch (err) {
         error.NotFound, error.EmptyFile => return &.{}, // Not exported yet, or no books
         error.OpenFailed, error.SeekFailed, error.MmapFailed => return err,

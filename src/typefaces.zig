@@ -8,7 +8,7 @@ const std = @import("std");
 const style = @import("ui/style.zig");
 const assert = std.debug.assert;
 const Font = @import("gfx/font.zig").Font;
-const fonts_db = @import("kindle/fonts.zig");
+const font_files = @import("font_files.zig");
 const file = @import("sys/file.zig");
 const aa = @import("ui/aa.zig");
 
@@ -69,10 +69,10 @@ pub const Typefaces = struct {
     /// Counts every use, to tell which was used least lately.
     clock: u64 = 0,
     /// Every family's four files, for the tests, which have none of
-    /// the Kindle's: null to map each family's own.
+    /// the device's: null to map each family's own.
     stand_in: ?[4][]const u8 = null,
-    /// The typefaces on offer and their files (kindle/fonts.zig).
-    offered: fonts_db.Offered = .{},
+    /// The typefaces on offer and their files (font_files.zig).
+    offered: font_files.Offered = .{},
 
     /// The font for `key` at `px` pixels, made now if it isn't kept. `pinned`, a font
     /// in use outside of any page, is never the one given up for it.

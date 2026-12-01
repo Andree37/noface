@@ -154,12 +154,15 @@ pub const all = [_]Scenario{
                 // The sheet opens on its Font tab, with the typefaces' grid
                 const aa_sheet = [_]Step{ forward, forward, top, text_settings_button };
                 const read = try play(&.{ forward, forward });
-                const bookerly = comptime settings_model.Families.named(.{}, "Bookerly").?;
-                const typeface = tap_on(aa.family_place(.{}, bookerly));
+                // The device's second typeface: not the default, its first
+                const second = 1;
+                comptime assert(settings_model.builtin_families.len > second);
+                const name = settings_model.builtin_families[second];
+                const typeface = tap_on(aa.family_place(.{}, second));
                 const chosen = try play(&(aa_sheet ++ .{typeface}));
-                try expect(std.mem.eql(u8, chosen.settings.font.name(), "Bookerly"), "not chosen");
+                try expect(std.mem.eql(u8, chosen.settings.font.name(), name), "not chosen");
                 const saved = chosen.saved_settings.font.name();
-                try expect(std.mem.eql(u8, saved, "Bookerly"), "the typeface wasn't saved");
+                try expect(std.mem.eql(u8, saved, name), "the typeface wasn't saved");
                 try expect(same_place(chosen.saved, read.saved), "the typeface moved the place");
                 const layout_tab = tap_on(aa.place(.themes, .{ .tab = .layout }));
                 const widest = aa.spacing_row.steps - 1;

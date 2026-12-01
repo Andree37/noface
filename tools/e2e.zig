@@ -301,6 +301,7 @@ const suite = [_]Script{
     .{ .name = "library", .text = @embedFile("e2e/library.e2e"), .shelf = .books },
     .{ .name = "reader", .text = @embedFile("e2e/reader.e2e"), .shelf = .books },
     .{ .name = "running", .text = @embedFile("e2e/running.e2e"), .shelf = .books },
+    .{ .name = "speed", .text = @embedFile("e2e/speed.e2e"), .shelf = .books },
     .{ .name = "sheets", .text = @embedFile("e2e/sheets.e2e"), .shelf = .books },
     .{ .name = "goto", .text = @embedFile("e2e/goto.e2e"), .shelf = .books },
     .{ .name = "notes", .text = @embedFile("e2e/notes.e2e"), .shelf = .notes },

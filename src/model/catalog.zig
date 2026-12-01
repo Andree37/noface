@@ -16,6 +16,8 @@ pub const Progress = struct {
     finished: bool,
     seconds_read: u64,
     words_left: ?u64,
+    /// The book's own words a minute, once learned (stats.zig `BookSpeed`).
+    wpm: ?u32,
 
     /// None yet: a book new to noface.
     pub const none: Progress = .{
@@ -24,6 +26,7 @@ pub const Progress = struct {
         .finished = false,
         .seconds_read = 0,
         .words_left = null,
+        .wpm = null,
     };
 
     pub fn of(e: Entry) Progress {
@@ -33,6 +36,7 @@ pub const Progress = struct {
             .finished = e.finished,
             .seconds_read = e.seconds_read,
             .words_left = e.words_left,
+            .wpm = e.wpm,
         };
     }
 
@@ -56,6 +60,9 @@ pub const Entry = struct {
     /// Words from its place to its end, as noface last saved them with the place: null
     /// when not known, or when the place is now the stock reader's.
     words_left: ?u64 = null,
+    /// The book's own words a minute, once learned (stats.zig `BookSpeed`): time left
+    /// goes by it, and by the reader's speed until then.
+    wpm: ?u32 = null,
     kindle_percent: u32 = 0,
     kindle_last: u64 = 0,
     thumbnail: ?[:0]const u8 = null, // Its cover's picture, if it has one
@@ -95,13 +102,14 @@ pub const Entry = struct {
         return going;
     }
 
-    /// How long is left to read at `speed`: null for a book read, or when the words
-    /// left or the speed aren't known yet.
+    /// How long is left to read: at the book's own speed once learned, else at the
+    /// reader's `speed`. Null for a book read, or when the words left or a speed aren't
+    /// known yet.
     pub fn minutes_left(e: Entry, speed: stats.Speed) ?u64 {
         if (e.is_read()) return null;
         const words = e.words_left orelse return null;
         if (words == 0) return null; // At its end: nothing left to say
-        return speed.minutes_for(words);
+        return stats.minutes_left(e.wpm, speed, words);
     }
 
     /// An EPUB copied over the cable, which noface reads itself.
@@ -1153,6 +1161,9 @@ test "time left is shown only for a book being read, its words and the speed kno
     e.words_left = 60000;
     try std.testing.expectEqual(@as(?u64, 200), e.minutes_left(speed));
     try std.testing.expectEqual(@as(?u64, null), e.minutes_left(.{})); // Still learning
+    e.wpm = 200; // The book's own, once learned, over the reader's
+    try std.testing.expectEqual(@as(?u64, 300), e.minutes_left(speed));
+    try std.testing.expectEqual(@as(?u64, 300), e.minutes_left(.{}));
     e.words_left = 0;
     try std.testing.expectEqual(@as(?u64, null), e.minutes_left(speed));
     e.words_left = 60000;

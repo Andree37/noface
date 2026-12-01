@@ -36,6 +36,7 @@ const lock = @import("lock.zig");
 const screen = @import("screen.zig");
 const sess = @import("reader/session.zig");
 const book_open = @import("reader/book_open.zig");
+const outside_model = @import("../model/place.zig");
 const outside_place = @import("reader/outside_place.zig");
 const note_store = @import("reader/note_store.zig");
 const hl = @import("reader/highlight.zig");
@@ -139,6 +140,25 @@ pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry) !void {
     assert(r.start < r.s.pages.len);
 }
 
+/// What opening a book found, and how long parsing it and finding its pages took.
+fn log_open(
+    entry: *const catalog.Entry,
+    outside: outside_model.Answer,
+    opened: *const book_open.Opened,
+    parse_us: u64,
+    pages_us: u64,
+) void {
+    const offered = if (opened.offer != null) ", offered" else "";
+    std.debug.print("outside place: {s}{s}\n", .{ @tagName(outside), offered });
+    std.debug.print("open {s}: {d} pages, parsed in {d} ms, {s} in {d} ms\n", .{
+        entry.title,
+        opened.pages.len,
+        parse_us / std.time.us_per_ms,
+        @tagName(opened.source),
+        pages_us / std.time.us_per_ms,
+    });
+}
+
 /// Opens the book in its memory: parses it, finds its pages and the place to open at.
 fn open_book(r: *Reader) !void {
     const a = r.a;
@@ -171,17 +191,7 @@ fn open_book(r: *Reader) !void {
         .outside = outside.answer,
     });
     r.outside = .{ .book = outside.book, .offer = opened.offer };
-    std.debug.print("outside place: {s}{s}\n", .{
-        @tagName(outside.answer),
-        if (opened.offer != null) ", offered" else "",
-    });
-    std.debug.print("open {s}: {d} pages, parsed in {d} ms, {s} in {d} ms\n", .{
-        entry.title,
-        opened.pages.len,
-        (t1 - t0) / std.time.us_per_ms,
-        @tagName(opened.source),
-        (now_us() - t1) / std.time.us_per_ms,
-    });
+    log_open(entry, outside.answer, &opened, t1 - t0, now_us() - t1);
     assert(opened.start < opened.pages.len);
     r.session = .{
         .app = a,
@@ -205,6 +215,7 @@ fn open_book(r: *Reader) !void {
         .settled = adopted.settled(.notes),
     };
     try book_open.read_notes(a, r.alloc, entry, own_files, r.s);
+    r.s.opened_at(opened.start, opened.at_top);
     r.lang = parsed.lang;
     r.start = opened.start;
     r.last_place = opened.start;

@@ -13,7 +13,15 @@
 -- run
 ## reading time counts only while the page shows
 -- run
+## only a page read through the first time, from its top, teaches the speed: not one read again after going back, nor a page flicked past then read; and the book keeps its own speed and the words read with its place
+-- run
+-- run
+-- run
+-- run
 ## common actions on a page run and leave the place alone
+-- run
+-- run
+-- run
 -- run
 -- run
 -- run

@@ -370,6 +370,7 @@ pub const Library = struct {
         r.last = progress.last;
         r.seconds_read = progress.seconds_read;
         r.set_words_left(progress.words_left);
+        r.set_wpm(progress.wpm);
         r.flags &= ~index.Record.finished;
         if (progress.finished) r.flags |= index.Record.finished;
         ix.write_record(id, &r) catch |err| {

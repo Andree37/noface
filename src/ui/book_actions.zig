@@ -1,10 +1,15 @@
 //! Actions for one book, opened by holding it in the library, or from the dots beside
-//! the book to continue. Shown as a card.
+//! the book to continue. Shown as a card. Only what the device family offers is
+//! listed (model/offers.zig): a store's actions only where there's a store.
 const std = @import("std");
 const assert = std.debug.assert;
 const stats = @import("../model/stats.zig");
 const catalog = @import("../model/catalog.zig");
+const offers_model = @import("../model/offers.zig");
 const card = @import("card.zig");
+
+const Offers = offers_model.Offers;
+const Feature = offers_model.Feature;
 
 pub const Option = enum {
     download,
@@ -33,20 +38,34 @@ pub const Question = enum {
     }
 };
 
+/// The feature an option is offered with, or null for one every device has: the store's
+/// own actions, and hiding, which is of books in its cloud.
+fn needs(o: Option) ?Feature {
+    return switch (o) {
+        .download, .remove, .hide, .unhide, .confirm_remove, .confirm_hide => .store,
+        .mark_read, .mark_unread, .series, .cancel => null,
+    };
+}
+
 /// What hiding a book says it does, and what it doesn't: deleting it from the store's
 /// library is the device's own screens'.
-pub const hide_note = "To delete it from your Amazon library, use the Kindle's own screens.";
+pub fn hide_note(comptime offers: Offers) []const u8 {
+    return std.fmt.comptimePrint("To delete it from your {s}, use the {s}'s own screens.", .{
+        offers.store_library,
+        offers.device_word,
+    });
+}
 
 comptime {
     // Every option says what it does
-    for (std.enums.values(Option)) |o| assert(label(o).len > 0);
+    for (std.enums.values(Option)) |o| assert(label(o, every).len > 0);
 }
 
 /// The card's rows for a list of options.
-pub fn rows(list: []const Option, out: []card.Row) []card.Row {
+pub fn rows(list: []const Option, comptime offers: Offers, out: []card.Row) []card.Row {
     assert(out.len >= list.len);
     for (list, out[0..list.len]) |o, *r| {
-        r.* = .{ .label = label(o), .danger = o == .remove or o == .confirm_remove };
+        r.* = .{ .label = label(o, offers), .danger = o == .remove or o == .confirm_remove };
     }
     const result = out[0..list.len];
     assert(result.len == list.len);
@@ -58,11 +77,19 @@ pub const downloading_note = "Downloading. It opens once it's here.";
 
 /// The line under the title: the author and time read, what the question's answer
 /// means, or that the book is still on its way.
-pub fn subtitle(buf: []u8, e: *const catalog.Entry, asking: ?Question) []const u8 {
-    if (asking) |q| return switch (q) {
-        .remove => "It stays in your Amazon library.",
-        .hide => hide_note,
-    };
+pub fn subtitle(
+    buf: []u8,
+    e: *const catalog.Entry,
+    asking: ?Question,
+    comptime offers: Offers,
+) []const u8 {
+    if (asking) |q| {
+        assert(offers.has.contains(.store)); // Asked only by an option offered with it
+        return switch (q) {
+            .remove => std.fmt.comptimePrint("It stays in your {s}.", .{offers.store_library}),
+            .hide => hide_note(offers),
+        };
+    }
     if (e.availability == .downloading) return downloading_note;
     var series_buf: [160]u8 = undefined;
     var time_buf: stats.Minutes = undefined;
@@ -83,9 +110,33 @@ pub fn subtitle(buf: []u8, e: *const catalog.Entry, asking: ?Question) []const u
     return w.buffered();
 }
 
-/// What a book offers. `asking` swaps the list for that question.
+/// What a book offers, of what the family `offers`. `asking` swaps the list for that
+/// question.
+pub fn options(
+    e: *const catalog.Entry,
+    asking: ?Question,
+    comptime offers: Offers,
+    out: *[4]Option,
+) []Option {
+    const all = every_option(e, asking, out);
+    var kept: u32 = 0;
+    for (all) |o| {
+        const feature = needs(o) orelse {
+            out[kept] = o;
+            kept += 1;
+            continue;
+        };
+        if (!offers.has.contains(feature)) continue;
+        out[kept] = o;
+        kept += 1;
+    }
+    assert(kept <= all.len);
+    return out[0..kept];
+}
+
+/// What a book offers on a device that offers everything.
 // Assertions: a table by where the book is, which the switch keeps complete.
-pub fn options(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []Option {
+fn every_option(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []Option {
     if (asking) |q| {
         out[0] = q.answer();
         out[1] = .cancel;
@@ -123,7 +174,7 @@ pub fn options(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []Op
 }
 
 // Assertions: a table, which the switch keeps complete.
-pub fn label(o: Option) []const u8 {
+pub fn label(o: Option, comptime offers: Offers) []const u8 {
     return switch (o) {
         .download => "Download",
         .remove => "Remove download",
@@ -132,11 +183,18 @@ pub fn label(o: Option) []const u8 {
         .mark_read => "Mark as read",
         .mark_unread => "Mark as unread",
         .series => "Series\u{2026}",
-        .confirm_remove => "Remove from this Kindle",
+        .confirm_remove => "Remove from this " ++ offers.device_word,
         .confirm_hide => "Hide it",
         .cancel => "Cancel",
     };
 }
+
+/// A family that offers everything, with a store of its own, for the tests.
+const every: Offers = .{
+    .has = .full,
+    .device_word = "Kindle",
+    .store_library = "Amazon library",
+};
 
 // Assertions: a book for the tests, made as they ask.
 fn entry(availability: catalog.Availability, percent: u32) catalog.Entry {
@@ -156,25 +214,25 @@ fn entry(availability: catalog.Availability, percent: u32) catalog.Entry {
 test "options follow where the book is" {
     var out: [4]Option = undefined;
     const local = entry(.local, 0);
-    const local_options = options(&local, null, &out);
+    const local_options = options(&local, null, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .remove, .mark_read, .series }, local_options);
     const cloud = entry(.cloud, 0);
-    const cloud_options = options(&cloud, null, &out);
+    const cloud_options = options(&cloud, null, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .download, .mark_read, .hide }, cloud_options);
     const read = entry(.local, 100);
-    const read_options = options(&read, null, &out);
+    const read_options = options(&read, null, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .remove, .mark_unread, .series }, read_options);
     const busy = entry(.downloading, 0);
-    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, &out));
+    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, every, &out));
     // An EPUB copied over the cable: no store to remove it, so it's never offered
     var copied = entry(.local, 0);
     copied.key = "";
     copied.kind = "EPUB";
-    const copied_options = options(&copied, null, &out);
+    const copied_options = options(&copied, null, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series }, copied_options);
     var hidden = entry(.cloud, 0);
     hidden.hidden = true;
-    const hidden_options = options(&hidden, null, &out);
+    const hidden_options = options(&hidden, null, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .download, .unhide }, hidden_options);
 }
 
@@ -182,13 +240,13 @@ test "a book being downloaded shows a card that says so, with nothing to pick" {
     var out: [4]Option = undefined;
     var subtitle_buffer: [320]u8 = undefined;
     const busy = entry(.downloading, 0);
-    const busy_options = options(&busy, null, &out);
+    const busy_options = options(&busy, null, every, &out);
     try std.testing.expectEqual(@as(usize, 0), busy_options.len);
-    const busy_subtitle = subtitle(&subtitle_buffer, &busy, null);
+    const busy_subtitle = subtitle(&subtitle_buffer, &busy, null, every);
     try std.testing.expectEqualStrings(downloading_note, busy_subtitle);
     // The card the sheet shows for it: no rows, so only a tap above it closes it
     var row_buffer: [4]card.Row = undefined;
-    try std.testing.expectEqual(@as(usize, 0), rows(busy_options, &row_buffer).len);
+    try std.testing.expectEqual(@as(usize, 0), rows(busy_options, every, &row_buffer).len);
     const above: i32 = @as(i32, @intCast(card.top(0))) - 1;
     try std.testing.expectEqual(@as(?u32, null), card.hit(above, 0));
     try std.testing.expectEqual(@as(?u32, 0), card.hit(above + 1, 0)); // On it: no row
@@ -197,15 +255,38 @@ test "a book being downloaded shows a card that says so, with nothing to pick" {
 test "removal asks first" {
     var out: [4]Option = undefined;
     const local = entry(.local, 0);
-    const asked = options(&local, .remove, &out);
+    const asked = options(&local, .remove, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .confirm_remove, .cancel }, asked);
 }
 
 test "hiding asks first, and says deleting is the device's own screens'" {
     var out: [4]Option = undefined;
     const cloud = entry(.cloud, 0);
-    const asked = options(&cloud, .hide, &out);
+    const asked = options(&cloud, .hide, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .confirm_hide, .cancel }, asked);
     var subtitle_buffer: [320]u8 = undefined;
-    try std.testing.expectEqualStrings(hide_note, subtitle(&subtitle_buffer, &cloud, .hide));
+    const note = subtitle(&subtitle_buffer, &cloud, .hide, every);
+    try std.testing.expectEqualStrings(hide_note(every), note);
+}
+
+test "without a store, a book offers only what noface does itself" {
+    var out: [4]Option = undefined;
+    const none: Offers = .{ .has = .empty, .device_word = "reader", .store_library = "" };
+    const local = entry(.local, 0);
+    try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series }, options(
+        &local,
+        null,
+        none,
+        &out,
+    ));
+    const busy = entry(.downloading, 0);
+    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, none, &out));
+}
+
+test "the store's words are the family's" {
+    try std.testing.expectEqualStrings(
+        "To delete it from your Amazon library, use the Kindle's own screens.",
+        hide_note(every),
+    );
+    try std.testing.expectEqualStrings("Remove from this Kindle", label(.confirm_remove, every));
 }

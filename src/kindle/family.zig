@@ -13,6 +13,8 @@ const power = @import("power.zig");
 const lights = @import("lights.zig");
 const reading_place = @import("reading_place.zig");
 const notes = @import("notes.zig");
+const catalog = @import("catalog.zig");
+const store = @import("store.zig");
 const cloud_sync = @import("cloud_sync.zig");
 const radio = @import("radio.zig");
 const bluetooth = @import("bluetooth.zig");
@@ -37,6 +39,10 @@ pub const parts: contracts.Parts = .{
         .reading_place = reading_place,
         // Highlights and bookmarks in the annotation database, sent by Amazon's sync
         .notes = notes,
+        // The book list exported from Amazon's catalog (cc.db) into library.tsv
+        .catalog = catalog,
+        // Amazon's cloud library: download, remove a download, mark read
+        .store = store,
         // The stock Sync (syncAndCheck), and whether one is under way
         .cloud_sync = cloud_sync,
         // Airplane mode, which cuts Bluetooth too

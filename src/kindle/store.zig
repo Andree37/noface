@@ -1,8 +1,19 @@
-//! Amazon's store actions on a book: download, remove from the device, mark as read.
+//! Amazon's store actions on a book, as the family's store (platform/contracts.zig
+//! `Store`): download, remove from the device, mark as read.
 const std = @import("std");
 const assert = std.debug.assert;
 const process = @import("../sys/process.zig");
+const catalog = @import("../model/catalog.zig");
 const safe = @import("safe.zig");
+
+/// The reader's books the store keeps, as the screens name it.
+pub const library_name: []const u8 = "Amazon library";
+
+/// Whether the store keeps book `e`'s read mark: every book but an EPUB copied over the
+/// cable, which noface keeps the mark of with its place.
+pub fn keeps_mark(e: *const catalog.Entry) bool {
+    return !e.is_epub();
+}
 
 const command_size_max = 320;
 
@@ -24,22 +35,24 @@ fn read_now_action(comptime prop: []const u8, comptime fields: []const u8, args:
     _ = process.run(&argv, &out);
 }
 
-/// Queues a cloud book for download.
-pub fn download_book(key: []const u8, kind: []const u8) void {
-    if (!safe.safe_id(key) or !safe.safe_id(kind)) return;
-    read_now_action("kppDownloadAction", "kppItems = \"{s},{s}\"", .{ key, kind });
+/// Queues book `e`, in the cloud, for download.
+pub fn download(e: *const catalog.Entry) void {
+    if (!safe.safe_id(e.key) or !safe.safe_id(e.kind)) return;
+    read_now_action("kppDownloadAction", "kppItems = \"{s},{s}\"", .{ e.key, e.kind });
 }
 
-/// Removes the local copy. Never sets kppFrom: "cloud" there revokes samples.
-pub fn remove_download(key: []const u8, kind: []const u8) void {
-    if (!safe.safe_id(key) or !safe.safe_id(kind)) return;
+/// Removes book `e`'s copy on the Kindle. Never sets kppFrom: "cloud" there revokes
+/// samples.
+pub fn remove_download(e: *const catalog.Entry) void {
+    if (!safe.safe_id(e.key) or !safe.safe_id(e.kind)) return;
     const fields = "kppCdeKey = \"{s}\", kppCdeType = \"{s}\"";
-    read_now_action("kppDeleteItemAction", fields, .{ key, kind });
+    read_now_action("kppDeleteItemAction", fields, .{ e.key, e.kind });
 }
 
-pub fn mark_read(key: []const u8, kind: []const u8, read_it: bool) void {
-    if (!safe.safe_id(key) or !safe.safe_id(kind)) return;
+/// Marks book `e` read or unread in the store; nothing for one it doesn't know.
+pub fn mark_read(e: *const catalog.Entry, read_it: bool) void {
+    if (!safe.safe_id(e.key) or !safe.safe_id(e.kind)) return;
     const value = if (read_it) "actionRead" else "actionUnread";
     const fields = "kppCdeKey = \"{s}\", kppCdeType = \"{s}\", kppMAR = \"{s}\"";
-    read_now_action("kppMarkAsReadAction", fields, .{ key, kind, value });
+    read_now_action("kppMarkAsReadAction", fields, .{ e.key, e.kind, value });
 }

@@ -5,6 +5,8 @@ const more = @import("../screens/reader/more.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const harness = @import("harness.zig");
 const World = harness.World;
+const offers_model = @import("../model/offers.zig");
+const Feature = offers_model.Feature;
 const Scenario = harness.Scenario;
 const expect = harness.expect;
 const play_on = harness.play_on;
@@ -29,15 +31,27 @@ const keyboard = @import("../ui/keyboard.zig");
 const wait = taps.wait;
 const width = taps.width;
 
+/// What a book in the cloud needs of the device: its list, and a store it's kept in.
+const cloud_needs: std.EnumSet(Feature) = .initMany(&.{ .catalog, .store });
+
 /// A device whose catalog lists one book in the cloud, not on it.
-const cloud: World.Device = .{ .catalog = .{
-    .rows = "\tAway Book\tSome Author\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n",
-} };
+const cloud: World.Device = .{ .catalog = .{ .books = &.{.{
+    .path = "",
+    .title = "Away Book",
+    .author = "Some Author",
+    .percent = 0,
+    .last = 0,
+    .availability = .cloud,
+    .key = "KEYAWAY",
+    .kind = "PDOC",
+    .guid = "g",
+}} } };
 
 pub const all = [_]Scenario{
     .{
         .name = "a tap on a book in the cloud asks the store for it, as its card's " ++
             "Download does",
+        .needs = cloud_needs,
         .run = struct {
             fn run() !void {
                 const r = try play_on(.{ .library = true, .device = cloud }, &.{
@@ -53,6 +67,7 @@ pub const all = [_]Scenario{
     .{
         .name = "a book in the cloud is hidden from its card, which asks first and says " ++
             "deleting it is the Kindle's own screens', and the library no longer lists it",
+        .needs = cloud_needs,
         .run = struct {
             fn run() !void {
                 const asked_steps = [_]Step{
@@ -79,6 +94,7 @@ pub const all = [_]Scenario{
     .{
         .name = "the search sheet offers the hidden books while nothing's typed, they show " ++
             "on their own under a heading, and one is shown in the library again from its card",
+        .needs = cloud_needs,
         .run = struct {
             fn run() !void {
                 const hide_steps = [_]Step{

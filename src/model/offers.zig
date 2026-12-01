@@ -13,6 +13,11 @@ pub const Feature = enum {
     reading_place,
     /// Highlights and bookmarks kept by the device's own software, and sent by it.
     notes,
+    /// The device's own list of its books, which the library reads beside the EPUBs.
+    catalog,
+    /// A store the device's books are bought from and kept in: download, remove a
+    /// download, mark read.
+    store,
     /// The device's own sync of its books and places with its maker's service.
     cloud_sync,
     /// A switch for the wireless radio: airplane mode.
@@ -28,18 +33,22 @@ pub const Offers = struct {
     has: std.EnumSet(Feature),
     /// The device as the screens name it: "this {device_word}", "on the {device_word}".
     device_word: []const u8,
+    /// The reader's books in the store, as the screens name it: "your {store_library}";
+    /// empty where no store is offered.
+    store_library: []const u8,
 
     pub fn invariants(o: *const Offers) void {
         assert(o.device_word.len > 0);
+        assert(o.has.contains(.store) == (o.store_library.len > 0));
         assert(o.has.count() <= std.enums.values(Feature).len);
     }
 };
 
 test "offers say what they have and no more" {
-    const none: Offers = .{ .has = .empty, .device_word = "reader" };
+    const none: Offers = .{ .has = .empty, .device_word = "reader", .store_library = "" };
     none.invariants();
     try std.testing.expect(!none.has.contains(.reading_place));
-    const all: Offers = .{ .has = .full, .device_word = "reader" };
+    const all: Offers = .{ .has = .full, .device_word = "reader", .store_library = "shop" };
     all.invariants();
     try std.testing.expect(all.has.contains(.reading_place));
 }

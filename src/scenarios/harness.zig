@@ -787,8 +787,8 @@ pub const Keep = struct {
     }
 };
 
-/// Fills a scenario's folder: its books, an empty Kindle library, and the dictionary
-/// if asked for. `book_paths` gets each book's path, the first the one opened.
+/// Fills a scenario's folder: its books, and the dictionary if asked for (the device's
+/// own list is its fake's). `book_paths` gets each book's path, the first the one opened.
 pub fn play_on_folder(
     alloc: std.mem.Allocator,
     world: World,
@@ -802,11 +802,6 @@ pub fn play_on_folder(
         if (world.real_book == null) try write_file(book_paths[i], try world.book.bytes(alloc));
     }
     if (world.real_book) |real| book_paths[0] = real.path;
-    var library_buf: [128]u8 = undefined;
-    const library_path = try std.fmt.bufPrintSentinel(&library_buf, "{s}/library.tsv", .{dir}, 0);
-    // The device's own books as given, or none: only the books in the folder
-    const rows = world.device.catalog.rows;
-    try write_file(library_path, if (rows.len > 0) rows else "\n");
     if (world.dictionary) {
         var dict_buf: [128]u8 = undefined;
         const dict_path = try std.fmt.bufPrintSentinel(&dict_buf, "{s}/dict-en", .{dir}, 0);

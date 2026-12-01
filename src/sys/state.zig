@@ -14,7 +14,7 @@ pub const State = struct {
     /// Words from the place to the book's end, for the library to say how long is
     /// left: saved with the place, so null until a noface that counts them opens it.
     words_left: ?u64 = null,
-    // Marked read: kept here for EPUBs, which the Kindle's catalog doesn't know
+    // Marked read: kept here for books whose mark the device's store doesn't keep
     finished: bool = false,
     // The Back button's place, when a jump left one, and the pages turned since: kept
     // so it's still there when the book is opened again
@@ -219,7 +219,7 @@ pub fn key_of_name(name: []const u8, kind: Kind) ?u64 {
 /// dated just after the last time it was opened anywhere: newer than stock's place and
 /// percent, so ours win, without moving it up in recent order.
 // Assertions: the place it marks was read from a file: only what it makes is its own.
-pub fn mark(saved: *State, done: bool, kindle_last: u64) void {
+pub fn mark(saved: *State, done: bool, device_last: u64) void {
     saved.finished = done;
     if (done) return;
     saved.para = 0;
@@ -230,8 +230,8 @@ pub fn mark(saved: *State, done: bool, kindle_last: u64) void {
     // The start is the start however 0.2.0 numbered the rest
     saved.numbering = numbering_now;
     // Saturating: both times come from files, and a broken one mustn't stop this
-    saved.opened = @max(saved.opened, kindle_last) +| 1;
-    assert(!prefer_outside(saved.*, kindle_last));
+    saved.opened = @max(saved.opened, device_last) +| 1;
+    assert(!prefer_outside(saved.*, device_last));
 }
 
 /// True when a place kept outside noface, made at `outside_last` (the device's own
@@ -429,7 +429,7 @@ test "a book's files keep the names they have on the drive" {
     }
 }
 
-test "kindle position wins until we have our own" {
+test "the device's position wins until we have our own" {
     try std.testing.expect(prefer_outside(.{}, 100));
     try std.testing.expect(prefer_outside(.{ .para = 5, .opened = 100 }, 200));
     try std.testing.expect(!prefer_outside(.{ .para = 5, .opened = 300 }, 200));

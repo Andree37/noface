@@ -6,7 +6,6 @@ const catalog = @import("../model/catalog.zig");
 const os = @import("../sys/os.zig");
 const file = @import("../sys/file.zig");
 const library = @import("../ui/library.zig");
-const catalog_db = @import("../kindle/catalog.zig");
 const platform = @import("../platform.zig");
 const now_us = os.now_us;
 const app = @import("../app.zig");
@@ -542,14 +541,14 @@ const Browser = struct {
         }
     }
 
-    /// The library read again from the Kindle's catalog (after `export`, which has the
-    /// Kindle write it out afresh) and the EPUBs, in place of what was shown.
+    /// The library read again from the device's catalog (after `export`, which has the
+    /// device write it out afresh) and the EPUBs, in place of what was shown.
     fn reload(b: *Browser, how: enum { export_first, as_is }) void {
         assert(b.buf.len == b.a.display.screen.pixels.len);
         // The catalog as it is before the list is written out from it: a book landing
         // while it's written is a change still to see
         const before = books.CatalogFacts.read();
-        if (how == .export_first) catalog_db.export_library();
+        if (how == .export_first) platform.catalog.refresh();
         b.lib.reload(if (how == .export_first) before else null);
         // Fewer books may be let through now: the page kept one there is
         b.arrange();
@@ -886,7 +885,7 @@ const Browser = struct {
         const a = b.a;
         const listed = file.facts_of(a.library_path);
         const before = books.CatalogFacts.read(); // As `reload` reads it, before the export
-        catalog_db.export_library();
+        platform.catalog.refresh();
         // Written over only when it says something new (catalog_export.zig)
         if (std.meta.eql(listed, file.facts_of(a.library_path))) {
             b.lib.saw_catalog(before); // Nothing new in it: no export again at the next tick

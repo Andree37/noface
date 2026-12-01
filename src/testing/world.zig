@@ -3,6 +3,21 @@
 //! feature it belongs to (model/offers.zig `Feature`), not by a family. A fake reads
 //! the fields of the features its family declares, in its own device's words, and
 //! leaves the rest; so a scenario of a feature runs on every family that has it.
+const std = @import("std");
+const assert = std.debug.assert;
+const catalog = @import("../model/catalog.zig");
+const offers = @import("../model/offers.zig");
+
+/// Why a fake couldn't start as the world says: no memory for it, or a file of the
+/// device's own it writes into the scenario's folder not written.
+pub const StartError = error{ OutOfMemory, CantWrite };
+comptime {
+    // Keyed by feature: each part of the device's start is a feature's
+    for (@typeInfo(Device).@"struct".field_names) |name| {
+        assert(std.meta.stringToEnum(offers.Feature, name) != null);
+    }
+}
+
 /// How the device starts.
 pub const Device = struct {
     radio: RadioStart = .{},
@@ -20,10 +35,9 @@ pub const RadioStart = struct { off: bool = false, slow: bool = false };
 /// Bluetooth on.
 pub const BluetoothStart = struct { on: bool = false };
 
-/// The device's own books, as its catalog lists them for the library (lines of the
-/// library's list file, kindle/catalog.zig's columns): such as books in the cloud.
-/// None by default.
-pub const CatalogStart = struct { rows: []const u8 = "" };
+/// The device's own books, as its catalog lists them for the library: such as books
+/// in the cloud. Its fake writes them as its device's list. None by default.
+pub const CatalogStart = struct { books: []const catalog.Entry = &.{} };
 
 /// The job that lists new books stopped, as after the device restarted it, so a sync
 /// must start it again first.

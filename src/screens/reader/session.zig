@@ -329,9 +329,9 @@ pub const Session = struct {
 
     /// The book marked finished, or not (`state.mark`), saved with its place: kept only
     /// when the save lands, as the reader is told it didn't otherwise. Whether it did.
-    pub fn save_marked(s: *Session, done: bool, kindle_last: u64) bool {
+    pub fn save_marked(s: *Session, done: bool, device_last: u64) bool {
         var marked = s.saved;
-        state.mark(&marked, done, kindle_last);
+        state.mark(&marked, done, device_last);
         if (!state.save(&s.place, marked)) return false;
         s.saved = marked;
         assert(s.saved.finished == done);

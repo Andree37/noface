@@ -11,6 +11,9 @@ const status = @import("../kindle/status.zig");
 const world = @import("world.zig");
 const annotations = @import("../kindle/annotations.zig");
 const notes_model = @import("../model/notes.zig");
+const catalog = @import("../model/catalog.zig");
+const own_paths = @import("../sys/paths.zig");
+const file = @import("../sys/file.zig");
 
 const Prop = struct { key: []const u8, value: []const u8 };
 
@@ -51,7 +54,7 @@ pub const FakeKindle = struct {
     /// and whether noface started it.
     archive_stopped: bool = false,
     archive_started: bool = false,
-    /// Books asked of the store to download (kindle/store.zig `download_book`).
+    /// Books asked of the store to download (kindle/store.zig `download`).
     downloads_asked: u32 = 0,
     /// Every command asked of it, a line each, its arguments as given, the scenario's
     /// folder written `$RUN` (it differs every run): what calls.txt compares.
@@ -162,13 +165,14 @@ pub const FakeKindle = struct {
         return std.mem.eql(u8, k.get(awake_key), "1");
     }
 
-    /// Starts as the scenario's world says: its radio, Bluetooth, sync job, and the
-    /// database's places and notes; `run_dir` written `$RUN` in the transcript.
+    /// Starts as the scenario's world says: its radio, Bluetooth, sync job, its book
+    /// list written into `run_dir`, and the database's places and notes; `run_dir`
+    /// written `$RUN` in the transcript.
     pub fn start(
         k: *FakeKindle,
         device: *const world.Device,
         run_dir: []const u8,
-    ) error{OutOfMemory}!void {
+    ) world.StartError!void {
         assert(k.sets.items.len == 0); // Nothing asked of it yet
         assert(!k.busy);
         if (device.radio.off) try k.start_in_airplane_mode();
@@ -180,6 +184,24 @@ pub const FakeKindle = struct {
         k.bookmarks = device.notes.bookmarks;
         k.notes_unreadable = device.notes.unreadable;
         k.run_dir = run_dir;
+        try k.write_list(device.catalog.books, run_dir);
+    }
+
+    /// The device's `books` as the export writes them for the library: library.tsv in
+    /// `run_dir`, a line each in the columns kindle/catalog.zig reads.
+    fn write_list(
+        k: *const FakeKindle,
+        books: []const catalog.Entry,
+        run_dir: []const u8,
+    ) world.StartError!void {
+        assert(run_dir.len > 0);
+        var rows: std.ArrayList(u8) = .empty;
+        for (books) |*b| try list_row(k.alloc, &rows, b);
+        if (rows.items.len == 0) try rows.append(k.alloc, '\n'); // None: the folder's alone
+        assert(rows.items.len > 0); // Never an empty file, which isn't written
+        const name = own_paths.data.library;
+        const path = try std.fmt.allocPrintSentinel(k.alloc, "{s}/{s}", .{ run_dir, name }, 0);
+        if (!file.write_small(path, rows.items)) return error.CantWrite;
     }
 
     /// Every command asked of it, or null once more was asked than a transcript holds.
@@ -562,6 +584,38 @@ pub const FakeKindle = struct {
         return @intCast(n);
     }
 };
+
+/// Book `b` as a line of the export's list (src/kindle/catalog_export.zig): its file,
+/// title, author, percent, last opened, the Kindle's read mark, cover, when added,
+/// where it is (here 0, in the cloud 1, coming down 2), its ids, whether it was copied
+/// on, and Amazon's latest place, its position and time in ms (empty for none).
+fn list_row(
+    alloc: std.mem.Allocator,
+    rows: *std.ArrayList(u8),
+    b: *const catalog.Entry,
+) error{OutOfMemory}!void {
+    assert(b.percent <= 100);
+    const read_mark: u32 = if (b.finished) 2 else 0;
+    const where: u32 = switch (b.availability) {
+        .local => 0,
+        .cloud => 1,
+        .downloading => 2,
+    };
+    try rows.print(alloc, "{s}\t{s}\t{s}\t{d}\t{d}\t{d}\t{s}\t{d}\t{d}\t{s}\t{s}\t{s}\t{d}\t", .{
+        b.path,                     b.title, b.author,
+        b.percent,                  b.last,  read_mark,
+        b.thumbnail orelse "",      b.added, where,
+        b.key,                      b.kind,  b.guid,
+        @intFromBool(b.sideloaded),
+    });
+    if (b.outside) |o| {
+        try rows.print(alloc, "{d}\t{d}", .{ o.short, o.last * std.time.ms_per_s });
+    } else {
+        try rows.append(alloc, '\t');
+    }
+    try rows.append(alloc, '\n');
+    assert(rows.items[rows.items.len - 1] == '\n');
+}
 
 test "the fake Kindle answers and remembers lipc" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

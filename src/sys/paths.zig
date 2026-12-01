@@ -22,7 +22,7 @@ pub const data = struct {
     pub const battery = "battery";
     /// There while noface has Wi-Fi off for reading, so it's put back after a crash.
     pub const wifi_paused = "wifi-paused";
-    /// The book list, from the Kindle's catalog.
+    /// The book list, from the device's catalog.
     pub const library = "library.tsv";
     /// What noface prints, and the copy kept from before it last grew too large.
     pub const log = "noface.log";

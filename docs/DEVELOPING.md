@@ -325,8 +325,8 @@ every contract is written for two families and every stand-in is used.
   them), `status` (what the status bar and quick panel show, read at once), `power`
   (whether the device is awake, asked by the app and the launcher's watchdog alike,
   and keeping it so), `lights` (the front light and its warmth), `device_word`,
-  `family_tests`, one line per feature (`reading_place`, `notes`, `cloud_sync`,
-  `radio`, `bluetooth`, `warmth_schedule`), and `wifi_saver`. It is the only place a feature's `null` is looked at: `feature_of` holds
+  `family_tests`, one line per feature (`reading_place`, `notes`, `catalog`, `store`,
+  `cloud_sync`, `radio`, `bluetooth`, `warmth_schedule`), and `wifi_saver`. It is the only place a feature's `null` is looked at: `feature_of` holds
   each feature's stand-in in `platform/absent/` and its line in the table below, and
   a feature is resolved to the family's module or that stand-in. The app calls every verb with no condition. A
   stand-in answers neutrally (null, false, nothing done) when a generic flow, saved
@@ -335,9 +335,11 @@ every contract is written for two families and every stand-in is used.
   as the feature names it, which its stand-in never makes.
 - `platform.offers` is what the screens may show: each feature the family declares
   (one a model can't use, as the warmth's schedule on a model without warmth, left
-  out by its profile), and its `device_word`. It is known at compile time, and the
-  screens pass it to the ui tables that filter by it (the quick panel's tiles and
-  switches, `ui/menu.zig`, each with the feature it `needs`); nothing else may depend
+  out by its profile), its `device_word`, and its store's name for the reader's books
+  there (`store_library`). It is known at compile time, and the screens pass it to the
+  ui tables that filter by it (the quick panel's tiles and switches, `ui/menu.zig`, and
+  a book's actions, `ui/book_actions.zig`, each with the feature it `needs`); nothing
+  else may depend
   on a feature. A scenario says the features it `needs`, and runs only where they are
   all offered. None but
   `platform.zig` asks what a family's module has (`@hasDecl` or `@hasField` of
@@ -386,6 +388,8 @@ family, never shipped.
 |---|---|---|---|---|---|
 | reading_place | Reading places kept and synced by the device's own software | `ReadingPlace` | `src/platform/absent/reading_place.zig` | yes | none |
 | notes | Highlights and bookmarks kept and sent by the device's own software | `Notes` | `src/platform/absent/notes.zig` | yes | none |
+| catalog | The device's own list of its books, read beside the EPUBs found | `Catalog` | `src/platform/absent/catalog.zig` | yes | none |
+| store | A store's cloud books: download, remove a download, mark read | `Store` | `src/platform/absent/store.zig` | yes | none |
 | cloud_sync | The device's own sync, from the quick panel's Sync tile | `CloudSync` | `src/platform/absent/cloud_sync.zig` | yes | none |
 | radio | Airplane mode, its tiles, and Wi-Fi off while reading | `Radio` | `src/platform/absent/radio.zig` | yes | none |
 | bluetooth | Bluetooth's tile | `Bluetooth` | `src/platform/absent/bluetooth.zig` | yes | none |
@@ -397,7 +401,17 @@ annotation database, synced with Amazon's Kindle apps. `notes` is
 the same database, sent by Amazon's sync. A book the family's notes name none of (on
 the Kindle, an EPUB copied over the cable; on a family without `notes`, every book)
 keeps its notes in noface's own file beside its state
-(`screens/reader/note_store.zig`). `cloud_sync` is `src/kindle/cloud_sync.zig`, the
+(`screens/reader/note_store.zig`). `catalog` is `src/kindle/catalog.zig`: the book
+list the launcher exports from Amazon's catalog into library.tsv, read a line at a
+time. The library (`library/builder.zig`) can't ask the device, so the screens hand it
+a `model/catalog.zig` `Source` made from the family's catalog; each book it lists is
+marked `origin = .device`, and a file noface's own walk of the documents folder finds
+that the list already gave is listed once, as the device's. `store` is
+`src/kindle/store.zig`, Amazon's cloud library: Download, Remove download and Hide are
+offered only with a store, and a book's read mark is the store's where it
+`keeps_mark` (on the Kindle, every book but an EPUB), noface's with the book's place
+otherwise. A store needs the catalog, the one way a book in its cloud is listed.
+`cloud_sync` is `src/kindle/cloud_sync.zig`, the
 stock Sync, which the Kindle's places and notes are sent by too; `radio` is
 `src/kindle/radio.zig`, airplane mode, which cuts Bluetooth (`cuts_bluetooth`, so the
 family must have `bluetooth`, `src/kindle/bluetooth.zig`); `warmth_schedule` is

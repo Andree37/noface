@@ -8,6 +8,7 @@ const style = @import("../../ui/style.zig");
 const highlights = @import("../../model/highlights.zig");
 const selection = @import("../../ui/selection.zig");
 const app = @import("../../app.zig");
+const platform = @import("../../platform.zig");
 const placed = @import("../placed.zig");
 const screen = @import("../screen.zig");
 const sess = @import("session.zig");
@@ -342,7 +343,9 @@ pub fn new_highlight(
         return null;
     };
     const taken = s.notes.stored_highlight_ids;
-    const id = highlights.free_id(alloc, s.notes.highlights.items, taken, start.short) catch |err| {
+    const prefix = platform.notes.highlight_prefix;
+    const marked = s.notes.highlights.items;
+    const id = highlights.free_id(alloc, prefix, marked, taken, start.short) catch |err| {
         if (err != error.PositionTooLarge) return err;
         try highlight_not_saved(a, s);
         return null;

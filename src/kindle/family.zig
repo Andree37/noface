@@ -9,6 +9,7 @@ const books = @import("books.zig");
 const paths = @import("paths.zig");
 const fonts = @import("fonts.zig");
 const reading_place = @import("reading_place.zig");
+const notes = @import("notes.zig");
 /// This folder's unit tests, run only on a Kindle's layouts.
 pub const tests = @import("tests.zig");
 
@@ -24,5 +25,7 @@ pub const parts: contracts.Parts = .{
     .features = .{
         // Places kept in the annotation database, synced with Amazon's Kindle apps
         .reading_place = reading_place,
+        // Highlights and bookmarks in the annotation database, sent by Amazon's sync
+        .notes = notes,
     },
 };

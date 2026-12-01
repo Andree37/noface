@@ -29,6 +29,10 @@ pub const Kind = enum {
     }
 };
 
+/// Why a store of notes gave no whole answer: never taken for none, which would show
+/// the book without them and let the next save write over them.
+pub const ReadError = error{ OutOfMemory, Unavailable };
+
 /// A place in a book's text by its own numbering: the element and the character offset
 /// in it, and the short position the book's paragraphs carry (model/highlights.zig).
 pub const Point = struct { element: u32, offset: u32, short: u32 };

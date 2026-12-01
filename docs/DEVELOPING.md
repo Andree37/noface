@@ -321,13 +321,14 @@ every contract is written for two families and every stand-in is used.
   app, its data and the books are), `system_fonts` (the device's typefaces' files, in
   the order its models' profiles name them, and where the reader's own and a
   typeface for missing characters are, if it has them; `font_files.zig` offers
-  them), `device_word`, `family_tests`, and one line per feature (`reading_place`). It is the only place a
-  feature's `null` is looked at: `feature_of` holds each feature's stand-in in
-  `platform/absent/` and its line in the table below, and a feature is resolved to the
-  family's module or that stand-in. The app calls every verb with no condition. A
+  them), `device_word`, `family_tests`, and one line per feature (`reading_place`,
+  `notes`). It is the only place a feature's `null` is looked at: `feature_of` holds
+  each feature's stand-in in `platform/absent/` and its line in the table below, and
+  a feature is resolved to the family's module or that stand-in. The app calls every verb with no condition. A
   stand-in answers neutrally (null, false, nothing done) when a generic flow, saved
   state or a setting can reach the verb, and may panic only for a verb whose every
-  caller is a control shown only when the feature is offered.
+  caller is a control shown only when the feature is offered, or one taking a book
+  as the feature names it, which its stand-in never makes.
 - `platform.offers` is what the screens may show: each feature the family declares,
   and its `device_word`. It is known at compile time, and the screens pass it to the
   ui tables that filter by it; nothing else may depend on a feature. None but
@@ -374,9 +375,15 @@ family, never shipped.
 | feature | what | contract | when absent | kindle | pretend |
 |---|---|---|---|---|---|
 | reading_place | Reading places kept and synced by the device's own software | `ReadingPlace` | `src/platform/absent/reading_place.zig` | yes | none |
+| notes | Highlights and bookmarks kept and sent by the device's own software | `Notes` | `src/platform/absent/notes.zig` | yes | none |
 
 On the Kindle, `reading_place` is `src/kindle/reading_place.zig`: places kept in the
-annotation database, synced with Amazon's Kindle apps.
+annotation database, synced with Amazon's Kindle apps. `notes` is
+`src/kindle/notes.zig`: the highlights and bookmarks of every book Amazon names, in
+the same database, sent by Amazon's sync. A book the family's notes name none of (on
+the Kindle, an EPUB copied over the cable; on a family without `notes`, every book)
+keeps its notes in noface's own file beside its state
+(`screens/reader/note_store.zig`).
 
 ### Adding a family
 

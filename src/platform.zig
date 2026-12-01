@@ -17,6 +17,7 @@ const offers_model = @import("model/offers.zig");
 const conforms = @import("platform/conforms.zig").conforms;
 const contracts = @import("platform/contracts.zig");
 const absent_reading_place = @import("platform/absent/reading_place.zig");
+const absent_notes = @import("platform/absent/notes.zig");
 const kindle_family = @import("kindle/family.zig");
 const pretend_family = @import("pretend/family.zig");
 const epd = @import("epd/screen.zig");
@@ -53,6 +54,10 @@ fn feature_of(comptime f: Feature) FeaturePart {
             .absent = absent_reading_place,
             .what = "Reading places kept and synced by the device's own software",
         },
+        .notes => .{
+            .absent = absent_notes,
+            .what = "Highlights and bookmarks kept and sent by the device's own software",
+        },
     };
     comptime assert(part.what.len > 0); // A line in the table
     comptime assert(std.mem.indexOfScalar(u8, part.what, '|') == null); // One cell of it
@@ -69,6 +74,9 @@ fn resolved(comptime f: Feature) type {
 
 /// A book's reading place as the device keeps it.
 pub const reading_place = resolved(.reading_place);
+
+/// A book's highlights and bookmarks as the device keeps them.
+pub const notes = resolved(.notes);
 
 /// The screen, its refreshes sent by the family's panel driver.
 pub const Screen = epd.Screen(parts.panel);
@@ -210,7 +218,7 @@ test "docs/DEVELOPING.md lists what each family provides, as the code declares i
 }
 
 test "the family built offers exactly the features it declares" {
-    for (std.enums.values(Feature)) |f| {
+    inline for (comptime std.enums.values(Feature)) |f| {
         const declares = @field(parts.features, @tagName(f)) != null;
         try std.testing.expectEqual(declares, offers.has.contains(f));
     }

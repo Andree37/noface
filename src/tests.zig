@@ -34,6 +34,7 @@ test {
     _ = @import("library/builder.zig");
     _ = @import("screens/series.zig");
     _ = @import("sys/file.zig");
+    _ = @import("sys/dry_run.zig");
     _ = @import("base/check.zig");
     _ = @import("base/memory.zig");
     _ = @import("gfx/decoder_memory.zig");

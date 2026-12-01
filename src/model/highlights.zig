@@ -187,13 +187,11 @@ fn overlaps(m: book_model.Mark, w: book_model.Word) bool {
 /// highlight's start keeps its ID, so that spot can already be taken by a highlight
 /// elsewhere. A damaged book's positions can reach the largest number, past which
 /// there's no ID to give: `error.PositionTooLarge`, and the highlight can't be saved.
-/// The model can't name the Kindle's prefix itself: the reader checks the two agree.
-pub const id_format = "kindle.highlight-{d}";
-/// The longest highlight id: its prefix and the largest u32.
-const id_bytes_max = std.fmt.count(id_format, .{std.math.maxInt(u32)});
-
+/// Each id is `prefix` and a number: the device's own, as its notes name them
+/// (src/platform.zig `notes`).
 pub fn free_id(
     alloc: std.mem.Allocator,
+    comptime prefix: []const u8,
     list: []const Highlight,
     stored: []const []const u8,
     short: u32,
@@ -205,8 +203,8 @@ pub fn free_id(
         const candidate = std.math.add(u32, short, @intCast(offset)) catch
             return error.PositionTooLarge;
         // Each candidate written on the stack: only the free one is kept, in `alloc`
-        var id_buffer: [id_bytes_max]u8 = undefined;
-        const written = std.fmt.bufPrint(&id_buffer, id_format, .{candidate});
+        var id_buffer: [id_bytes_max(prefix)]u8 = undefined;
+        const written = std.fmt.bufPrint(&id_buffer, prefix ++ "{d}", .{candidate});
         const id = written catch unreachable; // Ignored: sized for the largest (id_bytes_max)
         for (list) |h| {
             if (std.mem.eql(u8, h.id, id)) continue :next;
@@ -217,6 +215,12 @@ pub fn free_id(
         return alloc.dupe(u8, id);
     }
     unreachable;
+}
+
+/// The longest id a note made here has: its `prefix` and the largest u32.
+pub fn id_bytes_max(comptime prefix: []const u8) u32 {
+    comptime assert(prefix.len > 0);
+    return prefix.len + std.fmt.count("{d}", .{std.math.maxInt(u32)});
 }
 
 /// Adds a highlight, one mark per paragraph it crosses.
@@ -458,6 +462,9 @@ test "dragging past the other end swaps the ends" {
     try std.testing.expectEqual(@as(u32, 14), swapped.last_byte);
 }
 
+/// A device's prefix for its highlights' ids, as the tests make them.
+const test_prefix = "kindle.highlight-";
+
 test "a new highlight never takes an ID in use" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -466,9 +473,9 @@ test "a new highlight never takes an ID in use" {
         .{ .mark = mark, .id = "kindle.highlight-100" },
         .{ .mark = mark, .id = "kindle.highlight-101" },
     };
-    const before = try free_id(arena.allocator(), &list, &.{}, 99);
+    const before = try free_id(arena.allocator(), test_prefix, &list, &.{}, 99);
     try std.testing.expectEqualStrings("kindle.highlight-99", before);
-    const after = try free_id(arena.allocator(), &list, &.{}, 100);
+    const after = try free_id(arena.allocator(), test_prefix, &list, &.{}, 100);
     try std.testing.expectEqualStrings("kindle.highlight-102", after);
 }
 
@@ -486,12 +493,13 @@ test "a new highlight never takes the ID of a stored one that wasn't placed" {
     try std.testing.expect(placed.len == 1);
     try std.testing.expectEqualStrings("kindle.highlight-12", try free_id(
         arena.allocator(),
+        test_prefix,
         placed,
         &.{},
         12,
     ));
     const stored = [_][]const u8{ notes[0].id, notes[1].id };
-    const id = try free_id(arena.allocator(), placed, &stored, 12);
+    const id = try free_id(arena.allocator(), test_prefix, placed, &stored, 12);
     try std.testing.expectEqualStrings("kindle.highlight-13", id);
 }
 
@@ -501,9 +509,9 @@ test "a highlight at the largest position has no ID to take, and never overflows
     const max = std.math.maxInt(u32);
     const mark = book_model.Mark{ .para = 0, .start = 0, .end = 1 };
     const list = [_]Highlight{.{ .mark = mark, .id = "kindle.highlight-4294967295" }};
-    const free = try free_id(arena.allocator(), &.{}, &.{}, max);
+    const free = try free_id(arena.allocator(), test_prefix, &.{}, &.{}, max);
     try std.testing.expectEqualStrings("kindle.highlight-4294967295", free);
-    const none = free_id(arena.allocator(), &list, &.{}, max);
+    const none = free_id(arena.allocator(), test_prefix, &list, &.{}, max);
     try std.testing.expectError(error.PositionTooLarge, none);
 }
 
@@ -573,7 +581,7 @@ test "finding a free id keeps only the one it gives" {
         "kindle.highlight-13",
         "kindle.highlight-14",
     };
-    const id = try free_id(std.testing.allocator, &.{}, &stored, 12);
+    const id = try free_id(std.testing.allocator, test_prefix, &.{}, &stored, 12);
     defer std.testing.allocator.free(id);
     try std.testing.expectEqualStrings("kindle.highlight-15", id);
 }

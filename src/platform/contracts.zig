@@ -18,6 +18,8 @@ const linux = @import("../sys/calls.zig");
 const memory = @import("../base/memory.zig");
 const gray = @import("../base/gray.zig");
 const offers = @import("../model/offers.zig");
+const notes = @import("../model/notes.zig");
+const highlights = @import("../model/highlights.zig");
 const own_paths = @import("../sys/paths.zig");
 
 /// What a device family provides, as its src/<family>/family.zig declares it: every
@@ -36,6 +38,7 @@ pub const Parts = struct {
 /// it: one field per `offers.Feature` tag, in its order.
 pub const Features = struct {
     reading_place: ?type,
+    notes: ?type,
 };
 
 comptime {
@@ -164,6 +167,48 @@ pub fn reading_place_invariants(comptime M: type) void {
         if (@FieldType(M.Found, "book") != ?M.Book) {
             @compileError(@typeName(M) ++ ".Found.book isn't an optional Book");
         }
+        assert(@typeInfo(M.Book) == .@"struct");
+    }
+}
+
+/// Highlights and bookmarks as the device keeps them, and sends on. `Book` is the
+/// family's own name for a book, copied as it opens; `name` gives it for a book whose
+/// notes the device keeps, and null for one whose notes noface keeps in its own file
+/// (screens/reader/note_store.zig). `read` gives a book's notes of one kind into the
+/// caller's allocator, which owns the slice and its ids; `Unavailable` is no whole
+/// answer, never taken for none. `put` replaces a note with the same id; `remove` is
+/// true once it's gone, there or not. `send` asks the device to send what was written.
+/// Every note made here is named `<kind's prefix><number>` (model/highlights.zig
+/// `free_id`), in noface's own file too.
+pub fn Notes(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    comptime assert(@typeInfo(M.Book) == .@"struct");
+    return struct {
+        pub const name = fn (*const catalog.Entry) ?M.Book;
+        pub const read = fn (
+            std.mem.Allocator,
+            *const M.Book,
+            notes.Kind,
+        ) notes.ReadError![]const highlights.Note;
+        pub const put = fn (*const M.Book, notes.Kind, []const u8, notes.Point, notes.Point) bool;
+        pub const remove = fn (*const M.Book, notes.Kind, []const u8) bool;
+        pub const send = fn () void;
+        pub const highlight_prefix = []const u8;
+        pub const bookmark_prefix = []const u8;
+    };
+}
+
+/// Each kind's ids apart from the other's, and each one word of plain characters, as
+/// noface's own notes file keeps an id between spaces and a format makes it.
+pub fn notes_invariants(comptime M: type) void {
+    comptime {
+        const prefixes = [_][]const u8{ M.highlight_prefix, M.bookmark_prefix };
+        for (prefixes) |prefix| {
+            assert(prefix.len > 0);
+            assert(std.mem.indexOfAny(u8, prefix, " \n{}") == null);
+        }
+        assert(!std.mem.startsWith(u8, M.highlight_prefix, M.bookmark_prefix));
+        assert(!std.mem.startsWith(u8, M.bookmark_prefix, M.highlight_prefix));
         assert(@typeInfo(M.Book) == .@"struct");
     }
 }

@@ -1,9 +1,9 @@
 //! The toolbar's bookmark button: marks the page, or unmarks it.
 const std = @import("std");
 const assert = std.debug.assert;
-const annotations = @import("../../kindle/annotations.zig");
 const bookmarks = @import("../../model/bookmarks.zig");
 const app = @import("../../app.zig");
+const platform = @import("../../platform.zig");
 const records = @import("records.zig");
 const sess = @import("session.zig");
 
@@ -26,7 +26,7 @@ pub fn toggle(
                 continue;
             }
             if (!s.notes.store.remove(.bookmark, b.id)) {
-                // Those already removed from the page go to Amazon all the same
+                // Those already removed from the page are sent all the same
                 s.notes.store.sync();
                 return app.show_notice(a, "This bookmark couldn't be removed.");
             }
@@ -39,12 +39,12 @@ pub fn toggle(
         const at = first_position(s, page_index) orelse {
             return app.show_notice(a, "This page can't be bookmarked.");
         };
-        // A place Amazon numbers has a point, unless a damaged book numbers it past
+        // A place the book numbers has a point, unless a damaged book numbers it past
         // the largest position a record holds
         const point = records.point_for(s, at.para, at.byte) orelse {
             return app.show_notice(a, "This page can't be bookmarked.");
         };
-        const prefix = annotations.prefix(.bookmark);
+        const prefix = platform.notes.bookmark_prefix;
         const id = try std.fmt.allocPrint(alloc, "{s}{d}", .{ prefix, point.short });
         if (!s.notes.store.put(.bookmark, id, point, point)) {
             return app.show_notice(a, "This bookmark couldn't be saved.");
@@ -56,7 +56,7 @@ pub fn toggle(
     s.notes.store.sync();
 }
 
-/// The first place on a page that Amazon numbers. Pages can open on a heading
+/// The first place on a page that the book numbers. Pages can open on a heading
 /// or image it doesn't, so look further down the page, but never onto the next one.
 fn first_position(s: *const sess.Session, page_index: u32) ?struct { para: u32, byte: u32 } {
     assert(page_index < s.pages.len);

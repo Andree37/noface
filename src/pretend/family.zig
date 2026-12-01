@@ -22,5 +22,6 @@ pub const parts: contracts.Parts = .{
     .system_fonts = fonts,
     .features = .{
         .reading_place = null,
+        .notes = null,
     },
 };

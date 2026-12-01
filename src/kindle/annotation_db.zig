@@ -66,17 +66,7 @@ comptime {
     // The SQL file's path goes into a shell command unquoted.
     assert(std.mem.indexOfAny(u8, paths.annotation_sql, " '\"$;|&") == null);
     assert(paths.annotation_sql[0] == '/');
-    assert(paths.dry_run[0] == '/'); // Found wherever noface was started from
     assert(std.mem.indexOfScalar(u8, end_mark, '|') == null); // Never read as a record
-}
-
-/// While this file exists, annotation writes are skipped. Used by device tests.
-pub fn dry_run() bool {
-    const result = linux.open(paths.dry_run, .{ .ACCMODE = .RDONLY }, 0);
-    if (failed(result)) return false;
-    // Ignored: the file was only looked for; closing it can lose nothing.
-    _ = linux.close(@intCast(result));
-    return true;
 }
 
 /// A book's highlights or bookmarks, their ids in `alloc`, or null when the database

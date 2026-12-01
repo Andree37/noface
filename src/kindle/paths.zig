@@ -53,8 +53,6 @@ pub const annotations_copy = "/tmp/kf-notes.db";
 /// There once the launcher has looked at starting noface this boot (/tmp is in RAM).
 pub const autostart_ran = "/tmp/noface-autostart-ran";
 
-/// While this exists, noface writes no notes to Amazon's database and asks no sync.
-pub const dry_run = "/tmp/noface-dry-run";
 /// Scratch: the SQL handed to sqlite3, and a picture handed to jxr2pgm.
 pub const annotation_sql = "/tmp/noface-annotation.sql";
 pub const jxr_input = "/tmp/noface-picture.jxr";

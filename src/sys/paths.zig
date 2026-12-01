@@ -41,5 +41,9 @@ pub const test_documents_env: [:0]const u8 = "NOFACE_DOCUMENTS";
 /// what it is to the reader ("picture helper (jxr2pgm)").
 pub const Checked = struct { what: []const u8, path: [:0]const u8 };
 
+/// While this file is there, noface writes nothing into the device's own records and
+/// asks no sync of them (sys/dry_run.zig): device tests make it.
+pub const dry_run: [:0]const u8 = "/tmp/noface-dry-run";
+
 /// Refreshed every 30 s while noface's loop runs; the launcher's watchdog reads it.
 pub const heartbeat = "/tmp/noface-alive";

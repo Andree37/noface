@@ -11,6 +11,8 @@ const assert = std.debug.assert;
 pub const Feature = enum {
     /// A book's reading place kept by the device's own software, and synced by it.
     reading_place,
+    /// Highlights and bookmarks kept by the device's own software, and sent by it.
+    notes,
 };
 
 /// What the family offers: its features, and what the device is called.

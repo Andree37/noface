@@ -1,19 +1,17 @@
 //! Where an open book's highlights and bookmarks are kept, chosen once as it opens:
-//! the Kindle's own database for a book Amazon syncs (stock's sync then sends them on),
-//! a file of noface's beside the book's state for one it doesn't (an EPUB copied over
-//! the cable), or nowhere while device tests switch writes off. A file that's there but
+//! the device's own, for a book its notes name (src/platform.zig `notes`, which sends
+//! them on), a file of noface's beside the book's state for one they don't, or nowhere
+//! while device tests switch writes off (sys/dry_run.zig). A file that's there but
 //! can't be read switches notes off for that opening, so it's never written over.
 //!
 //! The file has a line per note: "<kind> <id> <start> <end>", its kind the word
-//! `notes_model.Kind.file_word` gives ("highlight" or "bookmark"), with
-//! character positions like Amazon's.
+//! `notes_model.Kind.file_word` gives ("highlight" or "bookmark"), its id as the
+//! device's notes make one, and its places in the book's own character positions.
 const std = @import("std");
 const assert = std.debug.assert;
-const annotations = @import("../../kindle/annotations.zig");
 const notes_model = @import("../../model/notes.zig");
-const annotation_db = @import("../../kindle/annotation_db.zig");
-const lipc = @import("../../kindle/lipc.zig");
-const safe = @import("../../kindle/safe.zig");
+const platform = @import("../../platform.zig");
+const dry_run = @import("../../sys/dry_run.zig");
 const catalog = @import("../../model/catalog.zig");
 const book_model = @import("../../model/book.zig");
 const state = @import("../../sys/state.zig");
@@ -27,21 +25,39 @@ const log = std.log.scoped(.notes);
 const highlights = @import("../../model/highlights.zig");
 pub const Note = highlights.Note;
 
-comptime {
-    // A highlight's id, made in the model, starts as the Kindle's database wants it
-    assert(std.mem.startsWith(u8, highlights.id_format, annotations.prefix(.highlight)));
-}
+/// The device's notes, or their stand-in.
+const device_notes = platform.notes;
+
+/// The longest note id made here, of either kind.
+const id_bytes_max = @max(
+    highlights.id_bytes_max(device_notes.highlight_prefix),
+    highlights.id_bytes_max(device_notes.bookmark_prefix),
+);
+
+/// The longest kind's word in the file.
+const word_bytes_max = word_max: {
+    var longest: u32 = 0;
+    for (std.enums.values(notes_model.Kind)) |k| longest = @max(longest, k.file_word().len);
+    break :word_max longest;
+};
+
+/// The longest number a place in the file is.
+const place_bytes_max = std.fmt.count("{d}", .{std.math.maxInt(u32)});
+
+/// The longest line the file is written with: a kind's word, an id and two places,
+/// apart by spaces, and its end.
+const line_bytes_max = word_bytes_max + id_bytes_max + 2 * place_bytes_max + "   \n".len;
 
 /// Where a book's own files are, and whether 0.2.0's are settled (`state.adopt_by_name`):
 /// not, its own are never written.
 pub const Files = struct { state_path: [:0]const u8, settled: bool };
 
 pub const NoteStore = union(enum) {
-    /// The Kindle's database, by the book's key, type and GUID.
-    amazon: *const catalog.Entry,
+    /// The device's own, by the book as its notes name it, copied as it opens.
+    device: device_notes.Book,
     /// The file noface keeps beside the book's state, at this path.
     own_file: [:0]const u8,
-    /// Nowhere: writes are switched off (annotation_db.dry_run), and nothing is read.
+    /// Nowhere: writes are switched off (sys/dry_run.zig), and nothing is read.
     off,
     /// The own file is there but couldn't be read (a drive failing a read): the book
     /// opens without notes, and none is saved or removed, as a file written now would
@@ -55,8 +71,8 @@ pub const NoteStore = union(enum) {
         book_files: Files,
     ) !NoteStore {
         assert(book_files.state_path.len > 0);
-        if (annotation_db.dry_run()) return .off;
-        if (!entry.is_epub()) return .{ .amazon = entry };
+        if (dry_run.on()) return .off;
+        if (device_notes.name(entry)) |book| return .{ .device = book };
         // 0.2.0's notes not settled: what a file written now would replace is unknown
         if (!book_files.settled) return .unreadable;
         var buffer: [files.path_bytes_max]u8 = undefined;
@@ -73,7 +89,10 @@ pub const NoteStore = union(enum) {
         kind: notes_model.Kind,
     ) ![]const Note {
         const found: ?[]const Note = switch (store.*) {
-            .amazon => |entry| try annotation_db.read_notes(alloc, entry.key, kind),
+            .device => |*book| device_notes.read(alloc, book, kind) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unavailable => null,
+            },
             .own_file => |path| try read_file(alloc, path, kind),
             .off, .unreadable => &.{},
         };
@@ -84,6 +103,7 @@ pub const NoteStore = union(enum) {
             break :unreadable &.{};
         };
         for (notes) |note| assert(note.id.len > 0); // Both readers keep none without one
+        assert(store.* != .unreadable or notes.len == 0); // Unreadable gives none
         return notes;
     }
 
@@ -94,7 +114,7 @@ pub const NoteStore = union(enum) {
         assert(paragraphs.len > 0); // Parsing refuses a book without any
         const path = switch (store.*) {
             .own_file => |p| p,
-            .amazon, .off, .unreadable => return, // Amazon's numbers aren't ours
+            .device, .off, .unreadable => return, // The device's numbers aren't ours
         };
         if (!book_model.numbered_otherwise_by_0_2(paragraphs)) return; // Read the same
         assert(path[0] == '/');
@@ -128,7 +148,7 @@ pub const NoteStore = union(enum) {
         if (kind == .bookmark) assert(start.short == end.short); // A bookmark is a point
         assert(id.len > 0);
         return switch (store) {
-            .amazon => |entry| put_amazon(entry, kind, id, start, end),
+            .device => |*book| device_notes.put(book, kind, id, start, end),
             .own_file => |path| rewrite(path, id, .{
                 .kind = kind,
                 .start = start.short,
@@ -144,54 +164,21 @@ pub const NoteStore = union(enum) {
         assert(id.len > 0);
         if (store == .own_file) assert(store.own_file[0] == '/'); // Never relative
         return switch (store) {
-            .amazon => |entry| remove_amazon(entry, kind, id),
+            .device => |*book| device_notes.remove(book, kind, id),
             .own_file => |path| rewrite(path, id, null),
             .off => true,
             .unreadable => false,
         };
     }
 
-    /// Asks Amazon to send what was just written: only the database's notes go anywhere.
+    /// Asks the device to send what was just written: only its own notes go anywhere.
     pub fn sync(store: NoteStore) void {
         switch (store) {
-            .amazon => lipc.sync_now(),
+            .device => device_notes.send(),
             .own_file, .off, .unreadable => {},
         }
     }
 };
-
-fn put_amazon(
-    entry: *const catalog.Entry,
-    kind: notes_model.Kind,
-    id: []const u8,
-    start: notes_model.Point,
-    end: notes_model.Point,
-) bool {
-    assert(!entry.is_epub());
-    const book = annotations.name_of(entry);
-    if (!book.is_safe() or !safe.safe_id(id)) return false;
-    var buffer: [1200]u8 = undefined;
-    const sql = annotations.insert_sql(&buffer, .{
-        .kind = kind,
-        .id = id,
-        .book = book,
-        .start = start,
-        .end = end,
-        .now_ms = os.unix_time() * std.time.ms_per_s,
-    }) catch return false;
-    assert(std.mem.endsWith(u8, sql, ";")); // A whole statement
-    return annotation_db.run_annotation_sql(sql);
-}
-
-fn remove_amazon(entry: *const catalog.Entry, kind: notes_model.Kind, id: []const u8) bool {
-    assert(!entry.is_epub());
-    if (!safe.safe_id(id) or !safe.safe_id(entry.key)) return false;
-    var buffer: [900]u8 = undefined;
-    const now_ms = os.unix_time() * std.time.ms_per_s;
-    const sql = annotations.delete_sql(&buffer, kind, id, entry.key, now_ms) catch return false;
-    assert(std.mem.endsWith(u8, sql, ";")); // A whole transaction, through its commit
-    return annotation_db.run_annotation_sql(sql);
-}
 
 /// A note as the file keeps it.
 const Line = struct { kind: notes_model.Kind, start: u32, end: u32 };
@@ -258,7 +245,7 @@ fn rewrite(path: [:0]const u8, id: []const u8, line: ?Line) bool {
     if (others or line != null) out.write(numbering_line);
     if (old) |o| copy_others(&out, o, id);
     if (line) |l| {
-        var text: [64 + safe.id_size_max]u8 = undefined;
+        var text: [line_bytes_max]u8 = undefined;
         const word = l.kind.file_word();
         const format = "{s} {s} {d} {d}\n";
         out.write(std.fmt.bufPrint(&text, format, .{ word, id, l.start, l.end }) catch {
@@ -292,7 +279,7 @@ fn renumber_line(
     const id = words.next() orelse return;
     const start = std.fmt.parseInt(u32, words.next() orelse return, 10) catch return;
     const end = std.fmt.parseInt(u32, words.next() orelse return, 10) catch return;
-    var line: [64 + safe.id_size_max]u8 = undefined;
+    var line: [line_bytes_max]u8 = undefined;
     const now = .{
         kind,
         id,

@@ -13,6 +13,7 @@ const annotations = @import("annotations.zig");
 const lipc = @import("lipc.zig");
 const safe = @import("safe.zig");
 const os = @import("../sys/os.zig");
+const dry_run = @import("../sys/dry_run.zig");
 const book_model = @import("../model/book.zig");
 const catalog = @import("../model/catalog.zig");
 const highlights = @import("../model/highlights.zig");
@@ -91,8 +92,8 @@ pub fn look(entry: *const catalog.Entry, paragraphs: []const book_model.Paragrap
         return .{ .answer = .unknown, .book = null };
     assert(lines.len <= out.len);
     const rows = parse(lines);
-    // Device tests read places but write none (annotation_db.dry_run)
-    var book = if (annotation_db.dry_run()) null else Book.of(annotations.name_of(entry));
+    // Device tests read places but write none (sys/dry_run.zig)
+    var book = if (dry_run.on()) null else Book.of(annotations.name_of(entry));
     if (book) |*b| b.furthest = rows.furthest;
     return .{ .answer = newest(rows, paragraphs), .book = book };
 }
@@ -114,7 +115,7 @@ pub fn start_over(entry: *const catalog.Entry, when_s: u64) bool {
     assert(when_s > 0); // A save's time
     // An EPUB copied over the cable has no key: no place of it is kept outside noface
     if (!safe.safe_id(entry.key)) return true;
-    if (annotation_db.dry_run()) return true; // Device tests write none
+    if (dry_run.on()) return true; // Device tests write none
     var book = Book.of(annotations.name_of(entry)) orelse return false;
     book.furthest = std.math.maxInt(u32); // Never moved back
     var buf: [keep_sql_bytes_max]u8 = undefined;

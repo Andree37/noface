@@ -50,7 +50,7 @@ pub const Search = struct {
     a: *app.App,
     s: *sess.Session,
     /// The reader's last search, written only when Enter searches, so a search left
-    /// some other way (Cancel, a tap above, the Kindle locking) keeps the one before.
+    /// some other way (Cancel, a tap above, the device locking) keeps the one before.
     last: *search.Query,
     /// What's typed in the bar, from the last search on.
     typed: search.Query,

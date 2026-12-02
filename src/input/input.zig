@@ -186,7 +186,7 @@ pub const Touch = struct {
     stashed: ?Action = null,
     locked: bool = false, // Nothing to check on a timer, so sleep until an event
     script: ?*Script = null, // Set in scenario tests: actions to play instead of the panel
-    /// Set in a test run on the Kindle: noface says in its log each time it goes back
+    /// Set in a test run on the device: noface says in its log each time it goes back
     /// to waiting with all it read handled (input/idle.zig), for the device tests.
     says_idle: bool = false,
     /// An action was handed out, or a finger lifted, since noface last said it was

@@ -2,7 +2,7 @@
 //! leaving its caller behind, starting a program with its output in a file, waking
 //! for signals without missing one, and finding processes by name, as busybox's
 //! `killall` and `pidof` do. Linux only, made directly: the launcher runs on the
-//! Kindle alone, and only the pure helpers here are tested on a computer.
+//! device alone, and only the pure helpers here are tested on a computer.
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = std.os.linux;
@@ -14,7 +14,7 @@ const failed = os.failed;
 
 pub const Side = enum { parent, child };
 
-/// The most processes looked at by name: a Kindle runs a couple of hundred.
+/// The most processes looked at by name: a device runs a couple of hundred.
 const processes_max = 4096;
 /// How much of a process's command line is read: its program and first arguments.
 const cmdline_bytes_max = 1024;

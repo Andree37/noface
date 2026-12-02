@@ -31,7 +31,7 @@ const search_sheet = @import("../ui/search_sheet.zig");
 const app = @import("../app.zig");
 const setup = @import("../setup.zig");
 
-/// The most books the library takes: past any Kindle's storage (see index.zig).
+/// The most books the library takes: past any device's storage (see index.zig).
 pub const books_max = index.books_max;
 
 /// What the library takes of the library's region, beside the shared buffers: its
@@ -79,7 +79,7 @@ pub const Download = enum {
 };
 
 /// What tells two readings of the library apart on screen: the build, and how many
-/// books are on the Kindle and coming down.
+/// books are on the device and coming down.
 pub const Shelf = struct { generation: u64, local: u32, downloading: u32 };
 
 /// A library's index open, its arrangement, and its books read back: one block of the
@@ -303,7 +303,7 @@ pub const Library = struct {
         return .{ .id = s.search_slots[i].id.?, .entry = &s.search_entries[i] };
     }
 
-    /// The book to continue, when there is one: always on this Kindle.
+    /// The book to continue, when there is one: always on this device.
     pub fn hero(l: *Library) ?*catalog.Entry {
         const slot = &l.state.hero_slot;
         if (!slot.holds()) return null;
@@ -365,7 +365,7 @@ pub const Library = struct {
         const ix = s.opened() orelse return;
         assert(id < ix.header.count);
         var r = ix.record(id);
-        // Only a book on the Kindle is read or marked
+        // Only a book on the device is read or marked
         assert(r.availability == @backingInt(catalog.Availability.local));
         r.percent = @intCast(@min(progress.percent, 100));
         r.last = progress.last;
@@ -434,7 +434,7 @@ pub const Library = struct {
         return t;
     }
 
-    /// The books on this Kindle, by their ids in the open index (`LocalBooks`), the ids
+    /// The books on this device, by their ids in the open index (`LocalBooks`), the ids
     /// in `alloc`: for the series screens, which list them all. An error when `alloc`
     /// runs out of room.
     pub fn local_books(l: *Library, alloc: std.mem.Allocator) !LocalBooks {
@@ -473,7 +473,7 @@ pub const Library = struct {
     }
 };
 
-/// The books on this Kindle as ids in the library's open index, read from it as they're
+/// The books on this device as ids in the library's open index, read from it as they're
 /// asked for, so nothing of them is copied but their ids: good while the library stays
 /// open, as it does under the screens given them.
 pub const LocalBooks = struct {
@@ -775,7 +775,7 @@ fn test_downloaded(path: [:0]const u8) bool {
     return std.mem.eql(u8, data, test_whole_book);
 }
 
-/// A library read from `root`, as `test_folder` made it, in the regions the Kindle has.
+/// A library read from `root`, as `test_folder` made it, in the regions the device has.
 const TestLibrary = struct {
     region: memory.Region,
     budget: memory.Budget,
@@ -890,7 +890,7 @@ test "a build beats the watchdog only once a beat's interval has passed since it
     const beat_path = try t.data_path(&beat_buffer, "alive");
     t.sources.heartbeat = beat_path;
     // Its clock starts with the build, not at 0: a build quicker than a beat's interval
-    // (every one in the tests) never writes it, so the scenarios leave the Kindle's alone
+    // (every one in the tests) never writes it, so the scenarios leave the device's alone
     var library = try load(t.sources);
     defer library.deinit();
     library.arrange(.listed, .title, .all, "");
@@ -1159,7 +1159,7 @@ test "an EPUB whose place can't be read keeps how far it was through a rebuild" 
     try std.testing.expectEqual(@as(u32, 42), test_percent_of(&library, "Book 0"));
 }
 
-test "a Kindle book whose place can't be read keeps how far it was through a rebuild" {
+test "a listed book whose place can't be read keeps how far it was through a rebuild" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_folder_remove(root);
@@ -1194,7 +1194,7 @@ test "a Kindle book whose place can't be read keeps how far it was through a reb
     try std.testing.expectEqual(@as(u32, 42), test_percent_of(&library, "Dune"));
 }
 
-test "a cloud book hidden from its card is left out, and back for good once on the Kindle" {
+test "a cloud book hidden from its card is left out, and back for good once on the device" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_folder_remove(root);
@@ -1223,7 +1223,7 @@ test "a cloud book hidden from its card is left out, and back for good once on t
     try std.testing.expect(!test_shows_in(&library, .hidden, "Kept"));
     try std.testing.expect(library.hero() == null);
     try std.testing.expect(library.book(0).hidden);
-    // Downloaded again: on the Kindle it shows, and its line is let go of
+    // Downloaded again: on the device it shows, and its line is let go of
     const away_here = "/mnt/us/documents/Away.kfx\tAway\tB\t0\t0\t0\t\t0\t0\tKEYAWAY\tPDOC\tg\n";
     try test_write(catalog_path, kept_cloud ++ away_here);
     library.reload(null);

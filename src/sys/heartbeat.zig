@@ -1,6 +1,6 @@
 //! The heartbeat: noface writes the time to a file in RAM while its loop turns, and the
 //! launcher's watchdog (supervisor.zig) reads it, ending a noface whose beat has gone
-//! stale with the Kindle awake. Both sides' timing and the stamp's format are here, so
+//! stale with the device awake. Both sides' timing and the stamp's format are here, so
 //! a change to one side can't end a healthy noface mid-book.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -14,7 +14,7 @@ const paths = @import("paths.zig");
 pub const path = paths.heartbeat;
 /// How often noface beats. The stamp is whole seconds, so the timing is too.
 pub const every_s = 30;
-/// A beat older than this, with the Kindle awake, means noface is stuck.
+/// A beat older than this, with the device awake, means noface is stuck.
 pub const stale_s = 120;
 
 comptime {

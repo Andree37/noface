@@ -1,4 +1,4 @@
-//! PGM, the plain gray picture format noface's tools and the Kindle's JPEG XR helper
+//! PGM, the plain gray picture format noface's tools and a device's picture helper
 //! speak: "P5", the width and height, the largest value (255: a byte a pixel), each
 //! followed by whitespace, then the pixels, row by row. Written and read here alone.
 const std = @import("std");

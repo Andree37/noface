@@ -135,7 +135,7 @@ pub fn open(accepts: *const fn ([]const u8) bool) OpenError!Mapped {
     if (failed(address)) return error.MmapFailed;
     const map = @as([*]align(4096) u8, @ptrFromInt(address))[0..smem_len];
 
-    // The same arithmetic in u32 as the Kindle's 32-bit usize, which slicing uses
+    // The same arithmetic in u32 as a 32-bit device's usize, which slicing uses
     const start = yoffset * stride;
     const mapped: Mapped = .{
         .fd = fd,

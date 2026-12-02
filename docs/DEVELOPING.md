@@ -10,7 +10,8 @@ noface follows Tiger Style, checked by `zig build check`: see
 Needs [Zig](https://ziglang.org) 0.17.
 
 - `zig build`: the app (`zig-out/bin/noface`), its launcher (`noface-launch`) and the
-  picture helper (`jxr2pgm`), for the Kindle (32-bit ARM, static).
+  picture helper (`jxr2pgm`), for the model the build is laid out for (32-bit ARM,
+  static).
 - `zig build test`: unit tests.
 - `zig build check`: the ownership boundaries below, that every file with tests
   is listed in `src/tests.zig` (a file left out would have its tests never run),
@@ -18,15 +19,15 @@ Needs [Zig](https://ziglang.org) 0.17.
   file and line, short of an exception marked in the code with its reason
   ([TIGER_STYLE.md](TIGER_STYLE.md#how-its-kept)).
 - `zig build scenarios`: scripted runs of the real app (see Tests).
-- `zig build tools`: development tools, also for the Kindle.
-- `zig build layouts`: the whole interface laid out for every other Kindle's screen
-  (`device.Model`: the Basic, the Scribe, a 167 dpi Kindle), built, with the unit
-  tests and the scenarios run on each: a test takes its numbers from the layout,
-  never one Kindle's pixels. Every layout checks as it's built that it fits (nothing
-  overlaps or runs off the screen, every control takes a fingertip), so a build that
-  passes fits that Kindle. Sizes are
+- `zig build tools`: development tools, also for the device.
+- `zig build layouts`: the whole interface laid out for every other model's screen
+  (`device.Model`, a 167 dpi screen among them, and the pretend reader), built, with
+  the unit tests and the scenarios run on each: a test takes its numbers from the
+  layout, never one model's pixels. Every layout checks as it's built that it fits
+  (nothing overlaps or runs off the screen, every control takes a fingertip), so a
+  build that passes fits that model. Sizes are
   points turned into pixels by the screen's density (`src/ui/style.zig`), never pixels.
-  A build is laid out for one Kindle, `-Dlayout=<model>` (the Paperwhite unless
+  A build is laid out for one model, `-Dlayout=<model>` (the Paperwhite unless
   asked), and starts only on that one's screen.
 - `zig build gates`: all of the above at once, as every change passes before it's
   committed. Its exit status is the answer: read that, not what scrolls past.
@@ -35,7 +36,7 @@ Needs [Zig](https://ziglang.org) 0.17.
   everything is rebuilt as it's next needed.
 - `zig build host-tools`: the tools that run on this computer, in `zig-out/bin`: the
   dictionary builder, the snapshot converter and the packer.
-- `zig build package -Dversion=1.2.3`: the release zips, one per shipped Kindle (see
+- `zig build package -Dversion=1.2.3`: the release zips, one per shipped model (see
   Packaging).
 
 Before pushing, run them all; CI does the same (`.github/workflows/ci.yml`).
@@ -110,12 +111,12 @@ time it goes back to waiting with everything it read handled
 last touch's lift, so the next touch is never made before its screen is shown. Each step prints `ok` or `FAIL`; `drawn` steps print what they
 measured, and `shot` steps leave PGM screenshots in `out`.
 
-## Which Kindles
+## Which devices
 
-The Kindles noface supports, and those it's working towards, are listed in
-[DEVICES.md](DEVICES.md), the one list of them. A release carries one zip per Kindle
+The devices noface supports, and those it's working towards, are listed in
+[DEVICES.md](DEVICES.md), the one list of them. A release carries one zip per model
 that's been run through `e2e all` on a real one (build.zig `shipped`); `zig build
-layouts` only shows a layout fits. A Kindle joins `shipped` and DEVICES.md's
+layouts` only shows a layout fits. A model joins `shipped` and DEVICES.md's
 supported table together.
 
 ## The one dependency
@@ -252,15 +253,15 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   `.screen`, `.flash`, `.quick`, `.clock`, `.clean`); the panel driver turns those into
   its waveforms.
 - `src/panels/`: each panel driver: `kindle_hwtcon.zig`, MediaTek's, on every Kindle
-  noface knows.
+  noface knows, and `pretend.zig`, the pretend reader's.
 - `src/input/`: touch input on any device: what touches become (`action.zig`), how a
   screen takes them (`modes.zig`), the thumb zones (`touch.zig`), gestures, and the
   wait (`input.zig`), joined to the device's own event sources.
 - `src/platform/`: the contracts each family's code keeps (`contracts.zig`) and the
   check of them (`conforms.zig`).
 - `src/sys/`: the system: files, processes with timeouts, time. `sys/calls.zig` is the
-  system calls under Linux's names: Linux's own on the Kindle, the C library's on a
-  Mac (`sys/calls_portable.zig`), so everything but the Kindle's screen and touch
+  system calls under Linux's names: Linux's own on a device, the C library's on a
+  Mac (`sys/calls_portable.zig`), so everything but a device's screen and touch
   drivers builds and runs on a computer too.
 - `src/model/`: our data, with no I/O: books, settings, the library, highlights,
   bookmarks, search, the dictionary format, the reading journal, reading stats.
@@ -273,7 +274,7 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   (8 bytes a book) by the comparisons `model/catalog.zig` sorts a list with.
 - `src/base/`: building blocks every folder may use: memory budgets, checks.
 - `src/screens/`: the flow of each screen.
-- `src/testing/`: the pretend Kindle the scenario tests run against.
+- `src/testing/`: the fake devices the scenario tests run against.
   No other folder may import it.
 - Files at the top of `src/`: the App (`app.zig`, what screens share) and what it's
   made of, each owning its part: `display.zig` (the screen, the page cache and the
@@ -282,8 +283,8 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   (hyphenation and dictionaries) and `typefaces.zig` (the reading fonts). These may
   import anything but `screens/` and `testing/`, as screens build on them. The roots
   put a program together and may import anything: `setup.zig` (assembling an App, the
-  same way for the Kindle and the tests), `main.zig` (startup), `scenarios.zig` (the
-  scenario tests, also run on the Kindle as `noface selftest`; the scenarios
+  same way for the device and the tests), `main.zig` (startup), `scenarios.zig` (the
+  scenario tests, also run on the device as `noface selftest`; the scenarios
   themselves are in `scenarios/`, by what they're about, with `harness.zig`, which
   plays them, and `taps.zig`, their touches by name), `core.zig` (what the
   tools share) and `tests.zig` (every unit test). The scenarios stay at the top
@@ -294,6 +295,16 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   `storage` part (`src/kindle/paths.zig` on the Kindle), for the app and its launcher
   alike; a test checks that KPM's `launch.sh` and the startup file name the launcher
   it does. The names of noface's own files in its data folder are in `sys/paths.zig`.
+- `device/<family>/`: what's installed on a device besides the programs, packed from
+  its `family_builds` row. `device/kindle/` holds KPM's `launch.sh` shim, the startup
+  file, and `jxr2pgm`, the picture helper that decodes JPEG XR with the Kindle's own
+  library.
+- `tools/`: development tools, not part of the app. `tools/check/` holds the boundary
+  check, `build_dictionary` builds the dictionaries, `pgm2png` converts snapshots,
+  `package` packs a release, and `fbrec`, `touchsim` and `xtap` record the screen and
+  fake taps, for timing and demos. `e2e` and `panelshot` run on a Kindle and reach
+  its own book list and KFX reader through `core.zig` (`catalog_db`, `kfx`), and
+  `kindles` writes the release's table of the models it carries.
 
 The exact rules are at the top of `tools/check/boundaries.zig`.
 
@@ -475,14 +486,6 @@ page breaks are recorded in `src/testdata/recorded/<model>/`, as below.
    when offered, and give the scenarios that use it their `needs`.
 7. Write it, or `null`, in every family's `family.zig`.
 8. Paste the table the test prints.
-- `device/<family>/`: what's installed on a device besides the programs, packed from
-  its `family_builds` row. `device/kindle/` holds KPM's `launch.sh` shim, the startup
-  file, and `jxr2pgm`, the picture helper that decodes JPEG XR with the Kindle's own
-  library.
-- `tools/`: development tools, not part of the app. `tools/check/` holds the boundary
-  check, `build_dictionary` builds the dictionaries, `pgm2png` converts snapshots,
-  `package` packs a release, and `fbrec`, `touchsim` and `xtap` record the screen and
-  fake taps, for timing and demos.
 
 ## How a screen works
 
@@ -557,11 +560,11 @@ and takes the same time in both, so it's left out.
   where noface logged it (`screens/placed.zig`), so they follow layout.
 - `zig build scenarios`: the scenario tests, which play scripted touches through the
   real app on a screen in memory, a clock it moves itself and the family's fake
-  device, which starts no programs. GitHub runs them on every push; on the Kindle they're part of
+  device, which starts no programs. GitHub runs them on every push; on the device they're part of
   `noface selftest`.
 - The scenarios compare screens with reference images, and where the test book's pages
   break with recorded digests (`breaks.txt`), in `src/testdata/recorded/<model>/`, for
-  every Kindle `zig build layouts` lays out, so a change that moves anything on any of
+  every model `zig build layouts` lays out, so a change that moves anything on any of
   them is seen. The screens are the `Snapshot` list in `src/scenarios/harness.zig`:
   among them a page, the toolbar, Aa's tabs, running, the library, a note's panel and
   a picture shown whole. The last two are of `src/testdata/notes.epub`, a book with a
@@ -571,12 +574,12 @@ and takes the same time in both, so it's left out.
   fake device answers the device's own places for it (`.device.reading_place`), so
   `src/scenarios/kindle/elsewhere.zig` plays the place kept in step with the Kindle and other
   devices, and the card offering another's. When a screen changes on purpose, write
-  new ones for each Kindle (`-Dlayout=<model>`), look at them, and convert them. When
+  new ones for each model (`-Dlayout=<model>`), look at them, and convert them. When
   the page breaks move on purpose, the scenario that compares them prints the new
-  digests for `breaks.txt`. A Kindle added to `device.Model` starts from another's
+  digests for `breaks.txt`. A model added to `device.Model` starts from another's
   folder copied as its own, so it builds; its screens are then written over and its
-  digests put in as printed. Write them on this computer, not on a Kindle: a large
-  screen's images don't fit the Kindle's `/tmp`.
+  digests put in as printed. Write them on this computer, not on a device: a large
+  screen's images don't fit a device's `/tmp`.
 
 ```sh
 zig build -Dlayout=<model> scenarios host-tools   # zig-out/bin/noface-scenarios-host
@@ -595,12 +598,12 @@ it. The build or a test fails if a second place is needed and missed.
 |---|---|---|
 | A switch in Aa | a field in `Settings` (`model/settings.zig`), a line in `saved` there, a line in `switches` (`ui/aa.zig`) | its place on the tab, drawing, taps, saving; the page-break key counts it unless it's in `not_layout` |
 | A tile in the quick panel | a `Hit`, a line in `tiles` (`ui/menu.zig`), its action in `panel_control` (`screens/panel.zig`) | its place, icon, on/off look and label; the compiler wants the action |
-| A value from the Kindle in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/status.zig`) | reading it with the others, the redraw when it changes, the pretend Kindle's answer |
+| A value from the device in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/status.zig`) | reading it with the others, the redraw when it changes, the fake device's answer |
 | A value kept per book | a field in `State` (`sys/state.zig`) | saving and reading it by name; older files read it as its default |
 | A file noface keeps | `sys/paths.zig` | the app and the launcher both use it |
 | A place on the device | its family's `storage` (`kindle/paths.zig`) | the app and the launcher both use it |
 | A tone, corner or the status strip's height | `ui/style.zig` | every screen using it |
 | An item in the reader's ⋮ menu | `screens/reader/more.zig` | |
 | A sheet, card or list | a struct opened with `screen.open` (see above) | its waiting, touches and redraws |
-| An App-wide font size or page margin | `setup.zig` | the Kindle and the tests alike |
+| An App-wide font size or page margin | `setup.zig` | the device and the tests alike |
 

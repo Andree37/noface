@@ -22,7 +22,7 @@ const weight_bits = 8;
 const weight_whole: u32 = 1 << weight_bits;
 const weight_squared: u32 = weight_whole * weight_whole;
 /// The widest view `zoomed` draws: its column tables are this long, wider than any
-/// Kindle's screen (screens/reader/picture.zig checks it against each).
+/// model's screen (screens/reader/picture.zig checks it against each).
 pub const view_width_max = 2048;
 
 comptime {

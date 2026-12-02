@@ -120,7 +120,7 @@ test "capability masks read from the right word" {
     try std.testing.expect(!has_bit(touch, 0));
     const pwr = if (@bitSizeOf(usize) == 32) "100000 0 0 0" else "10000000000000 0";
     try std.testing.expect(has_bit(pwr, evdev.key_power));
-    // A mask longer than sixteen words (a 32-bit Kindle's key mask has 24), a key set
+    // A mask longer than sixteen words (a 32-bit device's key mask has 24), a key set
     // in its first: the power key is still read from its word from the end
     const long = if (@bitSizeOf(usize) == 32)
         "1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100000 0 0 0"

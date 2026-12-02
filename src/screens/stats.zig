@@ -38,7 +38,7 @@ fn summarize(a: *const app.App, library: *books.Library) stats_ui.Summary {
     if (a.user.speed.known()) s.wpm = @intFromFloat(@round(a.user.speed.wpm()));
     // The journal starts the day noface started keeping it, so the year also counts
     // what was known before: books marked read that were last opened this year (the
-    // Kindle's own record), and each book's time read in noface. Whichever is more.
+    // device's own record), and each book's time read in noface. Whichever is more.
     const totals = library.totals(year_start, a.utc_offset);
     s.books = totals.books;
     s.finished = totals.finished;

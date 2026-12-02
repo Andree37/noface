@@ -142,7 +142,7 @@ pub const Cache = struct {
     spare: u32 = 1, // Empty, for the glyphs kept when a segment is emptied
     oldest: u32 = 2, // The next segment to empty
     scratch: *memory.Budget, // On a bump region, emptied before each glyph is drawn
-    /// A typeface with the characters fonts commonly lack (the Kindle's Chinese one),
+    /// A typeface with the characters fonts commonly lack (the device's fallback),
     /// drawn at the same pixel height for a character a font hasn't got; none: such a
     /// character draws as the font's own missing-glyph box.
     fallback: ?truetype.Info = null,

@@ -75,7 +75,7 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const a_word = try word_held(.{}, &.{});
-                // The pretend Kindle starts no programs, so curl never runs
+                // The fake device starts no programs, so curl never runs
                 const r = try play(&.{
                     a_word,         lift,             card_row(2, 0),
                     card_row(1, 0), highlight_button, away_from_word,
@@ -150,8 +150,8 @@ pub const all = [_]Scenario{
                 try expect(brought_back, "Go To didn't bring it back");
                 // Tapped, it's selected: its handles and its Delete bubble
                 const selected_steps = found ++ .{tap(held_at.x, held_at.y)};
-                const kindle: World = .{ .dictionary = true, .snapshot = .highlight };
-                const selected = try play_on(kindle, &selected_steps);
+                const world: World = .{ .dictionary = true, .snapshot = .highlight };
+                const selected = try play_on(world, &selected_steps);
                 try expect(selected.looks_right, "the selected highlight looks different");
                 const bubble = selected.placed[@backingInt(placed.What.delete)] orelse
                     return error.DeleteNotPlaced;

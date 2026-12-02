@@ -50,7 +50,7 @@ fn plain_log(
 
 /// A crash during `noface selftest` must say why, though the scenarios hide the app's
 /// own messages while they run. And it says where, in which build (sys/crash.zig): the
-/// app on the Kindle carries no symbols, so it logs the addresses of the calls that
+/// app on the device carries no symbols, so it logs the addresses of the calls that
 /// led to the crash, which the same build with its symbols kept turns into lines.
 pub const panic = std.debug.FullPanic(struct {
     fn on_panic(msg: []const u8, first: ?usize) noreturn { // usize: Zig's panic handler signature

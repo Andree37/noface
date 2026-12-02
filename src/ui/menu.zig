@@ -23,7 +23,7 @@ const chevron_above_foot = style.space.medium; // The chevron's middle over the 
 const chevron_y = height - chevron_above_foot; // The chevron, which closes the panel
 const edge = style.space.hair; // The line along the panel's foot
 
-/// The header: the Kindle's name and the clock in from the left, the status cluster in
+/// The header: the device's name and the clock in from the left, the status cluster in
 /// from the right, on the name's line.
 const header_inset = style.space.wider;
 const header_baseline = style.space.wider;
@@ -167,7 +167,7 @@ const every_tile = [_]Tile{
         .quiet_while = .wifi_paused,
         .label_quiet = "Off",
     },
-    // Wi-Fi is the Kindle's one wireless switch, airplane mode's other side: on here is
+    // Wi-Fi is the device's one wireless switch, airplane mode's other side: on here is
     // airplane mode off. Its icon's arcs say how good the connection is
     .{
         .hit = .wifi,
@@ -610,7 +610,7 @@ fn draw_tile(comptime offers: Offers, fonts: Fonts, page: Page, i: u32, quick: *
     try draw.clipped(fonts.small, page, x - width / 2, c.y + tile_label_below, label, width);
 }
 
-/// The header, drawn alone over the panel (a warning shown or put away): the Kindle's
+/// The header, drawn alone over the panel (a warning shown or put away): the device's
 /// name, the clock or `notice` under it, and the status, in `header_box`.
 pub fn draw_header(
     fonts: Fonts,

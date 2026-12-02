@@ -743,7 +743,7 @@ fn first_with(sorted: []const Item, key: u32) u32 {
     return @intCast(at);
 }
 
-/// The books on this Kindle, their ids sorted by their state file's key, to find each
+/// The books on this device, their ids sorted by their state file's key, to find each
 /// by halves.
 fn by_state_key(ix: *const index.Index, items: []Item) []Item {
     return sorted_by(ix, items, state.key_for);
@@ -754,7 +754,7 @@ fn has_path(e: catalog.Entry) bool {
     return e.path.len > 0;
 }
 
-/// The books on this Kindle, their ids sorted by `key_of` their path (a key's high half),
+/// The books on this device, their ids sorted by `key_of` their path (a key's high half),
 /// to find each by halves: by the names their files have now, or had before.
 fn sorted_by(ix: *const index.Index, items: []Item, comptime key_of: fn ([]const u8) u64) []Item {
     assert(items.len >= ix.header.count);
@@ -847,7 +847,7 @@ fn set_series(
 /// are; and the files an older noface named by a book's file name (`state.key_by_name`)
 /// are noted, to go to the names its whole path gives (`state.key_for`) once the walk
 /// is over (`rename_key`). Every load looks, so a move cut short goes on at the next.
-/// `complete` is whether the index holds every book on the Kindle.
+/// `complete` is whether the index holds every book on the device.
 pub fn sync_states(
     ix: *const index.Index,
     items: []Item,
@@ -931,7 +931,7 @@ fn order_u64(a: u64, b: u64) std.math.Order {
 }
 
 /// Every book's file-name key (`state.key_by_name`), sorted, each once: of a book on
-/// the Kindle or downloading, which has a path.
+/// the device or downloading, which has a path.
 fn name_keys(alloc: std.mem.Allocator, ix: *const index.Index) ![]const u64 {
     assert(ix.header.count <= index.books_max);
     var keys: std.ArrayList(u64) = .empty;
@@ -946,7 +946,7 @@ fn name_keys(alloc: std.mem.Allocator, ix: *const index.Index) ![]const u64 {
     return once;
 }
 
-/// The books with a path, on the Kindle or downloading, their ids sorted by their
+/// The books with a path, on the device or downloading, their ids sorted by their
 /// file-name key's high half, at `items`' start.
 fn sorted_by_name(ix: *const index.Index, items: []Item) []Item {
     assert(items.len >= ix.header.count);
@@ -979,7 +979,7 @@ fn unique(sorted: []u64) []u64 {
 }
 
 /// The files named by file-name key `key` given to the books of that name: each on the
-/// Kindle gets a copy of each kind, never over one it has, its place merged; a cover or
+/// device gets a copy of each kind, never over one it has, its place merged; a cover or
 /// page breaks, made again anyway, just go. The old files go once every book of that
 /// name is here, from an index that's `complete`: till then, one downloading or not yet
 /// listed finds them. Its place last, so while it's there, so is the key.
@@ -1023,7 +1023,7 @@ fn rename_key(
 }
 
 /// `from` (of `kind`, named by file-name key `key`) copied to each book of that name on
-/// the Kindle that hasn't one, a place merged into the book's record as it lands.
+/// the device that hasn't one, a place merged into the book's record as it lands.
 fn copy_to_twins(
     ix: *const index.Index,
     state_dir: []const u8,

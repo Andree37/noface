@@ -11,7 +11,7 @@ const process = @import("process.zig");
 const depth_max: u32 = file.path_bytes_max / 2;
 
 /// The most folders looked at in one walk (each listing at most `calls.each_entry`'s
-/// names): a Kindle holds far fewer. A walk that reaches it stops there, and says so.
+/// names): a device holds far fewer. A walk that reaches it stops there, and says so.
 const steps_max: u32 = 1 << 24;
 
 /// What a walk found, and whether it stopped short of the end: a folder that couldn't

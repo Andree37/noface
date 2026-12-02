@@ -222,7 +222,7 @@ fn place_in(paragraphs: []const book_model.Paragraph, text_para: u32, byte: u32)
 }
 
 /// Where the page a book opens at comes from: the first page laid out on a first open
-/// (laid out from the reader's place), stock's percent when the Kindle's own reader
+/// (laid out from the reader's place), stock's percent when the device's own reader
 /// was on the book last, else the saved place.
 const StartFrom = enum { first_laid_out, device_percent, saved_place };
 
@@ -290,7 +290,7 @@ fn start_page(
 
 /// What the reader counts and keeps with the book: words before each paragraph, for
 /// time left, the book's own speed and the words read as saved with its place, and the
-/// highlights and bookmarks, from the Kindle's database or, for a book Amazon doesn't
+/// highlights and bookmarks, from the device's notes or, for a book the device doesn't
 /// sync, from noface's own notes.
 pub fn read_notes(
     a: *app.App,

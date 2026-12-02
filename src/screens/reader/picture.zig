@@ -20,7 +20,7 @@ const input_modes = @import("../../input/modes.zig");
 const os = @import("../../sys/os.zig");
 
 comptime {
-    // A picture fills the screen at most: on every Kindle, as wide as the view can be
+    // A picture fills the screen at most: on every model, as wide as the view can be
     for (std.enums.values(device.Model)) |model| {
         assert(device.screen(model).width_px <= image.view_width_max);
     }
@@ -55,7 +55,7 @@ const double_tap_us = 300 * std.time.us_per_ms;
 const double_tap_reach = style.space.tall;
 
 comptime {
-    // A picture worth decoding fits a 32-bit size, as the Kindle's usize is
+    // A picture worth decoding fits a 32-bit size, as a 32-bit device's usize is
     assert(pixels_max <= std.math.maxInt(u32));
     // The page underneath and the largest picture fit what the viewer may take
     assert(style.screen_width * style.screen_height + pixels_max < viewer_bytes_max);
@@ -70,7 +70,7 @@ comptime {
     assert(double_tap_reach > 0);
 }
 
-/// Whether a picture's size is worth decoding. In 64 bits: on the Kindle a usize is
+/// Whether a picture's size is worth decoding. In 64 bits: on a 32-bit device a usize is
 /// 32, and a corrupt header's 70000 x 70000 would overflow it.
 fn decodable(width: u64, height: u64) bool {
     const ok = width > 0 and height > 0 and width * height <= pixels_max;
@@ -393,7 +393,7 @@ pub const Viewer = struct {
         const a = viewer.a;
         const v = &viewer.v;
         assert(viewer.phase == .idle);
-        // A thumb resting where the Kindle is held isn't a tap
+        // A thumb resting where the device is held isn't a tap
         if (touch_zones.is_grip(t.x, t.y, a.input.panel.width, a.input.panel.height)) return .stay;
         a.input.begin_drag();
         viewer.phase = .{ .following = .{ .first = t, .follow = .{

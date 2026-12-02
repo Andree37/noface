@@ -195,7 +195,7 @@ const search_reach = style.space.wide;
 // The round stats button, beside search, their taps just short of meeting
 const stats_cx = search_cx + 2 * search_reach + style.space.hair;
 /// The round sort button, at the right margin: its arrows alone, the order it gives
-/// named as it changes (screens/library.zig), so the row fits the narrowest Kindle.
+/// named as it changes (screens/library.zig), so the row fits the narrowest screen.
 const sort_cx = screen_width - margin - button_height / 2;
 
 comptime {

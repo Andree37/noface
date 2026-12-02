@@ -23,7 +23,7 @@ pub const Action = union(enum) {
     charger, // A charger came or went: the status bar's bolt follows
     lock,
     unlock,
-    computer, // Plugged into a computer for file transfer: the Kindle's own screens take over
+    computer, // Plugged into a computer for file transfer: the device's own screens take over
     stop,
 };
 

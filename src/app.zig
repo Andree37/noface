@@ -109,8 +109,8 @@ pub const App = struct {
 
     /// Lets go of everything the App holds for its whole life: the buffers
     /// `setup.assemble` made, the hyphenation and pictures in `alloc`, and the font and
-    /// dictionary files mapped. On the Kindle noface exits instead; the scenarios
-    /// assemble an App for each, in turn, on the Kindle's own budget, so each gives
+    /// dictionary files mapped. On the device noface exits instead; the scenarios
+    /// assemble an App for each, in turn, on the device's own budget, so each gives
     /// all of it back for the next. Its book and library are closed by then.
     pub fn release(a: *App) void {
         assert(a.regions.book.empty()); // The book let go of its own first
@@ -122,7 +122,7 @@ pub const App = struct {
         a.* = undefined;
     }
 
-    /// The typefaces on offer: the Kindle's, then the reader's own.
+    /// The typefaces on offer: the device's, then the reader's own.
     pub fn families(a: *const App) settings_model.Families {
         return a.typefaces.offered.families;
     }

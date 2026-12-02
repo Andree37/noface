@@ -1,5 +1,5 @@
 //! Putting an App together: its fonts at their sizes, its screen buffers, the files
-//! it keeps in the data folder, and the page layout's margins. The Kindle (main.zig)
+//! it keeps in the data folder, and the page layout's margins. The device (main.zig)
 //! and the scenario tests (scenarios.zig) both start here, so a size or margin changed
 //! here changes in both.
 const std = @import("std");
@@ -100,7 +100,7 @@ pub const app_pictures = picture_cache.Pictures.slots;
 /// pictures and covers. About 1 MB measured on the Paperwhite before a dictionary is
 /// opened; the rest is room left for those, not measured.
 const app_rest: u32 = 16 << 20;
-/// The app's region on the Paperwhite, measured there: no Kindle's is smaller.
+/// The app's region on the Paperwhite, measured there: no model's is smaller.
 const app_floor: u32 = 64 << 20;
 /// The library's own screen, drawn into before it's shown (screens/library.zig).
 const library_screen: u32 = screen_bytes;
@@ -154,7 +154,7 @@ comptime {
 }
 
 /// The regions an App reads in, reserved by the first `assemble` and kept for good:
-/// the Kindle assembles one App, and the scenario tests one per scenario, in turn, each
+/// the device assembles one App, and the scenario tests one per scenario, in turn, each
 /// reading in the same regions.
 var reading: Regions = undefined;
 var reading_reserved = false;
@@ -203,8 +203,8 @@ fn reserve_reading() !*Regions {
 }
 
 /// The decoders' region and budget, reserved by the first call and kept for good: the
-/// Kindle and the scenario tests decode in the same region, so a
-/// picture or font with no room shows off the Kindle too.
+/// device and the scenario tests decode in the same region, so a
+/// picture or font with no room shows off the device too.
 var decoders_region: memory.Region = undefined;
 var decoders_budget: memory.Budget = undefined;
 var decoders_reserved = false;
@@ -227,7 +227,7 @@ pub fn decoders() !*memory.Budget {
 }
 
 /// The glyph cache and its regions, made by the first call and kept for good, as the
-/// decoders' are: the Kindle and the scenario tests draw through the
+/// decoders' are: the device and the scenario tests draw through the
 /// same one.
 var glyphs: glyph_cache.Reserved = undefined;
 var glyphs_reserved = false;

@@ -315,7 +315,7 @@ pub const Session = struct {
         return s.clock.seconds_total(now_us());
     }
 
-    /// Stops the reading clock while something covers the page, or the Kindle sleeps.
+    /// Stops the reading clock while something covers the page, or the device sleeps.
     pub fn pause_clock(s: *Session) void {
         assert(s.current < s.pages.len);
         s.clock.stop(now_us());
@@ -476,7 +476,7 @@ pub const Session = struct {
             const t = line_of(&line, "{s} left in chapter", .{minutes});
             try a.footer.draw(page, margin, y, t);
         };
-        // Like the Kindle, say so while the speed is still being learned rather than guess.
+        // Like a stock reader, say so while the speed is still being learned rather than guess.
         var t: []const u8 = "Learning reading speed";
         if (left.book) |m| {
             const minutes = stats.format_minutes(&minutes_buffer, m);

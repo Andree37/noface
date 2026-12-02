@@ -103,7 +103,7 @@ pub fn entries(alloc: std.mem.Allocator, data: []const u8) ![]Entry {
 /// can differ from the central directory's. Null when they don't lie in the archive.
 fn entries_stored(data: []const u8, local: u32, compressed: u32) ?[]const u8 {
     assert(data.len <= archive_size_max);
-    // In 64 bits: `local` comes from the file, and on the Kindle's 32-bit CPU an offset
+    // In 64 bits: `local` comes from the file, and on a 32-bit device an offset
     // near 4 GB plus the header would overflow
     if (@as(u64, local) + local_header_size > data.len) return null;
     const header = data[local..];

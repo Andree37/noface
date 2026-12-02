@@ -258,15 +258,15 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const stats_button = tap_on(library_ui.place(.stats));
                 const hero = tap_in(library_ui.hero_rect(width));
-                const kindle: World = .{ .library = true, .read_before = .{} };
+                const world: World = .{ .library = true, .read_before = .{} };
                 // The second tap touched as the first closed them, before the library
                 // was back: meant for the stats, it opens nothing
-                const twice = try play_on(kindle, &.{
+                const twice = try play_on(world, &.{
                     stats_button, page_middle, .{ .act_queued = hero.act }, wait(2_000),
                 });
                 try expect(!twice.opened[0], "a tap meant for the stats opened the book");
                 // Once the library is back, the same tap opens the book
-                const after = try play_on(kindle, &.{
+                const after = try play_on(world, &.{
                     stats_button, page_middle, hero, wait(2_000),
                 });
                 try expect(after.opened[0], "the book didn't open from the library");

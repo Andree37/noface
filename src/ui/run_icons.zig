@@ -10,7 +10,7 @@ const Page = @import("../gfx/page.zig").Page;
 const style = @import("style.zig");
 
 /// Sizes in points, turned into the screen's pixels by its density as every other size
-/// is (style.zig), so the icons match their words on any Kindle.
+/// is (style.zig), so the icons match their words on any device.
 pub const dial_radius_px = style.pt(5.25);
 const ring_px = style.stroke;
 const sweep_px = style.pt(1.75); // How thick the ring is where it has swept

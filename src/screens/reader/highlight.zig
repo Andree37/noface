@@ -262,7 +262,7 @@ fn drag_selection(
     return screen.open(&sel.drag, &sel.ending);
 }
 
-/// Where the selection stopped; null when it was cut short, by the Kindle locking
+/// Where the selection stopped; null when it was cut short, by the device locking
 /// say, and isn't one.
 fn drag_selection_ended(sel: *Selecting) !?u32 {
     if (!try drag.ended(&sel.drag, sel.ending.?)) return null;

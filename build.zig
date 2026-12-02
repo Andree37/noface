@@ -128,7 +128,7 @@ fn family_build(model: Layout) Build {
     return row;
 }
 
-/// The app, built once with its symbols and lines, and stripped of them for the Kindle:
+/// The app, built once with its symbols and lines, and stripped of them for the device:
 /// the same code at the same addresses, so the addresses a crash logs (main.zig
 /// `panic`) are read in `symbols` (docs/DEVELOPING.md).
 const Noface = struct { app: std.Build.LazyPath, symbols: std.Build.LazyPath };
@@ -169,18 +169,18 @@ pub fn build(b: *std.Build) void {
     build_gates(b, &gates);
 }
 
-/// The Kindle the interface is laid out for (src/model/device.zig `target`), set once
+/// The model the interface is laid out for (src/model/device.zig `target`), set once
 /// from `-Dlayout` as the build starts: the Paperwhite noface runs on, unless asked.
 const default_layout: Layout = .paperwhite_12;
 var layout_model: []const u8 = @tagName(default_layout);
 
-/// Every Kindle noface knows, the app's own declaration of them (src/model/models.zig):
+/// Every model noface knows, the app's own declaration of them (src/model/models.zig):
 /// `zig build layouts` lays the interface out for each but the one built.
 const Layout = models.Model;
 const all_layouts = std.meta.fieldNames(Layout);
 
-/// The Kindles a release carries a zip for: each only once `e2e all` has passed on a
-/// real one (docs/DEVELOPING.md, "Which Kindles"). A layout that merely builds
+/// The models a release carries a zip for: each only once `e2e all` has passed on a
+/// real one (docs/DEVELOPING.md, "Which devices"). A layout that merely builds
 /// (`zig build layouts`) isn't shipped.
 const shipped = [_]Layout{.paperwhite_12};
 
@@ -206,7 +206,7 @@ const unicode_fields = [_][]const u8{
 };
 
 /// Gives `module`, rooted in src/, what src/ imports by name: the layout option
-/// src/model/device.zig reads (which Kindle's screen the interface is laid out for),
+/// src/model/device.zig reads (which model's screen the interface is laid out for),
 /// and uucode, Unicode's tables, built for the module's target.
 fn src_imports(b: *std.Build, module: *std.Build.Module, model: []const u8) void {
     assert(model.len > 0);
@@ -223,13 +223,13 @@ fn src_imports(b: *std.Build, module: *std.Build.Module, model: []const u8) void
     assert(module.import_table.get("uucode") != null);
 }
 
-/// `zig build layouts`: the whole interface laid out for every other Kindle's screen,
+/// `zig build layouts`: the whole interface laid out for every other model's screen,
 /// built with its launcher, with the unit tests and the scenarios run on each (where
-/// this computer runs scenarios), so none holds only on the Kindle built for.
+/// this computer runs scenarios), so none holds only on the model built for.
 /// Every layout checks itself as it's built (nothing overlaps,
 /// nothing runs off the screen, every control takes a fingertip, every named place is
 /// a tap on its control: screens/places.zig), so a build that passes is a layout
-/// that fits that Kindle.
+/// that fits that model.
 fn build_layouts(b: *std.Build) *std.Build.Step {
     assert(all_layouts.len > 1);
     const layouts_step = b.step("layouts", "Lay out and test for every other model's screen");
@@ -347,7 +347,7 @@ fn noface_for(
     return .{ .app = stripped, .symbols = noface.getEmittedBin() };
 }
 
-/// The launcher, for `model`: starts the app and always puts the Kindle's own screens
+/// The launcher, for `model`: starts the app and always puts the device's own screens
 /// back. Small, and apart from the app, so nothing the app does can take it down.
 fn launcher_for(
     b: *std.Build,
@@ -405,7 +405,7 @@ fn build_host_tools(b: *std.Build, host: *const HostTools) *std.Build.Step {
 
 /// The tools that run on this computer, each compiled once with src/ to hand as `core`,
 /// itself made once: the dictionary builder folds words as the app's search does, and
-/// the release's table names the Kindles (the same on any layout, so the one built).
+/// the release's table names the models (the same on any layout, so the one built).
 const HostTools = struct {
     tools: [host_tool_names.len]*std.Build.Step.Compile,
 
@@ -442,11 +442,11 @@ const HostTools = struct {
 };
 
 /// `zig build package -Dversion=1.2.3`: everything built, then packed for each shipped
-/// Kindle as zig-out/noface-1.2.3-<model>.zip (see tools/package.zig), the zips a
+/// model as zig-out/noface-1.2.3-<model>.zip (see tools/package.zig), the zips a
 /// release carries, with zig-out/KINDLES.md, the table of them its notes open with
 /// (tools/kindles.zig), and zig-out/noface-1.2.3-<model>-symbols: the same app with its
 /// symbols and lines kept, to read a crash's addresses in (docs/DEVELOPING.md). The app
-/// and launcher are laid out for each Kindle, always with runtime safety checks (Zig's
+/// and launcher are laid out for each model, always with runtime safety checks (Zig's
 /// cache reuses what `zig build` made alike).
 fn build_package(b: *std.Build, host: *const HostTools) void {
     // The version is build.zig.zon's: a release's tag, passed here, must say the same,
@@ -461,7 +461,7 @@ fn build_package(b: *std.Build, host: *const HostTools) void {
     }
     const package_step = b.step(
         "package",
-        "Pack the app as zig-out/noface-<version>-<model>.zip for each shipped Kindle",
+        "Pack the app as zig-out/noface-<version>-<model>.zip for each shipped model",
     );
     const table = b.addRunArtifact(host.tool("kindles"));
     const table_file = table.addOutputFileArg("KINDLES.md");
@@ -570,7 +570,7 @@ fn build_checks(b: *std.Build) *std.Build.Step {
         .check = true,
     });
     check_step.dependOn(&fmt.step);
-    // The tests compile for CI's Linux and the Kindle's too, not only this computer:
+    // The tests compile for CI's Linux and the device's too, not only this computer:
     // code only Linux builds (system calls by architecture) is checked before a push
     const linux_targets = [_]std.Target.Query{
         .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
@@ -585,7 +585,7 @@ fn build_checks(b: *std.Build) *std.Build.Step {
 
 /// Development tools, kept out of the app. Built with `zig build tools`.
 fn build_tools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step {
-    assert(target.result.cpu.arch == .arm); // For the Kindle, like the app
+    assert(target.result.cpu.arch == .arm); // For the device, like the app
     assert(tool_names.len > 0);
     const core = b.createModule(.{
         .root_source_file = b.path("src/core.zig"),
@@ -614,10 +614,10 @@ fn build_tools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step 
 }
 
 /// Scenario tests: the real app played by script on a screen in memory.
-/// `zig build scenarios` builds the Kindle copy (zig-out/bin/noface-scenarios) and,
+/// `zig build scenarios` builds the device's copy (zig-out/bin/noface-scenarios) and,
 /// on a Linux or Mac computer, builds and runs one there too.
 fn build_scenarios(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step {
-    assert(target.result.cpu.arch == .arm); // The Kindle copy
+    assert(target.result.cpu.arch == .arm); // The device's copy
     const scenarios_step = b.step(
         "scenarios",
         "Build the scenario tests, and run them on a Linux host",
@@ -625,7 +625,7 @@ fn build_scenarios(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.S
     const kindle_scenarios = scenario_exe(b, target, "noface-scenarios", layout_model);
     scenarios_step.dependOn(&b.addInstallArtifact(kindle_scenarios, .{}).step);
     // On Linux as 32-bit x86, which a 64-bit Linux runs as is: noface makes Linux's own
-    // system calls there, written for the Kindle's 32-bit ARM, and this matches it. On a
+    // system calls there, written for the devices' 32-bit ARM, and this matches it. On a
     // Mac natively: its system calls go through the C library
     assert(target.result.ptrBitWidth() == 32);
     if (host_scenarios(b, "noface-scenarios-host", layout_model)) |run| {
@@ -653,7 +653,7 @@ fn build_tests(b: *std.Build, host: *const HostTools) *std.Build.Step {
         const tool_tests = b.addTest(.{ .root_module = tool.root_module });
         test_step.dependOn(&b.addRunArtifact(tool_tests).step);
     }
-    // The Kindle's tools, built for this computer to run their own tests: only what a
+    // The device tools, built for this computer to run their own tests: only what a
     // test reaches is compiled, so their device code needn't build here
     const core = b.createModule(.{
         .root_source_file = b.path("src/core.zig"),
@@ -684,7 +684,7 @@ fn unit_tests(
 ) *std.Build.Step.Compile {
     assert(model.len > 0);
     const tests = b.addTest(.{
-        // Named for the Kindle it's laid out for, so a failure says which
+        // Named for the model it's laid out for, so a failure says which
         .name = b.fmt("test-{s}", .{model}),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/tests.zig"),
@@ -731,7 +731,7 @@ fn scenario_exe(
 }
 
 /// The scenarios laid out for `model`, run on this computer, where it can run them:
-/// natively on a Mac, as 32-bit x86 on a 64-bit Linux, as a Kindle's system calls
+/// natively on a Mac, as 32-bit x86 on a 64-bit Linux, as a device's system calls
 /// need. Null on any other computer.
 fn host_scenarios(b: *std.Build, name: []const u8, model: []const u8) ?*std.Build.Step.Run {
     assert(name.len > 0);

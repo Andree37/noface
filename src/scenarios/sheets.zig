@@ -184,16 +184,16 @@ pub const all = [_]Scenario{
         .name = "with more typefaces than the Aa grid has cells, its last cell turns it to " ++
             "the next page, whose typefaces are chosen and saved like the first's",
         .run = struct {
-            const own = 10; // With the Kindle's four, more than two pages of five
+            const own = 10; // With the device's own, more than a page
             fn run() !void {
                 const families = comptime offered_families();
                 const per_page = aa.families_per_page(families);
                 // The grid's last cell turns the page; the next page's first is chosen
                 const pager = tap_on(aa.family_place(families, per_page));
                 const first_of_next = tap_on(aa.family_place(families, 0));
-                const kindle: World = .{ .own_typefaces = own };
+                const world: World = .{ .own_typefaces = own };
                 const aa_sheet = [_]Step{ top, text_settings_button };
-                const r = try play_on(kindle, &(aa_sheet ++ .{ pager, first_of_next }));
+                const r = try play_on(world, &(aa_sheet ++ .{ pager, first_of_next }));
                 const expected = families.names[per_page];
                 try expect(std.mem.eql(u8, r.settings.font.name(), expected), "not chosen");
                 try expect(std.mem.eql(u8, r.saved_settings.font.name(), expected), "not saved");

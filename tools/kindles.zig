@@ -1,4 +1,4 @@
-//! Writes the table a release's notes open with: each Kindle it carries a zip for, the
+//! Writes the table a release's notes open with: each model it carries a zip for, the
 //! zip's name, and that it was tested on a real one, as build.zig ships only those
 //! that were (`shipped`).
 //!
@@ -9,7 +9,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const device = @import("core").device;
 
-/// The most Kindles one release carries: every one noface knows.
+/// The most models one release carries: every one noface knows.
 const models_max = std.meta.fieldNames(device.Model).len;
 
 pub fn main(init: std.process.Init) !void {

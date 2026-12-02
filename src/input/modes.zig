@@ -26,7 +26,7 @@ pub const Modes = struct {
 
 /// Everything about taking input that a screen sets for itself while it's open:
 /// how touches are taken, how often it ticks (null: never), a control exempt from the
-/// grip zones, and whether the Kindle is asleep under it (the lock screen).
+/// grip zones, and whether the device is asleep under it (the lock screen).
 pub const Scope = struct {
     modes: Modes,
     tick_us: ?u64,

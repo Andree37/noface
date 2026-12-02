@@ -32,7 +32,7 @@ pub fn map(path: [*:0]const u8) MapError![]const u8 {
     defer _ = linux.close(@intCast(fd)); // Ignored: the mapping outlives it
     var end: linux.off_t = 0;
     if (failed(linux.llseek(@intCast(fd), 0, &end, linux.SEEK.END))) return error.SeekFailed;
-    // A file larger than the address space (4 GB on the Kindle) can't be mapped whole
+    // A file larger than the address space (4 GB on a 32-bit device) can't be mapped whole
     // usize: mmap's length is the address space's size
     const size = std.math.cast(usize, end) orelse return error.MmapFailed;
     if (size == 0) return error.EmptyFile;

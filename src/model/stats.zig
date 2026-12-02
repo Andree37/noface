@@ -308,7 +308,7 @@ test "minutes at a pace are rounded up, and exact ones stay exact" {
 /// Japanese, which put no spaces between words (`unicode.is_word_by_itself`). Whole
 /// books are counted when opened, so ASCII goes 32 bytes at a time.
 pub fn count_words(text: []const u8) u64 {
-    // A paragraph's text, on a 32-bit Kindle: its length fits.
+    // A paragraph's text, on a 32-bit device: its length fits.
     assert(text.len <= std.math.maxInt(u32));
     var count: Count = .{};
     var i: u32 = 0;
@@ -456,7 +456,7 @@ pub fn reading_time(buf: *Minutes, seconds: u64) ?[]const u8 {
 const earliest_plausible = 1_000_000_000;
 
 /// After 2001 and not more than a day ahead of `now` (a clock set back): a time the
-/// Kindle's clock could really have had, when a reading or a battery sample was taken.
+/// device's clock could really have had, when a reading or a battery sample was taken.
 pub fn plausible(time: u64, now: u64) bool {
     return time >= earliest_plausible and time <= now +| std.time.s_per_day;
 }

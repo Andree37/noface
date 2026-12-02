@@ -70,7 +70,7 @@ pub const Run = struct {
     /// Where what's on screen is in the book: the phrase's start, or past the last
     /// phrase at the book's end. The reader's place follows it.
     place: ?book_model.Pos = null,
-    /// The Kindle held awake, as running last asked (platform.power.hold_awake).
+    /// The device held awake, as running last asked (platform.power.hold_awake).
     awake: bool = false,
 
     /// The pace just moved, shown as the dial's arrow.
@@ -99,7 +99,7 @@ pub const Run = struct {
         return .{ .started_us = now };
     }
 
-    /// Running off: the Kindle free to sleep, the session learning the reader's speed
+    /// Running off: the device free to sleep, the session learning the reader's speed
     /// again, and the pace saved.
     pub fn end(run: *Run, a: *app.App, s: *sess.Session) void {
         assert(!s.learns_speed); // Stopped as running began
@@ -263,7 +263,7 @@ pub const Run = struct {
         return true;
     }
 
-    /// The Kindle kept awake while the phrases go on by themselves, and let sleep when
+    /// The device kept awake while the phrases go on by themselves, and let sleep when
     /// they stop: paused, or at the book's end. Asked only when that changes, as each
     /// ask starts a program.
     pub fn sync_awake(run: *Run) void {
@@ -274,7 +274,7 @@ pub const Run = struct {
         assert(run.awake == !run.stopped());
     }
 
-    /// Let go of: the Kindle free to sleep again.
+    /// Let go of: the device free to sleep again.
     pub fn release_awake(run: *Run) void {
         if (run.awake) platform.power.hold_awake(false);
         run.awake = false;

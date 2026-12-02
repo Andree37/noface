@@ -18,6 +18,10 @@
 -- run
 -- run
 -- run
+## while reading on, the time left only falls, however unevenly the pages are read, the book's own speed learned on the way
+-- run
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
 ## common actions on a page run and leave the place alone
 -- run
 -- run
@@ -130,6 +134,7 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 ## a book opens from the library, and Home goes back
 -- run
 ## a book's place keeps the words left from it, fewer the further in, and the library shows the time they take unless time left is off
+-- run
 -- run
 -- run
 -- run

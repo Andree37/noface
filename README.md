@@ -54,8 +54,8 @@ software: you can go back to it from noface's panel at any time.
   The battery shows an estimate of how long the charge will last at the rate you read.
 - The book you're reading shows how much time it has left on the home screen. Each
   book learns your speed in it from the pages you read for the first time, and the
-  estimate settles as you read on. Until a book has learned your speed, your speed
-  across all your books is used.
+  estimate settles as you read on, only ever going down while you read. Until a book
+  has learned your speed, it says it's still learning.
 - Your place is kept in step with your other devices, both ways, and noface opens
   where the device's own reader left off. Read further on your phone, and the library
   shows how far you got, and noface offers to go there when you open the book.

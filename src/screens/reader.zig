@@ -217,6 +217,7 @@ fn open_book(r: *Reader) !void {
     };
     try book_open.read_notes(a, r.alloc, entry, own_files, r.s);
     r.s.opened_at(opened.start, opened.at_top);
+    r.s.begin_sitting();
     r.lang = parsed.lang;
     r.start = opened.start;
     r.last_place = opened.start;
@@ -480,6 +481,7 @@ pub const Reader = struct {
         assert(!r.a.input.panel.locked);
         r.a.note_battery(); // What sleeping cost
         r.status_stale = true; // Hours may have passed: read once the toolbar shows
+        r.s.begin_sitting(); // What was learned before sleeping goes into the time left
         // The page's clock came back with it (`lock.Options.page_clock`)
         if (r.view != .page) try r.show_status();
         assert(r.since_save == 0);

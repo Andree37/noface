@@ -34,6 +34,11 @@ pub const State = struct {
     speed_pages: u32 = 0,
     speed_words: u64 = 0,
     speed_ms: u64 = 0,
+    /// How the speeds of those pages spread (model/stats.zig `Spread`): the pages, and
+    /// the sum and sum of squares of their whole words a minute.
+    speed_spread_pages: u32 = 0,
+    speed_spread_sum: u64 = 0,
+    speed_spread_squares: u64 = 0,
     /// The spans of the book's words already read (model/stats.zig `ReadSpans`): each
     /// span's first word and the word after its last, by words from the book's start;
     /// unused ones 0 0.

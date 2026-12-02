@@ -134,6 +134,24 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "while reading on, the time left only falls, however unevenly the pages " ++
+            "are read, the book's own speed learned on the way",
+        .run = struct {
+            // Pages quick and slow in turn, each looking like reading whatever a page of
+            // the layout holds: 45 s and 2 min keep the largest screen's words under the
+            // fastest speed counted, and the smallest's over the slowest
+            fn run() !void {
+                const quick = [_]Step{ wait(45_000), forward };
+                const slow = [_]Step{ wait(120_000), forward };
+                const turns = quick ++ slow;
+                const uneven = turns ++ turns ++ turns ++ turns ++ turns ++ turns;
+                const r = try play(&uneven);
+                try expect(r.saved.speed_pages >= 8, "the pages didn't teach the speed");
+                try expect(!r.time_left_rose, "the time left rose while reading on");
+            }
+        }.run,
+    },
+    .{
         .name = "common actions on a page run and leave the place alone",
         .run = struct {
             fn run() !void {

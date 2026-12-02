@@ -557,7 +557,7 @@ fn draw_hero(
     fonts: Fonts,
     page: Page,
     e: *catalog.Entry,
-    minutes_left: ?u64,
+    time_left: catalog.TimeLeft,
     now: Moment,
 ) !void {
     if (pool.hero_cover(e.thumbnail)) |c| {
@@ -602,7 +602,7 @@ fn draw_hero(
 
     progress_bar(page, left_px, bar_y, @intFromFloat(avail), e.percent, hero_text.bar_thick);
     var label: [progress_label_bytes_max]u8 = undefined;
-    const pct = progress_label(&label, e.percent, minutes_left);
+    const pct = progress_label(&label, e.percent, time_left);
     const pct_y: i32 = @intCast(bar_y + hero_text.percent_drop);
     try draw.clipped(fonts.caption, page, left, pct_y, pct, avail);
     fonts.caption.fade(page, left_px, pct_y, @intFromFloat(avail), style.faded);
@@ -611,12 +611,18 @@ fn draw_hero(
 /// The longest progress label: 100%, and the most minutes a u64 holds.
 const progress_label_bytes_max = 47;
 
-/// Under the hero's bar: "62% read", and how long is left when known, as the reader's
-/// footer says it ("62% read  ·  3 h 20 min left").
-fn progress_label(buf: *[progress_label_bytes_max]u8, percent: u32, minutes_left: ?u64) []const u8 {
+/// Under the hero's bar: "62% read", and how long is left, as the reader's footer says
+/// it ("62% read  ·  3 h 20 min left"), or that the book's speed is still being learned.
+fn progress_label(
+    buf: *[progress_label_bytes_max]u8,
+    percent: u32,
+    time_left: catalog.TimeLeft,
+) []const u8 {
     assert(percent <= 100);
-    const minutes = minutes_left orelse {
-        return line_of(buf, "{d}% read", .{percent});
+    const minutes = switch (time_left) {
+        .none => return line_of(buf, "{d}% read", .{percent}),
+        .learning => return line_of(buf, "{d}% read  \u{b7}  Learning reading speed", .{percent}),
+        .minutes => |m| m,
     };
     var time_buf: stats.Minutes = undefined;
     const time = stats.format_minutes(&time_buf, minutes);
@@ -626,11 +632,13 @@ fn progress_label(buf: *[progress_label_bytes_max]u8, percent: u32, minutes_left
 
 test "the hero's progress says how long is left once it's known" {
     var buf: [progress_label_bytes_max]u8 = undefined;
-    try std.testing.expectEqualStrings("62% read", progress_label(&buf, 62, null));
-    const both = progress_label(&buf, 62, 200);
+    try std.testing.expectEqualStrings("62% read", progress_label(&buf, 62, .none));
+    const learning = progress_label(&buf, 62, .learning);
+    try std.testing.expectEqualStrings("62% read  \u{b7}  Learning reading speed", learning);
+    const both = progress_label(&buf, 62, .{ .minutes = 200 });
     try std.testing.expectEqualStrings("62% read  \u{b7}  3 h 20 min left", both);
     // The longest it can be fits whole
-    const longest = progress_label(&buf, 100, std.math.maxInt(u64));
+    const longest = progress_label(&buf, 100, .{ .minutes = std.math.maxInt(u64) });
     const whole = "100% read  \u{b7}  307445734561825860 h 15 min left";
     try std.testing.expectEqualStrings(whole, longest);
     try std.testing.expectEqual(progress_label_bytes_max, longest.len);
@@ -830,9 +838,8 @@ pub const Books = struct {
     shown: []catalog.Entry,
     hero: ?*catalog.Entry,
     count: u32,
-    /// How long the hero has left, at its own speed once learned, else the reader's:
-    /// null while neither is known, or its words left aren't.
-    hero_minutes_left: ?u64 = null,
+    /// How long the hero has left at its own speed, or that it's still learning it.
+    hero_time_left: catalog.TimeLeft = .none,
 };
 
 /// Which of the library's pages shows, and what's set over it.
@@ -882,7 +889,7 @@ pub fn render(
                 .button = "Show all books",
             });
         } else if (books.hero) |h| {
-            try draw_hero(pool, fonts, page, h, books.hero_minutes_left, view.now);
+            try draw_hero(pool, fonts, page, h, books.hero_time_left, view.now);
             hero_drawn = true;
         }
     }

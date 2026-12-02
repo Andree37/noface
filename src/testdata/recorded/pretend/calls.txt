@@ -18,6 +18,8 @@
 -- run
 -- run
 -- run
+## while reading on, the time left only falls, however unevenly the pages are read, the book's own speed learned on the way
+-- run
 ## common actions on a page run and leave the place alone
 -- run
 -- run
@@ -118,6 +120,7 @@
 ## a book opens from the library, and Home goes back
 -- run
 ## a book's place keeps the words left from it, fewer the further in, and the library shows the time they take unless time left is off
+-- run
 -- run
 -- run
 -- run

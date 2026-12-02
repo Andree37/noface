@@ -305,6 +305,8 @@ pub fn read_notes(
     assert(session.words.before.len == paragraphs.len + 1);
     const saved = session.saved;
     session.book_speed = .of(saved.speed_pages, saved.speed_words, saved.speed_ms);
+    const spread = saved.speed_spread_pages;
+    session.book_speed.spread = .of(spread, saved.speed_spread_sum, saved.speed_spread_squares);
     session.read = .of(saved.read_spans);
     try session.notes.load(alloc, entry, files, paragraphs);
     try hl.refresh_marks(a, session, alloc);

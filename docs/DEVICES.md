@@ -11,8 +11,8 @@ supported once noface's full test run has passed on a real one.
 On a device that isn't listed, noface checks the screen, says it can't run, and returns
 to the device's own home screen.
 
-What each kind of device offers besides reading (syncing places and notes, a store,
-the radio, the way back to its own screens) is in the table in
+What each kind of device offers besides reading, such as syncing places and notes or
+the way back to its own screens, is in its section below. The same is in a table in
 [DEVELOPING.md](DEVELOPING.md#what-each-family-provides), made from the code.
 
 ## Being worked on
@@ -54,7 +54,26 @@ startup file in `/etc/upstart` (`noface-autostart.conf`), which you can delete.
 **Checks:** over SSH, `/mnt/us/noface/noface doctor` and `/mnt/us/noface/noface
 selftest`.
 
-Highlights and bookmarks on books from Amazon sync with the Kindle apps as before.
+**What it offers besides reading:** these come from the Kindle's own software, so
+other devices may not have them.
+
+- Your place in books from Amazon and Send to Kindle syncs with Amazon's Kindle apps
+  and your other devices, both ways.
+- Highlights and bookmarks on those books sync with the Kindle apps both ways. On EPUBs
+  copied over USB they stay with noface, as Amazon doesn't know those books.
+- Books in your Amazon library are listed with the rest. You can download one, remove
+  the download, or hide one and show it again later. Deleting a book from your Amazon
+  library is done in the Kindle's own screens.
+- The Kindle's own sync can be started from noface.
+- Airplane mode can be turned on and off from noface. Wi‑Fi is off while a book is open
+  and comes back when you leave it.
+- Bluetooth can be turned on and off from noface.
+- On a Kindle with warm light, the warmth can follow the Kindle's own schedule.
+- The Kindle's own screens are paused while noface runs, and you can go back to them
+  at any time. They come back however noface ends, after a crash too.
+- noface can open when the Kindle starts. If it keeps failing to start, it turns that
+  off by itself.
+
 Books protected by DRM, as most bought from Amazon are, open in the Kindle's own
 reader.
 

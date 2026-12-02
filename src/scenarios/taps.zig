@@ -20,6 +20,8 @@ const definition_ui = @import("../ui/definition.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const platform = @import("../platform.zig");
 
+const offers = platform.offers;
+
 pub const Step = input_mod.Step;
 pub const width = style.screen_width;
 pub const height = style.screen_height;
@@ -88,9 +90,10 @@ pub fn typed(comptime word: []const u8) [word.len]Step {
 }
 pub const backspace = tap_on(keyboard.place(.backspace));
 pub const wake: Step = .{ .act = .unlock };
-/// The quick panel pulled down from the top, and its Kindle button, which leaves noface.
+/// The quick panel pulled down from the top, and its way out to the device's own
+/// screens, which leaves noface: only where the family offers one (`.home`).
 pub const pull_down: Step = .{ .act = .pull };
-pub const panel_kindle = tap_on(menu_ui.place(platform.offers, .kindle).?);
+pub const panel_home: ?Step = if (menu_ui.place(offers, .home)) |p| tap_on(p) else null;
 /// Series… on a book's card, held in the library: its third row, after Remove and Mark
 /// as read. Then the series lists' second row, "Not in a series", and "Library" along
 /// their top.
@@ -110,9 +113,9 @@ pub const running_middle = tap_on(places.running_mode.middle);
 /// Running button under its tiles. Then, while running, a tap in the pause band and the
 /// pause card's rows.
 pub const text_settings_button = tool(.text);
-pub const themes_tab = tap_on(aa.place(.themes, .{ .tab = .themes }));
-pub const font_tab = tap_on(aa.place(.themes, .{ .tab = .font }));
-pub const running_button = tap_on(aa.place(.themes, .running));
+pub const themes_tab = tap_on(aa.place(offers, .themes, .{ .tab = .themes }));
+pub const font_tab = tap_on(aa.place(offers, .themes, .{ .tab = .font }));
+pub const running_button = tap_on(aa.place(offers, .themes, .running));
 pub const start_running = [_]Step{ top, text_settings_button, themes_tab, running_button };
 pub const pause_tap = tap_on(places.running_mode.top);
 /// The pause button, at the left of running's footer (screens/reader/run.zig).
@@ -160,9 +163,8 @@ comptime {
     assert(page_middle.act.tap.y < toolbar.bottom_top);
     // A tap above a card of up to two rows closes it
     assert(above_sheet.act.tap.y < card.top(2));
-    // The panel's Kindle button is where the scenarios tap it
-    const kindle = panel_kindle.act.tap;
-    assert(menu_ui.hit(platform.offers, kindle.x, kindle.y) == .kindle);
+    // The panel's way out, where there is one, is where the scenarios tap it
+    if (panel_home) |home| assert(menu_ui.hit(offers, home.act.tap.x, home.act.tap.y) == .home);
     // The series lists' rows and their way back are where the scenarios tap them
     const none = not_in_a_series.act.tap;
     assert(goto_ui.hit(none.x, none.y, 0, 2).row == 1);
@@ -172,11 +174,11 @@ comptime {
     const text = text_settings_button.act.tap;
     assert(toolbar.hit(text.x, text.y, null) == .text);
     const tab = themes_tab.act.tap;
-    assert(std.meta.eql(aa.hit(.themes, .{}, tab.x, tab.y), aa.Hit{ .tab = .themes }));
+    assert(std.meta.eql(aa.hit(offers, .themes, .{}, tab.x, tab.y), aa.Hit{ .tab = .themes }));
     const font = font_tab.act.tap;
-    assert(std.meta.eql(aa.hit(.themes, .{}, font.x, font.y), aa.Hit{ .tab = .font }));
+    assert(std.meta.eql(aa.hit(offers, .themes, .{}, font.x, font.y), aa.Hit{ .tab = .font }));
     const run = running_button.act.tap;
-    assert(aa.hit(.themes, .{}, run.x, run.y) == .running);
+    assert(aa.hit(offers, .themes, .{}, run.x, run.y) == .running);
     // While running, taps in the top band pause, as `forward` and `back` turn
     assert(pause_tap.act.tap.y < run_mode.pause_band_px);
     assert(forward.act.tap.y >= run_mode.pause_band_px);

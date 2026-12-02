@@ -17,7 +17,6 @@ const taps = @import("../taps.zig");
 const Step = taps.Step;
 const forward = taps.forward;
 const lift = taps.lift;
-const panel_kindle = taps.panel_kindle;
 const pull_down = taps.pull_down;
 const tap_on = taps.tap_on;
 const wait = taps.wait;
@@ -62,13 +61,18 @@ pub const all = [_]Scenario{
         }.run,
         .needs = needs(&.{.cloud_sync}),
     },
-    .{ .name = "leaving noface from the quick panel mid-book keeps the place", .run = struct {
-        fn run() !void {
-            const plain = try play(&.{ forward, forward });
-            const left = try play(&.{ forward, forward, pull_down, panel_kindle });
-            try expect(same_place(plain.saved, left.saved), "the place was lost");
-        }
-    }.run },
+    .{
+        .name = "leaving noface from the quick panel mid-book keeps the place",
+        .run = struct {
+            fn run() !void {
+                const panel_home = taps.panel_home.?; // Offered: the scenario needs it
+                const plain = try play(&.{ forward, forward });
+                const left = try play(&.{ forward, forward, pull_down, panel_home });
+                try expect(same_place(plain.saved, left.saved), "the place was lost");
+            }
+        }.run,
+        .needs = needs(&.{.home}),
+    },
     .{
         .name = "a couple of minutes into a book Wi-Fi goes off, and comes back on leaving",
         .run = struct {

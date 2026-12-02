@@ -103,7 +103,7 @@ pub const Hit = enum {
     airplane,
     bluetooth,
     wifi,
-    kindle,
+    home,
     sync,
 };
 
@@ -193,12 +193,19 @@ const every_tile = [_]Tile{
         .label_on = "Syncing",
         .label_off = "Sync",
     },
-    // Back to the Kindle's own home
-    .{ .hit = .kindle, .glyph = .smile, .label_on = "Kindle", .label_off = "Kindle" },
+    // Back to the device's own screens, by the name the family gives them
+    .{
+        .hit = .home,
+        .glyph = .smile,
+        .needs = .home,
+        .label_on = "{home}",
+        .label_off = "{home}",
+    },
 };
 
 /// The tiles a family with `offers` shows, in `every_tile`'s order: each it has the
-/// feature of, and each every family has. Asked at compile time.
+/// feature of, and each every family has, their words the family's
+/// (model/offers.zig `worded`). Asked at compile time.
 pub fn tiles(comptime offers: Offers) []const Tile {
     comptime {
         var shown: []const Tile = &.{};
@@ -206,7 +213,11 @@ pub fn tiles(comptime offers: Offers) []const Tile {
             if (t.needs) |feature| {
                 if (!offers.has.contains(feature)) continue;
             }
-            shown = shown ++ .{t};
+            var worded = t;
+            worded.label_on = offers_model.worded(offers, t.label_on);
+            worded.label_off = offers_model.worded(offers, t.label_off);
+            worded.label_quiet = offers_model.worded(offers, t.label_quiet);
+            shown = shown ++ .{worded};
         }
         assert(shown.len <= every_tile.len);
         const frozen = shown[0..shown.len].*;
@@ -424,7 +435,7 @@ pub fn place(comptime offers: Offers, h: Hit) ?style.Point {
             .x = @divTrunc(schedule_left + style.screen_width, 2),
             .y = @divTrunc(schedule_top + schedule_bottom, 2),
         } else return null,
-        .airplane, .bluetooth, .wifi, .kindle, .sync => tile: for (shown, 0..) |t, i| {
+        .airplane, .bluetooth, .wifi, .home, .sync => tile: for (shown, 0..) |t, i| {
             if (t.hit != h) continue;
             const c = tile_center(offers, @intCast(i));
             break :tile .{ .x = c.x, .y = c.y };
@@ -669,7 +680,12 @@ fn draw_schedule(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !voi
 }
 
 /// Every feature offered, as the tests lay the panel out: each tile and switch shown.
-const every: Offers = .{ .has = .full, .device_word = "reader", .store_library = "shop" };
+const every: Offers = .{
+    .has = .full,
+    .device_word = "reader",
+    .store_library = "shop",
+    .home_name = "Home",
+};
 
 /// Where tests tap: inside a slider row left and right of its bar and on it, and on the
 /// schedule's line.
@@ -750,12 +766,12 @@ test "sliders map position to level" {
     try std.testing.expectEqual(@as(u32, warmth_row.max), level_at(warmth_row, screen_width));
 }
 
-test "sync and the Kindle button never show as on" {
+test "sync and the way out never show as on, and the way out says the family's name" {
     const busy = quick_model.Quick{ .syncing = true };
     try std.testing.expect(!tile_on(every, 3, &busy));
     try std.testing.expectEqualStrings("Syncing", tile_label(every, 3, &busy));
     try std.testing.expect(!tile_on(every, 4, &busy));
-    try std.testing.expectEqualStrings("Kindle", tile_label(every, 4, &busy));
+    try std.testing.expectEqualStrings(every.home_name, tile_label(every, 4, &busy));
 }
 
 test "toggles report their state" {
@@ -818,17 +834,29 @@ test "a row of tiles is spread evenly, and a short row centred" {
 }
 
 test "a family shows only the tiles and switches it offers, the rest no tap's" {
-    const none: Offers = .{ .has = .empty, .device_word = "reader", .store_library = "" };
-    try std.testing.expectEqual(@as(usize, 1), comptime tiles(none).len); // Its way out alone
-    for ([_]Hit{ .airplane, .wifi, .bluetooth, .sync, .schedule }) |h| {
+    const none: Offers = .{
+        .has = .empty,
+        .device_word = "reader",
+        .store_library = "",
+        .home_name = "",
+    };
+    try std.testing.expectEqual(@as(usize, 0), comptime tiles(none).len);
+    for ([_]Hit{ .airplane, .wifi, .bluetooth, .sync, .schedule, .home }) |h| {
         try std.testing.expect(place(none, h) == null);
         try std.testing.expect(shortcut_box(none, h) == null);
         try std.testing.expect(place(every, h) != null);
     }
     const middle = @divTrunc(schedule_top + schedule_bottom, 2);
     try std.testing.expectEqual(Hit.none, hit(none, test_schedule_x, middle));
-    // Alone on its row, the way out is in the middle, under where the first row is
-    const only = tile_center(none, 0);
+    // A way out alone on its row is in the middle, under where the first row is
+    const home_only: Offers = comptime offered: {
+        var o = none;
+        o.has.insert(.home);
+        o.home_name = "Home";
+        break :offered o;
+    };
+    const only = tile_center(home_only, 0);
     try std.testing.expectEqual(@as(i32, screen_width / 2), only.x);
-    try std.testing.expectEqual(Hit.kindle, hit(none, only.x, only.y));
+    try std.testing.expectEqual(Hit.home, hit(home_only, only.x, only.y));
+    try std.testing.expectEqual(Hit.none, hit(none, only.x, only.y));
 }

@@ -194,6 +194,7 @@ const every: Offers = .{
     .has = .full,
     .device_word = "Kindle",
     .store_library = "Amazon library",
+    .home_name = "Kindle",
 };
 
 // Assertions: a book for the tests, made as they ask.
@@ -271,7 +272,12 @@ test "hiding asks first, and says deleting is the device's own screens'" {
 
 test "without a store, a book offers only what noface does itself" {
     var out: [4]Option = undefined;
-    const none: Offers = .{ .has = .empty, .device_word = "reader", .store_library = "" };
+    const none: Offers = .{
+        .has = .empty,
+        .device_word = "reader",
+        .store_library = "",
+        .home_name = "",
+    };
     const local = entry(.local, 0);
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series }, options(
         &local,

@@ -24,6 +24,8 @@ const absent_cloud_sync = @import("platform/absent/cloud_sync.zig");
 const absent_radio = @import("platform/absent/radio.zig");
 const absent_bluetooth = @import("platform/absent/bluetooth.zig");
 const absent_warmth_schedule = @import("platform/absent/warmth_schedule.zig");
+const absent_home = @import("platform/absent/home.zig");
+const absent_start_at_boot = @import("platform/absent/start_at_boot.zig");
 const absent_wifi_saver = @import("platform/absent/wifi_saver.zig");
 const saver = @import("wifi_saver.zig");
 const kindle_family = @import("kindle/family.zig");
@@ -100,6 +102,16 @@ fn feature_of(comptime f: Feature) FeaturePart {
             .what = "The warmth's schedule switch, on a model with warmth",
             .warmth_only = true,
         },
+        .home => .{
+            .absent = absent_home,
+            .what = "The device's own screens, paused while noface runs, and the way back",
+            .warmth_only = false,
+        },
+        .start_at_boot => .{
+            .absent = absent_start_at_boot,
+            .what = "Opening noface as the device starts, from the Aa sheet's switch",
+            .warmth_only = false,
+        },
     };
     comptime assert(part.what.len > 0); // A line in the table
     comptime assert(std.mem.indexOfScalar(u8, part.what, '|') == null); // One cell of it
@@ -139,6 +151,12 @@ pub const bluetooth = resolved(.bluetooth);
 /// The warmth's schedule.
 pub const warmth_schedule = resolved(.warmth_schedule);
 
+/// The device's own screens, paused while noface runs and handed back after.
+pub const home = resolved(.home);
+
+/// Opening noface as the device starts.
+pub const start_at_boot = resolved(.start_at_boot);
+
 /// Wi-Fi off while reading, over the family's radio and Bluetooth: src/wifi_saver.zig,
 /// or its stand-in for a family with no radio.
 pub const wifi_saver = wifi_saver_of(parts);
@@ -175,6 +193,12 @@ pub const power = parts.power;
 /// The front light and its warmth.
 pub const lights = parts.lights;
 
+/// How the launcher starts noface on the device.
+pub const launch = parts.launch;
+
+/// What `noface doctor` says of the device beside what every device has.
+pub const diagnosis = parts.diagnosis;
+
 /// The device's own event sources: its lock and wake, a charger, a computer.
 pub const events = parts.events;
 
@@ -188,7 +212,7 @@ pub const device_word: []const u8 = declared.device_word;
 pub const family_tests = declared.tests;
 
 /// What the family offers the screens: each feature it declares (one that needs warmth
-/// only on a model with it), its name, and its store's.
+/// only on a model with it), its name, its store's, and its way out's.
 pub const offers: offers_model.Offers = offers_of(declared);
 
 fn offers_of(comptime D: type) offers_model.Offers {
@@ -201,10 +225,12 @@ fn offers_of(comptime D: type) offers_model.Offers {
             has.insert(f);
         }
         const S = if (has.contains(.store)) D.parts.features.store.? else absent_store;
+        const H = if (has.contains(.home)) D.parts.features.home.? else absent_home;
         const result: offers_model.Offers = .{
             .has = has,
             .device_word = D.device_word,
             .store_library = S.library_name,
+            .home_name = H.name,
         };
         result.invariants();
         assert(result.has.count() <= std.enums.values(Feature).len);
@@ -265,6 +291,10 @@ comptime {
         contracts.power_invariants(p.power);
         conforms(p.lights, contracts.Lights(p.lights));
         contracts.lights_invariants(p.lights);
+        conforms(p.launch, contracts.Launch(p.launch));
+        contracts.launch_invariants(p.launch);
+        conforms(p.diagnosis, contracts.Diagnosis(p.diagnosis));
+        contracts.diagnosis_invariants(p.diagnosis);
         for (std.enums.values(device.Model)) |m| {
             if (families.family(m) != f) continue;
             contracts.system_fonts_invariants(p.system_fonts, device.typeface_names(m));
@@ -273,6 +303,8 @@ comptime {
             const M = @field(p.features, @tagName(feature)) orelse continue;
             feature_conforms(feature, M);
         }
+        // A way back the quick panel names under its tile
+        if (p.features.home) |H| assert(H.name.len > 0);
         // A store's books come only from the catalog, which lists those in the cloud
         if (p.features.store != null) assert(p.features.catalog != null);
         // Airplane mode that cuts Bluetooth is a family's with Bluetooth to cut

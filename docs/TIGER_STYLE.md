@@ -246,8 +246,8 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   besides the app (`src/launch.zig`, built as `noface-launch`) are Zig.
 
   *The one exception:* KPM, the launcher noface is opened from, runs a package's
-  `launch.sh` and nothing else, so `device/kpm/launch.sh` stays shell. It is a shim:
-  comments, then one line that execs `noface-launch`. The check accepts that file by
-  its path, and only while it has one line of code; a second line counts it again.
-  The startup file, `device/noface-autostart.conf`, is an upstart job rather than a
-  script: its one line runs `noface-launch autostart`.
+  `launch.sh` and nothing else, so `device/kindle/kpm/launch.sh` stays shell. It is a
+  shim: comments, then one line that execs `noface-launch`. The check accepts that
+  file by its path, and only while it has one line of code; a second line counts it
+  again. The startup file, `device/kindle/noface-autostart.conf`, is an upstart job
+  rather than a script: its one line runs `noface-launch autostart`.

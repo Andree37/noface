@@ -12,6 +12,7 @@ const offers = @import("../model/offers.zig");
 /// device's own it writes into the scenario's folder not written.
 pub const StartError = error{ OutOfMemory, CantWrite };
 comptime {
+    @setEvalBranchQuota(10_000);
     // Keyed by feature: each part of the device's start is a feature's
     for (@typeInfo(Device).@"struct".field_names) |name| {
         assert(std.meta.stringToEnum(offers.Feature, name) != null);

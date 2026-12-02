@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const settings_model = @import("../model/settings.zig");
 const toolbar = @import("../ui/toolbar.zig");
 const aa = @import("../ui/aa.zig");
+const platform = @import("../platform.zig");
 const goto_ui = @import("../ui/goto.zig");
 const more = @import("../screens/reader/more.zig");
 const keyboard = @import("../ui/keyboard.zig");
@@ -28,6 +29,8 @@ const themes_tab = taps.themes_tab;
 const tool = taps.tool;
 const top = taps.top;
 const typed = taps.typed;
+
+const offers = platform.offers;
 const width = taps.width;
 
 pub const all = [_]Scenario{
@@ -129,7 +132,7 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const aa_sheet = [_]Step{ forward, forward, top, text_settings_button };
-                const compact = tap_on(aa.place(.themes, .{ .theme = 0 }));
+                const compact = tap_on(aa.place(offers, .themes, .{ .theme = 0 }));
                 const read = try play(&.{ forward, forward });
                 const themed = try play(&(aa_sheet ++ .{ themes_tab, compact }));
                 const size = aa.themes[0].size;
@@ -137,8 +140,8 @@ pub const all = [_]Scenario{
                 try expect(themed.saved_settings.size == size, "the theme wasn't saved");
                 try expect(same_place(themed.saved, read.saved), "the theme moved the place");
                 const bold_index = comptime aa.switch_for(.bold);
-                const font_tab = tap_on(aa.place(.themes, .{ .tab = .font }));
-                const bold = tap_on(aa.place(.font, .{ .toggle = bold_index }));
+                const font_tab = tap_on(aa.place(offers, .themes, .{ .tab = .font }));
+                const bold = tap_on(aa.place(offers, .font, .{ .toggle = bold_index }));
                 const bolded = try play(&(aa_sheet ++ .{ font_tab, bold }));
                 try expect(bolded.settings.bold, "bold wasn't turned on");
                 try expect(bolded.saved_settings.bold, "bold wasn't saved");
@@ -164,7 +167,7 @@ pub const all = [_]Scenario{
                 const saved = chosen.saved_settings.font.name();
                 try expect(std.mem.eql(u8, saved, name), "the typeface wasn't saved");
                 try expect(same_place(chosen.saved, read.saved), "the typeface moved the place");
-                const layout_tab = tap_on(aa.place(.themes, .{ .tab = .layout }));
+                const layout_tab = tap_on(aa.place(offers, .themes, .{ .tab = .layout }));
                 const widest = aa.spacing_row.steps - 1;
                 const spaced = tap_on(aa.step_place(aa.spacing_row, widest));
                 const narrow = tap_on(aa.step_place(aa.margin_row, 0));

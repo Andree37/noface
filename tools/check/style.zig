@@ -1283,9 +1283,10 @@ fn check_zig_statement(scan: *Scan, line: *const Line, line_number: u32, said: S
 const Found = struct { path: []const u8, breaks: []const Break };
 
 /// The one script that isn't counted: KPM, the launcher noface is opened from, runs
-/// only a shell file, so device/kpm/launch.sh stays shell (docs/TIGER_STYLE.md). It is
-/// accepted only as a shim: its `#!` line, comments, and one line that runs the Zig.
-const kpm_shim_path = "device/kpm/launch.sh";
+/// only a shell file, so device/kindle/kpm/launch.sh stays shell (docs/TIGER_STYLE.md).
+/// It is accepted only as a shim: its `#!` line, comments, and one line that runs the
+/// Zig.
+const kpm_shim_path = "device/kindle/kpm/launch.sh";
 const kpm_shim_code_lines_max = 1;
 
 /// Whether a script is the KPM shim, small enough to stay one.
@@ -1854,10 +1855,10 @@ test "a function inside a struct inside a function is checked for calling itself
 
 test "only KPM's launch.sh may stay shell, and only as a one-line shim" {
     const shim = "#!/bin/sh\n# Why it's shell.\nexec /mnt/us/noface/noface-launch \"$0\"\n";
-    try std.testing.expect(is_kpm_shim("device/kpm/launch.sh", shim));
+    try std.testing.expect(is_kpm_shim("device/kindle/kpm/launch.sh", shim));
     try std.testing.expect(!is_kpm_shim("device/start.sh", shim));
     const grown = shim ++ "sleep 2\n";
-    try std.testing.expect(!is_kpm_shim("device/kpm/launch.sh", grown));
+    try std.testing.expect(!is_kpm_shim("device/kindle/kpm/launch.sh", grown));
 }
 
 test "imports are at a file's top, and each is used" {

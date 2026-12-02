@@ -168,11 +168,14 @@ On the Kindle, the app lives in `/mnt/us/noface/` and opens with `;kpm launch no
 app folder never loses anything.
 
 `noface-launch` (`src/launch.zig`) is a program of its own, apart from the app, so
-nothing the app does can take it down. It writes the book list, pauses the Kindle's
+nothing the app does can take it down. It writes the book list, pauses the device's
 own screens, runs noface with its output in `noface.log`, and puts the screens back
 however noface ends (it leaves, crashes, is killed, or hangs: a watchdog ends noface
-when its heartbeat stops for 2 minutes with the Kindle awake). A crash of the launcher
-itself puts them back too, from its panic handler.
+when its heartbeat stops for 2 minutes with the device awake), then the radio noface
+turned off. A crash of the launcher itself puts both back too, from its panic
+handler. What runs and watches noface, and the boot crash guard, are in
+`src/launcher/`, given the family's parts; what differs between devices is the
+family's `launch`, `home`, `power`, `catalog` and `storage`.
 
 "Open noface when the Kindle starts" (Aa > More) installs
 `/etc/upstart/noface-autostart.conf` itself, after asking; at boot it runs
@@ -307,7 +310,7 @@ every contract is written for two families and every stand-in is used.
 - Each family declares itself once, in `src/<family>/family.zig`: `parts`, a
   `platform/contracts.zig` `Parts` value naming each part as a module (its panel
   driver, its event sources, its book tables, its `storage`, its `system_fonts`, its
-  `status`, `power` and `lights`), and
+  `status`, `power` and `lights`, its `launch` and its `diagnosis`), and
   `parts.features`, each of the
   family's own features as a module or a written `null` for a family without it; and
   `device_word`, the device as the screens name it. Its imports are top-level consts.
@@ -324,22 +327,27 @@ every contract is written for two families and every stand-in is used.
   typeface for missing characters are, if it has them; `font_files.zig` offers
   them), `status` (what the status bar and quick panel show, read at once), `power`
   (whether the device is awake, asked by the app and the launcher's watchdog alike,
-  and keeping it so), `lights` (the front light and its warmth), `device_word`,
+  and keeping it so), `lights` (the front light and its warmth), `launch` (how the
+  launcher starts noface: its waits, and what it stops first), `diagnosis` (the
+  family's own lines of `noface doctor`, `src/doctor.zig`), `device_word`,
   `family_tests`, one line per feature (`reading_place`, `notes`, `catalog`, `store`,
-  `cloud_sync`, `radio`, `bluetooth`, `warmth_schedule`), and `wifi_saver`. It is the only place a feature's `null` is looked at: `feature_of` holds
-  each feature's stand-in in `platform/absent/` and its line in the table below, and
-  a feature is resolved to the family's module or that stand-in. The app calls every verb with no condition. A
-  stand-in answers neutrally (null, false, nothing done) when a generic flow, saved
+  `cloud_sync`, `radio`, `bluetooth`, `warmth_schedule`, `home`, `start_at_boot`),
+  and `wifi_saver`. It is the only place a feature's `null` is looked at:
+  `feature_of` holds each feature's stand-in in `platform/absent/` and its line in
+  the table below, and a feature is resolved to the family's module or that
+  stand-in. The app calls every verb with no condition. A stand-in answers neutrally (null, false, nothing done) when a generic flow, saved
   state or a setting can reach the verb, and may panic only for a verb whose every
   caller is a control shown only when the feature is offered, or one taking a book
   as the feature names it, which its stand-in never makes.
 - `platform.offers` is what the screens may show: each feature the family declares
   (one a model can't use, as the warmth's schedule on a model without warmth, left
-  out by its profile), its `device_word`, and its store's name for the reader's books
-  there (`store_library`). It is known at compile time, and the screens pass it to the
-  ui tables that filter by it (the quick panel's tiles and switches, `ui/menu.zig`, and
-  a book's actions, `ui/book_actions.zig`, each with the feature it `needs`); nothing
-  else may depend
+  out by its profile), its `device_word`, its store's name for the reader's books
+  there (`store_library`), and its way back to its own screens (`home_name`). It is
+  known at compile time, and the screens pass it to the ui tables that filter by it
+  (the quick panel's tiles and switches, `ui/menu.zig`, the Aa sheet's switches,
+  `ui/aa.zig`, and a book's actions, `ui/book_actions.zig`, each with the feature it
+  `needs`; a label names the device as `{device}` or `{home}`, which
+  `model/offers.zig` `worded` puts in); nothing else may depend
   on a feature. A scenario says the features it `needs`, and runs only where they are
   all offered. None but
   `platform.zig` asks what a family's module has (`@hasDecl` or `@hasField` of
@@ -355,9 +363,7 @@ every contract is written for two families and every stand-in is used.
   free, input fallbacks, lights, its own typefaces), a member of a family's table, or
   a feature it declares, never an `if`.
 - Each family's folder has one boundary rule, made from
-  `tools/check/family_reach.zig` `device_family_folders` (for now it may also import
-  `src/wifi_saver.zig`, which the Kindle's stock-screen restore runs, until that
-  restore moves to the launcher), and its own list of unit
+  `tools/check/family_reach.zig` `device_family_folders`, and its own list of unit
   tests, `src/<family>/tests.zig`, run through `platform.family_tests` on its layouts
   alone. `src/tests.zig` lists the tests every layout runs.
 - `tools/check/family_reach.zig` lists, exactly, the files outside the families'
@@ -394,6 +400,8 @@ family, never shipped.
 | radio | Airplane mode, its tiles, and Wi-Fi off while reading | `Radio` | `src/platform/absent/radio.zig` | yes | none |
 | bluetooth | Bluetooth's tile | `Bluetooth` | `src/platform/absent/bluetooth.zig` | yes | none |
 | warmth_schedule | The warmth's schedule switch, on a model with warmth | `WarmthSchedule` | `src/platform/absent/warmth_schedule.zig` | yes | none |
+| home | The device's own screens, paused while noface runs, and the way back | `Home` | `src/platform/absent/home.zig` | yes | none |
+| start_at_boot | Opening noface as the device starts, from the Aa sheet's switch | `StartAtBoot` | `src/platform/absent/start_at_boot.zig` | yes | none |
 
 On the Kindle, `reading_place` is `src/kindle/reading_place.zig`: places kept in the
 annotation database, synced with Amazon's Kindle apps. `notes` is
@@ -416,12 +424,18 @@ stock Sync, which the Kindle's places and notes are sent by too; `radio` is
 `src/kindle/radio.zig`, airplane mode, which cuts Bluetooth (`cuts_bluetooth`, so the
 family must have `bluetooth`, `src/kindle/bluetooth.zig`); `warmth_schedule` is
 `src/kindle/warmth_schedule.zig`, powerd's schedule, offered only on a model whose
-profile has warmth.
+profile has warmth. `home` is `src/kindle/home.zig`, the stock screens (the
+screensaver, pillow and awesome) paused while noface runs and put back by the
+launcher, named "Kindle" on the quick panel's way out; a family without one has no
+way out on its panel. `start_at_boot` is `src/kindle/start_at_boot.zig`, the upstart
+job the Aa switch installs after asking.
 
 Wi-Fi off while reading (`src/wifi_saver.zig` `Saver`) is made by `platform.zig` over
 the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a
 radio has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note
-is `sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio.
+is `sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio: the app, and the
+launcher, which puts the radio back after the device's own screens, on every exit and
+crash.
 
 ### Adding a family
 
@@ -452,9 +466,10 @@ family together.
    when offered, and give the scenarios that use it their `needs`.
 7. Write it, or `null`, in every family's `family.zig`.
 8. Paste the table the test prints.
-- `device/`: what's installed on the Kindle besides the programs: KPM's `launch.sh`
-  shim and the startup file, and `jxr2pgm`, the picture helper that decodes JPEG XR
-  with the Kindle's own library.
+- `device/<family>/`: what's installed on a device besides the programs, packed from
+  its `family_builds` row. `device/kindle/` holds KPM's `launch.sh` shim, the startup
+  file, and `jxr2pgm`, the picture helper that decodes JPEG XR with the Kindle's own
+  library.
 - `tools/`: development tools, not part of the app. `tools/check/` holds the boundary
   check, `build_dictionary` builds the dictionaries, `pgm2png` converts snapshots,
   `package` packs a release, and `fbrec`, `touchsim` and `xtap` record the screen and

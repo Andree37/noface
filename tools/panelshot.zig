@@ -511,5 +511,5 @@ fn render_sample_toolbar(shot: *const Shot, tab: ?core.aa.Tab) !void {
         .running = false,
         .bookmarked = font_sheet, // Its filled icon seen, beside the Font sheet's picture
     };
-    try toolbar.render(shot.fonts, shot.page, book, shot.quick, tab, .{});
+    try toolbar.render(core.offers, shot.fonts, shot.page, book, shot.quick, tab, .{});
 }

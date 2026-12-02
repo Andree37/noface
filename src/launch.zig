@@ -1,98 +1,115 @@
-//! The noface launcher (noface-launch): starts noface on the Kindle, and puts the
-//! Kindle's own screens back however noface ends. A program of its own, apart from
+//! The noface launcher (noface-launch): starts noface on the device, and puts the
+//! device's own screens back however noface ends. A program of its own, apart from
 //! noface, so that noface crashing, hanging, being killed (`killall noface`) or missing
-//! never takes it down with it: it is what makes the Kindle usable again.
+//! never takes it down with it: it is what makes the device usable again. What differs
+//! between devices is the family's (`platform.launch`, `.home`, `.power`, `.catalog`,
+//! `.wifi_saver`, `.storage`); what runs and watches noface is src/launcher/.
 //!
-//!   noface-launch [kpm]     From KPM (";kpm launch noface"): returns at once, and opens
-//!                           noface 2 s later, once KPM has repainted the stock screen.
-//!   noface-launch now       The same without the wait: over SSH, or after an update.
-//!   noface-launch autostart From the system's startup file, at boot (src/kindle/boot.zig).
-//!   noface-launch export    Writes the book list (src/kindle/catalog_export.zig).
-//!   noface-launch e2e <dir> noface on the test books in <dir>/documents, keeping what
-//!                           it writes in <dir>/data, for end-to-end tests on the
-//!                           Kindle (tools/e2e.zig plays them): the reader's books,
-//!                           places and settings are never touched. It starts as any
-//!                           start does, so it still writes the Kindle's book list.
+//!   noface-launch [launched] From the device's own launcher (KPM's ";kpm launch
+//!                            noface" on a Kindle): returns at once, and opens noface
+//!                            once that launcher has drawn its screen (`start_wait_ms`).
+//!   noface-launch now        The same without the wait: over SSH, or after an update.
+//!   noface-launch autostart  From the device's startup file, at boot
+//!                            (src/launcher/boot_guard.zig).
+//!   noface-launch export     Writes the device's book list (its family's catalog).
+//!   noface-launch e2e <dir>  noface on the test books in <dir>/documents, keeping what
+//!                            it writes in <dir>/data, for end-to-end tests on the
+//!                            device (tools/e2e.zig plays them): the reader's books,
+//!                            places and settings are never touched. It starts as any
+//!                            start does, so it still writes the device's book list.
 //!
-//! KPM's launch.sh passes no argument, which means "kpm".
+//! Any other argument, or none, means "launched".
 //! What it prints goes to noface-data/launch.log; noface's own output to noface.log.
 const std = @import("std");
 const assert = std.debug.assert;
-const paths = @import("kindle/paths.zig");
 const own_paths = @import("sys/paths.zig");
-const boot = @import("kindle/boot.zig");
-const catalog_export = @import("kindle/catalog_export.zig");
-const stock_ui = @import("kindle/stock_ui.zig");
 const platform = @import("platform.zig");
-const supervisor = @import("kindle/supervisor.zig");
+const boot_guard = @import("launcher/boot_guard.zig");
+const supervisor = @import("launcher/supervisor.zig");
 const NotePath = @import("sys/wifi_note.zig").NotePath;
-const wifi_saver = platform.wifi_saver;
 const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
 const file = @import("sys/file.zig");
 
-const launch_log = paths.data_dir ++ "/" ++ own_paths.data.launch_log;
+const storage = platform.storage;
+const launch = platform.launch;
+const home = platform.home;
+const wifi_saver = platform.wifi_saver;
 
-const Mode = enum { kpm, now, autostart, export_list, e2e };
+const launch_log = storage.data_dir ++ "/" ++ own_paths.data.launch_log;
 
-/// From the search bar, KPM repaints the stock screen about 2 s after launching:
-/// noface starts after that, so it isn't drawn over.
-const kpm_wait_ms = 2_000;
-/// At boot, the Kindle's home gets a moment to finish drawing before noface opens over it.
-const boot_wait_ms = 20_000;
-/// At boot, the connection manager gets this long to come up before Wi-Fi is put back.
-const boot_wifi_wait_ms = 30_000;
+/// The device's own folders: its data folder, and the book list written in it.
+const device_folders: own_paths.Folders = .{
+    .data = storage.data_dir,
+    .library = storage.data_dir ++ "/" ++ own_paths.data.library,
+};
+
+const Mode = enum { launched, now, autostart, export_list, e2e };
 
 comptime {
-    assert(kpm_wait_ms < boot_wait_ms);
-    assert(std.mem.endsWith(u8, paths.launcher, "/noface-launch"));
+    assert(std.mem.endsWith(u8, storage.launcher, "/noface-launch"));
+    // The radio's note fits beside any data folder noface takes, the device's too
+    assert(storage.data_dir.len <= file.own_path_bytes_max);
 }
 
 /// A code address, as the panic handler is given one: the size of a pointer.
 const Address = @Int(.unsigned, @bitSizeOf(*const anyopaque));
 
-/// A crash in the launcher must still put the Kindle's own screens back.
+/// Where the running noface notes the radio it turned off: the launcher's own, set as
+/// noface starts, so its panic handler puts the radio back too.
+var run_note: ?NotePath = null;
+
+/// A crash in the launcher must still put the device's own screens back, and the radio.
 pub const panic = std.debug.FullPanic(struct {
     fn crash(message: []const u8, first: ?Address) noreturn {
-        if (stock_ui.paused) stock_ui.restore(platform.Screen.flash_whole);
+        put_back();
         std.debug.defaultPanic(message, first);
     }
 }.crash);
 
+/// The device's own screens back, if they're paused, then the radio noface turned off,
+/// if it did: however noface ended, the launcher's own crash too.
+fn put_back() void {
+    home.restore(platform.Screen.flash_whole);
+    assert(!home.paused());
+    // In case noface couldn't turn it back on itself
+    if (run_note) |*note| wifi_saver.restore(note);
+}
+
 pub fn main(init: std.process.Init.Minimal) void {
     const argv = init.args.vector;
     assert(argv.len >= 1); // The program's own name comes first
-    const argument: []const u8 = if (argv.len >= 2) std.mem.sliceTo(argv[1], 0) else "kpm";
+    const argument: []const u8 = if (argv.len >= 2) std.mem.sliceTo(argv[1], 0) else "";
     const mode = mode_of(argument);
     const envp: [*:null]const ?[*:0]const u8 = init.environ.block.slice.ptr;
     assert(envp[init.environ.block.slice.len] == null); // As execve wants it
     switch (mode) {
-        .export_list => catalog_export.run(),
+        .export_list => platform.catalog.export_now(),
         .autostart => autostart(envp),
         .e2e => e2e(envp, if (argv.len >= 3) std.mem.sliceTo(argv[2], 0) else ""),
-        .kpm, .now => {
-            // KPM (or the shell) gets its prompt back straight away
+        .launched, .now => {
+            // The device's launcher (or the shell) gets its prompt back straight away
             const side = service.detach(launch_log) catch |err| {
                 std.debug.print("launch: {s}\n", .{@errorName(err)});
                 std.process.exit(1);
             };
             if (side == .parent) return;
-            if (mode == .kpm) os.sleep_ms(kpm_wait_ms);
-            start(envp, supervisor.kindle_folders);
+            if (mode == .launched) os.sleep_ms(launch.start_wait_ms);
+            start(envp, device_folders);
         },
     }
 }
 
 /// Runs noface on a test's folder, from SSH: returns at once, as `now` does. Its books are
-/// the EPUBs in <dir>/documents (no Kindle books: its book list is empty), and all it
-/// writes goes in <dir>/data, its log too.
+/// the EPUBs in <dir>/documents (none of the device's: its book list is empty), and all
+/// it writes goes in <dir>/data, its log too.
 fn e2e(envp: [*:null]const ?[*:0]const u8, dir: []const u8) void {
     if (dir.len == 0 or dir[0] != '/') {
         std.debug.print("e2e: give the test folder by its full path\n", .{});
         std.process.exit(2);
     }
     var buffers: [3][file.own_path_bytes_max]u8 = undefined;
-    const folders: supervisor.Folders = .{
+    const folders: own_paths.Folders = .{
         .data = std.fmt.bufPrint(&buffers[0], "{s}/data", .{dir}) catch std.process.exit(2),
         .library = std.fmt.bufPrint(&buffers[1], "{s}/library.tsv", .{dir}) catch
             std.process.exit(2),
@@ -105,58 +122,68 @@ fn e2e(envp: [*:null]const ?[*:0]const u8, dir: []const u8) void {
     start(envp, folders);
 }
 
-/// Which mode an argument asks for; anything not named is KPM's.
+/// Which mode an argument asks for; anything not named is the device's launcher's.
 pub fn mode_of(argument: []const u8) Mode {
     assert(@typeInfo(Mode).@"enum".field_names.len == 5);
     if (std.mem.eql(u8, argument, "now")) return .now;
     if (std.mem.eql(u8, argument, "e2e")) return .e2e;
     if (std.mem.eql(u8, argument, "export")) return .export_list;
     if (std.mem.eql(u8, argument, "autostart")) return .autostart;
-    return .kpm;
+    return .launched;
 }
 
-/// At boot: puts back Wi-Fi left off by a restart mid-book, and opens noface if the
+/// At boot: puts back the radio left off by a restart mid-book, and opens noface if the
 /// reader asked for that and it hasn't failed to start three boots in a row. Returns
 /// at once, so boot carries on.
 fn autostart(envp: [*:null]const ?[*:0]const u8) void {
     assert(envp[0] == null or envp[0].?[0] != 0);
-    if (!boot.first_this_boot()) return;
+    if (!boot_guard.first_this_boot(storage.data_dir)) return;
     // Airplane mode noface turned on for reading, left on by a hard restart mid-book:
     // undo it now, at boot, before the reader can make airplane mode their own choice.
-    // In the background, as the connection manager may not be up yet.
-    comptime assert(platform.storage.data_dir.len <= file.own_path_bytes_max);
-    const data_dir = platform.storage.data_dir;
-    const wifi_note = NotePath.in(data_dir) catch unreachable; // Ignored: fits, as asserted
+    // In the background, as the radio's manager may not be up yet.
+    const wifi_note = NotePath.in(storage.data_dir) catch unreachable; // Ignored: fits, as asserted
     if (wifi_saver.marked(&wifi_note)) {
         const side = service.detach("/dev/null") catch .parent; // Not forked: tried next start
         if (side == .child) {
-            os.sleep_ms(boot_wifi_wait_ms);
+            os.sleep_ms(launch.radio_ready_ms);
             wifi_saver.restore(&wifi_note);
             std.process.exit(0);
         }
     }
-    if (!boot.should_start()) return;
-    assert(!stock_ui.paused);
-    // Straight to noface rather than through KPM: KPM's waits are for the search
-    // keyboard, which isn't there at boot
+    if (!boot_guard.should_start(storage.data_dir)) return;
+    assert(!home.paused());
+    // Straight to noface rather than through the device's launcher: its waits are for
+    // what it draws, which isn't there at boot
     const side = service.detach(launch_log) catch |err| {
         std.debug.print("autostart: {s}\n", .{@errorName(err)});
         return;
     };
     if (side == .parent) return;
-    os.sleep_ms(boot_wait_ms);
-    start(envp, supervisor.kindle_folders);
+    os.sleep_ms(launch.boot_wait_ms);
+    start(envp, device_folders);
 }
 
-/// Opens noface: ends Amazon's jobman (which competes for the screen), writes the book
-/// list, then runs noface until it ends. Ends the process.
-fn start(envp: [*:null]const ?[*:0]const u8, folders: supervisor.Folders) noreturn {
-    assert(!stock_ui.paused);
+/// Opens noface: stops what the device would have compete for the screen, writes its
+/// book list, then runs noface until it ends, and puts back the radio noface left off.
+/// Ends the process.
+fn start(envp: [*:null]const ?[*:0]const u8, folders: own_paths.Folders) noreturn {
+    assert(!home.paused());
+    assert(folders.data.len <= file.own_path_bytes_max); // Its note fits
     print_launch_time(os.unix_time());
-    _ = service.signal_named("jobman", .TERM);
-    catalog_export.run();
-    const code = supervisor.run(envp, folders, platform.Screen.flash_whole);
-    assert(!stock_ui.paused);
+    // Where noface keeps its Wi-Fi note (src/main.zig): a test's folder too, so a radio
+    // a test's noface left off is put back
+    run_note = NotePath.in(folders.data) catch unreachable; // Ignored: fits, as asserted
+    launch.before_start();
+    platform.catalog.export_now();
+    const code = supervisor.run(
+        home,
+        platform.power,
+        storage.reader,
+        envp,
+        folders,
+        platform.Screen.flash_whole,
+    );
+    put_back();
     std.process.exit(@intCast(@min(code, 255)));
 }
 
@@ -185,8 +212,10 @@ fn print_launch_time(unix_seconds: u64) void {
 }
 
 test "each way in is told apart" {
-    try std.testing.expectEqual(Mode.kpm, mode_of("/mnt/us/kmc/kpm/packages/noface/launch.sh"));
-    try std.testing.expectEqual(Mode.kpm, mode_of("kpm"));
+    const kpm_shim = "/mnt/us/kmc/kpm/packages/noface/launch.sh"; // As a Kindle's KPM gives it
+    try std.testing.expectEqual(Mode.launched, mode_of(kpm_shim));
+    try std.testing.expectEqual(Mode.launched, mode_of("kpm"));
+    try std.testing.expectEqual(Mode.launched, mode_of(""));
     try std.testing.expectEqual(Mode.now, mode_of("now"));
     try std.testing.expectEqual(Mode.export_list, mode_of("export"));
     try std.testing.expectEqual(Mode.autostart, mode_of("autostart"));

@@ -11,6 +11,7 @@ const aa = @import("aa.zig");
 const icons = @import("icons.zig");
 const slider = @import("slider.zig");
 const quick_model = @import("../model/quick.zig");
+const Offers = @import("../model/offers.zig").Offers;
 const text = @import("../layout/text.zig");
 
 const screen_width = style.screen_width;
@@ -296,7 +297,10 @@ pub const Book = struct {
     bookmarked: bool, // The page shown has a bookmark: its tool shows filled
 };
 
+/// The toolbar over the page, its Aa sheet open on `sheet` if it is, as a family with
+/// `offers` shows it.
 pub fn render(
+    comptime offers: Offers,
     fonts: Fonts,
     page: Page,
     book: Book,
@@ -332,7 +336,7 @@ pub fn render(
     try draw.clipped(fonts.caption, page, margin, title_y, book.title, w - 2 * margin);
     fonts.caption.fade(page, margin, title_y, page.width - 2 * margin, style.faded);
     page.fill_rect(0, top_height - edge, page.width, edge, style.black);
-    if (sheet) |tab| try aa.render(fonts, page, tab, chosen, book.running);
+    if (sheet) |tab| try aa.render(offers, fonts, page, tab, chosen, book.running);
 
     page.fill_rect(0, bottom_top, page.width, screen_height - bottom_top, style.white);
     page.fill_rect(0, bottom_top, page.width, edge, style.black);

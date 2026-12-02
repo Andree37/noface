@@ -115,7 +115,7 @@ fn watch_events(comptime publisher: [*:0]const u8, comptime events: [*:0]const u
 
 /// What noface watches: a publisher, and its events, comma-separated as
 /// lipc-wait-event takes them. The launcher finds these watchers by them too
-/// (src/kindle/stock_ui.zig `is_noface_watcher`).
+/// (src/kindle/home.zig `is_noface_watcher`).
 pub const Watched = struct { publisher: [:0]const u8, events: [:0]const u8 };
 /// Locking and waking, and the charger's coming and going too, so the status bar's
 /// bolt follows at once.

@@ -45,5 +45,19 @@ pub const Checked = struct { what: []const u8, path: [:0]const u8 };
 /// asks no sync of them (sys/dry_run.zig): device tests make it.
 pub const dry_run: [:0]const u8 = "/tmp/noface-dry-run";
 
+/// There once the launcher has looked at starting noface this boot: /tmp is in RAM, so
+/// it's gone by the next (launcher/boot_guard.zig).
+pub const boot_mark: [:0]const u8 = "/tmp/noface-autostart-ran";
+
+/// Where a run of noface keeps what it writes (its data, its log, the boot count) and
+/// finds its books: the device's own, from its family's storage, or a test's
+/// (`noface-launch e2e <folder>`), so a test run never touches the reader's places,
+/// settings or books.
+pub const Folders = struct {
+    data: []const u8,
+    library: []const u8, // The book list noface reads
+    documents: ?[]const u8 = null, // The EPUBs, when not the device's own folder
+};
+
 /// Refreshed every 30 s while noface's loop runs; the launcher's watchdog reads it.
 pub const heartbeat = "/tmp/noface-alive";

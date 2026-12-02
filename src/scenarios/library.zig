@@ -66,7 +66,7 @@ pub const all = [_]Scenario{
     },
     .{
         .name = "a book in the cloud is hidden from its card, which asks first and says " ++
-            "deleting it is the Kindle's own screens', and the library no longer lists it",
+            "deleting it is the device's own screens', and the library no longer lists it",
         .needs = cloud_needs,
         .run = struct {
             fn run() !void {

@@ -205,7 +205,7 @@
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /opt/pretend/bin/pretend-ctl awake 0
-## running holds the Kindle awake only while it goes on: not paused, nor at the book's end, where it stays after a lock
+## running holds the device awake only while it goes on: not paused, nor at the book's end, where it stays after a lock
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /opt/pretend/bin/pretend-ctl awake 0
@@ -218,7 +218,7 @@
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /opt/pretend/bin/pretend-ctl awake 0
-## locking while the pause card is up leaves running paused, and the Kindle free to sleep under the lock
+## locking while the pause card is up leaves running paused, and the device free to sleep under the lock
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /opt/pretend/bin/pretend-ctl awake 0
@@ -228,7 +228,7 @@
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /opt/pretend/bin/pretend-ctl awake 0
-## locking while running lets the Kindle sleep, and it's held awake again once unlocked
+## locking while running lets the device sleep, and it's held awake again once unlocked
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /opt/pretend/bin/pretend-ctl awake 0
@@ -287,7 +287,7 @@
 -- run
 ## a book read leaves the app room for every screen and picture it makes later
 -- run
-## the app has the Kindle's memory and no more
+## the app has the device's memory and no more
 ## a book opens and keeps its own place where the device keeps none
 -- run
 -- run

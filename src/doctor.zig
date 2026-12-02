@@ -2,7 +2,8 @@
 //! Someone with a device noface hasn't been tried on runs it and pastes the report
 //! into an issue; noface also writes it to its log when it refuses to start. What
 //! every device has is looked at here; the device family adds its own lines
-//! (`platform.diagnosis`).
+//! (`platform.diagnosis`): which model it is after the version, and whether its own
+//! services answer after the battery.
 const std = @import("std");
 const assert = std.debug.assert;
 const report = @import("sys/report.zig");
@@ -120,6 +121,7 @@ pub fn write(fd: i32) bool {
     } else {
         r.line("battery:      not found", .{});
     }
+    platform.diagnosis.answers(&r);
 
     const ok = driver_ok and size_ok and found.touch != null;
     assert(!ok or size_ok); // Run only on a screen it's laid out for

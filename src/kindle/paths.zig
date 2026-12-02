@@ -66,3 +66,10 @@ test "KPM's launch.sh and the startup file start the launcher named here" {
         }
     }
 }
+
+test "KPM's launch.sh gives the launcher no argument, which it takes as launched" {
+    // No argument is the way in of the device's own launcher (src/launch.zig `mode_of`)
+    const launch_sh: []const u8 = @embedFile("launch_sh");
+    const exec_line = "exec " ++ launcher ++ "\n";
+    try std.testing.expect(std.mem.endsWith(u8, launch_sh, exec_line));
+}

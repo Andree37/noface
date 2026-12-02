@@ -367,22 +367,30 @@ every contract is written for two families and every stand-in is used.
   tests, `src/<family>/tests.zig`, run through `platform.family_tests` on its layouts
   alone. `src/tests.zig` lists the tests every layout runs.
 - `tools/check/family_reach.zig` lists, exactly, the files outside the families'
-  folders and `src/panels/` that reach them: the selectors, which stay, and
-  `kindle_importers_left`, the files still to move behind the seam. That list only
-  shrinks, held by `kindle_importers_most`, lowered as files move; `zig build check`
+  folders and `src/panels/` that reach them: the selectors (`platform.zig`, `core.zig`,
+  `tests.zig`, the fakes, each family's `family.zig` and the Kindle's self-test
+  books). `kindle_importers_left`, the files that once reached the Kindle's code
+  directly, is empty and held there by `kindle_importers_most = 0`; `zig build check`
   prints its length as `readiness`, and fails on a file reaching a family's code
   that it doesn't list, or one it lists that no longer does.
-- The build refuses to build, test (`zig build layouts`, in `gates`) or ship a model
-  of another family while that list isn't empty, so a second family can't carry, or
-  need, a Kindle path that hasn't moved. A model is shipped only if its family's
-  `family_builds` row says it ships, which the pretend reader's never does.
-- Every command a scenario asks of the pretend Kindle that changes it (a setting set,
+- Every model of every family is built and tested: `zig build layouts`, in `gates`,
+  builds the app and its launcher for each and runs the unit tests and the scenarios
+  on each, the pretend reader's among them, so a generic flow is played against every
+  stand-in. A model is shipped only if its family's `family_builds` row says it
+  ships, which the pretend reader's never does.
+- Every command a scenario asks of the fake device that changes it (a setting set,
   a job started, a store action, a database written) and every program it would have
-  started is recorded and compared with `src/testdata/recorded/calls.txt`. What only
-  reads (properties, the time, device files) isn't: a run asks it over and over as
-  it waits. A change to what noface does to the device is seen there, and a commit
-  that makes one says why. The event loop's own turn, its waits and watchers, is
-  tested on its own (`input/input.zig`) with a pretend family's sources.
+  started is recorded and compared with `src/testdata/recorded/<family>/calls.txt`,
+  one file for every model of the family. What only reads (properties, the time,
+  device files) isn't: a run asks it over and over as it waits. A change to what
+  noface does to the device is seen there, and a commit that makes one says why. The
+  event loop's own turn, its waits and watchers, is tested on its own
+  (`input/input.zig`) with a pretend family's sources.
+- `noface selftest` runs the scenarios on the device, then checks its own fonts,
+  dictionaries and `storage.checked_files`, and opens a few of its books: EPUBs from
+  the documents folder, and the device's own, which `scenarios/family.zig`
+  `selftest` lists (the Kindle's in `scenarios/kindle/selftest.zig`, from its book
+  list, with their notes as Amazon's database has them).
 
 ### What each family provides
 
@@ -447,9 +455,10 @@ folder in `device_family_folders`; a panel driver in `src/panels/`; a fake devic
 the tests in `src/testing/`, keeping `scenarios/fake_device.zig` `FakeDevice` (it starts
 as the scenario's `World.device` says and tells what it saw, `World.Seen`, both keyed
 by feature in `testing/world.zig`), its scenarios and its arm in
-`scenarios/family.zig`; an arm in `platform.zig` `declared_of`; and its `family_builds` row. Before its models
-build, empty `kindle_importers_left`, one contract a commit, each written for every
-family together.
+`scenarios/family.zig` (its scenarios, its fake, its self-test books, and its
+recorded commands in `src/testdata/recorded/<family>/calls.txt`); an arm in
+`platform.zig` `declared_of`; and its `family_builds` row. Each model's screens and
+page breaks are recorded in `src/testdata/recorded/<model>/`, as below.
 
 ### Adding a family-only feature
 
@@ -547,8 +556,8 @@ and takes the same time in both, so it's left out.
   books, tapping controls by name (`screens/places.zig`) and what moves with the text
   where noface logged it (`screens/placed.zig`), so they follow layout.
 - `zig build scenarios`: the scenario tests, which play scripted touches through the
-  real app on a screen in memory, a clock it moves itself and a pretend Kindle that
-  starts no programs. GitHub runs them on every push; on the Kindle they're part of
+  real app on a screen in memory, a clock it moves itself and the family's fake
+  device, which starts no programs. GitHub runs them on every push; on the Kindle they're part of
   `noface selftest`.
 - The scenarios compare screens with reference images, and where the test book's pages
   break with recorded digests (`breaks.txt`), in `src/testdata/recorded/<model>/`, for

@@ -284,8 +284,9 @@ test "a light or battery level past its end is read as its end" {
     var quick: quick_model.Quick = .{};
     number("brightness", quick_model.max_brightness)(&quick, "25\n");
     try std.testing.expectEqual(@as(u32, quick_model.max_brightness), quick.brightness);
+    // Within its end on a model with a warm light, past it on one without
     number("warmth", quick_model.max_warmth)(&quick, "7\n");
-    try std.testing.expectEqual(@as(u32, 7), quick.warmth);
+    try std.testing.expectEqual(@as(u32, @min(7, quick_model.max_warmth)), quick.warmth);
     number("battery", quick_model.battery_full)(&quick, "101\n");
     try std.testing.expectEqual(@as(u32, quick_model.battery_full), quick.battery);
 }

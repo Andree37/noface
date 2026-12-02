@@ -125,11 +125,11 @@ pub const all = [_]Scenario{
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 const r = try play_on(.{ .sets_into = arena.allocator() }, &(.{pull_down} ++
-                    along(menu_ui.brightness_row) ++ along(menu_ui.warmth_row) ++
+                    along(menu_ui.brightness_row) ++ along(menu_ui.warmth_row.?) ++
                     .{on_panel(.close)}));
                 const rows = [_]struct { []const u8, menu_ui.Row }{
                     .{ "flIntensity", menu_ui.brightness_row },
-                    .{ "currentAmberLevel", menu_ui.warmth_row },
+                    .{ "currentAmberLevel", menu_ui.warmth_row.? },
                 };
                 for (rows) |row| {
                     const levels = try levels_set(arena.allocator(), r.seen.sets, row[0]);

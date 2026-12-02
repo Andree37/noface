@@ -29,23 +29,23 @@ pub const family_importers = [_][]const u8{
     "core.zig",
     "tests.zig",
     "testing/fake_kindle.zig",
+    "testing/fake_pretend.zig",
     "testing/kfx_book.zig",
     "kindle/family.zig",
     "pretend/family.zig",
+    "scenarios/kindle/selftest.zig",
 };
 
 /// Every other file that still reaches src/kindle/: only ever shortened.
 /// The most `kindle_importers_left` may list: lowered as files move behind the seam,
 /// never raised, so the list can't grow by a name added beside a new import.
-const kindle_importers_most = 1;
+const kindle_importers_most = 0;
 
 comptime {
     assert(kindle_importers_left.len <= kindle_importers_most);
 }
 
-pub const kindle_importers_left = [_][]const u8{
-    "scenarios.zig",
-};
+pub const kindle_importers_left = [_][]const u8{};
 
 /// The files that may name a family (model/families.zig): the selector, the scenarios'
 /// own family switch, and the build.

@@ -17,7 +17,8 @@ pub const level_step = 2;
 comptime {
     assert(level_step > 0);
     assert(level_step <= max_brightness);
-    assert(level_step <= max_warmth);
+    // A warm light, on a model with one, steps as the brightness does
+    assert(max_warmth == 0 or level_step <= max_warmth);
     // Stepping up from zero lands on the brightest and the warmest level exactly.
     assert(max_brightness % level_step == 0);
     assert(max_warmth % level_step == 0);

@@ -1054,7 +1054,7 @@ test "each tab maps its own controls" {
         const y = theme_top + theme_height / 2;
         try std.testing.expectEqual(Hit{ .theme = @intCast(i) }, hit(every, .themes, grid, x, y));
     }
-    for (0..4) |cell| {
+    for (0..settings_model.builtin_families.len) |cell| {
         const at = family_place(families, @intCast(cell));
         try std.testing.expectEqual(
             Hit{ .family = @intCast(cell) },

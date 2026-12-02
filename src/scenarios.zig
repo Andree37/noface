@@ -3,7 +3,7 @@
 //! Each scenario gets its own folder under /tmp and a generated book, so nothing of the
 //! reader's is read or written, and the screen is never touched.
 //!
-//! Built for Linux: GitHub runs it on every change, and on the Kindle it's the
+//! Built for Linux: GitHub runs it on every change, and on the device it's the
 //! self-test (`noface-scenarios`), done in seconds.
 const std = @import("std");
 const crash = @import("sys/crash.zig");
@@ -14,16 +14,10 @@ const languages = @import("languages.zig");
 const file = @import("sys/file.zig");
 const font_files = @import("font_files.zig");
 const Font = @import("gfx/font.zig").Font;
-const catalog = @import("model/catalog.zig");
-const kindle_catalog = @import("kindle/catalog.zig");
-const annotation_db = @import("kindle/annotation_db.zig");
-const safe = @import("kindle/safe.zig");
-const notes_model = @import("model/notes.zig");
 const settings_model = @import("model/settings.zig");
 const dictionary = @import("model/dictionary.zig");
 const platform = @import("platform.zig");
 const storage = platform.storage;
-const own_paths = @import("sys/paths.zig");
 const harness = @import("scenarios/harness.zig");
 const RealBook = harness.RealBook;
 const play_on = harness.play_on;
@@ -73,7 +67,7 @@ fn run_scenarios() u32 {
         const t0 = real_ms();
         harness.calls_begin();
         if (s.run()) {
-            // What it asked of the Kindle, as well as what it did
+            // What it asked of the device, as well as what it did
             if (harness.calls_end(s.name)) {
                 std.debug.print("ok    {s} ({d} ms)\n", .{ s.name, real_ms() - t0 });
             } else {
@@ -97,14 +91,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
     if (run_scenarios() > 0) std.process.exit(1);
 }
 
-/// `noface selftest`, on the reader's Kindle: the scenarios, then this Kindle's own
+/// `noface selftest`, on the reader's device: the scenarios, then this device's own
 /// fonts, dictionaries and a few of its books, opened in memory with nothing saved
 /// where the reader's things are. True when everything passed.
 pub fn selftest() bool {
     comptime assert(scenarios.len > 0);
     comptime assert(selftest_books_opened_max <= selftest_books_tried_max);
     var ok = run_scenarios() == 0;
-    std.debug.print("\nthis Kindle\n", .{});
+    std.debug.print("\nthis {s}\n", .{platform.device_word});
     ok = selftest_files() and ok;
     ok = selftest_books() and ok;
     const result = if (ok) "everything passed" else "something failed (see FAIL above)";
@@ -112,7 +106,8 @@ pub fn selftest() bool {
     return ok;
 }
 
-/// This Kindle's own fonts, the dictionaries if installed, and the picture helper.
+/// This device's own fonts, the dictionaries if installed, and the files its family
+/// checks (`storage.checked_files`).
 fn selftest_files() bool {
     comptime assert(settings_model.builtin_families.len > 0);
     var ok = true;
@@ -173,10 +168,11 @@ fn selftest_books() bool {
         std.debug.print("FAIL  listing epub books: {s}\n", .{@errorName(err)});
         ok = false;
     }
-    if (selftest_kindle_books(alloc)) |kindle_books| {
-        ok = selftest_open("kfx", kindle_books) and ok;
+    const own = family.selftest;
+    if (own.books(alloc)) |device_books| {
+        ok = selftest_open(own.kind, device_books) and ok;
     } else |err| {
-        std.debug.print("FAIL  listing kfx books: {s}\n", .{@errorName(err)});
+        std.debug.print("FAIL  listing {s} books: {s}\n", .{ own.kind, @errorName(err) });
         ok = false;
     }
     return ok;
@@ -203,74 +199,8 @@ fn selftest_epubs(alloc: std.mem.Allocator) ![]const RealBook {
     return books;
 }
 
-/// The Kindle books read last, from the book list, with their notes as the database
-/// has them: those with highlights first.
-fn selftest_kindle_books(alloc: std.mem.Allocator) ![]const RealBook {
-    const list_path = storage.data_dir ++ "/" ++ own_paths.data.library;
-    const mapped = file.map(list_path) catch |err| switch (err) {
-        error.NotFound, error.EmptyFile => return &.{}, // Not exported yet, or no books
-        error.OpenFailed, error.SeekFailed, error.MmapFailed => return err,
-    };
-    const list = try alloc.dupe(u8, mapped); // The entries keep slices of it
-    file.unmap(mapped);
-    const entries = try kindle_catalog.parse(alloc, list);
-    std.sort.block(catalog.Entry, entries, {}, read_later);
-    var books: std.ArrayList(RealBook) = .empty;
-    const page = try alloc.create(annotation_db.Page);
-    for (entries) |entry| {
-        if (books.items.len == selftest_books_tried_max) break;
-        if (!entry.is_local() or entry.is_epub()) continue;
-        if (!file.exists(entry.path)) continue; // Gone since the list was written
-        if (!safe.safe_id(entry.key)) continue; // One the notes database can't name
-        // Notes that can't be read never stop a book opening: it opens without them
-        const highlights = try all_lines(alloc, entry.key, .highlight, page);
-        const bookmarks = try all_lines(alloc, entry.key, .bookmark, page);
-        try books.append(alloc, .{
-            .entry = entry,
-            .notes = .{
-                .highlights = highlights orelse "",
-                .bookmarks = bookmarks orelse "",
-                .unreadable = highlights == null or bookmarks == null,
-            },
-        });
-    }
-    std.sort.block(RealBook, books.items, {}, more_highlighted);
-    assert(books.items.len <= selftest_books_tried_max);
-    assert(books.items.len <= entries.len); // Each one of the list's
-    return books.items;
-}
-
-/// Every "id|start|end" line the database has of a book's `kind` of notes, a page at a
-/// time through `page`, as the pretend Kindle is to answer them; null when it gave no
-/// whole answer.
-fn all_lines(
-    alloc: std.mem.Allocator,
-    key: []const u8,
-    kind: notes_model.Kind,
-    page: *annotation_db.Page,
-) !?[]const u8 {
-    assert(annotation_db.page_rows > 0);
-    var lines: std.ArrayList(u8) = .empty;
-    var after: annotation_db.After = .{};
-    // A page at a time, until one isn't full
-    for (0..std.math.maxInt(u32)) |_| {
-        const read = annotation_db.read_page(key, kind, page, &after) orelse return null;
-        try lines.appendSlice(alloc, read.lines);
-        if (read.rows < annotation_db.page_rows) break;
-    }
-    return lines.items;
-}
-
-fn read_later(_: void, a: catalog.Entry, b: catalog.Entry) bool {
-    return a.last > b.last;
-}
-
-fn more_highlighted(_: void, a: RealBook, b: RealBook) bool {
-    return a.notes.highlights.len > 0 and b.notes.highlights.len == 0;
-}
-
 /// Opens up to `selftest_books_opened_max` of `books`. Protected ones (most bought from
-/// Amazon) open in the Kindle's own reader instead, so they're passed over, not failed.
+/// a store) open in the device's own reader instead, so they're passed over, not failed.
 fn selftest_open(kind: []const u8, books: []const RealBook) bool {
     assert(books.len <= selftest_books_tried_max);
     if (books.len == 0) {

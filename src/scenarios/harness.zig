@@ -29,7 +29,8 @@ const library_screen = @import("../screens/library.zig");
 const style = @import("../ui/style.zig");
 const toolbar = @import("../ui/toolbar.zig");
 const dictionary = @import("../model/dictionary.zig");
-const Fake = @import("family.zig").Fake;
+const family = @import("family.zig");
+const Fake = family.Fake;
 const world_model = @import("../testing/world.zig");
 const setup = @import("../setup.zig");
 const linux = @import("../sys/calls.zig");
@@ -248,11 +249,11 @@ pub var write_snapshots: ?[]const u8 = null;
 
 /// Every command each scenario asked of the fake device that changes it, and every
 /// program it would have started: a "## <scenario>" line, then each run's after a
-/// "-- run" line. One file for every model: what noface does to the device doesn't
-/// hang on its screen. A scenario's commands that differ from these fail it, so a
-/// change to what noface does to the Kindle is always seen, and named in the commit
-/// that makes it.
-const recorded_calls = if (with_snapshots) @embedFile("../testdata/recorded/calls.txt") else "";
+/// "-- run" line. One file for each family, for every model of it: what noface does to
+/// the device doesn't hang on its screen. A scenario's commands that differ from these
+/// fail it, so a change to what noface does to the device is always seen, and named in
+/// the commit that makes it.
+const recorded_calls = if (with_snapshots) family.calls_file else "";
 
 /// The commands of the scenario under way, every run of it (`calls_keep`), on the
 /// harness's own memory.
@@ -361,7 +362,8 @@ pub fn reference_image(comptime name: []const u8) []const u8 {
 }
 
 /// The screens compared with a reference image, each
-/// src/testdata/recorded/<model>/<name>.png.
+/// src/testdata/recorded/<model>/<name>.png: recorded for a model only where its family
+/// offers what the screen needs (`snapshot_needs`).
 pub const Snapshot = enum {
     page,
     toolbar,
@@ -386,19 +388,53 @@ pub const Snapshot = enum {
     @"hidden-books",
 };
 
+/// What a family must offer for screen `which` to be taken, as the scenarios taking it
+/// need: a feature's own screens are recorded only for the models of a family with it.
+fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
+    return switch (which) {
+        // Another device's place, offered on a card
+        .offer => .initOne(.reading_place),
+        // A cloud book's actions, and the books hidden from the store's list
+        .hide, .@"search-hidden", .@"hidden-books" => .initMany(&.{ .catalog, .store }),
+        .page,
+        .toolbar,
+        .@"aa-font",
+        .@"aa-themes",
+        .@"aa-own-settings",
+        .@"aa-running",
+        .panel,
+        .definition,
+        .library,
+        .lock,
+        .search,
+        .@"library-search",
+        .running,
+        .series,
+        .note,
+        .picture,
+        .highlight,
+        => .empty,
+    };
+}
+
 /// Whether `pixels` match the reference image `name`, allowing for anti-aliasing:
 /// pixels more than a few grays apart may be at most 1 in 5,000 (about 430), fewer
 /// than a short line of text has, so one added or lost is seen.
 pub fn matches_reference(alloc: std.mem.Allocator, which: Snapshot, pixels: []const u8) !bool {
     assert(pixels.len == width * height); // The whole screen, as the script left it
+    assert(platform.offers.has.supersetOf(snapshot_needs(which))); // Taken only where offered
     const name = @tagName(which);
     if (write_snapshots) |dir| {
         try matches_reference_write(alloc, dir, name, pixels);
         return true;
     }
     if (!with_snapshots) return true; // The self-test doesn't carry them
+    // Carried only where recorded: a screen the family can't show has no image
     const encoded = switch (which) {
-        inline else => |w| reference_image(@tagName(w)),
+        inline else => |w| if (comptime platform.offers.has.supersetOf(snapshot_needs(w)))
+            reference_image(@tagName(w))
+        else
+            "",
     };
     const want = image.decode_gray(alloc, encoded) orelse return error.BadSnapshot;
     if (want.width != width or want.height != height) return false;

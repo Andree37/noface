@@ -1,10 +1,12 @@
 //! The pretend reader for the scenario tests (src/pretend/): a device whose own software
 //! answers nothing. Every program noface asks it to run is recorded, a line each, as
-//! the pretend Kindle records them (fake_kindle.zig), and none starts.
+//! the fake Kindle records them (fake_kindle.zig), and none starts. Its control
+//! program keeps whether it's held awake, as a real device would.
 const std = @import("std");
 const assert = std.debug.assert;
 const process = @import("../sys/process.zig");
 const world = @import("world.zig");
+const control = @import("../pretend/control.zig");
 
 pub const FakePretend = struct {
     alloc: std.mem.Allocator,
@@ -15,6 +17,8 @@ pub const FakePretend = struct {
     /// More was asked than `calls_bytes_max` holds: the scenario fails, rather than
     /// compare a transcript cut short.
     calls_overflow: bool = false,
+    /// Held awake, as its control program was last told (`pretend-ctl awake <0|1>`).
+    awake: bool = false,
 
     /// The most a scenario's transcript holds, all its runs together.
     pub const calls_bytes_max: u32 = 4 << 20;
@@ -71,11 +75,21 @@ pub const FakePretend = struct {
         return .{};
     }
 
-    /// Never held awake: it has no way to be asked.
+    /// Whether its control program was last told to hold it awake.
     pub fn held_awake(p: *const FakePretend) bool {
         assert(p.transcript.items.len <= calls_bytes_max);
         assert(p.transcript.capacity >= p.transcript.items.len);
-        return false;
+        return p.awake;
+    }
+
+    /// Keeps what its control program is told of staying awake: `pretend-ctl awake 1`
+    /// holds it, `0` lets it go. Any other command changes nothing it keeps.
+    fn note_awake(p: *FakePretend, argv: []const []const u8) void {
+        assert(argv.len > 0);
+        if (argv.len != 3) return;
+        if (!std.mem.eql(u8, argv[0], std.mem.span(control.program))) return;
+        if (!std.mem.eql(u8, argv[1], "awake")) return;
+        p.awake = std.mem.eql(u8, argv[2], "1");
     }
 
     /// Adds `argv` to the transcript as a line, the scenario's folder written `$RUN`.
@@ -129,8 +143,10 @@ pub const FakePretend = struct {
     fn answer(ctx: *anyopaque, argv: []const []const u8, out: []u8) ?u32 {
         const p: *FakePretend = @ptrCast(@alignCast(ctx));
         assert(out.len > 0);
+        assert(p.transcript.items.len <= calls_bytes_max);
         if (argv.len == 0) return null;
         p.record(argv);
+        p.note_awake(argv);
         return null;
     }
 
@@ -168,5 +184,22 @@ test "the pretend reader answers nothing and records every command" {
     try std.testing.expectEqual(@as(?u32, null), fake.answer(fake.ctx, &.{ "ctl", "on" }, &out));
     fake.spawned(fake.ctx, &.{"watch"});
     try std.testing.expectEqualStrings("ctl on\nwatch\n", p.transcript.items);
+    try std.testing.expect(!p.held_awake());
+}
+
+test "the pretend reader is held awake as its control program was last told" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var p = try FakePretend.init(arena.allocator());
+    p.install();
+    defer p.release();
+    var out: [8]u8 = undefined;
+    const fake = process.fake.?;
+    const program = std.mem.span(control.program);
+    _ = fake.answer(fake.ctx, &.{ program, "awake", "1" }, &out);
+    try std.testing.expect(p.held_awake());
+    _ = fake.answer(fake.ctx, &.{ program, "light", "1" }, &out);
+    try std.testing.expect(p.held_awake());
+    _ = fake.answer(fake.ctx, &.{ program, "awake", "0" }, &out);
     try std.testing.expect(!p.held_awake());
 }

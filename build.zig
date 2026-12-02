@@ -141,12 +141,6 @@ pub fn build(b: *std.Build) void {
         "The device to lay the interface out for, and run on (device.Model)",
     ) orelse default_layout;
     layout_model = @tagName(chosen);
-    if (!buildable(chosen)) {
-        const said = "{s}: another family's model is built only once nothing outside the " ++
-            "selectors reaches the Kindle's code (tools/check/family_reach.zig)\n";
-        std.debug.print(said, .{layout_model});
-        std.process.exit(1);
-    }
     const target = b.resolveTargetQuery(family_build(chosen).app);
     // Its system calls are written for 32-bit ARM
     assert(target.result.cpu.arch == .arm);
@@ -193,19 +187,8 @@ const shipped = [_]Layout{.paperwhite_12};
 comptime {
     for (shipped, 0..) |model, index| {
         for (shipped[index + 1 ..]) |other| assert(model != other); // One zip each
-        assert(buildable(model)); // Shipped only once it can be built
         assert(family_build(model).ships); // Of a family a release carries
     }
-}
-
-/// Whether `model` may be built or shipped: a Kindle always; another family's only once
-/// no file but the selectors still reaches the Kindle's code, so its build can never
-/// carry, or need, a Kindle path that hasn't moved behind src/platform.zig.
-fn buildable(model: Layout) bool {
-    return switch (families.family(model)) {
-        .kindle => true,
-        .pretend => false,
-    } or family_reach.kindle_importers_left.len == 0;
 }
 
 /// The fields of Unicode's tables noface asks of uucode, its one dependency (pinned in
@@ -253,9 +236,7 @@ fn build_layouts(b: *std.Build) *std.Build.Step {
     var others: u32 = 0; // The layouts built here
     for (all_layouts) |model| {
         if (std.mem.eql(u8, model, layout_model)) continue; // Built and tested already
-        // Another family's only once it may be built at all, as -Dlayout says
         const layout = std.meta.stringToEnum(Layout, model).?;
-        if (!buildable(layout)) continue;
         others += 1;
         const target = b.resolveTargetQuery(family_build(layout).app);
         assert(target.result.ptrBitWidth() == 32); // As the app's system calls are written
@@ -278,8 +259,8 @@ fn build_layouts(b: *std.Build) *std.Build.Step {
         const name = b.fmt("noface-scenarios-{s}", .{model});
         if (host_scenarios(b, name, model)) |run| layouts_step.dependOn(&run.step);
     }
-    // Built and tested for every buildable model but the one built
-    assert(others < all_layouts.len);
+    // Built and tested for every model but the one built
+    assert(others == all_layouts.len - 1);
     assert(layouts_step.dependencies.items.len >= 3 * others);
     assert(layouts_step.dependencies.items.len <= 4 * others);
     return layouts_step;

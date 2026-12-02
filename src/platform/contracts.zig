@@ -241,12 +241,14 @@ pub fn launch_invariants(comptime M: type) void {
 }
 
 /// What `noface doctor` (src/doctor.zig) says of the device beside what every device
-/// has: `identify` writes its lines into the report, which model and software it is
-/// and whether its own services answer.
+/// has, each written into the report: `identify`, which model and software it is,
+/// after noface's version; `answers`, whether its own services answer, after the
+/// battery.
 pub fn Diagnosis(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const identify = fn (*report.Report) void;
+        pub const answers = fn (*report.Report) void;
     };
 }
 

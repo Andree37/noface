@@ -1,5 +1,6 @@
 //! What `noface doctor` (src/doctor.zig) says of a Kindle beside what every device has:
-//! its model code and firmware, and whether Amazon's services and Bluetooth answer.
+//! its model code and firmware, after noface's version, and whether Amazon's services
+//! and Bluetooth answer, after the battery.
 //! Conforms to platform/contracts.zig `Diagnosis`.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -7,7 +8,7 @@ const report = @import("../sys/report.zig");
 const radio = @import("radio.zig");
 const bluetooth = @import("bluetooth.zig");
 
-/// The Kindle's lines of the report.
+/// The Kindle's model code and firmware.
 pub fn identify(r: *report.Report) void {
     assert(r.fd >= 0);
     var usid_buffer: [128]u8 = undefined;
@@ -18,8 +19,13 @@ pub fn identify(r: *report.Report) void {
     r.line("model code:   {s}", .{model});
     const firmware = report.read_trim("/etc/prettyversion.txt", &value_buffer);
     r.line("firmware:     {s}", .{firmware});
+}
+
+/// Whether Amazon's services and Bluetooth answer.
+pub fn answers(r: *report.Report) void {
+    assert(r.fd >= 0);
     const services = if (radio.off() != null) "answer" else "don't answer";
     r.line("system:       Kindle services {s} (lipc)", .{services});
-    const answers = if (bluetooth.on() != null) "yes" else "no";
-    r.line("bluetooth:    {s}", .{answers});
+    const bluetooth_answers = if (bluetooth.on() != null) "yes" else "no";
+    r.line("bluetooth:    {s}", .{bluetooth_answers});
 }

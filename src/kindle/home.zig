@@ -6,7 +6,8 @@
 //! off, and the window manager (awesome) is stopped. `restore` undoes each: the
 //! launcher calls it however noface ends, and its panic handler calls it if the
 //! launcher itself crashes. The radio noface turned off is the launcher's to put back,
-//! after this (src/launch.zig).
+//! after this on purpose (src/launch.zig `put_back_once`): these screens make the
+//! Kindle usable again, so they come back first.
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = std.os.linux;

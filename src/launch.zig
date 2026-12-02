@@ -58,6 +58,9 @@ const Address = @Int(.unsigned, @bitSizeOf(*const anyopaque));
 /// Where the running noface notes the radio it turned off: the launcher's own, set as
 /// noface starts, so its panic handler puts the radio back too.
 var run_note: ?NotePath = null;
+/// Whether `put_back` has begun: a crash inside it reaches it again from the panic
+/// handler, which must then go straight on to report the crash.
+var putting_back = false;
 
 /// A crash in the launcher must still put the device's own screens back, and the radio.
 pub const panic = std.debug.FullPanic(struct {
@@ -70,10 +73,28 @@ pub const panic = std.debug.FullPanic(struct {
 /// The device's own screens back, if they're paused, then the radio noface turned off,
 /// if it did: however noface ended, the launcher's own crash too.
 fn put_back() void {
-    home.restore(platform.Screen.flash_whole);
-    assert(!home.paused());
+    const note: ?*const NotePath = if (run_note) |*n| n else null;
+    put_back_once(home, wifi_saver, &putting_back, platform.Screen.flash_whole, note);
+}
+
+/// Puts `Home`'s screens back, then `Saver`'s radio if `note` is given: once, however
+/// often it's reached, `begun` remembering. The screens come first on purpose: they're
+/// what makes the device usable again, so a fault putting the radio back finds them
+/// back already.
+fn put_back_once(
+    comptime Home: type,
+    comptime Saver: type,
+    begun: *bool,
+    flash: *const fn () void,
+    note: ?*const NotePath,
+) void {
+    if (begun.*) return;
+    begun.* = true;
+    Home.restore(flash);
+    assert(!Home.paused()); // The first pass, run to its end
     // In case noface couldn't turn it back on itself
-    if (run_note) |*note| wifi_saver.restore(note);
+    if (note) |n| Saver.restore(n);
+    assert(begun.*);
 }
 
 pub fn main(init: std.process.Init.Minimal) void {
@@ -212,12 +233,63 @@ fn print_launch_time(unix_seconds: u64) void {
 }
 
 test "each way in is told apart" {
-    const kpm_shim = "/mnt/us/kmc/kpm/packages/noface/launch.sh"; // As a Kindle's KPM gives it
-    try std.testing.expectEqual(Mode.launched, mode_of(kpm_shim));
-    try std.testing.expectEqual(Mode.launched, mode_of("kpm"));
     try std.testing.expectEqual(Mode.launched, mode_of(""));
+    try std.testing.expectEqual(Mode.launched, mode_of("anything else"));
     try std.testing.expectEqual(Mode.now, mode_of("now"));
     try std.testing.expectEqual(Mode.export_list, mode_of("export"));
     try std.testing.expectEqual(Mode.autostart, mode_of("autostart"));
     try std.testing.expectEqual(Mode.e2e, mode_of("e2e"));
+}
+
+/// A device's own screens, counting each restore, whose restore crashes into the panic
+/// handler partway, as a fault inside the device's own would.
+const CrashingHome = struct {
+    var paused_now = true;
+    var restores: u32 = 0;
+    var flashes: u32 = 0;
+
+    pub fn restore(flash: *const fn () void) void {
+        restores += 1;
+        // The panic handler, reached from inside: it must return at once
+        put_back_counted();
+        flash();
+        paused_now = false;
+    }
+    pub fn paused() bool {
+        return paused_now;
+    }
+    fn flash_counted() void {
+        flashes += 1;
+    }
+};
+
+/// A radio, counting each restore.
+const CountedSaver = struct {
+    var restores: u32 = 0;
+
+    pub fn restore(_: *const NotePath) void {
+        restores += 1;
+    }
+};
+
+/// The test's own `begun` and note, as the launcher's are its own.
+var counted_begun = false;
+var counted_note: ?NotePath = null;
+
+fn put_back_counted() void {
+    const note: ?*const NotePath = if (counted_note) |*n| n else null;
+    put_back_once(CrashingHome, CountedSaver, &counted_begun, CrashingHome.flash_counted, note);
+}
+
+test "a crash while putting back returns at once, and each is put back once" {
+    counted_note = try NotePath.in("/data");
+    put_back_counted();
+    try std.testing.expectEqual(@as(u32, 1), CrashingHome.restores);
+    try std.testing.expectEqual(@as(u32, 1), CrashingHome.flashes);
+    try std.testing.expectEqual(@as(u32, 1), CountedSaver.restores);
+    try std.testing.expect(!CrashingHome.paused());
+    // Reached again, as a crash after it would be: nothing more
+    put_back_counted();
+    try std.testing.expectEqual(@as(u32, 1), CrashingHome.restores);
+    try std.testing.expectEqual(@as(u32, 1), CountedSaver.restores);
 }

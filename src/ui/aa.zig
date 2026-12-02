@@ -3,6 +3,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;
 const settings_model = @import("../model/settings.zig");
+const offers_model = @import("../model/offers.zig");
 const Families = settings_model.Families;
 const Page = @import("../gfx/page.zig").Page;
 const Font = @import("../gfx/font.zig").Font;
@@ -44,13 +45,14 @@ fn content_foot(tab: Tab) u32 {
     return result;
 }
 
-/// The foot of the last switch's taps on `tab`.
+/// The foot of the last switch's taps on `tab`: room for every switch any family shows
+/// there, so the sheet is one height on every family's, its switches fewer or not.
 fn last_switch_foot(tab: Tab) u32 {
-    var foot: u32 = switches_top(tab);
-    for (switches, 0..) |sw, i| {
-        if (sw.tab == tab) foot = switch_top(@intCast(i)) + toggle_height + toggle_reach;
-    }
-    assert(foot >= switches_top(tab));
+    var count: u32 = 0;
+    for (switches) |sw| count += @intFromBool(sw.tab == tab);
+    if (count == 0) return switches_top(tab);
+    const foot = slot_top(tab, count - 1) + toggle_height + toggle_reach;
+    assert(foot > switches_top(tab));
     return foot;
 }
 
@@ -66,6 +68,9 @@ const content_top = top + tabs_height + tabs_gap;
 
 pub const Tab = enum { themes, font, layout, more };
 const tab_labels = [_][]const u8{ "Themes", "Font", "Layout", "More" };
+
+const Offers = offers_model.Offers;
+const Feature = offers_model.Feature;
 
 pub const Hit = union(enum) {
     none,
@@ -85,7 +90,7 @@ pub const Hit = union(enum) {
 pub const Effect = enum { relayout, footer, nothing };
 
 /// What must be agreed, or ready, before a switch can turn on.
-pub const Guard = enum { none, autostart, lock_picture };
+pub const Guard = enum { none, start_at_boot, lock_picture };
 
 /// A setting by its field of Settings.
 pub const Setting = std.meta.FieldEnum(settings_model.Settings);
@@ -98,10 +103,18 @@ pub const Switch = struct {
     inverted: bool = false, // On means the field is false ("Justify text" is !left_align)
     effect: Effect,
     guard: Guard = .none,
+    /// The feature the switch is for, shown only where the device family offers it;
+    /// null for one every family has.
+    needs: ?Feature = null,
 };
 
+/// The switch that opens noface as the device starts, and the card asking first, by its
+/// name (model/offers.zig `worded`).
+pub const start_at_boot_label = "Open noface when the {device} starts";
+
 /// Every switch, in the order shown on each tab. Adding one is a line here: the
-/// sheet places it under the ones before, and taps and drawing follow.
+/// sheet places it under the ones before it a family shows (`switch_shown`), and taps and
+/// drawing follow. A label names the device as `worded` puts it in.
 pub const switches = [_]Switch{
     .{ .tab = .font, .field = .bold, .label = "Bold", .effect = .relayout },
     .{ .tab = .font, .field = .bold_starts, .label = "Bold word starts", .effect = .relayout },
@@ -126,9 +139,10 @@ pub const switches = [_]Switch{
     .{
         .tab = .more,
         .field = .autostart,
-        .label = "Open noface when the Kindle starts",
+        .label = start_at_boot_label,
         .effect = .nothing,
-        .guard = .autostart,
+        .guard = .start_at_boot,
+        .needs = .start_at_boot,
     },
     .{
         .tab = .more,
@@ -149,6 +163,14 @@ comptime {
         const moves = settings_model.moves_breaks(@tagName(sw.field));
         assert(moves == (sw.effect == .relayout));
     }
+}
+
+/// Whether switch `i` is shown by a family with `offers`: one every family has, or one
+/// for a feature it offers.
+pub fn switch_shown(comptime offers: Offers, i: u32) bool {
+    assert(i < switches.len);
+    const feature = switches[i].needs orelse return true;
+    return offers.has.contains(feature);
 }
 
 /// Whether switch `i` shows as on for these settings.
@@ -198,14 +220,24 @@ const switch_step = style.fingertip; // A switch's taps, and so the next one's p
 const family_gap = toggle_reach;
 const more_gap = style.space.tiny;
 
-/// Where switch `i` sits: a step under the switches before it on its tab.
-pub fn switch_top(i: u32) u32 {
-    assert(i < switches.len);
-    var before: u32 = 0;
-    for (switches[0..i]) |sw| before += @intFromBool(sw.tab == switches[i].tab);
-    const result = switches_top(switches[i].tab) + before * switch_step;
-    assert(result >= switches_top(switches[i].tab));
+/// Where the switch in place `slot` of `tab` sits: a step under the one before.
+fn slot_top(tab: Tab, slot: u32) u32 {
+    assert(slot < switches.len);
+    const result = switches_top(tab) + slot * switch_step;
+    assert(result >= switches_top(tab));
     return result;
+}
+
+/// Where switch `i`, shown by a family with `offers`, sits: a step under the switches
+/// before it on its tab that the family shows.
+pub fn switch_top(comptime offers: Offers, i: u32) u32 {
+    assert(switch_shown(offers, i));
+    var before: u32 = 0;
+    for (switches[0..i], 0..) |sw, j| {
+        before += @intFromBool(sw.tab == switches[i].tab and switch_shown(offers, @intCast(j)));
+    }
+    assert(before < i + 1);
+    return slot_top(switches[i].tab, before);
 }
 
 /// The setting an Aa slider row changes.
@@ -216,7 +248,7 @@ pub const size_row = Row{
     .slider = .text_size,
     .label = "Text size",
     // Under the Font tab's switches, where the last one's taps end
-    .top = switch_top(switch_for(.bold_starts)) + toggle_height + toggle_reach,
+    .top = last_switch_foot(.font),
     .steps = settings_model.sizes.len,
 };
 /// The middle of a slider row's taps, down the screen; along it, a tap is a value.
@@ -429,11 +461,15 @@ comptime {
     // The Running button is a fingertip and more, under the note, above the sheet's edge
     assert(running_height >= style.fingertip);
     assert(running_top + running_height + sheet_edge <= height_for(.themes));
+    // Every place a switch may sit, whichever a family shows
     for (switches, 0..) |sw, i| {
-        assert(switch_top(i) + toggle_height + toggle_reach <= height_for(sw.tab));
+        var slot: u32 = 0;
+        for (switches[0..i]) |before| slot += @intFromBool(before.tab == sw.tab);
+        const at = slot_top(sw.tab, slot);
+        assert(at + toggle_height + toggle_reach <= height_for(sw.tab));
         // A slider row and a switch never take the same taps: `hit` asks sliders first
-        const taps_top = switch_top(i) - toggle_reach;
-        const taps_end = switch_top(i) + toggle_height + toggle_reach;
+        const taps_top = at - toggle_reach;
+        const taps_end = at + toggle_height + toggle_reach;
         for ([_]Row{ size_row, spacing_row, margin_row }) |row| {
             if (sw.tab == slider_tab(row.slider)) {
                 assert(taps_end <= row.top or row.top + row_height <= taps_top);
@@ -471,7 +507,8 @@ pub fn step_place(r: Row, step: u32) style.Point {
     const x = slider.knob_at(row_slider(r), step, r.steps - 1);
     const point: style.Point = .{ .x = @intCast(x), .y = row_middle(r) };
     assert(step_at(r, point.x) == step);
-    assert(std.meta.eql(hit(slider_tab(r.slider), .{}, point.x, point.y), slider_hit(r.slider)));
+    const at = control_hit(slider_tab(r.slider), .{}, point.x, point.y).?;
+    assert(std.meta.eql(at, slider_hit(r.slider)));
     return point;
 }
 
@@ -501,7 +538,7 @@ pub fn family_place(families: Families, cell: u32) style.Point {
         .more_families
     else
         .{ .family = cell };
-    assert(std.meta.eql(hit(.font, grid, point.x, point.y), expected));
+    assert(std.meta.eql(control_hit(.font, grid, point.x, point.y).?, expected));
     return point;
 }
 
@@ -524,9 +561,10 @@ fn on_toggle(y: i32, toggle_top: i32) bool {
     return within(y, toggle_top - toggle_reach, toggle_height + 2 * toggle_reach);
 }
 
-/// The middle of a control's taps on tab `tab` of the sheet: its tabs, on any of them,
-/// the themes and the Running button, on Themes, and a switch, on its own tab.
-pub fn place(tab: Tab, h: Hit) style.Point {
+/// The middle of a control's taps on tab `tab` of the sheet, as a family with `offers`
+/// shows it: its tabs, on any of them, the themes and the Running button, on Themes,
+/// and a switch, on its own tab.
+pub fn place(comptime offers: Offers, tab: Tab, h: Hit) style.Point {
     const point: style.Point = switch (h) {
         .tab => |t| tab: {
             const cell: i32 = screen_width / tab_labels.len;
@@ -545,15 +583,15 @@ pub fn place(tab: Tab, h: Hit) style.Point {
             break :theme .{ .x = left + theme_width / 2, .y = theme_top + theme_height / 2 };
         },
         .toggle => |i| toggle_place: {
-            assert(i < switches.len);
+            assert(switch_shown(offers, i));
             assert(switches[i].tab == tab); // On the tab it's on
-            const y: i32 = @intCast(switch_top(@intCast(i)) + toggle_height / 2);
+            const y: i32 = @intCast(switch_top(offers, i) + toggle_height / 2);
             break :toggle_place .{ .x = screen_width / 2, .y = y };
         },
         // Placed by tests of their own, where they're laid out for typefaces and sizes
         .none, .family, .more_families, .text_size, .spacing, .margins => unreachable,
     };
-    assert(std.meta.eql(hit(tab, .{}, point.x, point.y), h));
+    assert(std.meta.eql(hit(offers, tab, .{}, point.x, point.y), h));
     return point;
 }
 
@@ -564,7 +602,21 @@ pub const Grid = struct {
     first: u32 = 0,
 };
 
-pub fn hit(tab: Tab, grid: Grid, x: i32, y: i32) Hit {
+/// What a tap at `x`, `y` on tab `tab` is on, as a family with `offers` shows the sheet.
+pub fn hit(comptime offers: Offers, tab: Tab, grid: Grid, x: i32, y: i32) Hit {
+    if (control_hit(tab, grid, x, y)) |h| return h;
+    for (switches, 0..) |sw, i| {
+        if (sw.tab != tab or !switch_shown(offers, @intCast(i))) continue;
+        if (on_toggle(y, @intCast(switch_top(offers, @intCast(i))))) {
+            return .{ .toggle = @intCast(i) };
+        }
+    }
+    return .none;
+}
+
+/// What a tap at `x`, `y` on tab `tab` is on besides a switch: null where it's left to
+/// the switches, which every row of a tab's other controls is not.
+fn control_hit(tab: Tab, grid: Grid, x: i32, y: i32) ?Hit {
     if (y < top + tabs_height) {
         const cell: i32 = screen_width / tab_labels.len;
         const at = @divTrunc(std.math.clamp(x, @as(i32, 0), screen_width - 1), cell);
@@ -598,12 +650,7 @@ pub fn hit(tab: Tab, grid: Grid, x: i32, y: i32) Hit {
         },
         .more => {},
     }
-    for (switches, 0..) |sw, i| {
-        if (sw.tab == tab and on_toggle(y, @intCast(switch_top(@intCast(i))))) {
-            return .{ .toggle = @intCast(i) };
-        }
-    }
-    return .none;
+    return null;
 }
 
 /// Which typeface a tap on the grid is on, if one shows there, or the cell that turns
@@ -858,7 +905,9 @@ fn draw_family(
     }
 }
 
+/// The sheet open on tab `tab`, as a family with `offers` shows it.
 pub fn render(
+    comptime offers: Offers,
     fonts: Fonts,
     page: Page,
     tab: Tab,
@@ -882,16 +931,26 @@ pub fn render(
         },
         .more => {},
     }
-    for (switches, 0..) |sw, i| {
-        if (sw.tab != tab) continue;
-        const on = is_on(@intCast(i), chosen);
-        try draw_toggle(fonts, page, switch_top(@intCast(i)), sw.label, on);
+    inline for (switches, 0..) |sw, i| {
+        if (sw.tab == tab and switch_shown(offers, i)) {
+            const on = is_on(i, chosen);
+            const label = comptime offers_model.worded(offers, sw.label);
+            try draw_toggle(fonts, page, switch_top(offers, i), label, on);
+        }
     }
 }
 
-/// The middle of switch `i`.
+/// A family that offers everything, for the tests.
+const every: Offers = .{
+    .has = .full,
+    .device_word = "reader",
+    .store_library = "shop",
+    .home_name = "Home",
+};
+
+/// The middle of switch `i`, as a family that offers everything shows it.
 fn test_switch_middle(i: u32) i32 {
-    return @intCast(switch_top(i) + toggle_height / 2);
+    return @intCast(switch_top(every, i) + toggle_height / 2);
 }
 
 const test_x = screen_width / 2; // Across the sheet, clear of anything at its sides
@@ -910,7 +969,7 @@ test "with the reader's own typefaces, three to a row" {
         const column = family_place(families, cell % family_columns_with_own);
         const row = family_place(families, cell - cell % family_columns_with_own);
         const want: Hit = if (shown) .{ .family = cell } else .none;
-        try std.testing.expectEqual(want, hit(.font, grid, column.x, row.y));
+        try std.testing.expectEqual(want, hit(every, .font, grid, column.x, row.y));
     }
     // The fourth cell starts the second row, under the first
     const first = family_place(families, 0);
@@ -928,10 +987,10 @@ test "with more typefaces than cells, the last cell turns the page, round to the
     const per_page: u32 = family_cells_max - 1;
     comptime assert(settings_model.builtin_families.len + test_own_names.len > 2 * per_page);
     const last = family_place(families, per_page);
-    try std.testing.expectEqual(Hit.more_families, hit(.font, grid, last.x, last.y));
+    try std.testing.expectEqual(Hit.more_families, hit(every, .font, grid, last.x, last.y));
     const before = family_place(families, per_page - 1);
     const before_hit: Hit = .{ .family = per_page - 1 };
-    try std.testing.expectEqual(before_hit, hit(.font, grid, before.x, before.y));
+    try std.testing.expectEqual(before_hit, hit(every, .font, grid, before.x, before.y));
     try std.testing.expectEqual(per_page, families_per_page(families));
     // Each page in turn, then round to the first
     var first: u32 = 0;
@@ -945,7 +1004,7 @@ test "with more typefaces than cells, the last cell turns the page, round to the
     const on_second: Grid = .{ .families = families, .first = per_page };
     const second = family_place(families, 1);
     const want: Hit = .{ .family = per_page + 1 };
-    try std.testing.expectEqual(want, hit(.font, on_second, second.x, second.y));
+    try std.testing.expectEqual(want, hit(every, .font, on_second, second.x, second.y));
 }
 
 test "a cell the last page leaves empty is no typeface" {
@@ -960,20 +1019,20 @@ test "a cell the last page leaves empty is no typeface" {
     const last_page: Grid = .{ .families = families, .first = per_page };
     const shown = family_place(families, 1);
     const want: Hit = .{ .family = per_page + 1 };
-    try std.testing.expectEqual(want, hit(.font, last_page, shown.x, shown.y));
+    try std.testing.expectEqual(want, hit(every, .font, last_page, shown.x, shown.y));
     const empty = family_place(families, 2);
-    try std.testing.expectEqual(Hit.none, hit(.font, last_page, empty.x, empty.y));
+    try std.testing.expectEqual(Hit.none, hit(every, .font, last_page, empty.x, empty.y));
 }
 
 test "the tabs' and the Running button's places are taps on them" {
     for (std.enums.values(Tab)) |open| {
         for (std.enums.values(Tab)) |t| {
-            const p = place(open, .{ .tab = t });
-            try std.testing.expectEqual(Hit{ .tab = t }, hit(open, .{}, p.x, p.y));
+            const p = place(every, open, .{ .tab = t });
+            try std.testing.expectEqual(Hit{ .tab = t }, hit(every, open, .{}, p.x, p.y));
         }
     }
-    const run = place(.themes, .running);
-    try std.testing.expectEqual(Hit.running, hit(.themes, .{}, run.x, run.y));
+    const run = place(every, .themes, .running);
+    try std.testing.expectEqual(Hit.running, hit(every, .themes, .{}, run.x, run.y));
 }
 
 test "tabs split the top row evenly" {
@@ -983,7 +1042,7 @@ test "tabs split the top row evenly" {
     const y = top + tabs_height / 2;
     for (std.enums.values(Tab), 0..) |t, i| {
         const x: i32 = @intCast(i * cell + cell / 2);
-        try std.testing.expectEqual(Hit{ .tab = t }, hit(.font, grid, x, y));
+        try std.testing.expectEqual(Hit{ .tab = t }, hit(every, .font, grid, x, y));
     }
 }
 
@@ -993,44 +1052,62 @@ test "each tab maps its own controls" {
     for (0..themes.len) |i| {
         const x: i32 = @intCast(margin + i * (theme_width + theme_gap) + theme_width / 2);
         const y = theme_top + theme_height / 2;
-        try std.testing.expectEqual(Hit{ .theme = @intCast(i) }, hit(.themes, grid, x, y));
+        try std.testing.expectEqual(Hit{ .theme = @intCast(i) }, hit(every, .themes, grid, x, y));
     }
     for (0..4) |cell| {
         const at = family_place(families, @intCast(cell));
         try std.testing.expectEqual(
             Hit{ .family = @intCast(cell) },
-            hit(.font, grid, at.x, at.y),
+            hit(every, .font, grid, at.x, at.y),
         );
     }
     try std.testing.expectEqual(
         Hit.text_size,
-        hit(.font, grid, test_x, row_middle(size_row)),
+        hit(every, .font, grid, test_x, row_middle(size_row)),
     );
     try std.testing.expectEqual(
         Hit.spacing,
-        hit(.layout, grid, test_x, row_middle(spacing_row)),
+        hit(every, .layout, grid, test_x, row_middle(spacing_row)),
     );
     try std.testing.expectEqual(
         Hit.margins,
-        hit(.layout, grid, test_x, row_middle(margin_row)),
+        hit(every, .layout, grid, test_x, row_middle(margin_row)),
     );
     // Every switch answers on its own tab, where it's drawn
     for (switches, 0..) |sw, i| {
         const y = test_switch_middle(@intCast(i));
-        try std.testing.expectEqual(Hit{ .toggle = @intCast(i) }, hit(sw.tab, grid, test_x, y));
+        const want: Hit = .{ .toggle = @intCast(i) };
+        try std.testing.expectEqual(want, hit(every, sw.tab, grid, test_x, y));
     }
     const running_y = running_top + running_height / 2;
-    try std.testing.expectEqual(Hit.running, hit(.themes, grid, test_x, running_y));
+    try std.testing.expectEqual(Hit.running, hit(every, .themes, grid, test_x, running_y));
 }
 
 test "the sheet stays inside itself" {
     try std.testing.expect(size_row.top + row_height <= height_for(.font));
     // A switch added to a full tab shows here before it's drawn past the sheet
     for (switches, 0..) |sw, i| {
-        const bottom = switch_top(@intCast(i)) + toggle_height + toggle_reach;
+        const bottom = switch_top(every, @intCast(i)) + toggle_height + toggle_reach;
         try std.testing.expect(bottom <= height_for(sw.tab));
     }
     try std.testing.expect(theme_top + theme_height <= height_for(.themes));
+}
+
+test "a switch for a feature not offered isn't shown, and the one under it moves up" {
+    const none: Offers = .{
+        .has = .empty,
+        .device_word = "reader",
+        .store_library = "",
+        .home_name = "",
+    };
+    const start = switch_for(.autostart);
+    const picture = switch_for(.lock_picture);
+    try std.testing.expectEqual(start + 1, picture); // The one right under it
+    try std.testing.expect(!switch_shown(none, start));
+    try std.testing.expect(switch_shown(none, picture));
+    try std.testing.expectEqual(switch_top(every, start), switch_top(none, picture));
+    const y = test_switch_middle(start);
+    try std.testing.expectEqual(Hit{ .toggle = picture }, hit(none, .more, .{}, test_x, y));
 }
 
 test "switches and fonts take a fingertip of height" {
@@ -1038,20 +1115,21 @@ test "switches and fonts take a fingertip of height" {
     // Inside a switch's reach above and below what's drawn of it, and above the grid
     const bold = switch_for(.bold);
     const grid: Grid = .{ .families = families };
-    const bold_top: i32 = @intCast(switch_top(bold));
+    const bold_top: i32 = @intCast(switch_top(every, bold));
     const reach: i32 = toggle_reach;
     // The first switch on Font reaches up to the typefaces' grid, its gap's worth
     const up_to_grid = bold_top - family_gap;
-    try std.testing.expectEqual(Hit{ .toggle = bold }, hit(.font, grid, test_x, up_to_grid));
+    try std.testing.expectEqual(Hit{ .toggle = bold }, hit(every, .font, grid, test_x, up_to_grid));
     const bold_foot = bold_top + toggle_height + reach - 1;
-    try std.testing.expectEqual(Hit{ .toggle = bold }, hit(.font, grid, test_x, bold_foot));
+    try std.testing.expectEqual(Hit{ .toggle = bold }, hit(every, .font, grid, test_x, bold_foot));
     const clock = switch_for(.clock);
-    const clock_top: i32 = @intCast(switch_top(clock));
+    const clock_top: i32 = @intCast(switch_top(every, clock));
     const clock_reach = clock_top - reach + 1;
-    try std.testing.expectEqual(Hit{ .toggle = clock }, hit(.more, grid, test_x, clock_reach));
+    const clock_hit = hit(every, .more, grid, test_x, clock_reach);
+    try std.testing.expectEqual(Hit{ .toggle = clock }, clock_hit);
     const first = family_place(families, 0);
     const above: i32 = family_top - family_reach_above + 1;
-    try std.testing.expectEqual(Hit{ .family = 0 }, hit(.font, grid, first.x, above));
+    try std.testing.expectEqual(Hit{ .family = 0 }, hit(every, .font, grid, first.x, above));
 }
 
 test "sliders say what they're set to" {
@@ -1073,7 +1151,7 @@ test "every control on every tab takes a fingertip of taps, top to bottom" {
         const foot: i32 = @intCast(height_for(tab));
         var y: i32 = 0;
         while (y <= foot) : (y += 1) {
-            const h = if (y < foot) hit(tab, grid, x, y) else Hit.none;
+            const h = if (y < foot) hit(every, tab, grid, x, y) else Hit.none;
             if (std.meta.eql(h, run_hit)) continue;
             if (run_hit != .none) {
                 try std.testing.expect(y - run_start >= style.fingertip);
@@ -1089,18 +1167,19 @@ test "a switch keeps a fingertip's taps where a slider row is next to it" {
     // Sliders are asked first, so a row running into a switch's reach took its taps
     const bold_starts = switch_for(.bold_starts);
     const grid: Grid = .{ .families = families };
-    const bold_starts_end: i32 = @intCast(switch_top(bold_starts) + toggle_height + toggle_reach);
+    const bold_starts_top = switch_top(every, bold_starts);
+    const bold_starts_end: i32 = @intCast(bold_starts_top + toggle_height + toggle_reach);
     const last_tap = bold_starts_end - 1;
     try std.testing.expectEqual(
         Hit{ .toggle = bold_starts },
-        hit(.font, grid, test_x, last_tap),
+        hit(every, .font, grid, test_x, last_tap),
     );
-    try std.testing.expectEqual(Hit.text_size, hit(.font, grid, test_x, bold_starts_end));
+    try std.testing.expectEqual(Hit.text_size, hit(every, .font, grid, test_x, bold_starts_end));
     const left_align = switch_for(.left_align);
-    const left_align_top: i32 = @intCast(switch_top(left_align) - toggle_reach);
+    const left_align_top: i32 = @intCast(switch_top(every, left_align) - toggle_reach);
     try std.testing.expectEqual(
         Hit{ .toggle = left_align },
-        hit(.layout, grid, test_x, left_align_top),
+        hit(every, .layout, grid, test_x, left_align_top),
     );
-    try std.testing.expectEqual(Hit.margins, hit(.layout, grid, test_x, left_align_top - 1));
+    try std.testing.expectEqual(Hit.margins, hit(every, .layout, grid, test_x, left_align_top - 1));
 }

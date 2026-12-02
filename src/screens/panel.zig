@@ -197,7 +197,7 @@ fn panel_control(
         },
         // Not a control: closing and leaving are the caller's. Every Hit is named, so
         // a new tile doesn't compile until it's handled here or there
-        .none, .close, .kindle => return .not_one,
+        .none, .close, .home => return .not_one,
     }
     return .ran;
 }
@@ -235,7 +235,7 @@ fn panel_control_shortcut(a: *app.App, choice: menu.Hit) !void {
         .warmer,
         .warmth,
         .schedule,
-        .kindle,
+        .home,
         => unreachable, // Not a shortcut: `panel_control` runs those
     }
     try a.display.screen.wait_complete(marker);
@@ -304,7 +304,7 @@ fn tapped(quick: quick_model.Quick, choice: menu.Hit) quick_model.Quick {
         .warmer,
         .warmth,
         .schedule,
-        .kindle,
+        .home,
         => unreachable, // Not a shortcut: `panel_control` runs those
     }
     // The radio switched: connected to nothing yet, whatever was read before
@@ -442,7 +442,7 @@ pub const Panel = struct {
         }
         // Any tap puts the warning away: only the header drawn again, as the control
         // draws its own part, and a tap that closes the panel needs neither
-        if (warned != null and choice != .close and choice != .kindle) try put_warning_away(p.a);
+        if (warned != null and choice != .close and choice != .home) try put_warning_away(p.a);
         if (choice == .sync) {
             p.asked_sync = true;
             p.sync_seen = false; // Looked at afresh for this tap
@@ -455,9 +455,9 @@ pub const Panel = struct {
         }
         // Every control drew itself above: what's left closes the panel or leaves noface
         return switch (choice) {
-            // The one way out of noface from the panel, said on its tile: the Kindle's
-            // home comes back by the launcher
-            .kindle => .{ .done = {} },
+            // The one way out of noface from the panel, said on its tile: the device's
+            // own screens come back by the launcher
+            .home => .{ .done = {} },
             .close => .close,
             .none => .stay,
             // Each ran above, as a control that draws itself

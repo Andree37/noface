@@ -15,13 +15,10 @@ test {
     _ = @import("paths.zig");
     _ = @import("devices.zig");
     _ = @import("kfx_format.zig");
-    _ = @import("doctor.zig");
     _ = @import("events.zig");
     _ = @import("annotations.zig");
     _ = @import("ion.zig");
     _ = @import("kfx.zig");
-    _ = @import("boot.zig");
     _ = @import("catalog_export.zig");
-    _ = @import("stock_ui.zig");
-    _ = @import("supervisor.zig");
+    _ = @import("home.zig");
 }

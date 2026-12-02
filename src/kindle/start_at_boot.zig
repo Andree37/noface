@@ -1,8 +1,9 @@
 //! Opening noface when the Kindle starts needs one small file in the system's startup
 //! folder, /etc/upstart. It ships in noface's folder; switching the setting on copies
 //! it there (after the reader agrees), so nobody edits system files by hand. The file
-//! only runs `noface-launch autostart` (src/kindle/boot.zig), which does nothing while
-//! the setting is off, so switching it off leaves the file in place, idle.
+//! only runs `noface-launch autostart` (src/launcher/boot_guard.zig), which does
+//! nothing while the setting is off, so switching it off leaves the file in place,
+//! idle. Conforms to platform/contracts.zig `StartAtBoot`.
 const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
@@ -36,7 +37,7 @@ pub fn installed() bool {
 /// Whether the system's copy is there but differs from the one noface ships: one from
 /// an older version, which may run a script that no longer reads the settings. Not
 /// when either is missing: a reader may have deleted the system's copy on purpose.
-pub fn outdated() bool {
+fn outdated() bool {
     var want_buffer: [conf_size_max]u8 = undefined;
     var have_buffer: [conf_size_max]u8 = undefined;
     const want = file.read_system(shipped, &want_buffer);
@@ -67,4 +68,13 @@ pub fn install() bool {
     const ok = installed();
     std.debug.print("autostart: startup file {s}\n", .{if (ok) "installed" else "not installed"});
     return ok;
+}
+
+/// Puts the current startup file back where the system's is an older version's (an
+/// update changed it), as the reader agreed to when they turned it on; says so in the
+/// log. Asked only with the setting on.
+pub fn keep_current() void {
+    if (!outdated()) return;
+    const ok = install();
+    std.debug.print("autostart: startup file out of date, reinstalled: {}\n", .{ok});
 }

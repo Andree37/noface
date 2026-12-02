@@ -1,17 +1,16 @@
-//! Opening noface when the Kindle starts. The system's startup file
-//! (device/noface-autostart.conf, run once the user drive is mounted) runs
-//! `noface-launch autostart`, which comes here. It never holds up boot: what waits
-//! runs in the background.
+//! Opening noface when the device starts. The device's own startup file (the family's
+//! `start_at_boot`, platform/contracts.zig `StartAtBoot`) runs `noface-launch
+//! autostart`, which comes here, given the data folder. It never holds up boot: what
+//! waits runs in the background.
 //!
 //! Safety:
-//!   - Off unless the settings say so (Aa > More in noface).
+//!   - Off unless the reader's settings say so.
 //!   - Crash guard: three boots in a row where noface didn't run for a minute turn
 //!     autostart off by themselves (the launcher clears the count after a good minute,
 //!     or when noface leaves on purpose).
 const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
-const paths = @import("paths.zig");
 const own_paths = @import("../sys/paths.zig");
 const os = @import("../sys/os.zig");
 const calls = @import("../sys/calls.zig");
@@ -19,9 +18,15 @@ const settings_model = @import("../model/settings.zig");
 
 const failed = os.failed;
 
-const settings_path = paths.data_dir ++ "/" ++ own_paths.data.settings;
-const attempts_path = paths.data_dir ++ "/" ++ own_paths.data.boot_attempts;
-const log_path = paths.data_dir ++ "/" ++ own_paths.data.log;
+/// The files noface keeps in data folder `data_dir` that the guard reads and writes.
+fn Files(comptime data_dir: [:0]const u8) type {
+    comptime assert(std.fs.path.isAbsolutePosix(data_dir));
+    return struct {
+        const settings: [:0]const u8 = data_dir ++ "/" ++ own_paths.data.settings;
+        const attempts: [:0]const u8 = data_dir ++ "/" ++ own_paths.data.boot_attempts;
+        const log: [:0]const u8 = data_dir ++ "/" ++ own_paths.data.log;
+    };
+}
 const off_not_saved = "autostart: couldn't save it turned off, tried again next boot\n";
 const uncounted = "autostart: this boot couldn't be counted, so noface wasn't started\n";
 /// Boots in a row without noface running a minute before autostart turns itself off.
@@ -64,9 +69,10 @@ pub fn parse_attempts(text: []const u8) u32 {
 
 /// Runs once per boot: the user drive comes back after every USB unplug. /tmp is in
 /// RAM, so the mark is gone on the next boot. True the first time: the one run that
-/// makes the mark, so two at once can't both start noface.
-pub fn first_this_boot() bool {
-    const mark = paths.autostart_ran;
+/// makes the mark, so two at once can't both start noface. Logged in `data_dir`.
+pub fn first_this_boot(comptime data_dir: [:0]const u8) bool {
+    const log_path = Files(data_dir).log;
+    const mark = own_paths.boot_mark;
     comptime assert(std.mem.startsWith(u8, mark, "/tmp/"));
     const flags: calls.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true };
     const rc = calls.open(mark, flags, 0o644);
@@ -81,9 +87,13 @@ pub fn first_this_boot() bool {
     return true;
 }
 
-/// Reads the setting and the count, and acts on them. True when noface should be
-/// started; the count already says this boot tried.
-pub fn should_start() bool {
+/// Reads the setting and the count in data folder `data_dir`, and acts on them. True
+/// when noface should be started; the count already says this boot tried.
+pub fn should_start(comptime data_dir: [:0]const u8) bool {
+    const files = Files(data_dir);
+    const settings_path = files.settings;
+    const attempts_path = files.attempts;
+    const log_path = files.log;
     var settings_buffer: [settings_bytes_max]u8 = undefined;
     var attempts_buffer: [32]u8 = undefined;
     // The reader's settings: one unreadable reads as autostart off, and is never written

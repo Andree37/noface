@@ -25,6 +25,7 @@ const quick = @import("../model/quick.zig");
 const power = @import("../model/power.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
 const NotePath = @import("../sys/wifi_note.zig").NotePath;
+const report = @import("../sys/report.zig");
 
 /// What a device family provides, as its src/<family>/family.zig declares it: every
 /// part a module, each conforming to its contract below. No field has a default, so a
@@ -38,6 +39,8 @@ pub const Parts = struct {
     status: type,
     power: type,
     lights: type,
+    launch: type,
+    diagnosis: type,
     features: Features,
 };
 
@@ -52,6 +55,8 @@ pub const Features = struct {
     radio: ?type,
     bluetooth: ?type,
     warmth_schedule: ?type,
+    home: ?type,
+    start_at_boot: ?type,
 };
 
 comptime {
@@ -211,6 +216,81 @@ pub fn Lights(comptime M: type) type {
 
 /// Nothing beyond their types.
 pub fn lights_invariants(comptime M: type) void {
+    comptime assert(@typeInfo(M) == .@"struct");
+}
+
+/// How the launcher (src/launch.zig) starts noface on the device: `start_wait_ms` after
+/// the device's own launcher asks, once that has drawn its screen; `boot_wait_ms` into
+/// a boot, once the device's home has; `radio_ready_ms` into a boot, the radio's
+/// manager up, before the radio noface left off is put back; and `before_start`, what
+/// the device stops first so it doesn't compete for the screen.
+pub fn Launch(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const start_wait_ms = u32;
+        pub const boot_wait_ms = u32;
+        pub const radio_ready_ms = u32;
+        pub const before_start = fn () void;
+    };
+}
+
+/// A start asked for at once waits less than one at boot, when the device has more to
+/// draw first.
+pub fn launch_invariants(comptime M: type) void {
+    comptime assert(M.start_wait_ms < M.boot_wait_ms);
+}
+
+/// What `noface doctor` (src/doctor.zig) says of the device beside what every device
+/// has: `identify` writes its lines into the report, which model and software it is
+/// and whether its own services answer.
+pub fn Diagnosis(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const identify = fn (*report.Report) void;
+    };
+}
+
+/// Nothing beyond their types.
+pub fn diagnosis_invariants(comptime M: type) void {
+    comptime assert(@typeInfo(M) == .@"struct");
+}
+
+/// The device's own screens, paused while noface runs and always put back after: by
+/// the launcher, however noface ends, and by its panic handler. `name` is the quick
+/// panel's way back to them (model/offers.zig `home_name`); `pause` takes the screen
+/// and the touch panel from them; `restore` puts them back, drawn whole and the panel
+/// flashed by the function given, and does nothing unless they're paused, nor again
+/// while it runs; `paused` whether they are.
+pub fn Home(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const name = []const u8;
+        pub const pause = fn () void;
+        pub const restore = fn (*const fn () void) void;
+        pub const paused = fn () bool;
+    };
+}
+
+/// Its name is one plain word or two the panel puts under its tile.
+pub fn home_invariants(comptime M: type) void {
+    comptime assert(std.mem.indexOfAny(u8, M.name, "\n{}") == null);
+}
+
+/// Opening noface as the device starts, by a startup file noface ships and the device's
+/// own startup runs (`noface-launch autostart`): `installed` whether the device's copy
+/// is the one shipped; `install` puts it there, true once it is; `keep_current` puts
+/// the shipped one back where the device's is another version's, saying so in the log.
+pub fn StartAtBoot(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const installed = fn () bool;
+        pub const install = fn () bool;
+        pub const keep_current = fn () void;
+    };
+}
+
+/// Nothing beyond their types.
+pub fn start_at_boot_invariants(comptime M: type) void {
     comptime assert(@typeInfo(M) == .@"struct");
 }
 

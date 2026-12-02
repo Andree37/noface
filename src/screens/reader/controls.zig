@@ -3,16 +3,20 @@ const std = @import("std");
 const assert = std.debug.assert;
 const card_screen = @import("../card.zig");
 const drag = @import("../drag.zig");
-const autostart = @import("../../kindle/autostart.zig");
 const card = @import("../../ui/card.zig");
 const aa = @import("../../ui/aa.zig");
 const settings_model = @import("../../model/settings.zig");
+const offers_model = @import("../../model/offers.zig");
 const toolbar = @import("../../ui/toolbar.zig");
 const app = @import("../../app.zig");
 const display = @import("../../display.zig");
 const sess = @import("session.zig");
 const lock = @import("../lock.zig");
 const screen = @import("../screen.zig");
+const platform = @import("../../platform.zig");
+
+const start_at_boot = platform.start_at_boot;
+const offers = platform.offers;
 
 comptime {
     // The toolbar's top bar, or the tallest sheet, ends above its bottom bar, and the
@@ -50,7 +54,7 @@ pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, drawn: Drawn) !vo
         .bookmarked = s.is_bookmarked(s.current),
     };
     const sheet = if (drawn.sheet_open) a.aa_kept.tab else null;
-    try toolbar.render(fonts, page, shown, &a.quick, sheet, a.user.settings);
+    try toolbar.render(offers, fonts, page, shown, &a.quick, sheet, a.user.settings);
     a.display.put_composed();
     if (drawn.whole_page) {
         try a.display.screen.wait_complete(try s.show_band(0, a.display.screen.height));
@@ -92,7 +96,7 @@ pub const Pending = union(enum) {
     none,
     scrub: Scrub,
     setting: Setting,
-    autostart: Ask, // Before starting with the Kindle: the startup file goes in
+    start_at_boot: Ask, // Before starting with the device: its startup file goes in
     lock_picture: Ask, // Before the lock screen shows the reader's picture: there is one
 
     /// The scrubber: the page under the finger.
@@ -241,7 +245,7 @@ pub fn tap_sheet(
     assert(s.current < s.pages.len);
     const sheet_only: Drawn = .{ .sheet_open = true, .whole_page = false };
     const grid: aa.Grid = .{ .families = a.families(), .first = a.aa_kept.family_first };
-    switch (aa.hit(a.aa_kept.tab, grid, x, y)) {
+    switch (aa.hit(offers, a.aa_kept.tab, grid, x, y)) {
         .none => return .done,
         .tab => |tab| {
             a.aa_kept.tab = tab;
@@ -326,16 +330,19 @@ fn ask_first(
     assert(p.* == .none);
     const ask: *Pending.Ask = switch (guard) {
         .none => return null,
-        .autostart => ask: {
+        .start_at_boot => ask: {
             // Turning it on needs the startup file in the system folder: ask first
-            if (autostart.installed()) return null;
+            if (start_at_boot.installed()) return null;
             const background = try s.lend_current();
-            p.* = .{ .autostart = .{ .toggle = index, .background = background } };
-            const title = "Open noface when the Kindle starts";
-            const subtitle = "This adds one small startup file to the Kindle's system.";
+            p.* = .{ .start_at_boot = .{ .toggle = index, .background = background } };
+            const title = comptime offers_model.worded(offers, aa.start_at_boot_label);
+            const subtitle = comptime offers_model.worded(
+                offers,
+                "This adds one small startup file to the {device}'s system.",
+            );
             const rows = &turn_on_rows;
-            p.autostart.card = card_screen.over(a, background, title, subtitle, rows, null);
-            break :ask &p.autostart;
+            p.start_at_boot.card = card_screen.over(a, background, title, subtitle, rows, null);
+            break :ask &p.start_at_boot;
         },
         .lock_picture => ask: {
             // Turning it on needs a picture to show
@@ -393,12 +400,16 @@ pub fn resumed(
             // Once it's shown (`sess.relayout`), and only when it changed
             if (lifted and setting.value != setting.started) a.user.save_settings();
         },
-        .autostart => |ask| {
+        .start_at_boot => |ask| {
             try card_screen.closed(a, ask.background);
             if (ask.ending.? != .done) return draw_toolbar(a, s, book, sheet_only);
-            if (autostart.install()) return flip(a, s, book, ask.toggle);
+            if (start_at_boot.install()) return flip(a, s, book, ask.toggle);
             try draw_toolbar(a, s, book, sheet_only);
-            app.show_notice(a, "Couldn't set up starting with the Kindle.");
+            const notice = comptime offers_model.worded(
+                offers,
+                "Couldn't set up starting with the {device}.",
+            );
+            app.show_notice(a, notice);
         },
         .lock_picture => |ask| {
             // The card's page and the sheet over it drawn whole, in one refresh

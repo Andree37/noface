@@ -134,6 +134,10 @@ test {
     _ = @import("input/modes.zig");
     _ = @import("sys/evdev.zig");
     _ = @import("launch.zig");
+    _ = @import("launcher/supervisor.zig");
+    _ = @import("launcher/boot_guard.zig");
+    _ = @import("doctor.zig");
+    _ = @import("sys/report.zig");
     _ = @import("sys/service.zig");
     _ = @import("library/files.zig");
     _ = @import("library/index.zig");

@@ -1,6 +1,6 @@
 //! What noface hears on a Kindle besides touches, and owes others while it waits:
 //! powerd's lock, wake and charger news, a computer on USB, the power key, the
-//! heartbeat for the launcher's watchdog (src/kindle/supervisor.zig), and a word to
+//! heartbeat for the launcher's watchdog (src/launcher/supervisor.zig), and a word to
 //! powerd now and then. The Kindle's event sources, conforming to
 //! platform/contracts.zig `Events`: `Sources` is the state, which the input owns
 //! (input/input.zig `Input`) and reaches only through the verbs here.
@@ -174,7 +174,7 @@ pub fn news_waiting(s: *const Sources) bool {
     return n > 0;
 }
 
-/// Tells the launcher's watchdog (src/kindle/supervisor.zig) that noface is alive, now.
+/// Tells the launcher's watchdog (src/launcher/supervisor.zig) that noface is alive, now.
 fn beat(s: *Sources) void {
     const now = now_us();
     assert(now >= s.heartbeat_us); // The monotonic clock never goes back
@@ -203,7 +203,7 @@ fn start_watcher(s: *Sources) void {
 }
 
 /// What noface owes others while it waits: a heartbeat for the launcher's watchdog
-/// (src/kindle/supervisor.zig), and, as touches are grabbed and powerd can't see them, a word
+/// (src/launcher/supervisor.zig), and, as touches are grabbed and powerd can't see them, a word
 /// to powerd now and then so it doesn't lock the Kindle ten minutes into a book.
 pub fn before_wait(s: *Sources, m: Moment) void {
     // What powerd heard of is a touch already made, on the same clock

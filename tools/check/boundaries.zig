@@ -17,11 +17,13 @@
 //!   kindle, pretend  Each device family's own code (family_reach.zig
 //!           `device_family_folders`): the Kindle's knows Amazon; the pretend reader
 //!           is the tests' second family. One rule for each, made from that list:
-//!           imports its own folder, platform, input, epd, sys and model, and the
-//!           files at the top of src/ that `family_top_files` names.
+//!           imports its own folder, platform, input, epd, sys and model.
 //!   platform The contracts each device family's code keeps, the check of them, and
 //!           the stand-ins for a feature a family lacks (platform/absent/). Imports
 //!           platform, input, epd, sys and model.
+//!   launcher What runs and watches noface for the launcher (src/launch.zig), on any
+//!           device: the supervisor and its watchdog, and the boot crash guard. The
+//!           device's own parts are given to it. Imports launcher, sys and model.
 //!   epd     The e-ink screen on any device: the framebuffer, its pixels, and the
 //!           refreshes asked of its panel by what they're for. Imports epd, sys and
 //!           model.
@@ -60,11 +62,10 @@ const std = @import("std");
 const assert = std.debug.assert;
 const family_reach = @import("family_reach.zig");
 
-/// A folder, the folders it may import, and the files at the top of src/ it may too.
+/// A folder, and the folders it may import.
 const Rule = struct {
     folder: []const u8,
     allowed: []const []const u8,
-    top_files: []const []const u8 = &.{},
 };
 
 const rules = fixed_rules ++ family_rules;
@@ -73,21 +74,12 @@ const rules = fixed_rules ++ family_rules;
 /// declares its parts by, and what every device has.
 const family_parts = .{ "platform", "input", "epd", "sys", "model" };
 
-/// The files at the top of src/ a device family's folder may import: the Wi-Fi saver,
-/// which the stock screens' restore runs (kindle/stock_ui.zig) until that restore moves
-/// to the launcher, when the list is empty again.
-const family_top_files = [_][]const u8{"wifi_saver.zig"};
-
 /// One rule for each device family's folder, alike.
 const family_rules = rules: {
     const folders = family_reach.device_family_folders;
     var made: [folders.len]Rule = undefined;
     for (folders, &made) |folder, *rule| {
-        rule.* = .{
-            .folder = folder,
-            .allowed = &(.{folder} ++ family_parts),
-            .top_files = &family_top_files,
-        };
+        rule.* = .{ .folder = folder, .allowed = &(.{folder} ++ family_parts) };
     }
     break :rules made;
 };
@@ -102,6 +94,7 @@ const fixed_rules = [_]Rule{
     .{ .folder = "ui", .allowed = &.{ "ui", "model", "layout", "gfx" } },
     .{ .folder = "input", .allowed = &.{ "input", "sys", "model" } },
     .{ .folder = "platform", .allowed = &.{ "platform", "input", "epd", "sys", "model" } },
+    .{ .folder = "launcher", .allowed = &.{ "launcher", "sys", "model" } },
     .{ .folder = "epd", .allowed = &.{ "epd", "sys", "model" } },
     .{ .folder = "panels", .allowed = &.{ "panels", "epd", "sys", "model" } },
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
@@ -118,7 +111,18 @@ const scenario_parts = .{ "scenarios", "screens", "testing", "testdata" };
 
 /// What the App's parts at the top of src/, and the screens on them, may use.
 const app_parts = .{
-    "", "sys", "model", "gfx", "layout", "ui", "input", "epd", "platform", "epub", "library",
+    "",
+    "sys",
+    "model",
+    "gfx",
+    "layout",
+    "ui",
+    "input",
+    "epd",
+    "platform",
+    "epub",
+    "library",
+    "launcher",
 };
 
 /// The files at the top of src/ that put a program together: a program's start, the
@@ -237,10 +241,7 @@ fn check_reach(
         const everyones = for (shared) |folder| {
             if (std.mem.eql(u8, folder, to)) break true;
         } else false;
-        const listed_file = to.len == 0 and for (rule.top_files) |top_file| {
-            if (std.mem.eql(u8, top_file, resolved)) break true;
-        } else false;
-        const ok = everyones or listed_file or for (rule.allowed) |allowed| {
+        const ok = everyones or for (rule.allowed) |allowed| {
             if (std.mem.eql(u8, allowed, to)) break true;
         } else false;
         if (!ok) {
@@ -527,8 +528,10 @@ test "imports are judged by folder" {
     try expect_problems(0, "scenarios/a.zig", "const t = @import(\"../testing/fake.zig\");");
     // A family's folder, file by file: a listed file may, any other may not
     try expect_problems(1, "screens/a.zig", "const k = @import(\"../kindle/kfx.zig\");");
-    const left = "screens/reader/controls.zig";
-    try expect_problems(0, left, "const k = @import(\"../kindle/kfx.zig\");");
+    try expect_problems(0, "scenarios.zig", "const k = @import(\"kindle/kfx.zig\");");
+    // What runs noface is given the device's parts, and asks no family for them
+    try expect_problems(1, "launcher/a.zig", "const p = @import(\"../platform.zig\");");
+    try expect_problems(0, "launcher/a.zig", "const h = @import(\"../sys/heartbeat.zig\");");
     try expect_problems(1, "screens/a.zig", "const f = @import(\"../model/families.zig\");");
     try expect_problems(1, "screens/a.zig", "const b = @hasDecl(platform.books, \"x\");");
     // Through a name for it, or spread over lines, all the same

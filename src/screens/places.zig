@@ -72,7 +72,7 @@ pub const all = places: {
         .{ .name = "define.highlight", .point = definition.place(.highlight) },
         .{ .name = "define.get_dictionary", .point = definition.place(.get_dictionary) },
         .{ .name = "define.close", .point = definition.place(.close) },
-        .{ .name = "aa.running", .point = aa.place(.themes, .running) },
+        .{ .name = "aa.running", .point = aa.place(platform.offers, .themes, .running) },
         .{ .name = "aa.close", .point = toolbar.close_under_sheet() },
         .{ .name = "goto.close", .point = goto.place(.close) },
         .{ .name = "goto.prev", .point = goto.place(.prev) },
@@ -98,16 +98,18 @@ pub const all = places: {
     // The grid's first book on the first page, under the hero
     list = list ++ .{Place{ .name = "library.book.first", .point = library.place(.{ .book = 0 }) }};
     for (std.enums.values(aa.Tab)) |t| {
-        const point = aa.place(.themes, .{ .tab = t });
+        const point = aa.place(platform.offers, .themes, .{ .tab = t });
         list = list ++ .{Place{ .name = "aa.tab." ++ @tagName(t), .point = point }};
     }
     for (0..aa.themes.len) |i| {
         const name = std.fmt.comptimePrint("aa.theme.{d}", .{i});
-        list = list ++ .{Place{ .name = name, .point = aa.place(.themes, .{ .theme = i }) }};
+        const point = aa.place(platform.offers, .themes, .{ .theme = i });
+        list = list ++ .{Place{ .name = name, .point = point }};
     }
-    // Each switch by the setting it flips: "aa.switch.bold"
+    // Each switch the family shows by the setting it flips: "aa.switch.bold"
     for (aa.switches, 0..) |sw, i| {
-        const point = aa.place(sw.tab, .{ .toggle = i });
+        if (!aa.switch_shown(platform.offers, i)) continue;
+        const point = aa.place(platform.offers, sw.tab, .{ .toggle = i });
         list = list ++ .{Place{ .name = "aa.switch." ++ @tagName(sw.field), .point = point }};
     }
     // Each of the device's typefaces by its name, "aa.family.bookerly": where the grid

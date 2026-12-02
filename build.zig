@@ -75,7 +75,7 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
         // Kindle's JPEG XR decoder at run time, which a static musl program can't.
         .helper = .{
             .name = "jxr2pgm",
-            .source = "device/jxr/jxr2pgm.c",
+            .source = "device/kindle/jxr/jxr2pgm.c",
             .target = .{
                 .cpu_arch = .arm,
                 .os_tag = .linux,
@@ -88,12 +88,12 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
             .{
                 .mode = plain_mode,
                 .zip_path = "noface/noface-autostart.conf",
-                .source = "device/noface-autostart.conf",
+                .source = "device/kindle/noface-autostart.conf",
             },
             .{
                 .mode = executable_mode,
                 .zip_path = "noface/kpm/noface/launch.sh",
-                .source = "device/kpm/launch.sh",
+                .source = "device/kindle/kpm/launch.sh",
             },
         },
         .ships = true,
@@ -714,10 +714,10 @@ fn unit_tests(
     src_imports(b, tests.root_module, model);
     // So src/kindle/paths.zig can check that what starts the launcher names it
     tests.root_module.addAnonymousImport("launch_sh", .{
-        .root_source_file = b.path("device/kpm/launch.sh"),
+        .root_source_file = b.path("device/kindle/kpm/launch.sh"),
     });
     tests.root_module.addAnonymousImport("autostart_conf", .{
-        .root_source_file = b.path("device/noface-autostart.conf"),
+        .root_source_file = b.path("device/kindle/noface-autostart.conf"),
     });
     // So src/platform.zig can check the docs' table of what each family provides
     tests.root_module.addAnonymousImport("developing_md", .{

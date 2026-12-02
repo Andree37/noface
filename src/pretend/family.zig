@@ -11,6 +11,8 @@ const fonts = @import("fonts.zig");
 const status = @import("status.zig");
 const power = @import("power.zig");
 const lights = @import("lights.zig");
+const launch_host = @import("launch_host.zig");
+const diagnosis = @import("diagnosis.zig");
 /// This folder's unit tests, run only on the pretend reader's layout.
 pub const tests = @import("tests.zig");
 
@@ -26,6 +28,8 @@ pub const parts: contracts.Parts = .{
     .status = status,
     .power = power,
     .lights = lights,
+    .launch = launch_host,
+    .diagnosis = diagnosis,
     .features = .{
         .reading_place = null,
         .notes = null,
@@ -35,5 +39,7 @@ pub const parts: contracts.Parts = .{
         .radio = null,
         .bluetooth = null,
         .warmth_schedule = null,
+        .home = null,
+        .start_at_boot = null,
     },
 };

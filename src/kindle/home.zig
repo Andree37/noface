@@ -1,20 +1,17 @@
 //! The Kindle's own screens, paused while noface runs and always put back after.
+//! Conforms to platform/contracts.zig `Home`.
 //!
 //! noface draws its own lock screen and owns the touch panel, so while it runs the
 //! stock screensaver is unloaded, the status bar and dialogs (pillow) are switched
-//! off, and the window manager (awesome) is stopped. `restore` undoes each, and turns
-//! the radio back on if noface had turned it off: the launcher calls it however noface
-//! ends, and its panic handler calls it if the launcher itself crashes.
+//! off, and the window manager (awesome) is stopped. `restore` undoes each: the
+//! launcher calls it however noface ends, and its panic handler calls it if the
+//! launcher itself crashes. The radio noface turned off is the launcher's to put back,
+//! after this (src/launch.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = std.os.linux;
 const process = @import("../sys/process.zig");
 const service = @import("../sys/service.zig");
-const wifi_saver = @import("../wifi_saver.zig");
-const NotePath = @import("../sys/wifi_note.zig").NotePath;
-const radio = @import("radio.zig");
-const bluetooth = @import("bluetooth.zig");
-const status = @import("status.zig");
 const lipc = @import("lipc.zig");
 const os = @import("../sys/os.zig");
 
@@ -41,27 +38,24 @@ fn signature_of(comptime w: lipc.Watched) []const u8 {
     return "-m " ++ w.publisher ++ " " ++ &spaced;
 }
 
+/// The quick panel's way back to them, as its tile names it.
+pub const name: []const u8 = "Kindle";
+
 /// Whether the stock screens are paused, so a crash knows to put them back.
-pub var paused = false;
-/// Whether `restore` has begun, so a crash inside it doesn't start it again.
+var paused_now = false;
+/// Whether `restore` is under way, so a crash inside it doesn't start it again.
 var restoring = false;
-/// Where noface notes it has the radio off, while the stock screens are paused: a copy
-/// of the launcher's, its own, so `restore`, which a crash reaches too, never reads
-/// another's frame.
-var wifi_note: ?NotePath = null;
 
-/// The Wi-Fi saver over the Kindle's own radio, as src/platform.zig makes it, to put the
-/// radio back as the stock screens come back.
-const saver = wifi_saver.Saver(radio, bluetooth, status.answer_us);
+/// Whether the stock screens are paused, by noface's launcher.
+pub fn paused() bool {
+    return paused_now;
+}
 
-/// Pauses the stock screens, so noface can take the screen and the touch panel; the
-/// radio noface turns off, its note at `note`, is turned back on as they're put back.
-pub fn pause(note: *const NotePath) void {
-    assert(!paused);
+/// Pauses the stock screens, so noface can take the screen and the touch panel.
+pub fn pause() void {
+    assert(!paused_now);
     assert(!restoring);
-    assert(wifi_note == null);
-    paused = true;
-    wifi_note = note.*;
+    paused_now = true;
     set("com.lab126.powerd", "preventScreenSaver", "0");
     set("com.lab126.blanket", "unload", "screensaver");
     set("com.lab126.pillow", "disableEnablePillow", "disable");
@@ -69,11 +63,12 @@ pub fn pause(note: *const NotePath) void {
 }
 
 /// Puts the stock screens back, drawn whole and the panel flashed by `flash` (the panel
-/// driver's, given by the launcher), ends any watcher noface left behind, and turns the
-/// radio back on if noface turned it off. Runs once, however it's reached.
+/// driver's, given by the launcher), and ends any watcher noface left behind. Does
+/// nothing unless they're paused, nor again while it runs, however it's reached.
 pub fn restore(flash: *const fn () void) void {
-    if (restoring) return;
+    if (!paused_now or restoring) return;
     restoring = true;
+    assert(paused_now);
     _ = service.signal_named("awesome", .CONT);
     set("com.lab126.pillow", "disableEnablePillow", "enable");
     // Running mode may have held sleep off: the Kindle sleeps when idle again
@@ -82,13 +77,11 @@ pub fn restore(flash: *const fn () void) void {
     // Only noface's own, in case noface died before ending them
     const stopped = service.each_named("lipc-wait-event", @as(u8, 0), stop_watcher);
     if (stopped > 0) std.debug.print("restore: ended {d} watcher(s)\n", .{stopped});
-    // In case noface couldn't turn it back on itself
-    if (wifi_note) |*note| saver.restore(note);
-    wifi_note = null;
     repaint(flash);
-    paused = false;
-    assert(restoring);
-    assert(!paused);
+    paused_now = false;
+    restoring = false;
+    assert(!paused_now);
+    assert(!restoring);
 }
 
 /// Has the stock screens draw themselves whole, then flashes the panel. Resumed, they
@@ -97,6 +90,7 @@ pub fn restore(flash: *const fn () void) void {
 /// it, so every window draws again, and the flash leaves no trace of noface's.
 fn repaint(flash: *const fn () void) void {
     assert(restoring);
+    assert(paused_now);
     const argv = [_:null]?[*:0]const u8{ xrefresh, "-display", ":0" };
     var out: [64]u8 = undefined;
     if (process.run(&argv, &out) == null) std.debug.print("restore: xrefresh no answer\n", .{});
@@ -153,4 +147,64 @@ test "noface's own watchers are told from the Kindle's" {
     try std.testing.expect(is_noface_watcher(usb));
     const stock = "lipc-wait-event\x00-s\x000\x00com.lab126.powerd\x00goingToScreenSaver\x00";
     try std.testing.expect(!is_noface_watcher(stock));
+}
+
+/// What the tests count: every command run, and every flash.
+const Counted = struct {
+    var commands: u32 = 0;
+    var flashes: u32 = 0;
+
+    fn answer(_: *anyopaque, _: []const []const u8, _: []u8) ?u32 {
+        commands += 1;
+        return 0;
+    }
+    fn read(_: *anyopaque, _: []const u8, _: []u8) ?u32 {
+        return null;
+    }
+    fn list(_: *anyopaque, _: []const u8) []const []const u8 {
+        return &.{};
+    }
+    fn spawned(_: *anyopaque, _: []const []const u8) void {
+        commands += 1;
+    }
+    fn flash() void {
+        flashes += 1;
+    }
+};
+
+/// Runs `restore` with every command counted, none run; how many there were.
+fn restore_counted() u32 {
+    assert(process.fake == null); // No other test's
+    var context: u8 = 0;
+    process.fake = .{
+        .ctx = &context,
+        .answer = Counted.answer,
+        .read = Counted.read,
+        .list = Counted.list,
+        .spawned = Counted.spawned,
+    };
+    defer process.fake = null;
+    const before = Counted.commands + Counted.flashes;
+    restore(Counted.flash);
+    const after = Counted.commands + Counted.flashes;
+    assert(after >= before);
+    return after - before;
+}
+
+test "a restore before any pause does nothing" {
+    assert(!paused_now);
+    try std.testing.expectEqual(@as(u32, 0), restore_counted());
+    try std.testing.expect(!paused());
+}
+
+test "a restore under way, as a crash inside it reaches it again, runs once" {
+    // Paused, and restoring: the launcher's panic handler reached from inside `restore`
+    paused_now = true;
+    restoring = true;
+    defer {
+        paused_now = false;
+        restoring = false;
+    }
+    try std.testing.expectEqual(@as(u32, 0), restore_counted());
+    try std.testing.expect(paused()); // Left to the restore under way to finish
 }

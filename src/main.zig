@@ -5,7 +5,8 @@
 //! Tapping the top of a page opens the toolbar. Dragging down from the top opens
 //! the quick panel, in a book or in the library.
 //! The power button locks, showing the current book's cover. Waking returns to the
-//! same place. The panel's Kindle button, its one way out, hands over to the stock UI.
+//! same place. The panel's way out, where the device has one, hands over to its own
+//! screens.
 const std = @import("std");
 const crash = @import("sys/crash.zig");
 const assert = std.debug.assert;
@@ -24,8 +25,7 @@ const input_mod = @import("input/input.zig");
 const heartbeat = @import("sys/heartbeat.zig");
 const app = @import("app.zig");
 const library_screen = @import("screens/library.zig");
-const doctor = @import("kindle/doctor.zig");
-const autostart = @import("kindle/autostart.zig");
+const doctor = @import("doctor.zig");
 const dict_download = @import("dict_download.zig");
 
 /// What noface logs goes to noface.log as plain lines, as its other output does.
@@ -96,9 +96,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
     crash.mark_stack_top(@frameAddress()); // No frame of noface's own is further up
     const argv = init.args.vector;
     assert(argv.len >= 1); // The program's own name comes first
-    // `noface doctor`: what this Kindle has, and whether noface can run on it
+    // `noface doctor`: what this device has, and whether noface can run on it
     if (argv.len == 2 and std.mem.eql(u8, std.mem.sliceTo(argv[1], 0), "doctor")) {
-        std.process.exit(if (doctor.report(1, platform.panel.accepts)) 0 else 1);
+        std.process.exit(if (doctor.write(1)) 0 else 1);
     }
     // `noface selftest`: noface's own checks, run here, changing nothing
     if (argv.len == 2 and std.mem.eql(u8, std.mem.sliceTo(argv[1], 0), "selftest")) {
@@ -133,10 +133,10 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     const state_dir = std.mem.sliceTo(argv[@backingInt(own_paths.ReaderArg.data)], 0);
 
     const startup_fonts = try main_reader_fonts();
-    // A display noface can't drive: say why in the log, and hand back to the Kindle
+    // A display noface can't drive: say why in the log, and hand back to the device
     var screen = platform.Screen.open() catch |err| {
         std.debug.print("noface can't start: {s}\n", .{@errorName(err)});
-        _ = doctor.report(2, platform.panel.accepts);
+        _ = doctor.write(2);
         return err;
     };
     var kit = try setup.Kit.init(startup_fonts);
@@ -151,8 +151,8 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     defer {
         @memcpy(screen.pixels, saved_screen);
         if (screen.show(.flash)) |m| {
-            screen.wait_complete(m) catch {}; // Ignored: the Kindle draws its own screen next.
-        } else |_| {} // Ignored: not shown, the Kindle draws its own screen next.
+            screen.wait_complete(m) catch {}; // Ignored: the device draws its own screen next.
+        } else |_| {} // Ignored: not shown, the device draws its own screen next.
     }
 
     var files: setup.DataFiles = .{};
@@ -227,7 +227,7 @@ fn test_run(init: std.process.Init.Minimal) bool {
     return init.environ.getPosix(own_paths.test_documents_env) != null;
 }
 
-/// What differs on the Kindle from an App as assembled: where books and dictionaries
+/// What differs on the device from an App as assembled: where books and dictionaries
 /// come from, the clock's offset, and the settings brought up to date.
 fn main_reader_configure(
     shared: *app.App,
@@ -250,11 +250,6 @@ fn main_reader_configure(
     };
     assert(shared.layout.faces != null); // Set by apply_settings
     assert(shared.body.line_height > 0);
-    // On, but the system's startup file isn't the one this version ships (an update
-    // changed it): put the current one back, as the reader agreed to when they turned
-    // it on
-    if (shared.user.settings.autostart and autostart.outdated()) {
-        const installed = autostart.install();
-        std.debug.print("autostart: startup file out of date, reinstalled: {}\n", .{installed});
-    }
+    // On: the device's startup file kept the one this version ships
+    if (shared.user.settings.autostart) platform.start_at_boot.keep_current();
 }

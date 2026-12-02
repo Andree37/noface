@@ -110,7 +110,7 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 /bin/sh -c echo '{ kppItems = "KEYAWAY,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
 /mnt/us/noface/noface-launch export
-## a book in the cloud is hidden from its card, which asks first and says deleting it is the Kindle's own screens', and the library no longer lists it
+## a book in the cloud is hidden from its card, which asks first and says deleting it is the device's own screens', and the library no longer lists it
 -- run
 -- run
 ## the search sheet offers the hidden books while nothing's typed, they show on their own under a heading, and one is shown in the library again from its card
@@ -229,7 +229,7 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-## running holds the Kindle awake only while it goes on: not paused, nor at the book's end, where it stays after a lock
+## running holds the device awake only while it goes on: not paused, nor at the book's end, where it stays after a lock
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
@@ -246,7 +246,7 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 1
-## locking while the pause card is up leaves running paused, and the Kindle free to sleep under the lock
+## locking while the pause card is up leaves running paused, and the device free to sleep under the lock
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
@@ -256,7 +256,7 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
-## locking while running lets the Kindle sleep, and it's held awake again once unlocked
+## locking while running lets the device sleep, and it's held awake again once unlocked
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
@@ -317,7 +317,7 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 ## a book read leaves the app room for every screen and picture it makes later
 -- run
-## the app has the Kindle's memory and no more
+## the app has the device's memory and no more
 ## Sync starts the Kindle's archive service first when it has stopped, and leaves it alone when it runs
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid

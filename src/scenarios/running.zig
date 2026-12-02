@@ -124,7 +124,7 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "running holds the Kindle awake only while it goes on: not paused, nor at " ++
+        .name = "running holds the device awake only while it goes on: not paused, nor at " ++
             "the book's end, where it stays after a lock",
         .run = struct {
             fn run() !void {
@@ -145,7 +145,7 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "locking while the pause card is up leaves running paused, and the Kindle " ++
+        .name = "locking while the pause card is up leaves running paused, and the device " ++
             "free to sleep under the lock",
         .run = struct {
             fn run() !void {
@@ -162,7 +162,7 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "locking while running lets the Kindle sleep, and it's held awake again " ++
+        .name = "locking while running lets the device sleep, and it's held awake again " ++
             "once unlocked",
         .run = struct {
             fn run() !void {

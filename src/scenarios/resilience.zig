@@ -276,7 +276,7 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
-    .{ .name = "the app has the Kindle's memory and no more", .run = struct {
+    .{ .name = "the app has the device's memory and no more", .run = struct {
         fn run() !void {
             const alloc = (try app_memory()).allocator();
             const refused = if (alloc.alloc(u8, setup.region_bytes.app + 1)) |got| refused: {

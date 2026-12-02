@@ -1,9 +1,8 @@
 //! What a device family declares (`Parts`, in src/<family>/family.zig), and what each
 //! part's module must have, one contract per part: each a function of the module,
 //! giving the type every declaration must have (`conforms`), and any rule its types
-//! must keep beyond that (`invariants`). A family-only feature's contract is named as
-//! its `Feature` tag in TitleCase, its invariants as the tag with `_invariants`, so
-//! src/platform.zig finds both by the tag. A part is given a contract only once its
+//! must keep beyond that (`invariants`). A family-only feature's are named beside its
+//! stand-in in src/platform.zig `feature_of`. A part is given a contract only once its
 //! shape doesn't depend on the one family there is.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -220,24 +219,19 @@ pub fn lights_invariants(comptime M: type) void {
 }
 
 /// How the launcher (src/launch.zig) starts noface on the device: `start_wait_ms` after
-/// the device's own launcher asks, once that has drawn its screen; `boot_wait_ms` into
-/// a boot, once the device's home has; `radio_ready_ms` into a boot, the radio's
-/// manager up, before the radio noface left off is put back; and `before_start`, what
-/// the device stops first so it doesn't compete for the screen.
+/// the device's own launcher asks, once that has drawn its screen; and `before_start`,
+/// what the device stops first so it doesn't compete for the screen.
 pub fn Launch(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const start_wait_ms = u32;
-        pub const boot_wait_ms = u32;
-        pub const radio_ready_ms = u32;
         pub const before_start = fn () void;
     };
 }
 
-/// A start asked for at once waits less than one at boot, when the device has more to
-/// draw first.
+/// Nothing beyond their types.
 pub fn launch_invariants(comptime M: type) void {
-    comptime assert(M.start_wait_ms < M.boot_wait_ms);
+    comptime assert(@typeInfo(M) == .@"struct");
 }
 
 /// What `noface doctor` (src/doctor.zig) says of the device beside what every device
@@ -282,9 +276,13 @@ pub fn home_invariants(comptime M: type) void {
 /// own startup runs (`noface-launch autostart`): `installed` whether the device's copy
 /// is the one shipped; `install` puts it there, true once it is; `keep_current` puts
 /// the shipped one back where the device's is another version's, saying so in the log.
+/// `boot_wait_ms` is how long into a boot noface waits for the device's home to finish
+/// drawing before it opens over it: longer than a launched start's (`Launch`
+/// `start_wait_ms`), as the device has more to draw first (checked in src/platform.zig).
 pub fn StartAtBoot(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
+        pub const boot_wait_ms = u32;
         pub const installed = fn () bool;
         pub const install = fn () bool;
         pub const keep_current = fn () void;
@@ -369,16 +367,18 @@ pub fn notes_invariants(comptime M: type) void {
 }
 
 /// The device's own list of its books, which the library reads beside the EPUBs it
-/// finds (library/builder.zig, given it as a `catalog.Source`): `path` the list file,
-/// a line of it read into a book by `parse_row`; `refresh` has the app ask for the list
-/// written afresh, `export_now` writes it (the launcher, before noface starts);
-/// `watched` the device's files whose change says the list is out of date; and
-/// `downloaded` whether a book's file being downloaded is whole. `parse_row` gives a
-/// book in the cloud only on a family with a store, the one way such a book is had.
+/// finds (library/builder.zig, given it as a `catalog.Source`): the list file is the one
+/// the launcher names (src/launch.zig) and noface is started with, a line of it read
+/// into a book by `parse_row`; `refresh` has the app ask for the list written afresh,
+/// `export_now` writes it (the launcher, before noface starts); `watched` the device's
+/// files whose change says the list is out of date; and `downloaded` whether a book's
+/// file being downloaded is whole. `lists_cloud` when `parse_row` may give a book in
+/// the cloud, which only a family with a store may (checked in src/platform.zig), the
+/// one way such a book is had.
 pub fn Catalog(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
-        pub const path = ?[:0]const u8;
+        pub const lists_cloud = bool;
         pub const refresh = fn () void;
         pub const export_now = fn () void;
         pub const parse_row = catalog.ParseRow;
@@ -390,7 +390,6 @@ pub fn Catalog(comptime M: type) type {
 /// Every file named is absolute, never one where noface runs.
 pub fn catalog_invariants(comptime M: type) void {
     comptime {
-        if (M.path) |p| assert(std.fs.path.isAbsolutePosix(p));
         for (M.watched) |p| assert(std.fs.path.isAbsolutePosix(p));
     }
 }
@@ -435,13 +434,15 @@ pub fn cloud_sync_invariants(comptime M: type) void {
 /// The wireless radio's switch, as the reader's airplane mode: `off` whether it's off,
 /// null when the device can't say; `set_off` turns it off or on. `cuts_bluetooth` when
 /// turning it off takes Bluetooth with it, so the family has Bluetooth too (checked in
-/// src/platform.zig).
+/// src/platform.zig). `ready_ms` is how long into a boot the radio's manager takes to
+/// come up, which the launcher waits before putting back a radio noface left off.
 pub fn Radio(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const off = fn () ?bool;
         pub const set_off = fn (bool) void;
         pub const cuts_bluetooth = bool;
+        pub const ready_ms = u32;
     };
 }
 

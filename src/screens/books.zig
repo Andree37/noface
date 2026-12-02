@@ -1322,7 +1322,7 @@ test "a book with a long path is listed, where one past 320 bytes was silently d
     const row = try std.fmt.bufPrint(&row_buffer, "/mnt/us/documents/{s}.kfx\tLong\tx\n", .{
         &name,
     });
-    try test_write(t.sources.catalog.path.?, row);
+    try test_write(t.sources.catalog.path, row);
     var library = try load(t.sources);
     defer library.deinit();
     library.arrange(.listed, .recent, .all, "");
@@ -1366,7 +1366,7 @@ test "a download is watched by its own file, not by reading the whole catalog ag
     const book = try std.fmt.bufPrintSentinel(&book_buffer, "{s}/documents/B.kfx", .{root}, 0);
     var row_buffer: [400]u8 = undefined;
     const row = try std.fmt.bufPrint(&row_buffer, "{s}\tB\tx\t0\t0\t0\t\t0\t2\n", .{book});
-    try test_write(t.sources.catalog.path.?, row);
+    try test_write(t.sources.catalog.path, row);
     var library = try load(t.sources);
     defer library.deinit();
     try std.testing.expectEqual(@as(u32, 1), library.downloading_count());
@@ -1390,7 +1390,7 @@ test "an EPUB the device's list gives is listed once, as the device's, not found
     const row = try std.fmt.bufPrint(&row_buffer, "{s}/documents/Book 0.epub\tListed\tx\n", .{
         root,
     });
-    try test_write(t.sources.catalog.path.?, row);
+    try test_write(t.sources.catalog.path, row);
     var library = try load(t.sources);
     defer library.deinit();
     library.arrange(.listed, .title, .all, "");
@@ -1501,7 +1501,7 @@ test "every order lists the books as the catalog sorts the same books in a list"
             root, i, series[0], series[1], i, i % 11, percent, last, i * 31, cloud,
         });
     }
-    try test_write(t.sources.catalog.path.?, rows.items);
+    try test_write(t.sources.catalog.path, rows.items);
     var library = try load(t.sources);
     defer library.deinit();
     const entries = blk: {

@@ -10,6 +10,7 @@ const power_supply = @import("../sys/power_supply.zig");
 const quick_model = @import("../model/quick.zig");
 const lipc = @import("lipc.zig");
 const bluetooth = @import("bluetooth.zig");
+const radio = @import("radio.zig");
 
 /// As long as a reading waits for its answer, in µs: what a setting is given to take.
 pub const answer_us: u64 = lipc.answer_us;
@@ -239,7 +240,7 @@ pub const readings = [_]Reading{
         .apply = flag("schedule", .one),
     },
     .{
-        .argv = &.{ lipc.get_program, "com.lab126.cmd", "wirelessEnable" },
+        .argv = &.{ lipc.get_program, radio.service, radio.property },
         .healthy = "1",
         .apply = flag("airplane", .zero),
     },

@@ -52,66 +52,111 @@ fn declared_of(comptime f: Family) type {
 const declared = declared_of(families.family(device.target));
 const parts = declared.parts;
 
-/// What a family-only feature is besides its contract: its stand-in for a family that
-/// writes `null`, the line docs/DEVELOPING.md's table says of it, and whether it's
-/// offered only on a model with warmth (model/device.zig `light_levels`), as a model
-/// without has nothing for it to set. Its contract is platform/contracts.zig's
-/// declaration named as the tag in TitleCase, its invariants the tag with `_invariants`
-/// (`contract_name`).
-const FeaturePart = struct { absent: type, what: []const u8, warmth_only: bool };
+/// What a family-only feature is: its contract and its invariants in
+/// platform/contracts.zig, its stand-in for a family that writes `null`, the line
+/// docs/DEVELOPING.md's table says of it, and whether it's offered only on a model with
+/// warmth (model/device.zig `light_levels`), as a model without has nothing for it to set.
+const FeaturePart = struct {
+    contract: fn (comptime type) type,
+    invariants: fn (comptime type) void,
+    absent: type,
+    what: []const u8,
+    warmth_only: bool,
+};
 
+const reading_place_part: FeaturePart = .{
+    .contract = contracts.ReadingPlace,
+    .invariants = contracts.reading_place_invariants,
+    .absent = absent_reading_place,
+    .what = "Reading places kept and synced by the device's own software",
+    .warmth_only = false,
+};
+
+const notes_part: FeaturePart = .{
+    .contract = contracts.Notes,
+    .invariants = contracts.notes_invariants,
+    .absent = absent_notes,
+    .what = "Highlights and bookmarks kept and sent by the device's own software",
+    .warmth_only = false,
+};
+
+const catalog_part: FeaturePart = .{
+    .contract = contracts.Catalog,
+    .invariants = contracts.catalog_invariants,
+    .absent = absent_catalog,
+    .what = "The device's own list of its books, read beside the EPUBs found",
+    .warmth_only = false,
+};
+
+const store_part: FeaturePart = .{
+    .contract = contracts.Store,
+    .invariants = contracts.store_invariants,
+    .absent = absent_store,
+    .what = "A store's cloud books: download, remove a download, mark read",
+    .warmth_only = false,
+};
+
+const cloud_sync_part: FeaturePart = .{
+    .contract = contracts.CloudSync,
+    .invariants = contracts.cloud_sync_invariants,
+    .absent = absent_cloud_sync,
+    .what = "The device's own sync, from the quick panel's Sync tile",
+    .warmth_only = false,
+};
+
+const radio_part: FeaturePart = .{
+    .contract = contracts.Radio,
+    .invariants = contracts.radio_invariants,
+    .absent = absent_radio,
+    .what = "Airplane mode, its tiles, and Wi-Fi off while reading",
+    .warmth_only = false,
+};
+
+const bluetooth_part: FeaturePart = .{
+    .contract = contracts.Bluetooth,
+    .invariants = contracts.bluetooth_invariants,
+    .absent = absent_bluetooth,
+    .what = "Bluetooth's tile",
+    .warmth_only = false,
+};
+
+const warmth_schedule_part: FeaturePart = .{
+    .contract = contracts.WarmthSchedule,
+    .invariants = contracts.warmth_schedule_invariants,
+    .absent = absent_warmth_schedule,
+    .what = "The warmth's schedule switch, on a model with warmth",
+    .warmth_only = true,
+};
+
+const home_part: FeaturePart = .{
+    .contract = contracts.Home,
+    .invariants = contracts.home_invariants,
+    .absent = absent_home,
+    .what = "The device's own screens, paused while noface runs, and the way back",
+    .warmth_only = false,
+};
+
+const start_at_boot_part: FeaturePart = .{
+    .contract = contracts.StartAtBoot,
+    .invariants = contracts.start_at_boot_invariants,
+    .absent = absent_start_at_boot,
+    .what = "Opening noface as the device starts, from the Aa sheet's switch",
+    .warmth_only = false,
+};
+
+/// Feature `f`'s contract, stand-in and line, as declared above.
 fn feature_of(comptime f: Feature) FeaturePart {
     const part: FeaturePart = switch (f) {
-        .reading_place => .{
-            .absent = absent_reading_place,
-            .what = "Reading places kept and synced by the device's own software",
-            .warmth_only = false,
-        },
-        .notes => .{
-            .absent = absent_notes,
-            .what = "Highlights and bookmarks kept and sent by the device's own software",
-            .warmth_only = false,
-        },
-        .catalog => .{
-            .absent = absent_catalog,
-            .what = "The device's own list of its books, read beside the EPUBs found",
-            .warmth_only = false,
-        },
-        .store => .{
-            .absent = absent_store,
-            .what = "A store's cloud books: download, remove a download, mark read",
-            .warmth_only = false,
-        },
-        .cloud_sync => .{
-            .absent = absent_cloud_sync,
-            .what = "The device's own sync, from the quick panel's Sync tile",
-            .warmth_only = false,
-        },
-        .radio => .{
-            .absent = absent_radio,
-            .what = "Airplane mode, its tiles, and Wi-Fi off while reading",
-            .warmth_only = false,
-        },
-        .bluetooth => .{
-            .absent = absent_bluetooth,
-            .what = "Bluetooth's tile",
-            .warmth_only = false,
-        },
-        .warmth_schedule => .{
-            .absent = absent_warmth_schedule,
-            .what = "The warmth's schedule switch, on a model with warmth",
-            .warmth_only = true,
-        },
-        .home => .{
-            .absent = absent_home,
-            .what = "The device's own screens, paused while noface runs, and the way back",
-            .warmth_only = false,
-        },
-        .start_at_boot => .{
-            .absent = absent_start_at_boot,
-            .what = "Opening noface as the device starts, from the Aa sheet's switch",
-            .warmth_only = false,
-        },
+        .reading_place => reading_place_part,
+        .notes => notes_part,
+        .catalog => catalog_part,
+        .store => store_part,
+        .cloud_sync => cloud_sync_part,
+        .radio => radio_part,
+        .bluetooth => bluetooth_part,
+        .warmth_schedule => warmth_schedule_part,
+        .home => home_part,
+        .start_at_boot => start_at_boot_part,
     };
     comptime assert(part.what.len > 0); // A line in the table
     comptime assert(std.mem.indexOfScalar(u8, part.what, '|') == null); // One cell of it
@@ -238,34 +283,29 @@ fn offers_of(comptime D: type) offers_model.Offers {
     }
 }
 
-/// The name of feature `f`'s contract in platform/contracts.zig: its tag in TitleCase.
-fn contract_name(comptime f: Feature) []const u8 {
-    comptime {
-        const tag = @tagName(f);
-        var name: []const u8 = "";
-        var upper = true;
-        for (tag) |c| {
-            if (c == '_') {
-                upper = true;
-                continue;
-            }
-            name = name ++ &[1]u8{if (upper) std.ascii.toUpper(c) else c};
-            upper = false;
-        }
-        assert(name.len > 0);
-        assert(name.len <= tag.len); // Each underscore gone, no letter added
-        return name;
-    }
-}
-
 /// Feature `f`'s module (or stand-in) `M` keeps its contract and invariants.
 fn feature_conforms(comptime f: Feature, comptime M: type) void {
     comptime {
         assert(@typeInfo(M) == .@"struct"); // A module
-        const Contract = @field(contracts, contract_name(f));
-        assert(@typeInfo(Contract(M)) == .@"struct");
-        conforms(M, Contract(M));
-        @field(contracts, @tagName(f) ++ "_invariants")(M);
+        const part = feature_of(f);
+        assert(@typeInfo(part.contract(M)) == .@"struct");
+        conforms(M, part.contract(M));
+        part.invariants(M);
+    }
+}
+
+/// The name of feature `f`'s contract, as platform/contracts.zig declares it, for the
+/// table: read off the type it gives its stand-in, `contracts.<Name>(<module>)`.
+fn contract_label(comptime f: Feature) []const u8 {
+    comptime {
+        const part = feature_of(f);
+        const full = @typeName(part.contract(part.absent));
+        const open = std.mem.indexOfScalar(u8, full, '(').?; // A function's type
+        const dot = std.mem.lastIndexOfScalar(u8, full[0..open], '.').?; // In contracts
+        const name = full[dot + 1 .. open];
+        assert(name.len > 0);
+        assert(@field(contracts, name) == part.contract); // The very one
+        return name;
     }
 }
 
@@ -305,8 +345,17 @@ comptime {
         }
         // A way back the quick panel names under its tile
         if (p.features.home) |H| assert(H.name.len > 0);
+        // A start at boot waits longer than a launched one: the device has more to draw
+        if (p.features.start_at_boot) |S| assert(p.launch.start_wait_ms < S.boot_wait_ms);
         // A store's books come only from the catalog, which lists those in the cloud
         if (p.features.store != null) assert(p.features.catalog != null);
+        // A book is deleted from a store on the device's own screens: the hide note
+        // (ui/book_actions.zig) sends the reader there
+        if (p.features.store != null) assert(p.features.home != null);
+        // Books in the cloud only where a store can download them
+        if (p.features.catalog) |C| {
+            if (C.lists_cloud) assert(p.features.store != null);
+        }
         // Airplane mode that cuts Bluetooth is a family's with Bluetooth to cut
         if (p.features.radio) |R| {
             if (R.cuts_bluetooth) assert(p.features.bluetooth != null);
@@ -337,7 +386,7 @@ fn provides_table() []const u8 {
         for (std.enums.values(Feature)) |feature| {
             const tag = @tagName(feature);
             table = table ++ "| " ++ tag ++ " | " ++ feature_of(feature).what ++ " | `" ++
-                contract_name(feature) ++ "` | `src/platform/absent/" ++ tag ++ ".zig`";
+                contract_label(feature) ++ "` | `src/platform/absent/" ++ tag ++ ".zig`";
             for (std.enums.values(Family)) |f| {
                 const has = @field(declared_of(f).parts.features, tag) != null;
                 table = table ++ " | " ++ (if (has) "yes" else "none");

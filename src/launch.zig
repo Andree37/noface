@@ -3,7 +3,8 @@
 //! noface, so that noface crashing, hanging, being killed (`killall noface`) or missing
 //! never takes it down with it: it is what makes the device usable again. What differs
 //! between devices is the family's (`platform.launch`, `.home`, `.power`, `.catalog`,
-//! `.wifi_saver`, `.storage`); what runs and watches noface is src/launcher/.
+//! `.radio`, `.start_at_boot`, `.wifi_saver`, `.storage`); what runs and watches noface
+//! is src/launcher/.
 //!
 //!   noface-launch [launched] From the device's own launcher (KPM's ";kpm launch
 //!                            noface" on a Kindle): returns at once, and opens noface
@@ -38,7 +39,8 @@ const wifi_saver = platform.wifi_saver;
 
 const launch_log = storage.data_dir ++ "/" ++ own_paths.data.launch_log;
 
-/// The device's own folders: its data folder, and the book list written in it.
+/// The device's own folders: its data folder, and the book list in it, the one place
+/// the family's catalog writes it (`platform.catalog.export_now`) and noface reads it.
 const device_folders: own_paths.Folders = .{
     .data = storage.data_dir,
     .library = storage.data_dir ++ "/" ++ own_paths.data.library,
@@ -166,7 +168,7 @@ fn autostart(envp: [*:null]const ?[*:0]const u8) void {
     if (wifi_saver.marked(&wifi_note)) {
         const side = service.detach("/dev/null") catch .parent; // Not forked: tried next start
         if (side == .child) {
-            os.sleep_ms(launch.radio_ready_ms);
+            os.sleep_ms(platform.radio.ready_ms);
             wifi_saver.restore(&wifi_note);
             std.process.exit(0);
         }
@@ -180,7 +182,7 @@ fn autostart(envp: [*:null]const ?[*:0]const u8) void {
         return;
     };
     if (side == .parent) return;
-    os.sleep_ms(launch.boot_wait_ms);
+    os.sleep_ms(platform.start_at_boot.boot_wait_ms);
     start(envp, device_folders);
 }
 

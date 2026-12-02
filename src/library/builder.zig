@@ -78,7 +78,7 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     assert(scratch.region.?.kind == .bump); // Its listing goes, rewound, as it ends
     const start = scratch.mark();
     defer scratch.rewind(start);
-    const catalog_facts = if (places.source.path) |path| file.facts_of(path) else null;
+    const catalog_facts = file.facts_of(places.source.path);
     var series_buffer: [files.path_bytes_max]u8 = undefined;
     // A path too long to make: no overrides file to read
     const series_facts = if (overrides.file_path(&series_buffer, places.state_dir)) |p|
@@ -128,10 +128,8 @@ const EpubHash = struct {
 fn places_hash(places: Places) u64 {
     assert(places.documents.len > 0);
     var hasher = std.hash.Wyhash.init(@sizeOf(index.Record) + @sizeOf(index.Header));
-    if (places.source.path) |path| {
-        assert(path[0] == '/'); // Never relative to where noface runs
-        hasher.update(path);
-    }
+    assert(places.source.path[0] == '/'); // Never relative to where noface runs
+    hasher.update(places.source.path);
     hasher.update("\x00");
     hasher.update(places.documents);
     return hasher.final();
@@ -448,8 +446,7 @@ fn name_order(book: []const u8, item: []const u8) std.math.Order {
 fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
     if (books_hidden == null) assert(part == .listed);
     const source = b.places.source;
-    const path = source.path orelse return; // No list: no books of the device's
-    const reader = files.Reader.open(path, b.buffers.lines) catch |err| {
+    const reader = files.Reader.open(source.path, b.buffers.lines) catch |err| {
         // No list: none of the device's books. One there that can't be read: some, later
         if (err != error.NotFound) b.incomplete = true;
         return;

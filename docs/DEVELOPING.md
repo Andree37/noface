@@ -366,8 +366,8 @@ every contract is written for two families and every stand-in is used.
 - Each part keeps a contract (`platform/contracts.zig`): every declaration it names,
   of exactly that type, and no `pub var`, checked by `platform/conforms.zig` for every
   family on every build, not only the one built, and every stand-in on its own. A
-  feature's contract is named as its tag in TitleCase (`ReadingPlace`), its
-  invariants as the tag with `_invariants`. A part gets a contract only once its
+  feature's contract and invariants are named beside its stand-in in `platform.zig`
+  `feature_of`. A part gets a contract only once its
   shape doesn't depend on the one family there is. Add one with its implementers in
   the same commit.
 - What a device does differently is data in its profile (`model/device.zig`: memory
@@ -430,24 +430,32 @@ the Kindle, an EPUB copied over the cable; on a family without `notes`, every bo
 keeps its notes in noface's own file beside its state
 (`screens/reader/note_store.zig`). `catalog` is `src/kindle/catalog.zig`: the book
 list the launcher exports from Amazon's catalog into library.tsv, read a line at a
-time. The library (`library/builder.zig`) can't ask the device, so the screens hand it
-a `model/catalog.zig` `Source` made from the family's catalog; each book it lists is
+time. The list's file is the one the launcher names and starts noface with
+(`src/launch.zig` `device_folders`); a family without a catalog never writes it. The
+library (`library/builder.zig`) can't ask the device, so the screens hand it a
+`model/catalog.zig` `Source` made from that file and the family's catalog; each book it lists is
 marked `origin = .device`, and a file noface's own walk of the documents folder finds
 that the list already gave is listed once, as the device's. `store` is
 `src/kindle/store.zig`, Amazon's cloud library: Download, Remove download and Hide are
 offered only with a store, and a book's read mark is the store's where it
 `keeps_mark` (on the Kindle, every book but an EPUB), noface's with the book's place
-otherwise. A store needs the catalog, the one way a book in its cloud is listed.
+otherwise. A store needs the catalog, the one way a book in its cloud is listed, and
+a catalog that lists books in the cloud (`lists_cloud`) needs a store; a store needs
+`home` too, the device's own screens, where a hidden book is deleted from the store
+(`ui/book_actions.zig` `hide_note`). All three are checked in `platform.zig`.
 `cloud_sync` is `src/kindle/cloud_sync.zig`, the
 stock Sync, which the Kindle's places and notes are sent by too; `radio` is
 `src/kindle/radio.zig`, airplane mode, which cuts Bluetooth (`cuts_bluetooth`, so the
-family must have `bluetooth`, `src/kindle/bluetooth.zig`); `warmth_schedule` is
-`src/kindle/warmth_schedule.zig`, powerd's schedule, offered only on a model whose
-profile has warmth. `home` is `src/kindle/home.zig`, the stock screens (the
+family must have `bluetooth`, `src/kindle/bluetooth.zig`), with how long its
+connection manager takes at boot (`ready_ms`) before the launcher puts back a radio
+noface left off; `warmth_schedule` is `src/kindle/warmth_schedule.zig`, powerd's
+schedule, offered only on a model whose profile has warmth, which `platform.zig`
+`offers` decides once and the quick panel asserts. `home` is `src/kindle/home.zig`, the stock screens (the
 screensaver, pillow and awesome) paused while noface runs and put back by the
 launcher, named "Kindle" on the quick panel's way out; a family without one has no
 way out on its panel. `start_at_boot` is `src/kindle/start_at_boot.zig`, the upstart
-job the Aa switch installs after asking.
+job the Aa switch installs after asking, with how long into a boot noface waits for the
+stock home to draw (`boot_wait_ms`), longer than a launched start's.
 
 Wi-Fi off while reading (`src/wifi_saver.zig` `Saver`) is made by `platform.zig` over
 the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a

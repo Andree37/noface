@@ -10,6 +10,9 @@ const file = @import("../sys/file.zig");
 const paths = @import("paths.zig");
 const process = @import("../sys/process.zig");
 
+/// At boot, the Kindle's home gets a moment to finish drawing before noface opens over it.
+pub const boot_wait_ms: u32 = 20_000;
+
 const shipped = paths.autostart_conf;
 const installed_path = "/etc/upstart/noface-autostart.conf";
 /// The startup file is a few lines: more than this is read as a different file.

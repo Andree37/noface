@@ -235,7 +235,8 @@ test "names find their places, and no other name finds one" {
     try std.testing.expectEqual(toolbar.place(.bookmark).?, find("toolbar.bookmark").?);
     try std.testing.expectEqual(card.place(3, 0), find("card.3.0").?);
     try std.testing.expectEqual(keyboard.place(.{ .char = 's' }), find("key.s").?);
-    try std.testing.expectEqual(aa.family_place(.{}, 1), find("aa.family.bookerly").?);
+    const second_typeface = comptime lower(settings_model.builtin_families[1]);
+    try std.testing.expectEqual(aa.family_place(.{}, 1), find("aa.family." ++ second_typeface).?);
     try std.testing.expectEqual(aa.step_place(aa.margin_row, 3), find("aa.margins.3").?);
     try std.testing.expectEqual(@as(?Point, null), find("toolbar.nothing"));
 }

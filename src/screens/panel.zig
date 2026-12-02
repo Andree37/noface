@@ -22,11 +22,13 @@ const sync_check_us = std.time.us_per_s;
 const sync_checks_max = 10;
 
 comptime {
-    // A row is told apart from the other by its place alone
-    assert(menu.warmth_row.y != menu.brightness_row.y);
-    // Each slider's band, redrawn on its own, is inside the panel
+    // Each slider's band, redrawn on its own, is inside the panel, and a row is told
+    // apart from the other by its place alone
     assert(menu.band_top(menu.brightness_row) + menu.band_height <= menu.height);
-    assert(menu.band_top(menu.warmth_row) + menu.band_height <= menu.height);
+    if (menu.warmth_row) |warmth| {
+        assert(warmth.y != menu.brightness_row.y);
+        assert(menu.band_top(warmth) + menu.band_height <= menu.height);
+    }
 }
 
 /// Reads the status again (about a quarter second of lipc calls), and redraws the
@@ -180,10 +182,11 @@ fn panel_control(
 ) !Control {
     switch (choice) {
         .slider => return .{ .drag = try drag_row(a, slider, menu.brightness_row, x) },
-        .warmth => return .{ .drag = try drag_row(a, slider, menu.warmth_row, x) },
+        // The warmth's controls are hit only on a model with a warm light (menu.hit)
+        .warmth => return .{ .drag = try drag_row(a, slider, menu.warmth_row.?, x) },
         .dimmer, .brighter, .cooler, .warmer => {
             const brightness = choice == .dimmer or choice == .brighter;
-            const row = if (brightness) menu.brightness_row else menu.warmth_row;
+            const row = if (brightness) menu.brightness_row else menu.warmth_row.?;
             const up = choice == .brighter or choice == .warmer;
             const level = quick_model.step_level(row_value(a, row), up, row.max);
             try show_row(a, row, level);

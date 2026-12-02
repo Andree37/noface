@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const world = @import("../testing/world.zig");
+const harness = @import("harness.zig");
 
 pub fn FakeDevice(comptime F: type) type {
     comptime assert(@typeInfo(F) == .@"struct");
@@ -25,5 +26,22 @@ pub fn FakeDevice(comptime F: type) type {
         pub const calls_bytes_max = u32;
         pub const held_awake = fn (*const F) bool;
         pub const seen = fn (*const F) world.Seen;
+    };
+}
+
+/// Why the device's own books couldn't be listed for the self-test.
+pub const ListError = error{ OutOfMemory, OpenFailed, SeekFailed, MmapFailed };
+
+/// What a family's self-test has for `noface selftest` (src/scenarios.zig): the
+/// device's own books, beside the EPUBs every device has, each opened on its fake
+/// with what the device keeps of it. `kind` names them in the report.
+pub fn SelfTest(comptime S: type) type {
+    comptime assert(@typeInfo(S) == .@"struct");
+    comptime assert(@typeInfo(S).@"struct".decl_names.len >= 2); // Its kind and its books
+    return struct {
+        pub const kind = []const u8;
+        /// Up to `harness.selftest_books_tried_max` of them, the caller's arena owning
+        /// the slice and its strings.
+        pub const books = fn (std.mem.Allocator) ListError![]const harness.RealBook;
     };
 }

@@ -15,9 +15,10 @@ const offers_model = @import("../model/offers.zig");
 const screen_width = style.screen_width;
 
 /// The panel, top to bottom: the header, the tiles, a rule, the brightness's name and
-/// slider, the warmth's name with the schedule, its slider, and the chevron.
-pub const height = warmth_row.y + chevron_band;
-const chevron_band = style.space.band; // Under the warmth's bar, holding the chevron
+/// slider, the warmth's name with the schedule and its slider on a model with a warm
+/// light, and the chevron.
+pub const height = lowest_row.y + chevron_band;
+const chevron_band = style.space.band; // Under the lowest bar, holding the chevron
 const chevron_above_foot = style.space.medium; // The chevron's middle over the panel's foot
 const chevron_y = height - chevron_above_foot; // The chevron, which closes the panel
 const edge = style.space.hair; // The line along the panel's foot
@@ -62,21 +63,27 @@ pub const brightness_row = Row{
     .y = brightness_label_baseline + label_above_bar,
     .max = quick_model.max_brightness,
 };
-pub const warmth_row = Row{
+/// The warmth's row, a slider step under the brightness's, on a model with a warm light
+/// (model/device.zig `light_levels`): null on one without, whose panel ends under the
+/// brightness's.
+pub const warmth_row: ?Row = if (quick_model.max_warmth > 0) .{
     .light = .warmth,
     .label = "Warmth",
-    .y = brightness_row.y + slider_step,
+    .y = warmth_y,
     .max = quick_model.max_warmth,
-};
+} else null;
+const warmth_y = brightness_row.y + slider_step;
+/// The lowest slider row, the chevron under it.
+const lowest_row = warmth_row orelse brightness_row;
 const row_reach = style.fingertip / 2; // A slider row takes a fingertip's taps round its bar
 /// The warmth's name and the schedule's switch, on one line between the two sliders,
 /// higher over its bar than the brightness's, to fit the schedule's taps. The schedule
 /// takes taps right of `schedule_left`, in all the room between the sliders' taps: a
 /// fingertip tall and more.
 const warmth_label_above_bar = style.space.band;
-const warmth_label_baseline = warmth_row.y - warmth_label_above_bar;
+const warmth_label_baseline = warmth_y - warmth_label_above_bar;
 const schedule_top = brightness_row.y + row_reach;
-const schedule_bottom = warmth_row.y - row_reach;
+const schedule_bottom = warmth_y - row_reach;
 /// The schedule's taps, in from the right: wider than its longest words and arrow.
 const schedule_reach = screen_width / 2 - style.space.wider;
 const schedule_left = screen_width - schedule_reach;
@@ -225,10 +232,10 @@ pub fn tiles(comptime offers: Offers) []const Tile {
     }
 }
 
-/// Whether the schedule's switch is shown: for a family with one, on a model with warmth
-/// (src/platform.zig `offers`).
+/// Whether the schedule's switch is shown: for a family with one (src/platform.zig
+/// `offers`), beside the warmth's name, so only on a model with a warm light.
 fn schedule_shown(comptime offers: Offers) bool {
-    return offers.has.contains(.warmth_schedule);
+    return offers.has.contains(.warmth_schedule) and warmth_row != null;
 }
 
 const icon_radius = style.space.wide;
@@ -286,20 +293,20 @@ comptime {
     // Sliders, the schedule and the chevron, top to bottom, inside the panel
     assert(slider_left < slider_right);
     assert(slider_right <= style.screen_width);
-    assert(brightness_row.y + band_below <= warmth_row.y - band_above);
+    assert(brightness_row.y + band_below <= warmth_y - band_above);
     assert(brightness_row.y + row_reach <= schedule_top);
-    assert(schedule_bottom <= warmth_row.y - row_reach);
+    assert(schedule_bottom <= warmth_y - row_reach);
     // The schedule's switch a fingertip tall, its words inside its taps and above the
     // warmth's band, which is redrawn alone as its knob moves
     assert(schedule_bottom - schedule_top >= style.fingertip);
     assert(warmth_label_baseline - words_reach >= schedule_top);
     assert(warmth_label_baseline + words_below <= schedule_bottom);
-    assert(warmth_label_baseline + words_below <= warmth_row.y - band_above);
+    assert(warmth_label_baseline + words_below <= warmth_y - band_above);
     // The brightness's name is clear of its band too, which would cut it
     assert(brightness_label_baseline + words_below <= brightness_row.y - band_above);
     // The marks sit outside the bar, a fingertip's taps of their own
     assert(step_mark_middle + step_mark_half < slider_left);
-    assert(warmth_row.y + row_reach < chevron_y);
+    assert(lowest_row.y + row_reach < chevron_y);
     assert(chevron_y < height);
     assert(height < style.screen_height);
 }
@@ -382,7 +389,10 @@ pub fn level_place(comptime offers: Offers, row: Row, level: u32) style.Point {
     const point: style.Point = .{ .x = @intCast(x), .y = @intCast(row.y) };
     assert(level_at(row, point.x) == level);
     const on = hit(offers, point.x, point.y);
-    assert(on == if (row.y == brightness_row.y) Hit.slider else Hit.warmth);
+    assert(on == switch (row.light) {
+        .brightness => Hit.slider,
+        .warmth => Hit.warmth,
+    });
     return point;
 }
 
@@ -395,13 +405,15 @@ pub fn level_at(row: Row, x: i32) u32 {
 /// What a tap at `x`, `y` is on, in the panel a family with `offers` shows.
 pub fn hit(comptime offers: Offers, x: i32, y: i32) Hit {
     if (y >= height) return .close;
-    if (y >= warmth_row.y + row_reach) return .close; // The chevron
-    const on_schedule = y >= schedule_top and y < schedule_bottom and x >= schedule_left;
-    if (on_schedule) return if (schedule_shown(offers)) .schedule else .none;
-    if (y >= warmth_row.y - row_reach) {
-        if (x < slider_left) return .cooler;
-        if (x > slider_right) return .warmer;
-        return .warmth;
+    if (y >= lowest_row.y + row_reach) return .close; // The chevron
+    if (warmth_row != null) {
+        const on_schedule = y >= schedule_top and y < schedule_bottom and x >= schedule_left;
+        if (on_schedule) return if (schedule_shown(offers)) .schedule else .none;
+        if (y >= warmth_y - row_reach) {
+            if (x < slider_left) return .cooler;
+            if (x > slider_right) return .warmer;
+            return .warmth;
+        }
     }
     if (y >= brightness_row.y - row_reach and y < brightness_row.y + row_reach) {
         if (x < slider_left) return .dimmer;
@@ -427,8 +439,11 @@ pub fn place(comptime offers: Offers, h: Hit) ?style.Point {
         // Each slider's ends step it down and up, either side of its bar
         .dimmer => .{ .x = slider_left / 2, .y = brightness_row.y },
         .brighter => .{ .x = (slider_right + style.screen_width) / 2, .y = brightness_row.y },
-        .cooler => .{ .x = slider_left / 2, .y = warmth_row.y },
-        .warmer => .{ .x = (slider_right + style.screen_width) / 2, .y = warmth_row.y },
+        .cooler => .{ .x = slider_left / 2, .y = (warmth_row orelse return null).y },
+        .warmer => .{
+            .x = (slider_right + style.screen_width) / 2,
+            .y = (warmth_row orelse return null).y,
+        },
         // The sliders take a level, by where along them: not a place
         .none, .slider, .warmth => return null,
         .schedule => if (schedule_shown(offers)) .{
@@ -657,9 +672,11 @@ pub fn render(
     page.fill_rect(rule_inset, rule_y, page.width - 2 * rule_inset, rule_thick, style.panel_rule);
     try fonts.small.draw(page, header_inset, brightness_label_baseline, brightness_row.label);
     try draw_slider(fonts, page, brightness_row, quick.brightness, false);
-    try fonts.small.draw(page, header_inset, warmth_label_baseline, warmth_row.label);
-    if (comptime schedule_shown(offers)) try draw_schedule(fonts, page, quick);
-    try draw_slider(fonts, page, warmth_row, quick.warmth, false);
+    if (warmth_row) |row| {
+        try fonts.small.draw(page, header_inset, warmth_label_baseline, row.label);
+        if (comptime schedule_shown(offers)) try draw_schedule(fonts, page, quick);
+        try draw_slider(fonts, page, row, quick.warmth, false);
+    }
     icons.chevron(page, w / 2, chevron_y);
 }
 
@@ -713,16 +730,26 @@ test "panel maps taps where it draws them" {
     try std.testing.expectEqual(Hit.dimmer, hit(every, test_minus_x, bright));
     try std.testing.expectEqual(Hit.brighter, hit(every, test_plus_x, bright));
     try std.testing.expectEqual(Hit.slider, hit(every, test_bar_x, bright));
-    const warm: i32 = warmth_row.y;
-    try std.testing.expectEqual(Hit.cooler, hit(every, test_minus_x, warm));
-    try std.testing.expectEqual(Hit.warmer, hit(every, test_plus_x, warm));
-    try std.testing.expectEqual(Hit.warmth, hit(every, test_bar_x, warm));
-    try std.testing.expectEqual(Hit.schedule, hit(every, test_schedule_x, warmth_label_baseline));
     try std.testing.expectEqual(Hit.close, hit(every, screen_width / 2, chevron_y));
     try std.testing.expectEqual(Hit.close, hit(every, test_bar_x, height));
+    if (warmth_row) |row| {
+        const warm: i32 = row.y;
+        try std.testing.expectEqual(Hit.cooler, hit(every, test_minus_x, warm));
+        try std.testing.expectEqual(Hit.warmer, hit(every, test_plus_x, warm));
+        try std.testing.expectEqual(Hit.warmth, hit(every, test_bar_x, warm));
+        const on_schedule = hit(every, test_schedule_x, warmth_label_baseline);
+        try std.testing.expectEqual(Hit.schedule, on_schedule);
+    } else {
+        // No warm light: the chevron under the brightness's, and no warmth's controls
+        try std.testing.expect(chevron_y < warmth_y);
+        for ([_]Hit{ .cooler, .warmer, .schedule }) |h| {
+            try std.testing.expect(place(every, h) == null);
+        }
+    }
 }
 
 test "the schedule takes a fingertip's taps, and the sliders none of them" {
+    if (warmth_row == null) return error.SkipZigTest; // No warm light, so no schedule
     const middle = @divTrunc(schedule_top + schedule_bottom, 2);
     const x = test_schedule_x;
     try std.testing.expectEqual(Hit.schedule, hit(every, x, middle));
@@ -762,8 +789,10 @@ test "sliders map position to level" {
     try std.testing.expectEqual(@as(u32, 0), level_at(brightness_row, slider_left));
     const brightest = level_at(brightness_row, slider_right);
     try std.testing.expectEqual(@as(u32, brightness_row.max), brightest);
-    try std.testing.expectEqual(@as(u32, warmth_row.max / 2), level_at(warmth_row, middle));
-    try std.testing.expectEqual(@as(u32, warmth_row.max), level_at(warmth_row, screen_width));
+    if (warmth_row) |row| {
+        try std.testing.expectEqual(@as(u32, row.max / 2), level_at(row, middle));
+        try std.testing.expectEqual(@as(u32, row.max), level_at(row, screen_width));
+    }
 }
 
 test "sync and the way out never show as on, and the way out says the family's name" {
@@ -844,10 +873,14 @@ test "a family shows only the tiles and switches it offers, the rest no tap's" {
     for ([_]Hit{ .airplane, .wifi, .bluetooth, .sync, .schedule, .home }) |h| {
         try std.testing.expect(place(none, h) == null);
         try std.testing.expect(shortcut_box(none, h) == null);
-        try std.testing.expect(place(every, h) != null);
+        // The schedule's shown only by the warmth's name, on a model with a warm light
+        const shown = h != .schedule or warmth_row != null;
+        try std.testing.expect((place(every, h) != null) == shown);
     }
-    const middle = @divTrunc(schedule_top + schedule_bottom, 2);
-    try std.testing.expectEqual(Hit.none, hit(none, test_schedule_x, middle));
+    if (warmth_row != null) {
+        const middle = @divTrunc(schedule_top + schedule_bottom, 2);
+        try std.testing.expectEqual(Hit.none, hit(none, test_schedule_x, middle));
+    }
     // A way out alone on its row is in the middle, under where the first row is
     const home_only: Offers = comptime offered: {
         var o = none;

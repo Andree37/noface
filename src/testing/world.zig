@@ -1,8 +1,11 @@
 //! A fake device's part of a scenario's world (scenarios/harness.zig `World`): how its
 //! own software starts, and what it saw noface do, each keyed by the family-only
 //! feature it belongs to (model/offers.zig `Feature`), not by a family. A fake reads
-//! the fields of the features its family declares, in its own device's words, and
-//! leaves the rest; so a scenario of a feature runs on every family that has it.
+//! the fields of the features its family declares and leaves the rest; so a scenario
+//! of a feature runs on every family that has it. Where a start is the device's own
+//! answer (`ReadingPlaceStart`, `NotesStart`), it is written in that family's own
+//! format, as its database gives it: a scenario setting one is its family's (today the
+//! Kindle's, under scenarios/kindle/).
 const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
@@ -45,12 +48,14 @@ pub const CatalogStart = struct { books: []const catalog.Entry = &.{} };
 pub const CloudSyncStart = struct { stopped: bool = false };
 
 /// The device's own places for the first book, as its database answers as the book
-/// opens: "<dataset>|<position>|<time ms>|<device>" lines (kindle/reading_place.zig).
+/// opens, in its family's format: on a Kindle "<dataset>|<position>|<time ms>|<device>"
+/// lines (kindle/reading_place.zig).
 /// Only a book the device names is asked about.
 pub const ReadingPlaceStart = struct { places: []const u8 = "" };
 
-/// The device's own notes for the book opened, as its database answers: "id|start|end"
-/// lines of each kind (kindle/annotation_db.zig); and whether its database is locked,
+/// The device's own notes for the book opened, as its database answers, in its family's
+/// format: on a Kindle "id|start|end" lines of each kind (kindle/annotation_db.zig);
+/// and whether its database is locked,
 /// every read of it failing.
 pub const NotesStart = struct {
     highlights: []const u8 = "",

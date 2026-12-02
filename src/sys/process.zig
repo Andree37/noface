@@ -34,7 +34,8 @@ const fake_answer_bytes = 32;
 /// How often a child that hasn't exited is looked at again.
 const reap_poll_ms = 5;
 
-/// Longest any command may take. A stuck lipc or sqlite call must not freeze the reader.
+/// Longest any command may take. A stuck call to the device's own software (a service
+/// or its database) must not freeze the reader.
 const command_timeout_ms = 15_000;
 
 comptime {

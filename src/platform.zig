@@ -253,8 +253,14 @@ pub const Input = input.Input(parts.events);
 /// The device as the screens name it: "this Kindle".
 pub const device_word: []const u8 = declared.device_word;
 
-/// The family's own unit tests, run on its layouts alone (src/tests.zig).
-pub const family_tests = declared.tests;
+/// The family's own unit tests and its panel driver's, run on its layouts alone
+/// (src/tests.zig).
+pub const family_tests = struct {
+    test {
+        _ = declared.tests;
+        _ = parts.panel;
+    }
+};
 
 /// What the family offers the screens: each feature it declares (one that needs warmth
 /// only on a model with it), its name, its store's, and its way out's.

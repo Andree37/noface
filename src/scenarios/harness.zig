@@ -46,7 +46,7 @@ const snapshot_pixels_per_miss = 5000;
 /// any run, so a book opened in one reads later.
 const read_before_opened = 1_700_000_000;
 const go_regular = @embedFile("../testdata/fonts/Go-Regular.ttf");
-const kfx_book = @import("../testing/kfx_book.zig");
+const kfx_book = @import("../testing/kindle/kfx_book.zig");
 const hidden = @import("../model/hidden.zig");
 const go_bold = @embedFile("../testdata/fonts/Go-Bold.ttf");
 const taps = @import("taps.zig");
@@ -63,7 +63,7 @@ pub const TestBook = enum {
     scenario,
     notes,
     /// A book sent to the device: in Amazon's format, named and numbered by the
-    /// device's own software (testing/kfx_book.zig). Its file ends in ".kfx".
+    /// device's own software (testing/kindle/kfx_book.zig). Its file ends in ".kfx".
     sent,
 
     fn bytes(b: TestBook, alloc: std.mem.Allocator) ![]const u8 {

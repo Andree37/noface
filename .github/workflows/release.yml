@@ -25,7 +25,7 @@ jobs:
       - run: zig build scenarios
       - run: zig build layouts
       - name: Package
-        # One zip per Kindle build.zig ships, and the table of them (KINDLES.md)
+        # One zip per model build.zig ships, and the table of them (ZIPS.md)
         run: zig build package -Dversion="${GITHUB_REF_NAME#v}"
       - name: Checksum
         run: |
@@ -40,11 +40,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # What this release is, written for it (docs/releases/<version>.md: a release
-          # without one isn't published), which zip is for which Kindle, then how to
+          # without one isn't published), which zip is for which device, then how to
           # install it, the same each time
-          cat "docs/releases/${GITHUB_REF_NAME#v}.md" zig-out/KINDLES.md \
+          cat "docs/releases/${GITHUB_REF_NAME#v}.md" zig-out/ZIPS.md \
             docs/RELEASE_NOTES.md > notes.md
-          # Each Kindle's app with its symbols kept, to read a crash's addresses in
+          # Each model's app with its symbols kept, to read a crash's addresses in
           gh release create "$GITHUB_REF_NAME" zig-out/noface-"${GITHUB_REF_NAME#v}"-*.zip \
             zig-out/noface-"${GITHUB_REF_NAME#v}"-*-symbols zig-out/SHA256SUMS \
             --title "noface ${GITHUB_REF_NAME#v}" --notes-file notes.md

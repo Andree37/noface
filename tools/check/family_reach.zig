@@ -1,15 +1,9 @@
 //! Who may reach a device family's own code (src/kindle/, src/pretend/, and each
-//! family's folder to come), file by file, read by the boundary check and by build.zig.
-//! Two exact lists:
-//!   family_importers       the selectors: they pick a family's code, or stand in for
-//!                          the device in the tests. They stay.
-//!   kindle_importers_left  every other file that still reaches the Kindle's code
-//!                          directly. It only shrinks: a file moved behind the seam
-//!                          (src/platform.zig) is taken off, and none is ever added. Its
-//!                          length is how far noface is from a second family.
-//! Both are exact: a file reaching src/kindle/ that neither lists fails the check, and
-//! so does a listed file that no longer reaches it. Imports std alone, so the build can
-//! read it.
+//! family's folder to come), file by file, read by the boundary check and by build.zig:
+//! the selectors, which pick a family's code or stand in for the device in the tests,
+//! listed exactly in `family_importers`. A file reaching a family's folder that it
+//! doesn't list fails the check, and so does a listed file that no longer reaches one.
+//! Imports std alone, so the build can read it.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -19,48 +13,35 @@ const assert = std.debug.assert;
 pub const device_family_folders = [_][]const u8{ "kindle", "pretend" };
 
 /// The folders of a family's own code, and of the panel drivers, inside src/: reached
-/// only by the selectors, and by what's still to move.
+/// only by the selectors.
 pub const family_folders = device_family_folders ++ [_][]const u8{"panels"};
 
-/// The files that pick a family's code or stand in for the device: they stay. A
-/// family's declaration picks its panel driver.
+/// The files that pick a family's code or stand in for the device. A family's
+/// declaration picks its panel driver.
 pub const family_importers = [_][]const u8{
     "platform.zig",
     "core.zig",
-    "tests.zig",
-    "testing/fake_kindle.zig",
-    "testing/fake_pretend.zig",
-    "testing/kfx_book.zig",
+    "testing/kindle/fake.zig",
+    "testing/kindle/kfx_book.zig",
+    "testing/pretend/fake.zig",
     "kindle/family.zig",
     "pretend/family.zig",
     "scenarios/kindle/selftest.zig",
 };
 
-/// Every other file that still reaches src/kindle/: only ever shortened.
-/// The most `kindle_importers_left` may list: lowered as files move behind the seam,
-/// never raised, so the list can't grow by a name added beside a new import.
-const kindle_importers_most = 0;
-
 comptime {
-    assert(kindle_importers_left.len <= kindle_importers_most);
+    // None listed twice
+    @setEvalBranchQuota(20_000);
+    for (family_importers, 0..) |a, i| {
+        assert(std.mem.endsWith(u8, a, ".zig"));
+        for (family_importers[i + 1 ..]) |b| assert(!std.mem.eql(u8, a, b));
+    }
 }
-
-pub const kindle_importers_left = [_][]const u8{};
 
 /// The files that may name a family (model/families.zig): the selector, the scenarios'
 /// own family switch, and the build.
 pub const families_importers = [_][]const u8{ "platform.zig", "scenarios/family.zig" };
 pub const families_file = "model/families.zig";
-
-comptime {
-    // No file is on both lists, and none twice
-    @setEvalBranchQuota(20_000);
-    const all = family_importers ++ kindle_importers_left;
-    for (all, 0..) |a, i| {
-        assert(std.mem.endsWith(u8, a, ".zig"));
-        for (all[i + 1 ..]) |b| assert(!std.mem.eql(u8, a, b));
-    }
-}
 
 /// Whether `file` (inside src/) is in `list`.
 pub fn lists(list: []const []const u8, file: []const u8) bool {
@@ -74,7 +55,7 @@ pub fn lists(list: []const []const u8, file: []const u8) bool {
 /// Whether `file` may reach a family's own code.
 pub fn may_reach_family(file: []const u8) bool {
     assert(std.mem.endsWith(u8, file, ".zig"));
-    return lists(&family_importers, file) or lists(&kindle_importers_left, file);
+    return lists(&family_importers, file);
 }
 
 /// Whether `folder` (a top-level folder of src/) is a family's own.

@@ -155,7 +155,7 @@ $llvm/llvm-symbolizer --obj=noface-symbols --inlining 0x2a1f3 0x3b0c7
 
 `zig build package -Dversion=1.2.3` builds everything and packs one zip per shipped
 Kindle, `zig-out/noface-1.2.3-<model>.zip` (`tools/package.zig`), laid out for that
-Kindle's screen, and `zig-out/KINDLES.md`, the table of them (`tools/kindles.zig`).
+Kindle's screen, and `zig-out/ZIPS.md`, the table of them (`tools/zip_table.zig`).
 build.zig's `shipped` lists the Kindles: one joins only after `e2e all` passed on a
 real one. Pushing a tag like `v1.2.3` has GitHub build and publish them
 (`.github/workflows/release.yml`), with one `SHA256SUMS` for all, and notes made of
@@ -274,8 +274,8 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   (8 bytes a book) by the comparisons `model/catalog.zig` sorts a list with.
 - `src/base/`: building blocks every folder may use: memory budgets, checks.
 - `src/screens/`: the flow of each screen.
-- `src/testing/`: the fake devices the scenario tests run against.
-  No other folder may import it.
+- `src/testing/`: the fake devices the scenario tests run against, each family's in
+  `src/testing/<family>/`. No other folder may import it.
 - Files at the top of `src/`: the App (`app.zig`, what screens share) and what it's
   made of, each owning its part: `display.zig` (the screen, the page cache and the
   overlay sheets are composed in), `user_data.zig` (the reader's settings, speed and
@@ -301,18 +301,18 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   library.
 - `tools/`: development tools, not part of the app. `tools/check/` holds the boundary
   check, `build_dictionary` builds the dictionaries, `pgm2png` converts snapshots,
-  `package` packs a release, and `fbrec`, `touchsim` and `xtap` record the screen and
-  fake taps, for timing and demos. `e2e` and `panelshot` run on a Kindle and reach
-  its own book list and KFX reader through `core.zig` (`catalog_db`, `kfx`), and
-  `kindles` writes the release's table of the models it carries.
+  `package` packs a release, `zip_table` writes the release's table of the models it
+  carries, and `fbrec`, `touchsim` and `xtap` record the screen and fake taps, for
+  timing and demos. `e2e` and `panelshot` run on a Kindle and reach its own book list
+  and KFX reader through `core.zig` (`catalog_db`, `kfx`).
 
 The exact rules are at the top of `tools/check/boundaries.zig`.
 
 ## Device families
 
 The Kindle is the one device family noface ships for. The code is shaped so another (a
-Kobo, or any Linux e-ink reader) is added as new folders and a few lines, never as a
-test of which device this is. `-Dlayout=<model>` is the one choice: the model says its
+Kobo, or any Linux e-ink reader) is added as new folders plus the edits listed under
+"Adding a family" below, never as a test of which device this is. `-Dlayout=<model>` is the one choice: the model says its
 family (`model/families.zig`), and everything else follows from it. A second family,
 the pretend reader (`src/pretend/`), exists for the tests alone and never ships: it
 has every part a family must have and none of the features a family may have, so
@@ -373,17 +373,19 @@ every contract is written for two families and every stand-in is used.
 - What a device does differently is data in its profile (`model/device.zig`: memory
   free, input fallbacks, lights, its own typefaces), a member of a family's table, or
   a feature it declares, never an `if`.
-- Each family's folder has one boundary rule, made from
-  `tools/check/family_reach.zig` `device_family_folders`, and its own list of unit
-  tests, `src/<family>/tests.zig`, run through `platform.family_tests` on its layouts
-  alone. `src/tests.zig` lists the tests every layout runs.
-- `tools/check/family_reach.zig` lists, exactly, the files outside the families'
-  folders and `src/panels/` that reach them: the selectors (`platform.zig`, `core.zig`,
-  `tests.zig`, the fakes, each family's `family.zig` and the Kindle's self-test
-  books). `kindle_importers_left`, the files that once reached the Kindle's code
-  directly, is empty and held there by `kindle_importers_most = 0`; `zig build check`
-  prints its length as `readiness`, and fails on a file reaching a family's code
-  that it doesn't list, or one it lists that no longer does.
+- Each family has a folder of its own in each layer: its code in `src/<family>/`, its
+  fake device in `src/testing/<family>/`, its scenarios in `src/scenarios/<family>/`,
+  and its recorded commands in `src/testdata/recorded/<family>/`. Its code's folder has
+  one boundary rule, made from `tools/check/family_reach.zig` `device_family_folders`.
+  Its code's unit tests and its panel driver's run through `platform.family_tests`
+  (listed in `src/<family>/tests.zig`), its fake's through `scenarios/family.zig`
+  `fake_tests` (listed in `src/testing/<family>/tests.zig`), on its layouts alone.
+  `src/tests.zig` lists the tests every layout runs, and names no family.
+- `tools/check/family_reach.zig` `family_importers` lists, exactly, the files outside
+  the families' folders and `src/panels/` that reach them: the selectors
+  (`platform.zig`, `core.zig`, the fakes, each family's `family.zig` and the Kindle's
+  self-test books). `zig build check` fails on a file reaching a family's code that it
+  doesn't list, or one it lists that no longer does.
 - Every model of every family is built and tested: `zig build layouts`, in `gates`,
   builds the app and its launcher for each and runs the unit tests and the scenarios
   on each, the pretend reader's among them, so a generic flow is played against every
@@ -470,14 +472,19 @@ Its models in `model/models.zig`, a `Family` member and its models' arms in
 `model/families.zig`, each model's profile in `model/device.zig` (its screen, memory,
 lights and typefaces); `src/<family>/family.zig` declaring every part and feature (the
 compiler names what's missing), with the folder's modules and its `tests.zig`; its
-folder in `device_family_folders`; a panel driver in `src/panels/`; a fake device for
-the tests in `src/testing/`, keeping `scenarios/fake_device.zig` `FakeDevice` (it starts
-as the scenario's `World.device` says and tells what it saw, `World.Seen`, both keyed
-by feature in `testing/world.zig`), its scenarios and its arm in
-`scenarios/family.zig` (its scenarios, its fake, its self-test books, and its
-recorded commands in `src/testdata/recorded/<family>/calls.txt`); an arm in
-`platform.zig` `declared_of`; and its `family_builds` row. Each model's screens and
-page breaks are recorded in `src/testdata/recorded/<model>/`, as below.
+folder in `device_family_folders`; a panel driver in `src/panels/`, unless it picks one
+there already; a fake device for the tests in `src/testing/<family>/`, with its
+`tests.zig`, keeping `scenarios/fake_device.zig` `FakeDevice` (it starts as the
+scenario's `World.device` says and tells what it saw, `World.Seen`, both keyed by
+feature in `testing/world.zig`); its scenarios and self-test books in
+`src/scenarios/<family>/`, and its arm in `scenarios/family.zig` (its scenarios, its
+fake and its tests, its self-test books, and its recorded commands in
+`src/testdata/recorded/<family>/calls.txt`); its `family.zig`, its fake and any other
+file that reaches its code from outside in `tools/check/family_reach.zig`
+`family_importers`; an arm in `platform.zig` `declared_of`; and its `family_builds`
+row, with any files of its own the build embeds for its unit tests (`unit_tests`, as
+the Kindle's `launch.sh`). Each model's screens and page breaks are recorded in
+`src/testdata/recorded/<model>/`, as below.
 
 ### Adding a family-only feature
 
@@ -578,7 +585,7 @@ and takes the same time in both, so it's left out.
   a picture shown whole. The last two are of `src/testdata/notes.epub`, a book with a
   footnote and a picture, which a scenario opens with `.book = .notes`. A book sent to
   the Kindle, in Amazon's format with Amazon's positions, is written by
-  `src/testing/kfx_book.zig` from words of its own (`.book = .sent`); with it the
+  `src/testing/kindle/kfx_book.zig` from words of its own (`.book = .sent`); with it the
   fake device answers the device's own places for it (`.device.reading_place`), so
   `src/scenarios/kindle/elsewhere.zig` plays the place kept in step with the Kindle and other
   devices, and the card offering another's. When a screen changes on purpose, write

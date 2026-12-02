@@ -311,8 +311,8 @@ fn stop_stuck(pid: i32) void {
     _ = linux.kill(pid, linux.SIG.KILL); // Ignored: ended already: then the next turn reaps it
 }
 
-/// A device for the watchdog's tests, asked by `argv`: "active" is awake, as a device's
-/// powerd says it, and anything else unknown.
+/// A device for the watchdog's tests, asked by `argv`: "active" is awake, as its power
+/// service says it, and anything else unknown.
 fn TestPower(comptime argv: [*:null]const ?[*:0]const u8) type {
     return struct {
         pub const awake_argv: [*:null]const ?[*:0]const u8 = argv;

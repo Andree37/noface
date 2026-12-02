@@ -9,9 +9,9 @@ const assert = std.debug.assert;
 const flate = std.compress.flate;
 
 const png_signature = "\x89PNG\r\n\x1a\n";
-/// The largest picture read: a few times the Kindle's screen.
+/// The largest picture read: a few times a device's screen.
 const pgm_bytes_max = 64 << 20;
-/// The widest and tallest picture taken: PNG allows 2^31 - 1, and the Kindle's screen
+/// The widest and tallest picture taken: PNG allows 2^31 - 1, and a device's screen
 /// is under 2000 pixels each way.
 const side_max = 1 << 16;
 

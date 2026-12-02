@@ -64,7 +64,7 @@ pub const all = [_]Scenario{
                         Snapshot.@"aa-running",
                         &(start_running ++ [_]Step{ pause_tap, pause_text_settings }),
                     },
-                    // Over a page, its status read from the pretend Kindle
+                    // Over a page, its status read from the fake device
                     .{ Snapshot.panel, &[_]Step{ forward, pull_down, wait(500) } },
                     .{ Snapshot.definition, &[_]Step{ forward, a_word, lift } },
                     // A book without a cover: its title on white

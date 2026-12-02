@@ -232,7 +232,7 @@ const Days = struct {
     const Line = struct { day: Day, start: u32 };
 
     fn init(content: []const u8) Days {
-        assert(content.len <= std.math.maxInt(u32)); // Mapped on a 32-bit Kindle
+        assert(content.len <= std.math.maxInt(u32)); // Mapped on a 32-bit device
         return .{ .lines = std.mem.tokenizeScalar(u8, content, '\n') };
     }
 

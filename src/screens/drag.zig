@@ -9,7 +9,7 @@ const screen = @import("screen.zig");
 /// on (`screen.open`), made with the update that drew where it began (`marker`).
 /// `follow.moved(x, y)` redraws for a new position and returns the update to wait on,
 /// or null when nothing changed. Only one update runs at a time: overlapping ones
-/// smear on the panel. Done when the finger lifts; interrupted when the Kindle locks.
+/// smear on the panel. Done when the finger lifts; interrupted when the device locks.
 /// Once it has ended, `ended` waits for its last update.
 pub fn Drag(comptime Follow: type) type {
     // What the drag calls on each move: a function of the new place
@@ -64,14 +64,14 @@ pub fn Drag(comptime Follow: type) type {
 }
 
 /// A drag that has ended: its last update waited for. True when the finger lifted,
-/// false when the drag was cut short (the Kindle locking, say).
+/// false when the drag was cut short (the device locking, say).
 pub fn ended(d: anytype, ending: screen.Ending(void)) !bool {
     if (d.marker) |m| {
         assert(m < d.a.display.screen.next_marker);
         try d.a.display.screen.wait_complete(m);
     }
     d.marker = null;
-    // A drag ends when the finger lifts, or the Kindle locks or noface leaves
+    // A drag ends when the finger lifts, or the device locks or noface leaves
     assert(ending != .closed);
     return ending == .done;
 }

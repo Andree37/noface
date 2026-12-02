@@ -190,9 +190,9 @@ pub fn run_library(a: *app.App) !void {
     var b = Browser{ .a = a, .lib = try load_library(a), .buf = buf };
     defer b.lib.deinit();
     assert(b.buf.len == a.display.screen.pixels.len);
-    // Started while the Kindle is locked: the "going to lock" event has passed, so
+    // Started while the device is locked: the "going to lock" event has passed, so
     // show the lock screen now, as if it had just arrived. Otherwise the library
-    // would sit under a locked Kindle with touch switched off.
+    // would sit under a locked device with touch switched off.
     // No answer, or a state powerd passes through: taken as awake, the library shown,
     // as the stock screens are
     if (platform.power.state()) |state| switch (state) {
@@ -289,7 +289,7 @@ const Browser = struct {
 
     /// The library's `touches`, set each time round as a book changes them. It ticks
     /// often while watching a download or the status, else once a minute for the clock,
-    /// the battery and the Kindle's catalog (a change to it exports the book list again).
+    /// the battery and the device's catalog (a change to it exports the book list again).
     pub fn setting(b: *const Browser) input_modes.Scope {
         const now = now_us();
         var tick_us: u64 = idle_tick_us;
@@ -717,7 +717,7 @@ const Browser = struct {
     fn open_book(b: *Browser, chosen: Picked) !Next {
         b.finish_leaving(); // The last book's, before this one's
         const entry = chosen.entry;
-        // Only books on the Kindle are opened: the hero, a book on it, a match, or the
+        // Only books on the device are opened: the hero, a book on it, a match, or the
         // next of a series
         assert(entry.is_local());
         assert(b.lib.local_count() > 0);
@@ -767,7 +767,7 @@ const Browser = struct {
 
     /// The book ended, `closed` saying how: noface leaves, or the library is back,
     /// offering the next of a series just finished, to read now. Only books on the
-    /// Kindle can offer it: a series is read from a book's file name, and books in the
+    /// device can offer it: a series is read from a book's file name, and books in the
     /// cloud have none yet.
     fn book_closed(b: *Browser, id: u32, entry: *const catalog.Entry, closed: Closed) !Next {
         const a = b.a;
@@ -870,13 +870,13 @@ const Browser = struct {
             return b.reload_if_downloaded();
         }
         // Else the catalog alone, at each tick: a book that came by a sync, sent to the
-        // Kindle, shows without anything done here
+        // device, shows without anything done here
         if (!b.lib.catalog_changed()) return .nothing;
         return b.reload_if_downloaded();
     }
 
     /// The first tick after waking: the catalog written out afresh, for a download that
-    /// finished or a book another device read on while the Kindle slept. A list that
+    /// finished or a book another device read on while the device slept. A list that
     /// changed is shown whole, its status read after it as any whole drawing's is; else
     /// only the status strip, if it moved on.
     fn on_woken_read(b: *Browser) !Next {

@@ -47,7 +47,7 @@ pub const Families = struct {
 };
 
 /// The reading text's sizes, smallest to largest, in points and so in the screen's
-/// pixels by its density: the same printed size on every Kindle.
+/// pixels by its density: the same printed size on every device.
 pub const sizes = in_pixels(f32, .{ 8.75, 9.5, 11, 12.5, 14, 15.75 });
 
 pub const spacings = [_]f32{ 1.2, 1.35, 1.5, 1.7 };
@@ -55,7 +55,7 @@ pub const spacings = [_]f32{ 1.2, 1.35, 1.5, 1.7 };
 /// The page's margins, narrowest to widest, in points, as the sizes are.
 pub const margins = in_pixels(i32, .{ 14.5, 24, 36, 50.5 });
 
-/// `points`, each in the screen's pixels: the Kindle this build is laid out for.
+/// `points`, each in the screen's pixels: the model this build is laid out for.
 fn in_pixels(comptime T: type, comptime points: anytype) [points.len]T {
     const screen = device.screen(device.target);
     var result: [points.len]T = undefined;

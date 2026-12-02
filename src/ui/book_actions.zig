@@ -160,7 +160,7 @@ fn every_option(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []O
         },
         // Nothing until it's here
         .downloading => return out[0..0],
-        // A series can be set for books on the Kindle, which have a file to key it by;
+        // A series can be set for books on the device, which have a file to key it by;
         // a download is removed only by the store, which knows only its own books
         .local => {
             if (!e.in_store()) {

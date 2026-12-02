@@ -23,7 +23,7 @@ const calls = @import("../sys/calls.zig");
 const file = @import("../sys/file.zig");
 const files = @import("files.zig");
 
-/// The most books the library takes: past what a Kindle holds, not a limit on the
+/// The most books the library takes: past what a device holds, not a limit on the
 /// reader. Its catalog is a database on a 500 MB partition, and a row takes more than
 /// 125 bytes; an EPUB is a file, 4 KB at the least, on a drive of 12 GB. The index is
 /// mapped whole, and this many books' records and texts take at most 1.3 GB of the 3 GB
@@ -43,7 +43,7 @@ pub const Record = extern struct {
     device_last: u64,
     seconds_read: u64,
     /// Read only with `words_known`. A book's words fit 32 bits: a book is mapped
-    /// whole, on a Kindle whose addresses are 32 bits.
+    /// whole, on a device whose addresses are 32 bits.
     words_left: u32,
     /// The book's own words a minute (`catalog.Entry.wpm`), 0 while still learning:
     /// a learned speed is never under `stats.min_wpm`.

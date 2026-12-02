@@ -605,7 +605,7 @@ fn series_key(s: Series) []const u8 {
 }
 
 /// The book for the hero, as its index among `books`: the latest one in progress on
-/// this Kindle, or else the latest opened. One pass, either way.
+/// this device, or else the latest opened. One pass, either way.
 pub fn pick_hero(books: anytype) ?u32 {
     var going: ?u32 = null;
     var going_last: u64 = 0;

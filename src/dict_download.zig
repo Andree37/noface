@@ -35,7 +35,7 @@ comptime {
 /// its own clock, so the reader's side (`download_s_max`) is what bounds the whole.
 pub const curl_s_max = 12 * 60;
 /// The longest unzipping and moving the file into place may take after it, on the
-/// Kindle's slow drive: the biggest dictionary is under 100 MB.
+/// device's slow drive: the biggest dictionary is under 100 MB.
 pub const unpack_s_max = 2 * 60;
 /// The longest a download may take, from start to the dictionary in place.
 pub const download_s_max = curl_s_max + unpack_s_max;

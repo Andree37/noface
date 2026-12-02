@@ -320,7 +320,7 @@ pub const Sheet = struct {
         }
     }
 
-    /// The books on this Kindle, their ids in the library's scratch, where the series
+    /// The books on this device, their ids in the library's scratch, where the series
     /// lists are made too, all emptied when they end: null, the log saying so, when
     /// there's no room there for them all.
     fn local_books(s: *Sheet) ?books.LocalBooks {
@@ -386,7 +386,7 @@ pub const Sheet = struct {
 };
 
 /// The card offering `next`, the next of a series just finished, to read now, over
-/// the screen as it is (the page just left); null when it isn't on the Kindle. Its
+/// the screen as it is (the page just left); null when it isn't on the device. Its
 /// small cover is let go of with `up_next_closed`.
 pub fn up_next(a: *app.App, next: *const catalog.Entry, offer: *UpNext) ?screen.Frame {
     if (next.availability != .local) return null;

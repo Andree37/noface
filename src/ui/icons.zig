@@ -3,7 +3,7 @@
 //! An icon's outline is given in its own units around its middle, as a font's glyphs
 //! are: those numbers are its shape. A unit is a 300th of an inch, the grid the icons
 //! were drawn on, and the pen turns units into the screen's pixels by its density, so
-//! an icon is the same size on every Kindle. What every icon shares is named here: the
+//! an icon is the same size on every device. What every icon shares is named here: the
 //! weights its lines are drawn at, so icons drawn side by side match.
 //!
 //! Every icon asserts the point it's drawn around is on the page it's drawn on: one
@@ -208,7 +208,7 @@ fn arrow_head(p: Pen, radius: f32, degrees: f32) void {
     }
 }
 
-/// A smile arrow, for going back to the Kindle's own home screen.
+/// A smile arrow, for going back to the device's own home screen.
 pub fn smile(page: Page, cx: f32, cy: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
@@ -223,12 +223,12 @@ pub fn smile(page: Page, cx: f32, cy: f32) void {
 }
 
 /// Width of the charge bar. Kept in u32: @min with a literal narrows the type.
-/// A whole battery, in percent: what the Kindle reports (outside data) is held to it.
+/// A whole battery, in percent: what the device reports (outside data) is held to it.
 const battery_full = quick_model.battery_full;
 
 pub fn battery_fill(inner: u32, percent: u32) u32 {
     assert(inner > 0);
-    // The percent is the Kindle's to report, so anything over a full charge is clamped.
+    // The percent is the device's to report, so anything over a full charge is clamped.
     const level: u32 = @min(percent, battery_full);
     const fill = inner * level / battery_full;
     assert(fill <= inner);
@@ -483,7 +483,7 @@ pub fn status_cluster(
     const gap = c.gap * unit;
     const battery_x = right - c.battery.span();
     battery(page, c.battery, battery_x, cy, quick.battery);
-    // As the bar shows it: the Kindle's level (outside data) held to a whole battery
+    // As the bar shows it: the device's level (outside data) held to a whole battery
     const level: u8 = @intCast(@min(quick.battery, battery_full));
     var label: [std.fmt.count("{d}%", .{std.math.maxInt(u8)})]u8 = undefined;
     const percent = line_of(&label, "{d}%", .{level});

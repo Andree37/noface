@@ -2,7 +2,7 @@
 //! hands out, keeps the peak, and refuses anything past its limit; its region is the
 //! address space it hands out from, taken from the system once, before `seal`. Every
 //! lifetime in noface (the app, an open book, a single action) gets one, so a leak or a
-//! runaway book shows up as a number in the log, not as a slow Kindle, and running out
+//! runaway book shows up as a number in the log, not as a slow device, and running out
 //! is an error the caller handles, never a request the system might turn down later.
 const std = @import("std");
 const builtin = @import("builtin");

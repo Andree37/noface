@@ -1,6 +1,6 @@
 //! Tells a holding thumb from a tap by where it lands, and a tap from a stroke by how
 //! far it goes. Every distance is a length on the glass, in points (a 72nd of an
-//! inch), as this Kindle's pixels: a thumb is the same size on any screen.
+//! inch), as this device's pixels: a thumb is the same size on any screen.
 const std = @import("std");
 const assert = std.debug.assert;
 const device = @import("../model/device.zig");

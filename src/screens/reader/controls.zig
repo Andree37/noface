@@ -376,7 +376,7 @@ pub fn resumed(
     switch (p.*) {
         .none => unreachable, // Only called for something the controls opened
         .scrub => |*scrub| {
-            // A drag cut short (the Kindle locking, noface leaving) was never let go
+            // A drag cut short (the device locking, noface leaving) was never let go
             // of: the page stays, and so does the place saved on the way out
             const lifted = try drag.ended(&scrub.drag, scrub.ending.?);
             if (lifted) s.set_page(scrub.target, .jump);

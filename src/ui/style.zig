@@ -14,7 +14,7 @@ comptime {
     assert(fingertip * 254 >= screen.dpi * 84);
 }
 
-/// The screen every layout is worked out for. For now, the one Kindle noface knows;
+/// The screen every layout is worked out for: the model this build is laid out for;
 /// its size comes from the device's own facts (model/device.zig), never typed in here.
 pub const screen = device.screen(device.target);
 /// As untyped numbers, as layout arithmetic takes them in signed and unsigned alike.
@@ -22,7 +22,7 @@ pub const screen_width: comptime_int = screen.width_px;
 pub const screen_height: comptime_int = screen.height_px;
 /// A length in typographic points, a 72nd of an inch, as this screen's pixels. Every
 /// size in the interface is written in points, here and nowhere else, so it's the same
-/// size on any Kindle, whatever its density; the screens build theirs from the names
+/// size on any device, whatever its density; the screens build theirs from the names
 /// below, never from numbers of their own.
 pub fn pt(comptime points: comptime_float) comptime_int {
     comptime assert(points >= 0);
@@ -46,7 +46,7 @@ pub const space = struct {
 };
 
 /// The sizes of the interface's text, in points, so text is the same printed size on
-/// every Kindle. The reading text's own sizes are the reader's (model/settings.zig).
+/// every device. The reading text's own sizes are the reader's (model/settings.zig).
 pub const text = struct {
     pub const caption = pt(6.25);
     pub const footer = pt(6.75);

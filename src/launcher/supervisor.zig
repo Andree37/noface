@@ -92,11 +92,11 @@ const good_start_ms = 60_000;
 /// How often the watchdog looks.
 const watch_every_ms = 30_000;
 /// Looks in a row, the device awake, that find the heartbeat stale before noface is
-/// ended: one can land as the Kindle wakes, before noface's loop has heard of it and
+/// ended: one can land as the device wakes, before noface's loop has heard of it and
 /// beaten, after a lock longer than the heartbeat's stale limit.
 const stale_looks_max = 2;
 /// The longest the watchdog waits for the device to say whether it's awake (the
-/// family's `Power.awake_argv` asks it), as long as a Kindle's lipc waits for any.
+/// family's `Power.awake_argv` asks it), as long as a device's services wait.
 const power_check_ms = 3_000;
 /// While that question is out, the loop looks for its answer this often.
 const power_poll_ms = 50;
@@ -311,7 +311,7 @@ fn stop_stuck(pid: i32) void {
     _ = linux.kill(pid, linux.SIG.KILL); // Ignored: ended already: then the next turn reaps it
 }
 
-/// A device for the watchdog's tests, asked by `argv`: "active" is awake, as a Kindle's
+/// A device for the watchdog's tests, asked by `argv`: "active" is awake, as a device's
 /// powerd says it, and anything else unknown.
 fn TestPower(comptime argv: [*:null]const ?[*:0]const u8) type {
     return struct {

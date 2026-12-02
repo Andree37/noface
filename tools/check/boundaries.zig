@@ -6,7 +6,7 @@
 //! Who may import whom, by top-level folder of src/:
 //!   base    Building blocks for everything: memory budgets, checks. Imports only base.
 //!   sys     The system: files, processes, time, and the calls behind them (Linux's
-//!           own on the Kindle, the C library's elsewhere). Imports only sys.
+//!           own on a device, the C library's elsewhere). Imports only sys.
 //!   model   Our data: books, settings, library. Imports only model.
 //!   gfx     Pixels and fonts. Imports gfx and sys.
 //!   layout  Setting text into pages. Imports layout, model and gfx.
@@ -34,8 +34,8 @@
 //!           read back in memory of a fixed size. Imports library, sys, model and epub.
 //!   testing What only the tests use: the pretend devices. Imports
 //!           testing, sys and model. No folder above may import it.
-//!   scenarios The scenario tests: the app driven by scripted touches on the pretend
-//!           Kindle. Imports anything, the pretend Kindle too.
+//!   scenarios The scenario tests: the app driven by scripted touches on the fake
+//!           devices. Imports anything, the fake devices too.
 //!   testdata The books and fonts the tests read. Imports only testdata.
 //!   screens The screens on the stack: what's shown and what taps do. Imports anything
 //!           but testing.
@@ -145,7 +145,7 @@ comptime {
     for (rules) |rule| {
         // A folder may always use its own files, and lists itself first.
         assert(std.mem.eql(u8, rule.allowed[0], rule.folder));
-        // Only the tests may use the pretend Kindle.
+        // Only the tests may use the fake devices.
         const tests = std.mem.eql(u8, rule.folder, "testing") or
             std.mem.eql(u8, rule.folder, "scenarios");
         if (!tests) {

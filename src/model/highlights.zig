@@ -140,7 +140,7 @@ pub fn locate(
 }
 
 /// A highlight or bookmark as it's stored: its id and Amazon's character positions,
-/// the Kindle's database's and noface's own file's alike.
+/// the device's own notes and noface's own file alike.
 pub const Note = struct { id: []const u8, start: u32, end: u32 };
 
 /// Reads "id|start|end" lines from the annotation database: each laid on the book as
@@ -169,7 +169,7 @@ pub fn parse(
 
 /// A highlight's mark in paragraph `para`, from byte `start` to `end`, or null where it
 /// covers no letter: the part in the last paragraph of one that ends where that
-/// paragraph starts, an empty paragraph it crosses, or a Kindle's note whose positions
+/// paragraph starts, an empty paragraph it crosses, or a device's note whose positions
 /// end where (or before) they start. Every mark covers a letter at least.
 fn piece(para: u32, start: u32, end: u32) ?book_model.Mark {
     if (end <= start) return null;
@@ -480,7 +480,7 @@ test "a new highlight never takes an ID in use" {
 }
 
 test "a new highlight never takes the ID of a stored one that wasn't placed" {
-    // A Kindle note ending where it starts covers no letter, so `parse` skipped it;
+    // A device's note ending where it starts covers no letter, so `parse` skipped it;
     // it's still stored under its ID
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

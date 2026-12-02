@@ -1,4 +1,4 @@
-//! The on-screen keyboard along the bottom of the screen, laid out as the Kindle's own:
+//! The on-screen keyboard along the bottom of the screen, laid out as an e-reader's own:
 //! letters, with shift for a capital or capitals locked; digits and the common symbols
 //! (123); the rest of them (#+=). A letter held shows its accented forms in a row over
 //! the keys, to tap. What's drawn and where a tap lands are here, for a `State` the
@@ -37,7 +37,7 @@ const letter_rows = [_][]const u8{ "qwertyuiop", "asdfghjkl", "zxcvbnm" };
 const symbol_rows = [_][]const u8{ "1234567890", "-/:;()$&@\"", ".,?!'" };
 const more_rows = [_][]const u8{ "[]{}#%^*+=", "_\\|~<>\u{20ac}\u{a3}\u{a5}\u{2022}", ".,?!'" };
 
-/// The accented forms of a letter, shown when it's held, as the Kindle's own keyboard
+/// The accented forms of a letter, shown when it's held, as an e-reader's own keyboard
 /// has them for the languages written in Latin letters.
 const accent_table = [_]struct { letter: u8, forms: []const u8 }{
     .{ .letter = 'a', .forms = "\u{e0}\u{e1}\u{e2}\u{e4}\u{e3}\u{e5}\u{e6}\u{101}" },

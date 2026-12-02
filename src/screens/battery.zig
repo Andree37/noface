@@ -1,5 +1,5 @@
 //! Tapping the battery in the library: a small bubble under it saying how long the
-//! charge will last at the way the Kindle has been used lately. Any tap closes it.
+//! charge will last at the way the device has been used lately. Any tap closes it.
 const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;

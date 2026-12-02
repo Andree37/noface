@@ -539,7 +539,7 @@ pub const Reader = struct {
     /// The book closes: its place saved, Wi-Fi back, and its memory let go of.
     fn finish(r: *Reader, outcome: Outcome) screen.Step(Outcome) {
         assert(r.data.len > 0); // Its file mapped until `release` lets go of it
-        // Running ends with the book: its pace saved, and the Kindle free to sleep
+        // Running ends with the book: its pace saved, and the device free to sleep
         if (r.run != null) r.leave_running();
         if (r.reading_started) {
             const percent: ?u32 = switch (outcome) {
@@ -708,7 +708,7 @@ pub const Reader = struct {
     /// The lock screen over the book, the place saved first.
     fn on_lock(r: *Reader) screen.Step(Outcome) {
         r.s.pause_clock(); // Asleep isn't reading
-        // Running shows its screen whole again once it's unlocked, and the Kindle may
+        // Running shows its screen whole again once it's unlocked, and the device may
         // sleep under the lock: the tick after unlocking holds it awake again if it runs
         if (r.run) |*run| {
             run.shown_us = null;
@@ -905,7 +905,7 @@ pub const Reader = struct {
     // Running mode (reader/run.zig)
 
     /// Running on: the book a phrase at a time from the reader's place, at once, and
-    /// the Kindle kept awake.
+    /// the device kept awake.
     fn start_running(r: *Reader) !void {
         assert(r.run == null);
         const a = r.a;
@@ -927,7 +927,7 @@ pub const Reader = struct {
         assert(r.reading());
     }
 
-    /// Running's state let go of: the pace saved, and the Kindle free to sleep.
+    /// Running's state let go of: the pace saved, and the device free to sleep.
     fn leave_running(r: *Reader) void {
         r.run.?.end(r.a, r.s);
         r.run = null;
@@ -969,7 +969,7 @@ pub const Reader = struct {
         run.sync_awake();
     }
 
-    /// The pause card over the page: the phrase's timer stops, and the Kindle may sleep.
+    /// The pause card over the page: the phrase's timer stops, and the device may sleep.
     fn pause_running(r: *Reader) !void {
         assert(r.reading());
         const a = r.a;
@@ -977,7 +977,7 @@ pub const Reader = struct {
         // Stopped while the card is up, as by the pause button, its footer saying so
         // under the card; Resume carries on from there
         if (!run.stopped()) try run.pause_or_resume(a, r.s, now_us());
-        r.run.?.sync_awake(); // The card may stay up a while: the Kindle may sleep meanwhile
+        r.run.?.sync_awake(); // The card may stay up a while: the device may sleep meanwhile
         const c = try r.pause.open(a, r.alloc, run.minutes(now_us()));
         r.open_child(.{ .pause = .{ .screen = c } });
     }

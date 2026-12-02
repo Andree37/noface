@@ -47,7 +47,7 @@ pub const Rule = enum {
     /// its opposite.
     assertion_restated,
     /// `x == true` or `x == false`: on a bool it says nothing `x` doesn't; on an
-    /// optional one (`?bool`, a question the Kindle may not answer) it quietly decides
+    /// optional one (`?bool`, a question the device may not answer) it quietly decides
     /// what no answer means. Say so: `x orelse false`, with why.
     bool_compared,
     /// An `if` or `else` whose body is on the next line without braces.
@@ -81,7 +81,7 @@ pub const Rule = enum {
     /// A bare number of 3 or more for a size in the screens' code (see `is_layout`):
     /// in a declaration named like one (a width, a gap, an inset…), or given to a drawing
     /// call. Sizes come from style.zig's scale, in points, so they're the same on every
-    /// Kindle; there, and in the icons' own grid, numbers are the point. A divisor
+    /// device; there, and in the icons' own grid, numbers are the point. A divisor
     /// (sharing room), an array's length, a number in an assertion, a number times a
     /// dotted name (a count of a size named elsewhere), and one marked `// Not a size:
     /// …` are left alone.
@@ -654,7 +654,7 @@ fn system_allocators(code: []const u8) u32 {
 /// The scenarios (src/scenarios.zig and the files in src/scenarios/) are tests that
 /// also ship, as `noface selftest`: each is a function, not a test block, and states
 /// what must hold with `expect`, which reports a failure and goes on to the next
-/// scenario, where an assertion would stop the Kindle's selftest at the first. There,
+/// scenario, where an assertion would stop the device's self-test at the first. There,
 /// `expect(` is the assertion, and counts as one, its conditions split as an
 /// assertion's are; a scenario that checks nothing still counts as a function without
 /// any.

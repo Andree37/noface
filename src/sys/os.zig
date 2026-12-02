@@ -44,7 +44,7 @@ comptime {
     assert(failed(not_found_rc)); // Not there is a failure, of its own kind
 }
 
-/// Microseconds on the monotonic clock, which stops while the Kindle sleeps.
+/// Microseconds on the monotonic clock, which stops while the device sleeps.
 pub fn now_us() u64 {
     if (fake_us) |t| return t;
     var time: linux.timespec = undefined;

@@ -103,7 +103,7 @@ pub const Progressive = struct {
 
     /// Pages laid out at the start: the reader's page and a few to turn to.
     const first_pages = 4;
-    /// Pages per step, about 40 ms on the Kindle, so a tap waits no longer than that.
+    /// Pages per step, about 40 ms on the device, so a tap waits no longer than that.
     pub const step_pages = 50;
 
     comptime {

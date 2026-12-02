@@ -22,7 +22,7 @@ comptime {
     assert(log_bytes_max / 2 + line_bytes_max < log_bytes_max);
 }
 
-/// The battery now, or null off a Kindle.
+/// The battery now, or null off a device.
 pub fn now() ?battery.Sample {
     const power = power_supply.power() orelse return null;
     const sample: battery.Sample = .{

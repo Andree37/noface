@@ -152,16 +152,16 @@ pub const all = [_]Scenario{
                 // Past the highlights, all in the first few pages on the smallest screen,
                 // so the toolbar's tap at the top of the page reaches no highlighted word
                 const turns: [8]Step = @splat(swipe(1));
-                const kindle: World = .{ .notes_before = notes };
+                const world: World = .{ .notes_before = notes };
                 // Go To's notes listed with them
                 const listed_steps = turns ++ .{ top, tool(.goto) };
-                const listed = try play_on(kindle, &listed_steps);
+                const listed = try play_on(world, &listed_steps);
                 const plain = try play(&listed_steps);
                 try expect(same_place(listed.saved, plain.saved), "the highlights moved the place");
                 // A bookmark set, so the notes file is written again: none stored is lost,
                 // as what noface can't place it leaves for the device that made it
                 const marked_steps = turns ++ .{ top, tool(.bookmark) };
-                const marked = try play_on(kindle, &marked_steps);
+                const marked = try play_on(world, &marked_steps);
                 try expect((try play(&marked_steps)).bookmarks == 1, "the bookmark wasn't set");
                 const stored = std.mem.count(u8, notes, "highlight ");
                 try expect(marked.highlights == stored, "a stored note was dropped");
@@ -268,7 +268,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const r = try play_on(.{}, &.{ wait(60_000), forward, forward });
                 // The screen saved as noface starts, Define's copy, and the picture
-                // cache full of pictures a screen each, on this Kindle's screen
+                // cache full of pictures a screen each, on this model's screen
                 const later = (setup.app_screens_later + setup.app_pictures) *
                     @as(u64, setup.screen_bytes);
                 const room = setup.region_bytes.app - r.app_peak;
@@ -283,7 +283,7 @@ pub const all = [_]Scenario{
                 alloc.free(got);
                 break :refused false;
             } else |err| err == error.OutOfMemory;
-            try expect(refused, "the app was given more than the Kindle gives it");
+            try expect(refused, "the app was given more than the device gives it");
         }
     }.run },
 };

@@ -138,7 +138,7 @@ pub fn digits(c: u21) bool {
     return c >= '0' and c <= '9';
 }
 
-test "letters, capitals once or locked, symbols and accents type as on the Kindle's keyboard" {
+test "letters, capitals once or locked, symbols and accents type as on an e-reader's keyboard" {
     var text: Query = .{};
     var t: Typist = .{};
     const p = keyboard.place;

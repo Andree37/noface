@@ -36,14 +36,14 @@
 //! Helpers of its own stay private. The test at the end of this file is a screen to
 //! copy from.
 //!
-//! A screen is drawn whole as it opens, and then as each step asks. When the Kindle
+//! A screen is drawn whole as it opens, and then as each step asks. When the device
 //! locks or noface is told to leave, the screens in front of the one that takes it end
 //! `interrupted`, each one under them resuming in turn (to put back what a card
 //! covered, say), and the one that takes it gets the action. Touches and the tick are
 //! the screen in front's, set before each wait.
 const std = @import("std");
 const assert = std.debug.assert;
-/// Which screen opened, which ended and what ended it: noface.log on the Kindle, quiet
+/// Which screen opened, which ended and what ended it: noface.log on the device, quiet
 /// in the unit tests.
 const log = std.log.scoped(.screen);
 const app = @import("../app.zig");
@@ -96,7 +96,7 @@ const hooks = [_][]const u8{
     "on_open",
 };
 
-/// The actions that end the screens in front of the one that takes them: the Kindle
+/// The actions that end the screens in front of the one that takes them: the device
 /// locking, and noface being told to leave. Only a screen that says so (`takes`) gets
 /// them; every one in front of it is ended first, `interrupted` by the action.
 pub const Takes = struct { lock: bool = false, leave: bool = false };
@@ -247,7 +247,7 @@ fn Kinds(comptime S: type) type {
         fn setting(screen: *anyopaque) input_modes.Scope {
             const s: *S = @ptrCast(@alignCast(screen));
             const scope = s.setting();
-            // Only the lock screen is up while the Kindle sleeps, and it takes the lock
+            // Only the lock screen is up while the device sleeps, and it takes the lock
             if (scope.locked) assert(kind.takes.lock);
             if (scope.grip_exempt) |zone| assert(zone.w >= 0);
             return scope;
@@ -373,7 +373,7 @@ pub fn Ending(comptime Result: type) type {
     return union(enum) {
         done: Result, // Finished, with this result
         closed, // Cancelled, or tapped outside it
-        /// The Kindle locked, or noface was told to leave: taken by a screen underneath.
+        /// The device locked, or noface was told to leave: taken by a screen underneath.
         interrupted: Action,
     };
 }
@@ -562,7 +562,7 @@ const Stack = struct {
                 .stay => {},
                 .redraw => |p| try stack.top().draw(p),
                 .push => |opened| {
-                    // Opened as the Kindle locks or noface leaves: ended before it shows
+                    // Opened as the device locks or noface leaves: ended before it shows
                     assert(stack.depth < depth_max);
                     stack.frames[stack.depth] = opened;
                     stack.depth += 1;

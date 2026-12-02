@@ -1,4 +1,4 @@
-//! The lock screen: the book's cover while the Kindle sleeps.
+//! The lock screen: the book's cover while the device sleeps.
 const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
@@ -27,10 +27,10 @@ comptime {
 /// put back is a book's page, whose clock is drawn afresh into it, in the same refresh.
 pub const Options = struct { restore: bool = true, page_clock: bool = false };
 
-/// The lock screen, to open over the library or a book while the Kindle sleeps: the
-/// book's cover, drawn again when stock paints over it, until the Kindle wakes (done)
+/// The lock screen, to open over the library or a book while the device sleeps: the
+/// book's cover, drawn again when stock paints over it, until the device wakes (done)
 /// or noface leaves (interrupted: a computer, or a stop, goes to the screen under it).
-/// A screen update that fails is logged, never fatal: the Kindle is asleep, and the
+/// A screen update that fails is logged, never fatal: the device is asleep, and the
 /// reader shouldn't wake to an error.
 pub fn make(a: *app.App, entry: ?*const catalog.Entry, options: Options) Lock {
     assert(a.lock_kept.saved.len == a.display.screen.pixels.len);
@@ -46,7 +46,7 @@ pub fn make(a: *app.App, entry: ?*const catalog.Entry, options: Options) Lock {
 }
 
 pub const Lock = struct {
-    pub const Result = void; // Done when the Kindle wakes
+    pub const Result = void; // Done when the device wakes
     /// Another lock while asleep changes nothing.
     pub const takes = screen.Takes{ .lock = true };
     a: *app.App,

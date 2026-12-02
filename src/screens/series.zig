@@ -205,7 +205,7 @@ pub fn begin(
     e: *const catalog.Entry,
     scratch: std.mem.Allocator,
 ) void {
-    // Offered only for books on the Kindle, which have a file to key it by
+    // Offered only for books on the device, which have a file to key it by
     assert(e.is_local());
     // Its lists, one row a book, in the library's scratch its caller lends and empties
     // as it ends: never the app's heap, whose room is fixed however many books
@@ -217,7 +217,7 @@ pub fn begin(
 pub const Series = struct {
     pub const Result = bool; // Whether anything changed
     a: *app.App,
-    books: LocalBooks, // Every book on the Kindle, read from the library as needed
+    books: LocalBooks, // Every book on the device, read from the library as needed
     e: *const catalog.Entry,
     /// On the library's scratch, a bump region, which takes back only its last block:
     /// freeing here keeps nothing back, and the caller empties the scratch as it ends.
@@ -315,7 +315,7 @@ pub const Series = struct {
         return s.manage(s.names.items[picked - rows_before_series]);
     }
 
-    /// The books of series `name`, by number, then the rest of the books on the Kindle
+    /// The books of series `name`, by number, then the rest of the books on the device
     /// (the book this started from at the top of them): tapping one of the rest adds
     /// it as the next number, tapping one in the series changes its number or takes it
     /// out. Each change is saved as it's made, until "Library" or a lock.
@@ -399,7 +399,7 @@ pub const Series = struct {
     }
 
     /// The row picked in the list just closed, or null when "Library" along the top
-    /// was tapped or the Kindle locked.
+    /// was tapped or the device locked.
     fn row_picked(s: *const Series) ?u32 {
         assert(s.phase != .naming); // The keyboard picks no row
         const index = switch (s.choices_ending.?) {

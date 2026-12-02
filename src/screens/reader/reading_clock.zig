@@ -1,5 +1,5 @@
 //! The reading clock: time on the page in front of the reader, and in the book. It
-//! stops while something covers the page or the Kindle sleeps, and time on a page adds
+//! stops while something covers the page or the device sleeps, and time on a page adds
 //! up across those, so a page read in two sittings counts as one page read in the time
 //! of both. The session says when the reader leaves a page, and where its time goes.
 const std = @import("std");
@@ -30,7 +30,7 @@ pub const Clock = struct {
         assert(c.page_us >= page_us_before);
     }
 
-    /// Stops the clock while something covers the page, or the Kindle sleeps.
+    /// Stops the clock while something covers the page, or the device sleeps.
     pub fn stop(c: *Clock, now: u64) void {
         c.tick(now);
         c.shown_us = null;

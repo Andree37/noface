@@ -1,4 +1,4 @@
-//! Running mode: moving on by itself, its taps, its pause, and holding the Kindle awake.
+//! Running mode: moving on by itself, its taps, its pause, and holding the device awake.
 const std = @import("std");
 const settings_model = @import("../model/settings.zig");
 const running_model = @import("../model/running.zig");
@@ -36,7 +36,7 @@ pub const all = [_]Scenario{
                 const steps = start_running ++ [_]Step{ wait(240_000), pause_tap, pause_stop };
                 const ran = try play(&steps);
                 try expect(!same_place(start.saved, ran.saved), "the place didn't move on");
-                try expect(!ran.awake_at_end, "the Kindle was still held awake after Stop");
+                try expect(!ran.awake_at_end, "the device was still held awake after Stop");
                 const own: settings_model.Settings = .{};
                 const back_as_were = std.meta.eql(ran.settings, own);
                 try expect(back_as_were, "the reader's settings came back changed");
@@ -130,14 +130,14 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const going = try play_on(.{ .read_before = .{ .para = 120 } }, &(start_running ++
                     [_]Step{wait(2_000)}));
-                try expect(going.awake_at_end, "the Kindle wasn't held awake while running");
+                try expect(going.awake_at_end, "the device wasn't held awake while running");
                 const paused = try play(&(start_running ++ [_]Step{ wait(2_000), running_middle }));
-                try expect(!paused.awake_at_end, "the Kindle was held awake while paused");
+                try expect(!paused.awake_at_end, "the device was held awake while paused");
                 // Near the book's end: run past its last phrase, then lock and wake
                 const near_end: World = .{ .read_before = .{ .para = 120 } };
                 const to_end = start_running ++ [_]Step{wait(600_000)};
                 const ended = try play_on(near_end, &to_end);
-                try expect(!ended.awake_at_end, "the Kindle was held awake at the book's end");
+                try expect(!ended.awake_at_end, "the device was held awake at the book's end");
                 const relocked = try play_on(near_end, &(to_end ++
                     [_]Step{ lock_it, wake, wait(60_000) }));
                 try expect(same_place(relocked.saved, ended.saved), "the end moved after a lock");
@@ -151,13 +151,13 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const card_up = start_running ++ [_]Step{ wait(2_000), pause_tap };
                 const locked = try play(&(card_up ++ [_]Step{lock_it}));
-                try expect(!locked.awake_at_end, "the Kindle was held awake under the lock");
+                try expect(!locked.awake_at_end, "the device was held awake under the lock");
                 // Unlocked a while later: still where the card stopped it
                 const before = try play(&card_up);
                 const unlocked = try play(&(card_up ++ [_]Step{ lock_it, wake, wait(120_000) }));
                 const kept = same_place(unlocked.saved, before.saved);
                 try expect(kept, "running went on after the lock");
-                try expect(!unlocked.awake_at_end, "the Kindle was held awake while paused");
+                try expect(!unlocked.awake_at_end, "the device was held awake while paused");
             }
         }.run,
     },
@@ -168,9 +168,9 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const going = start_running ++ [_]Step{wait(2_000)};
                 const locked = try play(&(going ++ [_]Step{lock_it}));
-                try expect(!locked.awake_at_end, "the Kindle was held awake under the lock");
+                try expect(!locked.awake_at_end, "the device was held awake under the lock");
                 const unlocked = try play(&(going ++ [_]Step{ lock_it, wake, wait(2_000) }));
-                try expect(unlocked.awake_at_end, "running after unlocking let the Kindle sleep");
+                try expect(unlocked.awake_at_end, "running after unlocking let the device sleep");
             }
         }.run,
     },
@@ -185,7 +185,7 @@ pub const all = [_]Scenario{
                     wait(1_000), pause_tap, pause_resume, wait(120_000),
                 }));
                 try expect(!same_place(resumed.saved, held.saved), "Resume didn't carry on");
-                try expect(resumed.awake_at_end, "Resume left the Kindle free to sleep");
+                try expect(resumed.awake_at_end, "Resume left the device free to sleep");
                 // The first phrase since running began has none before it to go back to
                 const first = running_model.first_pace(.{});
                 const backed = try play(&(start_running ++ [_]Step{ wait(500), back }));

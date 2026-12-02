@@ -3,7 +3,7 @@
 //! (docs/DEVELOPING.md, "Reading a crash"). A panic (a failed check) and a signal (a
 //! bad read, a bus error, an illegal instruction) report alike.
 //!
-//! The app on the Kindle carries no symbols, and Zig's own stack walk brings a reader
+//! The app on the device carries no symbols, and Zig's own stack walk brings a reader
 //! of them along, two hundred kilobytes, only to find none: the walk is here. On 32-bit
 //! ARM, built with frame pointers (build.zig `noface_for`), each call keeps its
 //! caller's frame pointer and its return address side by side, with r11 pointing at
@@ -220,7 +220,7 @@ pub fn build_id(out: []u8) []const u8 {
     if (headers_at == 0) return out[0..0];
     assert(headers_at % @alignOf(Phdr) == 0); // Where the kernel says they are
     const headers: [*]const Phdr = @ptrFromInt(headers_at);
-    // Where the program was loaded past where it was linked: none for the Kindle's,
+    // Where the program was loaded past where it was linked: none for the device's,
     // mapped where it was linked, the size of the move for one loaded anywhere
     var moved: usize = 0; // usize: an address's distance
     for (headers[0..count]) |h| {

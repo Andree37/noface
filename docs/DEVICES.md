@@ -11,12 +11,16 @@ supported once noface's full test run has passed on a real one.
 On a device that isn't listed, noface checks the screen, says it can't run, and returns
 to the device's own home screen.
 
+What each kind of device offers besides reading (syncing places and notes, a store,
+the radio, the way back to its own screens) is in the table in
+[DEVELOPING.md](DEVELOPING.md#what-each-family-provides), made from the code.
+
 ## Being worked on
 
 | Device | Status |
 |---|---|
 | Kindle Paperwhite (11th generation) and Signature Edition, 2021 | Its display driver to check, then a test run on one |
-| Kindle (2022, 2024) | No warm light: its warmth controls are to be hidden |
+| Kindle (2022, 2024) | No warm light: its profile is to say so, which hides the warmth controls |
 | Kindle Colorsoft (2024) | Its colour layer is drawn in grays |
 | Kindle Scribe | Its display driver to check first |
 
@@ -36,6 +40,12 @@ guides install both).
 3. Eject the Kindle and type `;kpm launch noface` in its search bar.
 
 To update, copy the new `noface` folder over the old one.
+
+**Where things are:** noface itself is in the `noface` folder on the Kindle's drive,
+which an update replaces. Your settings, places, notes, stats, dictionaries and
+`noface.log` are in `noface-data`, which updates don't touch. Books are read from
+`documents`, the Kindle's own books folder, where EPUBs copied over USB go too.
+Typefaces you add go in `fonts`, the folder the Kindle reads added fonts from.
 
 **Remove:** turn off opening noface when the Kindle starts, then delete the `noface`
 folder and `kmc/kpm/packages/noface`. If you had turned that on, noface also added a

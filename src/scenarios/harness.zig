@@ -62,7 +62,7 @@ const width = taps.width;
 pub const TestBook = enum {
     scenario,
     notes,
-    /// A book sent to the Kindle: in Amazon's format, named and numbered by the
+    /// A book sent to the device: in Amazon's format, named and numbered by the
     /// device's own software (testing/kfx_book.zig). Its file ends in ".kfx".
     sent,
 
@@ -115,7 +115,7 @@ pub const Outcome = struct {
     app_peak: u64, // The most of the app's region in use at once, this run or before
     shown: [3]?Shown, // As `World.pages_into` asks: the pages buffered at the end
     running_pace: ?f64, // Running's pace, once it has one
-    awake_at_end: bool, // The Kindle held awake as the steps ran out, before noface stopped
+    awake_at_end: bool, // The device held awake as the steps ran out, before noface stopped
     speed_pages: u32, // Pages the reader's speed in the hand has counted
     /// Where the app last placed what moves with the page, by `placed.What`: a note's
     /// mark, a picture, a highlight's Delete bubble.
@@ -127,7 +127,7 @@ pub const Outcome = struct {
     saved_settings: settings_model.Settings, // As the settings file has them
 };
 
-/// The app's messages in a scenario's folder, as noface's own log on the Kindle.
+/// The app's messages in a scenario's folder, as noface's own log on the device.
 pub const app_log = "noface.log";
 pub const placed_kinds = std.enums.values(placed.What).len;
 
@@ -159,7 +159,7 @@ pub const World = struct {
     sets_into: ?std.mem.Allocator = null,
     /// Starts in the library instead of the first book.
     library: bool = false,
-    /// Typefaces of the reader's own offered after the Kindle's, as from its fonts
+    /// Typefaces of the reader's own offered after the device's, as from its fonts
     /// folder: each the test font under its own name ("Own 1", "Own 2", ...).
     own_typefaces: u32 = 0,
     /// A book read a while already, so the library shows it to continue, and opens
@@ -169,10 +169,10 @@ pub const World = struct {
     /// have left it: "<highlight|bookmark> <id> <start> <end>" lines. Empty for none.
     notes_before: []const u8 = "",
     /// What the pages' region lets a layout after a settings change take: less than
-    /// the Kindle's makes that layout run out of room.
+    /// the device's makes that layout run out of room.
     pages_bytes: u64 = setup.region_bytes.pages,
     /// Room left in the app's budget once it's assembled, when it's to run out (the
-    /// Kindle's whole budget when null).
+    /// device's whole budget when null).
     app_bytes_spare: ?u64 = null,
     /// Files of the data folder that are there but can't be read, as on a drive that
     /// fails a read: each a link to itself, which noface must never write over.
@@ -224,13 +224,13 @@ pub const RealBook = struct {
 /// the reference images carried, so they don't weigh on the app.
 const with_snapshots = @import("root") == @import("../scenarios.zig");
 
-/// The Kindle this build is laid out for (`layout`). Its screens and page breaks are
-/// recorded to compare with in src/testdata/recorded/<model>/, as every Kindle's are:
+/// The model this build is laid out for (`layout`). Its screens and page breaks are
+/// recorded to compare with in src/testdata/recorded/<model>/, as every model's are:
 /// one added to device.Model is recorded as it's added (docs/DEVELOPING.md).
 pub const layout_model = layout.model;
 const recorded_dir = "../testdata/recorded/" ++ layout.model ++ "/";
 
-/// Where the test book's pages break, as recorded for this Kindle: as shipped, and with
+/// Where the test book's pages break, as recorded for this model: as shipped, and with
 /// bold word starts on, which set words in other widths.
 pub const Breaks = struct { plain: u64, bold_starts: u64 };
 pub const recorded_breaks: Breaks = breaks: {
@@ -287,7 +287,7 @@ pub fn calls_begin() void {
 }
 
 /// Whether the commands scenario `name` asked are those recorded for it; while writing
-/// snapshots, they're kept to write instead (`calls_write`). The self-test on the Kindle
+/// snapshots, they're kept to write instead (`calls_write`). The self-test on the device
 /// carries none, and compares none.
 pub fn calls_end(name: []const u8) bool {
     assert(name.len > 0);
@@ -552,8 +552,8 @@ pub fn play(steps: []const Step) !Outcome {
 }
 
 /// Opens the scenario book in a fresh app on a fake device, plays `steps`, and
-/// returns what was saved and what the Kindle was asked to do. The app's memory is
-/// reserved and sealed as on the Kindle, so one asked of the system as it runs fails
+/// returns what was saved and what the device was asked to do. The app's memory is
+/// reserved and sealed as on the device, so one asked of the system as it runs fails
 /// the scenario; the harness's own (the fake device, the folder) is apart from it.
 pub fn play_on(world: World, steps: []const Step) !Outcome {
     assert(world.books.len > 0);
@@ -584,7 +584,7 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
 
     const devices = try play_on_devices(harness, steps, &fake);
 
-    // Before any font: the decoders allocate through it, in the region the Kindle has,
+    // Before any font: the decoders allocate through it, in the region the device has,
     // so a picture with no room there has none here
     const decoders_budget = try setup.decoders();
     decoder_memory.use(decoders_budget);
@@ -613,7 +613,7 @@ pub const Stage = struct {
     decoders_budget: *memory.Budget,
 };
 
-/// Assembles the scenario's app on the Kindle's budget, plays the steps in it, and
+/// Assembles the scenario's app on the device's budget, plays the steps in it, and
 /// lets it go: what it left, once it has given all of its memory back.
 pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
     assert(world.pages_bytes <= setup.region_bytes.pages); // Within the pages' region
@@ -658,8 +658,8 @@ pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
 }
 
 /// The app's region in the scenarios, reserved by the first and kept for good: the
-/// Kindle's size and limit, with no arena over it, so an app that needs more than the
-/// Kindle gives it fails here too. Each scenario's app gives all of it back as it ends
+/// device's size and limit, with no arena over it, so an app that needs more than the
+/// device gives it fails here too. Each scenario's app gives all of it back as it ends
 /// (`App.release`), for the next.
 pub var app_region: memory.Region = undefined;
 pub var app_budget_kept: memory.Budget = undefined;
@@ -677,7 +677,7 @@ pub fn app_memory() !*memory.Budget {
     return &app_budget_kept;
 }
 
-/// Plays the script with memory sealed, as the Kindle runs: any memory asked of the
+/// Plays the script with memory sealed, as the device runs: any memory asked of the
 /// system from here on fails the scenario.
 pub fn play_on_sealed(
     a: *app.App,
@@ -762,7 +762,7 @@ pub fn play_on_devices(
 /// The most typefaces of the reader's own a scenario offers.
 pub const own_typefaces_max = 16;
 
-/// The Kindle's typefaces, then `count` of the reader's own, each the test font written
+/// The device's typefaces, then `count` of the reader's own, each the test font written
 /// into the scenario's folder `dir`, under its own name. Kept in `alloc`, which outlives
 /// the App, as main.zig keeps the ones it finds.
 pub fn own_offered(alloc: std.mem.Allocator, dir: []const u8, count: u32) !font_files.Offered {
@@ -810,7 +810,7 @@ pub const Keep = struct {
     screen: *platform.Screen,
     into: []u8,
     fake: *const Fake,
-    /// Whether the Kindle was held awake as the steps ran out, before noface was told
+    /// Whether the device was held awake as the steps ran out, before noface was told
     /// to stop, which lets it sleep whatever was before
     awake: bool = false,
 
@@ -902,8 +902,8 @@ pub fn play_on_start(
     a.user.running_pace = null;
     a.user.speed = world.speed;
     a.user.journal = .{};
-    // Every typeface the settings could pick is the test font: no Kindle fonts needed.
-    // A real book is set in the Kindle's own, found by the app as it always does.
+    // Every typeface the settings could pick is the test font: no device fonts needed.
+    // A real book is set in the device's own, found by the app as it always does.
     if (world.real_book == null) {
         a.typefaces.stand_in = .{ go_regular, go_bold, go_regular, go_bold };
     }
@@ -1181,7 +1181,7 @@ pub fn clean_up(dir: [:0]const u8) void {
     const argv = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", dir };
     // Ignored: its output says nothing; whether the folder's gone is looked at below
     _ = process.run(&argv, &out);
-    // Left over, it takes room in /tmp, which on the Kindle is small: said, so it's seen
+    // Left over, it takes room in /tmp, which on the device is small: said, so it's seen
     if (file.presence(dir) != .absent) std.debug.print("not removed: {s}\n", .{dir});
 }
 
@@ -1310,7 +1310,7 @@ pub fn show_crashes() void {
 }
 
 /// Real time, for how long a scenario really took: the app's own clock is the fake one.
-/// Monotonic: the wall clock can be set back mid-run, as the Kindle does after waking,
+/// Monotonic: the wall clock can be set back mid-run, as a device does after waking,
 /// and a time taken from it then would be less than zero.
 pub fn real_ms() u64 {
     var ts: linux.timespec = undefined;

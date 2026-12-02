@@ -9,7 +9,7 @@ pub const Child = struct { pid: i32, out: i32 };
 
 /// Set by the scenario tests: no program is started at all, and `answer` says what it
 /// would have printed (null for "didn't run"). The self-test runs on the reader's own
-/// Kindle, and must never change it: no airplane mode, no sync, no catalog export.
+/// device, and must never change it: no airplane mode, no sync, no catalog export.
 pub const Fake = struct {
     ctx: *anyopaque,
     answer: *const fn (ctx: *anyopaque, argv: []const []const u8, out: []u8) ?u32,

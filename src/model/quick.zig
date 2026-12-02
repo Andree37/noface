@@ -48,7 +48,7 @@ pub const Quick = struct {
     pub const network_bytes_max = 32;
     /// The Wi-Fi icon's arcs, each a step of the signal.
     pub const wifi_bars_max = 3;
-    /// The clock as the Kindle writes it, "12:34 PM" and its like, with room to spare.
+    /// The clock as a device writes it, "12:34 PM" and its like, with room to spare.
     pub const clock_bytes_max = 40;
 
     pub fn network_text(q: *const Quick) []const u8 {

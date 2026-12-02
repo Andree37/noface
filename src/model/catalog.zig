@@ -19,12 +19,13 @@ pub const id_bytes_max = 64;
 /// be read is null, never asserted.
 pub const ParseRow = fn (std.mem.Allocator, []const u8) error{OutOfMemory}!?Entry;
 
-/// Where the library reads the device's own books, and how: the list file (null for a
-/// device with none), a line of it read into a book, and whether a book's file being
-/// downloaded is whole now. The one value the library (library/builder.zig) is given,
-/// as it can't ask the device itself; the screens make it from the family's catalog.
+/// Where the library reads the device's own books, and how: the list file the launcher
+/// names (src/launch.zig), which a device with no catalog never writes, a line of it
+/// read into a book, and whether a book's file being downloaded is whole now. The one
+/// value the library (library/builder.zig) is given, as it can't ask the device itself;
+/// the screens make it from the launcher's argument and the family's catalog.
 pub const Source = struct {
-    path: ?[:0]const u8,
+    path: [:0]const u8,
     parse_row: *const ParseRow,
     downloaded: *const fn ([:0]const u8) bool,
 };

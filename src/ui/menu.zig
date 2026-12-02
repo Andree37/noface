@@ -232,10 +232,12 @@ pub fn tiles(comptime offers: Offers) []const Tile {
     }
 }
 
-/// Whether the schedule's switch is shown: for a family with one (src/platform.zig
-/// `offers`), beside the warmth's name, so only on a model with a warm light.
+/// Whether the schedule's switch is shown: where it's offered, which src/platform.zig
+/// `offers` decides, only on a model with a warm light, beside whose row it sits.
 fn schedule_shown(comptime offers: Offers) bool {
-    return offers.has.contains(.warmth_schedule) and warmth_row != null;
+    const shown = comptime offers.has.contains(.warmth_schedule);
+    comptime if (shown) assert(warmth_row != null); // Offered only with warmth
+    return shown;
 }
 
 const icon_radius = style.space.wide;
@@ -696,9 +698,14 @@ fn draw_schedule(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !voi
     page.stroke(arrow_left + arrow_w, arrow_y, arrow_left, arrow_y + arrow_w, step_mark_thick);
 }
 
-/// Every feature offered, as the tests lay the panel out: each tile and switch shown.
+/// Every feature offered, as the tests lay the panel out: each tile and switch shown,
+/// the warmth's schedule only on a model with a warm light, as src/platform.zig offers it.
 const every: Offers = .{
-    .has = .full,
+    .has = if (warmth_row != null) .full else every_but_schedule: {
+        var has: std.EnumSet(Feature) = .full;
+        has.remove(.warmth_schedule);
+        break :every_but_schedule has;
+    },
     .device_word = "reader",
     .store_library = "shop",
     .home_name = "Home",

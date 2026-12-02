@@ -8,6 +8,7 @@ const file = @import("../../sys/file.zig");
 const catalog = @import("../../model/catalog.zig");
 const notes_model = @import("../../model/notes.zig");
 const kindle_catalog = @import("../../kindle/catalog.zig");
+const catalog_export = @import("../../kindle/catalog_export.zig");
 const annotation_db = @import("../../kindle/annotation_db.zig");
 const safe = @import("../../kindle/safe.zig");
 const harness = @import("../harness.zig");
@@ -21,7 +22,7 @@ pub const kind: []const u8 = "kfx";
 /// The Kindle books read last, from the book list, with their notes as the database
 /// has them: those with highlights first.
 pub fn books(alloc: std.mem.Allocator) fake_device.ListError![]const RealBook {
-    const mapped = file.map(kindle_catalog.path.?) catch |err| switch (err) {
+    const mapped = file.map(catalog_export.library_path) catch |err| switch (err) {
         error.NotFound, error.EmptyFile => return &.{}, // Not exported yet, or no books
         error.OpenFailed, error.SeekFailed, error.MmapFailed => |e| return e,
     };

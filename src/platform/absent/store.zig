@@ -2,7 +2,10 @@
 //! `Store`. `keeps_mark` and `mark_read` are reached marking any book read, from its
 //! sheet or the reader's menu, so they're neutral: the store keeps no mark, and noface
 //! keeps it with the book's place. `download` and `remove_download` are reached only
-//! from a book's Download and Remove download, which aren't offered: they panic.
+//! from a book's Download and Remove download, which aren't offered, and from a tap on
+//! a book in the cloud in the library (screens/library.zig), which a family without a
+//! store never lists (its catalog's `lists_cloud`, checked in src/platform.zig): they
+//! panic.
 const catalog = @import("../../model/catalog.zig");
 
 /// No store: the screens name none (model/offers.zig `store_library`).

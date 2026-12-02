@@ -7,7 +7,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const paths = @import("paths.zig");
-const own_paths = @import("../sys/paths.zig");
 const library = @import("../model/catalog.zig");
 const process = @import("../sys/process.zig");
 const os = @import("../sys/os.zig");
@@ -19,8 +18,8 @@ const read_state_finished = 2; // Kindle's own "finished" mark
 
 const percent_max = 100;
 
-/// The book list the export writes and the library reads.
-pub const path: ?[:0]const u8 = paths.data_dir ++ "/" ++ own_paths.data.library;
+/// Its list names books in Amazon's cloud too, which the store downloads.
+pub const lists_cloud: bool = true;
 
 /// Amazon's catalog, and the log its changes go to first: either changing says the
 /// list may be out of date.

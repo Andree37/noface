@@ -15,7 +15,9 @@ const os = @import("../sys/os.zig");
 
 const failed = os.failed;
 
-const library_path = paths.data_dir ++ "/" ++ own_paths.data.library;
+/// The book list, where the launcher has noface read it: the data folder's
+/// (src/launch.zig `device_folders`).
+pub const library_path = paths.data_dir ++ "/" ++ own_paths.data.library;
 const library_tmp = library_path ++ ".tmp";
 /// Where sqlite3 may be: busybox sh's own search path when none is set, which is how
 /// noface ran it before.

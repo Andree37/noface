@@ -448,10 +448,10 @@ const Browser = struct {
     }
 
     /// The hero's time left, unless the reader turned time left off (Aa, More).
-    fn hero_minutes_left(hero: ?*catalog.Entry, user: *const user_data.UserData) ?u64 {
-        if (!user.settings.time_left) return null;
-        const h = hero orelse return null;
-        return h.minutes_left(user.speed);
+    fn hero_time_left(hero: ?*catalog.Entry, user: *const user_data.UserData) catalog.TimeLeft {
+        if (!user.settings.time_left) return .none;
+        const h = hero orelse return .none;
+        return h.time_left();
     }
 
     fn render(b: *Browser) !void {
@@ -462,7 +462,7 @@ const Browser = struct {
             .shown = b.lib.page(b.index),
             .hero = b.lib.hero(),
             .count = b.lib.count(),
-            .hero_minutes_left = hero_minutes_left(b.lib.hero(), &a.user),
+            .hero_time_left = hero_time_left(b.lib.hero(), &a.user),
         };
         try library.render(
             &a.regions.covers,

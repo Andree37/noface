@@ -120,6 +120,8 @@ pub const Outcome = struct {
     /// Where the app last placed what moves with the page, by `placed.What`: a note's
     /// mark, a picture, a highlight's Delete bubble.
     placed: [placed_kinds]?style.Point,
+    /// Whether the book's minutes left, as the log said each page read on, ever rose.
+    time_left_rose: bool,
     /// What the fake device saw noface do, by feature; its `sets` copied as
     /// `World.sets_into` asks, none otherwise.
     seen: World.Seen,
@@ -208,6 +210,8 @@ pub const ReadBefore = struct {
     byte: u32 = 0,
     /// Words from the place to the end, as noface saves them with the place.
     words_left: ?u64 = null,
+    /// The book's own speed learned, as saved with the place: none when null.
+    speed: ?stats.BookSpeed = null,
 };
 
 /// One of the reader's own books, as the self-test opens it.
@@ -926,6 +930,9 @@ pub fn play_on_start(
             .opened = read_before_opened,
             .seconds = 600,
             .words_left = before.words_left,
+            .speed_pages = if (before.speed) |b| b.pages else 0,
+            .speed_words = if (before.speed) |b| b.words else 0,
+            .speed_ms = if (before.speed) |b| b.ms else 0,
         });
         if (!saved_before) return error.CantWrite; // The scenario's setting, not the app's
     }
@@ -1008,6 +1015,35 @@ pub const Ran = struct {
     dir: []const u8, // The scenario's folder
 };
 
+/// Whether the book's minutes left ever rose from one page read on to the next, as the
+/// log the app wrote in the scenario's folder `dir` says ("speed: N min left").
+pub fn time_left_rose(dir: []const u8) !bool {
+    assert(dir.len > 0);
+    var log_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
+    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
+        error.EmptyFile => null,
+        else => return err,
+    };
+    const text = logged orelse return false;
+    defer file.unmap(text);
+    assert(text.len > 0);
+    const said = "speed: ";
+    const after = " min left";
+    var last: ?u64 = null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, said)) continue;
+        if (!std.mem.endsWith(u8, line, after)) continue;
+        assert(line.len >= said.len + after.len);
+        const number = line[said.len .. line.len - after.len];
+        const minutes = std.fmt.parseInt(u64, number, 10) catch continue;
+        if (last) |l| if (minutes > l) return true;
+        last = minutes;
+    }
+    return false;
+}
+
 /// Where the app last placed what moves with the page, by `placed.What`, as the log it
 /// wrote in the scenario's folder `dir` says.
 pub fn placed_logged(dir: []const u8) ![placed_kinds]?style.Point {
@@ -1072,6 +1108,7 @@ pub fn play_on_outcome(
     return .{
         .seen = try seen_kept(world.sets_into, ran.fake),
         .placed = try placed_logged(ran.dir),
+        .time_left_rose = try time_left_rose(ran.dir),
         .ms = ran.ms,
         .looks_right = looks_right,
         .screen_hash = std.hash.Wyhash.hash(0, ran.last_screen),

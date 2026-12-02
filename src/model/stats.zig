@@ -3,9 +3,9 @@
 //! turns, pages that don't look like reading are left out, and each book has its own
 //! (`BookSpeed`), every page of it counted alike, so it settles as the book goes on.
 //! Unlike it, speed is total words over total time (an average of per-page speeds
-//! reads fast whenever page times vary), and until a book's own is learned, the
-//! reader's across every book (`Speed`) stands in, older pages fading in that one so a
-//! slower or harder book is followed.
+//! reads fast whenever page times vary). Until a book's own is learned, its time left
+//! says it's still learning: the reader's speed across every book (`Speed`, older pages
+//! fading) is for the stats and running mode's first pace, never a book's time left.
 const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;
@@ -22,9 +22,13 @@ const learn_pages = 5; // Before estimates are shown: this many pages...
 const learn_seconds = 120; // ...and this much reading
 /// Weight left on older pages after each new one: about 35 pages to halve.
 const fade = 0.98;
-/// A page this many times faster or slower than usual is a fluke...
+/// A page this many times faster or slower than the reader's usual is a fluke...
 const fluke_ratio = 3.0;
 const flukes_to_believe = 5; // ...unless it keeps happening: then the reader changed
+/// A book's page further from its average than this many spreads (standard deviations
+/// of its pages' speeds) is a fluke, as the Kindle's own reader judges...
+const spread_flukes = 3.0;
+const spread_judged_pages = 10; // ...once this many pages give the spread
 
 /// Decayed sums can't grow past this many seconds of reading.
 const max_seconds: f64 = @as(f64, max_page_seconds) / (1 - fade);
@@ -35,13 +39,17 @@ comptime {
     assert(fade > 0);
     assert(fade < 1);
     assert(fluke_ratio > 1);
+    assert(spread_flukes > 0);
+    assert(spread_judged_pages > 1); // A spread takes two pages at least
+    // Squares of every page's speed a book could count fit the saved sums
+    assert(@as(u128, max_wpm * max_wpm) * std.math.maxInt(u32) < std.math.maxInt(u64));
     // Learning can finish: the pages it takes can hold the time it takes.
     assert(learn_seconds <= learn_pages * max_page_seconds);
     assert(learn_seconds < max_seconds);
 }
 
-/// This reader's speed, over every book: what a book's time left goes by until the book
-/// has its own (`BookSpeed`), and the speed the reader's statistics show.
+/// This reader's speed, over every book: what the reader's statistics show and running
+/// mode starts at. A book's time left goes by its own (`BookSpeed`) alone.
 pub const Speed = struct {
     pages: u32 = 0, // Pages counted
     words: f64 = 0, // Words read, older pages fading
@@ -58,8 +66,8 @@ pub const Speed = struct {
     /// Counts one page read forward, unless it doesn't look like reading.
     pub fn record(s: *Speed, words: u64, us: u64) void {
         const page_wpm = reading_wpm(words, us) orelse return;
-        const usual: ?f64 = if (s.known()) s.wpm() else null;
-        if (!s.flukes.believed(page_wpm, usual)) return;
+        const unusual = if (s.known()) far_from(page_wpm, s.wpm()) else false;
+        if (!s.flukes.believed(unusual)) return;
         s.words = s.words * fade + @as(f64, @floatFromInt(words));
         s.seconds = s.seconds * fade + @as(f64, @floatFromInt(us)) / 1e6;
         s.pages +|= 1;
@@ -89,6 +97,7 @@ pub const BookSpeed = struct {
     pages: u32 = 0, // Pages counted
     words: u64 = 0, // Words read on them
     ms: u64 = 0, // Time spent reading them
+    spread: Spread = .{}, // How the speeds of the pages counted spread
     flukes: Flukes = .{}, // Not saved
 
     /// The speed saved for a book. It sits on the USB drive, so sums that couldn't come
@@ -122,16 +131,16 @@ pub const BookSpeed = struct {
     }
 
     /// Counts one page read through for the first time, unless it doesn't look like
-    /// reading. Until the book's own is learned, every page that looks like reading
-    /// counts: a book far slower or quicker than the reader's others is the one a
-    /// speed of its own is for, so the reader's isn't what it's judged against.
+    /// reading, or it's a fluke by the book's own spread of page speeds (`Spread`).
+    /// The reader's other books never judge it: a book far slower or quicker than they
+    /// are is the one a speed of its own is for.
     pub fn record(b: *BookSpeed, words: u64, us: u64) void {
         const page_wpm = reading_wpm(words, us) orelse return;
-        const usual: ?f64 = if (b.wpm()) |w| @floatFromInt(w) else null;
-        if (!b.flukes.believed(page_wpm, usual)) return;
+        if (!b.flukes.believed(b.spread.unusual(page_wpm))) return;
         b.words +|= words;
         b.ms +|= us / std.time.us_per_ms;
         b.pages +|= 1;
+        b.spread.add(page_wpm);
         assert(b.ms > 0); // A page counted takes `min_page_seconds` at least
     }
 
@@ -243,10 +252,10 @@ pub const ReadSpans = struct {
     }
 };
 
-/// Minutes to read `words` more of a book: at its own speed once learned, else at the
-/// reader's. Null while both are still learning.
-pub fn minutes_left(book_wpm: ?u32, reader: Speed, words: u64) ?u64 {
-    const w = book_wpm orelse return reader.minutes_for(words);
+/// Minutes to read `words` more of a book at its own speed, `book_wpm`: null while
+/// the book is still learning it.
+pub fn minutes_left(book_wpm: ?u32, words: u64) ?u64 {
+    const w = book_wpm orelse return null;
     assert(w > 0); // Learned speeds are `min_wpm` or more
     return minutes_at(@floatFromInt(w), words);
 }
@@ -268,20 +277,76 @@ fn reading_wpm(words: u64, us: u64) ?f64 {
 pub const Flukes = struct {
     in_row: u8 = 0,
 
-    /// Whether a page read at `page_wpm` counts, against the `usual` speed when there
-    /// is one: a run of flukes long enough to believe is counted, which ends the run.
-    fn believed(f: *Flukes, page_wpm: f64, usual: ?f64) bool {
+    /// Whether a page counts, `unusual` or not: a run of unusual ones long enough to
+    /// believe is counted, which ends the run.
+    fn believed(f: *Flukes, unusual: bool) bool {
         assert(f.in_row < flukes_to_believe);
-        assert(page_wpm > 0);
-        if (usual) |u| {
-            const ratio = page_wpm / u;
-            if (ratio > fluke_ratio or ratio < 1.0 / fluke_ratio) {
-                f.in_row += 1;
-                if (f.in_row < flukes_to_believe) return false;
-            }
+        if (unusual) {
+            f.in_row += 1;
+            if (f.in_row < flukes_to_believe) return false;
         }
         f.in_row = 0;
         return true;
+    }
+};
+
+/// Whether `page_wpm` is `fluke_ratio` times faster or slower than `usual`.
+fn far_from(page_wpm: f64, usual: f64) bool {
+    assert(page_wpm > 0);
+    assert(usual > 0);
+    const ratio = page_wpm / usual;
+    return ratio > fluke_ratio or ratio < 1.0 / fluke_ratio;
+}
+
+/// How a book's page speeds spread around their average: how many, their sum and the
+/// sum of their squares, each page in whole words a minute so the sums save as they
+/// are. A page further than `spread_flukes` spreads from the average is unusual, as the
+/// Kindle's own reader judges its pages; a reader steady in a book is judged closely,
+/// an uneven one loosely.
+pub const Spread = struct {
+    pages: u32 = 0,
+    sum: u64 = 0,
+    squares: u64 = 0,
+
+    /// The spread saved for a book. Sums that couldn't come from `add` mean none yet,
+    /// as the file sits on the USB drive.
+    pub fn of(pages: u32, sum: u64, squares: u64) Spread {
+        const none: Spread = .{};
+        if (pages == 0) return none;
+        const n: u128 = pages;
+        if (sum < n * min_wpm or sum > n * max_wpm) return none;
+        // A sum of squares is at least the square of the sum over the count, and at
+        // most the count of the fastest page's
+        if (@as(u128, squares) * n < @as(u128, sum) * sum) return none;
+        if (squares > n * max_wpm * max_wpm) return none;
+        const s: Spread = .{ .pages = pages, .sum = sum, .squares = squares };
+        assert(s.pages > 0);
+        return s;
+    }
+
+    fn add(s: *Spread, page_wpm: f64) void {
+        // `reading_wpm` bounds every page counted
+        assert(page_wpm >= min_wpm);
+        assert(page_wpm <= max_wpm);
+        const w: u64 = @intFromFloat(@round(page_wpm));
+        if (s.pages == std.math.maxInt(u32)) return; // Spread enough known
+        s.pages += 1;
+        s.sum += w;
+        s.squares += w * w;
+    }
+
+    /// Whether a page at `page_wpm` is further from the book's average than
+    /// `spread_flukes` spreads: none is, until `spread_judged_pages` give the spread.
+    fn unusual(s: Spread, page_wpm: f64) bool {
+        assert(page_wpm > 0);
+        if (s.pages < spread_judged_pages) return false;
+        const n: f64 = @floatFromInt(s.pages);
+        const mean = @as(f64, @floatFromInt(s.sum)) / n;
+        const variance = @as(f64, @floatFromInt(s.squares)) / n - mean * mean;
+        // Rounding can take a spread of none a hair under zero
+        const deviation = @sqrt(@max(variance, 0));
+        assert(mean >= min_wpm);
+        return @abs(page_wpm - mean) > spread_flukes * deviation;
     }
 };
 
@@ -699,16 +764,16 @@ fn book_page(b: *BookSpeed, words: u64, seconds: f64) void {
     b.record(words, @intFromFloat(seconds * 1e6));
 }
 
-test "a book's time left goes by the reader's speed until the book's own is learned" {
-    const reader = learned(300);
+test "a book has no time left until its own speed is learned, whatever the reader's" {
     var b: BookSpeed = .{};
-    // 1000 words: 4 minutes at the reader's 300 a minute
-    try std.testing.expectEqual(@as(?u64, 4), minutes_left(b.wpm(), reader, 1000));
-    for (0..learn_pages) |_| book_page(&b, 200, 60); // A denser book
+    // Still learning, however well the reader's speed across books is known
+    try std.testing.expectEqual(@as(?u64, null), minutes_left(b.wpm(), 1000));
+    for (0..learn_pages - 1) |_| book_page(&b, 200, 60);
+    try std.testing.expectEqual(@as(?u64, null), minutes_left(b.wpm(), 1000));
+    book_page(&b, 200, 60);
+    // 1000 words at the book's own 200 a minute
     try std.testing.expectEqual(@as(?u32, 200), b.wpm());
-    try std.testing.expectEqual(@as(?u64, 5), minutes_left(b.wpm(), reader, 1000));
-    // Neither learned: nothing to say
-    try std.testing.expectEqual(@as(?u64, null), minutes_left(null, .{}, 1000));
+    try std.testing.expectEqual(@as(?u64, 5), minutes_left(b.wpm(), 1000));
 }
 
 test "a book's speed settles as it's read, a few quick pages late in it barely moving it" {
@@ -781,7 +846,6 @@ test "a book's speed keeps to the pages that look like reading" {
     book_page(&b, 250, 2); // Flicked past
     book_page(&b, 2000, 301); // Left open
     book_page(&b, 10, 30); // A title page
-    book_page(&b, 900, 60); // A fluke, far from the book's 250
     try std.testing.expectEqual(before.pages, b.pages);
     try std.testing.expectEqual(before.words, b.words);
 }
@@ -827,4 +891,42 @@ test "a damaged speed file starts over instead of stopping the reader" {
     };
     try std.testing.expect(format(&buf, most).len > 0);
     try std.testing.expectEqual(most.pages, parse(format(&buf, most)).pages);
+}
+
+test "a book judges its pages by their own spread once enough give it, as the Kindle does" {
+    var b: BookSpeed = .{};
+    // Pages of 200 to 300 words a minute, evenly: 250 on average, spread about 41
+    for (0..spread_judged_pages) |i| book_page(&b, 200 + 100 * (i % 2), 60);
+    const before = b;
+    book_page(&b, 450, 60); // Five spreads off: a fluke
+    try std.testing.expectEqual(before.pages, b.pages);
+    book_page(&b, 330, 60); // Within three: counted
+    try std.testing.expectEqual(before.pages + 1, b.pages);
+    // A steadier reader is judged more closely: 330 is far from a steady 250
+    var steady: BookSpeed = .{};
+    for (0..spread_judged_pages) |i| book_page(&steady, 245 + 10 * (i % 2), 60);
+    const steady_before = steady;
+    book_page(&steady, 330, 60);
+    try std.testing.expectEqual(steady_before.pages, steady.pages);
+    // Flukes that keep coming mean the reader changed
+    for (0..flukes_to_believe - 1) |_| book_page(&steady, 330, 60);
+    try std.testing.expectEqual(steady_before.pages + 1, steady.pages);
+}
+
+test "a book's spread saved reads back, and sums that couldn't be are none" {
+    var b: BookSpeed = .{};
+    for (0..spread_judged_pages) |i| book_page(&b, 200 + 100 * (i % 2), 60);
+    const back = Spread.of(b.spread.pages, b.spread.sum, b.spread.squares);
+    try std.testing.expectEqual(b.spread, back);
+    const bad = [_][3]u64{
+        .{ 0, 250, 62_500 }, // Sums of no pages
+        .{ 2, 20, 200 }, // Slower than reading
+        .{ 2, 2_000, 2_000_000 }, // Faster than anyone reads
+        .{ 2, 500, 100 }, // Squares too few for the sum
+        .{ 2, 500, 2_000_000 }, // Squares too many for any page
+    };
+    for (bad) |c| {
+        const of = Spread.of(@intCast(c[0]), c[1], c[2]);
+        try std.testing.expectEqual(@as(u32, 0), of.pages);
+    }
 }

@@ -86,6 +86,12 @@ pub const Session = struct {
     /// read through to the next, teaches the speed. Not for one the book opened at
     /// partway down, nor once running or a new layout moved what's on screen.
     fresh: bool = false,
+    /// The book's own words a minute this sitting's time left goes by, taken as the
+    /// book opens or the device wakes (`begin_sitting`): pages learned in the sitting
+    /// move the book's speed, not the minutes shown, so they only ever fall while
+    /// reading on. Null while the book is still learning it, which the footer says; the
+    /// speed is taken the moment it's learned.
+    pace: ?u32 = null,
     clock: reading_clock.Clock = .{},
     /// Where the reader was before jumping elsewhere, for the Back button.
     back: back_button.Back = .{},
@@ -175,14 +181,12 @@ pub const Session = struct {
     pub fn time_left(s: *const Session, index: u32) struct { chapter: ?u64, book: ?u64 } {
         assert(index < s.pages.len);
         const here = s.words.at(s.paragraphs, s.pages[index]);
-        const reader = s.app.user.speed;
-        const book_wpm = s.book_speed.wpm();
-        const book_minutes = stats.minutes_left(book_wpm, reader, s.words.total() -| here);
+        const book_minutes = stats.minutes_left(s.pace, s.words.total() -| here);
         // Past the last chapter's start, the chapter runs to the book's end
         const chapter_minutes: ?u64 = if (s.chapters.len == 0)
             null
         else
-            stats.minutes_left(book_wpm, reader, s.words.chapter_left(s.chapters, here));
+            stats.minutes_left(s.pace, s.words.chapter_left(s.chapters, here));
         return .{ .chapter = chapter_minutes, .book = book_minutes };
     }
 
@@ -259,13 +263,12 @@ pub const Session = struct {
     }
 
     /// Page `index`, of `words`, read for the first time in `us`, teaches the book's
-    /// speed and the reader's. Pages drawn ahead show time left by them, so they're
-    /// drawn again whenever the minutes they'd show change.
+    /// speed and the reader's. The sitting's pace stays (`pace`), unless this gave the
+    /// first speed known: pages drawn ahead then show time left, so they're drawn again.
     fn learn(s: *Session, index: u32, words: u64, us: u64) void {
         assert(s.learns_speed);
         assert(index < s.pages.len);
         const speed = &s.app.user.speed;
-        const was_known = speed.known();
         const book_wpm_was = s.book_speed.wpm();
         const book_pages_was = s.book_speed.pages;
         s.book_speed.record(words, us);
@@ -277,11 +280,20 @@ pub const Session = struct {
         if (book_wpm_was == null) {
             if (s.book_speed.wpm()) |w| std.debug.print("speed: book learned, {d} wpm\n", .{w});
         }
-        const reader_learned = !was_known and speed.known();
-        const book_moved = !std.meta.eql(book_wpm_was, s.book_speed.wpm());
-        // The reader's speed counts only while the book's isn't learned
-        const reader_counts = s.book_speed.wpm() == null;
-        if (book_moved or (reader_learned and reader_counts)) s.app.display.forget_pages();
+        if (s.pace == null) s.begin_sitting();
+        // Said, so the scenarios can tell the minutes shown only fall (scenarios/reading.zig)
+        assert(index + 1 < s.pages.len); // Learned on reading on to the next page
+        if (s.time_left(index + 1).book) |m| std.debug.print("speed: {d} min left\n", .{m});
+    }
+
+    /// A sitting starts, as the book opens or the device wakes: its time left goes by
+    /// the book's own speed as learned now. Pages drawn ahead are drawn again when that
+    /// changes the minutes they'd show.
+    pub fn begin_sitting(s: *Session) void {
+        const was = s.pace;
+        s.pace = s.book_speed.wpm();
+        if (s.pace) |p| assert(p > 0);
+        if (!std.meta.eql(was, s.pace)) s.app.display.forget_pages();
     }
 
     /// The book opened at `index`, from its top when `at_top`: whether it's read for
@@ -728,6 +740,9 @@ pub fn save_progress(progress: *catalog.Progress, s: *Session, percent_read: ?u3
     saved.speed_pages = s.book_speed.pages;
     saved.speed_words = s.book_speed.words;
     saved.speed_ms = s.book_speed.ms;
+    saved.speed_spread_pages = s.book_speed.spread.pages;
+    saved.speed_spread_sum = s.book_speed.spread.sum;
+    saved.speed_spread_squares = s.book_speed.spread.squares;
     saved.read_spans = s.read.to_saved();
     const place_saved = state.save(&s.place, saved);
     s.saved = saved; // What the next save changes, whether this one landed or not

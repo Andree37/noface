@@ -86,8 +86,7 @@ pub const all = [_]Scenario{
                     .library = true,
                     .books = &shelf_books,
                     .snapshot = .library,
-                    .read_before = .{ .words_left = 30_000 },
-                    .speed = .{ .pages = 10, .words = 3000, .seconds = 600 },
+                    .read_before = .{ .words_left = 30_000, .speed = .of(10, 3000, 600_000) },
                 };
                 const lib = try play_on(shelf, &.{});
                 try expect(lib.looks_right, "library looks different");

@@ -24,7 +24,6 @@ const tool = taps.tool;
 const top = taps.top;
 const forward = taps.forward;
 const Step = taps.Step;
-const stats = @import("../model/stats.zig");
 const typed = taps.typed;
 const hold = taps.hold;
 const keyboard = @import("../ui/keyboard.zig");
@@ -237,18 +236,22 @@ pub const all = [_]Scenario{
                 const read_on = try play_on(.{ .library = true }, &further);
                 const words_left = read_on.saved.words_left orelse return error.WordsNotSaved;
                 try expect(words_left < at_start, "the words left didn't go down");
-                // Known words and speed: the card's line changes
-                const speed: stats.Speed = .{ .pages = 10, .words = 3000, .seconds = 600 };
+                // Words known, the book's speed not: the card says it's learning it; once
+                // learned (300 a minute), the time it takes
+                const plain = try play_on(.{ .library = true, .read_before = .{} }, &.{});
                 const before: harness.ReadBefore = .{ .words_left = at_start };
-                const known = try play_on(.{ .library = true, .read_before = before }, &.{});
-                const timed: World = .{ .library = true, .read_before = before, .speed = speed };
+                const learning = try play_on(.{ .library = true, .read_before = before }, &.{});
+                try expect(learning.screen_hash != plain.screen_hash, "learning not said");
+                var learned = before;
+                learned.speed = .of(10, 3000, 600_000);
+                const timed: World = .{ .library = true, .read_before = learned };
                 const shown = try play_on(timed, &.{});
-                try expect(known.screen_hash != shown.screen_hash, "no time left shown");
+                try expect(learning.screen_hash != shown.screen_hash, "no time left shown");
                 // Time left turned off: none on the card either
                 var off = timed;
                 off.time_left = false;
                 const hidden = try play_on(off, &.{});
-                try expect(known.screen_hash == hidden.screen_hash, "time left shown while off");
+                try expect(plain.screen_hash == hidden.screen_hash, "time left shown while off");
             }
         }.run,
     },

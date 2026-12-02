@@ -75,6 +75,10 @@ pub const Progress = struct {
 /// own numbering, and when it was made, in seconds.
 pub const OutsidePlace = struct { short: u32, last: u64 };
 
+/// A book's time left, as the library says it: nothing, still learning the book's
+/// speed, or the minutes at it.
+pub const TimeLeft = union(enum) { none, learning, minutes: u64 };
+
 pub const Entry = struct {
     path: [:0]const u8,
     title: []const u8,
@@ -130,14 +134,14 @@ pub const Entry = struct {
         return going;
     }
 
-    /// How long is left to read: at the book's own speed once learned, else at the
-    /// reader's `speed`. Null for a book read, or when the words left or a speed aren't
-    /// known yet.
-    pub fn minutes_left(e: Entry, speed: stats.Speed) ?u64 {
-        if (e.is_read()) return null;
-        const words = e.words_left orelse return null;
-        if (words == 0) return null; // At its end: nothing left to say
-        return stats.minutes_left(e.wpm, speed, words);
+    /// How long is left to read, at the book's own speed: nothing to say for a book
+    /// read, or one whose words left aren't known, and still learning until its speed is.
+    pub fn time_left(e: Entry) TimeLeft {
+        if (e.is_read()) return .none;
+        const words = e.words_left orelse return .none;
+        if (words == 0) return .none; // At its end: nothing left to say
+        const minutes = stats.minutes_left(e.wpm, words) orelse return .learning;
+        return .{ .minutes = minutes };
     }
 
     /// An EPUB copied over the cable, which noface reads itself.
@@ -1182,19 +1186,16 @@ test "a series is the same whatever the case of its accented letters" {
     try std.testing.expect(!same_series("Les \u{e2}mes", "Les ames"));
 }
 
-test "time left is shown only for a book being read, its words and the speed known" {
-    const speed: stats.Speed = .{ .pages = 10, .words = 3000, .seconds = 600 }; // 300 a minute
+test "time left is shown only for a book being read, its words and its own speed known" {
     var e: Entry = .{ .path = "/b.epub", .title = "B", .author = "", .percent = 40, .last = 1 };
-    try std.testing.expectEqual(@as(?u64, null), e.minutes_left(speed)); // Not counted yet
+    try std.testing.expectEqual(TimeLeft.none, e.time_left()); // Not counted yet
     e.words_left = 60000;
-    try std.testing.expectEqual(@as(?u64, 200), e.minutes_left(speed));
-    try std.testing.expectEqual(@as(?u64, null), e.minutes_left(.{})); // Still learning
-    e.wpm = 200; // The book's own, once learned, over the reader's
-    try std.testing.expectEqual(@as(?u64, 300), e.minutes_left(speed));
-    try std.testing.expectEqual(@as(?u64, 300), e.minutes_left(.{}));
+    try std.testing.expectEqual(TimeLeft.learning, e.time_left());
+    e.wpm = 200; // The book's own, once learned
+    try std.testing.expectEqual(TimeLeft{ .minutes = 300 }, e.time_left());
     e.words_left = 0;
-    try std.testing.expectEqual(@as(?u64, null), e.minutes_left(speed));
+    try std.testing.expectEqual(TimeLeft.none, e.time_left());
     e.words_left = 60000;
     e.finished = true;
-    try std.testing.expectEqual(@as(?u64, null), e.minutes_left(speed));
+    try std.testing.expectEqual(TimeLeft.none, e.time_left());
 }

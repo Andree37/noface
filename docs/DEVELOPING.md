@@ -311,12 +311,13 @@ The exact rules are at the top of `tools/check/boundaries.zig`.
 ## Device families
 
 The Kindle is the one device family noface ships for. The code is shaped so another (a
-Kobo, or any Linux e-ink reader) is added as new folders plus the edits listed under
-"Adding a family" below, never as a test of which device this is. `-Dlayout=<model>` is the one choice: the model says its
-family (`model/families.zig`), and everything else follows from it. A second family,
-the pretend reader (`src/pretend/`), exists for the tests alone and never ships: it
-has every part a family must have and none of the features a family may have, so
-every contract is written for two families and every stand-in is used.
+Kobo, or any Linux e-ink reader) is added as new folders plus the edits outside them
+listed under "Adding a family" below, never as a test of which device this is.
+`-Dlayout=<model>` is the one choice: the model says its family (`model/families.zig`),
+and everything else follows from it. A second family, the pretend reader
+(`src/pretend/`), exists for the tests alone and never ships: it has every part a
+family must have and none of the features a family may have, so every contract is
+written for two families and every stand-in is used.
 
 - Each family declares itself once, in `src/<family>/family.zig`: `parts`, a
   `platform/contracts.zig` `Parts` value naming each part as a module (its panel
@@ -346,8 +347,9 @@ every contract is written for two families and every stand-in is used.
   and `wifi_saver`. It is the only place a feature's `null` is looked at:
   `feature_of` holds each feature's stand-in in `platform/absent/` and its line in
   the table below, and a feature is resolved to the family's module or that
-  stand-in. The app calls every verb with no condition. A stand-in answers neutrally (null, false, nothing done) when a generic flow, saved
-  state or a setting can reach the verb, and may panic only for a verb whose every
+  stand-in. The app calls every verb with no condition. A stand-in answers neutrally
+  (null, false, nothing done) when a generic flow, saved state or a setting can reach
+  the verb, and may panic only for a verb whose every
   caller is a control shown only when the feature is offered, or one taking a book
   as the feature names it, which its stand-in never makes.
 - `platform.offers` is what the screens may show: each feature the family declares
@@ -468,39 +470,58 @@ crash.
 
 ### Adding a family
 
-Its models in `model/models.zig`, a `Family` member and its models' arms in
-`model/families.zig`, each model's profile in `model/device.zig` (its screen, memory,
-lights and typefaces); `src/<family>/family.zig` declaring every part and feature (the
-compiler names what's missing), with the folder's modules and its `tests.zig`; its
-folder in `device_family_folders`; a panel driver in `src/panels/`, unless it picks one
-there already; a fake device for the tests in `src/testing/<family>/`, with its
-`tests.zig`, keeping `scenarios/fake_device.zig` `FakeDevice` (it starts as the
-scenario's `World.device` says and tells what it saw, `World.Seen`, both keyed by
-feature in `testing/world.zig`); its scenarios and self-test books in
-`src/scenarios/<family>/`, and its arm in `scenarios/family.zig` (its scenarios, its
-fake and its tests, its self-test books, and its recorded commands in
-`src/testdata/recorded/<family>/calls.txt`); its `family.zig`, its fake and any other
-file that reaches its code from outside in `tools/check/family_reach.zig`
-`family_importers`; an arm in `platform.zig` `declared_of`; and its `family_builds`
-row, with any files of its own the build embeds for its unit tests (`unit_tests`, as
-the Kindle's `launch.sh`). Each model's screens and page breaks are recorded in
-`src/testdata/recorded/<model>/`, as below.
+The family's own code goes in new folders. These edits are made outside them; all but
+the last are checked, by the compiler, the tests or `zig build check`:
+
+1. `model/models.zig`: each of its models in `Model`.
+2. `model/families.zig`: its member of `Family`, and its models' arm in `family`.
+3. `model/device.zig`: each model's arm in every profile switch (its names, screen,
+   memory, input fallbacks, lights and typefaces).
+4. `src/<family>/family.zig`: every part and feature declared, a feature it lacks as a
+   written `null` (the compiler names what's missing), with the folder's modules and
+   its `tests.zig`.
+5. `src/platform.zig` `declared_of`: its arm.
+6. `src/panels/`: its panel driver, unless it uses one already there.
+7. `src/testing/<family>/`: its fake device and its `tests.zig`. The fake keeps
+   `scenarios/fake_device.zig` `FakeDevice`: it starts as the scenario's
+   `World.device` says and tells what it saw in `World.Seen`, both keyed by feature in
+   `testing/world.zig`.
+8. `src/scenarios/<family>/`: its own scenarios and its self-test books.
+9. `scenarios/family.zig`: its arm in each switch (its scenarios, its fake, its fake's
+   tests and its self-test books).
+10. `src/testdata/recorded/<family>/calls.txt`: its recorded commands, and
+    `src/testdata/recorded/<model>/` for each model's screens and page breaks, as
+    below.
+11. `tools/check/family_reach.zig`: its folder in `device_family_folders`, and its
+    `family.zig`, its fake and any other file outside its folders that reaches its
+    code in `family_importers`.
+12. `build.zig`: its `family_builds` row (what its programs are built for, its helper
+    program, the files its package carries from `device/<family>/`, and whether it
+    ships), and in `unit_tests` any file of its own its unit tests embed, as the
+    Kindle's `launch.sh`.
+13. This file: the table under "What each family provides", pasted from what its test
+    prints, which then has the family's column.
+14. `docs/DEVICES.md`: its section, saying what it needs, how to install and remove
+    noface, and what it offers besides reading. A model joins `shipped` and the
+    supported table together, as "Which devices" says.
 
 ### Adding a family-only feature
 
 1. Add its tag to `model/offers.zig` `Feature` and its field to
    `platform/contracts.zig` `Features`, in the same place.
-2. Write its contract and invariants in `platform/contracts.zig`, named after the tag.
+2. Write its contract and its invariants in `platform/contracts.zig`.
 3. Write its stand-in in `platform/absent/<tag>.zig`, saying whether each verb is
    neutral or panics, and naming the offered control that is a panicking verb's only
    caller.
-4. Add its arm to `platform.zig` `feature_of`, with its line for the table, and its
-   export.
+4. Add its `<tag>_part` to `platform.zig`, naming its contract, its invariants, its
+   stand-in and its line for the table, its arm in `feature_of`, and its export.
 5. Add any assert on what it depends on.
 6. If it has a control, add it to its ui table with the feature it `needs`, shown only
    when offered, and give the scenarios that use it their `needs`.
 7. Write it, or `null`, in every family's `family.zig`.
 8. Paste the table the test prints.
+9. Say what it is on each family's device that has it, in that family's section of
+   `docs/DEVICES.md`.
 
 ## How a screen works
 

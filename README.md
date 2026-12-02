@@ -88,11 +88,12 @@ more devices are supported.
 | Books in your Amazon library | Listed in noface's library with the rest. Download one, remove the download, or hide one you don't want listed and show it again later. Deleting a book from your Amazon library is done in the Kindle's own screens. |
 | Highlights and bookmarks | On books from Amazon they sync with the Kindle apps both ways. On EPUBs copied over USB they stay with noface, as Amazon doesn't know those books. |
 | Where you stopped | On books from Amazon and Send to Kindle, the Kindle apps and your other devices go on from where you left off in noface, and noface from where they, or the Kindle's own reader, did. Read on your phone since, and the library shows how far you got; opening the book, noface asks whether to go there, as the Kindle does. |
-| Wi‑Fi, Bluetooth, sync, light, warmth | In noface's pull-down panel. Wi‑Fi is off while a book is open, to save battery, and comes back when you leave the book, so syncing happens between books. |
+| Wi‑Fi, airplane mode, Bluetooth, sync, light, warmth | In noface's pull-down panel, with the warmth's schedule on a Kindle with warm light. Wi‑Fi is off while a book is open, to save battery, and comes back when you leave the book, so syncing happens between books. |
 | Typefaces | The Kindle's own, and any you add. |
 | Dictionary | noface's own, built from Wiktionary, downloaded the first time you look up a word. The Kindle's dictionaries aren't used. |
 | The store | Not part of noface. Buy in the Kindle's own screens or on Amazon, and the book shows up in noface's library. Most bought books have DRM, so they open in the Kindle's own reader. |
-| The Kindle's own screens | A button in noface's panel takes you back to them, whenever you want. |
+| The Kindle's own screens | A button in noface's panel takes you back to them, whenever you want. They come back however noface ends, after a crash too. |
+| Starting up | noface can open when the Kindle starts. If it keeps failing to start, it turns that off by itself. |
 
 ## Install
 
@@ -101,9 +102,6 @@ more devices are supported.
 2. Download the zip for your device from the
    [latest release](https://github.com/Andree37/noface/releases/latest).
 3. Follow your device's install steps in [Supported devices](docs/DEVICES.md).
-
-noface can also be set to open when the device starts. If it keeps failing to start,
-it turns that off by itself.
 
 To update, install the new zip the same way. Your reading data is kept in a separate
 `noface-data` folder, which updates don't touch.

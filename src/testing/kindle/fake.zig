@@ -4,16 +4,16 @@
 //! Kindle and change nothing on it, and a test can check what noface asked for.
 const std = @import("std");
 const assert = std.debug.assert;
-const paths = @import("../kindle/paths.zig");
-const process = @import("../sys/process.zig");
-const annotation_db = @import("../kindle/annotation_db.zig");
-const status = @import("../kindle/status.zig");
-const world = @import("world.zig");
-const annotations = @import("../kindle/annotations.zig");
-const notes_model = @import("../model/notes.zig");
-const catalog = @import("../model/catalog.zig");
-const own_paths = @import("../sys/paths.zig");
-const file = @import("../sys/file.zig");
+const paths = @import("../../kindle/paths.zig");
+const process = @import("../../sys/process.zig");
+const annotation_db = @import("../../kindle/annotation_db.zig");
+const status = @import("../../kindle/status.zig");
+const world = @import("../world.zig");
+const annotations = @import("../../kindle/annotations.zig");
+const notes_model = @import("../../model/notes.zig");
+const catalog = @import("../../model/catalog.zig");
+const own_paths = @import("../../sys/paths.zig");
+const file = @import("../../sys/file.zig");
 
 const Prop = struct { key: []const u8, value: []const u8 };
 

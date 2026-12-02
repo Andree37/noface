@@ -21,7 +21,7 @@ const host_tool_names = [_][]const u8{
     "build_dictionary",
     "pgm2png",
     "package",
-    "kindles",
+    "zip_table",
     "strip",
 };
 
@@ -443,8 +443,8 @@ const HostTools = struct {
 
 /// `zig build package -Dversion=1.2.3`: everything built, then packed for each shipped
 /// model as zig-out/noface-1.2.3-<model>.zip (see tools/package.zig), the zips a
-/// release carries, with zig-out/KINDLES.md, the table of them its notes open with
-/// (tools/kindles.zig), and zig-out/noface-1.2.3-<model>-symbols: the same app with its
+/// release carries, with zig-out/ZIPS.md, the table of them its notes open with
+/// (tools/zip_table.zig), and zig-out/noface-1.2.3-<model>-symbols: the same app with its
 /// symbols and lines kept, to read a crash's addresses in (docs/DEVELOPING.md). The app
 /// and launcher are laid out for each model, always with runtime safety checks (Zig's
 /// cache reuses what `zig build` made alike).
@@ -463,8 +463,8 @@ fn build_package(b: *std.Build, host: *const HostTools) void {
         "package",
         "Pack the app as zig-out/noface-<version>-<model>.zip for each shipped model",
     );
-    const table = b.addRunArtifact(host.tool("kindles"));
-    const table_file = table.addOutputFileArg("KINDLES.md");
+    const table = b.addRunArtifact(host.tool("zip_table"));
+    const table_file = table.addOutputFileArg("ZIPS.md");
     table.addArg(version);
     for (shipped) |layout| {
         const model = @tagName(layout);
@@ -484,7 +484,7 @@ fn build_package(b: *std.Build, host: *const HostTools) void {
         package_step.dependOn(&b.addInstallFile(laid_out.noface.symbols, symbols_name).step);
         table.addArg(model);
     }
-    package_step.dependOn(&b.addInstallFile(table_file, "KINDLES.md").step);
+    package_step.dependOn(&b.addInstallFile(table_file, "ZIPS.md").step);
     assert(package_step.dependencies.items.len == 2 * shipped.len + 1);
 }
 
@@ -622,8 +622,8 @@ fn build_scenarios(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.S
         "scenarios",
         "Build the scenario tests, and run them on a Linux host",
     );
-    const kindle_scenarios = scenario_exe(b, target, "noface-scenarios", layout_model);
-    scenarios_step.dependOn(&b.addInstallArtifact(kindle_scenarios, .{}).step);
+    const device_scenarios = scenario_exe(b, target, "noface-scenarios", layout_model);
+    scenarios_step.dependOn(&b.addInstallArtifact(device_scenarios, .{}).step);
     // On Linux as 32-bit x86, which a 64-bit Linux runs as is: noface makes Linux's own
     // system calls there, written for the devices' 32-bit ARM, and this matches it. On a
     // Mac natively: its system calls go through the C library

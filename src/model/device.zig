@@ -83,8 +83,9 @@ pub fn screen(model: Model) Screen {
         .scribe => .{ .width_px = 1860, .height_px = 2480, .dpi = 300 },
         // About 6 inches at 167 to the inch
         .basic_10 => .{ .width_px = 600, .height_px = 800, .dpi = 167 },
-        // A size no Kindle has, so the tests' second family is told by it
-        .pretend_reader => .{ .width_px = 1236, .height_px = 1648, .dpi = 300 },
+        // About 6.4 inches at 300 to the inch: a size no e-reader is known to have, so
+        // the tests' second family is told by it and never stands in the way of a real one
+        .pretend_reader => .{ .width_px = 1152, .height_px = 1536, .dpi = 300 },
     };
     assert(s.width_px < s.height_px); // Held upright
     assert(s.dpi > 0);

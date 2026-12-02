@@ -2,7 +2,8 @@
 //! Kindle's quick panel and its services, Amazon's places; the pretend reader's
 //! stand-ins), beside those every device shares, the fake device they run on, what it
 //! is recorded asking of that device, and the self-test's books of the device's own.
-//! The one switch on a family the scenarios have.
+//! The one switch on a family the scenarios have: each family's own are in
+//! scenarios/<family>/, its fake device and what only its fake uses in testing/<family>/.
 const std = @import("std");
 const assert = std.debug.assert;
 const families = @import("../model/families.zig");
@@ -13,9 +14,12 @@ const fake_device = @import("fake_device.zig");
 const kindle = @import("kindle/kindle.zig");
 const elsewhere = @import("kindle/elsewhere.zig");
 const kindle_selftest = @import("kindle/selftest.zig");
-const pretend = @import("pretend.zig");
-const fake_kindle = @import("../testing/fake_kindle.zig");
-const fake_pretend = @import("../testing/fake_pretend.zig");
+const pretend = @import("pretend/pretend.zig");
+const pretend_selftest = @import("pretend/selftest.zig");
+const fake_kindle = @import("../testing/kindle/fake.zig");
+const fake_kindle_tests = @import("../testing/kindle/tests.zig");
+const fake_pretend = @import("../testing/pretend/fake.zig");
+const fake_pretend_tests = @import("../testing/pretend/tests.zig");
 
 const family = families.family(device.target);
 
@@ -30,10 +34,17 @@ pub const Fake = switch (family) {
     .pretend => fake_pretend.FakePretend,
 };
 
+/// The unit tests of the family's fake device and what only it uses, run on the family's
+/// layouts alone (src/tests.zig).
+pub const fake_tests = switch (family) {
+    .kindle => fake_kindle_tests,
+    .pretend => fake_pretend_tests,
+};
+
 /// The device's own books for `noface selftest`, beside the EPUBs every device has.
 pub const selftest = switch (family) {
     .kindle => kindle_selftest,
-    .pretend => pretend.selftest,
+    .pretend => pretend_selftest,
 };
 
 /// Every command the scenarios ask of the family's fake device that changes it, and

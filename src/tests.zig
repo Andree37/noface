@@ -1,15 +1,16 @@
-//! Every unit test that runs on every layout; a device family's own are listed in its
-//! src/<family>/tests.zig and run through src/platform.zig `family_tests`, on its
-//! layouts alone.
+//! Every unit test that runs on every layout. A device family's own run on its layouts
+//! alone: those of its code and its panel driver through src/platform.zig
+//! `family_tests` (listed in src/<family>/tests.zig), and those of its fake device
+//! through src/scenarios/family.zig `fake_tests` (listed in src/testing/<family>/tests.zig).
 const platform = @import("platform.zig");
+const scenarios_family = @import("scenarios/family.zig");
 
 test {
     _ = platform.family_tests;
+    _ = scenarios_family.fake_tests;
     _ = @import("screens/reader/book_open.zig");
     _ = @import("platform.zig");
     _ = @import("model/offers.zig");
-    _ = @import("panels/pretend.zig");
-    _ = @import("testing/fake_pretend.zig");
     _ = @import("model/place.zig");
     _ = @import("screens/reader/note_store.zig");
     _ = @import("epub/epub.zig");
@@ -57,8 +58,6 @@ test {
     _ = @import("model/quick.zig");
     _ = @import("sys/clock.zig");
     _ = @import("screens/lock.zig");
-    _ = @import("testing/fake_kindle.zig");
-    _ = @import("testing/kfx_book.zig");
     _ = @import("model/hidden.zig");
     _ = @import("screens/screen.zig");
     _ = @import("screens/places.zig");
@@ -96,7 +95,6 @@ test {
     _ = @import("formats.zig");
     _ = @import("epub/format.zig");
     _ = @import("epd/screen.zig");
-    _ = @import("panels/kindle_hwtcon.zig");
     _ = @import("screens/battery.zig");
     _ = @import("screens/reader/picture.zig");
     _ = @import("ui/keyboard.zig");

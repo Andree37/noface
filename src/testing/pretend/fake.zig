@@ -1,12 +1,12 @@
 //! The pretend reader for the scenario tests (src/pretend/): a device whose own software
 //! answers nothing. Every program noface asks it to run is recorded, a line each, as
-//! the fake Kindle records them (fake_kindle.zig), and none starts. Its control
+//! the fake Kindle records them (testing/kindle/fake.zig), and none starts. Its control
 //! program keeps whether it's held awake, as a real device would.
 const std = @import("std");
 const assert = std.debug.assert;
-const process = @import("../sys/process.zig");
-const world = @import("world.zig");
-const control = @import("../pretend/control.zig");
+const process = @import("../../sys/process.zig");
+const world = @import("../world.zig");
+const control = @import("../../pretend/control.zig");
 
 pub const FakePretend = struct {
     alloc: std.mem.Allocator,

@@ -5,9 +5,9 @@
 //! about.
 const std = @import("std");
 const assert = std.debug.assert;
-const kfx_book = @import("../../testing/kfx_book.zig");
+const kfx_book = @import("../../testing/kindle/kfx_book.zig");
 const harness = @import("../harness.zig");
-const FakeKindle = @import("../../testing/fake_kindle.zig").FakeKindle;
+const FakeKindle = @import("../../testing/kindle/fake.zig").FakeKindle;
 const Scenario = harness.Scenario;
 const Snapshot = harness.Snapshot;
 const expect = harness.expect;

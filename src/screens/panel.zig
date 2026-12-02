@@ -31,13 +31,13 @@ comptime {
     }
 }
 
-/// Reads the status again (about a quarter second of lipc calls), and redraws the
-/// panel only if something changed.
+/// Reads the status again (a quarter second of the device's own calls, on a Kindle),
+/// and redraws the panel only if something changed.
 fn refresh_status(a: *app.App, background: display.Backdrop) !void {
     var fresh = platform.status.read(a.quick);
     fresh.wifi_paused = paused_by_noface(fresh.airplane, &a.wifi_note);
-    // Asked only while connected: off, or with wifid not answering (its state read
-    // timed out), there's no name, and no second wait for one
+    // Asked only while connected: off, or with the device's Wi-Fi service not
+    // answering (its state read timed out), there's no name, and no second wait for one
     fresh.network_len = 0;
     if (fresh.wifi_on and !fresh.airplane) {
         fresh.network_len = @intCast(platform.status.network_name(&fresh.network).len);
@@ -98,8 +98,8 @@ fn show_row(a: *app.App, row: menu.Row, level: u32) !void {
 
 /// Following a finger along a panel slider from where it landed until it lifts, kept
 /// while it's open over the panel. The knob slides under the finger; the light
-/// changes a step at a time, after each frame is on its way, so the lipc call never
-/// holds the knob back.
+/// changes a step at a time, after each frame is on its way, so setting it on the
+/// device never holds the knob back.
 const SliderDrag = struct {
     row: menu.Row = undefined,
     knob: u32 = 0,

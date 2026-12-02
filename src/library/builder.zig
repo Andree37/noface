@@ -288,8 +288,11 @@ fn create_data(folder: []const u8, name: []const u8, generation: u64, buffer: []
 fn add_books(b: *Build) u32 {
     assert(b.count == 0);
     assert(b.places.state_dir.len > 0); // Where the hidden books are listed
-    // In the scratch for the whole build: the hidden books' names, and the paths the
-    // list gave that the walk finds too; each EPUB read takes the scratch above them
+    // In the scratch for the whole build, below each EPUB read: the hidden books' names
+    // (each at most `hidden_name_bytes_max`, with its slice and flag), needed again for
+    // the hidden after the walk, and the paths the list gave that the walk finds too,
+    // needed by the walk. A bump allocator can't free the first under the second, so
+    // both stay; setup.zig sizes the scratch for them beside one book's read
     const start = b.scratch.mark();
     defer b.scratch.rewind(start);
     // Read whole first, as the list reads through the same buffer

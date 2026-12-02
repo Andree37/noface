@@ -7,7 +7,7 @@
 //! seed, the same every run.
 const std = @import("std");
 const assert = std.debug.assert;
-const kfx = @import("../kindle/kfx.zig");
+const kfx = @import("../../kindle/kfx.zig");
 
 // The symbols of the fields and entity types written, as kindle/kfx.zig reads them.
 const f_section_item = 141;

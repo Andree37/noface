@@ -167,7 +167,7 @@ fn indexed(doc: *Document, a: []const Object) pdf_document.Error!Space {
     if (a[3] == .ref) {
         if (try doc.stream(a[3].ref)) |s| bytes = (try doc.decoded(s, 4 * index_max)).bytes;
     }
-    const table = try doc.alloc.create([index_max]u8);
+    const table = try doc.work.create([index_max]u8);
     @memset(table, 0);
     const count: u32 = @intFromFloat(std.math.clamp(hival + 1, 0, index_max));
     assert(count <= table.len);

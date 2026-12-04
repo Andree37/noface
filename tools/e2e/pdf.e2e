@@ -1,0 +1,25 @@
+# A PDF copied over the cable (tools/e2e.zig plays it): found by the library, opened, and
+# its pages drawn by the page renderer and turned. Start from a fresh test folder whose
+# documents hold the three-page test PDF alone: noface on its library, the PDF its hero.
+# `drawn` budgets are generous until the renderer's times on a Paperwhite are known.
+
+still
+
+# Opened from the hero, at its first page
+tap library.hero
+log screen: Reader opened
+drawn 3000
+still
+shot pdf-first
+
+# On to its third page, then back
+tap page.forward
+drawn 3000
+still
+tap page.forward
+drawn 3000
+still
+shot pdf-third
+tap page.back
+drawn 3000
+still

@@ -63,7 +63,7 @@ pub const Program = struct {
         const symbolic = if (descriptor) |d| flags(doc, d) & flag_symbolic != 0 else false;
         if (tf.composite) {
             p.cid_to_gid = try cid_map(doc, holder, p.outlines);
-        } else try p.simple_map(doc.alloc, tf, symbolic);
+        } else try p.simple_map(doc.work, tf, symbolic);
         assert(p.em > 0);
         assert(p.composite == tf.composite);
         assert(!p.stand_in or p.outlines == .sfnt);
@@ -170,8 +170,8 @@ fn cid_map(doc: *Document, descendant: Dict, outlines: Outlines) pdf_document.Er
             const font = f.cff.data;
             const i = cff_charset.info(font) orelse return null;
             if (!i.cid) return null;
-            const cids = try cff_charset.charset(doc.alloc, font, i);
-            const map = try doc.alloc.alloc(u16, cff_charset.glyphs_max);
+            const cids = try cff_charset.charset(doc.work, font, i);
+            const map = try doc.work.alloc(u16, cff_charset.glyphs_max);
             @memset(map, 0);
             assert(cids.len <= map.len);
             for (cids, 0..) |cid, g| map[cid] = @intCast(g);
@@ -182,7 +182,7 @@ fn cid_map(doc: *Document, descendant: Dict, outlines: Outlines) pdf_document.Er
             if (m != .ref) return null; // `/Identity`
             const s = try doc.stream(m.ref) orelse return null;
             const bytes = (try doc.decoded(s, 2 * cff_charset.glyphs_max)).bytes;
-            const map = try doc.alloc.alloc(u16, bytes.len / 2);
+            const map = try doc.work.alloc(u16, bytes.len / 2);
             assert(map.len * 2 <= bytes.len);
             for (map, 0..) |*g, k| g.* = std.mem.readInt(u16, bytes[k * 2 ..][0..2], .big);
             return map;

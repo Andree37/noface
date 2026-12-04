@@ -167,8 +167,8 @@ fn page_contents(doc: *Document, page: pdf_document.Page) Error![]const u8 {
         const s = try doc.stream(r.ref) orelse continue;
         const d = doc.decoded(s, content_size_max) catch continue; // A broken part: the rest
         if (d.undecoded != null) continue;
-        try joined.appendSlice(doc.alloc, d.bytes);
-        try joined.append(doc.alloc, '\n');
+        try joined.appendSlice(doc.work, d.bytes);
+        try joined.append(doc.work, '\n');
     }
     assert(joined.items.len <= content_size_max * refs.len + refs.len);
     return joined.items;
@@ -193,7 +193,7 @@ fn walk(pt: *Painter, stream: []const u8, resources: Dict, gs: State) Error!void
     for (0..content_size_max) |_| {
         if (depth == 0) return;
         const f = &frames[depth - 1];
-        const op = try f.reader.next(pt.doc.alloc) orelse {
+        const op = try f.reader.next(pt.doc.work) orelse {
             depth -= 1;
             continue;
         };

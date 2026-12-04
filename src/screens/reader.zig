@@ -36,6 +36,7 @@ const lock = @import("lock.zig");
 const screen = @import("screen.zig");
 const sess = @import("reader/session.zig");
 const book_open = @import("reader/book_open.zig");
+const pdf_view = @import("reader/pdf_view.zig");
 const outside_model = @import("../model/place.zig");
 const outside_place = @import("reader/outside_place.zig");
 const note_store = @import("reader/note_store.zig");
@@ -190,6 +191,7 @@ fn open_book(r: *Reader) !void {
         .adopted = adopted,
         .progress = &r.progress,
         .outside = outside.answer,
+        .fixed = book.fixed_layout,
     });
     r.outside = .{ .book = outside.book, .offer = opened.offer };
     log_open(entry, outside.answer, &opened, t1 - t0, now_us() - t1);
@@ -210,6 +212,11 @@ fn open_book(r: *Reader) !void {
         .saved = opened.saved,
     };
     if (r.progress) |*p| r.session.progress = p;
+    if (book.fixed_layout) {
+        const view = try r.alloc.create(pdf_view.View);
+        view.* = try pdf_view.View.open(r.alloc, r.data, "", a.body.info);
+        r.session.fixed = view;
+    }
     r.s = &r.session;
     const own_files: note_store.Files = .{
         .state_path = state_path,

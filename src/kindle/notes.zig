@@ -60,10 +60,11 @@ pub const Book = struct {
     }
 };
 
-/// The book whose notes the database keeps: every one but an EPUB copied over the
-/// cable, which Amazon names none of.
+/// The book whose notes the database keeps: every one the Kindle lists, never one
+/// noface found itself (an EPUB or a PDF copied over the cable), which Amazon names
+/// none of.
 pub fn name(entry: *const catalog.Entry) ?Book {
-    if (entry.is_epub()) return null;
+    if (entry.origin == .walked) return null;
     const named = annotations.name_of(entry);
     const book: Book = .{
         .key = .of(named.key),
@@ -133,7 +134,7 @@ pub fn send() void {
     cloud_sync.sync_now();
 }
 
-test "a book Amazon names keeps its notes in the database, copied; an EPUB doesn't" {
+test "a book Amazon names keeps its notes in the database, copied; one noface found doesn't" {
     var key = "B000TEST01".*;
     const entry: catalog.Entry = .{
         .path = "/mnt/us/documents/a.azw3",
@@ -149,9 +150,10 @@ test "a book Amazon names keeps its notes in the database, copied; an EPUB doesn
     key[0] = 'X'; // The library's bytes change: the book's own copy doesn't
     try std.testing.expectEqualStrings("B000TEST01", book.key.slice());
     try std.testing.expect(book.named_safely and book.owned);
-    var epub = entry;
-    epub.path = "/mnt/us/documents/a.epub";
-    try std.testing.expect(name(&epub) == null);
+    var found = entry;
+    found.path = "/mnt/us/documents/a.pdf";
+    found.origin = .walked; // An EPUB or a PDF copied over the cable
+    try std.testing.expect(name(&found) == null);
 }
 
 test "a book named by an id too long for SQL is copied as none, and nothing is written" {

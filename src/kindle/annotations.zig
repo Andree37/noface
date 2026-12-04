@@ -86,7 +86,7 @@ pub const BookName = struct {
 
 /// How the records name a book in the library: owned unless copied onto the Kindle.
 pub fn name_of(entry: *const catalog.Entry) BookName {
-    assert(!entry.is_epub()); // Amazon names no EPUB copied over the cable
+    assert(entry.origin != .walked); // Amazon names no book noface found itself
     const name: BookName = .{
         .key = entry.key,
         .content_type = entry.kind,

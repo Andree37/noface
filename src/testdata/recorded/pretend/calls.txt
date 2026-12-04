@@ -291,6 +291,11 @@
 ## a book read leaves the app room for every screen and picture it makes later
 -- run
 ## the app has the device's memory and no more
+## a PDF opens at its first page, drawn, and its pages turn, the place kept
+-- run
+-- run
+## the library lists a PDF by the title it gives itself, and opens it
+-- run
 ## a book opens and keeps its own place where the device keeps none
 -- run
 -- run

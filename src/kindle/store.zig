@@ -9,10 +9,10 @@ const safe = @import("safe.zig");
 /// The reader's books the store keeps, as the screens name it.
 pub const library_name: []const u8 = "Amazon library";
 
-/// Whether the store keeps book `e`'s read mark: every book but an EPUB copied over the
-/// cable, which noface keeps the mark of with its place.
+/// Whether the store keeps book `e`'s read mark: every book the Kindle lists, never one
+/// noface found itself, whose mark noface keeps with its place.
 pub fn keeps_mark(e: *const catalog.Entry) bool {
-    return !e.is_epub();
+    return e.origin != .walked;
 }
 
 const command_size_max = 320;

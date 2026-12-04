@@ -1,6 +1,6 @@
 //! The book formats noface opens, the covers it finds inside books, and the pictures it
 //! decodes beyond its own JPEG and PNG: each of the device family's own (platform.zig
-//! `books`), walked as tables, then EPUB, on every device. Nothing here names a format
+//! `books`), walked as tables, then PDF and EPUB, on every device. Nothing here names a format
 //! of one device's: a book is opened by what its bytes say it is.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -8,12 +8,14 @@ const memory = @import("base/memory.zig");
 const gray = @import("base/gray.zig");
 const book = @import("model/book.zig");
 const epub_format = @import("epub/format.zig");
+const pdf_format = @import("pdf/format.zig");
 const platform = @import("platform.zig");
 
 const natives = platform.books.natives;
 
 /// What opening a book can fail with: any format's own, or none taking it.
-pub const ParseError = error{UnknownFormat} || epub_format.ParseError || natives_errors: {
+pub const ParseError = error{UnknownFormat} || epub_format.ParseError ||
+    pdf_format.ParseError || natives_errors: {
     var all: type = error{};
     for (natives) |F| all = all || F.ParseError;
     break :natives_errors all;
@@ -32,6 +34,7 @@ pub fn parse(
     inline for (natives) |F| {
         if (F.sniff(data)) return F.parse(alloc, scratch, data);
     }
+    if (pdf_format.sniff(data)) return pdf_format.parse(alloc, scratch, data);
     if (epub_format.sniff(data)) return epub_format.parse(alloc, scratch, data);
     return error.UnknownFormat;
 }

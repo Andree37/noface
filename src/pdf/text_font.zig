@@ -11,6 +11,7 @@ const object = @import("object.zig");
 const document = @import("document.zig");
 const encodings = @import("encodings.zig");
 const glyph_list = @import("glyph_list.zig");
+const standard_widths = @import("standard_widths.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -68,13 +69,13 @@ pub const Font = struct {
             try f.widths.read_cid(doc, dict);
         } else {
             f.simple = try simple_encoding(doc, dict);
-            try f.widths.read_simple(doc, dict);
+            try f.widths.read_simple(doc, dict, &f.simple);
         }
         if (dict.get("ToUnicode")) |t| {
             if (t == .ref) {
                 if (try doc.stream(t.ref)) |s| {
                     const data = (try doc.decoded(s, 1 << 24)).bytes;
-                    try read_cmap(doc.alloc, data, &f.to_unicode);
+                    try read_cmap(doc.work, data, &f.to_unicode);
                 }
             }
         }
@@ -138,11 +139,23 @@ const Widths = struct {
         return w.cid_default;
     }
 
-    fn read_simple(w: *Widths, doc: *Document, dict: Dict) document.Error!void {
+    fn read_simple(
+        w: *Widths,
+        doc: *Document,
+        dict: Dict,
+        chars: *const [256]u21,
+    ) document.Error!void {
         assert(w.cid_ranges.len == 0); // A simple font's widths are by code alone
         const first = try doc.deref(dict.get("FirstChar") orelse .null);
         const list = try doc.deref(dict.get("Widths") orelse .null);
-        if (first != .integer or list != .array) return; // A standard font's own widths
+        if (first != .integer or list != .array) {
+            // None given: a standard font's own, by each code's character
+            const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
+            if (standard(base_font.as_name() orelse "")) |font| {
+                for (&w.simple, chars) |*width, char| width.* = standard_width(font, char);
+            }
+            return;
+        }
         if (first.integer < 0 or first.integer > 255) return;
         if (try missing_width(doc, dict)) |m| w.simple = @splat(m);
         for (list.array, 0..) |item, i| {
@@ -175,14 +188,14 @@ const Widths = struct {
                     const width = (try doc.deref(item)).number() orelse continue;
                     const c = cid(first + @as(f64, @floatFromInt(k))) orelse continue;
                     const one: CidWidth = .{ .first = c, .last = c, .width = @floatCast(width) };
-                    try ranges.append(doc.alloc, one);
+                    try ranges.append(doc.work, one);
                 }
                 i += 2;
             } else {
                 if (i + 2 >= list.array.len) break;
                 const last = second.number() orelse return;
                 const width = (try doc.deref(list.array[i + 2])).number() orelse return;
-                try ranges.append(doc.alloc, .{
+                try ranges.append(doc.work, .{
                     .first = cid(first) orelse 0,
                     .last = cid(last) orelse 0,
                     .width = @floatCast(width),
@@ -196,6 +209,31 @@ const Widths = struct {
 };
 
 const CidWidth = struct { first: u32, last: u32, width: f32 };
+
+/// The standard font a base font name is, its subset tag (`ABCDEF+`) left off.
+fn standard(base_font: []const u8) ?*const standard_widths.Font {
+    const plus = std.mem.indexOfScalar(u8, base_font, '+');
+    const name = if (plus) |p| base_font[p + 1 ..] else base_font;
+    assert(name.len <= base_font.len);
+    for (&standard_widths.fonts) |*f| {
+        assert(f.name.len > 0);
+        if (std.mem.eql(u8, f.name, name)) return f;
+    }
+    return null;
+}
+
+/// A standard font's width for `char`, its default for one it has none for.
+fn standard_width(font: *const standard_widths.Font, char: u21) f32 {
+    const Width = standard_widths.Width;
+    assert(font.widths.len > 0);
+    assert(font.default > 0 or font.widths.len > 0);
+    const found = std.sort.binarySearch(Width, font.widths, char, struct {
+        fn order(c: u21, w: Width) std.math.Order {
+            return std.math.order(c, w.code_point);
+        }
+    }.order);
+    return @floatFromInt(if (found) |i| font.widths[i].width else font.default);
+}
 
 /// A number the file gives as a CID: a whole one from 0 to 65535, else none.
 fn cid(x: f64) ?u32 {
@@ -464,4 +502,12 @@ test "a simple font's encoding with differences, and its widths" {
     try std.testing.expect(g.next().?.space);
     try std.testing.expectEqual(@as(u21, 0x20AC), g.next().?.chars.slice()[0]);
     try std.testing.expect(g.next() == null);
+}
+
+test "a standard font with no widths given takes its own, by character" {
+    const helvetica = standard("ABCDEF+Helvetica").?;
+    try std.testing.expectEqual(@as(f32, 278), standard_width(helvetica, ' '));
+    try std.testing.expectEqual(@as(f32, 722), standard_width(helvetica, 'H'));
+    try std.testing.expectEqual(@as(f32, 600), standard_width(standard("Courier").?, 'i'));
+    try std.testing.expect(standard("NotAFont") == null);
 }

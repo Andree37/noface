@@ -23,3 +23,26 @@ shot pdf-third
 tap page.back
 drawn 3000
 still
+
+# Holding a word on the page, where noface found it drawn: its sheet, the dictionary
+# asked for first (none in the test folder: not now)
+hold placed word 700
+drawn 300
+log screen: Card opened
+still
+tap card.2.1
+log screen: Card done
+drawn 300
+still
+
+# Its Highlight: underlined on the page, and saved as any book's
+tap define.highlight
+log words, saved true
+drawn 500
+still
+shot pdf-highlighted
+
+# A tap away lets it go
+tap page.middle
+drawn 300
+still

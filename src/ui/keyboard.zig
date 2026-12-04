@@ -20,10 +20,29 @@ pub const Shift = enum { off, once, locked };
 
 /// What the keyboard shows, kept by the screen typing on it.
 pub const State = struct {
+    /// What Enter does where the keyboard is, said on it.
+    enter: Enter = .search,
     layer: Layer = .letters,
     shift: Shift = .off,
     /// A letter held, its accented forms shown over the keys, or none.
     accents: ?Held = null,
+};
+
+/// What Enter does, as its key says.
+pub const Enter = enum {
+    search,
+    go, // To what was typed: a page
+    open, // What was asked for: a book its password opens
+    done, // With what was typed: a name
+
+    fn label(e: Enter) []const u8 {
+        return switch (e) {
+            .search => "Search",
+            .go => "Go",
+            .open => "Open",
+            .done => "Done",
+        };
+    }
 };
 
 /// A letter held down: which, and where its key is, for its accents to show over it.
@@ -342,12 +361,14 @@ pub fn render(fonts: Fonts, page: Page, state: State) !void {
     page.fill_rect(0, top, page.width, page.height - top, style.key_tray);
     for (layouts[@backingInt(state.layer)], 0..) |row, r| {
         const y: u32 = keys_top + @as(u32, @intCast(r)) * row_step;
-        for (row) |b| try render_key(fonts, page, b, y, state.shift);
+        for (row) |b| try render_key(fonts, page, b, y, state);
     }
     if (state.accents) |held| try render_accents(fonts, page, held, state.shift);
 }
 
-fn render_key(fonts: Fonts, page: Page, b: Box, y: u32, shift: Shift) !void {
+fn render_key(fonts: Fonts, page: Page, b: Box, y: u32, state: State) !void {
+    const shift = state.shift;
+    const enter = state.enter;
     assert(y >= keys_top);
     assert(b.w > 0);
     const cx: f32 = @floatFromInt(b.x + @divTrunc(b.w, 2));
@@ -390,7 +411,7 @@ fn render_key(fonts: Fonts, page: Page, b: Box, y: u32, shift: Shift) !void {
                 try icons.draw_white(page, side_width, key_height, x, y_mid, arrow);
             },
         },
-        .enter => try render_enter(fonts, page, b, y),
+        .enter => try render_enter(fonts, page, b, y, enter),
     }
 }
 
@@ -405,23 +426,25 @@ const WhiteShift = struct {
 };
 
 /// The main key: black like a key that's on, shadow and all, its label in white.
-fn render_enter(fonts: Fonts, page: Page, b: Box, y: u32) !void {
+fn render_enter(fonts: Fonts, page: Page, b: Box, y: u32, enter: Enter) !void {
     assert(b.w == enter_width);
     key_face(page, b.x, y, b.w, style.black);
     const Label = struct {
         fonts: Fonts,
+        said: []const u8,
         pub fn draw(l: @This(), t: Page, cx: f32, _: f32) !void {
             // Drawn on a tile the size of the key.
             assert(t.width == enter_width);
             assert(t.height == key_height);
             // Centred in the key, as the other keys' labels are
             const baseline = l.fonts.title.centred_baseline(0, key_height);
-            try centered(l.fonts.title, t, cx, baseline, "Search");
+            try centered(l.fonts.title, t, cx, baseline, l.said);
         }
     };
     const cx = b.x + @divTrunc(b.w, 2);
     const cy: i32 = @intCast(y + key_height / 2);
-    try icons.draw_white(page, enter_width, key_height, cx, cy, Label{ .fonts = fonts });
+    const said: Label = .{ .fonts = fonts, .said = enter.label() };
+    try icons.draw_white(page, enter_width, key_height, cx, cy, said);
 }
 
 /// A held letter's accented forms, in a row of keys over its own, each ringed in black.

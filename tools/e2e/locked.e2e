@@ -1,0 +1,34 @@
+# A PDF locked with a password (tools/e2e.zig plays it): opened from the library's hero,
+# its password asked for, refused when wrong and asked again, and the book opened with
+# the right one. Start from a fresh test folder holding the locked PDF alone.
+
+still
+
+# The hero asks for its password
+tap library.hero
+log screen: Entry opened
+drawn 1000
+still
+shot locked-asked
+
+# A wrong one: asked again, saying so
+tap key.n
+tap key.o
+tap key.p
+tap key.e
+tap key.search
+log screen: Entry opened
+drawn 1000
+still
+shot locked-wrong
+
+# The right one opens it
+tap key.u
+tap key.s
+tap key.e
+tap key.r
+tap key.search
+log screen: Reader opened
+drawn 3000
+still
+shot locked-open

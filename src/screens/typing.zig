@@ -38,7 +38,7 @@ pub const Typist = struct {
     keys_changed: bool = false,
 
     /// For a page number: the digits shown from the start.
-    pub const digits_first: Typist = .{ .keys = .{ .layer = .symbols } };
+    pub const digits_first: Typist = .{ .keys = .{ .layer = .symbols, .enter = .go } };
 
     /// A tap at (`x`, `y`): a character added to `text` (if `accepts` takes it), a space,
     /// one taken back, Enter, or the keyboard changed (shift, another layer, a held

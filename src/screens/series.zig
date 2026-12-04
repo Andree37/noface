@@ -113,7 +113,7 @@ const NameEntry = struct {
     pub const touches = typing.touches;
     a: *app.App,
     name: search.Query = .{},
-    typist: typing.Typist = .{},
+    typist: typing.Typist = .{ .keys = .{ .enter = .done } },
 
     pub fn draw(e: *NameEntry, part: screen.Part) !void {
         assert(e.name.len <= e.name.buf.len);

@@ -105,7 +105,7 @@ const fixed_rules = [_]Rule{
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
     .{ .folder = "pdf", .allowed = &.{ "pdf", "model" } },
     .{ .folder = "render", .allowed = &.{ "render", "pdf", "gfx", "model" } },
-    .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub", "pdf" } },
+    .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub", "pdf", "render" } },
     .{ .folder = "testing", .allowed = &.{ "testing", "sys", "model" } },
     .{ .folder = "screens", .allowed = &(.{"screens"} ++ app_parts) },
     .{ .folder = "scenarios", .allowed = &(scenario_parts ++ app_parts) },

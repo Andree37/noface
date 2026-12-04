@@ -37,6 +37,9 @@ test {
     _ = @import("render/picture.zig");
     _ = @import("render/raster.zig");
     _ = @import("screens/password.zig");
+    _ = @import("gfx/png_write.zig");
+    _ = @import("render/fit.zig");
+    _ = @import("render/cover.zig");
     _ = @import("screens/reader/pdf_view.zig");
     _ = @import("render/text_draw.zig");
     _ = @import("screens/reader/page_number.zig");

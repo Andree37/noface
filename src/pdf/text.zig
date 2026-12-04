@@ -10,6 +10,7 @@ const object = @import("object.zig");
 const content = @import("content.zig");
 const document = @import("document.zig");
 const text_font = @import("text_font.zig");
+const text_state = @import("text_state.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -26,39 +27,7 @@ const space_gap = 0.25;
 /// A baseline moved by more than this share of the font size starts a new line.
 const line_gap = 0.5;
 
-/// A 2D affine matrix [a b c d e f] (8.3.4): x' = a x + c y + e, y' = b x + d y + f.
-pub const Matrix = struct {
-    a: f32 = 1,
-    b: f32 = 0,
-    c: f32 = 0,
-    d: f32 = 1,
-    e: f32 = 0,
-    f: f32 = 0,
-
-    /// `m` then `n`: a point through `m` first.
-    // Assertions: arithmetic on the file's own numbers, which may be anything finite.
-    pub fn then(m: Matrix, n: Matrix) Matrix {
-        return .{
-            .a = m.a * n.a + m.b * n.c,
-            .b = m.a * n.b + m.b * n.d,
-            .c = m.c * n.a + m.d * n.c,
-            .d = m.c * n.b + m.d * n.d,
-            .e = m.e * n.a + m.f * n.c + n.e,
-            .f = m.e * n.b + m.f * n.d + n.f,
-        };
-    }
-
-    pub fn apply(m: Matrix, x: f32, y: f32) [2]f32 {
-        return .{ m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f };
-    }
-
-    fn of(o: []const Object) ?Matrix {
-        if (o.len != 6) return null;
-        var v: [6]f32 = undefined;
-        for (o, &v) |item, *out| out.* = @floatCast(item.number() orelse return null);
-        return .{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] };
-    }
-};
+pub const Matrix = text_state.Matrix;
 
 /// One character placed on the page: its box in page units, y up.
 pub const Char = struct {
@@ -70,20 +39,9 @@ pub const Char = struct {
     size: f32, // Its height on the page, the font size as drawn
 };
 
-/// What the content stream's text state holds (9.3).
-const TextState = struct {
-    font: ?*const text_font.Font = null,
-    size: f32 = 0,
-    char_spacing: f32 = 0, // Tc
-    word_spacing: f32 = 0, // Tw
-    scale: f32 = 1, // Tz, as a share
-    leading: f32 = 0, // TL
-    rise: f32 = 0, // Ts
-};
-
 const Graphics = struct {
     ctm: Matrix = .{},
-    text: TextState = .{},
+    text: text_state.State = .{},
 };
 
 /// The page's characters in the order the content stream draws them.
@@ -149,8 +107,7 @@ const Frame = struct {
     gs: Graphics,
     saved: [saved_max]Graphics = undefined,
     depth: u32 = 0,
-    tm: Matrix = .{}, // The text matrix and the line's start (Tlm)
-    tlm: Matrix = .{},
+    machine: text_state.Machine = .{},
 };
 
 /// The content `stream` with `resources`, forms inside it read in turn on a stack of
@@ -221,110 +178,35 @@ fn operate(
 ) document.Error!void {
     const n = op.name;
     const o = op.operands;
-    const t = &f.gs.text;
     assert(n.len > 0);
     assert(o.len <= content.operands_max);
     if (eq(n, "q")) {
         if (f.depth < saved_max) f.saved[f.depth] = f.gs;
         f.depth += 1;
     } else if (eq(n, "Q")) {
-        if (f.depth > 0) f.depth -= 1;
+        if (f.depth == 0) return; // A Q with no q before it: nothing to restore
+        f.depth -= 1;
         if (f.depth < saved_max) f.gs = f.saved[f.depth];
     } else if (eq(n, "cm")) {
         if (Matrix.of(o)) |m| f.gs.ctm = m.then(f.gs.ctm);
-    } else if (eq(n, "BT")) {
-        f.tm = .{};
-        f.tlm = .{};
     } else if (eq(n, "Tf") and o.len == 2) {
-        t.font = try fonts.get(doc, f.resources, o[0].as_name() orelse "");
-        t.size = @floatCast(o[1].number() orelse 0);
-    } else if (eq(n, "Tc") and o.len == 1) {
-        t.char_spacing = @floatCast(o[0].number() orelse 0);
-    } else if (eq(n, "Tw") and o.len == 1) {
-        t.word_spacing = @floatCast(o[0].number() orelse 0);
-    } else if (eq(n, "Tz") and o.len == 1) {
-        t.scale = @floatCast((o[0].number() orelse 100) / 100);
-    } else if (eq(n, "TL") and o.len == 1) {
-        t.leading = @floatCast(o[0].number() orelse 0);
-    } else if (eq(n, "Ts") and o.len == 1) {
-        t.rise = @floatCast(o[0].number() orelse 0);
-    } else try move_or_show(doc.alloc, out, f, op);
-}
-
-/// The text-positioning and text-showing operators (9.4.2, 9.4.3).
-fn move_or_show(
-    alloc: std.mem.Allocator,
-    out: *std.ArrayList(Char),
-    f: *Frame,
-    op: content.Op,
-) document.Error!void {
-    const n = op.name;
-    const o = op.operands;
-    assert(n.len > 0);
-    assert(o.len <= content.operands_max);
-    if ((eq(n, "Td") or eq(n, "TD")) and o.len == 2) {
-        const tx: f32 = @floatCast(o[0].number() orelse 0);
-        const ty: f32 = @floatCast(o[1].number() orelse 0);
-        if (eq(n, "TD")) f.gs.text.leading = -ty;
-        f.tlm = (Matrix{ .e = tx, .f = ty }).then(f.tlm);
-        f.tm = f.tlm;
-    } else if (eq(n, "Tm")) {
-        if (Matrix.of(o)) |m| {
-            f.tlm = m;
-            f.tm = m;
-        }
-    } else if (eq(n, "T*")) {
-        next_line(f);
-    } else if (eq(n, "Tj") and o.len == 1) {
-        try show(alloc, out, f, o[0]);
-    } else if (eq(n, "'") and o.len == 1) {
-        next_line(f);
-        try show(alloc, out, f, o[0]);
-    } else if (eq(n, "\"") and o.len == 3) {
-        f.gs.text.word_spacing = @floatCast(o[0].number() orelse 0);
-        f.gs.text.char_spacing = @floatCast(o[1].number() orelse 0);
-        next_line(f);
-        try show(alloc, out, f, o[2]);
-    } else if (eq(n, "TJ") and o.len == 1 and o[0] == .array) {
-        for (o[0].array) |item| {
-            if (item.number()) |adjust| {
-                const t = f.gs.text;
-                const tx: f32 = @floatCast(-adjust / 1000 * t.size * t.scale);
-                f.tm = (Matrix{ .e = tx }).then(f.tm);
-            } else try show(alloc, out, f, item);
-        }
+        f.gs.text.font = try fonts.get(doc, f.resources, o[0].as_name() orelse "");
+        f.gs.text.size = @floatCast(o[1].number() orelse 0);
+    } else {
+        var sink: Placer = .{ .alloc = doc.alloc, .out = out };
+        _ = try f.machine.apply(&f.gs.text, op, f.gs.ctm, &sink);
     }
 }
 
-fn next_line(f: *Frame) void {
-    f.tlm = (Matrix{ .f = -f.gs.text.leading }).then(f.tlm);
-    f.tm = f.tlm;
-}
-
-/// A string's glyphs placed in turn, the text matrix moved past each.
-fn show(
+/// Puts each glyph placed as its characters.
+const Placer = struct {
     alloc: std.mem.Allocator,
     out: *std.ArrayList(Char),
-    f: *Frame,
-    s: Object,
-) document.Error!void {
-    if (s != .string) return;
-    const t = f.gs.text;
-    const font = t.font orelse return; // Text with no font set draws nothing
-    assert(out.items.len <= std.math.maxInt(u32));
-    var glyphs = font.glyphs(s.string);
-    for (0..s.string.len) |_| {
-        const g = glyphs.next() orelse break;
-        const size: Matrix = .{ .a = t.size * t.scale, .d = t.size, .f = t.rise };
-        const trm = size.then(f.tm).then(f.gs.ctm);
-        const advance = (g.width / 1000 * t.size + t.char_spacing +
-            if (g.space) t.word_spacing else 0) * t.scale;
-        assert(g.chars.len <= text_font.chars_max);
-        const end = (Matrix{ .e = advance }).then(f.tm).then(f.gs.ctm);
-        try place(alloc, out, g, trm, end);
-        f.tm = (Matrix{ .e = advance }).then(f.tm);
+
+    pub fn glyph(p: *Placer, placed: text_state.Placed) !void {
+        try place(p.alloc, p.out, placed.glyph, placed.trm, placed.end);
     }
-}
+};
 
 /// The glyph's characters, its box from its origin to its advance, from a little below
 /// the baseline to the font's height above it.
@@ -418,7 +300,8 @@ test "a page's text comes out in words and lines, with kerning and forms" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const lines = "BT /F1 12 Tf 72 700 Td (Hello) Tj ( world) Tj 0 -14 Td " ++
+    // A Q with no q before it restores nothing, as a careless file has it
+    const lines = "Q BT /F1 12 Tf 72 700 Td (Hello) Tj ( world) Tj 0 -14 Td " ++
         "[(Ke) -20 (rned) -1000 (gap)] TJ T* ET q 1 0 0 1 300 300 cm /X1 Do Q";
     const text = try text_of(alloc, lines);
     try std.testing.expectEqualStrings("Hello world\nKerned gap\nform", text);

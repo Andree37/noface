@@ -33,6 +33,8 @@
 //!   epub    The open EPUB format, read into our model. Imports epub and model.
 //!   pdf     PDF documents: their objects, streams and pages, read into our model.
 //!           Imports pdf and model.
+//!   render  A PDF page drawn into pixels: its paths, text and pictures. Imports
+//!           render, pdf, gfx and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
 //!           read back in memory of a fixed size. Imports library, sys, model and epub.
 //!   testing What only the tests use: each family's fake device, in testing/<family>/,
@@ -102,6 +104,7 @@ const fixed_rules = [_]Rule{
     .{ .folder = "panels", .allowed = &.{ "panels", "epd", "sys", "model" } },
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
     .{ .folder = "pdf", .allowed = &.{ "pdf", "model" } },
+    .{ .folder = "render", .allowed = &.{ "render", "pdf", "gfx", "model" } },
     .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub" } },
     .{ .folder = "testing", .allowed = &.{ "testing", "sys", "model" } },
     .{ .folder = "screens", .allowed = &(.{"screens"} ++ app_parts) },
@@ -126,6 +129,7 @@ const app_parts = .{
     "platform",
     "epub",
     "pdf",
+    "render",
     "library",
     "launcher",
 };

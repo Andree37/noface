@@ -17,6 +17,9 @@ pub const Refresh = enum {
     screen, // A whole new screen in all its grays, like the library or a cover
     flash, // The same, with the flash that clears any ghost of what was there
     quick, // Following a finger: fast, and only black and white settle cleanly
+    /// A slider following a finger: the fastest there is, and clean only between black
+    /// and white, so its strip is made pure black and white first (by a `quick`).
+    slide,
     clock, // Small text such as the clock, without a flash
     clean, // Settling an area after a drag, its smooth edges back
 };

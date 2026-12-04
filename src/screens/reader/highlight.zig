@@ -5,6 +5,8 @@ const drag = @import("../drag.zig");
 const book_model = @import("../../model/book.zig");
 const draw = @import("../../ui/draw.zig");
 const style = @import("../../ui/style.zig");
+const Page = @import("../../gfx/page.zig").Page;
+const Refresh = @import("../../epd/screen.zig").Refresh;
 const highlights = @import("../../model/highlights.zig");
 const selection = @import("../../ui/selection.zig");
 const app = @import("../../app.zig");
@@ -212,6 +214,7 @@ pub const Selecting = struct {
 };
 
 const SelectionFollow = struct {
+    pub const refresh: Refresh = .quick;
     a: *app.App,
     clean: []const u8,
     words: []const book_model.Word,
@@ -219,14 +222,15 @@ const SelectionFollow = struct {
     head: *u32,
     previous: *selection.Band,
 
-    pub fn moved(f: SelectionFollow, x: i32, y: i32) !?u32 {
+    pub fn moved(f: SelectionFollow, stage: Page, x: i32, y: i32) !?style.Rect {
         assert(f.fixed < f.words.len);
         const next = selection.word_at(f.words, x, y) orelse return null;
         assert(next < f.words.len);
         if (next == f.head.*) return null;
         f.head.* = next;
-        f.previous.* = try paint_selection(f.a, f.clean, f.words, f.fixed, f.head.*, f.previous.*);
-        return f.a.display.screen.next_marker - 1;
+        const old = f.previous.*;
+        f.previous.* = paint_selection(stage, f.clean, f.words, f.fixed, f.head.*, old);
+        return covered(stage, old, f.previous.*);
     }
 };
 
@@ -249,7 +253,10 @@ fn drag_selection(
     @memcpy(sel.clean, a.display.screen.pixels);
     a.display.page(sel.clean).threshold(0, a.display.screen.height); // Pure black and white for A2
     const none = selection.Band{ .top = 0, .height = 0 };
-    sel.previous = try paint_selection(a, sel.clean, words, fixed, sel.head, none);
+    const page = a.display.on_screen();
+    sel.previous = paint_selection(page, sel.clean, words, fixed, sel.head, none);
+    const first = covered(page, none, sel.previous);
+    _ = try a.display.screen.show_region(first.x, first.y, first.w, first.h, .quick);
     const follow = SelectionFollow{
         .a = a,
         .clean = sel.clean,
@@ -270,30 +277,37 @@ fn drag_selection_ended(sel: *Selecting) !?u32 {
     assert(sel.fixed < sel.words.len);
     return sel.head;
 }
-/// Underlines from `first` to `last`, redrawing the band the old and new selections cover.
+/// Underlines from `first` to `last` on `target`, the band the `old` selection and the
+/// new one cover first put back as the page is under any selection (`clean`): the new
+/// band, and what changed (`covered`).
 fn paint_selection(
-    a: *app.App,
+    target: Page,
     clean: []const u8,
     words: []const book_model.Word,
     first: u32,
     last: u32,
     old: selection.Band,
-) !selection.Band {
+) selection.Band {
     assert(first < words.len);
     assert(last < words.len);
+    assert(clean.len == target.buf.len);
     const chosen = words[@min(first, last) .. @max(first, last) + 1];
     const now = selection.band(chosen);
-    const top = if (old.height == 0) now.top else @min(old.top, now.top);
-    const bottom = @min(@max(old.top + old.height, now.top + now.height), a.display.screen.height);
-    assert(top <= bottom);
-    const stride = a.display.screen.stride;
-    const band_start = top * stride;
-    const band_end = bottom * stride;
-    assert(clean.len == a.display.screen.pixels.len);
-    @memcpy(a.display.screen.pixels[band_start..band_end], clean[band_start..band_end]);
-    selection.draw(a.display.on_screen(), chosen);
-    _ = try a.display.screen.show_region(0, top, a.display.screen.width, bottom - top, .quick);
+    const changed = covered(target, old, now);
+    const start = changed.y * target.stride;
+    const end = (changed.y + changed.h) * target.stride;
+    @memcpy(target.buf[start..end], clean[start..end]);
+    selection.draw(target, chosen);
     return now;
+}
+
+/// The rows going from selection band `old` to `now` changes: both bands, across the
+/// page. A first selection has no old band (its height 0).
+fn covered(target: Page, old: selection.Band, now: selection.Band) style.Rect {
+    const top = if (old.height == 0) now.top else @min(old.top, now.top);
+    const bottom = @min(@max(old.top + old.height, now.top + now.height), target.height);
+    assert(top < bottom);
+    return .{ .x = 0, .y = top, .w = target.width, .h = bottom - top };
 }
 
 /// The words a press and hold covered: the one held, and the one it reached.

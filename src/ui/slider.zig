@@ -23,6 +23,37 @@ comptime {
     assert(tick_radius < half_height);
 }
 
+/// How far the knob's drawing reaches from its middle, its white gap round it included.
+pub const knob_reach = knob_outer + knob_gap;
+
+/// What drawing the knob at `to` changes of the slider drawn with it at `from`: the
+/// bar between them, both knobs, and, when either is near its start, the bar's rounded
+/// end, which shows only once the knob leaves room for it (`draw`).
+pub fn changed(s: Slider, from: u32, to: u32) style.Rect {
+    assert(from >= s.left);
+    assert(from <= s.right);
+    assert(to >= s.left);
+    assert(to <= s.right);
+    const low = @min(from, to);
+    const high = @max(from, to);
+    const bar_start = s.left - half_height;
+    // Past this, the bar's start is drawn the same whichever knob is at `low`
+    const end_settled = s.left + knob_reach + 2 * half_height;
+    assert(low >= knob_reach); // The knob is drawn whole on the screen
+    const knob_left = low - knob_reach;
+    // Near its start, the bar's rounded end too, which the knob may not reach over
+    const x = if (low <= end_settled) @min(bar_start, knob_left) else knob_left;
+    const right = high + knob_reach + 1; // The pixel a smooth edge rounds onto
+    const rect: style.Rect = .{
+        .x = x,
+        .y = s.y - knob_reach,
+        .w = right - x,
+        .h = 2 * knob_reach + 1,
+    };
+    assert(rect.x + rect.w <= style.screen_width);
+    return rect;
+}
+
 /// Knob position for `value` out of `max`.
 pub fn knob_at(s: Slider, value: u32, max: u32) u32 {
     assert(s.left < s.right);
@@ -108,4 +139,40 @@ test "small ranges snap to the nearest step" {
     const s = Slider{ .left = 0, .right = 900, .y = 50 };
     try std.testing.expectEqual(@as(u32, 1), value_at(s, 260, 3));
     try std.testing.expectEqual(@as(u32, 2), value_at(s, 500, 3));
+}
+
+test "moving the knob changes nothing outside what `changed` says, at the bar's start too" {
+    const width = style.screen_width;
+    const height = 2 * knob_reach + 2;
+    const left = 2 * knob_reach;
+    const right = width - 2 * knob_reach;
+    const s = Slider{ .left = left, .right = right, .y = knob_reach + 1 };
+    var before_pixels: [width * height]u8 = undefined;
+    var after_pixels: [width * height]u8 = undefined;
+    const w = width; // Short, so each page fits a line
+    const before: Page = .{ .buf = &before_pixels, .width = w, .height = height, .stride = w };
+    const after: Page = .{ .buf = &after_pixels, .width = w, .height = height, .stride = w };
+    const middle = (left + right) / 2;
+    // At the start and leaving it, past its rounded end, mid-bar, back, and at the end
+    const moves = [_][2]u32{
+        .{ left, left + 1 },
+        .{ left + 2, left + knob_reach },
+        .{ left + knob_reach, left + 3 * knob_reach },
+        .{ middle, middle + 2 },
+        .{ right - knob_reach, middle },
+        .{ right - 1, right },
+    };
+    for (moves) |m| {
+        @memset(&before_pixels, 0xff);
+        @memset(&after_pixels, 0xff);
+        draw(before, s, m[0]);
+        draw(after, s, m[1]);
+        const r = changed(s, m[0], m[1]);
+        for (0..height) |y| for (0..width) |x| {
+            const inside = x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h;
+            if (inside) continue;
+            const at = y * width + x;
+            try std.testing.expectEqual(before_pixels[at], after_pixels[at]);
+        };
+    }
 }

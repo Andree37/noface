@@ -71,6 +71,9 @@ const scrub = slider.Slider{
 /// The scrubber takes taps this far above its bar, and all the way below it: a tap
 /// meant for a chapter button that lands a little low must not jump the book.
 const scrub_reach = style.space.wider;
+/// Under the scrubber's label, above its knob: where a following finger's two parts
+/// (`scrub_changed`) meet.
+const label_bottom = scrub.y - slider.knob_reach;
 
 pub const Hit = enum {
     close,
@@ -287,6 +290,36 @@ pub fn draw_scrub(fonts: Fonts, page: Page, at: ?Position, mono: bool) !void {
     const knob = slider.knob_at(scrub, p.index, p.total - 1);
     slider.draw(page, scrub, knob);
     if (mono) page.threshold(scrub_top, screen_height - scrub_top);
+}
+
+/// What following a finger from `from` to `to` changes of the scrubber: its knob, and
+/// its label's words, as two parts apart, each shown on its own.
+pub fn scrub_changed(fonts: Fonts, from: Position, to: Position) !struct {
+    knob: style.Rect,
+    label: style.Rect,
+} {
+    assert(from.total == to.total);
+    const knob_from = slider.knob_at(scrub, from.index, from.total - 1);
+    const knob_to = slider.knob_at(scrub, to.index, to.total - 1);
+    var label_buffers: [2][32]u8 = undefined;
+    const said = [2][]const u8{
+        line_of(&label_buffers[0], "Page {d} of {d}", .{ from.index + 1, from.total }),
+        line_of(&label_buffers[1], "Page {d} of {d}", .{ to.index + 1, to.total }),
+    };
+    const widest = @max(try fonts.small.measure(said[0]), try fonts.small.measure(said[1]));
+    // Its smooth edges, and the pixel either side the centring rounds onto
+    const wide: u32 = @as(u32, @intFromFloat(@ceil(widest))) + 2 * style.border;
+    const label: style.Rect = .{
+        .x = (screen_width - @min(wide, screen_width)) / 2,
+        .y = scrub_top,
+        .w = @min(wide, screen_width),
+        .h = label_bottom - scrub_top,
+    };
+    const knob = slider.changed(scrub, knob_from, knob_to);
+    assert(label.y + label.h <= knob.y); // Apart: each shown on its own at once
+    // The label's lowest letters stay above where the knob's part starts
+    assert(scrub_top + scrub_label_drop + fonts.small.descent <= label_bottom);
+    return .{ .knob = knob, .label = label };
 }
 
 /// What the toolbar shows of the open book.

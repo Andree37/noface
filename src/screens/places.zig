@@ -77,6 +77,8 @@ pub const all = places: {
         .{ .name = "goto.close", .point = goto.place(.close) },
         .{ .name = "goto.prev", .point = goto.place(.prev) },
         .{ .name = "goto.next", .point = goto.place(.next) },
+        .{ .name = "scrub.start", .point = toolbar.scrub_place(0, 1) },
+        .{ .name = "scrub.end", .point = toolbar.scrub_place(1, 1) },
         .{ .name = "key.backspace", .point = keyboard.place(.backspace) },
         .{ .name = "key.space", .point = keyboard.place(.space) },
         .{ .name = "key.search", .point = keyboard.place(.enter) },

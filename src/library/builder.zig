@@ -22,6 +22,7 @@ const state = @import("../sys/state.zig");
 const dir = @import("../sys/dir.zig");
 const epub = @import("../epub/epub.zig");
 const pdf_info = @import("../pdf/info.zig");
+const pdf_cover = @import("../render/cover.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const index = @import("index.zig");
@@ -70,6 +71,9 @@ pub const Places = struct {
     /// build of thousands outlasts its two minutes before noface's loop first turns.
     /// Null in the tests, which leave the watchdog's file alone.
     heartbeat: ?[*:0]const u8,
+    /// The size covers are shown at, at most, in pixels: a PDF's first page is drawn at
+    /// it as its cover. The screen's to say.
+    cover: struct { width: u32, height: u32 },
 };
 
 /// What an index built now would be built from: the device's list's and the series file's
@@ -573,13 +577,13 @@ const About = struct {
 /// What a book noface found says of itself, read from the file by its format.
 fn read_walked(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
     assert(path.len > 0);
-    if (std.ascii.endsWithIgnoreCase(path, ".pdf")) return read_pdf(b, path);
+    if (std.ascii.endsWithIgnoreCase(path, ".pdf")) return read_pdf(b, path, cover_path);
     return read_epub(b, path, cover_path);
 }
 
-/// A PDF's title and author, from its own information; its cover is drawn from its
-/// first page later.
-fn read_pdf(b: *Build, path: [:0]const u8) ?About {
+/// A PDF's title and author, from its own information, and its first page drawn as its
+/// cover the first time.
+fn read_pdf(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
     assert(path.len > 0);
     const data = file.map(path) catch |err| {
         switch (err) {
@@ -591,7 +595,29 @@ fn read_pdf(b: *Build, path: [:0]const u8) ?About {
     defer file.unmap(data);
     const about = pdf_info.about(b.scratch.allocator(), data) orelse return null;
     assert(about.title.len <= pdf_info.text_bytes_max * 4);
-    return .{ .title = about.title, .author = about.author, .series = null, .has_cover = false };
+    const drawn = file.exists(cover_path) or save_pdf_cover(b, data, cover_path);
+    return .{
+        .title = about.title,
+        .author = about.author,
+        .series = null,
+        .has_cover = drawn,
+        .cover_unsaved = !drawn,
+    };
+}
+
+/// Draws the PDF in `data`'s first page as its cover, saved at `cover_path`: whether it
+/// was. Its drawing let go of after, the title and author read before it kept.
+fn save_pdf_cover(b: *Build, data: []const u8, cover_path: [:0]const u8) bool {
+    assert(!file.exists(cover_path));
+    const at = b.scratch.mark();
+    defer b.scratch.rewind(at);
+    const size = b.places.cover;
+    const png = pdf_cover.first_page(b.scratch.allocator(), data, size.width, size.height) orelse
+        return false;
+    assert(png.len > 0);
+    if (file.write_small(cover_path, png)) return true;
+    log("library: a cover not saved\n", .{});
+    return false;
 }
 
 /// What an EPUB says of itself, read from the book, its cover saved the first time.

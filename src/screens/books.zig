@@ -27,6 +27,7 @@ const builder = @import("../library/builder.zig");
 const view = @import("../library/view.zig");
 const library_ui = @import("../ui/library.zig");
 const covers = @import("../ui/covers.zig");
+const style = @import("../ui/style.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const app = @import("../app.zig");
 const setup = @import("../setup.zig");
@@ -548,6 +549,7 @@ fn open_index(sources: Sources, s: *State) void {
         .state_dir = sources.state_dir,
         .dir = s.dir(),
         .heartbeat = sources.heartbeat,
+        .cover = .{ .width = style.cover.hero_width, .height = style.cover.hero_height },
     };
     const items = sources.shared.items;
     const wanted = builder.sources_now(scratch, places);

@@ -164,6 +164,17 @@ pub const Rect = struct {
     w: u32,
     h: u32,
 
+    /// The smallest rectangle holding both.
+    pub fn joined(r: Rect, other: Rect) Rect {
+        assert(r.w > 0);
+        assert(other.w > 0);
+        const left = @min(r.x, other.x);
+        const top = @min(r.y, other.y);
+        const right = @max(r.x + r.w, other.x + other.w);
+        const bottom = @max(r.y + r.h, other.y + other.h);
+        return .{ .x = left, .y = top, .w = right - left, .h = bottom - top };
+    }
+
     /// Whether a touch at (`px`, `py`) falls in it.
     pub fn contains(r: Rect, px: i32, py: i32) bool {
         assert(r.x + r.w <= screen_width);

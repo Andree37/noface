@@ -14,6 +14,11 @@ const sess = @import("session.zig");
 const lock = @import("../lock.zig");
 const screen = @import("../screen.zig");
 const platform = @import("../../platform.zig");
+const os = @import("../../sys/os.zig");
+const Page = @import("../../gfx/page.zig").Page;
+const Refresh = @import("../../epd/screen.zig").Refresh;
+const style = @import("../../ui/style.zig");
+const now_us = os.now_us;
 
 const start_at_boot = platform.start_at_boot;
 const offers = platform.offers;
@@ -104,6 +109,10 @@ pub const Pending = union(enum) {
     const Scrub = struct {
         target: u32,
         page_count: u32,
+        /// Updates sent following the finger, and when the drag began: said in the log
+        /// as it ends, so how closely the knob kept up can be measured on the device.
+        updates: u32 = 0,
+        began_us: u64,
         drag: drag.Drag(ScrubFollow) = undefined,
         ending: ?screen.Ending(void) = null,
     };
@@ -127,19 +136,25 @@ pub const Pending = union(enum) {
 };
 
 const ScrubFollow = struct {
+    pub const refresh: Refresh = .slide;
     a: *app.App,
     page_count: u32,
     target: *u32,
+    updates: *u32,
 
-    pub fn moved(f: ScrubFollow, x: i32, _: i32) !?u32 {
+    pub fn moved(f: ScrubFollow, stage: Page, x: i32, _: i32) !?style.Rect {
         assert(f.target.* < f.page_count);
         const next = toolbar.page_at(x, f.page_count);
         assert(next < f.page_count);
         if (next == f.target.*) return null;
+        const from: toolbar.Position = .{ .index = f.target.*, .total = f.page_count };
+        const to: toolbar.Position = .{ .index = next, .total = f.page_count };
         f.target.* = next;
-        const pixels = f.a.display.on_screen();
-        try toolbar.draw_scrub(f.a.ui, pixels, .{ .index = next, .total = f.page_count }, true);
-        return try show_scrub(f.a);
+        try toolbar.draw_scrub(f.a.ui, stage, to, true);
+        f.updates.* += 1;
+        // Only what changed: the knob's stretch of the bar and the label's words
+        const parts = try toolbar.scrub_changed(f.a.ui, from, to);
+        return parts.knob.joined(parts.label);
     }
 };
 
@@ -147,7 +162,10 @@ const ScrubFollow = struct {
 fn show_scrub(a: *app.App) !u32 {
     assert(toolbar.scrub_top < a.display.screen.height);
     const band = a.display.screen.height - toolbar.scrub_top;
-    return a.display.screen.show_region(0, toolbar.scrub_top, a.display.screen.width, band, .quick);
+    const width = a.display.screen.width;
+    // In pure black and white, with a refresh that leaves no ghost of the grays it takes
+    // away: the quick ones that follow the finger then only move black and white
+    return a.display.screen.show_region(0, toolbar.scrub_top, width, band, .quick);
 }
 
 /// Follows a finger along the page scrubber, then jumps there: the screen to open
@@ -159,13 +177,19 @@ pub fn drag_scrub(p: *Pending, a: *app.App, s: *sess.Session, first_x: i32) !scr
     p.* = .{ .scrub = .{
         .target = toolbar.page_at(first_x, page_count),
         .page_count = page_count,
+        .began_us = now_us(),
     } };
     const scrub = &p.scrub;
     assert(scrub.target < page_count);
     const at: toolbar.Position = .{ .index = scrub.target, .total = page_count };
     try toolbar.draw_scrub(a.ui, a.display.on_screen(), at, true);
     const first = try show_scrub(a);
-    const follow = ScrubFollow{ .a = a, .page_count = page_count, .target = &scrub.target };
+    const follow: ScrubFollow = .{
+        .a = a,
+        .page_count = page_count,
+        .target = &scrub.target,
+        .updates = &scrub.updates,
+    };
     scrub.drag = .{ .a = a, .follow = follow, .marker = first };
     return screen.open(&scrub.drag, &scrub.ending);
 }
@@ -195,19 +219,19 @@ fn row_value_set(a: *app.App, row: aa.Row, value: u32) void {
 }
 
 const SettingFollow = struct {
+    pub const refresh: Refresh = .slide;
     a: *app.App,
     row: aa.Row,
     value: *u32,
 
-    pub fn moved(f: SettingFollow, x: i32, _: i32) !?u32 {
+    pub fn moved(f: SettingFollow, stage: Page, x: i32, _: i32) !?style.Rect {
         assert(f.value.* < f.row.steps);
         const next = aa.step_at(f.row, x);
         assert(next < f.row.steps);
         if (next == f.value.*) return null;
         f.value.* = next;
-        try aa.draw_row(f.a.ui, f.a.display.on_screen(), f.row, next, true);
-        const width = f.a.display.screen.width;
-        return try f.a.display.screen.show_region(0, f.row.top, width, aa.row_height, .quick);
+        try aa.draw_row(f.a.ui, stage, f.row, next, true);
+        return .{ .x = 0, .y = f.row.top, .w = stage.width, .h = aa.row_height };
     }
 };
 
@@ -224,6 +248,7 @@ fn drag_setting(p: *Pending, a: *app.App, row: aa.Row, first_x: i32) !screen.Fra
     assert(setting.value < row.steps);
     try aa.draw_row(a.ui, a.display.on_screen(), row, setting.value, true);
     const eink = a.display.screen;
+    // In pure black and white first, as the scrubber's (`show_scrub`)
     const first = try eink.show_region(0, row.top, eink.width, aa.row_height, .quick);
     const follow = SettingFollow{ .a = a, .row = row, .value = &setting.value };
     setting.drag = .{ .a = a, .follow = follow, .marker = first };
@@ -380,6 +405,8 @@ pub fn resumed(
             // A drag cut short (the device locking, noface leaving) was never let go
             // of: the page stays, and so does the place saved on the way out
             const lifted = try drag.ended(&scrub.drag, scrub.ending.?);
+            const ms = (now_us() - scrub.began_us) / std.time.us_per_ms;
+            std.debug.print("scrub: {d} updates in {d} ms\n", .{ scrub.updates, ms });
             if (lifted) s.set_page(scrub.target, .jump);
             assert(scrub.target < s.pages.len); // The pages it was dragged over, unchanged
             try draw_toolbar(a, s, book, .{ .sheet_open = sheet_open, .whole_page = true });

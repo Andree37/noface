@@ -74,8 +74,11 @@ const still_ms = 400;
 const wait_ms_max = 10_000;
 /// The log written since a touch that's searched, at most: far more than one step logs.
 const log_read_max = 256 << 10;
-/// Steps in a drag: enough for noface to see a swipe's path, as a finger makes it.
-const drag_steps = 20;
+/// A drag's moves come this often, as a touch panel reports a moving finger, about: so
+/// a slider is followed at a finger's pace, never held back by the script's.
+const drag_move_ms = 10;
+/// Moves in a drag, at the fewest: enough for noface to see a quick swipe's path.
+const drag_steps_min = 20;
 const lipc_set: [*:0]const u8 = "/usr/bin/lipc-set-prop";
 
 comptime {
@@ -300,6 +303,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 const suite = [_]Script{
     .{ .name = "library", .text = @embedFile("e2e/library.e2e"), .shelf = .books },
     .{ .name = "reader", .text = @embedFile("e2e/reader.e2e"), .shelf = .books },
+    .{ .name = "scrub", .text = @embedFile("e2e/scrub.e2e"), .shelf = .books },
     .{ .name = "running", .text = @embedFile("e2e/running.e2e"), .shelf = .books },
     .{ .name = "speed", .text = @embedFile("e2e/speed.e2e"), .shelf = .books },
     .{ .name = "sheets", .text = @embedFile("e2e/sheets.e2e"), .shelf = .books },
@@ -822,8 +826,8 @@ fn touch(run: *Run, t: Touch) Failure!void {
     run.lifted();
 }
 
-/// A finger moved in `drag_steps` even steps over `total_ms`, held still at `from` for
-/// `hold_ms` first.
+/// A finger moved in even steps, one each `drag_move_ms`, over `total_ms`, held still
+/// at `from` for `hold_ms` first.
 fn drag(run: *Run, from: Point, to: Point, total_ms: u32, hold_ms: u32) Failure!void {
     assert(!run.panel.finger_down);
     try run.panel.down(from.x, from.y);
@@ -832,11 +836,13 @@ fn drag(run: *Run, from: Point, to: Point, total_ms: u32, hold_ms: u32) Failure!
     sleep_ms(hold_ms);
     var x = from.x;
     var y = from.y;
-    for (1..drag_steps + 1) |index| {
-        sleep_ms(total_ms / drag_steps);
+    const steps: u32 = @max(drag_steps_min, total_ms / drag_move_ms);
+    const each: i32 = @intCast(steps);
+    for (1..steps + 1) |index| {
+        sleep_ms(total_ms / steps);
         const i: i32 = @intCast(index);
-        x = from.x + @divTrunc((to.x - from.x) * i, drag_steps);
-        y = from.y + @divTrunc((to.y - from.y) * i, drag_steps);
+        x = from.x + @divTrunc((to.x - from.x) * i, each);
+        y = from.y + @divTrunc((to.y - from.y) * i, each);
         try run.panel.move(x, y);
     }
     // The last step lands where the drag ends

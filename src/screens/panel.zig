@@ -1,6 +1,9 @@
 //! The quick panel: light, warmth, and what the device family offers of airplane mode,
 //! Bluetooth, sync and the warmth's schedule, over a book or the library.
 const std = @import("std");
+const style = @import("../ui/style.zig");
+const Page = @import("../gfx/page.zig").Page;
+const Refresh = @import("../epd/screen.zig").Refresh;
 const assert = std.debug.assert;
 const drag = @import("drag.zig");
 const menu = @import("../ui/menu.zig");
@@ -109,34 +112,32 @@ const SliderDrag = struct {
 };
 
 const SliderFollow = struct {
+    pub const refresh: Refresh = .slide;
     a: *app.App,
     row: menu.Row,
     knob: *u32,
     path: *[2]u32,
 
-    pub fn moved(f: SliderFollow, x: i32, _: i32) !?u32 {
+    pub fn moved(f: SliderFollow, stage: Page, x: i32, _: i32) !?style.Rect {
         assert(f.path[0] <= f.path[1]);
         const knob = menu.knob_under(x);
         if (knob == f.knob.*) return null;
         const level = menu.level_at(f.row, x);
         assert(level <= f.row.max);
-        const page = f.a.display.on_screen();
-        try menu.draw_slider_at(f.a.ui, page, f.row, level, knob, true);
+        try menu.draw_slider_at(f.a.ui, stage, f.row, level, knob, true);
         const span = menu.knob_span(f.knob.*, knob);
         f.knob.* = knob;
         f.path.* = .{ @min(f.path[0], knob), @max(f.path[1], knob) };
         assert(f.path[0] <= knob);
         assert(knob <= f.path[1]);
-        const top = menu.band_top(f.row);
-        const marker = try f.a.display.screen.show_region(
-            span.left,
-            top,
-            span.width,
-            menu.band_height,
-            .quick,
-        );
         if (level != row_value(f.a, f.row)) set_row_value(f.a, f.row, level);
-        return marker;
+        const changed: style.Rect = .{
+            .x = span.left,
+            .y = menu.band_top(f.row),
+            .w = span.width,
+            .h = menu.band_height,
+        };
+        return changed;
     }
 };
 
@@ -148,22 +149,28 @@ fn drag_row(a: *app.App, sd: *SliderDrag, row: menu.Row, first_x: i32) !screen.F
     sd.knob = menu.knob_at(row, row_value(a, row));
     sd.path = .{ sd.knob, sd.knob };
     const follow = SliderFollow{ .a = a, .row = row, .knob = &sd.knob, .path = &sd.path };
-    const first = try follow.moved(first_x, 0);
+    // Its whole strip in pure black and white first, where it landed, with a refresh
+    // that leaves no ghost of the grays it takes away: the quick ones that follow the
+    // finger then only ever move black and white, which they do cleanly
+    const page = a.display.on_screen();
+    try menu.draw_slider(a.ui, page, row, row_value(a, row), true);
+    _ = try follow.moved(page, first_x, 0);
+    const top = menu.band_top(row);
+    const first = try a.display.screen.show_region(0, top, page.width, menu.band_height, .quick);
     sd.drag = .{ .a = a, .follow = follow, .marker = first };
     assert(sd.path[0] <= sd.path[1]);
     return screen.open(&sd.drag, &sd.ending);
 }
 
-/// The finger lifted from a slider (or the device locked): settles the stretch the
-/// knob crossed back to smooth edges.
+/// The finger lifted from a slider (or the device locked): settles its strip back to
+/// smooth edges.
 fn slider_ended(a: *app.App, sd: *SliderDrag) !void {
     assert(sd.ending != null); // Called once the drag has ended
     _ = try drag.ended(&sd.drag, sd.ending.?);
     const row = sd.row;
     assert(sd.path[0] <= sd.path[1]);
     try menu.draw_slider(a.ui, a.display.on_screen(), row, row_value(a, row), false);
-    const crossed = menu.knob_span(sd.path[0], sd.path[1]);
-    try a.display.clean_rect(crossed.left, menu.band_top(row), crossed.width, menu.band_height);
+    try a.display.clean_band(menu.band_top(row), menu.band_height);
 }
 
 /// What a tap on the panel did: nothing (it wasn't on a control), ran a control, or

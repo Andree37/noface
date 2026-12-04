@@ -28,17 +28,24 @@ const How = struct { waveform: Waveform, mode: UpdateMode };
 /// The waveform and mode for refresh `r`: MediaTek's table, on the Paperwhite 12.
 fn on_this_panel(r: Refresh) How {
     const how: How = switch (r) {
-        .page, .clean => .{ .waveform = .reagl, .mode = .partial },
+        .page => .{ .waveform = .reagl, .mode = .partial },
+        // From black and white back to grays: GC16 settles them without a flash
+        .clean => .{ .waveform = .gc16, .mode = .partial },
         .screen => .{ .waveform = .gc16, .mode = .partial },
         .flash => .{ .waveform = .gc16, .mode = .full },
         // DU is a little slower than A2 but leaves no ghost of where things were
         .quick => .{ .waveform = .du, .mode = .partial },
+        // A2, about half again DU's updates a second, for a slider: clean only between
+        // black and white, which its strip is made first, A2 leaving any gray it meets
+        .slide => .{ .waveform = .a2, .mode = .partial },
         .clock => .{ .waveform = .gl16, .mode = .partial },
     };
     // Only a flash is asked to flash: every other refresh must not
     assert((how.mode == .full) == (r == .flash));
-    // Following a finger needs the fastest waveform there is that leaves no ghost
+    // Following a finger needs the fastest waveform that leaves no ghost; a slider, the
+    // fastest there is
     if (r == .quick) assert(how.waveform == .du);
+    if (r == .slide) assert(how.waveform == .a2);
     return how;
 }
 

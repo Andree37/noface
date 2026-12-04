@@ -1,0 +1,20 @@
+# The page scrubber followed end to end on the test book: how many updates the knob
+# got and how long they took, said in the log as the finger lifts.
+
+tap library.hero
+log screen: Reader opened
+drawn 600
+still
+
+tap page.top
+drawn 200
+still
+drag scrub.start scrub.end 2000
+log scrub:
+still
+drag scrub.end scrub.start 2000
+log scrub:
+still
+tap toolbar.close
+drawn 200
+still

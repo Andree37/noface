@@ -31,6 +31,8 @@
 //!   panels  Each panel driver: how a refresh is sent to it. Reached, like a family's
 //!           folder, only through platform.zig. Imports panels, epd, sys and model.
 //!   epub    The open EPUB format, read into our model. Imports epub and model.
+//!   pdf     PDF documents: their objects, streams and pages, read into our model.
+//!           Imports pdf and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
 //!           read back in memory of a fixed size. Imports library, sys, model and epub.
 //!   testing What only the tests use: each family's fake device, in testing/<family>/,
@@ -99,6 +101,7 @@ const fixed_rules = [_]Rule{
     .{ .folder = "epd", .allowed = &.{ "epd", "sys", "model" } },
     .{ .folder = "panels", .allowed = &.{ "panels", "epd", "sys", "model" } },
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
+    .{ .folder = "pdf", .allowed = &.{ "pdf", "model" } },
     .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub" } },
     .{ .folder = "testing", .allowed = &.{ "testing", "sys", "model" } },
     .{ .folder = "screens", .allowed = &(.{"screens"} ++ app_parts) },
@@ -122,6 +125,7 @@ const app_parts = .{
     "epd",
     "platform",
     "epub",
+    "pdf",
     "library",
     "launcher",
 };

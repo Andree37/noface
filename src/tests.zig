@@ -17,6 +17,15 @@ test {
     _ = @import("epub/picture.zig");
     _ = @import("epub/xml.zig");
     _ = @import("epub/zip.zig");
+    _ = @import("pdf/content.zig");
+    _ = @import("pdf/crypt.zig");
+    _ = @import("pdf/document.zig");
+    _ = @import("pdf/filters.zig");
+    _ = @import("pdf/lexer.zig");
+    _ = @import("pdf/object.zig");
+    _ = @import("pdf/text.zig");
+    _ = @import("pdf/text_font.zig");
+    _ = @import("pdf/xref.zig");
     _ = @import("screens/reader/page_number.zig");
     _ = @import("ui/card.zig");
     _ = @import("ui/covers.zig");

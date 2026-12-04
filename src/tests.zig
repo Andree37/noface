@@ -25,7 +25,16 @@ test {
     _ = @import("pdf/object.zig");
     _ = @import("pdf/text.zig");
     _ = @import("pdf/text_font.zig");
+    _ = @import("pdf/text_state.zig");
     _ = @import("pdf/xref.zig");
+    _ = @import("render/cff_charset.zig");
+    _ = @import("render/color.zig");
+    _ = @import("render/glyphs.zig");
+    _ = @import("render/page.zig");
+    _ = @import("render/path.zig");
+    _ = @import("render/picture.zig");
+    _ = @import("render/raster.zig");
+    _ = @import("render/text_draw.zig");
     _ = @import("screens/reader/page_number.zig");
     _ = @import("ui/card.zig");
     _ = @import("ui/covers.zig");

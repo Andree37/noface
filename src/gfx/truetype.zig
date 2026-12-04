@@ -186,6 +186,52 @@ pub fn init(data: []const u8) ?Info {
     return info;
 }
 
+/// A font as a PDF embeds it: often a subset with no Unicode map and no metrics, so only
+/// its outlines and `head` are needed. Its maps, if any, are found by `find_map`. Null
+/// for one without outlines. The book and screen fonts are read by `init`, unchanged.
+// Assertions: it reads a font, outside data: what it can't use gives null.
+pub fn init_embedded(data: []const u8) ?Info {
+    if (data.len > std.math.maxInt(u32)) return null;
+    const start = first_font_offset(data) orelse return null;
+    const head = find_table(data, start, "head") orelse return null;
+    const maxp = find_table(data, start, "maxp");
+    const cmap = find_table(data, start, "cmap");
+    return .{
+        .data = data,
+        .start = start,
+        .glyph_count = if (maxp) |table| ushort(data, @as(i64, table) + 4) else 0xffff,
+        .head = head,
+        .hhea = find_table(data, start, "hhea") orelse 0,
+        .hmtx = find_table(data, start, "hmtx") orelse 0,
+        .kern = null,
+        .gpos = null,
+        .index_map = if (cmap) |c| find_index_map(data, c) else 0,
+        .outlines = find_outlines(data, start, head) orelse return null,
+    };
+}
+
+/// The character map for `platform` and `encoding` (3 0 a symbol font's, 1 0 Mac Roman,
+/// 3 1 Unicode), as an offset for `glyph_index_in`; null when the font has none.
+pub fn find_map(info: *const Info, platform: u16, encoding: u16) ?u32 {
+    const cmap = find_table(info.data, info.start, "cmap") orelse return null;
+    const tables = ushort(info.data, @as(i64, cmap) + 2);
+    for (0..tables) |i| {
+        const record = @as(i64, cmap) + 4 + 8 * @as(i64, @intCast(i));
+        if (ushort(info.data, record) != platform) continue;
+        if (ushort(info.data, record + 2) != encoding) continue;
+        const map = cmap +% ulong(info.data, record + 4);
+        return if (map == 0) null else map;
+    }
+    return null;
+}
+
+/// How many font units make an em: what a glyph's outline is scaled by.
+pub fn units_per_em(info: *const Info) u16 {
+    assert(info.head != 0);
+    const units = ushort(info.data, @as(i64, info.head) + 18);
+    return if (units == 0) 1000 else units;
+}
+
 /// The font's outlines: TrueType's when it has a glyf table, else CFF's. Null for a
 /// font with neither, or with glyf but no loca to find its glyphs by.
 // Assertions: it reads a font, outside data: what it can't use gives null.
@@ -221,8 +267,16 @@ fn find_index_map(data: []const u8, cmap: u32) u32 {
 pub fn glyph_index(info: *const Info, code_point: u32) u32 {
     assert(code_point <= unicode.code_point_max);
     assert(info.index_map != 0);
+    return glyph_index_in(info, info.index_map, code_point);
+}
+
+/// The glyph for `code_point` in the map at `map_at` (`find_map`, or the font's own),
+/// 0 for none: a code, for a map that isn't Unicode's.
+pub fn glyph_index_in(info: *const Info, map_at: u32, code_point: u32) u32 {
+    assert(map_at != 0);
+    if (code_point > unicode.code_point_max) return 0;
     const data = info.data;
-    const map: i64 = info.index_map;
+    const map: i64 = map_at;
     const format = ushort(data, map);
     switch (format) {
         0 => {
@@ -592,7 +646,7 @@ fn glyph_box(info: *const Info, glyph: u32) GlyphBox {
 
 /// A glyph's outline, allocated from `alloc` (the caller frees it). Empty for a glyph
 /// with none, or a damaged one.
-fn glyph_shape(info: *const Info, alloc: std.mem.Allocator, glyph: u32) Error![]Vertex {
+pub fn glyph_shape(info: *const Info, alloc: std.mem.Allocator, glyph: u32) Error![]Vertex {
     switch (info.outlines) {
         .cff => |*font| {
             var counting: cff.Context = .{ .out = .{ .bounds = null } };

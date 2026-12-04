@@ -159,20 +159,29 @@ pub const Document = struct {
     /// codec's bytes are left for the picture decoders, as `undecoded` says.
     pub fn decoded(doc: *Document, s: xref.Stream, size_max: u32) Error!Decoded {
         assert(size_max > 0);
-        const chain = try doc.filter_chain(s.dict);
+        assert(doc.data.len <= lexer.file_size_max);
         var bytes: []const u8 = s.data;
         if (doc.crypt) |*h| {
             if (encrypted_stream(s.dict, h.encrypt_metadata)) {
                 bytes = try h.decrypt(doc.alloc, bytes, s.num, s.gen, false);
             }
         }
+        return doc.unfiltered(s.dict, bytes, size_max);
+    }
+
+    /// `bytes` with the filters `dict` names undone, as `decoded` does after decrypting:
+    /// for data already decrypted, an inline picture's in a content stream.
+    pub fn unfiltered(doc: *Document, dict: Dict, data: []const u8, size_max: u32) Error!Decoded {
+        assert(size_max > 0);
+        const chain = try doc.filter_chain(dict);
+        var bytes: []const u8 = data;
         for (chain.filters[0..chain.count], 0..) |f, i| {
             if (f.is_picture()) {
                 return .{ .bytes = bytes, .undecoded = f, .params = chain.params[i] };
             }
             bytes = try filters.decode(doc.alloc, bytes, f, chain.params[i], size_max);
         }
-        assert(bytes.len <= @max(size_max, s.data.len));
+        assert(bytes.len <= @max(size_max, data.len));
         return .{ .bytes = bytes, .undecoded = null, .params = .{} };
     }
 
@@ -180,8 +189,8 @@ pub const Document = struct {
     fn filter_chain(doc: *Document, d: Dict) Error!Chain {
         var chain: Chain = .{};
         assert(chain.count == 0);
-        const f = try doc.deref(d.get("Filter") orelse return chain);
-        const p = try doc.deref(d.get("DecodeParms") orelse .null);
+        const f = try doc.deref(d.get("Filter") orelse d.get("F") orelse return chain);
+        const p = try doc.deref(d.get("DecodeParms") orelse d.get("DP") orelse .null);
         const names: []const Object = switch (f) {
             .name => &.{f},
             .array => |a| a,

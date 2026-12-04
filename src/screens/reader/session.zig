@@ -523,9 +523,9 @@ pub const Session = struct {
         layout.hyphenator = s.hyphenator;
         layout.stop = s.page_end(index);
         if (s.fixed) |v| {
-            hits.clear(); // Its words found by their boxes once highlights come to PDFs
             const above_footer = a.display.screen.height - footer_height_px;
-            try v.draw(a, s.pages[index].para, page, above_footer);
+            const para = s.pages[index].para;
+            try v.draw(a, para, page, above_footer, hits, layout.marks, layout.underline);
         } else {
             _ = try text.render_page(a.body, page, s.paragraphs, s.pages[index], &layout, hits);
         }

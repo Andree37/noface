@@ -13,6 +13,10 @@ const forward = taps.forward;
 const tap_in = taps.tap_in;
 const tap_on = taps.tap_on;
 const typed = taps.typed;
+const word_held = harness.word_held;
+const lift = taps.lift;
+const highlight_button = taps.highlight_button;
+const away_from_word = taps.away_from_word;
 const wait = taps.wait;
 
 /// The test PDF, as the scenarios name its file.
@@ -50,6 +54,21 @@ pub const all = [_]Scenario{
                 try expect(turned.saved.para == 2, "two turns didn't reach its third page");
                 const changed = turned.screen_hash != opened.screen_hash;
                 try expect(changed, "the page drawn didn't change");
+            }
+        }.run,
+    },
+    .{
+        .name = "a word held on a PDF's page is looked up, and highlighted by its button",
+        .run = struct {
+            fn run() !void {
+                var world = pdf_world;
+                world.dictionary = true;
+                const a_word = try word_held(world, &.{wait(500)});
+                const r = try play_on(world, &.{
+                    wait(500), a_word, lift, highlight_button, away_from_word,
+                });
+                try expect(r.looked_up, "the dictionary wasn't opened");
+                try expect(r.highlights == 1, "the word wasn't highlighted");
             }
         }.run,
     },

@@ -485,5 +485,19 @@ test "the page holding a place is the one a walk over every page finds" {
 /// A word as laid out on a page: where it is on screen and where it came from.
 pub const Word = struct { x: i32, y: i32, w: i32, h: i32, para: u32, start: u32, end: u32 };
 
+/// Numbers `paragraphs`' characters the way Kindle books are, so highlights and
+/// bookmarks work the same way in every format. From 1, as noface always has, so the
+/// IDs and places saved with books before stay where they were.
+pub fn number_positions(paragraphs: []Paragraph) void {
+    assert(paragraphs.len > 0);
+    var position: u32 = 1;
+    for (paragraphs) |*paragraph| {
+        paragraph.position = position;
+        position += char_offset(paragraph.text, @intCast(paragraph.text.len)) + 1;
+    }
+    assert(paragraphs[0].position.? == 1);
+    assert(paragraphs[paragraphs.len - 1].position.? < position);
+}
+
 /// Part of a paragraph with a highlight on it.
 pub const Mark = struct { para: u32, start: u32, end: u32 };

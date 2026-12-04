@@ -297,6 +297,9 @@
 ## a PDF opens at its first page, drawn, and its pages turn, the place kept
 -- run
 -- run
+## a word held on a PDF's page is looked up, and highlighted by its button
+-- run
+-- run
 ## the library lists a PDF by the title it gives itself, and opens it
 -- run
 ## a book opens and keeps its own place where the device keeps none

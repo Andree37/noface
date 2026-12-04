@@ -175,11 +175,13 @@ comptime {
     const text = text_settings_button.act.tap;
     assert(toolbar.hit(text.x, text.y, null) == .text);
     const tab = themes_tab.act.tap;
-    assert(std.meta.eql(aa.hit(offers, .themes, .{}, tab.x, tab.y), aa.Hit{ .tab = .themes }));
+    const on_tab = aa.hit(offers, .themes, .{}, tab.x, tab.y, false);
+    assert(std.meta.eql(on_tab, aa.Hit{ .tab = .themes }));
     const font = font_tab.act.tap;
-    assert(std.meta.eql(aa.hit(offers, .themes, .{}, font.x, font.y), aa.Hit{ .tab = .font }));
+    const on_font = aa.hit(offers, .themes, .{}, font.x, font.y, false);
+    assert(std.meta.eql(on_font, aa.Hit{ .tab = .font }));
     const run = running_button.act.tap;
-    assert(aa.hit(offers, .themes, .{}, run.x, run.y) == .running);
+    assert(aa.hit(offers, .themes, .{}, run.x, run.y, false) == .running);
     // While running, taps in the top band pause, as `forward` and `back` turn
     assert(pause_tap.act.tap.y < run_mode.pause_band_px);
     assert(forward.act.tap.y >= run_mode.pause_band_px);

@@ -53,6 +53,7 @@ pub fn parse_locked(
         p.* = .{ .text = try page_text(alloc, &doc, &work, @intCast(i)), .page_start = true };
     }
     assert(paragraphs.len == doc.pages.len);
+    book.number_positions(paragraphs); // For highlights and bookmarks, as any book's
     return .{
         .paragraphs = paragraphs,
         .sections = @intCast(paragraphs.len),
@@ -81,6 +82,7 @@ test "a PDF is a book of a paragraph a page, each page's text" {
     try std.testing.expect(b.fixed_layout);
     try std.testing.expectEqual(@as(usize, 1), b.paragraphs.len);
     try std.testing.expect(b.paragraphs[0].page_start);
+    try std.testing.expectEqual(@as(?u32, 1), b.paragraphs[0].position);
     try std.testing.expect(std.mem.indexOf(u8, b.paragraphs[0].text, "noface") != null);
     try std.testing.expect(region.empty());
 }

@@ -591,7 +591,7 @@ pub fn place(comptime offers: Offers, tab: Tab, h: Hit) style.Point {
         // Placed by tests of their own, where they're laid out for typefaces and sizes
         .none, .family, .more_families, .text_size, .spacing, .margins => unreachable,
     };
-    assert(std.meta.eql(hit(offers, tab, .{}, point.x, point.y), h));
+    assert(std.meta.eql(hit(offers, tab, .{}, point.x, point.y, false), h));
     return point;
 }
 
@@ -603,7 +603,9 @@ pub const Grid = struct {
 };
 
 /// What a tap at `x`, `y` on tab `tab` is on, as a family with `offers` shows the sheet.
-pub fn hit(comptime offers: Offers, tab: Tab, grid: Grid, x: i32, y: i32) Hit {
+/// A book laid out by its file (`fixed`) has nothing to tap on the tabs its file keeps.
+pub fn hit(comptime offers: Offers, tab: Tab, grid: Grid, x: i32, y: i32, fixed: bool) Hit {
+    if (y >= top + tabs_height and kept_by_file(tab, fixed)) return .none;
     if (control_hit(tab, grid, x, y)) |h| return h;
     for (switches, 0..) |sw, i| {
         if (sw.tab != tab or !switch_shown(offers, @intCast(i))) continue;
@@ -905,7 +907,17 @@ fn draw_family(
     }
 }
 
-/// The sheet open on tab `tab`, as a family with `offers` shows it.
+/// Whether tab `tab` sets what a book laid out by its file (`fixed`, a PDF) keeps
+/// itself: its typefaces and its layout.
+pub fn kept_by_file(tab: Tab, fixed: bool) bool {
+    return fixed and (tab == .font or tab == .layout);
+}
+
+/// What a tab the file keeps says, in place of its controls.
+pub const kept_note = "A PDF keeps its own fonts and layout.";
+
+/// The sheet open on tab `tab`, as a family with `offers` shows it; for a book laid out
+/// by its file (`fixed`), the tabs its file keeps say so instead.
 pub fn render(
     comptime offers: Offers,
     fonts: Fonts,
@@ -913,12 +925,18 @@ pub fn render(
     tab: Tab,
     chosen: settings_model.Settings,
     running: bool,
+    fixed: bool,
 ) !void {
     const height = height_for(tab);
     assert(height > top);
     page.fill_rect(0, top, page.width, height - top, style.white);
     page.fill_rect(0, height - sheet_edge, page.width, sheet_edge, style.black);
     try draw_tabs(fonts, page, tab);
+    if (kept_by_file(tab, fixed)) {
+        const baseline = fonts.small.centred_on(@intCast(content_top + toggle.middle_drop));
+        try fonts.small.draw(page, margin, baseline, kept_note);
+        return;
+    }
     switch (tab) {
         .themes => {
             try draw_themes(fonts, page, chosen);
@@ -969,7 +987,7 @@ test "with the reader's own typefaces, three to a row" {
         const column = family_place(families, cell % family_columns_with_own);
         const row = family_place(families, cell - cell % family_columns_with_own);
         const want: Hit = if (shown) .{ .family = cell } else .none;
-        try std.testing.expectEqual(want, hit(every, .font, grid, column.x, row.y));
+        try std.testing.expectEqual(want, hit(every, .font, grid, column.x, row.y, false));
     }
     // The fourth cell starts the second row, under the first
     const first = family_place(families, 0);
@@ -987,10 +1005,10 @@ test "with more typefaces than cells, the last cell turns the page, round to the
     const per_page: u32 = family_cells_max - 1;
     comptime assert(settings_model.builtin_families.len + test_own_names.len > 2 * per_page);
     const last = family_place(families, per_page);
-    try std.testing.expectEqual(Hit.more_families, hit(every, .font, grid, last.x, last.y));
+    try std.testing.expectEqual(Hit.more_families, hit(every, .font, grid, last.x, last.y, false));
     const before = family_place(families, per_page - 1);
     const before_hit: Hit = .{ .family = per_page - 1 };
-    try std.testing.expectEqual(before_hit, hit(every, .font, grid, before.x, before.y));
+    try std.testing.expectEqual(before_hit, hit(every, .font, grid, before.x, before.y, false));
     try std.testing.expectEqual(per_page, families_per_page(families));
     // Each page in turn, then round to the first
     var first: u32 = 0;
@@ -1004,7 +1022,7 @@ test "with more typefaces than cells, the last cell turns the page, round to the
     const on_second: Grid = .{ .families = families, .first = per_page };
     const second = family_place(families, 1);
     const want: Hit = .{ .family = per_page + 1 };
-    try std.testing.expectEqual(want, hit(every, .font, on_second, second.x, second.y));
+    try std.testing.expectEqual(want, hit(every, .font, on_second, second.x, second.y, false));
 }
 
 test "a cell the last page leaves empty is no typeface" {
@@ -1019,20 +1037,20 @@ test "a cell the last page leaves empty is no typeface" {
     const last_page: Grid = .{ .families = families, .first = per_page };
     const shown = family_place(families, 1);
     const want: Hit = .{ .family = per_page + 1 };
-    try std.testing.expectEqual(want, hit(every, .font, last_page, shown.x, shown.y));
+    try std.testing.expectEqual(want, hit(every, .font, last_page, shown.x, shown.y, false));
     const empty = family_place(families, 2);
-    try std.testing.expectEqual(Hit.none, hit(every, .font, last_page, empty.x, empty.y));
+    try std.testing.expectEqual(Hit.none, hit(every, .font, last_page, empty.x, empty.y, false));
 }
 
 test "the tabs' and the Running button's places are taps on them" {
     for (std.enums.values(Tab)) |open| {
         for (std.enums.values(Tab)) |t| {
             const p = place(every, open, .{ .tab = t });
-            try std.testing.expectEqual(Hit{ .tab = t }, hit(every, open, .{}, p.x, p.y));
+            try std.testing.expectEqual(Hit{ .tab = t }, hit(every, open, .{}, p.x, p.y, false));
         }
     }
     const run = place(every, .themes, .running);
-    try std.testing.expectEqual(Hit.running, hit(every, .themes, .{}, run.x, run.y));
+    try std.testing.expectEqual(Hit.running, hit(every, .themes, .{}, run.x, run.y, false));
 }
 
 test "tabs split the top row evenly" {
@@ -1042,7 +1060,7 @@ test "tabs split the top row evenly" {
     const y = top + tabs_height / 2;
     for (std.enums.values(Tab), 0..) |t, i| {
         const x: i32 = @intCast(i * cell + cell / 2);
-        try std.testing.expectEqual(Hit{ .tab = t }, hit(every, .font, grid, x, y));
+        try std.testing.expectEqual(Hit{ .tab = t }, hit(every, .font, grid, x, y, false));
     }
 }
 
@@ -1052,35 +1070,36 @@ test "each tab maps its own controls" {
     for (0..themes.len) |i| {
         const x: i32 = @intCast(margin + i * (theme_width + theme_gap) + theme_width / 2);
         const y = theme_top + theme_height / 2;
-        try std.testing.expectEqual(Hit{ .theme = @intCast(i) }, hit(every, .themes, grid, x, y));
+        const on_theme = hit(every, .themes, grid, x, y, false);
+        try std.testing.expectEqual(Hit{ .theme = @intCast(i) }, on_theme);
     }
     for (0..settings_model.builtin_families.len) |cell| {
         const at = family_place(families, @intCast(cell));
         try std.testing.expectEqual(
             Hit{ .family = @intCast(cell) },
-            hit(every, .font, grid, at.x, at.y),
+            hit(every, .font, grid, at.x, at.y, false),
         );
     }
     try std.testing.expectEqual(
         Hit.text_size,
-        hit(every, .font, grid, test_x, row_middle(size_row)),
+        hit(every, .font, grid, test_x, row_middle(size_row), false),
     );
     try std.testing.expectEqual(
         Hit.spacing,
-        hit(every, .layout, grid, test_x, row_middle(spacing_row)),
+        hit(every, .layout, grid, test_x, row_middle(spacing_row), false),
     );
     try std.testing.expectEqual(
         Hit.margins,
-        hit(every, .layout, grid, test_x, row_middle(margin_row)),
+        hit(every, .layout, grid, test_x, row_middle(margin_row), false),
     );
     // Every switch answers on its own tab, where it's drawn
     for (switches, 0..) |sw, i| {
         const y = test_switch_middle(@intCast(i));
         const want: Hit = .{ .toggle = @intCast(i) };
-        try std.testing.expectEqual(want, hit(every, sw.tab, grid, test_x, y));
+        try std.testing.expectEqual(want, hit(every, sw.tab, grid, test_x, y, false));
     }
     const running_y = running_top + running_height / 2;
-    try std.testing.expectEqual(Hit.running, hit(every, .themes, grid, test_x, running_y));
+    try std.testing.expectEqual(Hit.running, hit(every, .themes, grid, test_x, running_y, false));
 }
 
 test "the sheet stays inside itself" {
@@ -1107,7 +1126,7 @@ test "a switch for a feature not offered isn't shown, and the one under it moves
     try std.testing.expect(switch_shown(none, picture));
     try std.testing.expectEqual(switch_top(every, start), switch_top(none, picture));
     const y = test_switch_middle(start);
-    try std.testing.expectEqual(Hit{ .toggle = picture }, hit(none, .more, .{}, test_x, y));
+    try std.testing.expectEqual(Hit{ .toggle = picture }, hit(none, .more, .{}, test_x, y, false));
 }
 
 test "switches and fonts take a fingertip of height" {
@@ -1119,17 +1138,19 @@ test "switches and fonts take a fingertip of height" {
     const reach: i32 = toggle_reach;
     // The first switch on Font reaches up to the typefaces' grid, its gap's worth
     const up_to_grid = bold_top - family_gap;
-    try std.testing.expectEqual(Hit{ .toggle = bold }, hit(every, .font, grid, test_x, up_to_grid));
+    const up = hit(every, .font, grid, test_x, up_to_grid, false);
+    try std.testing.expectEqual(Hit{ .toggle = bold }, up);
     const bold_foot = bold_top + toggle_height + reach - 1;
-    try std.testing.expectEqual(Hit{ .toggle = bold }, hit(every, .font, grid, test_x, bold_foot));
+    const foot = hit(every, .font, grid, test_x, bold_foot, false);
+    try std.testing.expectEqual(Hit{ .toggle = bold }, foot);
     const clock = switch_for(.clock);
     const clock_top: i32 = @intCast(switch_top(every, clock));
     const clock_reach = clock_top - reach + 1;
-    const clock_hit = hit(every, .more, grid, test_x, clock_reach);
+    const clock_hit = hit(every, .more, grid, test_x, clock_reach, false);
     try std.testing.expectEqual(Hit{ .toggle = clock }, clock_hit);
     const first = family_place(families, 0);
     const above: i32 = family_top - family_reach_above + 1;
-    try std.testing.expectEqual(Hit{ .family = 0 }, hit(every, .font, grid, first.x, above));
+    try std.testing.expectEqual(Hit{ .family = 0 }, hit(every, .font, grid, first.x, above, false));
 }
 
 test "sliders say what they're set to" {
@@ -1151,7 +1172,7 @@ test "every control on every tab takes a fingertip of taps, top to bottom" {
         const foot: i32 = @intCast(height_for(tab));
         var y: i32 = 0;
         while (y <= foot) : (y += 1) {
-            const h = if (y < foot) hit(every, tab, grid, x, y) else Hit.none;
+            const h = if (y < foot) hit(every, tab, grid, x, y, false) else Hit.none;
             if (std.meta.eql(h, run_hit)) continue;
             if (run_hit != .none) {
                 try std.testing.expect(y - run_start >= style.fingertip);
@@ -1172,14 +1193,31 @@ test "a switch keeps a fingertip's taps where a slider row is next to it" {
     const last_tap = bold_starts_end - 1;
     try std.testing.expectEqual(
         Hit{ .toggle = bold_starts },
-        hit(every, .font, grid, test_x, last_tap),
+        hit(every, .font, grid, test_x, last_tap, false),
     );
-    try std.testing.expectEqual(Hit.text_size, hit(every, .font, grid, test_x, bold_starts_end));
+    const past = hit(every, .font, grid, test_x, bold_starts_end, false);
+    try std.testing.expectEqual(Hit.text_size, past);
     const left_align = switch_for(.left_align);
     const left_align_top: i32 = @intCast(switch_top(every, left_align) - toggle_reach);
     try std.testing.expectEqual(
         Hit{ .toggle = left_align },
-        hit(every, .layout, grid, test_x, left_align_top),
+        hit(every, .layout, grid, test_x, left_align_top, false),
     );
-    try std.testing.expectEqual(Hit.margins, hit(every, .layout, grid, test_x, left_align_top - 1));
+    const above = hit(every, .layout, grid, test_x, left_align_top - 1, false);
+    try std.testing.expectEqual(Hit.margins, above);
+}
+
+test "a book laid out by its file keeps its font and layout tabs to itself, the rest as ever" {
+    const grid: Grid = .{ .families = Families.offer(&settings_model.builtin_families) };
+    const size_tap = row_middle(size_row);
+    try std.testing.expectEqual(Hit.text_size, hit(every, .font, grid, test_x, size_tap, false));
+    try std.testing.expectEqual(Hit.none, hit(every, .font, grid, test_x, size_tap, true));
+    const margins_tap = row_middle(margin_row);
+    try std.testing.expectEqual(Hit.none, hit(every, .layout, grid, test_x, margins_tap, true));
+    // The tabs along the top still change tab, and the themes still show
+    const tab = place(every, .font, .{ .tab = .themes });
+    try std.testing.expectEqual(Hit{ .tab = .themes }, hit(every, .font, grid, tab.x, tab.y, true));
+    try std.testing.expect(kept_by_file(.font, true));
+    try std.testing.expect(!kept_by_file(.themes, true));
+    try std.testing.expect(!kept_by_file(.font, false));
 }

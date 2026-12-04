@@ -21,6 +21,7 @@ const os = @import("../sys/os.zig");
 const state = @import("../sys/state.zig");
 const dir = @import("../sys/dir.zig");
 const epub = @import("../epub/epub.zig");
+const pdf_info = @import("../pdf/info.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const index = @import("index.zig");
@@ -28,7 +29,8 @@ const index = @import("index.zig");
 const Item = index.Item;
 
 /// What noface's own walk of the documents folder finds: the books it reads itself.
-const walked_extension = ".epub";
+/// The files noface's walk of the documents folder reads itself: EPUBs and PDFs.
+const walked_extensions = [_][]const u8{ ".epub", ".pdf" };
 
 /// The buffers a build writes and reads its files through: taken once, at startup, and
 /// the same for any number of books.
@@ -94,7 +96,7 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     var hash: EpubHash = .{};
     const documents = places.documents;
     const add = EpubHash.add;
-    const walked = dir.walk(scratch.allocator(), documents, walked_extension, &hash, add) catch
+    const walked = dir.walk(scratch.allocator(), documents, &walked_extensions, &hash, add) catch
         dir.Walked{ .cut_short = true };
     // A folder not wholly listed never matches, so the next build tries again
     if (walked.cut_short) hash.sum +%= os.now_us();
@@ -305,7 +307,7 @@ fn add_books(b: *Build) u32 {
     if (books_hidden) |h| {
         if (h.back > 0) let_back(b, h);
     }
-    add_epubs(b);
+    add_walked_books(b);
     const listed = b.count;
     if (books_hidden) |h| {
         // None hidden: the list isn't read a second time
@@ -345,7 +347,10 @@ const Given = struct {
 
     /// Whether noface's walk of the documents folder finds a book at `path`.
     fn walk_finds(path: []const u8) bool {
-        return std.ascii.endsWithIgnoreCase(path, walked_extension);
+        for (walked_extensions) |extension| {
+            if (std.ascii.endsWithIgnoreCase(path, extension)) return true;
+        }
+        return false;
     }
 };
 
@@ -502,15 +507,17 @@ fn lines_max(lines: *const files.Lines) u32 {
     return most;
 }
 
-/// EPUBs copied over the cable: found under the documents folder, and read (or what the
-/// last build read of them kept) one at a time; but those the device's list gave.
-fn add_epubs(b: *Build) void {
+/// EPUBs and PDFs copied over the cable: found under the documents folder, and read (or
+/// what the last build read of them kept) one at a time; but those the device's list
+/// gave.
+fn add_walked_books(b: *Build) void {
     assert(b.places.documents.len > 0);
     assert(b.given.sorted);
     const start = b.scratch.mark();
     defer b.scratch.rewind(start);
     const documents = b.places.documents;
-    const walked = dir.walk(b.scratch.allocator(), documents, walked_extension, b, add_epub) catch
+    const alloc = b.scratch.allocator();
+    const walked = dir.walk(alloc, documents, &walked_extensions, b, add_walked) catch
         dir.Walked{ .cut_short = true };
     if (walked.cut_short) {
         log("library: {s} only partly listed\n", .{b.places.documents});
@@ -519,7 +526,7 @@ fn add_epubs(b: *Build) void {
     assert(b.count <= index.books_max);
 }
 
-fn add_epub(b: *Build, path: [:0]const u8) void {
+fn add_walked(b: *Build, path: [:0]const u8) void {
     assert(b.count <= index.books_max);
     assert(path.len > 0);
     if (b.given.has(path)) return; // The device's, listed already
@@ -547,13 +554,13 @@ fn add_epub(b: *Build, path: [:0]const u8) void {
             reading = last.reading(id).progress;
         }
     }
-    const about = known orelse read_epub(b, path, cover_path) orelse return;
-    const e = epub_entry(path, &about, if (about.has_cover) cover_path else null, reading);
+    const about = known orelse read_walked(b, path, cover_path) orelse return;
+    const e = walked_entry(path, &about, if (about.has_cover) cover_path else null, reading);
     // A cover that couldn't be saved (a full drive) is tried again by the next build
     b.add(&e, if (about.cover_unsaved) null else facts);
 }
 
-/// What the library keeps of an EPUB, read from the book or from the last build.
+/// What the library keeps of a book noface found, read from the book or the last build.
 const About = struct {
     title: []const u8,
     author: []const u8,
@@ -562,6 +569,30 @@ const About = struct {
     /// The book has a cover, but saving it failed: none is shown for now.
     cover_unsaved: bool = false,
 };
+
+/// What a book noface found says of itself, read from the file by its format.
+fn read_walked(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
+    assert(path.len > 0);
+    if (std.ascii.endsWithIgnoreCase(path, ".pdf")) return read_pdf(b, path);
+    return read_epub(b, path, cover_path);
+}
+
+/// A PDF's title and author, from its own information; its cover is drawn from its
+/// first page later.
+fn read_pdf(b: *Build, path: [:0]const u8) ?About {
+    assert(path.len > 0);
+    const data = file.map(path) catch |err| {
+        switch (err) {
+            error.NotFound, error.OpenFailed, error.SeekFailed => b.incomplete = true,
+            error.EmptyFile, error.MmapFailed => {},
+        }
+        return null;
+    };
+    defer file.unmap(data);
+    const about = pdf_info.about(b.scratch.allocator(), data) orelse return null;
+    assert(about.title.len <= pdf_info.text_bytes_max * 4);
+    return .{ .title = about.title, .author = about.author, .series = null, .has_cover = false };
+}
 
 /// What an EPUB says of itself, read from the book, its cover saved the first time.
 fn read_epub(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
@@ -632,8 +663,8 @@ fn kept_reading(e: *catalog.Entry, last: Kept) void {
 /// device's own date then, to tell whose that was.
 const Kept = struct { progress: catalog.Progress, device_last: u64 };
 
-/// An EPUB's entry: the book's own title and series, else its file name's.
-fn epub_entry(
+/// A found book's entry: its own title and series, else its file name's.
+fn walked_entry(
     path: [:0]const u8,
     about: *const About,
     cover: ?[:0]const u8,
@@ -652,11 +683,11 @@ fn epub_entry(
         .words_left = reading.words_left,
         .wpm = reading.wpm,
         .thumbnail = cover,
-        .kind = "EPUB",
+        .kind = if (std.ascii.endsWithIgnoreCase(path, ".pdf")) "PDF" else "EPUB",
         .series = about.series orelse catalog.series_from_file_name(path),
         .origin = .walked,
     };
-    assert(e.is_epub());
+    assert(e.origin == .walked);
     return e;
 }
 

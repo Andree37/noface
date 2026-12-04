@@ -52,7 +52,13 @@ pub const Page = struct {
 };
 
 pub const Document = struct {
+    /// What lasts while the document is open: its table, the objects read, object
+    /// streams unpacked. The open book's memory.
     alloc: std.mem.Allocator,
+    /// What reading or drawing one page takes: its content and fonts and pictures
+    /// unpacked, emptied by the caller between pages. What `stream` and `decoded` give
+    /// lives here, so a page read leaves nothing behind in `alloc`.
+    work: std.mem.Allocator,
     data: []const u8,
     table: xref.Table,
     /// Each object once read, by number; null until then.
@@ -74,7 +80,13 @@ pub const Document = struct {
         assert(table.trailer.get("Root") != null); // As xref reads a table only with one
         const cache = try alloc.alloc(?Object, table.entries.len);
         @memset(cache, null);
-        var doc: Document = .{ .alloc = alloc, .data = data, .table = table, .cache = cache };
+        var doc: Document = .{
+            .alloc = alloc,
+            .work = alloc,
+            .data = data,
+            .table = table,
+            .cache = cache,
+        };
         if (table.trailer.get("Encrypt")) |e| try doc.unlock(e, password);
         doc.pages = try doc.list_pages();
         assert(doc.cache.len == table.entries.len);
@@ -142,15 +154,19 @@ pub const Document = struct {
         return v;
     }
 
-    /// Object `ref`'s stream, when it is one, as the file holds it.
+    /// Object `ref`'s stream, when it is one, as the file holds it, read into `work`.
     pub fn stream(doc: *Document, ref: Ref) Error!?xref.Stream {
+        return doc.stream_in(doc.work, ref);
+    }
+
+    fn stream_in(doc: *Document, alloc: std.mem.Allocator, ref: Ref) Error!?xref.Stream {
         assert(doc.data.len <= lexer.file_size_max);
         if (ref.num >= doc.table.entries.len) return null;
         const at = switch (doc.table.entries[ref.num]) {
             .at => |at| at,
             .free, .in_stream => return null, // Streams are never in object streams
         };
-        const found = try xref.indirect_at(doc.alloc, doc.data, at);
+        const found = try xref.indirect_at(alloc, doc.data, at);
         assert(found.stream == null or found.value == .dict);
         return found.stream;
     }
@@ -158,20 +174,39 @@ pub const Document = struct {
     /// The stream's data with its filters undone, up to `size_max` bytes; a picture
     /// codec's bytes are left for the picture decoders, as `undecoded` says.
     pub fn decoded(doc: *Document, s: xref.Stream, size_max: u32) Error!Decoded {
+        return doc.decoded_in(doc.work, s, size_max);
+    }
+
+    fn decoded_in(
+        doc: *Document,
+        alloc: std.mem.Allocator,
+        s: xref.Stream,
+        size_max: u32,
+    ) Error!Decoded {
         assert(size_max > 0);
         assert(doc.data.len <= lexer.file_size_max);
         var bytes: []const u8 = s.data;
         if (doc.crypt) |*h| {
             if (encrypted_stream(s.dict, h.encrypt_metadata)) {
-                bytes = try h.decrypt(doc.alloc, bytes, s.num, s.gen, false);
+                bytes = try h.decrypt(alloc, bytes, s.num, s.gen, false);
             }
         }
-        return doc.unfiltered(s.dict, bytes, size_max);
+        return doc.unfiltered_in(alloc, s.dict, bytes, size_max);
     }
 
     /// `bytes` with the filters `dict` names undone, as `decoded` does after decrypting:
     /// for data already decrypted, an inline picture's in a content stream.
     pub fn unfiltered(doc: *Document, dict: Dict, data: []const u8, size_max: u32) Error!Decoded {
+        return doc.unfiltered_in(doc.work, dict, data, size_max);
+    }
+
+    fn unfiltered_in(
+        doc: *Document,
+        alloc: std.mem.Allocator,
+        dict: Dict,
+        data: []const u8,
+        size_max: u32,
+    ) Error!Decoded {
         assert(size_max > 0);
         const chain = try doc.filter_chain(dict);
         var bytes: []const u8 = data;
@@ -179,7 +214,7 @@ pub const Document = struct {
             if (f.is_picture()) {
                 return .{ .bytes = bytes, .undecoded = f, .params = chain.params[i] };
             }
-            bytes = try filters.decode(doc.alloc, bytes, f, chain.params[i], size_max);
+            bytes = try filters.decode(alloc, bytes, f, chain.params[i], size_max);
         }
         assert(bytes.len <= @max(size_max, data.len));
         return .{ .bytes = bytes, .undecoded = null, .params = .{} };
@@ -228,8 +263,10 @@ pub const Document = struct {
     fn unpack(doc: *Document, num: u32) Error!Unpacked {
         assert(num < xref.objects_max);
         if (doc.unpacked.get(num)) |u| return u;
-        const s = try doc.stream(.{ .num = num, .gen = 0 }) orelse return error.Malformed;
-        const bytes = (try doc.decoded(s, object_stream_max)).bytes;
+        // Kept while the document is open, as its objects are read from it again
+        const kept = doc.alloc;
+        const s = try doc.stream_in(kept, .{ .num = num, .gen = 0 }) orelse return error.Malformed;
+        const bytes = (try doc.decoded_in(kept, s, object_stream_max)).bytes;
         const n = s.dict.get("N") orelse return error.Malformed;
         const first = s.dict.get("First") orelse return error.Malformed;
         if (n != .integer or first != .integer) return error.Malformed;

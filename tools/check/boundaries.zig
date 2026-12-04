@@ -36,7 +36,7 @@
 //!   render  A PDF page drawn into pixels: its paths, text and pictures. Imports
 //!           render, pdf, gfx and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
-//!           read back in memory of a fixed size. Imports library, sys, model and epub.
+//!           read back in memory of a fixed size. Imports library, sys, model, epub and pdf.
 //!   testing What only the tests use: each family's fake device, in testing/<family>/,
 //!           and the world they start in. Imports testing, sys and model. No folder
 //!           above may import it.
@@ -105,7 +105,7 @@ const fixed_rules = [_]Rule{
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
     .{ .folder = "pdf", .allowed = &.{ "pdf", "model" } },
     .{ .folder = "render", .allowed = &.{ "render", "pdf", "gfx", "model" } },
-    .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub" } },
+    .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub", "pdf" } },
     .{ .folder = "testing", .allowed = &.{ "testing", "sys", "model" } },
     .{ .folder = "screens", .allowed = &(.{"screens"} ++ app_parts) },
     .{ .folder = "scenarios", .allowed = &(scenario_parts ++ app_parts) },

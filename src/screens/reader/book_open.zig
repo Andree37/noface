@@ -73,6 +73,8 @@ pub fn find_pages(
         progress: *?paginate.Progressive,
         /// What the device keeps of the book's place outside noface.
         outside: outside_model.Answer,
+        /// Laid out by its file (a PDF): a page a paragraph, never laid out by noface.
+        fixed: bool = false,
     },
 ) !Opened {
     assert(options.progress.* == null);
@@ -96,12 +98,14 @@ pub fn find_pages(
     // Without saved breaks, lay out a little from the reader's place and show it at
     // once; the rest follows in idle moments. Stock's place is a percent of the
     // pages, so that one needs them all first.
-    if (stored_pages == null and !from_device) {
+    if (stored_pages == null and !from_device and !options.fixed) {
         options.progress.* = try progressive(a, alloc, book_text, went.open_at);
     }
     var pages: []const book_model.Pos = &.{};
     var source: PagesSource = .@"laid out";
-    if (options.progress.*) |*p| {
+    if (options.fixed) {
+        pages = try fixed_pages(alloc, paragraphs.len);
+    } else if (options.progress.*) |*p| {
         pages = p.pages();
         source = .@"first pages";
     } else if (stored_pages) |stored| {
@@ -112,7 +116,8 @@ pub fn find_pages(
     }
     // Saved pages are never none, and a book with paragraphs lays out a page at least
     assert(pages.len > 0);
-    if (source == .@"laid out") page_store.save(alloc, pages_path, pages_key, pages);
+    const laid_out = source == .@"laid out" and !options.fixed;
+    if (laid_out) page_store.save(alloc, pages_path, pages_key, pages);
     // A first open is laid out only from the reader's own place, never stock's
     const from: StartFrom = if (source == .@"first pages")
         .first_laid_out
@@ -348,4 +353,13 @@ test "noface's own place stays when it's as late, or the device couldn't say" {
     // A file from before places had times only gives way when it holds no place
     const old: state.State = .{ .para = 0, .byte = 4, .opened = 0 };
     try std.testing.expect(!outside_place(old, &paragraphs, .{ .found = same }).moved);
+}
+
+/// A book laid out by its file: a page for each paragraph, each its PDF page.
+fn fixed_pages(alloc: std.mem.Allocator, count: usize) ![]const book_model.Pos { // usize: a length
+    assert(count > 0); // Parsing refuses a book without any
+    const pages = try alloc.alloc(book_model.Pos, count);
+    for (pages, 0..) |*p, i| p.* = .{ .para = @intCast(i), .byte = 0 };
+    assert(pages.len == count);
+    return pages;
 }

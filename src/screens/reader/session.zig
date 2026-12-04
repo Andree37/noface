@@ -3,6 +3,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../../text/line.zig").of;
 const page_store = @import("page_store.zig");
+const pdf_view = @import("pdf_view.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const paginate = @import("paginate.zig");
 const check = @import("../../base/check.zig");
@@ -74,6 +75,9 @@ pub const Session = struct {
     // A first open still being laid out: pages count from the reader's place until done
     progress: ?*paginate.Progressive = null,
     chapters: []const book_model.Chapter = &.{},
+    /// A book laid out by its file (a PDF): its pages drawn by the page renderer, a
+    /// paragraph each, never laid out by noface.
+    fixed: ?*pdf_view.View = null,
     words: Words = .{}, // Counted as the book opens, for time left and the speed
     /// The book's own reading speed, as saved with its place (book_open.zig
     /// `read_notes`), and learned as it's read.
@@ -518,7 +522,13 @@ pub const Session = struct {
         layout.marks = s.notes.marks.items;
         layout.hyphenator = s.hyphenator;
         layout.stop = s.page_end(index);
-        _ = try text.render_page(a.body, page, s.paragraphs, s.pages[index], &layout, hits);
+        if (s.fixed) |v| {
+            hits.clear(); // Its words found by their boxes once highlights come to PDFs
+            const above_footer = a.display.screen.height - footer_height_px;
+            try v.draw(a, s.pages[index].para, page, above_footer);
+        } else {
+            _ = try text.render_page(a.body, page, s.paragraphs, s.pages[index], &layout, hits);
+        }
 
         const pages: u32 = @intCast(s.pages.len); // A book's pages fit a u32, as indexes
         const most = std.math.maxInt(u32);
@@ -800,6 +810,8 @@ pub fn relayout(a: *app.App, s: *Session) !void {
         return;
     };
     a.display.forget_pages();
+    // Laid out by its file: no setting of noface's moves its pages
+    if (s.fixed != null) return;
     const t0 = now_us();
     const pages_key = page_store.key(a, s.book_bytes, s.book_text());
     s.progress = null; // A layout still running was for the old settings

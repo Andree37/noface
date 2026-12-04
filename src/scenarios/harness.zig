@@ -65,23 +65,41 @@ pub const TestBook = enum {
     /// A book sent to the device: in Amazon's format, named and numbered by the
     /// device's own software (testing/kindle/kfx_book.zig). Its file ends in ".kfx".
     sent,
+    /// A PDF copied over the cable, its pages laid out by the file. Its file ends in
+    /// ".pdf".
+    pdf,
 
     fn bytes(b: TestBook, alloc: std.mem.Allocator) ![]const u8 {
-        return switch (b) {
+        const found = switch (b) {
             .scenario => test_books.scenario,
             .notes => test_books.notes,
-            .sent => kfx_book.make(alloc),
+            .pdf => test_books.pages,
+            .sent => try kfx_book.make(alloc),
         };
+        assert(found.len > 0);
+        return found;
     }
 
     /// How the device's own software names the book, as its catalog lists it: none
-    /// for an EPUB copied over the cable.
-    fn names(b: TestBook) struct { key: []const u8, kind: []const u8, guid: []const u8 } {
-        return switch (b) {
-            .scenario, .notes => .{ .key = "", .kind = "EPUB", .guid = "" },
+    /// for an EPUB copied over the cable, which noface's walk finds instead.
+    fn names(b: TestBook) Names {
+        const n: Names = switch (b) {
+            .scenario, .notes => .{ .key = "", .kind = "EPUB", .guid = "", .origin = .walked },
+            .pdf => .{ .key = "", .kind = "PDF", .guid = "", .origin = .walked },
             .sent => .{ .key = "SENTBOOK0001", .kind = "PDOC", .guid = "noface-tests" },
         };
+        // Only the device's own books have a key; the ones noface finds have none
+        assert((n.key.len > 0) == (n.origin == .device));
+        assert(n.kind.len > 0);
+        return n;
     }
+
+    const Names = struct {
+        key: []const u8,
+        kind: []const u8,
+        guid: []const u8,
+        origin: catalog.Origin = .device,
+    };
 };
 
 /// What a run left behind, for the checks.
@@ -966,6 +984,7 @@ pub fn play_on_run(a: *app.App, world: World, book_path: [:0]const u8, dir: []co
         .key = names.key,
         .kind = names.kind,
         .guid = names.guid,
+        .origin = names.origin,
     };
     assert(std.mem.eql(u8, entry.path, book_path));
     // The app reports as it goes; a run shows only its results

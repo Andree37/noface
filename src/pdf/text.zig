@@ -68,8 +68,8 @@ fn page_contents(doc: *Document, page: document.Page) document.Error![]const u8 
         const s = try doc.stream(r.ref) orelse continue;
         const d = doc.decoded(s, content_size_max) catch continue; // A broken part: the rest
         if (d.undecoded != null) continue;
-        try joined.appendSlice(doc.alloc, d.bytes);
-        try joined.append(doc.alloc, '\n'); // Streams join between tokens, never inside one
+        try joined.appendSlice(doc.work, d.bytes);
+        try joined.append(doc.work, '\n'); // Streams join between tokens, never inside one
         assert(joined.items[joined.items.len - 1] == '\n');
     }
     return joined.items;
@@ -92,10 +92,10 @@ const FontCache = struct {
             if (cache.map.get(ref.ref.num)) |f| return f;
         }
         const dict = try doc.dict_of(ref) orelse return null;
-        const f = try doc.alloc.create(text_font.Font);
+        const f = try doc.work.create(text_font.Font);
         f.* = try text_font.Font.of(doc, dict);
         assert(f.widths.simple.len == 256);
-        if (ref == .ref) try cache.map.put(doc.alloc, ref.ref.num, f);
+        if (ref == .ref) try cache.map.put(doc.work, ref.ref.num, f);
         return f;
     }
 };
@@ -128,7 +128,7 @@ fn walk(
     for (0..content_size_max) |_| {
         if (depth == 0) return;
         const f = &frames[depth - 1];
-        const op = try f.reader.next(doc.alloc) orelse {
+        const op = try f.reader.next(doc.work) orelse {
             depth -= 1;
             continue;
         };
@@ -193,7 +193,7 @@ fn operate(
         f.gs.text.font = try fonts.get(doc, f.resources, o[0].as_name() orelse "");
         f.gs.text.size = @floatCast(o[1].number() orelse 0);
     } else {
-        var sink: Placer = .{ .alloc = doc.alloc, .out = out };
+        var sink: Placer = .{ .alloc = doc.work, .out = out };
         _ = try f.machine.apply(&f.gs.text, op, f.gs.ctm, &sink);
     }
 }

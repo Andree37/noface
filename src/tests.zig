@@ -21,6 +21,8 @@ test {
     _ = @import("pdf/crypt.zig");
     _ = @import("pdf/document.zig");
     _ = @import("pdf/filters.zig");
+    _ = @import("pdf/format.zig");
+    _ = @import("pdf/info.zig");
     _ = @import("pdf/lexer.zig");
     _ = @import("pdf/object.zig");
     _ = @import("pdf/text.zig");
@@ -34,6 +36,7 @@ test {
     _ = @import("render/path.zig");
     _ = @import("render/picture.zig");
     _ = @import("render/raster.zig");
+    _ = @import("screens/reader/pdf_view.zig");
     _ = @import("render/text_draw.zig");
     _ = @import("screens/reader/page_number.zig");
     _ = @import("ui/card.zig");

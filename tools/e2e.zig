@@ -305,6 +305,7 @@ const suite = [_]Script{
     .{ .name = "sheets", .text = @embedFile("e2e/sheets.e2e"), .shelf = .books },
     .{ .name = "goto", .text = @embedFile("e2e/goto.e2e"), .shelf = .books },
     .{ .name = "notes", .text = @embedFile("e2e/notes.e2e"), .shelf = .notes },
+    .{ .name = "pdf", .text = @embedFile("e2e/pdf.e2e"), .shelf = .pdf },
 };
 const Script = struct { name: []const u8, text: []const u8, shelf: Shelf };
 
@@ -312,12 +313,13 @@ const Script = struct { name: []const u8, text: []const u8, shelf: Shelf };
 const Shelf = enum {
     books, // The scenario book and its copies: a library of two pages
     notes, // The book with a footnote and a picture
+    pdf, // A PDF of three pages
 
     /// How many copies of its book it holds: one, or enough to fill two library pages.
     fn copies(shelf: Shelf) u32 {
         return switch (shelf) {
             .books => scenario_copies,
-            .notes => 1,
+            .notes, .pdf => 1,
         };
     }
 
@@ -325,6 +327,15 @@ const Shelf = enum {
         return switch (shelf) {
             .books => core.test_books.scenario,
             .notes => core.test_books.notes,
+            .pdf => core.test_books.pages,
+        };
+    }
+
+    /// Its book's file name ending, as its format's.
+    fn extension(shelf: Shelf) []const u8 {
+        return switch (shelf) {
+            .books, .notes => ".epub",
+            .pdf => ".pdf",
         };
     }
 
@@ -332,6 +343,7 @@ const Shelf = enum {
         return switch (shelf) {
             .books => "Scenario Book",
             .notes => "Notes and Pictures",
+            .pdf => "Three Pages",
         };
     }
 };
@@ -434,8 +446,8 @@ fn book_path(
 ) ![:0]const u8 {
     assert(i < shelf.copies());
     assert(shelf_root.len > 0);
-    const documents = .{ shelf_root, shelf.title() };
-    if (i == 0) return std.fmt.bufPrintSentinel(buffer, "{s}/documents/{s}.epub", documents, 0);
+    const documents = .{ shelf_root, shelf.title(), shelf.extension() };
+    if (i == 0) return std.fmt.bufPrintSentinel(buffer, "{s}/documents/{s}{s}", documents, 0);
     const copy_number = i + 1; // The first copy is the book's second
     return copy_path(buffer, shelf_root, shelf, copy_number);
 }
@@ -449,8 +461,8 @@ fn copy_path(
 ) ![:0]const u8 {
     assert(copy_number >= 2); // The first is named by its title alone
     assert(copy_number <= copy_number_max);
-    return std.fmt.bufPrintSentinel(buffer, "{s}/documents/{s} {d:0>2}.epub", .{
-        shelf_root, shelf.title(), copy_number,
+    return std.fmt.bufPrintSentinel(buffer, "{s}/documents/{s} {d:0>2}{s}", .{
+        shelf_root, shelf.title(), copy_number, shelf.extension(),
     }, 0);
 }
 

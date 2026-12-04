@@ -46,10 +46,10 @@ pub const Fonts = struct {
             if (fonts.map.get(ref.ref.num)) |f| return f;
         }
         const dict = try doc.dict_of(ref) orelse return null;
-        const f = try doc.alloc.create(Font);
+        const f = try doc.work.create(Font);
         f.text = try text_font.Font.of(doc, dict);
         f.program = try glyphs.Program.of(doc, dict, &f.text, fonts.stand_in);
-        if (ref == .ref) try fonts.map.put(doc.alloc, ref.ref.num, f);
+        if (ref == .ref) try fonts.map.put(doc.work, ref.ref.num, f);
         assert(f.program.em > 0);
         return f;
     }

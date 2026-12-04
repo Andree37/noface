@@ -34,7 +34,7 @@ pub fn books(alloc: std.mem.Allocator) fake_device.ListError![]const RealBook {
     const page = try alloc.create(annotation_db.Page);
     for (entries) |entry| {
         if (found.items.len == tried_max) break;
-        if (!entry.is_local() or entry.is_epub()) continue;
+        if (!entry.is_local() or entry.origin == .walked) continue;
         if (!file.exists(entry.path)) continue; // Gone since the list was written
         if (!safe.safe_id(entry.key)) continue; // One the notes database can't name
         // Notes that can't be read never stop a book opening: it opens without them

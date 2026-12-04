@@ -33,6 +33,7 @@ const pretend_family = @import("pretend/family.zig");
 const epd = @import("epd/screen.zig");
 const input = @import("input/input.zig");
 const epub_format = @import("epub/format.zig");
+const pdf_format = @import("pdf/format.zig");
 /// The developer's guide, docs/DEVELOPING.md, whose table of what each family provides
 /// is checked below: the unit tests are given it (build.zig).
 const developing = @embedFile("developing_md");
@@ -318,6 +319,7 @@ fn contract_label(comptime f: Feature) []const u8 {
 comptime {
     @setEvalBranchQuota(20_000);
     conforms(epub_format, contracts.Format(epub_format));
+    conforms(pdf_format, contracts.Format(pdf_format));
     // Every family's parts, not only the one built, have what their contracts ask
     for (std.enums.values(Family)) |f| {
         const D = declared_of(f);

@@ -5,3 +5,6 @@
 pub const scenario = @embedFile("scenario.epub");
 /// A footnote's mark and a picture on its first page, then long paragraphs after.
 pub const notes = @embedFile("notes.epub");
+/// A PDF of three pages of text in a font it doesn't embed, a gray bar on each, titled
+/// "Three Pages": made for the tests with pypdf.
+pub const pages = @embedFile("pages.pdf");

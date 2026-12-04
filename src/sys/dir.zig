@@ -18,26 +18,27 @@ const steps_max: u32 = 1 << 24;
 /// be listed for want of memory, or past `steps_max` names.
 pub const Walked = struct { files: u32 = 0, cut_short: bool = false };
 
-/// Calls `each(context, path)` for every file under `root` whose name ends with `suffix`
-/// (ignoring case), as it's found. Hidden folders and the Kindle's ".sdr" sidecar
+/// Calls `each(context, path)` for every file under `root` whose name ends with one of
+/// `suffixes` (ignoring case), as it's found. Hidden folders and the Kindle's ".sdr" sidecar
 /// folders are skipped. `alloc` holds only the folders on the way down and the names of
 /// those still to walk beside them, never the files.
 pub fn walk(
     alloc: std.mem.Allocator,
     root: []const u8,
-    suffix: []const u8,
+    suffixes: []const []const u8,
     context: anytype,
     comptime each: fn (@TypeOf(context), [:0]const u8) void,
 ) !Walked {
     assert(root.len > 0);
-    assert(suffix.len > 0);
+    assert(suffixes.len > 0);
+    for (suffixes) |suffix| assert(suffix.len > 0);
     var walked: Walked = .{};
     var stack: std.ArrayList(Frame) = .empty;
     defer {
         for (stack.items) |*frame| frame.free(alloc);
         stack.deinit(alloc);
     }
-    try stack.append(alloc, try Frame.open(alloc, root, suffix, &walked, context, each));
+    try stack.append(alloc, try Frame.open(alloc, root, suffixes, &walked, context, each));
     for (0..steps_max) |_| {
         const top = &stack.items[stack.items.len - 1];
         if (top.folder_next == top.folders.items.len) {
@@ -52,7 +53,7 @@ pub fn walk(
         const path = std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ top.path, name }) catch
             continue; // Longer than Linux opens: it can't hold a book either
         assert(stack.items.len <= depth_max); // Each level adds to a path that fits
-        const frame = Frame.open(alloc, path, suffix, &walked, context, each) catch {
+        const frame = Frame.open(alloc, path, suffixes, &walked, context, each) catch {
             walked.cut_short = true;
             continue;
         };
@@ -75,7 +76,7 @@ pub fn find_files(alloc: std.mem.Allocator, root: []const u8, suffix: []const u8
         for (found.list.items) |path| alloc.free(path);
         found.list.deinit(alloc);
     }
-    const walked = try walk(alloc, root, suffix, &found, Found.add);
+    const walked = try walk(alloc, root, &.{suffix}, &found, Found.add);
     if (found.failed) return error.OutOfMemory;
     // What was found is listed; that it isn't everything is said
     if (walked.cut_short) std.debug.print("walk: {s} only partly listed\n", .{root});
@@ -114,7 +115,7 @@ const Frame = struct {
     fn open(
         alloc: std.mem.Allocator,
         dir: []const u8,
-        suffix: []const u8,
+        suffixes: []const []const u8,
         walked: *Walked,
         context: anytype,
         comptime each: fn (@TypeOf(context), [:0]const u8) void,
@@ -126,7 +127,7 @@ const Frame = struct {
         const Listing = struct {
             alloc: std.mem.Allocator,
             frame: *Frame,
-            suffix: []const u8,
+            suffixes: []const []const u8,
             walked: *Walked,
             context: @TypeOf(context),
             failed: bool = false,
@@ -146,7 +147,7 @@ const Frame = struct {
                     };
                     return;
                 }
-                if (!std.ascii.endsWithIgnoreCase(name, l.suffix)) return;
+                if (!ends_with_one(name, l.suffixes)) return;
                 var path_buffer: [file.path_bytes_max]u8 = undefined;
                 const format = "{s}/{s}";
                 const path = std.fmt.bufPrintSentinel(&path_buffer, format, .{
@@ -160,7 +161,7 @@ const Frame = struct {
         var listing: Listing = .{
             .alloc = alloc,
             .frame = &frame,
-            .suffix = suffix,
+            .suffixes = suffixes,
             .walked = walked,
             .context = context,
         };
@@ -210,4 +211,13 @@ test "files are found however deep their folders are, past the six levels once w
     const argv = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", root };
     var out: [64]u8 = undefined;
     _ = process.run(&argv, &out); // Ignored: only /tmp is left fuller
+}
+
+/// Whether `name` ends with one of `suffixes`, ignoring case.
+fn ends_with_one(name: []const u8, suffixes: []const []const u8) bool {
+    assert(name.len > 0);
+    for (suffixes) |suffix| {
+        if (std.ascii.endsWithIgnoreCase(name, suffix)) return true;
+    }
+    return false;
 }

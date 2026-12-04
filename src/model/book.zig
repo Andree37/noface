@@ -309,6 +309,9 @@ pub const Book = struct {
     chapters: []Chapter = &.{},
     sections: u32,
     missing_refs: u32,
+    /// Its pages laid out by the file itself (a PDF): a paragraph a page, its text, the
+    /// page drawn as the file draws it rather than set by noface's layout.
+    fixed_layout: bool = false,
 };
 
 /// Some books style every paragraph bold, so the reader's Bold switch could never

@@ -22,6 +22,7 @@ const typing = @import("typing.zig");
 const reader = @import("reader.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
+const password_screen = @import("password.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
@@ -216,6 +217,8 @@ const Browser = struct {
     filter: catalog.Filter = .all,
     order: catalog.Order = .recent,
     query: search.Query = .{},
+    /// The password a locked book was opened with: in memory only, wiped when it closes.
+    password: search.Query = .{},
     /// The books hidden from the library show in place of those listed, from the search
     /// sheet, until its heading's button or a search goes back to them.
     hidden: bool = false,
@@ -256,6 +259,8 @@ const Browser = struct {
         up_next: struct { offer: actions.UpNext, next: Picked },
         /// A book open, its record, and whether it was read before it was opened.
         book: struct { child: screen.Child(reader.Reader), id: u32, was_read: bool },
+        /// A locked book's password asked for, the book then opened with it.
+        password: struct { child: screen.Child(password_screen.Entry), chosen: Picked },
     };
 
     pub const Result = void;
@@ -418,9 +423,44 @@ const Browser = struct {
                 const id = open.id;
                 const entry = open.child.screen.entry;
                 b.over = .none;
+                b.forget_password(); // Kept only while the book it opened was open
                 return step(try b.book_closed(id, entry, closed));
             },
+            .password => |*asked| {
+                // Read before the slot it's in is let go of
+                const chosen = asked.chosen;
+                const ended = asked.child.ended();
+                b.over = .none;
+                return b.password_ended(chosen, ended);
+            },
         }
+    }
+
+    /// The password sheet ended: the book opened with what was typed, or not at all.
+    fn password_ended(
+        b: *Browser,
+        chosen: Picked,
+        ended: screen.Ending(search.Query),
+    ) !screen.Step(void) {
+        assert(b.over == .none);
+        switch (ended) {
+            .done => |typed| {
+                assert(typed.len > 0); // Enter with nothing typed does nothing
+                b.password = typed;
+                return step(try b.open_book(chosen));
+            },
+            .closed, .interrupted => {
+                b.forget_password();
+                return .{ .redraw = .changing };
+            },
+        }
+    }
+
+    /// The password typed for a locked book, wiped: never kept past its book.
+    fn forget_password(b: *Browser) void {
+        @memset(&b.password.buf, 0);
+        b.password.len = 0;
+        assert(b.password.slice().len == 0);
     }
 
     /// The quick panel, pulled down or from the menu button.
@@ -727,9 +767,10 @@ const Browser = struct {
             .id = chosen.id,
             .was_read = was_read,
         } };
-        reader.open(&b.over.book.child.screen, b.a, entry) catch |err| {
+        reader.open(&b.over.book.child.screen, b.a, entry, b.password.slice()) catch |err| {
             std.debug.print("could not open book: {s}\n", .{@errorName(err)});
             b.over = .none;
+            if (err == error.NeedsPassword) return b.ask_password(chosen);
             const failed: Closed = .{
                 .outcome = .failed,
                 .was_read = was_read,
@@ -740,6 +781,19 @@ const Browser = struct {
             return b.book_closed(chosen.id, entry, failed);
         };
         return .{ .open = b.over.book.child.frame() };
+    }
+
+    /// Asks for the password a locked book opens with: says so again after one typed
+    /// didn't open it.
+    fn ask_password(b: *Browser, chosen: Picked) Next {
+        assert(b.over == .none);
+        const ask: password_screen.Ask = if (b.password.len > 0) .wrong else .first;
+        b.forget_password();
+        b.over = .{ .password = .{
+            .child = .{ .screen = .{ .a = b.a, .ask = ask } },
+            .chosen = chosen,
+        } };
+        return .{ .open = b.over.password.child.frame() };
     }
 
     /// How a book ended: why, whether it was read before it opened (finishing it now

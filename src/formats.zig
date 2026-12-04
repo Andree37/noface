@@ -25,16 +25,18 @@ pub const ParseError = error{UnknownFormat} || epub_format.ParseError ||
 /// each known by a magic its file starts with, then EPUB, a zip, known from its end
 /// (a zip may start with anything, so it's asked last).
 // Assertions: `data` is a file's bytes, outside data, which each format checks itself
+/// `password` opens a locked PDF; every other format has none and passes it over.
 pub fn parse(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,
     data: []const u8,
+    password: []const u8,
 ) ParseError!book.Book {
     assert(scratch.kind == .bump); // What a format reads parts through, then lets go
     inline for (natives) |F| {
         if (F.sniff(data)) return F.parse(alloc, scratch, data);
     }
-    if (pdf_format.sniff(data)) return pdf_format.parse(alloc, scratch, data);
+    if (pdf_format.sniff(data)) return pdf_format.parse_locked(alloc, scratch, data, password);
     if (epub_format.sniff(data)) return epub_format.parse(alloc, scratch, data);
     return error.UnknownFormat;
 }
@@ -81,7 +83,7 @@ test "a file of no format noface knows is refused as such" {
     var bytes: [16]u8 = @splat(0);
     var region = try memory.Region.reserve("test", .bump, 1 << 20);
     defer region.release();
-    const refused = parse(std.testing.allocator, &region, &bytes);
+    const refused = parse(std.testing.allocator, &region, &bytes, "");
     try std.testing.expectError(error.UnknownFormat, refused);
     try std.testing.expect(cover(&bytes) == null);
     try std.testing.expect(!device_picture(&bytes));

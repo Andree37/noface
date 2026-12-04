@@ -291,6 +291,9 @@
 ## a book read leaves the app room for every screen and picture it makes later
 -- run
 ## the app has the device's memory and no more
+## a locked PDF asks for its password, again after a wrong one, and opens with the right one
+-- run
+-- run
 ## a PDF opens at its first page, drawn, and its pages turn, the place kept
 -- run
 -- run

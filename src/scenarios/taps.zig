@@ -89,6 +89,7 @@ pub fn typed(comptime word: []const u8) [word.len]Step {
     return steps;
 }
 pub const backspace = tap_on(keyboard.place(.backspace));
+pub const enter = tap_on(keyboard.place(.enter));
 pub const wake: Step = .{ .act = .unlock };
 /// The quick panel pulled down from the top, and its way out to the device's own
 /// screens, which leaves noface: only where the family offers one (`.home`).

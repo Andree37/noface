@@ -91,7 +91,7 @@ pub const Outcome = enum { library, quit, failed, stopped };
 /// tests, which start in a book. noface opens books from the library (`open`).
 pub fn read_book(a: *app.App, entry: *const catalog.Entry) !catalog.Progress {
     var r: Reader = undefined;
-    try open(&r, a, entry);
+    try open(&r, a, entry, "");
     const ending = try screen.run_root(a, &r);
     r.leaving.finish(&r.a.wifi_note); // No library to come back to: at once
     // A book takes the lock and leaving, so it only ever ends itself
@@ -104,7 +104,8 @@ pub fn read_book(a: *app.App, entry: *const catalog.Entry) !catalog.Progress {
 /// Opens `entry` in `r`, where it stays while it's read (`screen.open`): parses it,
 /// finds its pages and the place to open at, and reads its notes. Its first page is
 /// shown as it opens; it ends when the reader leaves the book, or noface leaves.
-pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry) !void {
+/// `password` opens a PDF locked with one: kept only while the book is open.
+pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []const u8) !void {
     // Only one book is open at a time, so its regions start empty
     assert(a.regions.book.empty());
     assert(a.regions.scratch.empty());
@@ -117,6 +118,7 @@ pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry) !void {
     r.* = .{
         .a = a,
         .entry = entry,
+        .password = password,
         .read_so_far = .of(entry.*),
         // The open book: parsed text, pages, highlights. An arena, as its region hands
         // out one block after another: all emptied together on close.
@@ -167,7 +169,7 @@ fn open_book(r: *Reader) !void {
     const entry = r.entry;
     const t0 = now_us();
     r.data = try file.map(entry.path);
-    const parsed = try book_open.parse(a, r.alloc, r.data);
+    const parsed = try book_open.parse(a, r.alloc, r.data, r.password);
     const book = parsed.book;
     // Laid out with the book's language's hyphenation, made once for the App and kept
     // for the next book of that language, but the open book's to lay out with
@@ -214,7 +216,7 @@ fn open_book(r: *Reader) !void {
     if (r.progress) |*p| r.session.progress = p;
     if (book.fixed_layout) {
         const view = try r.alloc.create(pdf_view.View);
-        view.* = try pdf_view.View.open(r.alloc, r.data, "", a.body.info);
+        view.* = try pdf_view.View.open(r.alloc, r.data, r.password, a.body.info);
         r.session.fixed = view;
     }
     r.s = &r.session;
@@ -244,6 +246,8 @@ pub const Reader = struct {
     book_budget: memory.Budget,
     scratch_budget: memory.Budget,
     alloc: std.mem.Allocator = undefined, // The book's, kept while it's open
+    /// The password the book was opened with, for a locked PDF: none for any other.
+    password: []const u8 = "",
     scratch: std.mem.Allocator = undefined, // One action's, emptied after it
     data: []const u8 = &.{}, // The book's file, mapped
     path_buffer: [file.own_path_bytes_max]u8 = undefined,

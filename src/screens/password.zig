@@ -25,7 +25,7 @@ pub const Entry = struct {
     a: *app.App,
     ask: Ask,
     typed: Query = .{},
-    typist: typing.Typist = .{},
+    typist: typing.Typist = .{ .keys = .{ .enter = .open } },
 
     pub fn draw(e: *Entry, part: screen.Part) !void {
         assert(e.typed.len <= e.typed.buf.len);

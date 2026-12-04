@@ -310,6 +310,7 @@ const suite = [_]Script{
     .{ .name = "goto", .text = @embedFile("e2e/goto.e2e"), .shelf = .books },
     .{ .name = "notes", .text = @embedFile("e2e/notes.e2e"), .shelf = .notes },
     .{ .name = "pdf", .text = @embedFile("e2e/pdf.e2e"), .shelf = .pdf },
+    .{ .name = "locked", .text = @embedFile("e2e/locked.e2e"), .shelf = .locked },
 };
 const Script = struct { name: []const u8, text: []const u8, shelf: Shelf };
 
@@ -318,28 +319,38 @@ const Shelf = enum {
     books, // The scenario book and its copies: a library of two pages
     notes, // The book with a footnote and a picture
     pdf, // A PDF of three pages
+    locked, // A PDF locked with a password: "user", or the author's "owner"
 
     /// How many copies of its book it holds: one, or enough to fill two library pages.
     fn copies(shelf: Shelf) u32 {
-        return switch (shelf) {
+        const count: u32 = switch (shelf) {
             .books => scenario_copies,
-            .notes, .pdf => 1,
+            .notes, .pdf, .locked => 1,
         };
+        assert(count > 0);
+        assert(count <= copy_number_max);
+        return count;
     }
 
     fn book(shelf: Shelf) []const u8 {
-        return switch (shelf) {
+        const bytes = switch (shelf) {
             .books => core.test_books.scenario,
             .notes => core.test_books.notes,
             .pdf => core.test_books.pages,
+            .locked => core.test_books.locked,
         };
+        assert(bytes.len > 0);
+        // A book as its name ending says: an EPUB's zip, or a PDF
+        const pdf = std.mem.eql(u8, shelf.extension(), ".pdf");
+        assert(std.mem.startsWith(u8, bytes, if (pdf) "%PDF-" else "PK"));
+        return bytes;
     }
 
     /// Its book's file name ending, as its format's.
     fn extension(shelf: Shelf) []const u8 {
         return switch (shelf) {
             .books, .notes => ".epub",
-            .pdf => ".pdf",
+            .pdf, .locked => ".pdf",
         };
     }
 
@@ -348,6 +359,7 @@ const Shelf = enum {
             .books => "Scenario Book",
             .notes => "Notes and Pictures",
             .pdf => "Three Pages",
+            .locked => "Locked",
         };
     }
 };

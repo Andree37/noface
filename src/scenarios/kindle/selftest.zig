@@ -70,7 +70,10 @@ fn all_lines(
     var after: annotation_db.After = .{};
     // A page at a time, until one isn't full
     for (0..std.math.maxInt(u32)) |_| {
-        const read = annotation_db.read_page(key, kind_of, page, &after) orelse return null;
+        // No database: none of the book's notes are the Kindle's
+        const read = annotation_db.read_page(key, kind_of, page, &after) catch |err| switch (err) {
+            error.NotKept => return "",
+        } orelse return null;
         try lines.appendSlice(alloc, read.lines);
         if (read.rows < annotation_db.page_rows) break;
     }

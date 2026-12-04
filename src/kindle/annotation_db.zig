@@ -21,6 +21,16 @@ const database_glob = paths.annotations_dir ++ "/*/" ++ paths.annotations_name;
 const find_database = "db=\"$(ls -t " ++ database_glob ++ " 2>/dev/null | head -n 1)\" && " ++
     "[ -n \"$db\" ] && ";
 
+/// Starts a read with the database in `$db` as `find_database` finds it, or, with none
+/// there at all, says `none_mark` and stops: the Kindle keeps no notes (one never
+/// signed in has no account's folder), which is an answer, not a failed read. Its
+/// braces doubled: it begins `read_format`, a format string.
+const find_database_or_none = "db=\"$(ls -t " ++ database_glob ++ " 2>/dev/null | " ++
+    "head -n 1)\"; [ -n \"$db\" ] || {{ echo " ++ none_mark ++ "; exit 0; }}; ";
+/// What a read says when there's no database at all.
+pub const none_mark = "none";
+const none_line = none_mark ++ "\n";
+
 /// A record's ID and where it starts and ends.
 const record_fields = "annotation_id, " ++
     "json_extract(serialized_payload, '$.start_position.shortPosition'), " ++
@@ -31,7 +41,7 @@ const record_fields = "annotation_id, " ++
 /// any number are read through one page's room (`read_page`). Waits a moment for a
 /// database busy with a write, as the write does, and says `end_mark` once sqlite3 has
 /// answered whole: an answer without it, locked, missing, cut short or slow, is no answer.
-const read_format = find_database ++ "sqlite3 -separator '|' -cmd '.timeout 3000' " ++
+const read_format = find_database_or_none ++ "sqlite3 -separator '|' -cmd '.timeout 3000' " ++
     "\"file:$db?mode=ro\" " ++
     "\"select * from (select {s} from server_view where dataset={d} and {s} and " ++
     "annotation_id not in (select annotation_id from local_edit where {s}) " ++
@@ -67,21 +77,24 @@ comptime {
     assert(std.mem.indexOfAny(u8, paths.annotation_sql, " '\"$;|&") == null);
     assert(paths.annotation_sql[0] == '/');
     assert(std.mem.indexOfScalar(u8, end_mark, '|') == null); // Never read as a record
+    assert(std.mem.indexOfScalar(u8, none_mark, '|') == null);
+    assert(!std.mem.eql(u8, none_mark, end_mark)); // No database is never a whole answer
 }
 
 /// A book's highlights or bookmarks, their ids in `alloc`, or null when the database
 /// gave no whole answer: never taken for none, which would show the book without them.
+/// `NotKept` when there's no database at all.
 pub fn read_notes(
     alloc: std.mem.Allocator,
     key: []const u8,
     kind: notes_model.Kind,
-) !?[]const Note {
+) error{ OutOfMemory, NotKept }!?[]const Note {
     var page: Page = undefined;
     var after: After = .{};
     var notes: std.ArrayList(Note) = .empty;
     // A page at a time, until one isn't full: however many a book has, all are read
     for (0..pages_max) |_| {
-        const read = read_page(key, kind, &page, &after) orelse return null;
+        const read = try read_page(key, kind, &page, &after) orelse return null;
         try parse_notes(alloc, read.lines, &notes);
         if (read.rows < page_rows) break;
     }
@@ -127,8 +140,14 @@ pub const After = struct {
 /// Fetches the page of a book's highlights or bookmarks after `after`, as the database
 /// answers them, and moves `after` to its last: the self-test hands them to its pretend
 /// Kindle, to open a book with its own. Null when there's no whole answer: the database
-/// couldn't be asked, or didn't say its end mark (locked, missing, cut short, too slow).
-pub fn read_page(key: []const u8, kind: notes_model.Kind, page: *Page, after: *After) ?Read {
+/// couldn't be asked, or didn't say its end mark (locked, cut short, too slow).
+/// `NotKept` when the Kindle has no database at all.
+pub fn read_page(
+    key: []const u8,
+    kind: notes_model.Kind,
+    page: *Page,
+    after: *After,
+) error{NotKept}!?Read {
     if (!safe.safe_id(key)) return null; // Not a book this database could name
     var match_buf: [book_match_bytes_max]u8 = undefined;
     const book = annotations.book_match(&match_buf, key) catch return null;
@@ -143,6 +162,7 @@ pub fn read_page(key: []const u8, kind: notes_model.Kind, page: *Page, after: *A
     // Whole only when it ends with the mark sqlite3's success adds: then the rows are
     // all there, `page_rows` of them at their longest fitting a page
     const answer = page[0..output_size];
+    if (std.mem.eql(u8, answer, none_line)) return error.NotKept;
     if (!std.mem.endsWith(u8, answer, end_line)) return null;
     const lines = answer[0 .. answer.len - end_line.len];
     // Whole lines, each a row: the mark on a line of its own
@@ -238,13 +258,17 @@ pub fn run_annotation_sql(sql: []const u8) bool {
 
 test "reads and writes each work on one database, the newest, and none when there's none" {
     for ([_][]const u8{ read_format, write_command }) |command| {
-        try std.testing.expect(std.mem.startsWith(u8, command, find_database));
         // The glob is expanded once, by `ls`, never handed to sqlite3 as many files
         try std.testing.expectEqual(1, std.mem.count(u8, command, database_glob));
         try std.testing.expectEqual(1, std.mem.count(u8, command, "$(ls -t "));
         try std.testing.expect(std.mem.indexOf(u8, command, "| head -n 1)") != null);
-        try std.testing.expect(std.mem.indexOf(u8, command, "[ -n \"$db\" ] && sqlite3") != null);
     }
+    // A write with none there does nothing; a read says there's none, then stops
+    try std.testing.expect(std.mem.startsWith(u8, write_command, find_database));
+    try std.testing.expect(std.mem.indexOf(u8, write_command, "[ -n \"$db\" ] && sqlite3") != null);
+    try std.testing.expect(std.mem.startsWith(u8, read_format, find_database_or_none));
+    const says_none = "[ -n \"$db\" ] || {{ echo " ++ none_mark ++ "; exit 0; }}; sqlite3";
+    try std.testing.expect(std.mem.indexOf(u8, read_format, says_none) != null);
     try std.testing.expect(std.mem.indexOf(u8, read_format, "\"file:$db?mode=ro\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, write_command, "'.timeout 3000' \"$db\" <") != null);
 }

@@ -45,6 +45,8 @@ pub const FakeKindle = struct {
     bookmarks: []const u8 = "",
     /// The notes database locked: every read of it fails, as sqlite3 does then.
     notes_unreadable: bool = false,
+    /// No notes database at all, as on a Kindle never signed in: a read says so.
+    notes_absent: bool = false,
     /// The database's answer to the question of a book's places as it opens
     /// (kindle/reading_place.zig): "<dataset>|<position>|<time ms>|<device>" lines.
     places: []const u8 = "",
@@ -183,6 +185,7 @@ pub const FakeKindle = struct {
         k.highlights = device.notes.highlights;
         k.bookmarks = device.notes.bookmarks;
         k.notes_unreadable = device.notes.unreadable;
+        k.notes_absent = device.notes.absent;
         k.run_dir = run_dir;
         try k.write_list(device.catalog.books, run_dir);
     }
@@ -416,6 +419,11 @@ pub const FakeKindle = struct {
         assert(out.len > 0); // Room for an answer, as every command's
         if (std.mem.indexOf(u8, command, "sqlite3") == null) return null;
         if (std.mem.indexOf(u8, command, "select ") == null) return null; // A write
+        // No database: the read says so, as its shell does finding none
+        const says_none = "echo " ++ annotation_db.none_mark;
+        if (k.notes_absent and std.mem.indexOf(u8, command, says_none) != null) {
+            return answer_parts(&.{annotation_db.none_mark ++ "\n"}, out);
+        }
         inline for (.{ notes_model.Kind.highlight, notes_model.Kind.bookmark }) |kind| {
             const dataset = comptime annotations.dataset(kind);
             const needle = std.fmt.comptimePrint("dataset={d} ", .{dataset});

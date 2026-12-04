@@ -34,14 +34,31 @@ pub const BookNotes = struct {
         assert(n.bookmarks.items.len == 0);
         n.store = try .choose(alloc, entry, files);
         n.store.renumber(paragraphs); // A 0.2.0 file, numbered as now before it's read
-        const highlight_notes = try n.store.read(alloc, .highlight);
+        const highlight_notes = n.store.read(alloc, .highlight) catch |err| switch (err) {
+            error.NotKept => kept_here: {
+                // No notes database on the device: the book's notes are noface's own
+                std.debug.print("notes: the device keeps none, so noface's own file\n", .{});
+                n.store = try .own(alloc, files);
+                assert(n.store != .device);
+                n.store.renumber(paragraphs);
+                break :kept_here try n.store.read(alloc, .highlight);
+            },
+            else => return err,
+        };
         const highlights_read = try highlights.parse(alloc, paragraphs, highlight_notes);
         try n.highlights.appendSlice(alloc, highlights_read);
         // Copied: the notes' ids are the store's
         const ids = try alloc.alloc([]const u8, highlight_notes.len);
         for (ids, highlight_notes) |*id, note| id.* = try alloc.dupe(u8, note.id);
         n.stored_highlight_ids = ids;
-        const bookmark_notes = try n.store.read(alloc, .bookmark);
+        const bookmark_notes = n.store.read(alloc, .bookmark) catch |err| switch (err) {
+            // The database gone between the two reads: notes off till the book opens again
+            error.NotKept => gone: {
+                n.store = .unreadable;
+                break :gone &.{};
+            },
+            else => return err,
+        };
         const bookmarks_read = try bookmarks.parse(alloc, paragraphs, bookmark_notes);
         try n.bookmarks.appendSlice(alloc, bookmarks_read);
         std.debug.print("{d} bookmarks loaded\n", .{n.bookmarks.items.len});

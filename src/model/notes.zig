@@ -30,8 +30,10 @@ pub const Kind = enum {
 };
 
 /// Why a store of notes gave no whole answer: never taken for none, which would show
-/// the book without them and let the next save write over them.
-pub const ReadError = error{ OutOfMemory, Unavailable };
+/// the book without them and let the next save write over them. `NotKept` is the one
+/// answer that is whole: the device keeps no notes at all (one never signed in to an
+/// account has no notes database), so the book's are noface's own.
+pub const ReadError = error{ OutOfMemory, Unavailable, NotKept };
 
 /// A place in a book's text by its own numbering: the element and the character offset
 /// in it, and the short position the book's paragraphs carry (model/highlights.zig).

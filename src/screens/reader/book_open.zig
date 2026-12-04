@@ -24,9 +24,10 @@ pub fn parse(
     a: *app.App,
     alloc: std.mem.Allocator,
     data: []const u8,
+    password: []const u8,
 ) !struct { book: book_model.Book, lang: ?hyphen.Lang } {
     // By what its first bytes say it is, whatever its name
-    const book = try formats.parse(alloc, &a.regions.scratch, data);
+    const book = try formats.parse(alloc, &a.regions.scratch, data, password);
     // Positions are u32: a book's paragraphs fit its memory budget, far below that
     assert(book.paragraphs.len <= std.math.maxInt(u32));
     // Both parsers point the contents inside the book, as Go To relies on

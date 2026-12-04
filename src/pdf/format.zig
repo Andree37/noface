@@ -28,12 +28,23 @@ pub fn parse(
     scratch: *memory.Region,
     data: []const u8,
 ) ParseError!book.Book {
+    return parse_locked(alloc, scratch, data, "");
+}
+
+/// `parse` for a PDF locked with a password: `NeedsPassword` when `password` opens
+/// neither of its locks.
+pub fn parse_locked(
+    alloc: std.mem.Allocator,
+    scratch: *memory.Region,
+    data: []const u8,
+    password: []const u8,
+) ParseError!book.Book {
     assert(sniff(data)); // Asked only of what said it's one
     assert(scratch.kind == .bump);
     const found_end = scratch.end;
     defer assert(scratch.end == found_end);
     var work = memory.Budget{ .name = "pdf page", .region = scratch, .limit = scratch.bytes.len };
-    var doc = try Document.open(alloc, data, "");
+    var doc = try Document.open(alloc, data, password);
     doc.work = work.allocator();
     const paragraphs = try alloc.alloc(book.Paragraph, doc.pages.len);
     for (paragraphs, 0..) |*p, i| {

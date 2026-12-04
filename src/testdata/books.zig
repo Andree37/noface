@@ -8,3 +8,5 @@ pub const notes = @embedFile("notes.epub");
 /// A PDF of three pages of text in a font it doesn't embed, a gray bar on each, titled
 /// "Three Pages": made for the tests with pypdf.
 pub const pages = @embedFile("pages.pdf");
+/// A one-page PDF locked with AES-256: it opens with "user", or the author's "owner".
+pub const locked = @embedFile("locked.pdf");

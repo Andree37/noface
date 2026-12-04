@@ -68,12 +68,15 @@ pub const TestBook = enum {
     /// A PDF copied over the cable, its pages laid out by the file. Its file ends in
     /// ".pdf".
     pdf,
+    /// A PDF locked to open: its password "user", or the author's, "owner".
+    locked_pdf,
 
     fn bytes(b: TestBook, alloc: std.mem.Allocator) ![]const u8 {
         const found = switch (b) {
             .scenario => test_books.scenario,
             .notes => test_books.notes,
             .pdf => test_books.pages,
+            .locked_pdf => test_books.locked,
             .sent => try kfx_book.make(alloc),
         };
         assert(found.len > 0);
@@ -85,7 +88,7 @@ pub const TestBook = enum {
     fn names(b: TestBook) Names {
         const n: Names = switch (b) {
             .scenario, .notes => .{ .key = "", .kind = "EPUB", .guid = "", .origin = .walked },
-            .pdf => .{ .key = "", .kind = "PDF", .guid = "", .origin = .walked },
+            .pdf, .locked_pdf => .{ .key = "", .kind = "PDF", .guid = "", .origin = .walked },
             .sent => .{ .key = "SENTBOOK0001", .kind = "PDOC", .guid = "noface-tests" },
         };
         // Only the device's own books have a key; the ones noface finds have none

@@ -8,7 +8,9 @@ const play_on = harness.play_on;
 const library_ui = @import("../ui/library.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const taps = @import("taps.zig");
+const enter = taps.enter;
 const forward = taps.forward;
+const tap_in = taps.tap_in;
 const tap_on = taps.tap_on;
 const typed = taps.typed;
 const wait = taps.wait;
@@ -17,7 +19,27 @@ const wait = taps.wait;
 const pdf_books = [_][]const u8{"pages.pdf"};
 const pdf_world: World = .{ .books = &pdf_books, .book = .pdf };
 
+/// The locked test PDF, the only book: the library's hero.
+const locked_books = [_][]const u8{"locked.pdf"};
+const locked_world: World = .{ .books = &locked_books, .book = .locked_pdf, .library = true };
+
 pub const all = [_]Scenario{
+    .{
+        .name = "a locked PDF asks for its password, again after a wrong one, and opens " ++
+            "with the right one",
+        .run = struct {
+            fn run() !void {
+                const hero = tap_in(library_ui.hero_rect(taps.width));
+                const asked = [_]taps.Step{ hero, wait(1_000) };
+                const wrong = typed("nope") ++ .{ enter, wait(1_000) };
+                const right = typed("user") ++ .{ enter, wait(2_000) };
+                const refused = try play_on(locked_world, &(asked ++ wrong));
+                try expect(!refused.opened[0], "a wrong password opened the book");
+                const opened = try play_on(locked_world, &(asked ++ wrong ++ right));
+                try expect(opened.opened[0], "the right password didn't open the book");
+            }
+        }.run,
+    },
     .{
         .name = "a PDF opens at its first page, drawn, and its pages turn, the place kept",
         .run = struct {

@@ -78,7 +78,8 @@ pub fn name(entry: *const catalog.Entry) ?Book {
     return book;
 }
 
-/// The book's notes of `kind`, their ids in `alloc`: `Unavailable` when the database
+/// The book's notes of `kind`, their ids in `alloc`: `NotKept` when the Kindle has no
+/// notes database at all, `Unavailable` when the database
 /// gave no whole answer.
 pub fn read(
     alloc: std.mem.Allocator,

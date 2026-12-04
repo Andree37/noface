@@ -71,8 +71,16 @@ pub const NoteStore = union(enum) {
         book_files: Files,
     ) !NoteStore {
         assert(book_files.state_path.len > 0);
+        assert(entry.path.len > 0);
         if (dry_run.on()) return .off;
         if (device_notes.name(entry)) |book| return .{ .device = book };
+        return own(alloc, book_files);
+    }
+
+    /// The own file beside the book's state, noface's: for a book the device's notes
+    /// don't name, or one they would but the device keeps none (`notes_model.ReadError`).
+    pub fn own(alloc: std.mem.Allocator, book_files: Files) !NoteStore {
+        assert(book_files.state_path.len > 0);
         // 0.2.0's notes not settled: what a file written now would replace is unknown
         if (!book_files.settled) return .unreadable;
         var buffer: [files.path_bytes_max]u8 = undefined;
@@ -82,7 +90,8 @@ pub const NoteStore = union(enum) {
     }
 
     /// The notes of one kind, their ids in `alloc`, however many there are. An own file
-    /// that can't be read makes the store `.unreadable`, with no notes.
+    /// that can't be read makes the store `.unreadable`, with no notes. `NotKept` when
+    /// the device keeps no notes at all: the book's are then noface's own (`own`).
     pub fn read(
         store: *NoteStore,
         alloc: std.mem.Allocator,
@@ -91,6 +100,7 @@ pub const NoteStore = union(enum) {
         const found: ?[]const Note = switch (store.*) {
             .device => |*book| device_notes.read(alloc, book, kind) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
+                error.NotKept => return error.NotKept,
                 error.Unavailable => null,
             },
             .own_file => |path| try read_file(alloc, path, kind),

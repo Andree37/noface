@@ -61,6 +61,8 @@ pub const NotesStart = struct {
     highlights: []const u8 = "",
     bookmarks: []const u8 = "",
     unreadable: bool = false,
+    /// No notes database at all, as on a device never signed in to an account.
+    absent: bool = false,
 };
 
 /// What the device saw noface do in a run, for the checks.

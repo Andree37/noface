@@ -10,6 +10,7 @@ const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const image = @import("../gfx/image.zig");
+const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
 const color = @import("color.zig");
 const page_mod = @import("page.zig");
 const Document = pdf_document.Document;
@@ -22,6 +23,9 @@ const Matrix = page_mod.Matrix;
 const samples_max = 64 << 20;
 
 const Gray = struct { pixels: []const u8, width: u32, height: u32 };
+/// A JPEG is decoded to at most this many times the pixels it's drawn on: twice its
+/// drawn width and height, so sampling it down stays smooth, never more than it shows.
+const decoded_per_drawn = 4;
 
 /// Draws the image XObject `Do` names; false when it names something else (a form).
 pub fn draw_named(
@@ -122,15 +126,29 @@ fn draw(
     if (info.width == 0 or info.height == 0) return;
     if (@as(u64, info.width) * info.height > samples_max) return;
     const gray: Gray = if (d.undecoded) |f| switch (f) {
-        .dct => jpeg(pt.alloc, d.bytes) orelse return,
+        .dct => jpeg(pt.alloc, d.bytes, drawn_pixels(gs.ctm)) orelse return,
         else => return, // JPX, CCITT and JBIG2: not drawn yet
     } else try samples(pt.alloc, info, d.bytes) orelse return;
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     blit(pt, gs, info, gray);
 }
 
-fn jpeg(alloc: std.mem.Allocator, bytes: []const u8) ?Gray {
-    const g = image.decode_gray(alloc, bytes) orelse return null;
+/// The pixels a picture placed by `ctm` covers: its unit square's area on the page.
+fn drawn_pixels(ctm: Matrix) u64 {
+    const area = @abs(ctm.a * ctm.d - ctm.b * ctm.c);
+    // A NaN or a picture past the screen many times over: decoded as big as it may be
+    if (!(area < @as(f32, @floatFromInt(image_pixels_max)))) return image_pixels_max;
+    const pixels: u64 = @intFromFloat(@ceil(area));
+    assert(pixels <= image_pixels_max);
+    return @max(1, pixels);
+}
+
+/// The JPEG in `bytes`, decoded no bigger than it needs for `drawn` pixels: shrunk by
+/// its DCT when it's drawn small, as a page measured for its margins is.
+fn jpeg(alloc: std.mem.Allocator, bytes: []const u8, drawn: u64) ?Gray {
+    assert(drawn > 0);
+    const most = @min(image_pixels_max, drawn * decoded_per_drawn);
+    const g = image.decode_gray_from(alloc, .{ .bytes = bytes }, most) orelse return null;
     assert(g.pixels.len == @as(u64, g.width) * g.height);
     return .{ .pixels = g.pixels, .width = g.width, .height = g.height };
 }
@@ -190,14 +208,7 @@ fn blit(pt: *page_mod.Painter, gs: anytype, info: Info, g: Gray) void {
     const m = gs.ctm;
     const det = m.a * m.d - m.b * m.c;
     if (!(@abs(det) > 1e-9)) return; // Squashed to nothing: nothing to draw
-    const inv: Matrix = .{
-        .a = m.d / det,
-        .b = -m.b / det,
-        .c = -m.c / det,
-        .d = m.a / det,
-        .e = (m.c * m.f - m.d * m.e) / det,
-        .f = (m.b * m.e - m.a * m.f) / det,
-    };
+    const inv = m.inverted().?; // Not flat, as just checked
     const inf = std.math.inf(f32);
     var box = [4]f32{ inf, inf, -inf, -inf };
     for ([_][2]f32{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } }) |c| {

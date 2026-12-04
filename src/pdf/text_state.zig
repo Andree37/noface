@@ -36,6 +36,21 @@ pub const Matrix = struct {
         return .{ m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f };
     }
 
+    /// The matrix undoing `m`; null for one that squashes the plane flat.
+    // Assertions: arithmetic on the file's own numbers, which may be anything finite.
+    pub fn inverted(m: Matrix) ?Matrix {
+        const det = m.a * m.d - m.b * m.c;
+        if (!(@abs(det) > 0)) return null; // None, or a NaN
+        return .{
+            .a = m.d / det,
+            .b = -m.b / det,
+            .c = -m.c / det,
+            .d = m.a / det,
+            .e = (m.c * m.f - m.d * m.e) / det,
+            .f = (m.b * m.e - m.a * m.f) / det,
+        };
+    }
+
     /// Six numbers as a matrix; null when they aren't.
     pub fn of(o: []const Object) ?Matrix {
         if (o.len != 6) return null;
@@ -182,4 +197,14 @@ fn set(t: *State, n: []const u8, o: []const Object) bool {
 
 fn eq(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
+}
+
+test "a matrix and its inverse take a point there and back" {
+    const m: Matrix = .{ .a = 0, .b = 2, .c = -3, .d = 0, .e = 10, .f = 20 };
+    const back = m.inverted().?;
+    const there = m.apply(5, 7);
+    const again = back.apply(there[0], there[1]);
+    try std.testing.expectApproxEqAbs(@as(f32, 5), again[0], 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 7), again[1], 0.001);
+    try std.testing.expect((Matrix{ .a = 0, .d = 0 }).inverted() == null);
 }

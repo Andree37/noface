@@ -329,6 +329,9 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 ## a PDF opens at its first page, drawn, and its pages turn, the place kept
 -- run
 -- run
+## a word held on a PDF's page is looked up, and highlighted by its button
+-- run
+-- run
 ## the library lists a PDF by the title it gives itself, and opens it
 -- run
 ## Sync starts the Kindle's archive service first when it has stopped, and leaves it alone when it runs

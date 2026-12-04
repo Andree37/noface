@@ -52,6 +52,7 @@ pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, drawn: Drawn) !vo
         .at = at,
         .running = book.running,
         .bookmarked = s.is_bookmarked(s.current),
+        .fixed = s.fixed != null,
     };
     const sheet = if (drawn.sheet_open) a.aa_kept.tab else null;
     try toolbar.render(offers, fonts, page, shown, &a.quick, sheet, a.user.settings);
@@ -245,7 +246,7 @@ pub fn tap_sheet(
     assert(s.current < s.pages.len);
     const sheet_only: Drawn = .{ .sheet_open = true, .whole_page = false };
     const grid: aa.Grid = .{ .families = a.families(), .first = a.aa_kept.family_first };
-    switch (aa.hit(offers, a.aa_kept.tab, grid, x, y)) {
+    switch (aa.hit(offers, a.aa_kept.tab, grid, x, y, s.fixed != null)) {
         .none => return .done,
         .tab => |tab| {
             a.aa_kept.tab = tab;

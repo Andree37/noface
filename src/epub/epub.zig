@@ -988,7 +988,7 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
     }
     if (b.made.count == 0) return error.EmptyBook;
     const paragraphs = try b.made.join(alloc);
-    parse_positions(paragraphs);
+    book.number_positions(paragraphs);
     try b.resolve_links(paragraphs);
     notes.mark_notes(paragraphs);
     const chapters = try read_contents(alloc, files, &p, &b.anchors);
@@ -999,20 +999,6 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
         .sections = @intCast(p.spine.len),
         .missing_refs = 0,
     };
-}
-
-/// Character positions, numbered the way Kindle books are, so highlights and
-/// bookmarks work the same way in both. From 1, as noface always has, so the IDs and
-/// places saved with books before stay where they were.
-fn parse_positions(paragraphs: []book.Paragraph) void {
-    assert(paragraphs.len > 0);
-    var position: u32 = 1;
-    for (paragraphs) |*paragraph| {
-        paragraph.position = position;
-        position += book.char_offset(paragraph.text, @intCast(paragraph.text.len)) + 1;
-    }
-    assert(paragraphs[0].position.? == 1);
-    assert(paragraphs[paragraphs.len - 1].position.? < position);
 }
 
 const sample = @embedFile("testdata/sample.epub");

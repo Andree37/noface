@@ -102,7 +102,7 @@ pub const Hits = struct {
         return null;
     }
 
-    fn add_word(h: *Hits, word: book_model.Word) void {
+    pub fn add_word(h: *Hits, word: book_model.Word) void {
         assert(h.word_count <= h.words.len);
         assert(word.start <= word.end);
         if (h.word_count == h.words.len) return;

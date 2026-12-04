@@ -295,6 +295,7 @@ pub const Book = struct {
     at: ?Position, // Where in it the page is, for the scrubber: none before it's known
     running: bool, // Read in Running mode: the Aa sheet's Running button shows it on
     bookmarked: bool, // The page shown has a bookmark: its tool shows filled
+    fixed: bool = false, // Laid out by its file (a PDF): Aa's font and layout kept by it
 };
 
 /// The toolbar over the page, its Aa sheet open on `sheet` if it is, as a family with
@@ -336,7 +337,7 @@ pub fn render(
     try draw.clipped(fonts.caption, page, margin, title_y, book.title, w - 2 * margin);
     fonts.caption.fade(page, margin, title_y, page.width - 2 * margin, style.faded);
     page.fill_rect(0, top_height - edge, page.width, edge, style.black);
-    if (sheet) |tab| try aa.render(offers, fonts, page, tab, chosen, book.running);
+    if (sheet) |tab| try aa.render(offers, fonts, page, tab, chosen, book.running, book.fixed);
 
     page.fill_rect(0, bottom_top, page.width, screen_height - bottom_top, style.white);
     page.fill_rect(0, bottom_top, page.width, edge, style.black);

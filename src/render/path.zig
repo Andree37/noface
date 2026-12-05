@@ -332,7 +332,7 @@ const TestSink = struct {
 test "a stroke covers its width, its caps and its dashes" {
     const alloc = std.testing.allocator;
     var r = try Raster.init(alloc, 40, 10);
-    defer alloc.free(r.acc);
+    defer r.deinit(alloc);
     var path: Path = .{};
     defer path.points.deinit(alloc);
     defer path.contours.deinit(alloc);
@@ -360,7 +360,7 @@ test "a stroke covers its width, its caps and its dashes" {
 test "a filled curve and rectangle, and a path with no start, draw safely" {
     const alloc = std.testing.allocator;
     var r = try Raster.init(alloc, 20, 20);
-    defer alloc.free(r.acc);
+    defer r.deinit(alloc);
     var path: Path = .{};
     defer path.points.deinit(alloc);
     defer path.contours.deinit(alloc);

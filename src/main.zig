@@ -145,15 +145,6 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     defer input.release();
 
     input_mod.install_signals();
-    const saved_screen = try alloc.alloc(u8, screen.pixels.len);
-    assert(saved_screen.len == screen.pixels.len); // Put back whole as noface leaves
-    @memcpy(saved_screen, screen.pixels);
-    defer {
-        @memcpy(screen.pixels, saved_screen);
-        if (screen.show(.flash)) |m| {
-            screen.wait_complete(m) catch {}; // Ignored: the device draws its own screen next.
-        } else |_| {} // Ignored: not shown, the device draws its own screen next.
-    }
 
     var files: setup.DataFiles = .{};
     try files.init(state_dir);

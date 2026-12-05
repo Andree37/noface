@@ -99,10 +99,19 @@ pub const Painter = struct {
     fonts: *text_draw.Fonts,
     glyph_path: path_mod.Path = .{},
 
-    /// Paints the glyph traced into the raster in the fill colour.
+    /// Paints the glyph traced into the raster in the fill colour, with text's contrast.
     pub fn paint_glyph(pt: *Painter, gs: *const State) void {
-        pt.paint(.nonzero, gs.fill, gs.fill_alpha, gs.clip);
+        const gray = text_gray(gs.fill);
+        var sink: Sink = .{
+            .page = pt.page,
+            .gray = gray,
+            .alpha = gs.fill_alpha,
+            .clip = gs.clip,
+            .text = true,
+        };
+        pt.r.finish(.nonzero, &sink);
         assert(pt.r.top == pt.r.height);
+        assert(gray <= gs.fill);
     }
 
     /// Paints into `p` the path's coverage in `gray`, `alpha` of it, inside `clip`.
@@ -113,18 +122,64 @@ pub const Painter = struct {
     }
 };
 
+/// Text is drawn with more contrast than shapes and pictures: its ink stretched so ink
+/// below `text_ink_from` goes to the paper and ink from `text_ink_full` up is solid.
+/// On e-ink every gray that comes or goes blinks black as a page turns, and a book's
+/// thin face drawn small is mostly gray edges, so fewer grays turn more quietly; the
+/// letters come out darker and sharper too. Pictures and shapes keep their grays.
+pub const text_ink_from: f32 = 1.0 / 8.0;
+pub const text_ink_full: f32 = 5.0 / 8.0;
+
+comptime {
+    assert(0 < text_ink_from);
+    assert(text_ink_from < text_ink_full);
+    assert(text_ink_full < 1);
+}
+
+/// How much of a pixel text inks, from how much of it a glyph covers.
+pub fn text_ink(coverage: f32) f32 {
+    assert(coverage >= 0);
+    assert(coverage <= 1);
+    const stretched = (coverage - text_ink_from) / (text_ink_full - text_ink_from);
+    return raster.least(raster.most(stretched, 0), 1);
+}
+
+/// Text's gray with text's contrast: its darkness stretched as its ink is.
+fn text_gray(gray: u8) u8 {
+    const darkness = 1 - @as(f32, @floatFromInt(gray)) / 255;
+    const inked = text_ink(darkness);
+    const shown: u8 = @intCast(raster.round_whole((1 - inked) * 255));
+    assert(shown <= gray);
+    return shown;
+}
+
+test "text's contrast leaves paper and ink alone, drops faint edges and fills near-solid ones" {
+    try std.testing.expectEqual(@as(f32, 0), text_ink(0));
+    try std.testing.expectEqual(@as(f32, 1), text_ink(1));
+    try std.testing.expectEqual(@as(f32, 0), text_ink(text_ink_from));
+    try std.testing.expectEqual(@as(f32, 1), text_ink(text_ink_full));
+    const middle = (text_ink_from + text_ink_full) / 2;
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), text_ink(middle), 1e-6);
+    try std.testing.expectEqual(@as(u8, 0), text_gray(0));
+    try std.testing.expectEqual(@as(u8, 255), text_gray(255));
+    try std.testing.expect(text_gray(128) < 128); // A gray text darker, not lighter
+}
+
 /// Puts coverage onto the page: each pixel moved toward the gray by how much is covered.
 const Sink = struct {
     page: Page,
     gray: u8,
     alpha: f32,
     clip: Clip,
+    text: bool = false, // A glyph's: its coverage given text's contrast (`text_ink`)
 
-    /// Pixels `x0` to `x1` of row `y`, all `coverage`: wholly covered, opaque and
+    /// Pixels `x0` to `x1` of row `y`, all `covered`: wholly covered, opaque and
     /// clipped by a rectangle alone, each takes the gray as it is, set at once.
-    pub fn run(s: *Sink, x0: u32, x1: u32, y: u32, coverage: f32) void {
+    pub fn run(s: *Sink, x0: u32, x1: u32, y: u32, covered: f32) void {
         assert(x0 < x1);
         assert(x1 <= s.page.width);
+        const coverage = if (s.text) text_ink(covered) else covered;
+        if (!(coverage > 0)) return;
         const c = s.clip;
         if (coverage >= 1 and s.alpha >= 1 and c.mask == null) {
             if (y < c.y0 or y >= c.y1) return;

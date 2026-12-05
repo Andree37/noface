@@ -34,10 +34,11 @@ pub const Table = struct {
     trailer: Dict, // The newest trailer's, with `/Root`, `/Info`, `/Encrypt`, `/ID`
 };
 
-/// The document's table, read from its sections, or found by scanning when they can't be.
-pub fn read(alloc: std.mem.Allocator, data: []const u8) Error!Table {
+/// The document's table, read from its sections, or found by scanning when they can't be;
+/// a stream section inflated through `window`, the document's own.
+pub fn read(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window) Error!Table {
     assert(data.len <= lexer.file_size_max);
-    if (read_sections(alloc, data)) |t| {
+    if (read_sections(alloc, data, window)) |t| {
         if (t.trailer.get("Root") != null) return t;
     } else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -74,7 +75,7 @@ const Builder = struct {
 };
 
 /// The sections from `startxref` back through each `/Prev`.
-fn read_sections(alloc: std.mem.Allocator, data: []const u8) Error!Table {
+fn read_sections(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window) Error!Table {
     var at: u32 = try start(data);
     var b: Builder = .{};
     var trailer: ?Dict = null;
@@ -84,12 +85,12 @@ fn read_sections(alloc: std.mem.Allocator, data: []const u8) Error!Table {
             if (s == at) return error.Malformed; // A loop of updates
         }
         seen[n] = at;
-        const section = try read_section(alloc, data, at, &b);
+        const section = try read_section(alloc, data, at, &b, window);
         if (n == 0) assert(trailer == null); // The newest section's is the trailer
         if (trailer == null) trailer = section;
         // A hybrid file's stream of newer entries, read before this table's older ones
         if (section.get("XRefStm")) |x| {
-            if (offset(x)) |o| _ = try read_section(alloc, data, o, &b);
+            if (offset(x)) |o| _ = try read_section(alloc, data, o, &b, window);
         }
         const prev = section.get("Prev") orelse break;
         at = offset(prev) orelse return error.Malformed;
@@ -121,7 +122,13 @@ fn offset(o: Object) ?u32 {
 }
 
 /// One section at `at`, its entries put in `b`: its trailer dictionary, a stream's own.
-fn read_section(alloc: std.mem.Allocator, data: []const u8, at: u32, b: *Builder) Error!Dict {
+fn read_section(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    at: u32,
+    b: *Builder,
+    window: *filters.Window,
+) Error!Dict {
     if (at >= data.len) return error.Malformed;
     var l = Lexer.init(data, at);
     const first = try l.next() orelse return error.Malformed;
@@ -136,7 +143,7 @@ fn read_section(alloc: std.mem.Allocator, data: []const u8, at: u32, b: *Builder
         return dict.dict;
     }
     assert(l.at > at);
-    return read_stream_section(alloc, data, at, b);
+    return read_stream_section(alloc, data, at, b, window);
 }
 
 /// A classic table's subsections: a first number and a count, then a line each.
@@ -183,12 +190,13 @@ fn read_stream_section(
     data: []const u8,
     at: u32,
     b: *Builder,
+    window: *filters.Window,
 ) Error!Dict {
     const found = try indirect_at(alloc, data, at);
     const s = found.stream orelse return error.Malformed;
     const type_name = s.dict.get("Type") orelse return error.Malformed;
     if (!std.mem.eql(u8, type_name.as_name() orelse "", "XRef")) return error.Malformed;
-    const rows = try unpack(alloc, s);
+    const rows = try unpack(alloc, s, window);
     const w = try widths(s.dict);
     const row = w[0] + w[1] + w[2];
     if (row == 0) return error.Malformed;
@@ -207,14 +215,14 @@ fn read_stream_section(
 }
 
 /// The stream's rows, its filters undone.
-fn unpack(alloc: std.mem.Allocator, s: Stream) Error![]const u8 {
+fn unpack(alloc: std.mem.Allocator, s: Stream, window: *filters.Window) Error![]const u8 {
     assert(s.data.len <= lexer.file_size_max);
     const filter = s.dict.get("Filter") orelse return s.data;
     const name = filter.as_name() orelse return error.Unsupported; // A chain: not in xrefs
     const f = filters.Filter.of_name(name) orelse return error.Unsupported;
     if (f.is_picture()) return error.Malformed;
     const params = params_of(s.dict.get("DecodeParms"));
-    const out = try filters.decode(alloc, s.data, f, params, stream_size_max);
+    const out = try filters.decode(alloc, s.data, f, params, stream_size_max, window);
     assert(out.len <= stream_size_max);
     return out;
 }

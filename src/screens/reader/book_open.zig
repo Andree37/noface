@@ -20,15 +20,18 @@ const sess = @import("session.zig");
 const Words = @import("words.zig").Words;
 const hl = @import("highlight.zig");
 const outside_model = @import("../../model/place.zig");
+const pdf_document = @import("../../pdf/document.zig");
 
 /// A book's text and contents and its language, as far as its text tells; for a book
-/// laid out by its file, where it's saved (null when it never is), and its pages as saved
-/// measured, none when nothing is.
+/// laid out by its file, where it's saved (null when it never is), its pages as saved
+/// measured, none when nothing is, and the document its text was just read through,
+/// kept open for drawing its pages (null when its text was read as saved).
 pub const Parsed = struct {
     book: book_model.Book,
     lang: ?hyphen.Lang,
     store: ?fixed_store.Store,
     measured: []const ?crop.Measured,
+    document: ?pdf_document.Document,
 };
 
 /// The book's text and contents, from its file, or for a book laid out by its file
@@ -52,9 +55,16 @@ pub fn parse(
         null;
     const saved = if (store) |*s| fixed_store.load(s, alloc) else null;
     const scratch = &a.regions.scratch;
-    // By what its first bytes say it is, whatever its name
-    const book = if (saved) |s| s.book else try formats.parse(alloc, scratch, data, password);
+    // By what its first bytes say it is, whatever its name; a book laid out by its file
+    // read through the document its pages are then drawn with
+    var document: ?pdf_document.Document = null;
+    const book = if (saved) |s| s.book else if (fixed) parsed: {
+        const opened = try formats.parse_fixed(alloc, scratch, data, password);
+        document = opened.doc;
+        break :parsed opened.book;
+    } else try formats.parse(alloc, scratch, data, password);
     assert(book.fixed_layout == fixed);
+    if (document != null) assert(fixed);
     // Positions are u32: a book's paragraphs fit its memory budget, far below that
     assert(book.paragraphs.len <= std.math.maxInt(u32));
     // Both parsers point the contents inside the book, as Go To relies on
@@ -64,7 +74,13 @@ pub fn parse(
     std.debug.print("language {s}\n", .{if (lang) |l| @tagName(l) else "unknown"});
     if (saved != null) std.debug.print("open: pages read as saved\n", .{});
     const measured = if (saved) |s| s.measured else &.{};
-    return .{ .book = book, .lang = lang, .store = store, .measured = measured };
+    return .{
+        .book = book,
+        .lang = lang,
+        .store = store,
+        .measured = measured,
+        .document = document,
+    };
 }
 
 /// Where a book's pages came from as it opened.

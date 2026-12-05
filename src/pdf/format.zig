@@ -42,6 +42,23 @@ pub fn parse_locked(
     data: []const u8,
     password: []const u8,
 ) ParseError!book.Book {
+    const opened = try parse_open(alloc, scratch, data, password);
+    assert(opened.book.fixed_layout);
+    return opened.book;
+}
+
+/// A PDF read as a book, and the document it was read through, kept open in the same
+/// memory for whoever draws its pages next, so it isn't opened twice.
+pub const Opened = struct { book: book.Book, doc: Document };
+
+/// `parse_locked`, the document read kept: its objects read for the text stay in its
+/// cache, in `alloc`, and its `work` is `alloc` again, the scratch let go of.
+pub fn parse_open(
+    alloc: std.mem.Allocator,
+    scratch: *memory.Region,
+    data: []const u8,
+    password: []const u8,
+) ParseError!Opened {
     assert(sniff(data)); // Asked only of what said it's one
     assert(scratch.kind == .bump);
     const found_end = scratch.end;
@@ -59,7 +76,10 @@ pub fn parse_locked(
         shape.* = read.ink;
     }
     assert(paragraphs.len == doc.pages.len);
-    return book.fixed(paragraphs, ink);
+    // Never left pointing at this budget, gone once this returns: what's kept of the
+    // document (its table, its objects read) is in `alloc` already
+    doc.work = doc.alloc;
+    return .{ .book = book.fixed(paragraphs, ink), .doc = doc };
 }
 
 /// A page's text, kept in `alloc`, and where it lays out ink: empty and none for a

@@ -75,7 +75,24 @@ pub const Pool = struct {
         assert(cover.len == hero_cover_bytes);
         return cover;
     }
+
+    /// Which decoding of the picture at `path` the grid keeps, as `Held` says: looked
+    /// up only, nothing decoded or marked used.
+    pub fn grid_held(pool: *const Pool, path: ?[:0]const u8) Held {
+        return held_in(&pool.grid.keys, &pool.grid.made, path);
+    }
+
+    /// Which decoding of the picture at `path` the hero's covers keep, as `grid_held`.
+    pub fn hero_held(pool: *const Pool, path: ?[:0]const u8) Held {
+        return held_in(&pool.hero.keys, &pool.hero.made, path);
+    }
 };
+
+/// What a cover drawn now would be drawn from: no picture (the cover set in type), a
+/// picture not kept (drawing it decodes it), or the decoding kept, by when it was made.
+/// A cover drawn while one was kept is the same while the same one is: the pixels of a
+/// slot change only as another decoding is made into it.
+pub const Held = union(enum) { no_picture, not_kept, kept: u32 };
 
 /// `slots` covers of `width` x `height`, each found by its picture's path, given back
 /// by CLOCK: the hand passes over slots used since it last came round (clearing that),
@@ -92,10 +109,14 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
         decoded: [slots]bool = @splat(false), // False: tried, and no picture
         used: [slots]bool = @splat(false),
         hand: u32 = 0,
+        /// When each slot's decoding was made, counted in `made_count`: a slot made
+        /// again is told apart from the one it was, even under the same picture's path.
+        made: [slots]u32 = @splat(0),
+        made_count: u32 = 0,
 
         fn clear(s: *S) void {
             assert(s.hand < slots);
-            s.keys = @splat(null);
+            s.keys = @splat(null); // Nothing kept: `made` says nothing till made again
             s.used = @splat(false);
             s.hand = 0;
         }
@@ -136,9 +157,24 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
             assert(slot < slots);
             s.keys[slot] = key;
             s.decoded[slot] = image.load_into(&s.pixels[slot], path, width, height);
+            s.made_count +%= 1; // Told apart from the last 2^32 made, more than ever kept
+            s.made[slot] = s.made_count;
             return slot;
         }
     };
+}
+
+/// Which decoding of the picture at `path` a shelf keeps (`Held`), by its slots' `keys`
+/// and when each was `made`: looked up only.
+fn held_in(keys: []const ?u64, made: []const u32, path: ?[:0]const u8) Held {
+    assert(keys.len == made.len); // A slot's each
+    const p = path orelse return .no_picture;
+    const key = key_of(p);
+    for (keys, made) |k, when| {
+        if (k == key) return .{ .kept = when };
+    }
+    assert(std.mem.indexOfScalar(?u64, keys, key) == null);
+    return .not_kept;
 }
 
 /// A picture's path as a number: two different paths giving one is about 2^-64.
@@ -178,4 +214,34 @@ test "the pool keeps every cover it can and gives back the least lately used" {
     try std.testing.expect(pool.prepare_grid(paths[0]));
     try std.testing.expect(!pool.prepare_grid(paths[0]));
     try std.testing.expect(!pool.prepare_grid(null));
+}
+
+test "a cover given back and decoded again is told apart from the one drawn before" {
+    const alloc = std.testing.allocator;
+    var budget = memory.Budget{ .name = "covers", .child = alloc, .limit = 64 << 20 };
+    var pool: Pool = undefined;
+    try pool.init(&budget);
+    defer budget.allocator().destroy(pool.grid.pixels);
+    defer budget.allocator().destroy(pool.hero.pixels);
+    var names: [grid_slots + 1][32]u8 = undefined;
+    var paths: [grid_slots + 1][:0]const u8 = undefined;
+    for (&names, &paths, 0..) |*name, *path, i| {
+        path.* = try std.fmt.bufPrintSentinel(name, "/no/such/cover-{d}", .{i}, 0);
+    }
+    try std.testing.expect(pool.grid_held(null) == .no_picture);
+    try std.testing.expect(pool.grid_held(paths[0]) == .not_kept);
+    _ = pool.grid_cover(paths[0]);
+    const drawn = pool.grid_held(paths[0]);
+    try std.testing.expect(drawn == .kept);
+    // Looking leaves it as it is, and showing it again draws from the same decoding
+    _ = pool.grid_cover(paths[0]);
+    try std.testing.expectEqual(drawn, pool.grid_held(paths[0]));
+    // Every slot taken by others, it's given back, then decoded again: another decoding
+    for (paths[1..]) |path| _ = pool.grid_cover(path);
+    try std.testing.expect(pool.grid_held(paths[0]) == .not_kept);
+    _ = pool.grid_cover(paths[0]);
+    try std.testing.expect(pool.grid_held(paths[0]) == .kept);
+    try std.testing.expect(pool.grid_held(paths[0]).kept != drawn.kept);
+    // The hero's covers are kept apart from the grid's
+    try std.testing.expect(pool.hero_held(paths[0]) == .not_kept);
 }

@@ -83,6 +83,21 @@ pub const Download = enum {
 /// books are on the device and coming down.
 pub const Shelf = struct { generation: u64, local: u32, downloading: u32 };
 
+/// A page of books read back: each book's record with its texts, and the books as
+/// entries to draw, the first `filled` of each.
+pub const PageBooks = struct {
+    slots: [library_ui.page_books_max]index.Slot = @splat(.{}),
+    entries: [library_ui.page_books_max]catalog.Entry = undefined,
+    filled: u32 = 0,
+
+    /// The books read back, as entries to draw.
+    pub fn books(p: *PageBooks) []catalog.Entry {
+        assert(p.filled <= p.entries.len);
+        if (p.filled > 0) assert(p.slots[p.filled - 1].holds());
+        return p.entries[0..p.filled];
+    }
+};
+
 /// A library's index open, its arrangement, and its books read back: one block of the
 /// library's region.
 const State = struct {
@@ -105,9 +120,7 @@ const State = struct {
     sorted: bool = false,
     count: u32 = 0, // Books let through
     hero_slot: index.Slot = .{},
-    page_slots: [library_ui.page_books_max]index.Slot = @splat(.{}),
-    page_entries: [library_ui.page_books_max]catalog.Entry = undefined,
-    page_filled: u32 = 0,
+    page_shown: PageBooks = .{}, // The page last read (`page`), its books picked from
     page_read: ?u32 = null, // The page last read, read again after a reload
     next_slots: [2]index.Slot = @splat(.{}), // The book after the one just read, by turns
     next_turn: u1 = 0,
@@ -293,7 +306,7 @@ pub const Library = struct {
     pub fn picked(l: *Library, i: u32) Picked {
         const s = l.state;
         const entry = l.book(i);
-        return .{ .id = s.page_slots[i].id.?, .entry = entry }; // `book` asserts it holds one
+        return .{ .id = s.page_shown.slots[i].id.?, .entry = entry }; // `book` asserts it holds one
     }
 
     /// Match `i` of the last search (`matches`), picked to read.
@@ -312,37 +325,47 @@ pub const Library = struct {
         return &slot.entry;
     }
 
-    /// The books on library page `page_index` of those let through, read back.
+    /// The books on library page `page_index` of those let through, read back as the
+    /// page shown: those `picked` and `book` give.
     pub fn page(l: *Library, page_index: u32) []catalog.Entry {
         const s = l.state;
         assert(page_index < library_ui.page_count(s.count));
         s.page_read = page_index;
-        s.page_filled = 0;
+        const result = l.read_page(page_index, &s.page_shown);
+        assert(result.len == s.page_shown.filled);
+        return result;
+    }
+
+    /// The books on library page `page_index` of those let through, read back into
+    /// `into`, the caller's: a page drawn apart from the one shown, which stays as read.
+    pub fn read_page(l: *Library, page_index: u32, into: *PageBooks) []catalog.Entry {
+        const s = l.state;
+        assert(page_index < library_ui.page_count(s.count));
+        into.filled = 0;
         const ix = s.opened() orelse return &.{};
         const range = library_ui.page_range(page_index, s.count);
         var ids: [library_ui.page_books_max]u32 = undefined;
         const filled = view.page(l.sorted(ix), range.first, range.end, &ids);
-        for (ids[0..filled], s.page_slots[0..filled], s.page_entries[0..filled]) |id, *slot, *e| {
+        for (ids[0..filled], into.slots[0..filled], into.entries[0..filled]) |id, *slot, *e| {
             ix.read(id, slot);
             e.* = slot.entry;
         }
-        s.page_filled = filled;
+        into.filled = filled;
         assert(filled == range.end - range.first);
-        return s.page_entries[0..filled];
+        return into.books();
     }
 
     /// The books of the page last read, as `page` gave them.
     pub fn page_shown(l: *Library) []catalog.Entry {
-        assert(l.state.page_filled <= l.state.page_entries.len);
         assert(l.state.page_read != null); // Read since loaded
-        return l.state.page_entries[0..l.state.page_filled];
+        return l.state.page_shown.books();
     }
 
     /// The `i`th book of the page last read.
     pub fn book(l: *Library, i: u32) *catalog.Entry {
-        assert(i < l.state.page_filled);
-        assert(l.state.page_slots[i].holds());
-        return &l.state.page_entries[i];
+        assert(i < l.state.page_shown.filled);
+        assert(l.state.page_shown.slots[i].holds());
+        return &l.state.page_shown.entries[i];
     }
 
     /// Gets the next cover of library page `page_index` ready, so turning to it doesn't
@@ -1296,7 +1319,8 @@ test "a book read and saved moves up, and keeps its place through a reload" {
     var library = try load(t.sources);
     library.arrange(.listed, .recent, .all, "");
     _ = library.page(0);
-    const last = library.picked(library.state.page_filled - 1); // Not the hero: page one's last
+    // Not the hero: page one's last
+    const last = library.picked(library.state.page_shown.filled - 1);
     const e = last.entry;
     var progress: catalog.Progress = .of(e.*);
     const title = try std.testing.allocator.dupe(u8, e.title);

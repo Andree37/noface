@@ -150,6 +150,8 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 -- run
 -- run
+## a library page turned to either way is a copy of one drawn ahead, the same as one drawn fresh, a minute on too
+-- run
 ## finishing a book of a series offers the next, and it opens
 -- run
 ## the page, toolbar, text settings, a definition, a book's search, the lock screen, running, the library, its search and a series list look as they should

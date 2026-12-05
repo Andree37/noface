@@ -143,6 +143,8 @@ pub const Outcome = struct {
     placed: [placed_kinds]?style.Point,
     /// Whether the book's minutes left, as the log said each page read on, ever rose.
     time_left_rose: bool,
+    /// The library's page turns as the log said them (`LibraryTurns`).
+    library_turns: LibraryTurns,
     /// What the fake device saw noface do, by feature; its `sets` copied as
     /// `World.sets_into` asks, none otherwise.
     seen: World.Seen,
@@ -916,6 +918,7 @@ pub fn play_on_start(
     assert(a.display.screen.height == height);
     a.documents = dir;
     a.logs_placed = true; // The scenarios tap what moves with the text where it's logged
+    a.checks_copies = true; // Every library page copied is checked against one drawn fresh
     // Each run starts as a new reader: nothing read before, every setting as shipped,
     // and the regions' peaks its own
     a.regions.book.restart_peak();
@@ -1068,6 +1071,35 @@ pub fn time_left_rose(dir: []const u8) !bool {
     return false;
 }
 
+/// The library's page turns, as the log the app wrote says: those copied from a page
+/// drawn ahead and those drawn, and the copies checked against a fresh drawing
+/// (`App.checks_copies`) that weren't the same.
+pub const LibraryTurns = struct { copied: u32 = 0, drawn: u32 = 0, copies_unlike: u32 = 0 };
+
+/// The library's page turns, as the log the app wrote in the scenario's folder `dir`
+/// says them (screens/library.zig `log_turn`, `check_copy`).
+pub fn library_turns_logged(dir: []const u8) !LibraryTurns {
+    assert(dir.len > 0);
+    var turns: LibraryTurns = .{};
+    var log_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
+    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
+        error.EmptyFile => null,
+        else => return err,
+    };
+    const text = logged orelse return turns;
+    defer file.unmap(text);
+    assert(text.len > 0);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "library copy isn't")) turns.copies_unlike += 1;
+        if (!std.mem.startsWith(u8, line, "library turn to ")) continue;
+        if (std.mem.indexOf(u8, line, " (copy): ") != null) turns.copied += 1;
+        if (std.mem.indexOf(u8, line, " (draw): ") != null) turns.drawn += 1;
+    }
+    return turns;
+}
+
 /// Where the app last placed what moves with the page, by `placed.What`, as the log it
 /// wrote in the scenario's folder `dir` says.
 pub fn placed_logged(dir: []const u8) ![placed_kinds]?style.Point {
@@ -1133,6 +1165,7 @@ pub fn play_on_outcome(
         .seen = try seen_kept(world.sets_into, ran.fake),
         .placed = try placed_logged(ran.dir),
         .time_left_rose = try time_left_rose(ran.dir),
+        .library_turns = try library_turns_logged(ran.dir),
         .ms = ran.ms,
         .looks_right = looks_right,
         .screen_hash = std.hash.Wyhash.hash(0, ran.last_screen),

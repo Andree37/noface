@@ -14,6 +14,9 @@ const Dict = pdf_object.Dict;
 const pattern_gray = 0xd8;
 /// The most entries an indexed space's table holds (8.6.6.3).
 const index_max = 256;
+/// Red's, green's and blue's shares of a colour's lightness (NTSC luminance), as other
+/// readers make RGB gray: also a picture's samples' (picture.zig), read without `of`.
+pub const rgb_weights = [3]f64{ 0.3, 0.59, 0.11 };
 
 pub const Space = union(enum) {
     gray,
@@ -95,8 +98,11 @@ pub fn of(s: Space, o: []const Object) u8 {
     for (o[0..given], c[0..given]) |item, *v| v.* = std.math.clamp(item.number() orelse 0, 0, 1);
     const lum: f64 = switch (s) {
         .gray => c[0],
-        .rgb => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2],
-        .cmyk => (1 - @min(1, 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] + c[3])),
+        .rgb => rgb_weights[0] * c[0] + rgb_weights[1] * c[1] + rgb_weights[2] * c[2],
+        .cmyk => cmyk: {
+            const lit = rgb_weights[0] * c[0] + rgb_weights[1] * c[1] + rgb_weights[2] * c[2];
+            break :cmyk 1 - @min(1, lit + c[3]);
+        },
         .lab => std.math.clamp(first / 100, 0, 1),
         .tint => tint: {
             var ink: f64 = 0;
@@ -107,7 +113,14 @@ pub fn of(s: Space, o: []const Object) u8 {
         .pattern => return pattern_gray,
     };
     assert(lum >= 0 or std.math.isNan(lum));
-    return @intFromFloat(@round(std.math.clamp(lum, 0, 1) * 255));
+    return gray_of(lum);
+}
+
+/// A lightness from 0 (black) to 1 (white) as the gray byte it shows as.
+pub fn gray_of(lum: f64) u8 {
+    const gray: u8 = @intFromFloat(@round(std.math.clamp(lum, 0, 1) * 255));
+    assert(!(lum >= 1) or gray == 255); // White at 1 and past it
+    return gray;
 }
 
 /// The colour space a page's `/ColorSpace` resources name, or a device space by name.

@@ -27,6 +27,8 @@ const Gray = struct { pixels: []const u8, width: u32, height: u32 };
 /// A JPEG is decoded to at most this many times the pixels it's drawn on: twice its
 /// drawn width and height, so sampling it down stays smooth, never more than it shows.
 const decoded_per_drawn = 4;
+/// The values a byte sample may take.
+const byte_values = std.math.maxInt(u8) + 1;
 
 /// Draws the image XObject `Do` names; false when it names something else (a form).
 pub fn draw_named(
@@ -131,7 +133,7 @@ fn draw(
         else => return, // JPX, CCITT and JBIG2: not drawn yet
     } else try samples(pt.alloc, info, d.bytes) orelse return;
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
-    blit(pt, gs, info, gray);
+    try blit(pt, gs, info, gray);
 }
 
 /// The pixels a picture placed by `ctm` covers: its unit square's area on the page.
@@ -155,7 +157,9 @@ fn jpeg(alloc: std.mem.Allocator, bytes: []const u8, drawn: u64) ?Gray {
 }
 
 /// The raw samples as one gray a pixel: each pixel's components read at their depth
-/// and made a gray by the picture's colour space.
+/// and made a gray by the picture's colour space. Byte samples of gray, an index or
+/// RGB, read as they are (no `/Decode` turning them round), are the most common by far,
+/// and are read a byte at a time through tables instead.
 fn samples(alloc: std.mem.Allocator, info: Info, bytes: []const u8) page_mod.Error!?Gray {
     assert(info.width > 0);
     assert(info.height > 0);
@@ -164,6 +168,66 @@ fn samples(alloc: std.mem.Allocator, info: Info, bytes: []const u8) page_mod.Err
     const row_bytes: u64 = (row_bits + 7) / 8;
     if (row_bytes * info.height > bytes.len) return null; // Short data: not drawn
     const out = try alloc.alloc(u8, info.width * info.height);
+    const count = out.len * per;
+    const bytewise = info.bits == 8 and !info.inverted;
+    if (!bytewise) {
+        any_samples(out, info, row_bytes, bytes);
+    } else switch (info.space) {
+        .gray => through_table(out, bytes[0..count], &gray_table()),
+        .indexed => |t| through_table(out, bytes[0..count], t),
+        .rgb => rgb_bytes(out, bytes[0..count]),
+        .cmyk, .lab, .tint, .pattern => any_samples(out, info, row_bytes, bytes),
+    }
+    assert(out.len == @as(u64, info.width) * info.height);
+    return .{ .pixels = out, .width = info.width, .height = info.height };
+}
+
+/// What an 8-bit sample is read as by `any_samples`: its share of the most it can be.
+fn byte_unit(v: u8) f64 {
+    const most: f64 = std.math.maxInt(u8);
+    return @as(f64, @floatFromInt(v)) / most;
+}
+
+/// Each gray byte sample's gray, as `color.of` makes it from what `any_samples` reads.
+fn gray_table() [byte_values]u8 {
+    var table: [byte_values]u8 = undefined;
+    for (&table, 0..) |*t, v| t.* = color.of(.gray, &.{.{ .real = byte_unit(@intCast(v)) }});
+    assert(table[0] == 0);
+    assert(table[byte_values - 1] == std.math.maxInt(u8));
+    return table;
+}
+
+/// Byte samples of one component, rows packed with nothing between, each the gray
+/// `table` gives it: a gray's, or an indexed space's own table, which `color.of` reads
+/// the same index from.
+fn through_table(out: []u8, bytes: []const u8, table: *const [byte_values]u8) void {
+    assert(out.len == bytes.len);
+    assert(out.len > 0);
+    for (out, bytes) |*o, v| o.* = table[v];
+}
+
+/// RGB byte samples, three a pixel: each component's share of the gray from a table,
+/// summed and rounded as `color.of` sums and rounds them.
+fn rgb_bytes(out: []u8, bytes: []const u8) void {
+    assert(out.len * 3 == bytes.len);
+    var shares: [3][byte_values]f64 = undefined;
+    for (&shares, color.rgb_weights) |*share, weight| {
+        for (share, 0..) |*s, v| s.* = weight * byte_unit(@intCast(v));
+    }
+    for (out, 0..) |*o, i| {
+        const rgb = bytes[i * 3 ..][0..3];
+        o.* = color.gray_of(shares[0][rgb[0]] + shares[1][rgb[1]] + shares[2][rgb[2]]);
+    }
+    assert(shares[0][0] == 0);
+}
+
+/// Samples of any depth and colour space, each component read at its depth, made a
+/// share of the most it can be (or the other way round, under `/Decode [1 0]`), and the
+/// pixel's components made a gray by the space.
+fn any_samples(out: []u8, info: Info, row_bytes: u64, bytes: []const u8) void {
+    assert(out.len == @as(u64, info.width) * info.height);
+    assert(row_bytes * info.height <= bytes.len);
+    const per = info.space.components();
     const max_value: f64 = @floatFromInt((@as(u32, 1) << @intCast(@min(info.bits, 16))) - 1);
     var comps: [4]Object = undefined;
     for (0..info.height) |y| {
@@ -181,8 +245,6 @@ fn samples(alloc: std.mem.Allocator, info: Info, bytes: []const u8) page_mod.Err
                 color.of(info.space, comps[0..@min(per, 4)]);
         }
     }
-    assert(out.len == @as(u64, info.width) * info.height);
-    return .{ .pixels = out, .width = info.width, .height = info.height };
 }
 
 /// The `bits`-wide sample starting at bit `at` of `row`, high bits first.
@@ -202,7 +264,7 @@ fn sample(row: []const u8, at: u64, bits: u32) u32 {
 
 /// The picture drawn through the transform: its unit square's corners bound the pixels
 /// it may touch, and each of those is sampled through the inverse.
-fn blit(pt: *page_mod.Painter, gs: anytype, info: Info, g: Gray) void {
+fn blit(pt: *page_mod.Painter, gs: anytype, info: Info, g: Gray) page_mod.Error!void {
     assert(g.width > 0);
     assert(g.height > 0);
     assert(g.pixels.len == @as(u64, g.width) * g.height);
@@ -220,25 +282,78 @@ fn blit(pt: *page_mod.Painter, gs: anytype, info: Info, g: Gray) void {
         };
     }
     const clip = gs.clip;
-    const width: f32 = @floatFromInt(g.width);
-    const height: f32 = @floatFromInt(g.height);
-    const x0 = @max(clip.x0, edge(box[0]));
-    const y0 = @max(clip.y0, edge(box[1]));
-    const x1 = @min(clip.x1, edge(box[2]) + 1);
-    const y1 = @min(clip.y1, edge(box[3]) + 1);
-    if (x0 >= x1 or y0 >= y1) return;
-    for (y0..y1) |y| {
-        for (x0..x1) |x| {
-            const centre_x = @as(f32, @floatFromInt(x)) + 0.5;
-            const centre_y = @as(f32, @floatFromInt(y)) + 0.5;
-            const uv = inv.apply(centre_x, centre_y);
-            if (!(uv[0] >= 0 and uv[0] < 1 and uv[1] >= 0 and uv[1] < 1)) continue;
-            const col: u32 = @min(g.width - 1, @as(u32, @intFromFloat(uv[0] * width)));
-            const row: u32 = @min(g.height - 1, @as(u32, @intFromFloat((1 - uv[1]) * height)));
-            const v = g.pixels[row * g.width + col];
-            put(pt, gs, info, @intCast(x), @intCast(y), v);
+    const held: raster.Box = .{
+        .x0 = @max(clip.x0, edge(box[0])),
+        .y0 = @max(clip.y0, edge(box[1])),
+        .x1 = @min(clip.x1, edge(box[2]) + 1),
+        .y1 = @min(clip.y1, edge(box[3]) + 1),
+    };
+    if (held.x0 >= held.x1 or held.y0 >= held.y1) return;
+    // Inside the clip's rectangle, opaque and not a stencil: nothing to blend
+    const stored = gs.fill_alpha == 1 and clip.mask == null and !info.mask;
+    if (stored and m.b == 0 and m.c == 0) return blit_upright(pt, inv, g, held);
+    for (held.y0..held.y1) |y| {
+        for (held.x0..held.x1) |x| {
+            const uv = inv.apply(centre(@intCast(x)), centre(@intCast(y)));
+            const col = column_at(g, uv[0]) orelse continue;
+            const row = row_at(g, uv[1]) orelse continue;
+            put(pt, gs, info, @intCast(x), @intCast(y), g.pixels[row * g.width + col]);
         }
     }
+}
+
+/// A column of the screen that no column of the picture falls in.
+const outside = std.math.maxInt(u32);
+
+/// The picture upright (neither turned nor slanted), opaque, unmasked, inside the clip's
+/// rectangle, as most are: its samples stored as they are, which is what `put` gives
+/// with nothing to blend. With the inverse's `b` and `c` nothing, a pixel's column is
+/// its x's alone and its row its y's alone, the same numbers `blit` finds at each pixel:
+/// each column's found once for every row, each row's once for the whole row.
+fn blit_upright(
+    pt: *page_mod.Painter,
+    inv: Matrix,
+    g: Gray,
+    held: raster.Box,
+) page_mod.Error!void {
+    assert(held.x0 < held.x1);
+    assert(held.y1 <= pt.page.height);
+    const columns = try pt.alloc.alloc(u32, held.x1 - held.x0);
+    defer pt.alloc.free(columns);
+    const any_y = centre(held.y0); // Its share of a column is nothing, whatever it is
+    for (columns, held.x0..) |*c, x| {
+        c.* = column_at(g, inv.apply(centre(@intCast(x)), any_y)[0]) orelse outside;
+    }
+    const any_x = centre(held.x0);
+    for (held.y0..held.y1) |y| {
+        const row = row_at(g, inv.apply(any_x, centre(@intCast(y)))[1]) orelse continue;
+        const samples_row = g.pixels[row * g.width ..][0..g.width];
+        const line = pt.page.buf[y * pt.page.stride ..][held.x0..held.x1];
+        for (line, columns) |*pixel, col| {
+            if (col != outside) pixel.* = samples_row[col];
+        }
+    }
+}
+
+/// Pixel `v`'s centre, where it's sampled.
+fn centre(v: u32) f32 {
+    return @as(f32, @floatFromInt(v)) + 0.5;
+}
+
+/// The picture's column at `u` across its unit square; null outside it.
+fn column_at(g: Gray, u: f32) ?u32 {
+    assert(g.width > 0);
+    if (!(u >= 0 and u < 1)) return null;
+    const width: f32 = @floatFromInt(g.width);
+    return @min(g.width - 1, @as(u32, @intFromFloat(u * width)));
+}
+
+/// The picture's row at `v` up its unit square, its first row at the top; null outside.
+fn row_at(g: Gray, v: f32) ?u32 {
+    assert(g.height > 0);
+    if (!(v >= 0 and v < 1)) return null;
+    const height: f32 = @floatFromInt(g.height);
+    return @min(g.height - 1, @as(u32, @intFromFloat((1 - v) * height)));
 }
 
 /// One sample onto the page: a stencil paints the fill colour where it's 0.
@@ -261,4 +376,86 @@ fn edge(v: f32) u32 {
     if (!(v > 0)) return 0;
     if (v > 1 << 20) return 1 << 20;
     return @intFromFloat(@floor(v));
+}
+
+test "an upright picture's samples land as the general path puts them, flipped or not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const size = 40;
+    // A 7 by 5 picture, every sample its own gray, drawn at sizes that don't divide
+    var pixels: [35]u8 = undefined;
+    for (&pixels, 0..) |*p, i| p.* = @intCast(i * 7);
+    const g: Gray = .{ .pixels = &pixels, .width = 7, .height = 5 };
+    const info: Info = .{
+        .width = 7,
+        .height = 5,
+        .bits = 8,
+        .space = .gray,
+        .mask = false,
+        .inverted = false,
+    };
+    // A clip of the whole page as a shape: the general path, each sample blended in whole
+    const whole = try alloc.alloc(u8, size * size);
+    @memset(whole, 255);
+    const mask: page_mod.Mask = .{ .bytes = whole, .x0 = 0, .y0 = 0, .width = size };
+    const placements = [_]Matrix{
+        .{ .a = 23.3, .d = 17.9, .e = 3.25, .f = 5.5 },
+        .{ .a = -23.3, .d = 17.9, .e = 31.5, .f = 2.75 }, // Flipped left to right
+        .{ .a = 13.1, .d = -29.7, .e = 1.1, .f = 33.3 }, // Flipped top to bottom
+        .{ .a = 60, .d = 60, .e = -9.5, .f = -11.25 }, // Past the page's edges
+    };
+    for (placements) |m| {
+        var drawn: [2][size * size]u8 = undefined;
+        for (&drawn, [2]?page_mod.Mask{ null, mask }) |*buf, clip_mask| {
+            @memset(buf, 0x80);
+            var pt: page_mod.Painter = .{
+                .doc = undefined, // Neither path reads the document
+                .page = .{ .buf = buf, .width = size, .height = size, .stride = size },
+                .alloc = alloc,
+                .r = undefined,
+                .fonts = undefined,
+            };
+            const clip: page_mod.Clip = .{
+                .x0 = 2,
+                .y0 = 1,
+                .x1 = size - 3,
+                .y1 = size - 2,
+                .mask = clip_mask,
+            };
+            const gs: page_mod.State = .{ .ctm = m, .clip = clip };
+            try blit(&pt, &gs, info, g);
+        }
+        try std.testing.expectEqualSlices(u8, &drawn[1], &drawn[0]);
+        try std.testing.expect(std.mem.indexOfNone(u8, &drawn[0], &.{0x80}) != null);
+    }
+}
+
+test "byte samples of gray, an index and RGB read through tables as the general path does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(0x70696374);
+    var indexed: [byte_values]u8 = undefined;
+    prng.random().bytes(&indexed);
+    for ([_]color.Space{ .gray, .rgb, .{ .indexed = &indexed } }) |space| {
+        const per = space.components();
+        const width = byte_values; // Every value at least once, for one component
+        const height = 3;
+        const bytes = try alloc.alloc(u8, width * height * per);
+        prng.random().bytes(bytes);
+        for (bytes[0..byte_values], 0..) |*b, v| b.* = @intCast(v);
+        const info: Info = .{
+            .width = width,
+            .height = height,
+            .bits = 8,
+            .space = space,
+            .mask = false,
+            .inverted = false,
+        };
+        const fast = (try samples(alloc, info, bytes)).?;
+        const general = try alloc.alloc(u8, width * height);
+        any_samples(general, info, width * per, bytes);
+        try std.testing.expectEqualSlices(u8, general, fast.pixels);
+    }
 }

@@ -596,7 +596,12 @@ pub const Session = struct {
         const refresh: epd.Refresh = if (clean) .flash else .page;
         const marker = try a.display.screen.show(refresh);
         const queued = now_us();
+        // The panel takes ~200 ms to change, the processor idle meanwhile: both
+        // neighbours are drawn then, into their own slots, so the next turn is only a copy
+        // and nothing waits for them after. The refresh is waited for even if one fails.
+        const neighbours = s.ensure_neighbours(index);
         try a.display.screen.wait_complete(marker);
+        try neighbours;
         const done = now_us();
         s.note_placed(index);
         if (touched_us) |t| {
@@ -607,10 +612,15 @@ pub const Session = struct {
                 if (clean) " (clean)" else "",
             });
         }
-        // Prepare both neighbours now, so the next turn is only a copy.
+        assert(s.current == index);
+    }
+
+    /// Draws the pages either side of `index`, the page shown, unless they're drawn.
+    fn ensure_neighbours(s: *Session, index: u32) !void {
+        assert(index < s.pages.len);
         if (index + 1 < s.pages.len) _ = try s.ensure(index + 1, index);
         if (index > 0) _ = try s.ensure(index - 1, index);
-        assert(s.current == index);
+        assert(s.app.display.slot_for(index) != null); // The page shown kept: the center
     }
 };
 

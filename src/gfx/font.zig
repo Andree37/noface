@@ -140,7 +140,7 @@ pub const Font = struct {
 
     /// Kerning between two glyphs of the font's own face; a fallback glyph has none,
     /// its index being another face's.
-    fn kern(f: *const Font, a: Metrics, b: Metrics) f32 {
+    fn kern(f: *const Font, cache: *glyph_cache.Cache, a: Metrics, b: Metrics) f32 {
         assert(std.math.isFinite(f.scale));
         assert(f.scale > 0);
         switch (a.face) {
@@ -151,7 +151,7 @@ pub const Font = struct {
             .own => {},
             .fallback => return 0,
         }
-        const units = truetype.kern_advance(&f.info, a.index, b.index);
+        const units = cache.kern(f.reference(), a.index, b.index);
         const kerned = @as(f32, @floatFromInt(units)) * f.scale;
         // A font file is outside data: a pair kerned closer than the first glyph is wide
         // would put the second before it, and a word's width below nothing
@@ -168,7 +168,7 @@ pub const Font = struct {
             const code_point = c.cp;
             if (is_combining(code_point) or unicode.is_invisible(code_point)) continue;
             const g = f.metrics(cache, code_point);
-            if (previous) |p| width += f.kern(p, g);
+            if (previous) |p| width += f.kern(cache, p, g);
             width += g.advance;
             previous = g;
         }
@@ -193,7 +193,7 @@ pub const Font = struct {
                 continue;
             }
             const g = f.metrics(cache, code_point);
-            if (previous) |p| width += f.kern(p, g);
+            if (previous) |p| width += f.kern(cache, p, g);
             width += g.advance;
             if (width > avail and last > 0) break;
             last = it.at;
@@ -232,7 +232,7 @@ pub const Font = struct {
                 continue;
             }
             const glyph: Metrics = .{ .index = g.index, .face = g.face, .advance = g.advance };
-            if (previous) |p| x += f.kern(p, glyph);
+            if (previous) |p| x += f.kern(cache, p, glyph);
             blit(page, &g, @as(i32, @intFromFloat(x)) + g.x_offset, baseline + g.y_offset);
             base_x = x;
             x += g.advance;

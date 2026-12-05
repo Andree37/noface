@@ -51,6 +51,10 @@ comptime {
 pub const Config = struct {
     entries: u32,
     segments: u32,
+    /// Letter pairs whose kerning is kept: a page sets 2000-3000 of them, and looking
+    /// one up in its font (GPOS lookups, coverage, classes) cost most of laying a page
+    /// out. A book's text uses far fewer distinct pairs than this.
+    kern_pairs: u32 = 8192,
 
     /// What noface keeps: 16384 glyphs, and 16 MB of bitmaps: a CJK book's characters
     /// at the middle sizes (2 KB each at 46 px), or 3000 at the largest.
@@ -64,8 +68,9 @@ pub const Config = struct {
         var total: u32 = config.entries * (@sizeOf(u64) + @sizeOf(Entry));
         total += config.entries / ways; // A hand per set
         total += config.segments * (segment_bytes + @sizeOf(u32));
-        // Each of the five blocks may start up to 8 bytes on, for its alignment
-        return total + 5 * 8;
+        total += config.kern_pairs * (@sizeOf(u64) + @sizeOf(i32));
+        // Each of the seven blocks may start up to 8 bytes on, for its alignment
+        return total + 7 * 8;
     }
 };
 
@@ -74,6 +79,7 @@ comptime {
     // A set's places are within its table
     assert(Config.default.entries / ways > 0);
     assert(std.math.isPowerOfTwo(Config.default.entries / ways));
+    assert(std.math.isPowerOfTwo(Config.default.kern_pairs));
 }
 
 /// What a glyph's bitmap is, as far as the cache knows.
@@ -142,6 +148,10 @@ pub const Cache = struct {
     spare: u32 = 1, // Empty, for the glyphs kept when a segment is emptied
     oldest: u32 = 2, // The next segment to empty
     scratch: *memory.Budget, // On a bump region, emptied before each glyph is drawn
+    /// Letter pairs' kerning in their font's units, one place per pair's hash: a pair
+    /// found there by its key, else looked up and put there over what was.
+    kern_keys: []u64, // 0 for an empty place
+    kern_units: []i32,
     /// A typeface with the characters fonts commonly lack (the device's fallback),
     /// drawn at the same pixel height for a character a font hasn't got; none: such a
     /// character draws as the font's own missing-glyph box.
@@ -168,7 +178,11 @@ pub const Cache = struct {
             .log = try store_budget.untouched(u8, config.segments * segment_bytes),
             .used = try store.alloc(u32, config.segments),
             .scratch = scratch,
+            .kern_keys = try store.alloc(u64, config.kern_pairs),
+            .kern_units = try store.alloc(i32, config.kern_pairs),
         };
+        assert(std.math.isPowerOfTwo(config.kern_pairs));
+        @memset(cache.kern_keys, 0);
         @memset(cache.keys, 0);
         @memset(cache.hands, 0);
         @memset(cache.used, 0);
@@ -186,6 +200,26 @@ pub const Cache = struct {
         assert(cache.used.len >= 3);
         assert(cache.log.len == cache.used.len * segment_bytes);
         return @intCast(cache.used.len);
+    }
+
+    /// The kerning between two of a font's own glyphs, in its units: kept from the
+    /// first time the pair is set. Kerning depends on the font's file alone, so the key
+    /// is the font's id with the two glyphs, each of which a font numbers below 2^16.
+    pub fn kern(cache: *Cache, font: FontRef, first: u32, second: u32) i32 {
+        assert(font.id > 0); // So no key is 0, an empty place's
+        const glyphs_max = std.math.maxInt(u16);
+        if (first > glyphs_max or second > glyphs_max) {
+            return truetype.kern_advance(font.info, first, second);
+        }
+        const key = @as(u64, font.id) << 32 | @as(u64, first) << 16 | second;
+        assert(key != 0);
+        const mask: u64 = cache.kern_keys.len - 1;
+        const at: u32 = @intCast(std.hash.int(key) & mask);
+        if (cache.kern_keys[at] == key) return cache.kern_units[at];
+        const units = truetype.kern_advance(font.info, first, second);
+        cache.kern_keys[at] = key;
+        cache.kern_units[at] = units;
+        return units;
     }
 
     /// Which glyph a character is in a font, and its advance at the font's scale.
@@ -707,4 +741,27 @@ test "a glyph too large to keep is drawn each time; one too large to draw draws 
     try std.testing.expectEqual(before + 4, cache.rasterized);
     // And the glyphs drawn after it are right
     try test_expect_drawn(cache, large, 'W');
+}
+
+test "kerning kept in a table far smaller than the pairs set is the font's own, every time" {
+    var reserved: Reserved = undefined;
+    try test_reserve(&reserved, .{ .entries = 64, .segments = 3, .kern_pairs = 16 }, scratch_bytes);
+    defer test_release(&reserved);
+    const cache = &reserved.cache;
+    const info = truetype.init(@embedFile("../testdata/fonts/GoKernGpos.ttf")).?;
+    const font: FontRef = .{ .id = new_font_id(), .info = &info, .scale = 1 };
+    const other: FontRef = .{ .id = new_font_id(), .info = &info, .scale = 1 };
+    const letters = "AVTWYoaewy.,";
+    var kerned: u32 = 0;
+    for (0..2) |_| {
+        for (letters) |a| for (letters) |b| {
+            const first = truetype.glyph_index(&info, a);
+            const second = truetype.glyph_index(&info, b);
+            const want = truetype.kern_advance(&info, first, second);
+            try std.testing.expectEqual(want, cache.kern(font, first, second));
+            try std.testing.expectEqual(want, cache.kern(other, first, second));
+            kerned += @intFromBool(want != 0);
+        };
+    }
+    try std.testing.expect(kerned > 0); // The pairs tried are ones the font kerns
 }

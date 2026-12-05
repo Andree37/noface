@@ -560,8 +560,11 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     }
     const about = known orelse read_walked(b, path, cover_path) orelse return;
     const named = if (about.title.len > 0) about.title else std.fs.path.stem(path);
-    const title_buffer = b.scratch.allocator().alloc(u8, named.len) catch return;
-    const title = catalog.shared_title(title_buffer, named);
+    // No room to tidy the title in: the book is still listed, by the title as it is
+    const title = if (b.scratch.allocator().alloc(u8, named.len)) |title_buffer|
+        catalog.shared_title(title_buffer, named)
+    else |_|
+        named;
     const cover = if (about.has_cover) cover_path else null;
     const e = walked_entry(path, title, &about, cover, reading);
     // A cover that couldn't be saved (a full drive) is tried again by the next build

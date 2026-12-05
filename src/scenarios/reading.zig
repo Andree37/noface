@@ -96,6 +96,20 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
+    .{
+        .name = "a tap waiting behind a page turn that moves nothing, at the first page, is " ++
+            "played on the page it was aimed at",
+        .run = struct {
+            fn run() !void {
+                const opened = try play(&.{ top, wait(2_000) });
+                const start = try play(&.{wait(2_000)});
+                try expect(opened.screen_hash != start.screen_hash, "the toolbar didn't open");
+                // Back at the first page, the toolbar's edge touched as it was answered
+                const burst = try play(&.{ back, queued(top), wait(2_000) });
+                try expect(burst.screen_hash == opened.screen_hash, "the tap was dropped");
+            }
+        }.run,
+    },
     .{ .name = "a swipe turns like a tap", .run = struct {
         fn run() !void {
             const tapped = try play(&.{forward});

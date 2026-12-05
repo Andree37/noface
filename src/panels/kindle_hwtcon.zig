@@ -81,6 +81,16 @@ const MarkerData = extern struct { marker: u32, collision_test: u32 = 0 };
 const temp_use_ambient = 0x1000;
 const send_update: u32 = 0x4060462E; // _IOW('F', 0x2E, 96 bytes)
 const ioctl_wait_complete: u32 = 0xC008462F; // _IOWR('F', 0x2F, 8 bytes)
+/// MXCFB_WAIT_FOR_ANY_UPDATE_COMPLETE: hands back the markers of updates done, from the
+/// driver's queue of them. Its size says one marker, but the driver writes up to
+/// `done_markers_max`.
+const ioctl_collect_done: u32 = 0xC0044637; // _IOWR('F', 0x37, 4 bytes)
+/// The most markers `ioctl_collect_done` writes at once: the driver's
+/// MAX_NUM_PENDING_UPDATES.
+const done_markers_max = 64;
+/// The value the driver takes, in the first marker, as asking only whether it can
+/// collect: never sent by `collect`.
+const collect_query: u32 = 0xFFFF_FFFF;
 
 /// The first marker sent: any number the driver isn't using itself.
 pub const marker_first: u32 = 0x7000;
@@ -99,6 +109,7 @@ comptime {
     assert(@sizeOf(UpdateData) == 96);
     assert(ioctl_size(send_update) == @sizeOf(UpdateData));
     assert(ioctl_size(ioctl_wait_complete) == @sizeOf(MarkerData));
+    assert(ioctl_size(ioctl_collect_done) == @sizeOf(u32));
 }
 
 /// Whether the framebuffer's driver, by the name it gives, is this one: only it
@@ -132,6 +143,23 @@ pub fn wait(fd: i32, marker: u32) bool {
     assert(marker >= marker_first);
     var data = MarkerData{ .marker = marker };
     return !failed(linux.ioctl(fd, ioctl_wait_complete, @intFromPtr(&data)));
+}
+
+/// Collects the markers of updates done that the driver keeps (all but in its night or
+/// fast modes), and returns how many. It queues every update's as it finishes, before
+/// its waiters wake, for the stock window manager to read; that's paused while noface
+/// runs (kindle/home.zig), and unread, the queue fills (512), the driver warning in the
+/// kernel's log at every update past half. Waits until one is queued, two seconds at
+/// most: called only once an update has finished.
+pub fn collect(fd: i32) u32 {
+    assert(fd >= 0);
+    var done: [done_markers_max]u32 = @splat(0);
+    assert(done[0] != collect_query); // Collecting, not asking whether it can
+    const rc = linux.ioctl(fd, ioctl_collect_done, @intFromPtr(&done));
+    if (failed(rc)) return 0;
+    const count: u32 = @intCast(rc / @sizeOf(u32)); // The bytes written
+    assert(count <= done_markers_max);
+    return count;
 }
 
 test "only MediaTek's display driver is taken" {

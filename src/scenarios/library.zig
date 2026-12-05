@@ -1,5 +1,6 @@
 //! The library: opening a book, searching, series, stats, and finishing one.
 const std = @import("std");
+const assert = std.debug.assert;
 const library_ui = @import("../ui/library.zig");
 const more = @import("../screens/reader/more.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
@@ -367,6 +368,32 @@ pub const all = [_]Scenario{
                 // Touched once the page it's on shows, the same tap opens its book
                 const after = try play_on(world, &.{ next, wait(2_000), cover, wait(2_000) });
                 try expect(after.screen_hash != turned.screen_hash, "the cover opened nothing");
+            }
+        }.run,
+    },
+    .{
+        .name = "a tap waiting behind a library page turn that moves nothing, at the last " ++
+            "page, is played on the page it was aimed at",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{ .library = true, .books = &paged_books };
+                const next = tap_on(library_ui.place(.next));
+                // Three pages: two turns on is the last
+                const last_page = comptime library_ui.page_count(paged_books.len) - 1;
+                comptime assert(last_page == 2);
+                const last_first = library_ui.grid_size(true) +
+                    (last_page - 1) * library_ui.grid_size(false);
+                const cover = tap_in(library_ui.book_rect(last_first, last_page));
+                const at_last = try play_on(world, &.{ next, wait(2_000), next, wait(2_000) });
+                const opened = try play_on(world, &.{
+                    next, wait(2_000), next, wait(2_000), cover, wait(2_000),
+                });
+                try expect(opened.screen_hash != at_last.screen_hash, "the cover opened nothing");
+                // A swipe on past the last page, the cover touched as it was answered
+                const burst = try play_on(world, &.{
+                    next, wait(2_000), next, wait(2_000), swipe(1), queued(cover), wait(2_000),
+                });
+                try expect(burst.screen_hash == opened.screen_hash, "the tap was dropped");
             }
         }.run,
     },

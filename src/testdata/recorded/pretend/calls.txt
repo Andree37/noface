@@ -11,6 +11,10 @@
 ## a tap waiting behind a page turn, aimed at the page turned from, is dropped, never played on the page turned to
 -- run
 -- run
+## a tap waiting behind a page turn that moves nothing, at the first page, is played on the page it was aimed at
+-- run
+-- run
+-- run
 ## a swipe turns like a tap
 -- run
 -- run
@@ -139,6 +143,10 @@
 -- run
 -- run
 ## a tap waiting behind a library page turn, aimed at the page turned from, is dropped, never played on the page turned to
+-- run
+-- run
+-- run
+## a tap waiting behind a library page turn that moves nothing, at the last page, is played on the page it was aimed at
 -- run
 -- run
 -- run

@@ -35,6 +35,12 @@ pub fn wait(fd: i32, marker: u32) bool {
     return true;
 }
 
+/// Nothing kept of updates done: there's no queue of them to collect.
+pub fn collect(fd: i32) u32 {
+    assert(fd >= 0);
+    return 0;
+}
+
 test "the pretend driver is told by its own name alone" {
     try std.testing.expect(accepts(driver_name));
     try std.testing.expect(!accepts("hwtcon"));

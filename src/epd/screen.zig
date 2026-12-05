@@ -84,6 +84,9 @@ pub fn Screen(comptime P: type) type {
         height: u32,
         stride: u32,
         next_marker: u32 = P.marker_first,
+        /// Whether the driver keeps the markers of updates done for collecting, until a
+        /// collect finds it kept none (`collect_done`).
+        collecting: bool = true,
         updates: u32 = 0, // Updates sent: a scenario test checks what was redrawn
 
         /// The framebuffer, if its driver is `P`'s.
@@ -191,8 +194,22 @@ fn send_area(comptime P: type, comptime S: type, s: *S, area: Area, r: Refresh) 
     assert(marker >= P.marker_first);
     s.updates += 1;
     const fd = s.fd orelse return marker; // In memory: nothing to send
+    if (marker > P.marker_first) collect_done(P, S, s, fd);
     if (!P.send(fd, area, r, marker)) return error.SendUpdate;
     return marker;
+}
+
+/// Collects the markers the driver keeps of the updates sent before, which have finished:
+/// each is waited for before the next is sent. They're kept for whoever reads them, who
+/// is paused while noface runs, and unread they fill the driver's queue (P.collect). The
+/// collect waits for one to be queued, and the driver queues none in some modes of its
+/// own, so a collect that finds none (after the driver's two seconds) is the last.
+fn collect_done(comptime P: type, comptime S: type, s: *S, fd: i32) void {
+    assert(fd >= 0);
+    assert(s.next_marker > P.marker_first + 1); // One sent before the one being sent
+    if (!s.collecting) return;
+    s.collecting = P.collect(fd) > 0;
+    if (!s.collecting) std.debug.print("screen: the driver keeps no updates done\n", .{});
 }
 
 fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError!void {
@@ -263,6 +280,15 @@ const NoPanel = struct {
         _ = .{ fd, marker };
         return true;
     }
+    /// Keeps each update done until it's collected, or none once `keeps_none`.
+    var keeps_none = false;
+    var collected: u32 = 0;
+    pub fn collect(fd: i32) u32 {
+        _ = fd;
+        if (keeps_none) return 0;
+        collected += 1;
+        return 1;
+    }
 };
 
 test "a screen in memory is refused at a size noface isn't laid out for" {
@@ -293,4 +319,29 @@ test "a refresh waited for apart is done once the driver's wait returns" {
     try apart.finish();
     try std.testing.expect(apart.is_done());
     screen.fd = null;
+}
+
+test "the updates done are collected before each next update, until the driver keeps none" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    defer screen.fd = null;
+    screen.fd = 0; // NoPanel reads nothing from it
+    NoPanel.collected = 0;
+    NoPanel.keeps_none = false;
+    defer NoPanel.keeps_none = false;
+    // None sent before the first: nothing of this screen's to collect
+    try screen.wait_complete(try screen.show(.page));
+    try std.testing.expectEqual(@as(u32, 0), NoPanel.collected);
+    try screen.wait_complete(try screen.show(.page));
+    try screen.wait_complete(try screen.show(.page));
+    try std.testing.expectEqual(@as(u32, 2), NoPanel.collected);
+    // A collect that finds none is the last: each would wait out the driver's time
+    NoPanel.keeps_none = true;
+    try screen.wait_complete(try screen.show(.page));
+    try std.testing.expect(!screen.collecting);
+    NoPanel.keeps_none = false;
+    try screen.wait_complete(try screen.show(.page));
+    try std.testing.expectEqual(@as(u32, 2), NoPanel.collected);
 }

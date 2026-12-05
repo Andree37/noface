@@ -986,6 +986,8 @@ pub const Reader = struct {
     }
 
     /// Turns `delta` pages, stopping at either end, and saves the place every few turns.
+    /// A touch `take_turns` kept behind the turns is played only on the page it was
+    /// aimed at: if the page moves, it's dropped.
     fn turn_by(r: *Reader, delta: i64, touched: ?input_mod.Touch) !void {
         assert(r.view == .page);
         const s = r.s;
@@ -995,6 +997,7 @@ pub const Reader = struct {
         const last: i64 = @intCast(s.pages.len - 1);
         const target = std.math.clamp(current + delta, 0, last);
         if (target == current) return;
+        r.a.input.drop_stashed_touch();
         try s.show(@intCast(target), .turn, touched, false);
         r.since_save += 1;
         if (r.since_save >= save_every) r.save();

@@ -362,11 +362,10 @@ pub const Touch = struct {
     /// screen as it is, which is what the finger saw: nothing is drawn until the sum is
     /// taken.
     ///
-    /// The one that ends it, if a finger made it (a tap on Back, a highlight, a cover),
-    /// was aimed at the page the turn leaves, as everything waiting was: played after,
-    /// it would land on whatever the new page shows there, so it's dropped, whatever
-    /// the sum, as the turn being handled moves on by itself. Anything else (a lock, a
-    /// tick) is the device's or noface's, of no page, and kept for the next `poll`.
+    /// The one that ends it is kept for the next `poll`. If a finger made it (a tap on
+    /// Back, a highlight, a cover), it was aimed at the page on screen as it was touched,
+    /// as everything waiting was: only the caller knows whether the turns moved off that
+    /// page (they stop at either end), and if they did, it calls `drop_stashed_touch`.
     ///
     /// Only the screen in front turns, and a turn never changes which screen that is:
     /// every tap taken here was touched after the action that asked, so after that
@@ -379,20 +378,28 @@ pub const Touch = struct {
         for (0..panel_reads_max) |_| {
             const action = in.queued() orelse return delta;
             const direction = turns.turn_of(action) orelse {
-                if (!action.by_finger()) {
-                    in.stashed = action;
-                    return delta;
-                }
-                const said = "input: {s} touched on the page turned from, dropped\n";
-                std.debug.print(said, .{@tagName(action)});
-                assert(in.stashed == null);
+                in.stashed = action;
                 return delta;
             };
             assert(direction == 1 or direction == -1);
             delta += direction;
         }
         // As many as the panel holds: the rest wait for the next look
+        assert(in.stashed == null);
         return delta;
+    }
+
+    /// The page changed under a touch `take_turns` kept: played now, it would land on
+    /// whatever the new page shows where the finger was, so it's dropped. Anything kept
+    /// that no finger made (a lock, a tick) is of no page, and stays for the next `poll`.
+    pub fn drop_stashed_touch(in: *Touch) void {
+        const action = in.stashed orelse return;
+        if (!action.by_finger()) return;
+        std.debug.print("input: {s} touched on the page turned from, dropped\n", .{
+            @tagName(action),
+        });
+        in.stashed = null;
+        in.invariants();
     }
 
     /// What a turn of the wait hands out: an action, the busy mark a test run's idle line
@@ -558,6 +565,10 @@ pub fn Input(comptime E: type) type {
 
         pub fn take_turns(in: *I, turns: anytype) i32 {
             return in.panel.take_turns(turns);
+        }
+
+        pub fn drop_stashed_touch(in: *I) void {
+            in.panel.drop_stashed_touch();
         }
 
         /// Opens the touch panel and the device's own sources, and takes the panel from
@@ -772,7 +783,7 @@ const TestPages = struct {
     }
 };
 
-test "turns waiting are summed up to the first that isn't one, dropped if touched" {
+test "turns waiting are summed up to the first that isn't one, kept for the caller" {
     const width = 600;
     const y = touch_zones.top_zone * 2; // Below the top edge
     const on: Action = .{ .tap = .{ .x = width - 1, .y = y, .us = 0 } };
@@ -785,9 +796,9 @@ test "turns waiting are summed up to the first that isn't one, dropped if touche
         .{ .act_queued = swiped_on },
         .{ .act_queued = back },
         .{ .act_queued = on },
-        .{ .act_queued = toolbar }, // Not a turn: ends the sum, touched, so dropped
+        .{ .act_queued = toolbar }, // Not a turn: ends the sum, kept; the page moved: dropped
         .{ .act_queued = on }, // Behind it: for the turn it may lead to
-        .{ .act_queued = .lock }, // Not a turn, nor touched: kept for `poll`
+        .{ .act_queued = .lock }, // Not a turn, nor touched: kept for `poll` all the same
         .{ .act_queued = toolbar }, // Behind it, as it's handled: a page's own
     };
     var script: Script = .{ .steps = &steps };
@@ -801,17 +812,21 @@ test "turns waiting are summed up to the first that isn't one, dropped if touche
     // Taps come stamped with when they touched: told apart here by where they landed
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
     try std.testing.expectEqual(@as(i32, 2), panel.take_turns(&pages));
-    try std.testing.expect(panel.stashed == null); // Aimed at the page left: never played
+    try std.testing.expectEqual(toolbar.tap.y, panel.stashed.?.tap.y);
+    panel.drop_stashed_touch(); // The page moved: aimed at the page left, never played
+    try std.testing.expect(panel.stashed == null);
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
     try std.testing.expectEqual(@as(i32, 0), panel.take_turns(&pages));
+    panel.drop_stashed_touch(); // Of no page: kept, whether the page moved or not
     try std.testing.expectEqual(Action.lock, panel.ready().?);
     try std.testing.expectEqual(toolbar.tap.y, panel.ready().?.tap.y);
-    // None folded: the turn being handled leaves the page all the same, so the same
-    const alone = [_]Step{ .{ .act = on }, .{ .act_queued = toolbar } };
-    script = .{ .steps = &alone };
+    // The turn moved nothing (at the last page): the page touched is still the one shown,
+    // so the touch is kept and played
+    const stuck = [_]Step{ .{ .act = on }, .{ .act_queued = toolbar } };
+    script = .{ .steps = &stuck };
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
     try std.testing.expectEqual(@as(i32, 0), panel.take_turns(&pages));
-    try std.testing.expect(panel.stashed == null);
+    try std.testing.expectEqual(toolbar.tap.y, panel.ready().?.tap.y);
     // A step after a wait came later: nothing was waiting for it
     const later = [_]Step{ .{ .act = on }, .{ .wait_ms = 1 }, .{ .act_queued = on } };
     script = .{ .steps = &later };

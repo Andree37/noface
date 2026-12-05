@@ -1023,7 +1023,9 @@ const Browser = struct {
 
     /// A page of books on (1) or back (-1), asked for by `touched`, with the turns
     /// already waiting behind it (input.zig `take_turns`): a burst of them turns once,
-    /// to where they lead, stopping at either end, and draws that page alone.
+    /// to where they lead, stopping at either end, and draws that page alone. A touch kept
+    /// behind the turns is played only on the page it was aimed at: if the page moves,
+    /// it's dropped.
     fn turn(b: *Browser, direction: i32, touched: input_mod.Touch) Next {
         assert(direction == 1 or direction == -1);
         assert(b.index < library.page_count(b.lib.count()));
@@ -1031,6 +1033,7 @@ const Browser = struct {
         const pages: i64 = library.page_count(b.lib.count());
         const target: u32 = @intCast(std.math.clamp(b.index + @as(i64, delta), 0, pages - 1));
         if (target == b.index) return .nothing;
+        b.a.input.drop_stashed_touch();
         b.toward = if (target > b.index) 1 else -1;
         b.index = target;
         b.turned_by = touched; // Logged as the page is drawn

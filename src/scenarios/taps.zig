@@ -72,6 +72,12 @@ pub fn swipe(direction: i32) Step {
     assert(direction <= 1);
     return .{ .act = .{ .swipe = .{ .direction = direction, .us = 0, .held_us = 0 } } };
 }
+/// `step`'s touch made at the same moment as the one before: waiting on the panel while
+/// noface was still answering that one.
+pub fn queued(step: Step) Step {
+    assert(step == .act); // A touch, not a wait
+    return .{ .act_queued = step.act };
+}
 pub fn wait(ms: u64) Step {
     assert(ms > 0);
     assert(ms <= 3_600_000); // A scenario spans minutes, not hours

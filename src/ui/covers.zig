@@ -59,6 +59,16 @@ pub const Pool = struct {
         return cover;
     }
 
+    /// Makes the grid-sized cover of the picture at `path` ready for `grid_cover`, kept
+    /// as if just shown. True when that took decoding it, the work a caller paces; false
+    /// for one kept already, or no path.
+    pub fn prepare_grid(pool: *Pool, path: ?[:0]const u8) bool {
+        const p = path orelse return false;
+        const kept = pool.grid.keep(p);
+        assert(pool.grid.keys[kept.slot] == key_of(p));
+        return kept.decoded_now;
+    }
+
     /// The hero-sized cover of the picture at `path`, as `grid_cover`.
     pub fn hero_cover(pool: *Pool, path: ?[:0]const u8) ?[]const u8 {
         const cover = pool.hero.get(path) orelse return null;
@@ -95,13 +105,22 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
         fn get(s: *S, path: ?[:0]const u8) ?[]const u8 {
             assert(s.hand < slots);
             const p = path orelse return null;
-            const key = key_of(p);
-            const slot = for (s.keys, 0..) |k, i| {
-                if (k == key) break @as(u32, @intCast(i));
-            } else s.fill(key, p);
+            const slot = s.keep(p).slot;
+            return if (s.decoded[slot]) &s.pixels[slot] else null;
+        }
+
+        /// The slot of the picture at `path`, decoded into the one the hand gives if no
+        /// slot has it yet (`decoded_now`), and marked used.
+        fn keep(s: *S, path: [:0]const u8) struct { slot: u32, decoded_now: bool } {
+            assert(path.len > 0);
+            const key = key_of(path);
+            const found: ?u32 = for (s.keys, 0..) |k, i| {
+                if (k == key) break @intCast(i);
+            } else null;
+            const slot = found orelse s.fill(key, path);
             assert(s.keys[slot] == key);
             s.used[slot] = true;
-            return if (s.decoded[slot]) &s.pixels[slot] else null;
+            return .{ .slot = slot, .decoded_now = found == null };
         }
 
         /// Decodes the picture at `path` into the slot the hand gives, and returns it.
@@ -155,4 +174,8 @@ test "the pool keeps every cover it can and gives back the least lately used" {
     try std.testing.expect(pool.grid_cover(null) == null); // No picture, no cover
     pool.clear();
     try std.testing.expect(std.mem.indexOfScalar(?u64, &pool.grid.keys, key_of(paths[0])) == null);
+    // Made ready ahead: decoded once, then kept, as a picture that didn't decode is
+    try std.testing.expect(pool.prepare_grid(paths[0]));
+    try std.testing.expect(!pool.prepare_grid(paths[0]));
+    try std.testing.expect(!pool.prepare_grid(null));
 }

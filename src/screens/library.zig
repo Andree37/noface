@@ -26,6 +26,7 @@ const password_screen = @import("password.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
+const covers = @import("../ui/covers.zig");
 const actions = @import("book_actions.zig");
 const index = @import("../library/index.zig");
 const Library = books.Library;
@@ -160,30 +161,81 @@ fn moment(a: *const app.App) library.Moment {
     return .{ .unix = os.unix_time(), .utc_offset = a.utc_offset };
 }
 
-/// When each part of showing a library page ended, on noface's clock: its refresh
-/// queued, the covers of the pages either side ready, and the refresh done.
-const Shown = struct { queued_us: u64, covers_us: u64, done_us: u64 };
+/// When each part of showing a library page ended, on noface's clock: the page copied
+/// to the screen, its refresh queued, the covers of the pages either side made ready
+/// while it ran, and the refresh done; and whether any of those covers are still to
+/// make ready (`covers_left`), the refresh having finished first.
+const Shown = struct {
+    copied_us: u64,
+    queued_us: u64,
+    covers_us: u64,
+    done_us: u64,
+    covers_left: bool,
+};
 
-/// Shows a library page, and while the screen refreshes, gets the covers of the
-/// pages either side ready, so turning to them is quick.
+/// The pages either side of `page_index` whose covers are made ready while it's shown,
+/// the one turned toward (`toward`, 1 on or -1 back) first: the way a reader paging
+/// goes on. Null for none before the first page; one past the last has no covers.
+fn neighbours(page_index: u32, toward: i32) [2]?u32 {
+    assert(toward == 1 or toward == -1);
+    const after: ?u32 = page_index + 1;
+    const before: ?u32 = if (page_index > 0) page_index - 1 else null;
+    const result: [2]?u32 = if (toward > 0) .{ after, before } else .{ before, after };
+    assert(result[0] != null or page_index == 0);
+    return result;
+}
+
+/// Decodes the next cover of the pages either side of `page_index` not ready yet, the
+/// way `toward` first. False once every one of them is.
+fn prepare_cover_near(lib: *Library, pool: *covers.Pool, page_index: u32, toward: i32) bool {
+    assert(page_index < library.page_count(lib.count()));
+    assert(toward == 1 or toward == -1);
+    for (neighbours(page_index, toward)) |page| {
+        if (lib.prepare_cover(pool, page orelse continue)) return true;
+    }
+    return false;
+}
+
+/// The most calls making covers ready around one page takes: one a cover of both pages
+/// either side, and the one that finds none left.
+const covers_near_max = 2 * library.page_books_max + 1;
+
+/// Shows a library page, and while the screen refreshes, gets the covers of the pages
+/// either side ready, the way `toward` first, so turning to them is quick. They're
+/// made one at a time, looking between each whether the refresh has finished: once it
+/// has, the rest are left to the library's ticks (`covers_left`), so making them never
+/// holds the turn up past its refresh by more than the one cover being decoded.
 fn show_with_covers(
     a: *app.App,
     lib: *Library,
     buffer: []const u8,
     refresh: epd.Refresh,
     page_index: u32,
+    toward: i32,
 ) !Shown {
     assert(buffer.len == a.display.screen.pixels.len);
     assert(page_index < library.page_count(lib.count()));
     @memcpy(a.display.screen.pixels, buffer);
-    const marker = try a.display.screen.show(refresh);
+    const copied_us = now_us();
+    var refreshing: epd.Apart = undefined;
+    a.display.screen.wait_apart(try a.display.screen.show(refresh), &refreshing);
     const queued_us = now_us();
-    lib.prepare_covers(&a.regions.covers, page_index + 1);
-    if (page_index > 0) lib.prepare_covers(&a.regions.covers, page_index - 1);
+    // Nothing from here to `finish` can fail: the waiter is always joined
+    const left = for (0..covers_near_max) |_| {
+        if (refreshing.is_done()) break true;
+        if (!prepare_cover_near(lib, &a.regions.covers, page_index, toward)) break false;
+    } else true; // Never, but for covers given back meanwhile: the rest left to ticks
     const covers_us = now_us();
-    try a.display.screen.wait_complete(marker);
-    const shown: Shown = .{ .queued_us = queued_us, .covers_us = covers_us, .done_us = now_us() };
+    try refreshing.finish();
+    const shown: Shown = .{
+        .copied_us = copied_us,
+        .queued_us = queued_us,
+        .covers_us = covers_us,
+        .done_us = now_us(),
+        .covers_left = left,
+    };
     // The monotonic clock, read in turn
+    assert(shown.copied_us <= shown.queued_us);
     assert(shown.queued_us <= shown.covers_us);
     assert(shown.covers_us <= shown.done_us);
     return shown;
@@ -191,9 +243,9 @@ fn show_with_covers(
 
 /// Logs a turn to library page `page_index` (counted from 0) from the touch that asked
 /// for it, as a book's turn is logged (reader/session.zig `log_turn`), with its parts:
-/// the page arranged and drawn from `started_us` to `drawn_us`, copied to the screen
-/// and its refresh queued, the covers either side made ready meanwhile, and the
-/// refresh waited for, which the covers only hold up when they take longer than it.
+/// the page arranged and drawn from `started_us` to `drawn_us`, copied to the screen,
+/// its refresh sent, the covers either side made ready meanwhile, and the refresh
+/// waited for, which the covers hold up by at most the one being decoded as it ends.
 fn log_turn(
     page_index: u32,
     touched: input_mod.Touch,
@@ -203,13 +255,14 @@ fn log_turn(
 ) void {
     assert(page_index < books.books_max); // Shown as counted from 1
     assert(started_us <= drawn_us);
-    assert(drawn_us <= shown.queued_us);
+    assert(drawn_us <= shown.copied_us);
     const took = touched.took(shown.queued_us, shown.done_us);
     const format = "library turn to {d}: touch to queued {d} us, touch to done {d} ms";
-    const parts = ", draw {d} us, queue {d} us, covers {d} ms, refresh {d} ms\n";
+    const parts = ", draw {d} us, copy {d} us, send {d} us, covers {d} ms, refresh {d} ms\n";
     const page = page_index + 1;
     const draw_us = drawn_us - started_us;
-    const queue_us = shown.queued_us - drawn_us;
+    const copy_us = shown.copied_us - drawn_us;
+    const send_us = shown.queued_us - shown.copied_us;
     const covers_ms = (shown.covers_us - shown.queued_us) / std.time.us_per_ms;
     const refresh_ms = (shown.done_us - shown.queued_us) / std.time.us_per_ms;
     const held_ms = took.held_ms orelse {
@@ -218,7 +271,8 @@ fn log_turn(
             took.to_queued_us,
             took.to_done_ms,
             draw_us,
-            queue_us,
+            copy_us,
+            send_us,
             covers_ms,
             refresh_ms,
         });
@@ -231,7 +285,8 @@ fn log_turn(
         held_ms,
         took.lift_to_queued_us.?, // Known with the hold
         draw_us,
-        queue_us,
+        copy_us,
+        send_us,
         covers_ms,
         refresh_ms,
     });
@@ -286,6 +341,12 @@ const Browser = struct {
     /// The touch that turned to the page next drawn, for the next drawing only: its
     /// turn is logged with how long it took (`log_turn`).
     turned_by: ?input_mod.Touch = null,
+    /// The way the last turn went, 1 on or -1 back: the page that way has its covers
+    /// made ready first, as the reader is likely to go on.
+    toward: i32 = 1,
+    /// Covers of the pages either side of the one shown still to make ready, its
+    /// refresh having finished first: made one a tick, at once, until none are left.
+    covers_due: bool = false,
     /// Set for a download started here, or a sync asked for in the panel: the library is
     /// looked at again every few seconds until then, and once more as it runs out.
     /// Catalog flags can stay stuck, so they never drive this.
@@ -364,7 +425,7 @@ const Browser = struct {
     pub fn setting(b: *const Browser) input_modes.Scope {
         const now = now_us();
         var tick_us: u64 = idle_tick_us;
-        if (b.list_stale or b.status_stale or b.leaving != null) {
+        if (b.list_stale or b.status_stale or b.leaving != null or b.covers_due) {
             tick_us = screen.after_shown_us;
         } else if (b.watching(now)) {
             tick_us = download_poll_us;
@@ -623,7 +684,8 @@ const Browser = struct {
 
     fn present(b: *Browser, refresh: epd.Refresh) !Shown {
         assert(b.index < library.page_count(b.lib.count()));
-        const shown = try show_with_covers(b.a, &b.lib, b.buf, refresh, b.index);
+        const shown = try show_with_covers(b.a, &b.lib, b.buf, refresh, b.index, b.toward);
+        b.covers_due = shown.covers_left;
         log_page(b.lib.page_shown(), b.index);
         return shown;
     }
@@ -773,15 +835,18 @@ const Browser = struct {
         return b.hidden or b.query.words().len > 0;
     }
 
-    /// A page of books on (1) or back (-1), if there is one, asked for by `touched`.
+    /// A page of books on (1) or back (-1), asked for by `touched`, with the turns
+    /// already waiting behind it (input.zig `take_turns`): a burst of them turns once,
+    /// to where they lead, stopping at either end, and draws that page alone.
     fn turn(b: *Browser, direction: i32, touched: input_mod.Touch) Next {
         assert(direction == 1 or direction == -1);
         assert(b.index < library.page_count(b.lib.count()));
-        const pages = library.page_count(b.lib.count());
-        const on = direction > 0 and b.index + 1 < pages;
-        const back = direction < 0 and b.index > 0;
-        if (!on and !back) return .nothing;
-        b.index = if (on) b.index + 1 else b.index - 1;
+        const delta = direction + b.a.input.take_turns(Turns{ .b = b });
+        const pages: i64 = library.page_count(b.lib.count());
+        const target: u32 = @intCast(std.math.clamp(b.index + @as(i64, delta), 0, pages - 1));
+        if (target == b.index) return .nothing;
+        b.toward = if (target > b.index) 1 else -1;
+        b.index = target;
         b.turned_by = touched; // Logged as the page is drawn
         assert(b.index < pages);
         return .page;
@@ -979,6 +1044,11 @@ const Browser = struct {
             try b.refresh_status(.strip); // Only its strip, if it moved on
             return .nothing;
         }
+        if (b.covers_due) {
+            // One a tick, so a touch coming meanwhile waits for one cover at most
+            b.covers_due = prepare_cover_near(&b.lib, &b.a.regions.covers, b.index, b.toward);
+            return .nothing;
+        }
         const now = now_us();
         // The status: the whole screen while it's settling after a book; else just the
         // strip, once a new minute has begun, the clock showing minutes, even while a
@@ -1064,6 +1134,31 @@ const Browser = struct {
         // the first tick, once it's shown, so the wake waits for neither
         b.list_stale = true;
         return .everything;
+    }
+};
+
+/// The library's page turns, as input.zig `take_turns` asks for the turns waiting.
+const Turns = struct {
+    b: *const Browser,
+
+    /// Which way a turn waiting behind the one being made goes: a tap on the pager's
+    /// arrows, or a swipe. Null for anything else, handled once the turn is drawn. A
+    /// tap is judged against the page on screen, which is what the finger saw.
+    pub fn turn_of(t: Turns, action: input_mod.Action) ?i32 {
+        const b = t.b;
+        assert(b.index < library.page_count(b.lib.count()));
+        assert(b.over == .none); // In front, turning
+        return switch (action) {
+            .tap => |tap| switch (library.hit(tap.x, tap.y, b.index, b.lib.count(), b.headed())) {
+                .next => 1,
+                .prev => -1,
+                .none, .menu, .battery, .hero, .hero_dots, .clear_heading => null,
+                .tab, .sort, .search, .stats, .book => null,
+            },
+            .swipe => |swipe| swipe.direction,
+            .hold, .pull, .drag, .drag_end, .tick, .charger => null,
+            .lock, .unlock, .computer, .stop => null,
+        };
     }
 };
 

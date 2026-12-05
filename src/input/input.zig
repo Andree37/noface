@@ -113,6 +113,23 @@ pub const Script = struct {
         unreachable; // See `passes_max`: the last pass always returns
     }
 
+    /// The action of the next step when it was made at the same moment as the one
+    /// played (`act_queued`): already waiting, as touches read but not yet handled are
+    /// on the panel. Null once the next step comes later, or there's none.
+    fn queued(script: *Script, in: *Touch) ?Action {
+        assert(script.at <= script.steps.len);
+        if (script.waiting_us > 0) return null; // Steps after a wait come after it
+        // Each pass takes a step or returns
+        for (script.at..script.steps.len) |_| {
+            const step = script.steps[script.at];
+            if (step != .act_queued) return null;
+            script.at += 1;
+            if (script.touch(in, step.act_queued, script.touched_us)) |touched| return touched;
+        }
+        assert(script.at == script.steps.len);
+        return null;
+    }
+
     /// `action` as the panel gives it, a tap stamped with when the finger touched
     /// (`touched_us`); null when the grip zones ignore it, as they would a finger.
     fn touch(script: *Script, in: *Touch, action: Action, touched_us: u64) ?Action {
@@ -302,6 +319,15 @@ pub const Touch = struct {
         return null;
     }
 
+    /// The next action already waiting behind the one being handled: touches the panel
+    /// has ready, or in a scenario the steps made at the same moment (`act_queued`).
+    fn queued(in: *Touch) ?Action {
+        if (in.script) |script| return script.queued(in);
+        // A panel the scenario plays has no device to read
+        assert(in.touch >= 0);
+        return in.waiting();
+    }
+
     /// Follows the finger of the last tap until it lifts.
     pub fn begin_drag(in: *Touch) void {
         assert(in.last_touched < slots_count);
@@ -316,7 +342,7 @@ pub const Touch = struct {
         // As many as the panel holds at once: each turn takes one, or stops
         for (0..panel_reads_max) |_| {
             if (in.stashed != null) break;
-            const action = in.waiting() orelse return latest;
+            const action = in.queued() orelse return latest;
             switch (action) {
                 .drag => |point| latest = point,
                 .tap, .hold, .pull, .swipe, .drag_end, .tick, .charger => in.stashed = action,
@@ -328,29 +354,32 @@ pub const Touch = struct {
         return latest;
     }
 
-    /// Sums page-turn taps already waiting, so fast tapping jumps instead of lagging.
-    /// Anything else that turns up is kept for the next call to `poll`.
-    pub fn take_turns(in: *Touch) i32 {
+    /// Sums the page turns already waiting behind the one being handled, so turning
+    /// faster than the panel refreshes jumps once to where the finger was going instead
+    /// of drawing every page on the way, each a refresh behind. Which actions turn, and
+    /// which way, is the screen's: `turns.turn_of(action)` gives 1 (on), -1 (back), or
+    /// null for one that isn't a turn, which ends the sum and is kept for the next call
+    /// to `poll`. Each is judged against the screen as it is, which is what the finger
+    /// saw: nothing is drawn until the sum is taken.
+    ///
+    /// Only the screen in front turns, and a turn never changes which screen that is:
+    /// every tap taken here was touched after the action that asked, so after that
+    /// screen was shown, and the rule that drops taps meant for a screen before it
+    /// (screens/screen.zig `mark_shown`) has none of them to drop.
+    pub fn take_turns(in: *Touch, turns: anytype) i32 {
         assert(in.stashed == null); // `poll` took what was kept before asking
         var delta: i32 = 0;
-        // As many as the panel holds at once: each turn takes one, or stops
+        // As many as the panel holds at once: each pass takes one, or stops
         for (0..panel_reads_max) |_| {
-            if (in.stashed != null) break;
-            const action = in.waiting() orelse return delta;
-            switch (action) {
-                .tap => |tap| {
-                    if (tap.y < touch_zones.top_zone) {
-                        in.stashed = action;
-                    } else {
-                        delta += turn_direction(tap.x, in.width);
-                    }
-                },
-                .hold, .pull, .drag, .swipe, .drag_end, .tick, .charger => in.stashed = action,
-                .lock, .unlock, .computer, .stop => in.stashed = action,
-            }
+            const action = in.queued() orelse return delta;
+            const direction = turns.turn_of(action) orelse {
+                in.stashed = action;
+                return delta;
+            };
+            assert(direction == 1 or direction == -1);
+            delta += direction;
         }
-        // Stopped by something other than a page turn, kept for the next call to `poll`,
-        // or after as many as the panel holds: the rest wait for the next look
+        // As many as the panel holds: the rest wait for the next look
         return delta;
     }
 
@@ -515,8 +544,8 @@ pub fn Input(comptime E: type) type {
             return in.panel.latest_drag();
         }
 
-        pub fn take_turns(in: *I) i32 {
-            return in.panel.take_turns();
+        pub fn take_turns(in: *I, turns: anytype) i32 {
+            return in.panel.take_turns(turns);
         }
 
         /// Opens the touch panel and the device's own sources, and takes the panel from
@@ -714,4 +743,55 @@ test "a tick due is taken at once with no news in, and waits for news already in
     try std.testing.expectEqual(Action.lock, news.?); // The news first, the tick after
     try std.testing.expectEqual(TestEvents.Turn.news_waiting, told.points[0]);
     try std.testing.expectEqual(TestEvents.Turn.after_wait, told.points[told.count - 1]);
+}
+
+/// A screen whose taps turn by the half they land in, below the top edge, and whose
+/// swipes turn as they go: the reader's way, for the test below.
+const TestPages = struct {
+    width: i32,
+
+    pub fn turn_of(p: *const TestPages, action: Action) ?i32 {
+        return switch (action) {
+            .tap => |t| if (t.y < touch_zones.top_zone) null else turn_direction(t.x, p.width),
+            .swipe => |s| s.direction,
+            .hold, .pull, .drag, .drag_end, .tick, .charger => null,
+            .lock, .unlock, .computer, .stop => null,
+        };
+    }
+};
+
+test "turns waiting are summed, taps and swipes alike, up to the first that isn't one" {
+    const width = 600;
+    const y = touch_zones.top_zone * 2; // Below the top edge
+    const on: Action = .{ .tap = .{ .x = width - 1, .y = y, .us = 0 } };
+    const back: Action = .{ .swipe = .{ .direction = -1, .us = 0, .held_us = 0 } };
+    const swiped_on: Action = .{ .swipe = .{ .direction = 1, .us = 0, .held_us = 0 } };
+    const toolbar: Action = .{ .tap = .{ .x = width - 1, .y = 0, .us = 0 } };
+    const steps = [_]Step{
+        .{ .act = on }, // The turn being handled, played by `poll`
+        .{ .act_queued = on },
+        .{ .act_queued = swiped_on },
+        .{ .act_queued = back },
+        .{ .act_queued = on },
+        .{ .act_queued = toolbar }, // Not a turn: ends the sum, kept for `poll`
+        .{ .act_queued = on }, // Behind it: for the turn it may lead to
+    };
+    var script: Script = .{ .steps = &steps };
+    var panel: Touch = .{ .touch = -1, .width = width, .height = width, .x_max = 1, .y_max = 1 };
+    panel.script = &script;
+    panel.take(.{ .grips = false, .deferred = false, .edge_zones = true });
+    const saved_us = os.fake_us;
+    defer os.fake_us = saved_us;
+    os.fake_us = 1;
+    const pages: TestPages = .{ .width = width };
+    // Taps come stamped with when they touched: told apart here by where they landed
+    try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
+    try std.testing.expectEqual(@as(i32, 2), panel.take_turns(&pages));
+    try std.testing.expectEqual(toolbar.tap.y, panel.ready().?.tap.y);
+    try std.testing.expectEqual(@as(i32, 1), panel.take_turns(&pages));
+    // A step after a wait came later: nothing was waiting for it
+    const later = [_]Step{ .{ .act = on }, .{ .wait_ms = 1 }, .{ .act_queued = on } };
+    script = .{ .steps = &later };
+    try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
+    try std.testing.expectEqual(@as(i32, 0), panel.take_turns(&pages));
 }

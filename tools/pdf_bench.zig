@@ -146,6 +146,7 @@ const Results = struct {
     column: Column = .{},
     work_peak: u64 = 0,
     fonts_peak: u64 = 0, // What the view's fonts kept, at most, after any page
+    letters_peak: u64 = 0, // What the fonts' letters kept, at most, after any page
     slowest: [slowest_max]Slow = @splat(.{}),
 };
 
@@ -468,6 +469,7 @@ fn time_view(
     draw_held(doc, work, view, index, page, h, device);
     const t2 = core.os.now_us();
     results.fonts_peak = @max(results.fonts_peak, view.fonts.used());
+    results.letters_peak = @max(results.letters_peak, view.fonts.letters.used());
     const chars = try pdf.text.chars(doc, p);
     const found = try work.alloc(pdf.text.Word, words_max);
     std.mem.doNotOptimizeAway(pdf.text.words(chars, found));
@@ -811,7 +813,8 @@ fn print_tail(w: *std.Io.Writer, results: *const Results) !void {
     try print_ink(w, "odd", results, 0);
     try print_ink(w, "even", results, 1);
     try print_column(w, results);
-    try w.print("cover {d} bytes; page work peak {d} KB; fonts kept peak {d} KB\n", .{
+    try w.print("cover {d} bytes; page work peak {d} KB; fonts kept peak {d} KB", .{
         results.cover_bytes, results.work_peak >> 10, results.fonts_peak >> 10,
     });
+    try w.print("; letters kept peak {d} KB\n", .{results.letters_peak >> 10});
 }

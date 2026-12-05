@@ -37,7 +37,10 @@ const magic = "NFFX";
 /// files are read again; `made_by_print` says when.
 /// 1: the first. 2: pages measured with text's contrast (render/page.zig `text_ink`),
 /// its faint edges no longer ink; the test PDFs' print the same, their text solid.
-const version: u64 = 2;
+/// 3: letters drawn once and painted again at the nearest quarter pixel
+/// (render/letters.zig), their edges an eighth of a pixel off at most; the test PDFs'
+/// print the same, their letters set on whole pixels.
+const version: u64 = 3;
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.

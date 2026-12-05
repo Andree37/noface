@@ -353,6 +353,44 @@ fn by_title(a: Entry, b: Entry) bool {
 /// series, at most `series_last_max`.
 pub const Series = struct { name: []const u8, index: f32, last: u64 = 0 };
 
+/// A title as a shared library writes it, its file's name and its own title alike
+/// ("Paper Boats _ A Field Guide -- Jo Writer -- 2019 -- ..."): the title alone,
+/// before its first " -- ", the colon a file's name can't
+/// hold, written " _ ", put back. Written into `buf`, at least as long as `title`; a
+/// title written any other way comes back as it is.
+pub fn shared_title(buf: []u8, title: []const u8) []const u8 {
+    assert(buf.len >= title.len);
+    const end = std.mem.indexOf(u8, title, " -- ") orelse return title;
+    if (end == 0) return title; // Nothing before it: not a title written so
+    const cut = title[0..end];
+    var len: u32 = 0;
+    var i: u32 = 0;
+    while (i < cut.len) {
+        if (std.mem.startsWith(u8, cut[i..], " _ ")) {
+            @memcpy(buf[len..][0..2], ": ");
+            len += 2;
+            i += 3;
+        } else {
+            buf[len] = cut[i];
+            len += 1;
+            i += 1;
+        }
+    }
+    assert(len <= cut.len);
+    return buf[0..len];
+}
+
+test "a title written as a shared library names its files is its title alone" {
+    var buf: [256]u8 = undefined;
+    const long = "Paper Boats _ A Field Guide -- Jo Writer -- " ++
+        "1st, First Edition, PS, 2019 -- Some Press Co_ LLC";
+    const want = "Paper Boats: A Field Guide";
+    try std.testing.expectEqualStrings(want, shared_title(&buf, long));
+    try std.testing.expectEqualStrings("Dune", shared_title(&buf, "Dune"));
+    try std.testing.expectEqualStrings("A", shared_title(&buf, "A -- B"));
+    try std.testing.expectEqualStrings(" -- x", shared_title(&buf, " -- x"));
+}
+
 /// A series and a book's place in it, from a file name. The third part names it,
 /// written as "The Hitchhiker's Guide #2, 1980", "Three-Body, 3, 2016" or "The
 /// hitchhiker's guide to the galaxy, bk_ 3"; or the title starts "[Hitchhiker's Guide

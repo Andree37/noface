@@ -142,8 +142,9 @@ pub const file_head_bytes: u32 = @sizeOf(FileHead);
 
 /// Its version: an index written by a noface that wrote records differently is built
 /// again. 8: no book in the cloud without its store key (the device's catalog). 9: each
-/// book's own reading speed. 10: a PDF's cover, drawn from its first page.
-pub const header_magic = "NFLIB010".*;
+/// book's own reading speed. 10: a PDF's cover, drawn from its first page. 11: a title
+/// written as a shared library names its files, its title alone.
+pub const header_magic = "NFLIB011".*;
 
 pub const Header = extern struct {
     magic: [8]u8 = header_magic,

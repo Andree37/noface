@@ -559,7 +559,11 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
         }
     }
     const about = known orelse read_walked(b, path, cover_path) orelse return;
-    const e = walked_entry(path, &about, if (about.has_cover) cover_path else null, reading);
+    const named = if (about.title.len > 0) about.title else std.fs.path.stem(path);
+    const title_buffer = b.scratch.allocator().alloc(u8, named.len) catch return;
+    const title = catalog.shared_title(title_buffer, named);
+    const cover = if (about.has_cover) cover_path else null;
+    const e = walked_entry(path, title, &about, cover, reading);
     // A cover that couldn't be saved (a full drive) is tried again by the next build
     b.add(&e, if (about.cover_unsaved) null else facts);
 }
@@ -692,6 +696,7 @@ const Kept = struct { progress: catalog.Progress, device_last: u64 };
 /// A found book's entry: its own title and series, else its file name's.
 fn walked_entry(
     path: [:0]const u8,
+    title: []const u8,
     about: *const About,
     cover: ?[:0]const u8,
     reading: catalog.Progress,
@@ -700,7 +705,7 @@ fn walked_entry(
     assert(reading.percent <= 100);
     const e: catalog.Entry = .{
         .path = path,
-        .title = if (about.title.len > 0) about.title else std.fs.path.stem(path),
+        .title = title,
         .author = about.author,
         .percent = reading.percent,
         .last = reading.last,

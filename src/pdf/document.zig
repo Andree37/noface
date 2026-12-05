@@ -76,6 +76,9 @@ pub const Document = struct {
     /// Each object stream's unpacked bytes, by its number, once one of its objects is read.
     unpacked: std.AutoHashMapUnmanaged(u32, Unpacked) = .empty,
     pages: []const Page = &.{},
+    /// What every Flate stream is inflated through, the table's own first: made once in
+    /// `alloc` and kept, as one made for each stream in `work` would be stranded there.
+    window: *filters.Window,
     /// An encrypted document's handler, and its `/Encrypt` dictionary's object, whose
     /// own strings are kept as they are.
     crypt: ?crypt.Handler = null,
@@ -86,7 +89,8 @@ pub const Document = struct {
     pub fn open(alloc: std.mem.Allocator, data: []const u8, password: []const u8) Error!Document {
         if (data.len > lexer.file_size_max) return error.Malformed;
         if (!sniff(data)) return error.Malformed;
-        const table = try xref.read(alloc, data);
+        const window = try alloc.create(filters.Window);
+        const table = try xref.read(alloc, data, window);
         assert(table.trailer.get("Root") != null); // As xref reads a table only with one
         const cache = try alloc.alloc(?Object, table.entries.len);
         @memset(cache, null);
@@ -96,6 +100,7 @@ pub const Document = struct {
             .data = data,
             .table = table,
             .cache = cache,
+            .window = window,
         };
         if (table.trailer.get("Encrypt")) |e| try doc.unlock(e, password);
         doc.pages = try doc.list_pages();
@@ -224,7 +229,7 @@ pub const Document = struct {
             if (f.is_picture()) {
                 return .{ .bytes = bytes, .undecoded = f, .params = chain.params[i] };
             }
-            bytes = try filters.decode(alloc, bytes, f, chain.params[i], size_max);
+            bytes = try filters.decode(alloc, bytes, f, chain.params[i], size_max, doc.window);
         }
         assert(bytes.len <= @max(size_max, data.len));
         return .{ .bytes = bytes, .undecoded = null, .params = .{} };

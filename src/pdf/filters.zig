@@ -63,21 +63,28 @@ pub const Params = struct {
     early_change: u32 = 1, // LZW only
 };
 
+/// What Flate looks back through as it inflates (RFC 1951, 3.2.5). The caller's, kept for
+/// as long as it decodes: one made per stream in a page's bump region couldn't be given
+/// back, and a page of many small pictures would strand one for each.
+pub const Window = [flate.max_window_len]u8;
+
 /// The most a predictor's row may hold: wider rows than any page's picture are refused.
 const row_bytes_max = 1 << 20;
 
-/// `data` undone through `filter` into `alloc`, no more than `size_max` bytes.
+/// `data` undone through `filter` into `alloc`, no more than `size_max` bytes; Flate
+/// inflated through `window`, which holds nothing once it returns.
 pub fn decode(
     alloc: std.mem.Allocator,
     data: []const u8,
     filter: Filter,
     params: Params,
     size_max: u32,
+    window: *Window,
 ) Error![]u8 {
     assert(size_max > 0);
     assert(!filter.is_picture()); // Taken as they are, never here
     const out = switch (filter) {
-        .flate => try predicted(alloc, try inflate(alloc, data, size_max), params),
+        .flate => try predicted(alloc, try inflate(alloc, data, size_max, window), params),
         .lzw => try predicted(alloc, try lzw(alloc, data, params, size_max), params),
         .ascii_hex => try ascii_hex(alloc, data),
         .ascii85 => try ascii85(alloc, data),
@@ -91,11 +98,15 @@ pub fn decode(
 
 /// The Flate stream's bytes, zlib-wrapped as PDFs keep them: what came out before any
 /// damage, as a damaged stream is common and its start still worth showing.
-fn inflate(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
+fn inflate(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    size_max: u32,
+    window: *Window,
+) Error![]u8 {
     assert(size_max > 0);
+    assert(window.len == flate.max_window_len);
     var in: std.Io.Reader = .fixed(data);
-    const window = try alloc.alloc(u8, flate.max_window_len);
-    defer alloc.free(window);
     var d: flate.Decompress = .init(&in, .zlib, window);
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
@@ -414,9 +425,10 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     try c.writer.flush();
     try c.finish();
     const up: Params = .{ .predictor = 12, .columns = 3 };
-    const out = try decode(alloc, compressed.written(), .flate, up, 1024);
+    const inflating = try alloc.create(Window);
+    const out = try decode(alloc, compressed.written(), .flate, up, 1024, inflating);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 2, 3, 4 }, out);
-    const small = decode(alloc, compressed.written(), .flate, .{}, 4);
+    const small = decode(alloc, compressed.written(), .flate, .{}, 4, inflating);
     try std.testing.expectError(error.TooLarge, small);
 }
 
@@ -424,14 +436,16 @@ test "the ASCII filters and run length undo their encodings" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    try std.testing.expectEqualStrings("AB0", try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64));
+    const w = try alloc.create(Window);
+    const hex = try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64, w);
+    try std.testing.expectEqualStrings("AB0", hex);
     // "Man " is 9jqo^ in base 85
-    const man = try decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64);
+    const man = try decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64, w);
     try std.testing.expectEqualStrings("Man sure", man);
-    const zeros = try decode(alloc, "z~>", .ascii85, .{}, 64);
+    const zeros = try decode(alloc, "z~>", .ascii85, .{}, 64, w);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, zeros);
     const rl = [_]u8{ 2, 'a', 'b', 'c', 254, 'x', 128 };
-    try std.testing.expectEqualStrings("abcxxx", try decode(alloc, &rl, .run_length, .{}, 64));
+    try std.testing.expectEqualStrings("abcxxx", try decode(alloc, &rl, .run_length, .{}, 64, w));
 }
 
 test "LZW reads its codes back, the spec's own example" {
@@ -439,7 +453,8 @@ test "LZW reads its codes back, the spec's own example" {
     defer arena.deinit();
     // ISO 32000-1, 7.4.4.2: 45 45 45 45 45 65 45 45 45 66
     const encoded = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
-    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64);
+    const w = try arena.allocator().create(Window);
+    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, w);
     try std.testing.expectEqualSlices(u8, &.{ 45, 45, 45, 45, 45, 65, 45, 45, 45, 66 }, out);
 }
 
@@ -449,11 +464,12 @@ test "random data through every filter is refused or bounded, never a crash" {
     var prng = std.Random.DefaultPrng.init(0x666c74);
     var bytes: [200]u8 = undefined;
     const filters = [_]Filter{ .flate, .lzw, .ascii_hex, .ascii85, .run_length };
+    const w = try arena.allocator().create(Window);
     for (0..500) |_| {
         prng.random().bytes(&bytes);
         for (filters) |f| {
             const p: Params = .{ .predictor = 12, .columns = 4 };
-            const out = decode(arena.allocator(), &bytes, f, p, 4096) catch continue;
+            const out = decode(arena.allocator(), &bytes, f, p, 4096, w) catch continue;
             try std.testing.expect(out.len <= 4096);
         }
     }

@@ -168,9 +168,8 @@ fn log_open(
 }
 
 /// A book laid out by its file opened for drawing in the book's memory, its pages'
-/// ink `ink` as their text lays it out and its pages as saved measured, `measured`:
-/// through `document`, the one its text was just read through, or, read as saved,
-/// opened now.
+/// ink `ink` as their text lays it out and its pages as saved measured, `measured`,
+/// through `document`, the document its pages were found in as it opened (book_open.zig).
 fn open_view(
     r: *Reader,
     document: ?pdf_document.Document,
@@ -179,8 +178,9 @@ fn open_view(
 ) !*pdf_view.View {
     assert(r.data.len > 0);
     assert(measured.len == 0 or measured.len == ink.len);
+    // A book laid out by its file opens with its document (book_open.zig `parse`)
+    const doc = document orelse unreachable;
     const a = r.a;
-    const doc = document orelse try pdf_document.Document.open(r.alloc, r.data, r.password);
     const view = try r.alloc.create(pdf_view.View);
     const pages = &a.regions.pages_budget;
     const info = a.body.info;

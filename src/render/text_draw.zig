@@ -17,6 +17,7 @@ const glyphs = @import("glyphs.zig");
 const page_mod = @import("page.zig");
 const raster = @import("raster.zig");
 const letters_mod = @import("letters.zig");
+const memory = @import("../base/memory.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
@@ -64,21 +65,23 @@ pub const Fonts = struct {
     full: bool = false,
 
     /// Fonts kept in `kept_bytes` taken from `alloc`, which lasts as long as they're used.
-    /// Their letters in `letters_mod.letters_bytes` more.
+    /// Their letters in `letters_mod.letters_bytes` more. Handed out from the start as
+    /// fonts are kept, so only what's used becomes memory (`memory.untouched_in`).
     pub fn init(alloc: std.mem.Allocator, stand_in: ?truetype.Info) error{OutOfMemory}!Fonts {
-        return init_in(try alloc.alloc(u8, kept_bytes), try .init(alloc), stand_in);
+        const kept_memory = try memory.untouched_in(alloc, u8, kept_bytes);
+        return init_in(kept_memory, try .init(alloc), stand_in);
     }
 
-    /// Fonts kept in `memory`, which must hold their table, and their letters in
+    /// Fonts kept in `kept_memory`, which must hold their table, and their letters in
     /// `letters`.
     fn init_in(
-        memory: []u8,
+        kept_memory: []u8,
         letters: letters_mod.Letters,
         stand_in: ?truetype.Info,
     ) error{OutOfMemory}!Fonts {
-        assert(memory.len <= kept_bytes);
+        assert(kept_memory.len <= kept_bytes);
         var fonts: Fonts = .{
-            .kept = .init(memory),
+            .kept = .init(kept_memory),
             .map = .empty,
             .fonts_from = 0,
             .stand_in = stand_in,
@@ -87,7 +90,7 @@ pub const Fonts = struct {
         try fonts.map.ensureTotalCapacity(fonts.kept.allocator(), kept_fonts_max);
         fonts.fonts_from = @intCast(fonts.kept.end_index);
         assert(fonts.map.count() == 0);
-        assert(fonts.fonts_from <= memory.len);
+        assert(fonts.fonts_from <= kept_memory.len);
         return fonts;
     }
 

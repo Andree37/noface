@@ -160,6 +160,10 @@ fn moment(a: *const app.App) library.Moment {
     return .{ .unix = os.unix_time(), .utc_offset = a.utc_offset };
 }
 
+/// When each part of showing a library page ended, on noface's clock: its refresh
+/// queued, the covers of the pages either side ready, and the refresh done.
+const Shown = struct { queued_us: u64, covers_us: u64, done_us: u64 };
+
 /// Shows a library page, and while the screen refreshes, gets the covers of the
 /// pages either side ready, so turning to them is quick.
 fn show_with_covers(
@@ -168,14 +172,69 @@ fn show_with_covers(
     buffer: []const u8,
     refresh: epd.Refresh,
     page_index: u32,
-) !void {
+) !Shown {
     assert(buffer.len == a.display.screen.pixels.len);
     assert(page_index < library.page_count(lib.count()));
     @memcpy(a.display.screen.pixels, buffer);
     const marker = try a.display.screen.show(refresh);
+    const queued_us = now_us();
     lib.prepare_covers(&a.regions.covers, page_index + 1);
     if (page_index > 0) lib.prepare_covers(&a.regions.covers, page_index - 1);
+    const covers_us = now_us();
     try a.display.screen.wait_complete(marker);
+    const shown: Shown = .{ .queued_us = queued_us, .covers_us = covers_us, .done_us = now_us() };
+    // The monotonic clock, read in turn
+    assert(shown.queued_us <= shown.covers_us);
+    assert(shown.covers_us <= shown.done_us);
+    return shown;
+}
+
+/// Logs a turn to library page `page_index` (counted from 0) from the touch that asked
+/// for it, as a book's turn is logged (reader/session.zig `log_turn`), with its parts:
+/// the page arranged and drawn from `started_us` to `drawn_us`, copied to the screen
+/// and its refresh queued, the covers either side made ready meanwhile, and the
+/// refresh waited for, which the covers only hold up when they take longer than it.
+fn log_turn(
+    page_index: u32,
+    touched: input_mod.Touch,
+    started_us: u64,
+    drawn_us: u64,
+    shown: Shown,
+) void {
+    assert(page_index < books.books_max); // Shown as counted from 1
+    assert(started_us <= drawn_us);
+    assert(drawn_us <= shown.queued_us);
+    const took = touched.took(shown.queued_us, shown.done_us);
+    const format = "library turn to {d}: touch to queued {d} us, touch to done {d} ms";
+    const parts = ", draw {d} us, queue {d} us, covers {d} ms, refresh {d} ms\n";
+    const page = page_index + 1;
+    const draw_us = drawn_us - started_us;
+    const queue_us = shown.queued_us - drawn_us;
+    const covers_ms = (shown.covers_us - shown.queued_us) / std.time.us_per_ms;
+    const refresh_ms = (shown.done_us - shown.queued_us) / std.time.us_per_ms;
+    const held_ms = took.held_ms orelse {
+        std.debug.print(format ++ parts, .{
+            page,
+            took.to_queued_us,
+            took.to_done_ms,
+            draw_us,
+            queue_us,
+            covers_ms,
+            refresh_ms,
+        });
+        return;
+    };
+    std.debug.print(format ++ ", held {d} ms, lift to queued {d} us" ++ parts, .{
+        page,
+        took.to_queued_us,
+        took.to_done_ms,
+        held_ms,
+        took.lift_to_queued_us.?, // Known with the hold
+        draw_us,
+        queue_us,
+        covers_ms,
+        refresh_ms,
+    });
 }
 
 /// What the library does after an action: nothing, draw the page again (a new filter,
@@ -224,6 +283,9 @@ const Browser = struct {
     hidden: bool = false,
     index: u32 = 0, // The page of books shown
     notice: []const u8 = "", // A line for the next drawing only
+    /// The touch that turned to the page next drawn, for the next drawing only: its
+    /// turn is logged with how long it took (`log_turn`).
+    turned_by: ?input_mod.Touch = null,
     /// Set for a download started here, or a sync asked for in the panel: the library is
     /// looked at again every few seconds until then, and once more as it runs out.
     /// Catalog flags can stay stuck, so they never drive this.
@@ -278,9 +340,13 @@ const Browser = struct {
     /// or the page alone (a new filter, a page turn, a notice).
     pub fn draw(b: *Browser, part: screen.Part) !void {
         assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
+        const turned_by = b.turned_by;
+        b.turned_by = null; // For this drawing only
+        // A turn draws the page alone
+        if (turned_by != null) assert(part == .changing);
         switch (part) {
             .all => try b.show_everything(),
-            .changing => try b.show_page(),
+            .changing => try b.show_page(turned_by),
         }
         // Whatever was drawn, the page shown is one there is, of the books let through
         assert(b.index < library.page_count(b.lib.count()));
@@ -313,7 +379,7 @@ const Browser = struct {
     pub fn on_tap(b: *Browser, t: screen.Tap) !screen.Step(void) {
         assert(b.index < library.page_count(b.lib.count()));
         b.finish_leaving();
-        return step(try b.on_tap_at(t.x, t.y));
+        return step(try b.on_tap_at(t));
     }
 
     pub fn on_tick(b: *Browser) !screen.Step(void) {
@@ -329,7 +395,7 @@ const Browser = struct {
         const next: Next = switch (action) {
             .tap, .tick => unreachable, // `on_tap` and `on_tick` take those
             .hold => |h| try b.on_hold(h.x, h.y),
-            .swipe => |swipe| b.turn(swipe.direction),
+            .swipe => |swipe| b.turn(swipe.direction, swipe.touch()),
             .pull => b.open_panel(),
             .lock => b.on_lock(),
             .charger => blk: {
@@ -534,7 +600,7 @@ const Browser = struct {
         const t0 = now_us();
         try b.render();
         std.debug.print("library render {d} ms\n", .{(now_us() - t0) / std.time.us_per_ms});
-        try b.present(.flash);
+        _ = try b.present(.flash); // Not a turn: nothing to time it from
         b.notice = "";
         a.note_battery();
         b.status_stale = true; // Read once it's shown (`on_tick_next`)
@@ -542,18 +608,24 @@ const Browser = struct {
         assert(b.notice.len == 0);
     }
 
-    fn show_page(b: *Browser) !void {
+    /// The page alone, drawn again, and the turn that asked for it, if one did, logged
+    /// with how long it took.
+    fn show_page(b: *Browser, turned_by: ?input_mod.Touch) !void {
+        const started_us = now_us();
         b.arrange();
         assert(b.index < library.page_count(b.lib.count()));
         try b.render();
-        try b.present(.screen);
+        const drawn_us = now_us();
+        const shown = try b.present(.screen);
         b.notice = ""; // A notice is for one drawing only
+        if (turned_by) |touched| log_turn(b.index, touched, started_us, drawn_us, shown);
     }
 
-    fn present(b: *Browser, refresh: epd.Refresh) !void {
+    fn present(b: *Browser, refresh: epd.Refresh) !Shown {
         assert(b.index < library.page_count(b.lib.count()));
-        try show_with_covers(b.a, &b.lib, b.buf, refresh, b.index);
+        const shown = try show_with_covers(b.a, &b.lib, b.buf, refresh, b.index);
         log_page(b.lib.page_shown(), b.index);
+        return shown;
     }
 
     /// Reads the clock, battery, charger and Wi-Fi again, and if anything moved on,
@@ -596,13 +668,13 @@ const Browser = struct {
 
     // Actions
 
-    fn on_tap_at(b: *Browser, x: i32, y: i32) !Next {
+    fn on_tap_at(b: *Browser, t: screen.Tap) !Next {
         assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
         const a = b.a;
-        switch (logged_hit(x, y, b.index, b.lib.count(), b.headed())) {
+        switch (logged_hit(t.x, t.y, b.index, b.lib.count(), b.headed())) {
             .none => return .nothing,
-            .next => return b.turn(1),
-            .prev => return b.turn(-1),
+            .next => return b.turn(1, t.touch()),
+            .prev => return b.turn(-1, t.touch()),
             .search => return b.open_search(),
             .clear_heading => {
                 b.query = .{};
@@ -701,19 +773,18 @@ const Browser = struct {
         return b.hidden or b.query.words().len > 0;
     }
 
-    /// A page of books on (1) or back (-1), if there is one.
-    fn turn(b: *Browser, direction: i32) Next {
+    /// A page of books on (1) or back (-1), if there is one, asked for by `touched`.
+    fn turn(b: *Browser, direction: i32, touched: input_mod.Touch) Next {
         assert(direction == 1 or direction == -1);
         assert(b.index < library.page_count(b.lib.count()));
-        if (direction > 0 and b.index + 1 < library.page_count(b.lib.count())) {
-            b.index += 1;
-            return .page;
-        }
-        if (direction < 0 and b.index > 0) {
-            b.index -= 1;
-            return .page;
-        }
-        return .nothing;
+        const pages = library.page_count(b.lib.count());
+        const on = direction > 0 and b.index + 1 < pages;
+        const back = direction < 0 and b.index > 0;
+        if (!on and !back) return .nothing;
+        b.index = if (on) b.index + 1 else b.index - 1;
+        b.turned_by = touched; // Logged as the page is drawn
+        assert(b.index < pages);
+        return .page;
     }
 
     /// The search sheet ended: cancelled, locked or leaving, what was searched before

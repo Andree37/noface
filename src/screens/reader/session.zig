@@ -660,21 +660,19 @@ fn log_turn(index: u32, touched: Touch, queued_us: u64, done_us: u64, clean: boo
     assert(index < std.math.maxInt(u32)); // Shown as counted from 1
     assert(done_us >= queued_us); // Both on noface's own clock
     const page = index + 1;
-    const to_queued = queued_us -| touched.touched_us;
-    const to_done_ms = (done_us -| touched.touched_us) / std.time.us_per_ms;
+    const took = touched.took(queued_us, done_us);
     const note = if (clean) " (clean)" else "";
     const format = "turn to {d}: touch to queued {d} us, touch to done {d} ms";
-    const held_us = touched.held_us orelse {
-        std.debug.print(format ++ "{s}\n", .{ page, to_queued, to_done_ms, note });
+    const held_ms = took.held_ms orelse {
+        std.debug.print(format ++ "{s}\n", .{ page, took.to_queued_us, took.to_done_ms, note });
         return;
     };
-    const lift_to_queued = queued_us -| (touched.touched_us + held_us);
     std.debug.print(format ++ ", held {d} ms, lift to queued {d} us{s}\n", .{
         page,
-        to_queued,
-        to_done_ms,
-        held_us / std.time.us_per_ms,
-        lift_to_queued,
+        took.to_queued_us,
+        took.to_done_ms,
+        held_ms,
+        took.lift_to_queued_us.?, // Known with the hold
         note,
     });
 }

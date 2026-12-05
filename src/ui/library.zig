@@ -871,7 +871,6 @@ pub fn render(
     @memset(page.buf, style.white);
     try draw_status(fonts, page, quick);
 
-    var hero_drawn = false;
     if (with_hero) {
         if (query.len > 0) {
             var quoted: [80]u8 = undefined;
@@ -890,11 +889,10 @@ pub fn render(
                 .count = books.count,
                 .button = "Show all books",
             });
-        } else if (books.hero) |h| {
-            try draw_hero(pool, fonts, page, h, books.hero_time_left, view.now);
-            hero_drawn = true;
         }
     }
+    const hero = hero_of(books, view);
+    if (hero) |h| try draw_hero(pool, fonts, page, h, books.hero_time_left, view.now);
     try draw_tabs(fonts, page, tabs_top(with_hero), view.filter, query.len > 0);
 
     const top: u32 = @intCast(grid_top(with_hero));
@@ -903,7 +901,7 @@ pub fn render(
         try draw_cell(pool, fonts, page, e, at.x, at.y);
     }
     // Nothing at all shown: the hero, when there is one, is a book here too
-    if (books.count == 0 and !hero_drawn) {
+    if (books.count == 0 and hero == null) {
         const empty = if (query.len > 0) "No books match." else "No books here yet.";
         try fonts.small.draw(page, margin, @intCast(top + empty_drop), empty);
     }
@@ -911,6 +909,25 @@ pub fn render(
     if (view.notice.len > 0) {
         try fonts.caption.draw(page, margin, message_baseline, view.notice);
     }
+}
+
+/// The book `render` draws as the hero on page `view`: the book to continue, on the
+/// first page alone, and not over a search's results or the hidden books, which have a
+/// heading in its place.
+fn hero_of(books: Books, view: View) ?*catalog.Entry {
+    if (view.index != 0) return null;
+    if (view.query.len > 0 or view.hidden) return null;
+    return books.hero;
+}
+
+/// Makes the hero's cover of page `view`, if it has one, ready in `pool` for `render`,
+/// so drawing the page decodes nothing of its own: true when that took decoding it,
+/// the work a caller paces, as `covers.Pool.prepare_hero` says.
+pub fn prepare_hero_cover(pool: *covers.Pool, books: Books, view: View) bool {
+    assert(books.shown.len <= books.count);
+    const h = hero_of(books, view) orelse return false;
+    assert(view.index == 0);
+    return pool.prepare_hero(h.thumbnail);
 }
 
 /// What a page was drawn from: everything `render` reads, so a page drawn from one is
@@ -1177,4 +1194,22 @@ test "a page is drawn from everything it shows: a change to any of it is another
     var with_hero = books;
     with_hero.hero = &entries[0];
     try std.testing.expect(!covered.same(&drawn_as(&pool, with_hero, view, &quick)));
+    // Its hero cover made ready as a step of its own, on the first page alone and not
+    // over a search's results: what the page is then drawn from, nothing left to decode
+    const thumbnail = entries[0].thumbnail;
+    var first = view;
+    first.index = 0;
+    var searched = first;
+    searched.query = "words";
+    try std.testing.expect(!prepare_hero_cover(&pool, with_hero, view));
+    try std.testing.expect(!prepare_hero_cover(&pool, with_hero, searched));
+    try std.testing.expect(pool.hero_held(thumbnail) == .not_kept);
+    const unready = drawn_as(&pool, with_hero, first, &quick);
+    try std.testing.expect(prepare_hero_cover(&pool, with_hero, first));
+    try std.testing.expect(pool.hero_held(thumbnail) == .kept);
+    const ready = drawn_as(&pool, with_hero, first, &quick);
+    try std.testing.expect(!unready.same(&ready));
+    try std.testing.expect(!prepare_hero_cover(&pool, with_hero, first));
+    _ = pool.hero_cover(thumbnail); // As drawing it reads it: the same decoding
+    try std.testing.expect(ready.same(&drawn_as(&pool, with_hero, first, &quick)));
 }

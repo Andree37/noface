@@ -80,7 +80,7 @@ pub const Session = struct {
     /// The place as read when the book opened, then as last saved: each save changes
     /// it, so anything else kept with the place is kept too, and it's never read again.
     saved: state.State,
-    book_bytes: u64 = 0, // The book file's size, part of the saved breaks' key
+    book_print: u64 = 0, // The book's file as formats.zig `print` tells it: the breaks' key
     /// Page breaks laid out while the book is open and not yet saved, kept until the
     /// reader stops (`save_pages`), so the write and its fsync never come between taps.
     unsaved: ?Unsaved = null,
@@ -146,7 +146,7 @@ pub const Session = struct {
         s.current += whole.before;
         s.progress = null;
         assert(s.current < s.pages.len);
-        const pages_key = page_store.key(s.app, s.book_bytes, s.book_text());
+        const pages_key = page_store.key(s.app, s.book_print, s.book_text());
         // Saved as the book falls, without the break forced at the place for this open,
         // once the reader stops; a settings change saved those before it
         assert(s.unsaved == null);
@@ -173,7 +173,7 @@ pub const Session = struct {
         }
         // Counted as the book opened, whichever pages are saved
         assert(s.words.before.len == s.paragraphs.len + 1);
-        const book = page_store.book_key(s.book_bytes);
+        const book = page_store.book_key(s.book_print);
         page_store.save(alloc, s.pages_path, book, unsaved.key, unsaved.pages, s.words);
         s.unsaved = null;
     }
@@ -876,7 +876,7 @@ pub fn relayout(a: *app.App, s: *Session) !void {
     // Laid out by its file: no setting of noface's moves its pages
     if (s.fixed != null) return;
     const t0 = now_us();
-    const pages_key = page_store.key(a, s.book_bytes, s.book_text());
+    const pages_key = page_store.key(a, s.book_print, s.book_text());
     s.progress = null; // A layout still running was for the old settings
     s.pages = &pages_fallback;
     s.current = 0;
@@ -885,7 +885,7 @@ pub fn relayout(a: *app.App, s: *Session) !void {
     s.save_pages(a.regions.pages_budget.allocator());
     a.regions.pages_budget.reset(.keep);
     const alloc = a.regions.pages_budget.allocator();
-    const book = page_store.book_key(s.book_bytes);
+    const book = page_store.book_key(s.book_print);
     const stored = page_store.load(alloc, s.pages_path, book, pages_key, s.paragraphs);
     const saved_pages = if (stored) |saved| saved.pages else null;
     if (saved_pages) |pages| {

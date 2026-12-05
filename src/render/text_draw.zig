@@ -64,6 +64,10 @@ pub const Fonts = struct {
     /// The kept memory ran out, or the table filled: what this page reads since is in
     /// its own memory, so all is let go of before the next page.
     full: bool = false,
+    /// Whether a font read since these were made was drawn in the stand-in face: pages
+    /// measured with them then depend on which face that is (reader/fixed_store.zig).
+    /// Never cleared, as a kept font is read once and drawn on later pages unread.
+    stand_in_drawn: bool = false,
 
     /// Fonts kept in `kept_bytes` taken from `alloc`, which lasts as long as they're used.
     /// Their letters in `letters_mod.letters_bytes` more. Handed out from the start as
@@ -135,6 +139,7 @@ pub const Fonts = struct {
             .program = try glyphs.Program.of(doc, dict, &text, fonts.stand_in),
             .kept = false,
         };
+        if (read.program.stand_in) fonts.stand_in_drawn = true;
         // A font given in place, with no number to find it by, is read for each use
         if (ref != .ref) return try made_in(doc.work, read);
         if (fonts.map.count() == kept_fonts_max) fonts.full = true;
@@ -445,9 +450,16 @@ test "text is drawn from its embedded TrueType font, or the stand-in face, invis
     const plain_font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " ++
         "/Encoding /WinAnsiEncoding >>";
     const without = try text_page(alloc, 0, plain_font, &.{});
-    try std.testing.expectEqual(@as(u32, 0), ink(try drawn(alloc, without, null)));
+    var no_face = try Fonts.init(alloc, null);
+    try std.testing.expectEqual(@as(u32, 0), ink(try drawn_with(alloc, without, &no_face)));
+    try std.testing.expect(!no_face.stand_in_drawn); // None given, none drawn
     const face = truetype.init(ttf).?;
-    try std.testing.expect(ink(try drawn(alloc, without, face)) > 100);
+    var own = try Fonts.init(alloc, face);
+    try std.testing.expect(ink(try drawn_with(alloc, with_font, &own)) > 100);
+    try std.testing.expect(!own.stand_in_drawn); // Its own program drawn
+    var standing = try Fonts.init(alloc, face);
+    try std.testing.expect(ink(try drawn_with(alloc, without, &standing)) > 100);
+    try std.testing.expect(standing.stand_in_drawn);
     const invisible = try text_page(alloc, 3, embedded_font, &.{ descriptor, program });
     try std.testing.expectEqual(@as(u32, 0), ink(try drawn(alloc, invisible, null)));
 }

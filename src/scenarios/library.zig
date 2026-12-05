@@ -352,6 +352,25 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "a tap waiting behind a library page turn, aimed at the page turned from, " ++
+            "is dropped, never played on the page turned to",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{ .library = true, .books = &paged_books };
+                const next = tap_on(library_ui.place(.next));
+                // Where the second page's first cover is, touched as the first showed
+                const second_first = library_ui.grid_size(true);
+                const cover = tap_in(library_ui.book_rect(second_first, 1));
+                const turned = try play_on(world, &.{ next, wait(2_000) });
+                const burst = try play_on(world, &.{ next, queued(cover), wait(2_000) });
+                try expect(burst.screen_hash == turned.screen_hash, "the tap was played after");
+                // Touched once the page it's on shows, the same tap opens its book
+                const after = try play_on(world, &.{ next, wait(2_000), cover, wait(2_000) });
+                try expect(after.screen_hash != turned.screen_hash, "the cover opened nothing");
+            }
+        }.run,
+    },
+    .{
         .name = "a library page turned to either way is a copy of one drawn ahead, the same " ++
             "as one drawn fresh, a minute on too",
         .run = struct {

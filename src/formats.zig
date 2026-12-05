@@ -8,6 +8,7 @@ const memory = @import("base/memory.zig");
 const gray = @import("base/gray.zig");
 const book = @import("model/book.zig");
 const epub_format = @import("epub/format.zig");
+const zip = @import("epub/zip.zig");
 const pdf_format = @import("pdf/format.zig");
 const platform = @import("platform.zig");
 
@@ -64,6 +65,48 @@ pub fn fixed_layout(data: []const u8) bool {
     return pdf_format.sniff(data);
 }
 
+/// What tells the book in `data` from another file of the same size, read at every
+/// open: what its saved page breaks and words are kept under (reader/page_store.zig),
+/// so another edition of it, the same size, never reads them as its own. Its size, and
+/// for an EPUB its central directory (epub/format.zig `print`), which prints all of its
+/// content from a few KB. Any other book, or an EPUB whose directory can't be read, by
+/// its first and last bytes, where a file changed in place almost always changes (a
+/// PDF's header and trailer), as reader/fixed_store.zig keys a PDF.
+pub fn print(data: []const u8) u64 {
+    assert(data.len > 0);
+    const by_directory = if (epub(data)) epub_format.print(data) else null;
+    const content = by_directory orelse ends_print(data);
+    const parts = [_]u64{ data.len, content };
+    assert(parts[0] == data.len);
+    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
+}
+
+/// How much of a book's start and end `ends_print` reads: enough for a header and a
+/// trailer, without reading all of it at every open.
+const ends_bytes = 1024;
+
+/// The book in `data` printed by its first and last `ends_bytes`.
+fn ends_print(data: []const u8) u64 {
+    assert(data.len > 0);
+    const ends = @min(data.len, ends_bytes);
+    assert(ends <= data.len); // A book smaller than both ends is read whole, twice
+    const parts = [_]u64{
+        std.hash.Wyhash.hash(0, data[0..ends]),
+        std.hash.Wyhash.hash(0, data[data.len - ends ..]),
+    };
+    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
+}
+
+/// Whether `parse` reads the book in `data` as an EPUB: no other format, asked first,
+/// takes it.
+fn epub(data: []const u8) bool {
+    inline for (natives) |F| {
+        if (F.sniff(data)) return false;
+    }
+    if (pdf_format.sniff(data)) return false;
+    return epub_format.sniff(data);
+}
+
 /// A book's own cover, inside `data`, from the first of the device's covers that finds
 /// one; null for none.
 pub fn cover(data: []const u8) ?[]const u8 {
@@ -110,4 +153,24 @@ test "a file of no format noface knows is refused as such" {
     try std.testing.expectError(error.UnknownFormat, refused);
     try std.testing.expect(cover(&bytes) == null);
     try std.testing.expect(!device_picture(&bytes));
+}
+
+test "a book's print tells it from another of its size: an EPUB by its directory" {
+    const alloc = std.testing.allocator;
+    const book_epub = @embedFile("testdata/scenario.epub");
+    const k = print(book_epub);
+    try std.testing.expectEqual(k, print(book_epub));
+    // Another edition, the same size: a file in it changed, so its CRC-32 too
+    const dir = try zip.directory(book_epub);
+    const crc_at = dir.start + 16; // The first file's CRC-32, in its directory header
+    const edited = try alloc.dupe(u8, book_epub);
+    defer alloc.free(edited);
+    edited[crc_at] +%= 1;
+    try std.testing.expect(print(edited) != k);
+    // Any other book by its ends: a PDF's trailer changed in place
+    const pdf = @embedFile("testdata/pages.pdf");
+    const trailer = try alloc.dupe(u8, pdf);
+    defer alloc.free(trailer);
+    trailer[trailer.len - 2] +%= 1;
+    try std.testing.expect(print(trailer) != print(pdf));
 }

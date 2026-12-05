@@ -215,7 +215,7 @@ fn open_book(r: *Reader) !void {
     // Asked once, before the place to open at is chosen
     const outside = outside_place.look(entry, book_text.paragraphs);
     const opened = try book_open.find_pages(a, r.alloc, entry, book_text, .{
-        .book_bytes = r.data.len,
+        .book_print = parsed.print,
         .state_path = state_path,
         .adopted = adopted,
         .progress = &r.progress,
@@ -236,7 +236,7 @@ fn open_book(r: *Reader) !void {
         .chapters = book.chapters,
         .clock = .{ .seconds_read = opened.seconds_read },
         .pages_path = opened.pages_path,
-        .book_bytes = r.data.len,
+        .book_print = parsed.print,
         .back = .{ .place = opened.back, .turns_since_jump = opened.back_turns },
         .place = opened.place,
         .saved = opened.saved,
@@ -640,7 +640,9 @@ pub const Reader = struct {
         const view = r.s.fixed orelse return;
         assert(r.page_ink.len == r.s.paragraphs.len);
         assert(view.measured.len == r.s.paragraphs.len);
-        fixed_store_mod.save(store, r.scratch, r.s.paragraphs, r.page_ink, view.measured);
+        const stand_in = view.fonts.stand_in_drawn;
+        const paragraphs = r.s.paragraphs;
+        fixed_store_mod.save(store, r.scratch, paragraphs, r.page_ink, view.measured, stand_in);
     }
 
     /// Lets go of what the book holds: its file, its pictures and its memory.

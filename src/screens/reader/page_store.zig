@@ -43,7 +43,11 @@ const magic = "NFPG";
 /// holding none.
 /// 11: a file keeps several sets of breaks, the book's words once after them, and a
 /// hash of all of it.
-const layout_version: u64 = 11;
+/// 12: kept under the book's print (formats.zig `print`), its content's as well as its
+/// size, no longer its size alone, so another edition of the same size, read back the
+/// same, isn't given this one's breaks and words; every book laid out and its words
+/// counted once again.
+const layout_version: u64 = 12;
 
 /// The sets of breaks a book's file keeps. A reader trying a size or typeface and
 /// going back, or switching between two they like, finds both; a few more cover a
@@ -51,18 +55,18 @@ const layout_version: u64 = 11;
 /// once with them, and the file is rewritten whole on each save, so few is plenty.
 pub const sets_max = 4;
 
-/// What the words saved in a book's file depend on: the book, by its size as the
-/// breaks' key has it, and how words are counted. A file for any other is replaced
-/// whole, sets and all.
-pub fn book_key(book_bytes: u64) u64 {
+/// What the words saved in a book's file depend on: the book, by its print
+/// (formats.zig `print`) as the breaks' key has it, and how words are counted. A file
+/// for any other is replaced whole, sets and all.
+pub fn book_key(book_print: u64) u64 {
     assert(Words.count_version > 0);
-    const parts = [_]u64{ layout_version, Words.count_version, book_bytes };
+    const parts = [_]u64{ layout_version, Words.count_version, book_print };
     return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
 }
 
 /// Everything the breaks depend on: the screen, the settings, and the book's text as
 /// it's laid out, its hyphenation's language too.
-pub fn key(a: *const app.App, book_bytes: u64, book_text: paginate.Text) u64 {
+pub fn key(a: *const app.App, book_print: u64, book_text: paginate.Text) u64 {
     assert(a.display.screen.width > 0);
     assert(a.display.screen.height > 0);
     var h = std.hash.Wyhash.init(layout_version);
@@ -70,7 +74,7 @@ pub fn key(a: *const app.App, book_bytes: u64, book_text: paginate.Text) u64 {
     const l = a.layout;
     const parts = [_]u64{
         Words.count_version,
-        book_bytes,
+        book_print,
         hyphenation_part(book_text.hyphenator),
         a.display.screen.width,
         a.display.screen.height,

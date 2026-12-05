@@ -76,6 +76,15 @@ pub const Pool = struct {
         return cover;
     }
 
+    /// Makes the hero-sized cover of the picture at `path` ready for `hero_cover`, as
+    /// `prepare_grid`: a decoding of its own, larger than a grid cover's, paced apart.
+    pub fn prepare_hero(pool: *Pool, path: ?[:0]const u8) bool {
+        const p = path orelse return false;
+        const kept = pool.hero.keep(p);
+        assert(pool.hero.keys[kept.slot] == key_of(p));
+        return kept.decoded_now;
+    }
+
     /// Which decoding of the picture at `path` the grid keeps, as `Held` says: looked
     /// up only, nothing decoded or marked used.
     pub fn grid_held(pool: *const Pool, path: ?[:0]const u8) Held {
@@ -214,6 +223,15 @@ test "the pool keeps every cover it can and gives back the least lately used" {
     try std.testing.expect(pool.prepare_grid(paths[0]));
     try std.testing.expect(!pool.prepare_grid(paths[0]));
     try std.testing.expect(!pool.prepare_grid(null));
+    // The hero's, the same, on a shelf of its own: kept as `hero_cover` then finds it
+    try std.testing.expect(pool.hero_held(paths[0]) == .not_kept);
+    try std.testing.expect(pool.prepare_hero(paths[0]));
+    const prepared = pool.hero_held(paths[0]);
+    try std.testing.expect(prepared == .kept);
+    try std.testing.expect(!pool.prepare_hero(paths[0]));
+    try std.testing.expect(pool.hero_cover(paths[0]) == null); // Doesn't decode
+    try std.testing.expectEqual(prepared, pool.hero_held(paths[0]));
+    try std.testing.expect(!pool.prepare_hero(null));
 }
 
 test "a cover given back and decoded again is told apart from the one drawn before" {

@@ -59,19 +59,33 @@ pub fn is_zip(data: []const u8) bool {
     return end_record(data) != null;
 }
 
-/// Every file in the archive, from its central directory.
-pub fn entries(alloc: std.mem.Allocator, data: []const u8) ![]Entry {
+/// The archive's central directory, as its end-of-archive record places it: where it
+/// starts, its bytes (every file's header, each with its CRC-32 and sizes), and how
+/// many files it lists.
+pub const Directory = struct { start: u32, bytes: []const u8, count: u16 };
+
+/// The central directory of the zip in `data`, as `Directory` says.
+pub fn directory(data: []const u8) error{ NotZip, Truncated }!Directory {
     if (data.len > archive_size_max) return error.NotZip;
     const end = end_record(data) orelse return error.NotZip;
     const count = std.mem.readInt(u16, end[10..12], .little);
-    const directory_size = std.mem.readInt(u32, end[12..16], .little);
-    const directory_start = std.mem.readInt(u32, end[16..20], .little);
-    if (directory_start > data.len) return error.Truncated;
-    if (directory_size > data.len - directory_start) return error.Truncated;
+    const size = std.mem.readInt(u32, end[12..16], .little);
+    const start = std.mem.readInt(u32, end[16..20], .little);
+    if (start > data.len) return error.Truncated;
+    if (size > data.len - start) return error.Truncated;
+    const bytes = data[start..][0..size];
+    assert(bytes.len == size);
+    return .{ .start = start, .bytes = bytes, .count = count };
+}
+
+/// Every file in the archive, from its central directory.
+pub fn entries(alloc: std.mem.Allocator, data: []const u8) ![]Entry {
+    const dir = try directory(data);
+    const count = dir.count;
     var out: std.ArrayList(Entry) = .empty;
     errdefer out.deinit(alloc);
     // In 64 bits: the lengths after each header can carry it past the archive's end
-    var at: u64 = directory_start;
+    var at: u64 = dir.start;
     for (0..count) |_| {
         if (at + central_header_size > data.len) return error.Truncated;
         const header = data[@intCast(at)..];

@@ -17,6 +17,16 @@ pub fn sniff(data: []const u8) bool {
     return zip.is_zip(data);
 }
 
+/// What tells the EPUB in `data` from another file of the same size: its central
+/// directory, which lists every file in it with its CRC-32 and sizes, so a few KB
+/// print the whole of its content. Null when there's none to read (a damaged zip).
+pub fn print(data: []const u8) ?u64 {
+    assert(sniff(data)); // Asked only of what said it's one
+    const dir = zip.directory(data) catch return null;
+    assert(dir.bytes.len <= data.len);
+    return std.hash.Wyhash.hash(0, dir.bytes);
+}
+
 pub fn parse(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,

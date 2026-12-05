@@ -358,9 +358,15 @@ pub const Touch = struct {
     /// faster than the panel refreshes jumps once to where the finger was going instead
     /// of drawing every page on the way, each a refresh behind. Which actions turn, and
     /// which way, is the screen's: `turns.turn_of(action)` gives 1 (on), -1 (back), or
-    /// null for one that isn't a turn, which ends the sum and is kept for the next call
-    /// to `poll`. Each is judged against the screen as it is, which is what the finger
-    /// saw: nothing is drawn until the sum is taken.
+    /// null for one that isn't a turn, which ends the sum. Each is judged against the
+    /// screen as it is, which is what the finger saw: nothing is drawn until the sum is
+    /// taken.
+    ///
+    /// The one that ends it, if a finger made it (a tap on Back, a highlight, a cover),
+    /// was aimed at the page the turn leaves, as everything waiting was: played after,
+    /// it would land on whatever the new page shows there, so it's dropped, whatever
+    /// the sum, as the turn being handled moves on by itself. Anything else (a lock, a
+    /// tick) is the device's or noface's, of no page, and kept for the next `poll`.
     ///
     /// Only the screen in front turns, and a turn never changes which screen that is:
     /// every tap taken here was touched after the action that asked, so after that
@@ -373,7 +379,13 @@ pub const Touch = struct {
         for (0..panel_reads_max) |_| {
             const action = in.queued() orelse return delta;
             const direction = turns.turn_of(action) orelse {
-                in.stashed = action;
+                if (!action.by_finger()) {
+                    in.stashed = action;
+                    return delta;
+                }
+                const said = "input: {s} touched on the page turned from, dropped\n";
+                std.debug.print(said, .{@tagName(action)});
+                assert(in.stashed == null);
                 return delta;
             };
             assert(direction == 1 or direction == -1);
@@ -760,7 +772,7 @@ const TestPages = struct {
     }
 };
 
-test "turns waiting are summed, taps and swipes alike, up to the first that isn't one" {
+test "turns waiting are summed up to the first that isn't one, dropped if touched" {
     const width = 600;
     const y = touch_zones.top_zone * 2; // Below the top edge
     const on: Action = .{ .tap = .{ .x = width - 1, .y = y, .us = 0 } };
@@ -773,8 +785,10 @@ test "turns waiting are summed, taps and swipes alike, up to the first that isn'
         .{ .act_queued = swiped_on },
         .{ .act_queued = back },
         .{ .act_queued = on },
-        .{ .act_queued = toolbar }, // Not a turn: ends the sum, kept for `poll`
+        .{ .act_queued = toolbar }, // Not a turn: ends the sum, touched, so dropped
         .{ .act_queued = on }, // Behind it: for the turn it may lead to
+        .{ .act_queued = .lock }, // Not a turn, nor touched: kept for `poll`
+        .{ .act_queued = toolbar }, // Behind it, as it's handled: a page's own
     };
     var script: Script = .{ .steps = &steps };
     var panel: Touch = .{ .touch = -1, .width = width, .height = width, .x_max = 1, .y_max = 1 };
@@ -787,8 +801,17 @@ test "turns waiting are summed, taps and swipes alike, up to the first that isn'
     // Taps come stamped with when they touched: told apart here by where they landed
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
     try std.testing.expectEqual(@as(i32, 2), panel.take_turns(&pages));
+    try std.testing.expect(panel.stashed == null); // Aimed at the page left: never played
+    try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
+    try std.testing.expectEqual(@as(i32, 0), panel.take_turns(&pages));
+    try std.testing.expectEqual(Action.lock, panel.ready().?);
     try std.testing.expectEqual(toolbar.tap.y, panel.ready().?.tap.y);
-    try std.testing.expectEqual(@as(i32, 1), panel.take_turns(&pages));
+    // None folded: the turn being handled leaves the page all the same, so the same
+    const alone = [_]Step{ .{ .act = on }, .{ .act_queued = toolbar } };
+    script = .{ .steps = &alone };
+    try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
+    try std.testing.expectEqual(@as(i32, 0), panel.take_turns(&pages));
+    try std.testing.expect(panel.stashed == null);
     // A step after a wait came later: nothing was waiting for it
     const later = [_]Step{ .{ .act = on }, .{ .wait_ms = 1 }, .{ .act_queued = on } };
     script = .{ .steps = &later };

@@ -27,6 +27,7 @@ const height = taps.height;
 const lift = taps.lift;
 const lock_it = taps.lock_it;
 const page_middle = taps.page_middle;
+const queued = taps.queued;
 const Step = taps.Step;
 const swipe = taps.swipe;
 const tap = taps.tap;
@@ -82,6 +83,19 @@ pub const all = [_]Scenario{
             try expect(same_place(start.saved, tried.saved), "moved before the first page");
         }
     }.run },
+    .{
+        .name = "a tap waiting behind a page turn, aimed at the page turned from, is " ++
+            "dropped, never played on the page turned to",
+        .run = struct {
+            fn run() !void {
+                const three_on = try play(&.{ forward, forward, forward });
+                // The toolbar's edge touched as the first page showed: played after the
+                // turn, it would open the toolbar, which the turns after it would close
+                const burst = try play(&.{ forward, queued(top), wait(2_000), forward, forward });
+                try expect(same_place(three_on.saved, burst.saved), "the tap was played after");
+            }
+        }.run,
+    },
     .{ .name = "a swipe turns like a tap", .run = struct {
         fn run() !void {
             const tapped = try play(&.{forward});

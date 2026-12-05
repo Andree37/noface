@@ -25,9 +25,11 @@ const pdf_document = @import("../../pdf/document.zig");
 /// A book's text and contents and its language, as far as its text tells; for a book
 /// laid out by its file, where it's saved (null when it never is), its pages as saved
 /// measured, none when nothing is, and the document its text was just read through,
-/// kept open for drawing its pages (null when its text was read as saved).
+/// kept open for drawing its pages (null when its text was read as saved); and its file
+/// as formats.zig `print` tells it apart, what its saved breaks and words are kept under.
 pub const Parsed = struct {
     book: book_model.Book,
+    print: u64,
     lang: ?hyphen.Lang,
     store: ?fixed_store.Store,
     measured: []const ?crop.Measured,
@@ -50,7 +52,7 @@ pub fn parse(
         .height = a.display.screen.height,
     };
     var store = if (fixed)
-        try fixed_store.store_at(alloc, state_path, data, screen, password)
+        try fixed_store.store_at(alloc, state_path, data, screen, a.body.info, password)
     else
         null;
     var saved = if (store) |*s| fixed_store.load(s, alloc) else null;
@@ -84,6 +86,7 @@ pub fn parse(
     const measured = if (saved) |s| s.measured else &.{};
     return .{
         .book = book,
+        .print = formats.print(data),
         .lang = lang,
         .store = store,
         .measured = measured,
@@ -125,7 +128,7 @@ pub fn find_pages(
     entry: *const catalog.Entry,
     book_text: paginate.Text,
     options: struct {
-        book_bytes: u64,
+        book_print: u64, // The book's file as formats.zig `print` tells it apart
         state_path: [:0]const u8,
         adopted: state.Adopted, // Which of 0.2.0's files are settled: the place's or not
         progress: *?paginate.Progressive,
@@ -141,8 +144,8 @@ pub fn find_pages(
     var pages_buffer: [file.own_path_bytes_max]u8 = undefined;
     const pages_name = try page_store.path_for(&pages_buffer, options.state_path);
     const pages_path = try alloc.dupeSentinel(u8, pages_name, 0);
-    const pages_key = page_store.key(a, options.book_bytes, book_text);
-    const book = page_store.book_key(options.book_bytes);
+    const pages_key = page_store.key(a, options.book_print, book_text);
+    const book = page_store.book_key(options.book_print);
     const stored = page_store.load(alloc, pages_path, book, pages_key, paragraphs);
     const stored_pages = if (stored) |s| s.pages else null;
     const words = if (stored) |s| s.words else try Words.count(alloc, paragraphs);

@@ -76,6 +76,15 @@ pub const Action = union(enum) {
     unlock,
     computer, // Plugged into a computer for file transfer: the device's own screens take over
     stop,
+
+    /// Whether a finger on the glass made it, so it was aimed at what the screen showed
+    /// as it touched: not the device's own news, nor noface's clock.
+    pub fn by_finger(action: Action) bool {
+        return switch (action) {
+            .tap, .hold, .pull, .drag, .swipe, .drag_end => true,
+            .tick, .charger, .lock, .unlock, .computer, .stop => false,
+        };
+    }
 };
 
 /// What a scenario test does, in order: an action as the reader's finger or the power

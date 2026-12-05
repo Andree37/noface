@@ -265,10 +265,13 @@ fn neighbours(page_index: u32, toward: i32) [2]?u32 {
 }
 
 /// The most steps making the pages either side of one shown ready takes (`prepare_near`):
-/// for each, a step a cover and one to draw it, and the one that finds nothing left.
-/// Covers given back meanwhile can ask more: those pages are then drawn as they're
-/// turned to, so the work for one page shown is bounded however the pool fares.
-const near_steps_max = 2 * (library.page_books_max + 1) + 1;
+/// for each, a step a cover (the first page's hero's too) and one to draw it, and the
+/// one that finds nothing left. Covers given back meanwhile can ask more: those pages
+/// are then drawn as they're turned to, so the work for one page shown is bounded
+/// however the pool fares.
+const near_steps_max = 2 * (library.page_books_max + hero_covers + 1) + 1;
+/// A page's hero covers: the first page's one, the book to continue.
+const hero_covers = 1;
 
 /// How a page turned to was made ready: copied from one drawn ahead, or drawn then.
 const Made = enum { copy, draw };
@@ -771,6 +774,8 @@ const Browser = struct {
             if (b.lib.prepare_cover(&a.regions.covers, page)) return true;
             const books_near = b.books_of(b.lib.read_page(page, b.near_books));
             const view = b.view_of(page);
+            // The first page's hero cover too, a step of its own, before it's drawn
+            if (library.prepare_hero_cover(&a.regions.covers, books_near, view)) return true;
             const want = library.drawn_as(&a.regions.covers, books_near, view, &a.quick);
             if (b.pages.take(page, &want) != null) continue; // Ready
             const i = b.pages.begin_draw(page, b.index);

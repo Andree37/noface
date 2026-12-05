@@ -282,16 +282,19 @@ fn time_saved(
     const alloc = arena.allocator();
     const screen = core.device.screen(core.device.target);
     const on: pdf.store.Screen = .{ .width = screen.width_px, .height = screen.height_px };
-    var store: pdf.store.Store = .{ .path = saved_path, .key = pdf.store.key(data, on) };
+    // No stand-in face is loaded, so none is drawn: its print is never read
+    const no_face = 0;
+    const k = pdf.store.key(data, on);
+    var store: pdf.store.Store = .{ .path = saved_path, .key = k, .face = no_face };
     defer _ = core.calls.unlink(saved_path); // Ignored: only the bench's folder is left fuller
     const none = try alloc.alloc(?pdf.crop.Measured, measured.len);
     @memset(none, null);
     const t0 = core.os.now_us();
-    pdf.store.save(&store, alloc, book.paragraphs, book.page_ink, none);
+    pdf.store.save(&store, alloc, book.paragraphs, book.page_ink, none, false);
     const t1 = core.os.now_us();
-    pdf.store.save(&store, alloc, book.paragraphs, book.page_ink, measured);
+    pdf.store.save(&store, alloc, book.paragraphs, book.page_ink, measured, false);
     const t2 = core.os.now_us();
-    var again: pdf.store.Store = .{ .path = saved_path, .key = store.key };
+    var again: pdf.store.Store = .{ .path = saved_path, .key = k, .face = no_face };
     const back = pdf.store.load(&again, alloc) orelse return error.NotSaved;
     const t3 = core.os.now_us();
     results.save_text_us = t1 - t0;

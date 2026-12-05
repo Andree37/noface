@@ -8,6 +8,9 @@
 ## going back from the first page stays there
 -- run
 -- run
+## a tap waiting behind a page turn, aimed at the page turned from, is dropped, never played on the page turned to
+-- run
+-- run
 ## a swipe turns like a tap
 -- run
 -- run
@@ -147,6 +150,10 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 /mnt/us/noface/noface-launch export
 ## a burst of library page turns, on the pager and by swipes alike, turns once, to where they lead
+-- run
+-- run
+-- run
+## a tap waiting behind a library page turn, aimed at the page turned from, is dropped, never played on the page turned to
 -- run
 -- run
 -- run

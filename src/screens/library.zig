@@ -422,14 +422,18 @@ const Browser = struct {
     leaving: ?reader.Leaving = null,
 
     /// The screens the library opens over itself, each kept with its ending.
+    /// What the library showed as the search sheet opened: its search, whether it showed
+    /// the hidden books, and its page, all put back if the search is cancelled.
+    const SearchKept = struct { query: search.Query, hidden: bool, index: u32 };
+
     const Over = union(enum) {
         none,
         stats: screen.Child(stats_screen.Stats),
         battery: screen.Child(battery_screen.Bubble),
         lock: screen.Child(lock.Lock),
         panel: screen.Child(panel.Panel),
-        /// The search sheet, and the search before it, kept if it's cancelled.
-        search: struct { child: screen.Child(LibrarySearch), kept: search.Query },
+        /// The search sheet, and what was shown before it, put back if it's cancelled.
+        search: struct { child: screen.Child(LibrarySearch), kept: SearchKept },
         sheet: screen.Child(actions.Sheet),
         /// The card offering `next`, the next of a series just finished.
         up_next: struct { offer: actions.UpNext, next: Picked },
@@ -581,7 +585,7 @@ const Browser = struct {
             },
             .search => |c| {
                 b.over = .none;
-                return step(try b.searched(c.child.ended(), &c.kept));
+                return step(try b.searched(c.child.ended(), c.kept));
             },
             .sheet => |c| {
                 b.over = .none;
@@ -993,13 +997,16 @@ const Browser = struct {
     fn open_search(b: *Browser) Next {
         assert(b.query.len <= b.query.buf.len);
         assert(b.over == .none);
+        // Kept before the sheet changes them: a cancelled search shows that page again
+        const kept: SearchKept = .{ .query = b.query, .hidden = b.hidden, .index = b.index };
+        // A search looks through every book, not the hidden ones alone
         if (b.hidden) {
             b.hidden = false;
             b.index = 0;
             b.arrange();
         }
         const sheet = LibrarySearch{ .a = b.a, .lib = &b.lib, .q = &b.query };
-        b.over = .{ .search = .{ .child = .{ .screen = sheet }, .kept = b.query } };
+        b.over = .{ .search = .{ .child = .{ .screen = sheet }, .kept = kept } };
         return .{ .open = b.over.search.child.frame() };
     }
 
@@ -1028,17 +1035,22 @@ const Browser = struct {
 
     /// The search sheet ended: cancelled, locked or leaving, what was searched before
     /// (`kept`) stays.
-    fn searched(b: *Browser, ending: screen.Ending(SearchEnd), kept: *const search.Query) !Next {
+    fn searched(b: *Browser, ending: screen.Ending(SearchEnd), kept: SearchKept) !Next {
         assert(b.query.len <= b.query.buf.len);
-        assert(kept.len <= kept.buf.len);
+        assert(kept.query.len <= kept.query.buf.len);
         const end: SearchEnd = switch (ending) {
             .done => |end| end,
             .closed, .interrupted => .cancel,
         };
         switch (end) {
             .cancel => {
-                b.query = kept.*;
-                // What was there before the sheet
+                // The page shown before the sheet, and what it was drawn from, so the
+                // page held as shown is still the one on screen
+                b.query = kept.query;
+                b.hidden = kept.hidden;
+                b.index = kept.index;
+                b.arrange();
+                assert(b.index < library.page_count(b.lib.count()));
                 try b.a.display.present(b.under().get(&b.a.display), .screen);
                 return .nothing;
             },

@@ -26,9 +26,9 @@ const password_screen = @import("password.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
-const covers = @import("../ui/covers.zig");
 const actions = @import("book_actions.zig");
 const index = @import("../library/index.zig");
+const page_cache = @import("../layout/page_cache.zig");
 const Library = books.Library;
 const Picked = books.Library.Picked;
 const load_library = books.load_library;
@@ -157,25 +157,104 @@ const LibrarySearch = struct {
     }
 };
 
+/// Now, to the minute: the library says nothing finer (its clock shows minutes, and a
+/// book's last reading days), so every page drawn in a minute is drawn from the same.
 fn moment(a: *const app.App) library.Moment {
-    return .{ .unix = os.unix_time(), .utc_offset = a.utc_offset };
+    const minute = os.unix_time() / std.time.s_per_min;
+    const unix = minute * std.time.s_per_min;
+    const result: library.Moment = .{ .unix = unix, .utc_offset = a.utc_offset };
+    assert(result.unix % std.time.s_per_min == 0);
+    return result;
 }
 
+/// How many library pages are kept drawn: the one on screen and one either side, as a
+/// book's are (layout/page_cache.zig), so a turn either way is a copy.
+pub const pages_kept = page_cache.slots;
+
+/// The library's pages as drawn, each a whole screen of the library's own: the page on
+/// screen (`shown`), and those either side, drawn ahead of a turn to them. Each says
+/// which page it holds and what it was drawn from (`library.Drawn`), and is shown only
+/// while that's what the page would be drawn from now: anything it shows that could
+/// have changed since (the clock, a cover, a book read on) has it drawn again.
+const Pages = struct {
+    bufs: [pages_kept][]u8,
+    held: [pages_kept]?Held = @splat(null), // Null: nothing in it to show
+    /// The one on screen, or last made ready for it: what a sheet over the library is
+    /// drawn over, never drawn into for another page.
+    shown: u32 = 0,
+
+    const Held = struct { page: u32, drawn: library.Drawn };
+
+    fn invariants(p: *const Pages) void {
+        assert(p.shown < pages_kept);
+        // A page is held once at most, so a turn to it finds the one drawn last
+        for (p.held, 0..) |h, i| {
+            const held = h orelse continue;
+            for (p.held[i + 1 ..]) |other| assert(other == null or other.?.page != held.page);
+        }
+    }
+
+    fn shown_buf(p: *const Pages) []u8 {
+        assert(p.shown < pages_kept);
+        return p.bufs[p.shown];
+    }
+
+    /// Which buffer holds page `page`, if one does.
+    fn holding(p: *const Pages, page: u32) ?u32 {
+        p.invariants();
+        for (p.held, 0..) |h, i| {
+            const held = h orelse continue;
+            if (held.page == page) return @intCast(i);
+        }
+        return null;
+    }
+
+    /// The buffer holding page `page` as it would be drawn now (`want`), if one does.
+    /// One holding it drawn from anything else is let go of, never to be shown.
+    fn take(p: *Pages, page: u32, want: *const library.Drawn) ?u32 {
+        const i = p.holding(page) orelse return null;
+        assert(p.held[i].?.page == page);
+        if (p.held[i].?.drawn.same(want)) return i;
+        p.held[i] = null;
+        return null;
+    }
+
+    /// A buffer to draw page `page` into, holding nothing till it's drawn whole
+    /// (`drew`): a free one, else one outside the pages around `center`, as a book's
+    /// (page_cache.victim). Never the one shown, which a sheet may be drawn over.
+    fn begin_draw(p: *Pages, page: u32, center: u32) u32 {
+        assert(p.holding(page) == null); // Drawn only when not held already
+        var pages: [pages_kept]?u32 = undefined;
+        for (p.held, &pages) |h, *at| at.* = if (h) |held| held.page else null;
+        pages[p.shown] = center; // Kept as the window's middle is
+        const i = page_cache.victim(pages, center);
+        assert(i != p.shown);
+        p.held[i] = null;
+        return i;
+    }
+
+    /// Buffer `i`, given by `begin_draw`, drawn whole with page `page`, from `drawn`.
+    fn drew(p: *Pages, i: u32, page: u32, drawn: library.Drawn) void {
+        assert(i < pages_kept);
+        assert(p.held[i] == null); // As `begin_draw` left it
+        p.held[i] = .{ .page = page, .drawn = drawn };
+        p.invariants();
+    }
+};
+
 /// When each part of showing a library page ended, on noface's clock: the page copied
-/// to the screen, its refresh queued, the covers of the pages either side made ready
-/// while it ran, and the refresh done; and whether any of those covers are still to
-/// make ready (`covers_left`), the refresh having finished first.
+/// to the screen, its refresh queued, the pages either side made ready while it ran
+/// (`Browser.prepare_near`), and the refresh done.
 const Shown = struct {
     copied_us: u64,
     queued_us: u64,
-    covers_us: u64,
+    ahead_us: u64,
     done_us: u64,
-    covers_left: bool,
 };
 
-/// The pages either side of `page_index` whose covers are made ready while it's shown,
-/// the one turned toward (`toward`, 1 on or -1 back) first: the way a reader paging
-/// goes on. Null for none before the first page; one past the last has no covers.
+/// The pages either side of `page_index` made ready while it's shown, the one turned
+/// toward (`toward`, 1 on or -1 back) first: the way a reader paging goes on. Null for
+/// none before the first page; one past the last is looked for, and isn't there.
 fn neighbours(page_index: u32, toward: i32) [2]?u32 {
     assert(toward == 1 or toward == -1);
     const after: ?u32 = page_index + 1;
@@ -185,109 +264,69 @@ fn neighbours(page_index: u32, toward: i32) [2]?u32 {
     return result;
 }
 
-/// Decodes the next cover of the pages either side of `page_index` not ready yet, the
-/// way `toward` first. False once every one of them is.
-fn prepare_cover_near(lib: *Library, pool: *covers.Pool, page_index: u32, toward: i32) bool {
-    assert(page_index < library.page_count(lib.count()));
-    assert(toward == 1 or toward == -1);
-    for (neighbours(page_index, toward)) |page| {
-        if (lib.prepare_cover(pool, page orelse continue)) return true;
-    }
-    return false;
-}
+/// The most steps making the pages either side of one shown ready takes (`prepare_near`):
+/// for each, a step a cover and one to draw it, and the one that finds nothing left.
+/// Covers given back meanwhile can ask more: those pages are then drawn as they're
+/// turned to, so the work for one page shown is bounded however the pool fares.
+const near_steps_max = 2 * (library.page_books_max + 1) + 1;
 
-/// The most calls making covers ready around one page takes: one a cover of both pages
-/// either side, and the one that finds none left.
-const covers_near_max = 2 * library.page_books_max + 1;
-
-/// Shows a library page, and while the screen refreshes, gets the covers of the pages
-/// either side ready, the way `toward` first, so turning to them is quick. They're
-/// made one at a time, looking between each whether the refresh has finished: once it
-/// has, the rest are left to the library's ticks (`covers_left`), so making them never
-/// holds the turn up past its refresh by more than the one cover being decoded.
-fn show_with_covers(
-    a: *app.App,
-    lib: *Library,
-    buffer: []const u8,
-    refresh: epd.Refresh,
-    page_index: u32,
-    toward: i32,
-) !Shown {
-    assert(buffer.len == a.display.screen.pixels.len);
-    assert(page_index < library.page_count(lib.count()));
-    @memcpy(a.display.screen.pixels, buffer);
-    const copied_us = now_us();
-    var refreshing: epd.Apart = undefined;
-    a.display.screen.wait_apart(try a.display.screen.show(refresh), &refreshing);
-    const queued_us = now_us();
-    // Nothing from here to `finish` can fail: the waiter is always joined
-    const left = for (0..covers_near_max) |_| {
-        if (refreshing.is_done()) break true;
-        if (!prepare_cover_near(lib, &a.regions.covers, page_index, toward)) break false;
-    } else true; // Never, but for covers given back meanwhile: the rest left to ticks
-    const covers_us = now_us();
-    try refreshing.finish();
-    const shown: Shown = .{
-        .copied_us = copied_us,
-        .queued_us = queued_us,
-        .covers_us = covers_us,
-        .done_us = now_us(),
-        .covers_left = left,
-    };
-    // The monotonic clock, read in turn
-    assert(shown.copied_us <= shown.queued_us);
-    assert(shown.queued_us <= shown.covers_us);
-    assert(shown.covers_us <= shown.done_us);
-    return shown;
-}
+/// How a page turned to was made ready: copied from one drawn ahead, or drawn then.
+const Made = enum { copy, draw };
 
 /// Logs a turn to library page `page_index` (counted from 0) from the touch that asked
 /// for it, as a book's turn is logged (reader/session.zig `log_turn`), with its parts:
-/// the page arranged and drawn from `started_us` to `drawn_us`, copied to the screen,
-/// its refresh sent, the covers either side made ready meanwhile, and the refresh
-/// waited for, which the covers hold up by at most the one being decoded as it ends.
+/// the page made ready (`made`: copied from one drawn ahead, or drawn) from
+/// `started_us` to `ready_us`, copied to the screen, its refresh sent, the pages either
+/// side made ready meanwhile, and the refresh waited for, which that work holds up by
+/// at most its one step running as the refresh ends.
 fn log_turn(
     page_index: u32,
     touched: input_mod.Touch,
+    made: Made,
     started_us: u64,
-    drawn_us: u64,
+    ready_us: u64,
     shown: Shown,
 ) void {
     assert(page_index < books.books_max); // Shown as counted from 1
-    assert(started_us <= drawn_us);
-    assert(drawn_us <= shown.copied_us);
+    assert(started_us <= ready_us);
+    assert(ready_us <= shown.copied_us);
     const took = touched.took(shown.queued_us, shown.done_us);
-    const format = "library turn to {d}: touch to queued {d} us, touch to done {d} ms";
-    const parts = ", draw {d} us, copy {d} us, send {d} us, covers {d} ms, refresh {d} ms\n";
+    const format = "library turn to {d} ({s}): touch to queued {d} us, touch to done {d} ms";
+    const parts = ", {s} {d} us, copy {d} us, send {d} us, ahead {d} ms, refresh {d} ms\n";
     const page = page_index + 1;
-    const draw_us = drawn_us - started_us;
-    const copy_us = shown.copied_us - drawn_us;
+    const ready = @tagName(made);
+    const ready_took_us = ready_us - started_us;
+    const copy_us = shown.copied_us - ready_us;
     const send_us = shown.queued_us - shown.copied_us;
-    const covers_ms = (shown.covers_us - shown.queued_us) / std.time.us_per_ms;
+    const ahead_ms = (shown.ahead_us - shown.queued_us) / std.time.us_per_ms;
     const refresh_ms = (shown.done_us - shown.queued_us) / std.time.us_per_ms;
     const held_ms = took.held_ms orelse {
         std.debug.print(format ++ parts, .{
             page,
+            ready,
             took.to_queued_us,
             took.to_done_ms,
-            draw_us,
+            ready,
+            ready_took_us,
             copy_us,
             send_us,
-            covers_ms,
+            ahead_ms,
             refresh_ms,
         });
         return;
     };
     std.debug.print(format ++ ", held {d} ms, lift to queued {d} us" ++ parts, .{
         page,
+        ready,
         took.to_queued_us,
         took.to_done_ms,
         held_ms,
         took.lift_to_queued_us.?, // Known with the hold
-        draw_us,
+        ready,
+        ready_took_us,
         copy_us,
         send_us,
-        covers_ms,
+        ahead_ms,
         refresh_ms,
     });
 }
@@ -298,13 +337,25 @@ fn log_turn(
 const Next = union(enum) { nothing, page, everything, leave, open: screen.Frame };
 
 pub fn run_library(a: *app.App) !void {
-    // The library as last drawn, its own: memory once it's first drawn
+    const budget = &a.regions.library_budget;
+    // The library's pages as drawn, its own, in one block: memory once first drawn
     const pixels: u32 = @intCast(a.display.screen.pixels.len);
-    const buf = try a.regions.library_budget.untouched(u8, pixels);
-    defer a.regions.library_budget.allocator().free(buf);
-    var b = Browser{ .a = a, .lib = try load_library(a), .buf = buf };
+    const block = try budget.untouched(u8, pages_kept * pixels);
+    defer budget.allocator().free(block);
+    var bufs: [pages_kept][]u8 = undefined;
+    for (&bufs, 0..) |*buf, i| buf.* = block[i * pixels ..][0..pixels];
+    // The books of a page drawn ahead, read apart from the page shown
+    const near_books = try budget.allocator().create(books.PageBooks);
+    defer budget.allocator().destroy(near_books);
+    near_books.* = .{};
+    var b = Browser{
+        .a = a,
+        .lib = try load_library(a),
+        .pages = .{ .bufs = bufs },
+        .near_books = near_books,
+    };
     defer b.lib.deinit();
-    assert(b.buf.len == a.display.screen.pixels.len);
+    assert(b.pages.shown_buf().len == a.display.screen.pixels.len);
     // Started while the device is locked: the "going to lock" event has passed, so
     // show the lock screen now, as if it had just arrived. Otherwise the library
     // would sit under a locked device with touch switched off.
@@ -327,7 +378,8 @@ pub fn run_library(a: *app.App) !void {
 const Browser = struct {
     a: *app.App,
     lib: Library,
-    buf: []u8, // The library as last drawn: what a sheet over it is drawn over
+    pages: Pages, // The page on screen as drawn, and those either side drawn ahead
+    near_books: *books.PageBooks, // The books of a page drawn ahead, as it's drawn
     filter: catalog.Filter = .all,
     order: catalog.Order = .recent,
     query: search.Query = .{},
@@ -341,12 +393,13 @@ const Browser = struct {
     /// The touch that turned to the page next drawn, for the next drawing only: its
     /// turn is logged with how long it took (`log_turn`).
     turned_by: ?input_mod.Touch = null,
-    /// The way the last turn went, 1 on or -1 back: the page that way has its covers
-    /// made ready first, as the reader is likely to go on.
+    /// The way the last turn went, 1 on or -1 back: the page that way is made ready
+    /// first, as the reader is likely to go on.
     toward: i32 = 1,
-    /// Covers of the pages either side of the one shown still to make ready, its
-    /// refresh having finished first: made one a tick, at once, until none are left.
-    covers_due: bool = false,
+    /// Steps left of making the pages either side of the one shown ready (`prepare_near`),
+    /// its refresh having finished first, or a tick asking them looked at again: one a
+    /// tick, at once, until they're ready or the steps run out.
+    near_steps: u32 = 0,
     /// Set for a download started here, or a sync asked for in the panel: the library is
     /// looked at again every few seconds until then, and once more as it runs out.
     /// Catalog flags can stay stuck, so they never drive this.
@@ -393,8 +446,9 @@ const Browser = struct {
     /// The library as last drawn, for a sheet over it: its own, kept still while the
     /// sheet is open.
     fn under(b: *const Browser) display.Backdrop {
-        assert(b.buf.len == b.a.display.screen.pixels.len);
-        return .{ .pixels = b.buf };
+        assert(b.pages.shown_buf().len == b.a.display.screen.pixels.len);
+        assert(b.pages.held[b.pages.shown] != null); // Drawn whole
+        return .{ .pixels = b.pages.shown_buf() };
     }
 
     /// Everything drawn again with a flash (first, and back from a book or a reload),
@@ -425,7 +479,7 @@ const Browser = struct {
     pub fn setting(b: *const Browser) input_modes.Scope {
         const now = now_us();
         var tick_us: u64 = idle_tick_us;
-        if (b.list_stale or b.status_stale or b.leaving != null or b.covers_due) {
+        if (b.list_stale or b.status_stale or b.leaving != null or b.near_steps > 0) {
             tick_us = screen.after_shown_us;
         } else if (b.watching(now)) {
             tick_us = download_poll_us;
@@ -451,7 +505,7 @@ const Browser = struct {
 
     pub fn on_action(b: *Browser, action: input_mod.Action) !screen.Step(void) {
         assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
-        assert(b.buf.len == b.a.display.screen.pixels.len);
+        b.pages.invariants();
         b.finish_leaving(); // Before locking or leaving, too
         const next: Next = switch (action) {
             .tap, .tick => unreachable, // `on_tap` and `on_tick` take those
@@ -593,7 +647,7 @@ const Browser = struct {
     /// The quick panel, pulled down or from the menu button.
     fn open_panel(b: *Browser) Next {
         assert(b.over == .none);
-        assert(b.buf.len == b.a.display.screen.pixels.len);
+        b.pages.invariants();
         b.over = .{ .panel = .{ .screen = panel.open(b.a, b.under()) } };
         return .{ .open = b.over.panel.frame() };
     }
@@ -621,31 +675,114 @@ const Browser = struct {
         return h.time_left();
     }
 
-    fn render(b: *Browser) !void {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
-        const a = b.a;
-        assert(b.buf.len == a.display.screen.pixels.len);
-        const books_shown: library.Books = .{
-            .shown = b.lib.page(b.index),
+    /// What's drawn on library page `page_index`, its books `entries`: those of the page
+    /// shown, or of one drawn ahead.
+    fn books_of(b: *Browser, entries: []catalog.Entry) library.Books {
+        assert(entries.len <= library.page_books_max);
+        const result: library.Books = .{
+            .shown = entries,
             .hero = b.lib.hero(),
             .count = b.lib.count(),
-            .hero_time_left = hero_time_left(b.lib.hero(), &a.user),
+            .hero_time_left = hero_time_left(b.lib.hero(), &b.a.user),
         };
-        try library.render(
-            &a.regions.covers,
-            a.ui,
-            a.display.page(b.buf),
-            books_shown,
-            .{
-                .index = b.index,
-                .filter = b.filter,
-                .query = b.query.words(),
-                .hidden = b.hidden,
-                .notice = b.notice,
-                .now = moment(a),
-            },
-            &a.quick,
-        );
+        assert(result.shown.len <= result.count);
+        return result;
+    }
+
+    /// What's set over library page `page_index` as it's drawn now.
+    fn view_of(b: *const Browser, page_index: u32) library.View {
+        assert(page_index < library.page_count(b.lib.count()));
+        assert(b.query.len <= b.query.buf.len);
+        return .{
+            .index = page_index,
+            .filter = b.filter,
+            .query = b.query.words(),
+            .hidden = b.hidden,
+            .notice = b.notice,
+            .now = moment(b.a),
+        };
+    }
+
+    /// Draws `books_drawn` and `view` whole into buffer `i`, given by `begin_draw`, which
+    /// then holds that page as drawn from them.
+    fn draw_into(b: *Browser, i: u32, books_drawn: library.Books, view: library.View) !void {
+        const a = b.a;
+        assert(b.pages.held[i] == null); // Given by `begin_draw`: nothing to show till drawn
+        const page = a.display.page(b.pages.bufs[i]);
+        try library.render(&a.regions.covers, a.ui, page, books_drawn, view, &a.quick);
+        // What it read, read after it drew: the covers it decoded as it went are kept
+        const drawn = library.drawn_as(&a.regions.covers, books_drawn, view, &a.quick);
+        b.pages.drew(i, view.index, drawn);
+        assert(b.pages.holding(view.index).? == i);
+    }
+
+    /// The page of books shown (`index`) made ready in the buffer shown: one drawn ahead
+    /// as it would be drawn now, if one is, else drawn now.
+    fn ready_shown(b: *Browser) !Made {
+        const a = b.a;
+        assert(b.index < library.page_count(b.lib.count()));
+        const books_shown = b.books_of(b.lib.page(b.index));
+        const view = b.view_of(b.index);
+        const want = library.drawn_as(&a.regions.covers, books_shown, view, &a.quick);
+        if (b.pages.take(b.index, &want)) |i| {
+            b.pages.shown = i;
+            if (a.checks_copies) b.check_copy(books_shown, view);
+            return .copy;
+        }
+        const i = b.pages.begin_draw(b.index, b.index);
+        try b.draw_into(i, books_shown, view);
+        b.pages.shown = i;
+        assert(b.pages.holding(b.index).? == b.pages.shown);
+        return .draw;
+    }
+
+    /// On a test run, a page copied from one drawn ahead is drawn again, fresh, in the
+    /// overlay, and the log says whether the two are the same: the scenarios read it.
+    fn check_copy(b: *Browser, books_shown: library.Books, view: library.View) void {
+        const a = b.a;
+        assert(a.checks_copies);
+        assert(b.pages.holding(view.index).? == b.pages.shown);
+        const fresh = a.display.compose_whole();
+        library.render(&a.regions.covers, a.ui, fresh, books_shown, view, &a.quick) catch |err| {
+            std.debug.print("library copy not checked: {s}\n", .{@errorName(err)});
+            return;
+        };
+        const same = std.mem.eql(u8, fresh.buf, b.pages.shown_buf());
+        std.debug.print("library copy {s} a fresh drawing\n", .{if (same) "is" else "isn't"});
+    }
+
+    /// One step of making the pages either side of the one shown ready, the way
+    /// `toward` first, so a turn to either is a copy: a cover of one decoded, or, its
+    /// covers ready, the page drawn, unless it's held as it would be drawn now. False
+    /// once both are ready, or the steps for this page shown have run out.
+    fn prepare_near(b: *Browser) bool {
+        const a = b.a;
+        assert(b.notice.len == 0); // Said on the page shown alone: never on those ahead
+        if (b.near_steps == 0) return false;
+        b.near_steps -= 1;
+        const pages = library.page_count(b.lib.count());
+        for (neighbours(b.index, b.toward)) |near| {
+            const page = near orelse continue;
+            if (page >= pages) continue; // Past the last
+            if (b.lib.prepare_cover(&a.regions.covers, page)) return true;
+            const books_near = b.books_of(b.lib.read_page(page, b.near_books));
+            const view = b.view_of(page);
+            const want = library.drawn_as(&a.regions.covers, books_near, view, &a.quick);
+            if (b.pages.take(page, &want) != null) continue; // Ready
+            const i = b.pages.begin_draw(page, b.index);
+            b.draw_into(i, books_near, view) catch |err| {
+                // Its buffer holds nothing: it's drawn as it's turned to, which says why
+                std.debug.print("library page {d} not drawn ahead: {s}\n", .{
+                    page + 1,
+                    @errorName(err),
+                });
+                b.near_steps = 0;
+                return false;
+            };
+            return true;
+        }
+        b.near_steps = 0;
+        return false;
     }
 
     /// Back from a book or a reload: everything drawn again with a flash, then the
@@ -659,54 +796,91 @@ const Browser = struct {
             a.wifi_pause.download_until(now_us() + download_watch_us);
         }
         const t0 = now_us();
-        try b.render();
-        std.debug.print("library render {d} ms\n", .{(now_us() - t0) / std.time.us_per_ms});
+        const made = try b.ready_shown();
+        b.notice = ""; // A notice is for one drawing only
+        // "library render" whichever it was: tools/e2e waits for it
+        const ready_ms = (now_us() - t0) / std.time.us_per_ms;
+        std.debug.print("library render ({s}) {d} ms\n", .{ @tagName(made), ready_ms });
         _ = try b.present(.flash); // Not a turn: nothing to time it from
-        b.notice = "";
         a.note_battery();
         b.status_stale = true; // Read once it's shown (`on_tick_next`)
         // A notice is for one drawing only
         assert(b.notice.len == 0);
     }
 
-    /// The page alone, drawn again, and the turn that asked for it, if one did, logged
-    /// with how long it took.
+    /// The page alone, made ready again, and the turn that asked for it, if one did,
+    /// logged with how long it took.
     fn show_page(b: *Browser, turned_by: ?input_mod.Touch) !void {
         const started_us = now_us();
         b.arrange();
         assert(b.index < library.page_count(b.lib.count()));
-        try b.render();
-        const drawn_us = now_us();
-        const shown = try b.present(.screen);
+        const made = try b.ready_shown();
+        const ready_us = now_us();
         b.notice = ""; // A notice is for one drawing only
-        if (turned_by) |touched| log_turn(b.index, touched, started_us, drawn_us, shown);
+        const shown = try b.present(.screen);
+        const touched = turned_by orelse return;
+        log_turn(b.index, touched, made, started_us, ready_us, shown);
     }
 
+    /// The buffer shown put on screen with `refresh`, and while the panel refreshes,
+    /// the pages either side made ready, one step at a time (`prepare_near`), looking
+    /// between each whether the refresh has finished: once it has, the rest are left
+    /// to the library's ticks, so they never hold a turn up past its refresh by more
+    /// than the one step running as it ends.
     fn present(b: *Browser, refresh: epd.Refresh) !Shown {
+        const a = b.a;
         assert(b.index < library.page_count(b.lib.count()));
-        const shown = try show_with_covers(b.a, &b.lib, b.buf, refresh, b.index, b.toward);
-        b.covers_due = shown.covers_left;
+        assert(b.pages.holding(b.index).? == b.pages.shown); // Made ready to show
+        @memcpy(a.display.screen.pixels, b.pages.shown_buf());
+        const copied_us = now_us();
+        var refreshing: epd.Apart = undefined;
+        a.display.screen.wait_apart(try a.display.screen.show(refresh), &refreshing);
+        const queued_us = now_us();
+        b.near_steps = near_steps_max;
+        // Nothing from here to `finish` can fail: the waiter is always joined
+        for (0..near_steps_max) |_| {
+            if (refreshing.is_done()) break;
+            if (!b.prepare_near()) break;
+        }
+        const ahead_us = now_us();
+        try refreshing.finish();
+        const shown: Shown = .{
+            .copied_us = copied_us,
+            .queued_us = queued_us,
+            .ahead_us = ahead_us,
+            .done_us = now_us(),
+        };
         log_page(b.lib.page_shown(), b.index);
+        // The monotonic clock, read in turn
+        assert(shown.copied_us <= shown.queued_us);
+        assert(shown.queued_us <= shown.ahead_us);
+        assert(shown.ahead_us <= shown.done_us);
         return shown;
     }
 
     /// Reads the clock, battery, charger and Wi-Fi again, and if anything moved on,
     /// redraws them: the whole screen, or only the status strip along the top (no
-    /// flash, and a notice on the page stays).
+    /// flash, and a notice on the page stays). The page shown is drawn again in its
+    /// own buffer, now drawn from what was read.
     fn refresh_status(b: *Browser, area: enum { screen, strip }) !void {
         const a = b.a;
         const fresh = platform.status.read(a.quick);
         b.status_minute = os.unix_time() / std.time.s_per_min;
         if (fresh.same(&a.quick)) return;
         a.quick = fresh;
-        try b.render();
+        const shown = b.pages.shown;
+        // The page on screen, unless drawing it last failed
+        if (b.pages.held[shown]) |held| assert(held.page == b.index);
+        b.pages.held[shown] = null; // Drawn again in place: nothing to show till it is
+        try b.draw_into(shown, b.books_of(b.lib.page(b.index)), b.view_of(b.index));
+        const buf = b.pages.shown_buf();
         switch (area) {
-            .screen => try a.display.present(b.buf, .screen),
+            .screen => try a.display.present(buf, .screen),
             .strip => {
                 const band = library.status_height * a.display.screen.stride;
                 assert(library.status_height <= a.display.screen.height);
-                assert(band <= b.buf.len);
-                @memcpy(a.display.screen.pixels[0..band], b.buf[0..band]);
+                assert(band <= buf.len);
+                @memcpy(a.display.screen.pixels[0..band], buf[0..band]);
                 const strip_height = library.status_height;
                 const eink = a.display.screen;
                 const marker = try eink.show_region(0, 0, eink.width, strip_height, .clock);
@@ -718,7 +892,7 @@ const Browser = struct {
     /// The library read again from the device's catalog (after `export`, which has the
     /// device write it out afresh) and the EPUBs, in place of what was shown.
     fn reload(b: *Browser, how: enum { export_first, as_is }) void {
-        assert(b.buf.len == b.a.display.screen.pixels.len);
+        b.pages.invariants();
         // The catalog as it is before the list is written out from it: a book landing
         // while it's written is a change still to see
         const before = books.CatalogFacts.read();
@@ -864,7 +1038,8 @@ const Browser = struct {
         switch (end) {
             .cancel => {
                 b.query = kept.*;
-                try b.a.display.present(b.buf, .screen); // What was there before the sheet
+                // What was there before the sheet
+                try b.a.display.present(b.under().get(&b.a.display), .screen);
                 return .nothing;
             },
             .search => {
@@ -1005,7 +1180,7 @@ const Browser = struct {
 
     /// A book's actions sheet, and the library read again if they changed it.
     fn act_on(b: *Browser, entry: *const catalog.Entry) Next {
-        assert(b.buf.len == b.a.display.screen.pixels.len);
+        b.pages.invariants();
         assert(b.over == .none);
         b.over = .{ .sheet = .{ .screen = undefined } };
         actions.begin_sheet(&b.over.sheet.screen, b.a, entry, &b.lib, b.under());
@@ -1015,7 +1190,7 @@ const Browser = struct {
     /// The book's actions ended, having changed `change`.
     fn acted(b: *Browser, change: actions.Change) Next {
         assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
-        assert(b.buf.len == b.a.display.screen.pixels.len);
+        b.pages.invariants();
         switch (change) {
             .none => return .nothing,
             .redraw => return .everything,
@@ -1044,11 +1219,15 @@ const Browser = struct {
             try b.refresh_status(.strip); // Only its strip, if it moved on
             return .nothing;
         }
-        if (b.covers_due) {
-            // One a tick, so a touch coming meanwhile waits for one cover at most
-            b.covers_due = prepare_cover_near(&b.lib, &b.a.regions.covers, b.index, b.toward);
+        if (b.near_steps > 0) {
+            // One step a tick, so a touch coming meanwhile waits for one at most
+            _ = b.prepare_near();
             return .nothing;
         }
+        // Whatever this tick reads (the clock, the status, the catalog), the pages either
+        // side are looked at again on the ticks after it, and drawn again if they'd now
+        // look different, so a turn after a while is still a copy
+        b.near_steps = near_steps_max;
         const now = now_us();
         // The status: the whole screen while it's settling after a book; else just the
         // strip, once a new minute has begun, the clock showing minutes, even while a

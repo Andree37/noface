@@ -14,6 +14,8 @@ const catalog = @import("../model/catalog.zig");
 const stats = @import("../model/stats.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const covers = @import("covers.zig");
+const digest = @import("../base/digest.zig");
+const memory = @import("../base/memory.zig");
 
 const margin = style.margin;
 const whole_percent = 100; // A book read through
@@ -911,6 +913,49 @@ pub fn render(
     }
 }
 
+/// What a page was drawn from: everything `render` reads, so a page drawn from one is
+/// the same, pixel for pixel, as one drawn now from one the same (`same`). The books
+/// and the view by their contents, each cover by the decoding the pool keeps of it, and
+/// the status as drawn. The fonts are left out: they're made once, as noface starts.
+pub const Drawn = struct {
+    books_and_view: u64,
+    quick: quick_model.Quick,
+
+    pub fn same(a: *const Drawn, b: *const Drawn) bool {
+        assert(a.quick.clock_len <= a.quick.clock.len);
+        assert(b.quick.clock_len <= b.quick.clock.len);
+        return a.books_and_view == b.books_and_view and a.quick.same(&b.quick);
+    }
+};
+
+/// What `render` would draw from, given the same arguments, at this moment: called
+/// just after it drew, it says what that drawing was drawn from.
+pub fn drawn_as(
+    pool: *const covers.Pool,
+    books: Books,
+    view: View,
+    quick: *const quick_model.Quick,
+) Drawn {
+    assert(books.shown.len <= books.count);
+    assert(books.shown.len <= page_books_max);
+    // Each of the books' fields is added below: one more must be added too
+    comptime assert(@typeInfo(Books).@"struct".field_names.len == 4);
+    var h = digest.Hasher.init(0);
+    digest.add(&h, view);
+    digest.add(&h, books.count);
+    digest.add(&h, books.hero_time_left);
+    digest.add(&h, books.hero != null);
+    if (books.hero) |hero| {
+        digest.add(&h, hero.*);
+        digest.add(&h, pool.hero_held(hero.thumbnail));
+    }
+    for (books.shown) |e| {
+        digest.add(&h, e);
+        digest.add(&h, pool.grid_held(e.thumbnail));
+    }
+    return .{ .books_and_view = h.final(), .quick = quick.* };
+}
+
 /// Where tests tap: the middle of the `slot`th cover on a page, of a filter's tab, of the
 /// tabs row, of each pager arrow, and inside the hero's place clear of its dots.
 fn test_book(slot: u32, hero: bool) [2]i32 {
@@ -1076,4 +1121,60 @@ test "a tap between two covers goes to the nearer, and past the grid's sides to 
     const last: Hit = .{ .book = columns - 1 };
     try std.testing.expectEqual(last, hit(last_right + half_gap - 1, y, 0, 9, false));
     try std.testing.expectEqual(Hit.none, hit(last_right + half_gap, y, 0, 9, false));
+}
+
+test "a page is drawn from everything it shows: a change to any of it is another drawing" {
+    const alloc = std.testing.allocator;
+    var budget = memory.Budget{ .name = "covers", .child = alloc, .limit = 64 << 20 };
+    var pool: covers.Pool = undefined;
+    try pool.init(&budget);
+    defer budget.allocator().destroy(pool.grid.pixels);
+    defer budget.allocator().destroy(pool.hero.pixels);
+    var entries = [_]catalog.Entry{.{
+        .path = "/no/such/book.epub",
+        .title = "A Test Title",
+        .author = "A Test Author",
+        .percent = 10,
+        .last = 0,
+        .thumbnail = "/no/such/cover",
+    }};
+    const books: Books = .{ .shown = &entries, .hero = null, .count = entries.len };
+    const minute = std.time.s_per_min;
+    const view: View = .{ .index = 1, .filter = .all, .now = .{ .unix = minute, .utc_offset = 0 } };
+    var quick: quick_model.Quick = .{};
+    const drawn = drawn_as(&pool, books, view, &quick);
+    try std.testing.expect(drawn.same(&drawn_as(&pool, books, view, &quick)));
+    // A minute on: the clock, and anything said of how long ago, may read differently
+    var later = view;
+    later.now.unix += minute;
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, later, &quick)));
+    // The status
+    const time = "12:01";
+    @memcpy(quick.clock[0..time.len], time);
+    quick.clock_len = time.len;
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view, &quick)));
+    quick = .{};
+    // A notice, and another filter
+    var noticed = view;
+    noticed.notice = "Said once";
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, noticed, &quick)));
+    var filtered = view;
+    filtered.filter = .unread;
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, filtered, &quick)));
+    // A book read on, or hidden
+    entries[0].percent += 1;
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view, &quick)));
+    entries[0].percent -= 1;
+    entries[0].hidden = true;
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view, &quick)));
+    entries[0].hidden = false;
+    try std.testing.expect(drawn.same(&drawn_as(&pool, books, view, &quick)));
+    // Its cover decoded since it was drawn without
+    _ = pool.grid_cover(entries[0].thumbnail);
+    const covered = drawn_as(&pool, books, view, &quick);
+    try std.testing.expect(!drawn.same(&covered));
+    // A book to continue that wasn't there
+    var with_hero = books;
+    with_hero.hero = &entries[0];
+    try std.testing.expect(!covered.same(&drawn_as(&pool, with_hero, view, &quick)));
 }

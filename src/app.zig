@@ -91,6 +91,9 @@ pub const App = struct {
     /// A test run, on a test folder's books: where what moves with the text was drawn
     /// goes in the log for its tests to tap (screens/placed.zig). Never the reader's own.
     logs_placed: bool = false,
+    /// A test run of the scenarios: a library page shown as a copy of one drawn ahead is
+    /// drawn again fresh and compared, the log saying whether they're the same.
+    checks_copies: bool = false,
     battery_last: ?battery_model.Sample = null, // Last level noted, so only changes are logged
     dictionary_base: []const u8 = dict_download.default_base, // Where dictionaries download from
     /// When Wi-Fi goes off while a book is read (src/wifi_saver.zig).

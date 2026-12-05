@@ -48,6 +48,16 @@ const cloud: World.Device = .{ .catalog = .{ .books = &.{.{
     .guid = "g",
 }} } };
 
+/// The hero, a first page of the library full under it, a second full, and one over.
+const paged_books = names: {
+    var list: [harness.three_pages_books][]const u8 = undefined;
+    for (&list, 0..) |*name, i| {
+        name.* = std.fmt.comptimePrint("Paged {d:0>2}.epub", .{i});
+    }
+    const named = list;
+    break :names named;
+};
+
 pub const all = [_]Scenario{
     .{
         .name = "a tap on a book in the cloud asks the store for it, as its card's " ++
@@ -332,16 +342,33 @@ pub const all = [_]Scenario{
                 try expect(burst.updates == shown.updates + 1, "the burst drew each turn");
                 try expect(burst.screen_hash == apart.screen_hash, "the burst ended elsewhere");
                 try expect(burst.screen_hash != shown.screen_hash, "the burst didn't turn");
+                // The first turn comes as the library is first shown, before its ticks
+                // have drawn the page after it; the second comes a moment after the
+                // first, which drew it. Two on was never drawn ahead
+                try expect(apart.library_turns.drawn == 1, "the first turn wasn't drawn");
+                try expect(apart.library_turns.copied == 1, "the second turn wasn't a copy");
+                try expect(burst.library_turns.drawn == 1, "the burst's page wasn't drawn");
             }
-
-            const paged_books = names: {
-                var list: [harness.three_pages_books][]const u8 = undefined;
-                for (&list, 0..) |*name, i| {
-                    name.* = std.fmt.comptimePrint("Paged {d:0>2}.epub", .{i});
-                }
-                const named = list;
-                break :names named;
-            };
+        }.run,
+    },
+    .{
+        .name = "a library page turned to either way is a copy of one drawn ahead, the same " ++
+            "as one drawn fresh, a minute on too",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{ .library = true, .books = &paged_books };
+                const next = tap_on(library_ui.place(.next));
+                const prev = tap_on(library_ui.place(.prev));
+                const r = try play_on(world, &.{
+                    wait(2_000),  next, wait(2_000), next, wait(2_000),
+                    // A minute on: the pages either side are drawn again on the ticks
+                    wait(61_000), prev, wait(2_000), prev, wait(2_000),
+                });
+                const turns = r.library_turns;
+                try expect(turns.copied == 4, "a page turned to wasn't a copy");
+                try expect(turns.drawn == 0, "a page turned to was drawn as it was turned to");
+                try expect(turns.copies_unlike == 0, "a page copied isn't as a fresh drawing");
+            }
         }.run,
     },
     .{

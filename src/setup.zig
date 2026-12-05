@@ -21,6 +21,7 @@ const Font = @import("gfx/font.zig").Font;
 const Fonts = @import("ui/fonts.zig").Fonts;
 const text = @import("layout/text.zig");
 const books = @import("screens/books.zig");
+const library_screens = @import("screens/library.zig");
 const covers = @import("ui/covers.zig");
 const book_model = @import("model/book.zig");
 const glyph_cache = @import("gfx/glyph_cache.zig");
@@ -106,8 +107,10 @@ pub const app_pictures = picture_cache.Pictures.slots;
 const app_rest: u32 = 16 << 20;
 /// The app's region on the Paperwhite, measured there: no model's is smaller.
 const app_floor: u32 = 64 << 20;
-/// The library's own screen, drawn into before it's shown (screens/library.zig).
-const library_screen: u32 = screen_bytes;
+/// The library's own screens, its pages as drawn (the one shown and those either side),
+/// and the books of a page drawn ahead, read apart from the page shown
+/// (screens/library.zig).
+const library_screen: u32 = library_screens.pages_kept * screen_bytes + @sizeOf(books.PageBooks);
 
 /// A page holds at least this many bytes of a book's text, at the largest type: the
 /// pages region is sized for a book region full of text cut that finely.

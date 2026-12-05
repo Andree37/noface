@@ -206,8 +206,10 @@ const shrinks = [_]u8{ 1, 2, 4, 8 };
 /// and gives the sink's result, or null for data that isn't a picture noface reads. A
 /// picture whose decoding needs more than `workspace.bytes_max`, or whose result more
 /// than `sink.out` has, is decoded smaller where that helps: a JPEG always, a PNG when
-/// the sink keeps the picture's own size. The grays only differ from a whole decode's
-/// then: a picture that fits comes out exactly as before.
+/// the sink keeps the picture's own size. A JPEG made half its size or less either way
+/// is decoded smaller to begin with (`jpeg_shrink`). The grays only differ from a whole
+/// decode's scaled then, by little: a picture that fits, made larger than half, comes
+/// out exactly as before.
 fn decoded_into(sink: *scaler.Sink, source: Encoded, parent: std.mem.Allocator) ?[]u8 {
     assert(sink.mode == .waiting);
     var work = workspace.Workspace.init(parent, workspace.bytes_max);
@@ -218,9 +220,11 @@ fn decoded_into(sink: *scaler.Sink, source: Encoded, parent: std.mem.Allocator) 
     }
     const is_png = png_decoder.is_png(encoded);
     if (!is_png and !jpeg_decoder.is_jpeg(encoded)) return null;
+    const shrink_least = if (is_png) 1 else jpeg_shrink(sink, encoded);
     const target = sink.target;
     const kept = work.mark();
     for (shrinks) |shrink| {
+        if (shrink < shrink_least) continue;
         work.rewind(kept);
         if (is_png and shrink > 1 and target != .divided) return null; // No smaller help
         if (is_png and target == .divided) sink.target = .{ .divided = target.divided * shrink };
@@ -235,11 +239,32 @@ fn decoded_into(sink: *scaler.Sink, source: Encoded, parent: std.mem.Allocator) 
             if (err != error.OutOfMemory) return null;
             continue;
         };
-        if (shrink > 1) log_shrunk(sink, shrink);
+        if (shrink > shrink_least) log_shrunk(sink, shrink);
         return sink.finish();
     }
     assert(sink.mode == .waiting);
     return null;
+}
+
+/// The most a JPEG can be shrunk by its DCT and still leave no smaller than `sink`
+/// makes it, either way: a fraction of the work of decoding it whole and scaling that
+/// down. A sink fitting the picture into a box is given the size the whole picture
+/// fits at, which a smaller one's rounding could make a pixel less. A sink keeping the
+/// picture's own size, divided, has it decoded whole, unless memory says otherwise.
+fn jpeg_shrink(sink: *scaler.Sink, encoded: []const u8) u8 {
+    assert(sink.mode == .waiting);
+    assert(shrinks[0] == 1);
+    if (sink.target == .divided) return 1;
+    const whole = jpeg_decoder.frame_size(encoded) orelse return 1;
+    const wanted = scaler.Sink.size_for(sink.target, whole);
+    if (sink.target == .fit) sink.target = .{ .size = wanted };
+    var most: u8 = 1;
+    for (shrinks) |shrink| {
+        if (scaler.divide_up(whole.width, shrink) < wanted.width) break;
+        if (scaler.divide_up(whole.height, shrink) < wanted.height) break;
+        most = shrink;
+    }
+    return most;
 }
 
 fn log_shrunk(sink: *const scaler.Sink, shrink: u8) void {
@@ -768,6 +793,32 @@ fn test_block_average(picture: decoded.Gray, x: u32, y: u32, shrink: u8) u8 {
         }
     }
     return @intCast((sum + count / 2) / count);
+}
+
+test "a JPEG made half its size or less is decoded smaller, never below what's drawn" {
+    const data = test_picture("baseline420.jpg"); // 41 x 29
+    const cases = [_]struct { scaler.Target, u8 }{
+        .{ .{ .size = .{ .width = 41, .height = 29 } }, 1 },
+        .{ .{ .size = .{ .width = 22, .height = 15 } }, 1 }, // 21 wide at a half: too few
+        .{ .{ .size = .{ .width = 21, .height = 15 } }, 2 },
+        .{ .{ .size = .{ .width = 11, .height = 4 } }, 4 },
+        .{ .{ .size = .{ .width = 6, .height = 4 } }, 8 },
+        .{ .{ .size = .{ .width = 1, .height = 1 } }, 8 },
+        .{ .{ .size = .{ .width = 80, .height = 1 } }, 1 },
+        .{ .{ .fit = .{ .width = 20, .height = 100 } }, 2 },
+        .{ .{ .divided = 1 }, 1 },
+    };
+    for (cases) |case| {
+        var sink = scaler.Sink{ .target = case[0], .out = std.testing.allocator };
+        try std.testing.expectEqual(case[1], jpeg_shrink(&sink, data));
+    }
+    // Fitted, it leaves at the size the whole picture fits at, whatever it's decoded at
+    const box = scaler.Target{ .fit = .{ .width = 20, .height = 100 } };
+    var sink = scaler.Sink{ .target = box, .out = std.testing.allocator };
+    _ = jpeg_shrink(&sink, data);
+    const fitted_size = scaler.Target{ .size = .{ .width = 20, .height = 14 } };
+    try std.testing.expectEqual(fitted_size, sink.target);
+    try std.testing.expectEqual(@as(u8, 1), jpeg_shrink(&sink, "not a picture"));
 }
 
 test "a picture too large for the workspace is decoded smaller, not dropped" {

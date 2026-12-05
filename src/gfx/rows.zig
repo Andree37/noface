@@ -132,8 +132,8 @@ pub const Sink = struct {
     /// Sums of source grays, in 32 bits when no box can overflow them.
     pub const Sums = union(enum) { narrow: []u32, wide: []u64 };
 
-    /// The size the picture leaves at, now its own is known.
-    fn size_for(target: Target, source: Size) Size {
+    /// The size a picture of `source` pixels leaves at.
+    pub fn size_for(target: Target, source: Size) Size {
         assert(source.width > 0);
         assert(source.height > 0);
         return switch (target) {

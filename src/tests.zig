@@ -145,6 +145,7 @@ test {
     _ = @import("ui/aa.zig");
     _ = @import("layout/page_cache.zig");
     _ = @import("gfx/image.zig");
+    _ = @import("gfx/jpeg.zig");
     _ = @import("model/highlights.zig");
     _ = @import("ui/icons.zig");
     _ = @import("ui/library.zig");

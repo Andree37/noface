@@ -426,6 +426,10 @@ fn breaks_lowered(core: []const u8, lower: *[word_length_max]u8) bool {
 const detect_paragraphs_max = 300;
 /// How many common words of a language make a book clearly in it.
 const detect_words_min = 20;
+/// How many, leading the other language's twice over, settle it before the paragraphs
+/// run out: a PDF's paragraph is a whole page, and reading 300 of them took a sixth of
+/// opening one again.
+const detect_words_settled = 10 * detect_words_min;
 
 /// The language most of a book is in, from how often a few common words turn up in
 /// its first paragraphs. Null when neither is clear, and then nothing hyphenates.
@@ -451,12 +455,19 @@ pub fn detect(paragraphs: []const book_model.Paragraph) ?Lang {
         }
         seen += 1;
         if (seen >= detect_paragraphs_max) break;
+        if (@max(en, pt) >= detect_words_settled and clear_lead(en, pt)) break;
     }
     assert(seen <= detect_paragraphs_max);
     if (en < detect_words_min and pt < detect_words_min) return null;
     if (en > 2 * pt) return .english;
     if (pt > 2 * en) return .portuguese;
     return null;
+}
+
+/// Whether one language's count leads the other's twice over, as `detect` decides.
+fn clear_lead(en: u32, pt: u32) bool {
+    assert(en > 0 or pt > 0);
+    return en > 2 * pt or pt > 2 * en;
 }
 
 /// `word` with its breaks marked, '-' for a hyphen and '|' for none: for the tests.

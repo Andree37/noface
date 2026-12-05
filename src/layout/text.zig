@@ -789,6 +789,7 @@ fn draw_line(
             .end = word_end,
         });
         var shrink: f32 = 0; // A small mark takes less room than was measured
+        const hyphen_after = line.hyphen_end and k + 1 == line.n;
         var word_end_x = x; // Where the word's last letter ends, for a hyphen after it
         if (has_reference(para.links, paras, word_start, @intCast(word.len))) {
             const in_word: InWord = .{ .text = word, .start = word_start, .bold = line.starts[k] };
@@ -797,9 +798,12 @@ fn draw_line(
             word_end_x = marked.end_x;
         } else {
             try draw_word(p, wf, line.starts[k], x, place.baseline, word);
-            word_end_x = x + try word_width(wf, line.starts[k], word);
+            // Measured only for the hyphen it places: measuring every word drawn again
+            // cost a tenth of drawing a page
+            if (hyphen_after) word_end_x = x + try word_width(wf, line.starts[k], word);
         }
-        if (line.hyphen_end and k + 1 == line.n) {
+        if (hyphen_after) {
+            assert(word_end_x >= x);
             try wf.draw(p, word_end_x, place.baseline, "-");
         }
         x += w + place.gap - shrink;

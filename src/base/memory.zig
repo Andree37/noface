@@ -30,6 +30,21 @@ pub fn seal() void {
     sealed = true;
 }
 
+/// `count` items of `T` from `alloc`, their contents meaning nothing until written:
+/// large buffers kept for a while, only part of which may ever be used. `Allocator.alloc`
+/// fills a new block with 0xaa in safe builds, which makes every page of it resident at
+/// once; these come straight from the allocator instead, so their pages become memory
+/// only as they're written. Freed with `alloc.free`, as any other block.
+pub fn untouched_in(alloc: Allocator, comptime T: type, count: u32) error{OutOfMemory}![]T {
+    assert(count > 0);
+    assert(@sizeOf(T) > 0);
+    const bytes: usize = @as(usize, @sizeOf(T)) * count; // usize: Allocator's interface
+    const raw = alloc.rawAlloc(bytes, .of(T), @returnAddress()) orelse
+        return error.OutOfMemory;
+    const items: [*]T = @ptrCast(@alignCast(raw));
+    return items[0..count];
+}
+
 /// What a heap region hands out whole, and cuts into slots for small blocks.
 pub const unit_bytes: u32 = 64 << 10;
 
@@ -424,18 +439,13 @@ pub const Budget = struct {
         .free = free,
     };
 
-    /// `count` items of `T` kept for good, their contents meaning nothing until written:
-    /// buffers taken at startup. `Allocator.alloc` fills a new block with 0xaa in safe
-    /// builds, which makes every page of it resident at once; these come straight from
-    /// the region instead, so their pages become memory only as they're written.
+    /// `count` items of `T` kept for good, as the free function `untouched`.
     pub fn untouched(budget: *Budget, comptime T: type, count: u32) ![]T {
         assert(count > 0);
         assert(budget.live <= budget.limit);
-        const bytes: usize = @as(usize, @sizeOf(T)) * count; // usize: Allocator's interface
-        const raw = budget.allocator().rawAlloc(bytes, .of(T), @returnAddress()) orelse
-            return error.OutOfMemory;
-        const items: [*]T = @ptrCast(@alignCast(raw));
-        return items[0..count];
+        const items = try untouched_in(budget.allocator(), T, count);
+        assert(items.len == count);
+        return items;
     }
 
     /// One `T` kept for good, as `untouched`.

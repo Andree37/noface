@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const Page = @import("../gfx/page.zig").Page;
 const draw = @import("draw.zig");
 const style = @import("style.zig");
+const memory = @import("../base/memory.zig");
 const Fonts = @import("fonts.zig").Fonts;
 
 /// The title drawn for a book without a cover: this far in from either side, its first
@@ -48,12 +49,13 @@ pub const Kept = struct {
     };
 
     /// Room for a screen of `pixels` under the lock screen and one for what it draws,
-    /// made in `alloc`.
+    /// made in `alloc`. Each is written whole before it's read (`shown` says what `cover`
+    /// holds, null until drawn), so neither is memory until the first lock.
     pub fn init(alloc: std.mem.Allocator, pixels: u32) !Kept {
         assert(pixels > 0);
-        const saved = try alloc.alloc(u8, pixels);
+        const saved = try memory.untouched_in(alloc, u8, pixels);
         errdefer alloc.free(saved);
-        const cover = try alloc.alloc(u8, pixels);
+        const cover = try memory.untouched_in(alloc, u8, pixels);
         const kept: Kept = .{ .saved = saved, .cover = cover };
         assert(kept.saved.len == kept.cover.len);
         return kept;

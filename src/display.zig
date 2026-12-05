@@ -10,6 +10,7 @@ const text = @import("layout/text.zig");
 const library = @import("ui/library.zig");
 const style = @import("ui/style.zig");
 const page_cache = @import("layout/page_cache.zig");
+const memory = @import("base/memory.zig");
 
 /// How many pages the cache keeps drawn (layout/page_cache.zig picks which).
 pub const slots_count = page_cache.slots;
@@ -65,15 +66,17 @@ pub const Display = struct {
 
     /// A display for `screen`, its page cache and overlay made in `alloc`. The screen
     /// is the one every layout is worked out for (style.screen): checked here, where the
-    /// real screen meets the layout, so code may read its size from either.
+    /// real screen meets the layout, so code may read its size from either. Each screen
+    /// is drawn whole before it's read (a slot holds no page until drawn), so none is
+    /// memory until first drawn (`memory.untouched_in`).
     pub fn init(alloc: std.mem.Allocator, screen: *platform.Screen) !Display {
         assert(screen.width == style.screen_width);
         assert(screen.height == style.screen_height);
-        const pixels = screen.pixels.len;
+        const pixels: u32 = @intCast(screen.pixels.len);
         assert(pixels > 0);
         var slots: [slots_count]Slot = undefined;
-        for (&slots) |*s| s.* = .{ .buf = try alloc.alloc(u8, pixels) };
-        const overlay = try alloc.alloc(u8, pixels);
+        for (&slots) |*s| s.* = .{ .buf = try memory.untouched_in(alloc, u8, pixels) };
+        const overlay = try memory.untouched_in(alloc, u8, pixels);
         const d: Display = .{ .screen = screen, .slots = slots, .overlay = overlay };
         assert(d.overlay.len == pixels);
         // Every screen it made, as setup.zig counts them

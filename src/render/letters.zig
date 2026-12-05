@@ -8,6 +8,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const raster = @import("raster.zig");
+const memory = @import("../base/memory.zig");
 const Matrix = @import("../pdf/text_state.zig").Matrix;
 
 /// The memory letters are kept in, their table and their coverage together. A 219-page
@@ -140,10 +141,11 @@ pub const Letters = struct {
     scratch: []u8,
 
     /// Letters kept in `letters_bytes`, and the scratch, taken from `alloc`, which
-    /// lasts as long as they're used.
+    /// lasts as long as they're used. The kept memory is handed out from the start as
+    /// letters are kept, so only what's used becomes memory (`memory.untouched_in`).
     pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!Letters {
         var letters: Letters = .{
-            .kept = .init(try alloc.alloc(u8, letters_bytes)),
+            .kept = .init(try memory.untouched_in(alloc, u8, letters_bytes)),
             .map = .empty,
             .coverage_from = 0,
             .scratch = try alloc.alloc(u8, letter_bytes_max),

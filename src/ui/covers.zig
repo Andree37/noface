@@ -1,12 +1,19 @@
-//! The library's covers, decoded and scaled once and kept in a pool of fixed size: a
-//! cover not seen for a while gives its slot to the next, and is decoded again (about
-//! 10 ms) if it comes back. However many books the library has, and however far it's
-//! paged through, every book shows its own cover, in the same memory.
+//! The library's covers, made once at the size they're shown and kept in a pool of
+//! fixed size: a book's picture decoded and scaled, or, for a book without one, its
+//! title and author set in type (about 1 ms each). A cover not seen for a while gives
+//! its slot to the next, and is made again if it comes back. However many books the
+//! library has, and however far it's paged through, every book shows its own cover, in
+//! the same memory, and a page whose covers are kept costs their copies alone.
 const std = @import("std");
 const assert = std.debug.assert;
 const style = @import("style.zig");
+const draw = @import("draw.zig");
 const library = @import("library.zig");
+const Fonts = @import("fonts.zig").Fonts;
+const Font = @import("../gfx/font.zig").Font;
+const catalog = @import("../model/catalog.zig");
 const image = @import("../gfx/image.zig");
+const Page = @import("../gfx/page.zig").Page;
 const memory = @import("../base/memory.zig");
 
 /// Covers of the grid kept at once: the page shown and those either side are ready
@@ -22,12 +29,67 @@ pub const bytes: u64 = grid_slots * grid_cover_bytes + hero_slots * hero_cover_b
 const grid_cover_bytes: u32 = style.cover.width * style.cover.height;
 const hero_cover_bytes: u32 = style.cover.hero_width * style.cover.hero_height;
 
+// A cover set in type, for a book with no picture: its title from the top down, a short
+// rule under it, and the author along the bottom.
+const type_title_top = style.space.wider; // From the cover's top to the title's first baseline
+const type_title_step = style.line_step(style.text.sample); // The cover type's lines
+const type_rule_height = style.space.hair;
+const type_rule_width = style.space.wide;
+const type_inset = style.space.medium; // The title and author in from the cover's sides
+const type_edge = style.stroke; // Its outline
+const type_author_above = style.space.roomy; // From the cover's bottom up to the author's baseline
+/// How high the author's letters reach above their baseline, at most: the size of the
+/// caption font it's set in (setup.zig), which none of its letters outgrows.
+const type_author_reach = style.text.caption;
+const type_rule_gap = style.space.tiny; // At least this between the rule and the author's letters
+/// Where a cover set in type has its author: its baseline this far over the cover's
+/// bottom, its letters reaching `author_reach` over that. What's drawn over a cover's
+/// foot to hide it lies there (ui/library.zig `downloading_badge`).
+pub const author_above = type_author_above;
+pub const author_reach = type_author_reach;
+
 comptime {
     // The page shown and both sides fit, with room to spare; what the pool takes is
     // counted in the library's region (setup.zig), which checks it all fits
     assert(grid_slots > pages_ready * library.page_books_max);
     assert(hero_slots >= 1);
+    // On a cover set in type, the title's last line, its rule and the author never
+    // meet, on the grid's covers and the hero's
+    for ([_]u32{ style.cover.height, style.cover.hero_height }) |h| {
+        const lines = type_title_lines(h);
+        assert(lines >= 3);
+        const rule_bottom = type_title_top + lines * type_title_step + type_rule_height;
+        assert(rule_bottom + type_rule_gap <= h - type_author_above - type_author_reach);
+    }
+    for ([_]u32{ style.cover.width, style.cover.hero_width }) |w| assert(w > 2 * type_inset);
 }
+
+/// What a book's cover is made from: its picture, or, for a book without one or whose
+/// picture doesn't decode, its title and author set in type. Books alike in all three
+/// show the same cover, so they share it.
+pub const Source = struct {
+    picture: ?[:0]const u8,
+    title: []const u8,
+    author: []const u8,
+
+    pub fn of(e: *const catalog.Entry) Source {
+        const source: Source = .{ .picture = e.thumbnail, .title = e.title, .author = e.author };
+        if (source.picture) |p| assert(p.len > 0); // The index keeps none empty
+        return source;
+    }
+
+    /// The source as a number: two different ones giving one is about 2^-64.
+    fn key(s: Source) u64 {
+        var h = std.hash.Wyhash.init(0x6e6f66616365);
+        // Each part ended, so where one stops and the next starts counts
+        h.update(s.picture orelse "");
+        h.update(&.{0});
+        h.update(s.title);
+        h.update(&.{0});
+        h.update(s.author);
+        return h.final();
+    }
+};
 
 pub const Pool = struct {
     grid: Shelf(grid_slots, style.cover.width, style.cover.height),
@@ -43,7 +105,7 @@ pub const Pool = struct {
     }
 
     /// Forgets every cover, for a library whose covers may have changed under the same
-    /// names (a new scenario in the tests).
+    /// names, or whose fonts did (a new scenario in the tests).
     pub fn clear(pool: *Pool) void {
         pool.grid.clear();
         pool.hero.clear();
@@ -51,60 +113,59 @@ pub const Pool = struct {
         assert(pool.hero.keys[0] == null);
     }
 
-    /// The grid-sized cover of the picture at `path`, or null for none (no path, or a
-    /// picture that won't decode, which isn't tried again while it's kept).
-    pub fn grid_cover(pool: *Pool, path: ?[:0]const u8) ?[]const u8 {
-        const cover = pool.grid.get(path) orelse return null;
+    /// The grid-sized cover made from `source`, made now, set in `fonts` if it's type,
+    /// when it isn't kept.
+    pub fn grid_cover(pool: *Pool, fonts: Fonts, source: Source) ![]const u8 {
+        const cover = try pool.grid.get(fonts, source);
         assert(cover.len == grid_cover_bytes);
         return cover;
     }
 
-    /// Makes the grid-sized cover of the picture at `path` ready for `grid_cover`, kept
-    /// as if just shown. True when that took decoding it, the work a caller paces; false
-    /// for one kept already, or no path.
-    pub fn prepare_grid(pool: *Pool, path: ?[:0]const u8) bool {
-        const p = path orelse return false;
-        const kept = pool.grid.keep(p);
-        assert(pool.grid.keys[kept.slot] == key_of(p));
-        return kept.decoded_now;
+    /// Makes the grid-sized cover of `source` ready for `grid_cover`, kept as if just
+    /// shown. True when that took making it, the work a caller paces; false for one
+    /// kept already, or one whose type couldn't be set, which drawing it says.
+    pub fn prepare_grid(pool: *Pool, fonts: Fonts, source: Source) bool {
+        // Ignored: as said above, drawing it tries again and fails with the reason
+        const kept = pool.grid.keep(fonts, source) catch return false;
+        assert(pool.grid.keys[kept.slot] == source.key());
+        return kept.made_now;
     }
 
-    /// The hero-sized cover of the picture at `path`, as `grid_cover`.
-    pub fn hero_cover(pool: *Pool, path: ?[:0]const u8) ?[]const u8 {
-        const cover = pool.hero.get(path) orelse return null;
+    /// The hero-sized cover made from `source`, as `grid_cover`.
+    pub fn hero_cover(pool: *Pool, fonts: Fonts, source: Source) ![]const u8 {
+        const cover = try pool.hero.get(fonts, source);
         assert(cover.len == hero_cover_bytes);
         return cover;
     }
 
-    /// Makes the hero-sized cover of the picture at `path` ready for `hero_cover`, as
-    /// `prepare_grid`: a decoding of its own, larger than a grid cover's, paced apart.
-    pub fn prepare_hero(pool: *Pool, path: ?[:0]const u8) bool {
-        const p = path orelse return false;
-        const kept = pool.hero.keep(p);
-        assert(pool.hero.keys[kept.slot] == key_of(p));
-        return kept.decoded_now;
+    /// Makes the hero-sized cover of `source` ready for `hero_cover`, as `prepare_grid`:
+    /// a making of its own, larger than a grid cover's, paced apart.
+    pub fn prepare_hero(pool: *Pool, fonts: Fonts, source: Source) bool {
+        // Ignored: as `prepare_grid` says
+        const kept = pool.hero.keep(fonts, source) catch return false;
+        assert(pool.hero.keys[kept.slot] == source.key());
+        return kept.made_now;
     }
 
-    /// Which decoding of the picture at `path` the grid keeps, as `Held` says: looked
-    /// up only, nothing decoded or marked used.
-    pub fn grid_held(pool: *const Pool, path: ?[:0]const u8) Held {
-        return held_in(&pool.grid.keys, &pool.grid.made, path);
+    /// Which making of `source`'s cover the grid keeps, as `Held` says: looked up only,
+    /// nothing made or marked used.
+    pub fn grid_held(pool: *const Pool, source: Source) Held {
+        return held_in(&pool.grid.keys, &pool.grid.made, source);
     }
 
-    /// Which decoding of the picture at `path` the hero's covers keep, as `grid_held`.
-    pub fn hero_held(pool: *const Pool, path: ?[:0]const u8) Held {
-        return held_in(&pool.hero.keys, &pool.hero.made, path);
+    /// Which making of `source`'s cover the hero's covers keep, as `grid_held`.
+    pub fn hero_held(pool: *const Pool, source: Source) Held {
+        return held_in(&pool.hero.keys, &pool.hero.made, source);
     }
 };
 
-/// What a cover drawn now would be drawn from: no picture (the cover set in type), a
-/// picture not kept (drawing it decodes it), or the decoding kept, by when it was made.
-/// A cover drawn while one was kept is the same while the same one is: the pixels of a
-/// slot change only as another decoding is made into it.
-pub const Held = union(enum) { no_picture, not_kept, kept: u32 };
+/// What a cover drawn now would be drawn from: none kept (drawing it makes it), or the
+/// one kept, by when it was made. A cover drawn while one was kept is the same while
+/// the same one is: the pixels of a slot change only as another is made into it.
+pub const Held = union(enum) { not_kept, kept: u32 };
 
-/// `slots` covers of `width` x `height`, each found by its picture's path, given back
-/// by CLOCK: the hand passes over slots used since it last came round (clearing that),
+/// `slots` covers of `width` x `height`, each found by its source's key, given back by
+/// CLOCK: the hand passes over slots used since it last came round (clearing that),
 /// and takes the first that wasn't.
 fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
     comptime assert(slots > 0);
@@ -115,11 +176,10 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
 
         pixels: *Pixels,
         keys: [slots]?u64 = @splat(null), // Null: no cover in it
-        decoded: [slots]bool = @splat(false), // False: tried, and no picture
         used: [slots]bool = @splat(false),
         hand: u32 = 0,
-        /// When each slot's decoding was made, counted in `made_count`: a slot made
-        /// again is told apart from the one it was, even under the same picture's path.
+        /// When each slot's cover was made, counted in `made_count`: a slot made again
+        /// is told apart from the one it was, even from the same source.
         made: [slots]u32 = @splat(0),
         made_count: u32 = 0,
 
@@ -130,32 +190,33 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
             s.hand = 0;
         }
 
-        /// The cover of the picture at `path`, or null for none: no path (a book without
-        /// a thumbnail), or a picture that doesn't decode.
-        fn get(s: *S, path: ?[:0]const u8) ?[]const u8 {
+        /// The cover made from `source`, made now if no slot keeps it.
+        fn get(s: *S, fonts: Fonts, source: Source) ![]const u8 {
             assert(s.hand < slots);
-            const p = path orelse return null;
-            const slot = s.keep(p).slot;
-            return if (s.decoded[slot]) &s.pixels[slot] else null;
+            const slot = (try s.keep(fonts, source)).slot;
+            assert(s.keys[slot] != null);
+            return &s.pixels[slot];
         }
 
-        /// The slot of the picture at `path`, decoded into the one the hand gives if no
-        /// slot has it yet (`decoded_now`), and marked used.
-        fn keep(s: *S, path: [:0]const u8) struct { slot: u32, decoded_now: bool } {
-            assert(path.len > 0);
-            const key = key_of(path);
+        /// The slot of `source`'s cover, made into the one the hand gives if no slot has
+        /// it yet (`made_now`), and marked used.
+        fn keep(s: *S, fonts: Fonts, source: Source) !struct { slot: u32, made_now: bool } {
+            assert(s.hand < slots);
+            const key = source.key();
             const found: ?u32 = for (s.keys, 0..) |k, i| {
                 if (k == key) break @intCast(i);
             } else null;
-            const slot = found orelse s.fill(key, path);
+            const slot = found orelse try s.fill(fonts, key, source);
             assert(s.keys[slot] == key);
             s.used[slot] = true;
-            return .{ .slot = slot, .decoded_now = found == null };
+            return .{ .slot = slot, .made_now = found == null };
         }
 
-        /// Decodes the picture at `path` into the slot the hand gives, and returns it.
-        fn fill(s: *S, key: u64, path: [:0]const u8) u32 {
-            assert(path.len > 0);
+        /// Makes `source`'s cover in the slot the hand gives, and returns it: its picture
+        /// decoded, else its title set in type. A slot whose type couldn't be set keeps
+        /// nothing, so it's never taken for a cover.
+        fn fill(s: *S, fonts: Fonts, key: u64, source: Source) !u32 {
+            assert(s.hand < slots);
             // Twice round at most: the first pass clears every slot's use
             const slot = for (0..2 * slots) |_| {
                 const at = s.hand;
@@ -164,8 +225,9 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
                 s.used[at] = false;
             } else unreachable;
             assert(slot < slots);
+            s.keys[slot] = null; // Made whole below, or nothing
+            try make(fonts, &s.pixels[slot], width, height, source);
             s.keys[slot] = key;
-            s.decoded[slot] = image.load_into(&s.pixels[slot], path, width, height);
             s.made_count +%= 1; // Told apart from the last 2^32 made, more than ever kept
             s.made[slot] = s.made_count;
             return slot;
@@ -173,12 +235,11 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
     };
 }
 
-/// Which decoding of the picture at `path` a shelf keeps (`Held`), by its slots' `keys`
-/// and when each was `made`: looked up only.
-fn held_in(keys: []const ?u64, made: []const u32, path: ?[:0]const u8) Held {
+/// Which making of `source`'s cover a shelf keeps (`Held`), by its slots' `keys` and
+/// when each was `made`: looked up only.
+fn held_in(keys: []const ?u64, made: []const u32, source: Source) Held {
     assert(keys.len == made.len); // A slot's each
-    const p = path orelse return .no_picture;
-    const key = key_of(p);
+    const key = source.key();
     for (keys, made) |k, when| {
         if (k == key) return .{ .kept = when };
     }
@@ -186,10 +247,79 @@ fn held_in(keys: []const ?u64, made: []const u32, path: ?[:0]const u8) Held {
     return .not_kept;
 }
 
-/// A picture's path as a number: two different paths giving one is about 2^-64.
-fn key_of(path: []const u8) u64 {
-    assert(path.len > 0);
-    return std.hash.Wyhash.hash(0x6e6f66616365, path);
+/// Makes `source`'s cover into `out`, a cover's `width` x `height` pixels: its picture
+/// decoded, else its title set in type.
+fn make(fonts: Fonts, out: []u8, width: u32, height: u32, source: Source) !void {
+    assert(width > 0);
+    assert(out.len == @as(u64, width) * height);
+    if (source.picture) |path| {
+        if (image.load_into(out, path, width, height)) return;
+    }
+    const own: Page = .{ .buf = out, .width = width, .height = height, .stride = width };
+    try set_in_type(fonts, own, source);
+}
+
+/// A book with no picture still gets a real cover: its title set in type, filling
+/// `page`, the cover's own.
+fn set_in_type(fonts: Fonts, page: Page, source: Source) !void {
+    assert(page.holds_rows());
+    // Room inside for the title, its rule and the author
+    assert(page.width > 2 * type_inset);
+    const w = page.width;
+    const h = page.height;
+    page.fill_rect(0, 0, w, h, style.type_paper);
+    page.fill_rect(0, 0, w, type_edge, style.black);
+    page.fill_rect(0, h - type_edge, w, type_edge, style.black);
+    page.fill_rect(0, 0, type_edge, h, style.black);
+    page.fill_rect(w - type_edge, 0, type_edge, h, style.black);
+    const left: f32 = type_inset;
+    const avail: f32 = @floatFromInt(w - 2 * type_inset);
+    const step = type_title_step;
+    const lines = type_title_lines(h);
+    const top = type_title_top;
+    const used = try draw.wrapped(fonts.cover, page, left, top, step, source.title, avail, lines);
+    assert(used <= lines);
+    const rule_y = type_title_top + used * type_title_step;
+    page.fill_rect(type_inset, rule_y, type_rule_width, type_rule_height, style.black);
+    const author_y: i32 = @intCast(h - type_author_above);
+    try draw.clipped(fonts.caption, page, left, author_y, source.author, avail);
+}
+
+/// The most lines a cover `h` tall set in type has room for its title in, above its
+/// rule and the author.
+fn type_title_lines(h: u32) u32 {
+    const below = type_rule_height + type_rule_gap + type_author_reach + type_author_above;
+    assert(h > type_title_top + below);
+    const lines = (h - type_title_top - below) / type_title_step;
+    assert(lines > 0);
+    return lines;
+}
+
+/// Fonts for the tests, one face at every size: the type covers' look isn't what they
+/// check, only that each is made once and kept.
+pub const TestFonts = struct {
+    font: Font,
+
+    pub fn init(t: *TestFonts) !void {
+        const go_regular = @embedFile("../testdata/fonts/Go-Regular.ttf");
+        t.font = try .init(go_regular, style.text.caption, style.leading);
+    }
+
+    pub fn fonts(t: *TestFonts) Fonts {
+        const f = &t.font;
+        return .{ .title = f, .small = f, .caption = f, .hero = f, .cover = f };
+    }
+};
+
+test "a cover set in type has room for its title's lines above the author" {
+    // A long title's four lines at least, on a grid cover and the hero's
+    try std.testing.expect(type_title_lines(style.cover.height) >= 4);
+    try std.testing.expect(type_title_lines(style.cover.hero_height) >= 4);
+}
+
+/// A book whose picture is `path`, which doesn't decode: its cover is set in type.
+fn test_source(path: [:0]const u8) Source {
+    return .{ .picture = path, .title = "A Title", .author = "An Author" };
 }
 
 test "the pool keeps every cover it can and gives back the least lately used" {
@@ -199,67 +329,79 @@ test "the pool keeps every cover it can and gives back the least lately used" {
     try pool.init(&budget);
     defer budget.allocator().destroy(pool.grid.pixels);
     defer budget.allocator().destroy(pool.hero.pixels);
+    var test_fonts: TestFonts = undefined;
+    try test_fonts.init();
+    const fonts = test_fonts.fonts();
     var names: [grid_slots + 8][32]u8 = undefined;
     var paths: [grid_slots + 8][:0]const u8 = undefined;
     for (&names, &paths, 0..) |*name, *path, i| {
         path.* = try std.fmt.bufPrintSentinel(name, "/no/such/cover-{d}", .{i}, 0);
     }
-    // Pictures that don't decode are kept as "none", so they aren't tried again
-    for (paths[0..grid_slots]) |path| try std.testing.expect(pool.grid_cover(path) == null);
+    // Pictures that don't decode are set in type, and kept, so they aren't tried again
+    for (paths[0..grid_slots]) |path| _ = try pool.grid_cover(fonts, test_source(path));
     for (paths[0..grid_slots]) |path| {
-        const key = key_of(path);
+        const key = test_source(path).key();
         try std.testing.expect(std.mem.indexOfScalar(?u64, &pool.grid.keys, key) != null);
     }
     // More than fit: older ones give way, and every new one has a slot
-    for (paths[grid_slots..]) |path| _ = pool.grid_cover(path);
+    for (paths[grid_slots..]) |path| _ = try pool.grid_cover(fonts, test_source(path));
     for (paths[grid_slots..]) |path| {
-        const key = key_of(path);
+        const key = test_source(path).key();
         try std.testing.expect(std.mem.indexOfScalar(?u64, &pool.grid.keys, key) != null);
     }
-    try std.testing.expect(pool.grid_cover(null) == null); // No picture, no cover
     pool.clear();
-    try std.testing.expect(std.mem.indexOfScalar(?u64, &pool.grid.keys, key_of(paths[0])) == null);
-    // Made ready ahead: decoded once, then kept, as a picture that didn't decode is
-    try std.testing.expect(pool.prepare_grid(paths[0]));
-    try std.testing.expect(!pool.prepare_grid(paths[0]));
-    try std.testing.expect(!pool.prepare_grid(null));
+    const first = test_source(paths[0]);
+    try std.testing.expect(std.mem.indexOfScalar(?u64, &pool.grid.keys, first.key()) == null);
+    // Made ready ahead: made once, then kept
+    try std.testing.expect(pool.prepare_grid(fonts, first));
+    try std.testing.expect(!pool.prepare_grid(fonts, first));
+    // A book without a picture, the same: set in type once
+    const typed: Source = .{ .picture = null, .title = "A Title", .author = "An Author" };
+    try std.testing.expect(pool.prepare_grid(fonts, typed));
+    try std.testing.expect(!pool.prepare_grid(fonts, typed));
     // The hero's, the same, on a shelf of its own: kept as `hero_cover` then finds it
-    try std.testing.expect(pool.hero_held(paths[0]) == .not_kept);
-    try std.testing.expect(pool.prepare_hero(paths[0]));
-    const prepared = pool.hero_held(paths[0]);
+    try std.testing.expect(pool.hero_held(first) == .not_kept);
+    try std.testing.expect(pool.prepare_hero(fonts, first));
+    const prepared = pool.hero_held(first);
     try std.testing.expect(prepared == .kept);
-    try std.testing.expect(!pool.prepare_hero(paths[0]));
-    try std.testing.expect(pool.hero_cover(paths[0]) == null); // Doesn't decode
-    try std.testing.expectEqual(prepared, pool.hero_held(paths[0]));
-    try std.testing.expect(!pool.prepare_hero(null));
+    try std.testing.expect(!pool.prepare_hero(fonts, first));
+    _ = try pool.hero_cover(fonts, first);
+    try std.testing.expectEqual(prepared, pool.hero_held(first));
 }
 
-test "a cover given back and decoded again is told apart from the one drawn before" {
+test "a cover given back and made again is told apart from the one drawn before" {
     const alloc = std.testing.allocator;
     var budget = memory.Budget{ .name = "covers", .child = alloc, .limit = 64 << 20 };
     var pool: Pool = undefined;
     try pool.init(&budget);
     defer budget.allocator().destroy(pool.grid.pixels);
     defer budget.allocator().destroy(pool.hero.pixels);
+    var test_fonts: TestFonts = undefined;
+    try test_fonts.init();
+    const fonts = test_fonts.fonts();
     var names: [grid_slots + 1][32]u8 = undefined;
     var paths: [grid_slots + 1][:0]const u8 = undefined;
     for (&names, &paths, 0..) |*name, *path, i| {
         path.* = try std.fmt.bufPrintSentinel(name, "/no/such/cover-{d}", .{i}, 0);
     }
-    try std.testing.expect(pool.grid_held(null) == .no_picture);
-    try std.testing.expect(pool.grid_held(paths[0]) == .not_kept);
-    _ = pool.grid_cover(paths[0]);
-    const drawn = pool.grid_held(paths[0]);
+    const first = test_source(paths[0]);
+    try std.testing.expect(pool.grid_held(first) == .not_kept);
+    _ = try pool.grid_cover(fonts, first);
+    const drawn = pool.grid_held(first);
     try std.testing.expect(drawn == .kept);
-    // Looking leaves it as it is, and showing it again draws from the same decoding
-    _ = pool.grid_cover(paths[0]);
-    try std.testing.expectEqual(drawn, pool.grid_held(paths[0]));
-    // Every slot taken by others, it's given back, then decoded again: another decoding
-    for (paths[1..]) |path| _ = pool.grid_cover(path);
-    try std.testing.expect(pool.grid_held(paths[0]) == .not_kept);
-    _ = pool.grid_cover(paths[0]);
-    try std.testing.expect(pool.grid_held(paths[0]) == .kept);
-    try std.testing.expect(pool.grid_held(paths[0]).kept != drawn.kept);
+    // Looking leaves it as it is, and showing it again draws from the same making
+    _ = try pool.grid_cover(fonts, first);
+    try std.testing.expectEqual(drawn, pool.grid_held(first));
+    // Every slot taken by others, it's given back, then made again: another making
+    for (paths[1..]) |path| _ = try pool.grid_cover(fonts, test_source(path));
+    try std.testing.expect(pool.grid_held(first) == .not_kept);
+    _ = try pool.grid_cover(fonts, first);
+    try std.testing.expect(pool.grid_held(first) == .kept);
+    try std.testing.expect(pool.grid_held(first).kept != drawn.kept);
+    // Another title on the same picture is another cover
+    var renamed = first;
+    renamed.title = "Another Title";
+    try std.testing.expect(pool.grid_held(renamed) == .not_kept);
     // The hero's covers are kept apart from the grid's
-    try std.testing.expect(pool.hero_held(paths[0]) == .not_kept);
+    try std.testing.expect(pool.hero_held(first) == .not_kept);
 }

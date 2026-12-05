@@ -193,7 +193,8 @@ test "authors lose repeated names" {
 test "rows parse and library.sort newest first" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const data = "/a.kfx\tOld -- x\tA\t12.7\t100\n/b.kfx\tNew\tB\t\t200\n\n";
+    // Both read: the one read last comes first
+    const data = "/a.kfx\tOld -- x\tA\t12.7\t100\n/b.kfx\tNew\tB\t3\t200\n\n";
     const rows = try parse(arena.allocator(), data);
     library.sort(rows, .recent);
     try std.testing.expectEqual(@as(usize, 2), rows.len);

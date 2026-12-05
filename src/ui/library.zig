@@ -156,20 +156,6 @@ const search_head = struct {
 
 const footer = draw.bottom_pager;
 
-// A cover set in type, for a book with no picture: its title from the top down, a short
-// rule under it, and the author along the bottom.
-const type_title_top = style.space.wider; // From the cover's top to the title's first baseline
-const type_title_step = style.line_step(style.text.sample); // The cover type's lines
-const type_rule_height = style.space.hair;
-const type_rule_width = style.space.wide;
-const type_inset = style.space.medium; // The title and author in from the cover's sides
-const type_edge = style.stroke; // Its outline
-const type_author_above = style.space.roomy; // From the cover's bottom up to the author's baseline
-/// How high the author's letters reach above their baseline, at most: the size of the
-/// caption font it's set in (setup.zig), which none of its letters outgrows.
-const type_author_reach = style.text.caption;
-const type_rule_gap = style.space.tiny; // At least this between the rule and the author's letters
-
 /// The moment a frame is drawn for, read once so every part of it agrees.
 pub const Moment = struct { unix: u64, utc_offset: i64 };
 
@@ -243,24 +229,6 @@ comptime {
     assert(margin + icon_inset < tabs[0].label_left);
     for (tabs) |t| assert(t.left < t.label_left);
     for (tabs) |t| assert(t.label_left < t.right);
-    // On a cover set in type, the title's last line, its rule and the author never
-    // meet, on the grid's covers and the hero's
-    for ([_]u32{ style.cover.height, style.cover.hero_height }) |h| {
-        const lines = type_title_lines(h);
-        assert(lines >= 3);
-        const rule_bottom = type_title_top + lines * type_title_step + type_rule_height;
-        assert(rule_bottom + type_rule_gap <= h - type_author_above - type_author_reach);
-    }
-}
-
-/// The most lines a cover `h` tall set in type has room for its title in, above its
-/// rule and the author.
-fn type_title_lines(h: u32) u32 {
-    const below = type_rule_height + type_rule_gap + type_author_reach + type_author_above;
-    assert(h > type_title_top + below);
-    const lines = (h - type_title_top - below) / type_title_step;
-    assert(lines > 0);
-    return lines;
 }
 
 pub fn grid_size(hero: bool) u32 {
@@ -458,12 +426,41 @@ fn percent_badge(font: *Font, page: Page, x: u32, y: u32, percent: u32) !void {
     try draw_badge(font, page, x, cy, s);
 }
 
+/// "Downloading" in a white pill across the foot of the cover whose bottom is at `y`, as
+/// the corner badges are drawn: the catalog says a book is coming, not how much of it
+/// has. On the line a cover set in type has its author, which it hides whole, as most
+/// books in the cloud have no picture. In black and white, as the panel shows cleanly
+/// without a flash.
+fn downloading_badge(font: *Font, page: Page, x: u32, y: u32) !void {
+    assert(x >= margin);
+    assert(y >= plain_grid_top + style.cover.height);
+    const label = "Downloading";
+    const r: f32 = badge.radius;
+    const left: f32 = @floatFromInt(x + badge.inset);
+    const right: f32 = @floatFromInt(x + style.cover.width - badge.inset);
+    const w = try font.measure(label);
+    assert(w + 2 * badge.label_pad <= right - left); // Inside its cover, clear of both sides
+    const author_baseline: i32 = @intCast(y - covers.author_above);
+    const middle = author_baseline - @divTrunc(font.cap_height, 2);
+    const cy: f32 = @floatFromInt(middle);
+    page.pill(left + r, right - r, cy, r, style.black);
+    page.pill(left + r, right - r, cy, r - style.stroke, style.white);
+    try font.draw(page, (left + right - w) / 2, font.centred_on(middle), label);
+}
+
 /// A corner badge's pill: its radius, in from its cover's corner, and its label's room
 /// either side; the label is centred on its middle.
 const badge = struct {
     const radius = style.space.snug;
     const inset = style.space.small;
     const label_pad = style.space.small;
+
+    comptime {
+        // A pill as tall as a cover's author's letters reach, so one over them hides them
+        assert(2 * radius - 2 * style.stroke >= covers.author_reach);
+        // On the cover: its foot inside the cover's bottom
+        assert(covers.author_above >= radius);
+    }
 };
 
 /// `s` in a small white pill, its middle at `cy`, in from the cover's left at `x`.
@@ -504,37 +501,7 @@ fn button_outline(page: Page, left: f32, right: f32, top: i32) void {
     page.pill(left + r, right - r, cy, r - style.stroke, style.white);
 }
 
-/// A book with no thumbnail still gets a real cover: its title set in type.
-fn type_cover(
-    fonts: Fonts,
-    page: Page,
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-    e: *const catalog.Entry,
-) !void {
-    // Room inside for the title, its rule and the author
-    assert(w > 2 * type_inset);
-    assert(h > type_title_top + type_author_above);
-    page.fill_rect(x, y, w, h, style.type_paper);
-    page.fill_rect(x, y, w, type_edge, style.black);
-    page.fill_rect(x, y + h - type_edge, w, type_edge, style.black);
-    page.fill_rect(x, y, type_edge, h, style.black);
-    page.fill_rect(x + w - type_edge, y, type_edge, h, style.black);
-    const left: f32 = @floatFromInt(x + type_inset);
-    const avail: f32 = @floatFromInt(w - 2 * type_inset);
-    const top: i32 = @intCast(y + type_title_top);
-    const step = type_title_step;
-    const lines = type_title_lines(h);
-    const used = try draw.wrapped(fonts.cover, page, left, top, step, e.title, avail, lines);
-    assert(used <= lines);
-    const rule_y = y + type_title_top + used * type_title_step;
-    page.fill_rect(x + type_inset, rule_y, type_rule_width, type_rule_height, style.black);
-    const author_y: i32 = @intCast(y + h - type_author_above);
-    try draw.clipped(fonts.caption, page, left, author_y, e.author, avail);
-}
-
+/// A book's cover in the grid, its picture or its title set in type, as the pool keeps it.
 fn draw_cover(
     pool: *covers.Pool,
     fonts: Fonts,
@@ -544,12 +511,9 @@ fn draw_cover(
     y: u32,
 ) !void {
     assert(x >= margin);
-    if (pool.grid_cover(e.thumbnail)) |c| {
-        assert(c.len == style.cover.width * style.cover.height);
-        page.copy_image(x, y, c, style.cover.width, style.cover.height);
-    } else {
-        try type_cover(fonts, page, x, y, style.cover.width, style.cover.height, e);
-    }
+    assert(y >= plain_grid_top);
+    const c = try pool.grid_cover(fonts, .of(e));
+    page.copy_image(x, y, c, style.cover.width, style.cover.height);
 }
 
 /// The book to continue: its cover, then beside it its title, author, when it was last
@@ -562,13 +526,8 @@ fn draw_hero(
     time_left: catalog.TimeLeft,
     now: Moment,
 ) !void {
-    if (pool.hero_cover(e.thumbnail)) |c| {
-        assert(c.len == style.cover.hero_width * style.cover.hero_height);
-        page.copy_image(margin, hero_top, c, style.cover.hero_width, style.cover.hero_height);
-    } else {
-        const h = style.cover.hero_height;
-        try type_cover(fonts, page, margin, hero_top, style.cover.hero_width, h, e);
-    }
+    const c = try pool.hero_cover(fonts, .of(e));
+    page.copy_image(margin, hero_top, c, style.cover.hero_width, style.cover.hero_height);
 
     const left_px: u32 = margin + style.cover.hero_width + hero_text.gap;
     const left: f32 = @floatFromInt(left_px);
@@ -719,11 +678,16 @@ fn draw_cell(
     const left: f32 = @floatFromInt(x);
     if (!e.is_local()) {
         page.tint(x, y, style.cover.width, style.cover.height, style.finished_cover);
-        const cloud_x: f32 = @floatFromInt(x + style.cover.width - cell.cloud_inset);
-        icons.cloud(page, cloud_x, @floatFromInt(y + style.cover.height - cell.cloud_inset));
-        const label = if (e.availability == .downloading) "Downloading" else e.title;
+        if (e.availability == .downloading) {
+            // Where the cloud was: the book is coming, and taps on it say so
+            try downloading_badge(fonts.caption, page, x, y + style.cover.height);
+        } else {
+            const cloud_x: f32 = @floatFromInt(x + style.cover.width - cell.cloud_inset);
+            const cloud_y: f32 = @floatFromInt(y + style.cover.height - cell.cloud_inset);
+            icons.cloud(page, cloud_x, cloud_y);
+        }
         const step = cell.title_step;
-        _ = try draw.wrapped(fonts.caption, page, left, title_y, step, label, title_width, 1);
+        _ = try draw.wrapped(fonts.caption, page, left, title_y, step, e.title, title_width, 1);
         return;
     }
     if (e.in_progress()) {
@@ -921,18 +885,18 @@ fn hero_of(books: Books, view: View) ?*catalog.Entry {
 }
 
 /// Makes the hero's cover of page `view`, if it has one, ready in `pool` for `render`,
-/// so drawing the page decodes nothing of its own: true when that took decoding it,
-/// the work a caller paces, as `covers.Pool.prepare_hero` says.
-pub fn prepare_hero_cover(pool: *covers.Pool, books: Books, view: View) bool {
+/// so drawing the page makes nothing of its own: true when that took making it, the
+/// work a caller paces, as `covers.Pool.prepare_hero` says.
+pub fn prepare_hero_cover(pool: *covers.Pool, fonts: Fonts, books: Books, view: View) bool {
     assert(books.shown.len <= books.count);
     const h = hero_of(books, view) orelse return false;
     assert(view.index == 0);
-    return pool.prepare_hero(h.thumbnail);
+    return pool.prepare_hero(fonts, .of(h));
 }
 
 /// What a page was drawn from: everything `render` reads, so a page drawn from one is
 /// the same, pixel for pixel, as one drawn now from one the same (`same`). The books
-/// and the view by their contents, each cover by the decoding the pool keeps of it, and
+/// and the view by their contents, each cover by the making the pool keeps of it, and
 /// the status as drawn. The fonts are left out: they're made once, as noface starts.
 pub const Drawn = struct {
     books_and_view: u64,
@@ -964,11 +928,11 @@ pub fn drawn_as(
     digest.add(&h, books.hero != null);
     if (books.hero) |hero| {
         digest.add(&h, hero.*);
-        digest.add(&h, pool.hero_held(hero.thumbnail));
+        digest.add(&h, pool.hero_held(.of(hero)));
     }
-    for (books.shown) |e| {
-        digest.add(&h, e);
-        digest.add(&h, pool.grid_held(e.thumbnail));
+    for (books.shown) |*e| {
+        digest.add(&h, e.*);
+        digest.add(&h, pool.grid_held(.of(e)));
     }
     return .{ .books_and_view = h.final(), .quick = quick.* };
 }
@@ -1118,12 +1082,6 @@ test "the tabs row takes taps just off its pills, and the filter's from its funn
     try std.testing.expectEqual(Hit.none, hit(margin - 1, y, 0, test_books, false));
 }
 
-test "a cover set in type has room for its title's lines above the author" {
-    // A long title's four lines at least, on a grid cover and the hero's
-    try std.testing.expect(type_title_lines(style.cover.height) >= 4);
-    try std.testing.expect(type_title_lines(style.cover.hero_height) >= 4);
-}
-
 test "a tap between two covers goes to the nearer, and past the grid's sides to none" {
     const first = cell_origin(0, true);
     const left: i32 = @intCast(first.x);
@@ -1147,6 +1105,9 @@ test "a page is drawn from everything it shows: a change to any of it is another
     try pool.init(&budget);
     defer budget.allocator().destroy(pool.grid.pixels);
     defer budget.allocator().destroy(pool.hero.pixels);
+    var test_fonts: covers.TestFonts = undefined;
+    try test_fonts.init();
+    const fonts = test_fonts.fonts();
     var entries = [_]catalog.Entry{.{
         .path = "/no/such/book.epub",
         .title = "A Test Title",
@@ -1186,8 +1147,8 @@ test "a page is drawn from everything it shows: a change to any of it is another
     try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view, &quick)));
     entries[0].hidden = false;
     try std.testing.expect(drawn.same(&drawn_as(&pool, books, view, &quick)));
-    // Its cover decoded since it was drawn without
-    _ = pool.grid_cover(entries[0].thumbnail);
+    // Its cover made since it was drawn without (set in type: its picture won't decode)
+    _ = try pool.grid_cover(fonts, .of(&entries[0]));
     const covered = drawn_as(&pool, books, view, &quick);
     try std.testing.expect(!drawn.same(&covered));
     // A book to continue that wasn't there
@@ -1195,21 +1156,21 @@ test "a page is drawn from everything it shows: a change to any of it is another
     with_hero.hero = &entries[0];
     try std.testing.expect(!covered.same(&drawn_as(&pool, with_hero, view, &quick)));
     // Its hero cover made ready as a step of its own, on the first page alone and not
-    // over a search's results: what the page is then drawn from, nothing left to decode
-    const thumbnail = entries[0].thumbnail;
+    // over a search's results: what the page is then drawn from, nothing left to make
+    const source: covers.Source = .of(&entries[0]);
     var first = view;
     first.index = 0;
     var searched = first;
     searched.query = "words";
-    try std.testing.expect(!prepare_hero_cover(&pool, with_hero, view));
-    try std.testing.expect(!prepare_hero_cover(&pool, with_hero, searched));
-    try std.testing.expect(pool.hero_held(thumbnail) == .not_kept);
+    try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero, view));
+    try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero, searched));
+    try std.testing.expect(pool.hero_held(source) == .not_kept);
     const unready = drawn_as(&pool, with_hero, first, &quick);
-    try std.testing.expect(prepare_hero_cover(&pool, with_hero, first));
-    try std.testing.expect(pool.hero_held(thumbnail) == .kept);
+    try std.testing.expect(prepare_hero_cover(&pool, fonts, with_hero, first));
+    try std.testing.expect(pool.hero_held(source) == .kept);
     const ready = drawn_as(&pool, with_hero, first, &quick);
     try std.testing.expect(!unready.same(&ready));
-    try std.testing.expect(!prepare_hero_cover(&pool, with_hero, first));
-    _ = pool.hero_cover(thumbnail); // As drawing it reads it: the same decoding
+    try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero, first));
+    _ = try pool.hero_cover(fonts, source); // As drawing it reads it: the same making
     try std.testing.expect(ready.same(&drawn_as(&pool, with_hero, first, &quick)));
 }

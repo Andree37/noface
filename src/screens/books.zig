@@ -27,8 +27,14 @@ const builder = @import("../library/builder.zig");
 const view = @import("../library/view.zig");
 const library_ui = @import("../ui/library.zig");
 const covers = @import("../ui/covers.zig");
+const Fonts = @import("../ui/fonts.zig").Fonts;
 const style = @import("../ui/style.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
+const Page = @import("../gfx/page.zig").Page;
+const png_write = @import("../gfx/png_write.zig");
+const decoder_memory = @import("../gfx/decoder_memory.zig");
+const epub_picture = @import("../epub/picture.zig");
+const formats = @import("../formats.zig");
 const app = @import("../app.zig");
 const setup = @import("../setup.zig");
 
@@ -369,10 +375,10 @@ pub const Library = struct {
     }
 
     /// Gets the next cover of library page `page_index` ready, so turning to it doesn't
-    /// wait: decodes the first not kept yet, those before it kept as just used. False
-    /// once every one is ready, or there's no such page. One at a time, so the caller
-    /// can stop between them.
-    pub fn prepare_cover(l: *Library, pool: *covers.Pool, page_index: u32) bool {
+    /// wait: makes the first not kept yet (its picture decoded, or its title set in
+    /// `fonts`), those before it kept as just used. False once every one is ready, or
+    /// there's no such page. One at a time, so the caller can stop between them.
+    pub fn prepare_cover(l: *Library, pool: *covers.Pool, fonts: Fonts, page_index: u32) bool {
         const s = l.state;
         const ix = s.opened() orelse return false;
         if (page_index >= library_ui.page_count(s.count)) return false; // Past the last page
@@ -382,7 +388,8 @@ pub const Library = struct {
         assert(filled == range.end - range.first);
         assert(range.end <= s.count);
         for (ids[0..filled]) |id| {
-            if (pool.prepare_grid(ix.entry(id).thumbnail)) return true;
+            const e = ix.entry(id);
+            if (pool.prepare_grid(fonts, .of(&e))) return true;
         }
         return false;
     }
@@ -620,6 +627,26 @@ fn log(comptime format: []const u8, args: anytype) void {
     if (!builtin.is_test) std.debug.print(format, args);
 }
 
+/// A cover picture `bytes` long, made in `alloc`: a small gray PNG, the rest after its
+/// end, which a decoder never reads, as long as a large cover's file.
+fn test_cover(alloc: std.mem.Allocator, bytes: u32) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var pixels: [test_cover_side * test_cover_side * 4 / 3]u8 = undefined;
+    for (&pixels, 0..) |*p, i| p.* = @truncate(i);
+    const side = test_cover_side;
+    const page: Page = .{ .buf = &pixels, .width = side, .height = side * 4 / 3, .stride = side };
+    const picture = try png_write.gray(arena.allocator(), page);
+    assert(picture.len <= bytes); // Asked for at least a small picture's
+    const cover = try alloc.alloc(u8, bytes);
+    @memcpy(cover[0..picture.len], picture);
+    @memset(cover[picture.len..], 0);
+    return cover;
+}
+
+/// The test cover's width: a picture of a cover's shape, too small to be anything else.
+const test_cover_side = 12;
+
 /// An EPUB titled `title` with a cover of `cover_bytes`, in Calibre's `series` if one
 /// is given, its files stored as they are.
 fn test_epub(
@@ -642,9 +669,8 @@ fn test_epub(
         \\</manifest><spine><itemref idref="c1"/></spine></package>
     , .{ title, meta });
     defer alloc.free(opf);
-    const cover = try alloc.alloc(u8, cover_bytes);
+    const cover = try test_cover(alloc, cover_bytes);
     defer alloc.free(cover);
-    @memset(cover, 0x5a);
     const container = "<?xml version=\"1.0\"?><container version=\"1.0\" " ++
         "xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles>" ++
         "<rootfile full-path=\"OEBPS/content.opf\"/></rootfiles></container>";
@@ -815,9 +841,14 @@ const TestLibrary = struct {
     shared: *view.Shared,
     paths: [3][file.own_path_bytes_max]u8,
     sources: Sources,
+    /// The decoders' memory, as the app gives them theirs: an EPUB's cover is decoded
+    /// as it's saved.
+    decoders: memory.Budget,
 
     fn init(t: *TestLibrary, root: []const u8) !void {
         assert(root.len > 0);
+        t.decoders = .{ .name = "decoders", .child = std.testing.allocator, .limit = 16 << 20 };
+        decoder_memory.use(&t.decoders);
         t.region = try .reserve("library", .heap, setup.region_bytes.library);
         t.budget = .{ .name = "library", .region = &t.region, .limit = t.region.bytes.len };
         t.scratch = try .reserve("library scratch", .bump, setup.region_bytes.library_scratch);
@@ -847,6 +878,7 @@ const TestLibrary = struct {
     fn deinit(t: *TestLibrary) void {
         assert(t.scratch.empty());
         assert(!t.shared.in_use);
+        decoder_memory.stop_using(&t.decoders);
         t.scratch.release();
         t.region.release();
     }
@@ -953,6 +985,53 @@ test "an EPUB whose cover couldn't be saved is listed without one, not with a mi
     try std.testing.expectEqualStrings("Book 0", listed.title);
     try std.testing.expect(!file.exists(cover));
     try std.testing.expectEqual(null, listed.thumbnail);
+}
+
+test "an EPUB's cover is saved at the library's size, and one saved larger is made again" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 1, 1 << 10);
+    defer test_folder_remove(root);
+    var t: TestLibrary = undefined;
+    try t.init(root);
+    defer t.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Its cover as an older noface saved it: the book's own picture, larger than shown
+    var book_buffer: [file.own_path_bytes_max]u8 = undefined;
+    var state_buffer: [file.own_path_bytes_max]u8 = undefined;
+    var cover_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const book = try std.fmt.bufPrint(&book_buffer, "{s}/documents/Book 0.epub", .{root});
+    const state_path = try state.path_for(&state_buffer, t.sources.state_dir, book);
+    const cover = try state.sibling(&cover_buffer, state_path, .cover);
+    const large: Page = .{
+        .buf = try alloc.alloc(u8, 4 * style.cover.hero_width * style.cover.hero_height),
+        .width = 2 * style.cover.hero_width,
+        .height = 2 * style.cover.hero_height,
+        .stride = 2 * style.cover.hero_width,
+    };
+    @memset(large.buf, style.white);
+    try std.testing.expect(file.write_small(cover, try png_write.gray(alloc, large)));
+    var library = try load(t.sources);
+    defer library.deinit();
+    library.arrange(.listed, .title, .all, "");
+    const listed = library.hero() orelse &library.page(0)[0];
+    try std.testing.expectEqualStrings(cover, listed.thumbnail.?);
+    // Made again from the book's own, as large as fits the hero's cover, in its shape
+    const saved = epub_picture.size(try file.read_whole(alloc, cover)).?;
+    // The test picture is a cover's usual 3 by 4, narrower than the hero's box
+    try std.testing.expectEqual(style.cover.hero_height, saved.height);
+    try std.testing.expectEqual(style.cover.hero_height * 3 / 4, saved.width);
+}
+
+test "an EPUB's own cover is read from the book, as the lock screen shows it at its size" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const book = try test_epub(alloc, "Book", 1 << 10, null);
+    const own = formats.cover(alloc, book).?;
+    try std.testing.expectEqualSlices(u8, try test_cover(alloc, 1 << 10), own);
+    try std.testing.expect(formats.cover(alloc, "not a book") == null);
 }
 
 test "a book's place is read from its state file, found by one listing of the folder" {

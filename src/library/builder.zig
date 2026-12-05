@@ -21,6 +21,7 @@ const os = @import("../sys/os.zig");
 const state = @import("../sys/state.zig");
 const dir = @import("../sys/dir.zig");
 const epub = @import("../epub/epub.zig");
+const epub_picture = @import("../epub/picture.zig");
 const pdf_info = @import("../pdf/info.zig");
 const pdf_cover = @import("../render/cover.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
@@ -602,7 +603,7 @@ fn read_pdf(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
     defer file.unmap(data);
     const about = pdf_info.about(b.scratch.allocator(), data) orelse return null;
     assert(about.title.len <= pdf_info.text_bytes_max * 4);
-    const drawn = file.exists(cover_path) or save_pdf_cover(b, data, cover_path);
+    const drawn = cover_saved(cover_path, b.places.cover) or save_pdf_cover(b, data, cover_path);
     return .{
         .title = about.title,
         .author = about.author,
@@ -615,7 +616,7 @@ fn read_pdf(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
 /// Draws the PDF in `data`'s first page as its cover, saved at `cover_path`: whether it
 /// was. Its drawing let go of after, the title and author read before it kept.
 fn save_pdf_cover(b: *Build, data: []const u8, cover_path: [:0]const u8) bool {
-    assert(!file.exists(cover_path));
+    assert(cover_path.len > 0);
     const at = b.scratch.mark();
     defer b.scratch.rewind(at);
     const size = b.places.cover;
@@ -627,7 +628,8 @@ fn save_pdf_cover(b: *Build, data: []const u8, cover_path: [:0]const u8) bool {
     return false;
 }
 
-/// What an EPUB says of itself, read from the book, its cover saved the first time.
+/// What an EPUB says of itself, read from the book, its cover saved the first time, or
+/// again over one not saved at the library's size.
 fn read_epub(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
     assert(path.len > 0);
     const data = file.map(path) catch |err| {
@@ -640,22 +642,54 @@ fn read_epub(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
         return null;
     };
     defer file.unmap(data);
-    const have_cover = file.exists(cover_path);
+    const have_cover = cover_saved(cover_path, b.places.cover);
     const about = read_about(b.scratch, data, !have_cover) orelse return null;
-    if (about.cover) |bytes| {
-        // Unwritten, the book has no cover file, and its cover is read again next build
-        if (!file.write_small(cover_path, bytes)) log("library: a cover not saved\n", .{});
-    }
     if (about.cover != null) assert(!have_cover); // Read only for a book without one
+    const saved: Saved = if (about.cover) |own| save_epub_cover(b, own, cover_path) else .none;
     return .{
         .title = about.title,
         .author = about.author,
         .series = about.series,
-        // Whether it's there now: a cover whose write failed (a full drive) is none,
-        // for now
+        // Whether one is there now: a cover whose write failed (a full drive) is none,
+        // or the one saved before, for now
         .has_cover = file.exists(cover_path),
-        .cover_unsaved = about.cover != null and !file.exists(cover_path),
+        .cover_unsaved = saved == .not_written,
     };
+}
+
+/// What became of a book's own cover picture: saved for the library, not a picture
+/// noface decodes (the book has a cover of type), or not written, to try again.
+const Saved = enum { none, saved, not_a_picture, not_written };
+
+/// Saves the EPUB's cover `picture` at `cover_path` at the library's size (`of_picture`),
+/// over any saved before; what became of it. Its decoding let go of after.
+fn save_epub_cover(b: *Build, picture: []const u8, cover_path: [:0]const u8) Saved {
+    assert(picture.len > 0);
+    assert(cover_path.len > 0);
+    const at = b.scratch.mark();
+    defer b.scratch.rewind(at);
+    const size = b.places.cover;
+    const alloc = b.scratch.allocator();
+    const png = pdf_cover.of_picture(alloc, picture, size.width, size.height) orelse
+        return .not_a_picture;
+    if (file.write_small(cover_path, png)) return .saved;
+    log("library: a cover not saved\n", .{});
+    return .not_written;
+}
+
+/// Whether the cover saved at `path` is the library's own: as large as fits `size`, in
+/// its shape, as `save_pdf_cover` and `save_epub_cover` make them. Any other is made
+/// again over it as its book is next read: an EPUB's picture saved as the book has it,
+/// by an older noface (`index.header_magic`'s version reads every book again once), or
+/// a cover made for another screen's size.
+fn cover_saved(path: [:0]const u8, size: @FieldType(Places, "cover")) bool {
+    assert(size.width > 0);
+    assert(size.height > 0);
+    const data = file.map(path) catch return false;
+    defer file.unmap(data);
+    const saved = epub_picture.size(data) orelse return false;
+    const within = saved.width <= size.width and saved.height <= size.height;
+    return within and (saved.width == size.width or saved.height == size.height);
 }
 
 /// What the library shows of an EPUB, read in `scratch`. With no room there for the

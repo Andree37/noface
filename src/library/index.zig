@@ -143,8 +143,10 @@ pub const file_head_bytes: u32 = @sizeOf(FileHead);
 /// Its version: an index written by a noface that wrote records differently is built
 /// again. 8: no book in the cloud without its store key (the device's catalog). 9: each
 /// book's own reading speed. 10: a PDF's cover, drawn from its first page. 11: a title
-/// written as a shared library names its files, its title alone.
-pub const header_magic = "NFLIB011".*;
+/// written as a shared library names its files, its title alone. 12: an EPUB's cover
+/// saved at the library's size, so each EPUB is read again once and its cover, saved
+/// whole before, made again over it (library/builder.zig `cover_saved`).
+pub const header_magic = "NFLIB012".*;
 
 pub const Header = extern struct {
     magic: [8]u8 = header_magic,

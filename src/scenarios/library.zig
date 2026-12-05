@@ -49,6 +49,26 @@ const cloud: World.Device = .{ .catalog = .{ .books = &.{.{
     .guid = "g",
 }} } };
 
+/// A device whose catalog lists a book coming down beside the one in the cloud.
+const coming: World.Device = .{
+    .catalog = .{
+        .books = &.{
+            cloud.catalog.books[0],
+            .{
+                .path = "/mnt/us/documents/Coming Book.kfx", // Not there yet: still coming
+                .title = "Coming Book",
+                .author = "Some Author",
+                .percent = 0,
+                .last = 0,
+                .availability = .downloading,
+                .key = "KEYCOMING",
+                .kind = "PDOC",
+                .guid = "h",
+            },
+        },
+    },
+};
+
 /// The hero, a first page of the library full under it, a second full, and one over.
 const paged_books = names: {
     var list: [harness.three_pages_books][]const u8 = undefined;
@@ -73,6 +93,28 @@ pub const all = [_]Scenario{
                 });
                 try expect(r.seen.store.downloads_asked == 1, "the tap didn't ask for the book");
                 try expect(!r.opened[0], "a book not here was opened");
+            }
+        }.run,
+    },
+    .{
+        .name = "a book coming down is badged as downloading where it was, its title under " ++
+            "it, and a tap on it opens nothing",
+        .needs = cloud_needs,
+        .run = struct {
+            fn run() !void {
+                const shown: World = .{
+                    .library = true,
+                    .device = coming,
+                    .snapshot = .downloading,
+                };
+                const r = try play_on(shown, &.{
+                    wait(2_000),
+                    tap_in(library_ui.book_rect(1, 0)), // The grid's second: coming down
+                    wait(2_000),
+                });
+                try expect(r.looks_right, "a book coming down looks different");
+                try expect(r.seen.store.downloads_asked == 0, "a book coming was asked for again");
+                try expect(!r.opened[0], "a book not here yet was opened");
             }
         }.run,
     },

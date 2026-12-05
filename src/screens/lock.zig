@@ -250,9 +250,11 @@ fn key_for(e: *const catalog.Entry) u64 {
     return h.final();
 }
 
-/// The cover, filling the screen. The catalog's thumbnail is the cover the library
-/// shows; a Kindle book's own first picture is sharper, so it's used instead when it
-/// has the thumbnail's shape, and so is the cover rather than a map or picture inside.
+/// The cover, filling the screen. The thumbnail is the cover the library shows, at its
+/// size: the book's own picture is sharper at the screen's, so it's used instead when
+/// it has the thumbnail's shape, and so is the cover rather than a map or picture
+/// inside. Read from the book only as the lock screen is drawn for another book: a lock
+/// for the same one keeps what it drew (`draw_target`).
 fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
     assert(target.len == a.display.screen.pixels.len);
     assert(a.display.screen.stride >= a.display.screen.width);
@@ -262,17 +264,17 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
     const width = a.display.screen.width;
     const height = a.display.screen.height;
     const stride = a.display.screen.stride;
-    // Only a book the device lists is in a format its covers tables read: one noface
-    // found itself (an EPUB, a PDF) isn't mapped for one at every lock
-    if (e.is_local() and e.origin == .device) {
+    if (e.is_local()) {
         // A book that can't be read has no cover of its own to give: its thumbnail's
-        // is tried next
+        // is tried next. What's read to find it (an EPUB's list of files) goes with it
+        var found = std.heap.ArenaAllocator.init(a.alloc);
+        defer found.deinit();
         const book: ?[]const u8 = file.map(e.path) catch null;
         defer if (book) |data| file.unmap(data);
         if (book) |data| {
-            if (formats.cover(data)) |jpeg| {
-                if (thumbnail == null or same_shape(jpeg, thumbnail.?)) {
-                    const drawn = cover.fill_screen(a.alloc, jpeg, target, width, height, stride);
+            if (formats.cover(found.allocator(), data)) |own| {
+                if (thumbnail == null or same_shape(own, thumbnail.?)) {
+                    const drawn = cover.fill_screen(a.alloc, own, target, width, height, stride);
                     if (drawn) return true;
                 }
             }

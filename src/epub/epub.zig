@@ -326,6 +326,17 @@ pub fn info(alloc: std.mem.Allocator, data: []const u8, with_cover: bool) !Info 
     return .{ .title = p.title, .author = p.author, .cover = cover, .series = series };
 }
 
+/// The cover's bytes alone, as `info` reads them, made in `alloc` with what's read to
+/// find them; null for a book without one.
+pub fn cover_of(alloc: std.mem.Allocator, data: []const u8) !?[]const u8 {
+    const files = try zip.entries(alloc, data);
+    const p = try read_package(alloc, files);
+    assert(p.spine.len > 0);
+    const found = try info_cover(alloc, files, &p);
+    if (found != null) assert(p.items.len > 0); // One of the package's items
+    return found;
+}
+
 /// The cover's bytes: the item EPUB 3 marks as the cover image, or the one EPUB 2's
 /// metadata names. Null when there's none, or it won't read.
 fn info_cover(alloc: std.mem.Allocator, files: []const zip.Entry, p: *const Package) !?[]const u8 {

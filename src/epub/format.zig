@@ -27,6 +27,14 @@ pub fn print(data: []const u8) ?u64 {
     return std.hash.Wyhash.hash(0, dir.bytes);
 }
 
+/// The picture the EPUB in `data` names its cover, made in `alloc` with what's read to
+/// find it; null for none, or a book too damaged to say.
+pub fn cover(alloc: std.mem.Allocator, data: []const u8) ?[]const u8 {
+    assert(sniff(data)); // Asked only of what said it's one
+    // A book that can't be read for its cover has none to show
+    return epub.cover_of(alloc, data) catch null;
+}
+
 pub fn parse(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,

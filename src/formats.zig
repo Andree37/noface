@@ -107,9 +107,9 @@ fn epub(data: []const u8) bool {
     return epub_format.sniff(data);
 }
 
-/// A book's own cover, inside `data`, from the first of the device's covers that finds
-/// one; null for none.
-pub fn cover(data: []const u8) ?[]const u8 {
+/// A book's own cover: inside `data`, from the first of the device's covers that finds
+/// one, or the picture an EPUB names its cover, read in `alloc`; null for none.
+pub fn cover(alloc: std.mem.Allocator, data: []const u8) ?[]const u8 {
     inline for (platform.books.covers) |C| {
         if (C.cover(data)) |picture| {
             assert(picture.len > 0);
@@ -117,6 +117,7 @@ pub fn cover(data: []const u8) ?[]const u8 {
             return picture;
         }
     }
+    if (epub(data)) return epub_format.cover(alloc, data);
     return null;
 }
 
@@ -151,7 +152,7 @@ test "a file of no format noface knows is refused as such" {
     defer region.release();
     const refused = parse(std.testing.allocator, &region, &bytes, "");
     try std.testing.expectError(error.UnknownFormat, refused);
-    try std.testing.expect(cover(&bytes) == null);
+    try std.testing.expect(cover(std.testing.allocator, &bytes) == null);
     try std.testing.expect(!device_picture(&bytes));
 }
 

@@ -162,6 +162,22 @@ pub fn prepare_from(alloc: std.mem.Allocator, source: Encoded, w: u32, h: u32) ?
     return ready;
 }
 
+/// Decodes a picture as its book keeps it as large as fits `w` x `h` in its own shape,
+/// its grays as they are, undithered: a cover kept to be scaled again as it's shown.
+/// The caller owns the pixels.
+pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, w: u32, h: u32) ?Gray {
+    assert(w > 0);
+    assert(h > 0);
+    const box = Size{ .width = w, .height = h };
+    var sink = scaler.Sink{ .target = .{ .fit = box }, .out = alloc };
+    const pixels = decoded_into(&sink, source, decoder_memory.allocator()) orelse return null;
+    const gray = Gray{ .pixels = pixels, .width = sink.size.width, .height = sink.size.height };
+    assert(gray.width <= w);
+    assert(gray.height <= h);
+    assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
+    return gray;
+}
+
 /// A picture as its book keeps it, at its own size, or at a half, a quarter or an
 /// eighth of it when it's larger than `pixels_max` pixels or than memory holds. The
 /// caller owns the pixels.

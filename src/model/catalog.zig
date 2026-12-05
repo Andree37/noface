@@ -128,6 +128,13 @@ pub const Entry = struct {
         return e.seconds_read > 0 or e.percent > untouched_percent;
     }
 
+    /// When it was last read: its last-opened date once it was opened, else none (0).
+    /// The device dates a book as it downloads it too, which isn't reading: a download
+    /// moves no book up among those read.
+    pub fn last_read(e: Entry) u64 {
+        return if (e.was_opened()) e.last else 0;
+    }
+
     /// Started but not finished, which is what the hero leads with.
     pub fn in_progress(e: Entry) bool {
         const going = !e.is_read() and e.percent > untouched_percent;
@@ -181,11 +188,12 @@ pub const Order = enum {
     series,
 
     /// Whether books sort in it by their texts (title, author, series), or by their
-    /// numbers alone: `before` reads nothing else for these.
+    /// numbers alone: `before` reads nothing else for these. Books never read have no
+    /// date to sort by, recently or by progress, and go by title.
     pub fn reads_texts(o: Order) bool {
         return switch (o) {
-            .recent, .progress, .added => false,
-            .title, .author, .series => true,
+            .added => false,
+            .recent, .progress, .title, .author, .series => true,
         };
     }
 
@@ -226,20 +234,25 @@ comptime {
     assert(order.next() == .recent);
 }
 
+/// Whether `a` goes before `b` in `order`. Whether a book is in the cloud, coming down
+/// or here never orders it: a book asked for stays where it was, coming down and once
+/// it's here, until it's read, and a cloud badge says which can't be opened yet.
 // Assertions: a comparison, true or false for any two books; `sort_by` checks the order.
 fn before(order: Order, a: Entry, b: Entry) bool {
-    // A series stays together, downloaded or not
-    if (order == .series) return by_series(a, b);
-    // Books on the device always come first: cloud ones can't be opened yet.
-    if (a.is_local() != b.is_local()) return a.is_local();
     return switch (order) {
-        .recent => a.last > b.last,
+        .recent => by_recent(a, b),
         .added => a.added > b.added,
         .title => by_title(a, b),
         .author => by_author(a, b),
         .progress => by_progress(a, b),
-        .series => unreachable, // Sorted by series above, before the books here come first
+        .series => by_series(a, b),
     };
+}
+
+/// The book read most lately first, by `last_read`; those never read after, by title.
+fn by_recent(a: Entry, b: Entry) bool {
+    if (a.last_read() != b.last_read()) return a.last_read() > b.last_read();
+    return by_title(a, b);
 }
 
 /// Series first, the one read most lately at the top, each in its order; then the
@@ -248,7 +261,7 @@ fn before(order: Order, a: Entry, b: Entry) bool {
 fn by_series(a: Entry, b: Entry) bool {
     const sa = a.series orelse {
         if (b.series != null) return false; // A series comes first
-        return a.last > b.last;
+        return by_recent(a, b);
     };
     const sb = b.series orelse return true;
     const key_a = series_key(sa);
@@ -321,7 +334,7 @@ fn stage(e: Entry) u2 {
 fn by_progress(a: Entry, b: Entry) bool {
     if (stage(a) != stage(b)) return stage(a) < stage(b);
     if (stage(a) == 0 and a.percent != b.percent) return a.percent > b.percent;
-    return a.last > b.last;
+    return by_recent(a, b);
 }
 
 /// What a book sorts under alphabetically: its series, so a series stays together,
@@ -648,7 +661,8 @@ fn series_key(s: Series) []const u8 {
 }
 
 /// The book for the hero, as its index among `books`: the latest one in progress on
-/// this device, or else the latest opened. One pass, either way.
+/// this device, or else the latest read (`last_read`), or the first here when none has
+/// been: never one just downloaded, by the date the device gave it. One pass, either way.
 pub fn pick_hero(books: anytype) ?u32 {
     var going: ?u32 = null;
     var going_last: u64 = 0;
@@ -661,9 +675,9 @@ pub fn pick_hero(books: anytype) ?u32 {
             going = @intCast(i);
             going_last = e.last;
         }
-        if (latest == null or e.last > latest_last) {
+        if (latest == null or e.last_read() > latest_last) {
             latest = @intCast(i);
-            latest_last = e.last;
+            latest_last = e.last_read();
         }
     }
     const hero = going orelse latest orelse return null;
@@ -719,10 +733,11 @@ pub fn matches_query(e: Entry, query: []const u8) bool {
 }
 
 test "sort orders by title and by date added" {
+    // Each read a little: its last-opened date a reading
     var rows = [_]Entry{
-        .{ .path = "/a", .title = "banana", .author = "", .percent = 0, .last = 1, .added = 5 },
-        .{ .path = "/b", .title = "Apple", .author = "", .percent = 0, .last = 2, .added = 9 },
-        .{ .path = "/c", .title = "cherry", .author = "", .percent = 0, .last = 3, .added = 1 },
+        .{ .path = "/a", .title = "banana", .author = "", .percent = 5, .last = 1, .added = 5 },
+        .{ .path = "/b", .title = "Apple", .author = "", .percent = 5, .last = 2, .added = 9 },
+        .{ .path = "/c", .title = "cherry", .author = "", .percent = 5, .last = 3, .added = 1 },
     };
     sort(&rows, .title);
     try std.testing.expectEqualStrings("Apple", rows[0].title);
@@ -783,8 +798,9 @@ test "progress puts books under way first, furthest along at the top" {
     sort(&rows, .progress);
     try std.testing.expectEqualStrings("Late", rows[0].title);
     try std.testing.expectEqualStrings("Early", rows[1].title);
-    try std.testing.expectEqualStrings("Newer", rows[2].title); // 1% is stock's "new"
-    try std.testing.expectEqualStrings("New", rows[3].title);
+    // Neither opened (1% is stock's "new"): by title, the device's dates not reading
+    try std.testing.expectEqualStrings("New", rows[2].title);
+    try std.testing.expectEqualStrings("Newer", rows[3].title);
     try std.testing.expectEqualStrings("Done", rows[4].title);
 }
 
@@ -974,30 +990,53 @@ test "search keeps books whose title or author match" {
     try std.testing.expectEqual(@as(u32, 1), select(&rows, .all, null, "weir", &one));
 }
 
-test "with nothing in progress the hero is the latest opened" {
-    const rows = [_]Entry{
-        .{ .path = "/a", .title = "Old", .author = "", .percent = 0, .last = 1 },
-        .{ .path = "/b", .title = "New", .author = "", .percent = 0, .last = 5 },
+test "with nothing in progress the hero is the latest opened, never one just downloaded" {
+    var rows = [_]Entry{
+        .{ .path = "/a", .title = "Old", .author = "", .percent = 100, .last = 1 },
+        .{ .path = "/b", .title = "New", .author = "", .percent = 100, .last = 5 },
+        // Downloaded since: dated by the device as it came, never opened
+        .{ .path = "/c", .title = "Down", .author = "", .percent = 0, .last = 9 },
     };
     try std.testing.expectEqual(@as(u32, 1), pick_hero(InList{ .entries = &rows }).?);
+    // None read: the first here
+    for (&rows) |*e| e.percent = 0;
+    try std.testing.expectEqual(@as(u32, 0), pick_hero(InList{ .entries = &rows }).?);
 }
 
-test "cloud books sort after local ones" {
-    var rows = [_]Entry{
-        .{
-            .path = "",
-            .title = "A cloud book",
-            .author = "",
-            .percent = 0,
-            .last = 9,
-            .availability = .cloud,
-        },
-        .{ .path = "/b", .title = "Zed", .author = "", .percent = 0, .last = 1 },
+test "a book sorts in the same place in the cloud, coming down and here, until it's read" {
+    const read = Entry{ .path = "/r", .title = "Alpha", .author = "", .percent = 40, .last = 5 };
+    const before_download = Entry{
+        .path = "",
+        .title = "Middle",
+        .author = "",
+        .percent = 0,
+        .last = 3,
+        .availability = .cloud,
     };
+    const unread = Entry{ .path = "/u", .title = "Zulu", .author = "", .percent = 0, .last = 1 };
+    // Coming down, then here: the device dates it each time, which isn't reading
+    var coming = before_download;
+    coming.availability = .downloading;
+    coming.path = "/a";
+    coming.last = 9;
+    var here = coming;
+    here.availability = .local;
+    for ([_]Order{ .recent, .progress, .title, .author, .series }) |order| {
+        for ([_]Entry{ before_download, coming, here }) |asked| {
+            var rows = [_]Entry{ unread, asked, read };
+            sort(&rows, order);
+            const place = for (rows, 0..) |e, i| {
+                if (std.mem.eql(u8, e.title, asked.title)) break i;
+            } else unreachable;
+            try std.testing.expectEqual(@as(usize, 1), place);
+        }
+    }
+    // Read, it's the latest
+    var opened = here;
+    opened.percent = 3;
+    var rows = [_]Entry{ unread, opened, read };
     sort(&rows, .recent);
-    try std.testing.expectEqualStrings("Zed", rows[0].title);
-    sort(&rows, .title);
-    try std.testing.expectEqualStrings("Zed", rows[0].title);
+    try std.testing.expectEqualStrings("Middle", rows[0].title);
 }
 
 test "a book counts as opened once read past stock's 1% or read in noface" {

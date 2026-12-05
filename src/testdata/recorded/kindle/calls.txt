@@ -121,6 +121,8 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 /bin/sh -c echo '{ kppItems = "KEYAWAY,PDOC" }' | /usr/bin/lipc-hash-prop com.lab126.readnow kppDownloadAction
 /mnt/us/noface/noface-launch export
+## a book coming down is badged as downloading where it was, its title under it, and a tap on it opens nothing
+-- run
 ## a book in the cloud is hidden from its card, which asks first and says deleting it is the device's own screens', and the library no longer lists it
 -- run
 -- run

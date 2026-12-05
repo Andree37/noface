@@ -415,6 +415,7 @@ pub const Snapshot = enum {
     hide,
     @"search-hidden",
     @"hidden-books",
+    downloading,
 };
 
 /// What a family must offer for screen `which` to be taken, as the scenarios taking it
@@ -423,8 +424,13 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
     return switch (which) {
         // Another device's place, offered on a card
         .offer => .initOne(.reading_place),
-        // A cloud book's actions, and the books hidden from the store's list
-        .hide, .@"search-hidden", .@"hidden-books" => .initMany(&.{ .catalog, .store }),
+        // A cloud book's actions, the books hidden from the store's list, and a book
+        // coming down from it
+        .hide,
+        .@"search-hidden",
+        .@"hidden-books",
+        .downloading,
+        => .initMany(&.{ .catalog, .store }),
         .page,
         .toolbar,
         .@"aa-font",

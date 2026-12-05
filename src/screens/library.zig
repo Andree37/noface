@@ -771,11 +771,12 @@ const Browser = struct {
         for (neighbours(b.index, b.toward)) |near| {
             const page = near orelse continue;
             if (page >= pages) continue; // Past the last
-            if (b.lib.prepare_cover(&a.regions.covers, page)) return true;
+            if (b.lib.prepare_cover(&a.regions.covers, a.ui, page)) return true;
             const books_near = b.books_of(b.lib.read_page(page, b.near_books));
             const view = b.view_of(page);
             // The first page's hero cover too, a step of its own, before it's drawn
-            if (library.prepare_hero_cover(&a.regions.covers, books_near, view)) return true;
+            const covers = &a.regions.covers;
+            if (library.prepare_hero_cover(covers, a.ui, books_near, view)) return true;
             const want = library.drawn_as(&a.regions.covers, books_near, view, &a.quick);
             if (b.pages.take(page, &want) != null) continue; // Ready
             const i = b.pages.begin_draw(page, b.index);
@@ -1225,6 +1226,10 @@ const Browser = struct {
                 b.watch_until = until;
                 b.a.wifi_pause.download_until(until); // Wi-Fi stays on for it while reading
                 b.reload(.export_first);
+                // The book stays in its place, its cover badged as coming down: the
+                // page alone again, without a flash, which a badge in black and white
+                // doesn't need
+                return .page;
             },
         }
         return .everything;
@@ -1311,7 +1316,9 @@ const Browser = struct {
         const same = std.meta.eql(before, b.lib.shelf()) and shown_before == b.lib.count();
         if (same) return .nothing; // Nothing to show for it
         if (before.local != b.lib.local_count()) b.watch_until = null;
-        return .everything;
+        // The page alone, without a flash: a book come down keeps its place, its badge
+        // gone, and its cover's tint with it
+        return .page;
     }
 
     fn on_lock(b: *Browser) Next {

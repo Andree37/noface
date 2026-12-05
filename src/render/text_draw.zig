@@ -10,6 +10,7 @@ const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_font = @import("../pdf/text_font.zig");
 const text_state = @import("../pdf/text_state.zig");
+const pdf_text = @import("../pdf/text.zig");
 const truetype = @import("../gfx/truetype.zig");
 const Vertex = @import("../gfx/outline.zig").Vertex;
 const Page = @import("../gfx/page.zig").Page;
@@ -225,15 +226,17 @@ pub fn operate(
         return true;
     }
     var drawer: Drawer = .{ .pt = pt, .gs = gs };
-    return machine.apply(&gs.text, op, gs.ctm, &drawer);
+    return machine.apply(&gs.text, op, &drawer);
 }
 
-/// Draws each glyph the text state places.
+/// Draws each glyph the text state places, and collects its characters when asked,
+/// whether it's drawn or not, as `pdf_text.chars` reads them.
 const Drawer = struct {
     pt: *page_mod.Painter,
     gs: *page_mod.State,
 
     pub fn glyph(d: *Drawer, placed: text_state.Placed) pdf_document.Error!void {
+        if (d.pt.collector) |c| try c.add(placed, d.gs.page_ctm);
         const font = d.gs.font orelse return;
         const mode = d.gs.text.mode;
         if (mode == 3 or mode == 7) return; // Invisible: read, never drawn
@@ -242,25 +245,15 @@ const Drawer = struct {
         if (g == 0) return; // `.notdef`, or a glyph the font hasn't: nothing drawn
         assert(font.program.em > 0); // As `glyphs.Program.of` makes it
         const em = 1 / font.program.em;
-        const m = (Matrix{ .a = em, .d = em }).then(placed.trm);
+        const m = (Matrix{ .a = em, .d = em }).then(placed.through(d.gs.ctm).trm);
         // Upright, as body text is: drawn once at its size and quarter-pixel place
         if (m.b == 0 and m.c == 0) {
             if (try d.letter(font, g, m)) return;
         }
         const outline = try d.pt.fonts.outline(font, d.pt.doc.work, g);
         if (outline.len == 0) return;
-        try d.fill(outline, m);
-        d.pt.paint_glyph(d.gs);
-    }
-
-    /// Fills the raster with `outline` traced through `m`, and leaves the path empty.
-    fn fill(d: *Drawer, outline: []const Vertex, m: Matrix) error{OutOfMemory}!void {
-        // Each glyph's path is cleared once filled, so the next starts empty
-        assert(d.pt.glyph_path.points.items.len == 0);
         try trace(d.pt, outline, m);
-        d.pt.glyph_path.fill(d.pt.r);
-        d.pt.glyph_path.clear();
-        assert(d.pt.glyph_path.points.items.len == 0);
+        d.pt.paint_glyph(d.gs);
     }
 
     /// Glyph `g` set by `m` painted from its letter, drawn the first time it's set at
@@ -298,9 +291,10 @@ const Drawer = struct {
             .e = -@as(f32, @floatFromInt(box[0])),
             .f = -@as(f32, @floatFromInt(box[1])),
         };
-        try d.fill(outline, snapped.then(moved));
+        try trace(d.pt, outline, snapped.then(moved));
         var capture: letters_mod.Capture = .{ .bytes = bytes, .width = width };
-        r.finish(.nonzero, &capture);
+        r.draw(d.pt.glyph_path.filled(), .nonzero, &capture);
+        d.pt.glyph_path.clear();
         const c: letters_mod.Coverage = .{
             .bytes = bytes,
             .width = width,
@@ -352,7 +346,8 @@ fn box_of(outline: []const Vertex, m: Matrix) [4]i32 {
     return whole;
 }
 
-/// A glyph's outline as a path through `m`, its quadratic curves made cubic.
+/// A glyph's outline as a path through `m`, its quadratic curves made cubic, into the
+/// glyph's path, which the glyph is drawn from and cleared after.
 fn trace(pt: *page_mod.Painter, outline: []const Vertex, m: Matrix) error{OutOfMemory}!void {
     const p = &pt.glyph_path;
     const a = pt.alloc;
@@ -424,11 +419,12 @@ fn drawn(alloc: std.mem.Allocator, pdf: []const u8, stand_in: ?truetype.Info) ![
 
 fn drawn_with(alloc: std.mem.Allocator, pdf: []const u8, fonts: *Fonts) ![]u8 {
     var doc = try Document.open(alloc, pdf, "");
+    assert(doc.pages.len == 1); // As `text_page` makes it
     const pixels = try alloc.alloc(u8, 100 * 60);
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
     var r = try page_mod.Raster.init(alloc, target.width, target.height);
-    try page_mod.draw(&doc, alloc, 0, target, .{ .d = -1, .f = 60 }, fonts, &r);
-    assert(r.reach() == null); // Left empty, as the next draw needs it
+    try page_mod.draw(&doc, alloc, 0, target, .{ .d = -1, .f = 60 }, fonts, &r, null);
+    assert(r.top == r.height); // Left empty, as the next draw needs it
     return pixels;
 }
 
@@ -481,4 +477,91 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
     try std.testing.expect(cramped.full);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
+}
+
+const TestPdf = struct { data: []const u8, password: []const u8 };
+
+/// Every PDF the tests read, each with a password that opens it ("user" for those
+/// locked to open, none for the rest).
+const test_pdfs = [_]TestPdf{
+    .{ .data = @embedFile("../pdf/testdata/plain.pdf"), .password = "" },
+    .{ .data = @embedFile("../testdata/pages.pdf"), .password = "" },
+    .{ .data = @embedFile("../testdata/locked.pdf"), .password = "user" },
+    .{ .data = @embedFile("../pdf/testdata/rc4_40_owner.pdf"), .password = "" },
+    .{ .data = @embedFile("../pdf/testdata/rc4_40_user.pdf"), .password = "user" },
+    .{ .data = @embedFile("../pdf/testdata/rc4_128_owner.pdf"), .password = "" },
+    .{ .data = @embedFile("../pdf/testdata/rc4_128_user.pdf"), .password = "user" },
+    .{ .data = @embedFile("../pdf/testdata/aes_128_owner.pdf"), .password = "" },
+    .{ .data = @embedFile("../pdf/testdata/aes_128_user.pdf"), .password = "user" },
+    .{ .data = @embedFile("../pdf/testdata/aes_256_owner.pdf"), .password = "" },
+    .{ .data = @embedFile("../pdf/testdata/aes_256_user.pdf"), .password = "user" },
+};
+
+test "the characters collected as a page is drawn are the page's text's, to the bit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
+    const face = truetype.init(ttf).?;
+    // Drawn small and large, turned and moved, as a device may place a page: what's
+    // collected is in the page's own units whatever the device
+    const devices = [_]Matrix{
+        .{ .a = 0.5, .d = -0.5, .f = 400 },
+        .{ .a = 0, .b = 1.3, .c = 1.3, .d = 0, .e = -7.25, .f = 3.5 },
+    };
+    // And a page drawing text through the state a page's text is read with: saved and
+    // restored, moved by `cm`, set in forms with their own matrix, kerned, scaled,
+    // raised, invisible, with no font and with a font no program draws
+    const show = "BT /F1 12 Tf 72 700 Td (Hello) Tj 3 Tr ( hidden) Tj 0 Tr ET " ++
+        "q 0.5 0.2 -0.2 0.5 100 300 cm BT /F1 9 Tf 150 Tz 2 Ts 1 2 Td " ++
+        "[(Ke) -120 (rned) 400 (gap)] TJ 14 TL T* (next) ' ET /X1 Do Q " ++
+        "BT /F9 10 Tf (no font) Tj ET q 1 0 0 1 10 10 cm /X1 Do Q";
+    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
+    const stream = try std.fmt.allocPrint(alloc, stream_format, .{ show.len, show });
+    const form = "BT /F1 10 Tf 0 0 Td (form) Tj ET";
+    const form_object = try std.fmt.allocPrint(alloc, "<< /Type /XObject /Subtype /Form " ++
+        "/BBox [0 0 100 100] /Matrix [0 1 -1 0 30 40] /Length {d} >>\nstream\n{s}\nendstream", .{
+        form.len, form,
+    });
+    const state_page = try pdf_document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R " ++
+            "/Resources << /Font << /F1 5 0 R >> /XObject << /X1 6 0 R >> >> >>",
+        stream,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
+        form_object,
+    });
+    var pdfs: [test_pdfs.len + 1]TestPdf = undefined;
+    @memcpy(pdfs[0..test_pdfs.len], &test_pdfs);
+    pdfs[test_pdfs.len] = .{ .data = state_page, .password = "" };
+    var counted: u64 = 0;
+    for (pdfs) |t| {
+        var doc = try Document.open(alloc, t.data, t.password);
+        const pixels = try alloc.alloc(u8, 300 * 400);
+        const target: Page = .{ .buf = pixels, .width = 300, .height = 400, .stride = 300 };
+        var r = try page_mod.Raster.init(alloc, target.width, page_mod.raster_rows);
+        var fonts = try Fonts.init(alloc, face);
+        for (doc.pages, 0..) |p, i| {
+            const want = try pdf_text.chars(&doc, p);
+            counted += want.len;
+            for (devices) |device| {
+                var collector: pdf_text.Collector = .{ .alloc = alloc };
+                try page_mod.draw(&doc, alloc, @intCast(i), target, device, &fonts, &r, &collector);
+                // To the bit: the same characters, in the same order, at the same places,
+                // as both are made by the same steps on the same numbers
+                const got = collector.list.items;
+                try std.testing.expectEqual(want.len, got.len);
+                for (want, got) |w, g| {
+                    try std.testing.expectEqual(w.code_point, g.code_point);
+                    const want_box = [5]f32{ w.x0, w.y0, w.x1, w.y1, w.size };
+                    const got_box = [5]f32{ g.x0, g.y0, g.x1, g.y1, g.size };
+                    for (want_box, got_box) |a, b| {
+                        try std.testing.expectEqual(@as(u32, @bitCast(a)), @as(u32, @bitCast(b)));
+                    }
+                }
+            }
+        }
+    }
+    try std.testing.expect(counted > 0);
 }

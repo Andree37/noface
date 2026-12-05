@@ -36,9 +36,9 @@ pub const View = struct {
     book: ?crop.Book,
     /// Each page as measured, once: null until it is.
     measured: []?crop.Measured,
-    /// The raster every page's shapes are filled in, measured or drawn: made once for
-    /// the whole screen, the most a page is drawn on, and kept while the book is open,
-    /// as it's left empty after each page.
+    /// The raster every page's shapes are filled in, measured or drawn: made once, as
+    /// wide as the screen, the most a page is drawn on, a band of its rows at a time,
+    /// and kept while the book is open, as it's left empty after each shape.
     raster: render.Raster,
 
     /// The PDF `doc`, opened in the book's memory `alloc`, kept for drawing its pages
@@ -61,7 +61,7 @@ pub const View = struct {
         assert(saved.len == 0 or saved.len == doc.pages.len); // Saved for the same file
         const pages = try alloc.alloc(?crop.Measured, doc.pages.len);
         if (saved.len > 0) @memcpy(pages, saved) else @memset(pages, null);
-        const r = try render.Raster.init(alloc, style.screen_width, style.screen_height);
+        const r = try render.Raster.init(alloc, style.screen_width, render.raster_rows);
         const fonts = try render.Fonts.init(alloc, stand_in);
         const book = try book_from_text(work, ink);
         return .{ .doc = doc, .fonts = fonts, .book = book, .measured = pages, .raster = r };
@@ -96,9 +96,10 @@ pub const View = struct {
         // the renderer puts on white itself, so each pixel is whitened once
         fill_around(page, held);
         const work = budget.allocator();
-        draw_held(v, work, index, page, held, device);
+        const drawn = draw_held(v, work, index, page, held, device);
         hits.clear();
-        place_words(v, work, index, device, held, page, hits, marks, underline) catch |err| {
+        const placing: Placing = .{ .device = device, .held = held, .drawn = drawn };
+        place_words(v, work, index, placing, page, hits, marks, underline) catch |err| {
             // Drawn all the same: only its words can't be held or highlighted
             const said = "pdf: page {d} words not found: {s}\n";
             std.debug.print(said, .{ index + 1, @errorName(err) });
@@ -124,6 +125,8 @@ fn fill_around(page: Page, held: ?Held) void {
 }
 
 /// Page `index` drawn by `device` within `held` alone: what lies outside isn't drawn.
+/// Its characters, collected in `work` as it's drawn, as `pdf_text.chars` reads them:
+/// null when it isn't drawn whole, as some may be missing.
 fn draw_held(
     v: *View,
     work: std.mem.Allocator,
@@ -131,9 +134,9 @@ fn draw_held(
     page: Page,
     held: ?Held,
     device: Matrix,
-) void {
+) ?[]const pdf_text.Char {
     assert(index < v.doc.pages.len);
-    const h = held orelse return; // Nothing of it on the screen
+    const h = held orelse return null; // Nothing of it on the screen
     assert(h.x0 < h.x1);
     assert(h.y0 < h.y1);
     const target: Page = .{
@@ -146,12 +149,16 @@ fn draw_held(
     const corner_y: f32 = @floatFromInt(h.y0);
     const from_corner: Matrix = .{ .e = -corner_x, .f = -corner_y };
     const device_held = device.then(from_corner);
-    render.draw(&v.doc, work, index, target, device_held, &v.fonts, &v.raster) catch |err| {
+    var collector: pdf_text.Collector = .{ .alloc = work };
+    const r = &v.raster;
+    render.draw(&v.doc, work, index, target, device_held, &v.fonts, r, &collector) catch |err| {
         // A page that can't be drawn whole shows as far as it got: the rest of the
         // book still opens
         const said = "pdf: page {d} not drawn whole: {s}\n";
         std.debug.print(said, .{ index + 1, @errorName(err) });
+        return null;
     };
+    return collector.list.items;
 }
 
 /// Where page `p` (its crop box less a band left off), shown cropped as `shown`, may
@@ -323,22 +330,33 @@ fn placed(shown: pdf_document.Page, width: u32, height: u32) Matrix {
     return inside.then(moved);
 }
 
-/// Page `index`'s words put into `hits` where `device` draws them, those inside `held`
-/// alone (what's drawn), and those `marks` highlight underlined across their foot.
+/// How a page was drawn, for its words: by `device` within `held`, its characters
+/// collected as it was (`draw_held`), null when it wasn't drawn whole.
+const Placing = struct {
+    device: Matrix,
+    held: ?Held,
+    drawn: ?[]const pdf_text.Char,
+};
+
+/// Page `index`'s words put into `hits` where `how` drew them, those inside what's
+/// held alone (what's drawn), and those `marks` highlight underlined across their
+/// foot. Its characters as collected while it was drawn, else read again: either way
+/// as `pdf_text.chars` gives them, which a highlight's places count in.
 fn place_words(
     v: *View,
     work: std.mem.Allocator,
     index: u32,
-    device: Matrix,
-    held: ?Held,
+    how: Placing,
     page: Page,
     hits: *layout_text.Hits,
     marks: []const book_model.Mark,
     underline: layout_text.Underline,
 ) !void {
     assert(hits.word_count == 0);
-    const h = held orelse return; // Nothing drawn: no words to hold
-    const chars = try pdf_text.chars(&v.doc, v.doc.pages[index]);
+    assert(how.drawn == null or how.held != null); // Collected only as it was drawn
+    const h = how.held orelse return; // Nothing drawn: no words to hold
+    const chars = how.drawn orelse try pdf_text.chars(&v.doc, v.doc.pages[index]);
+    const device = how.device;
     const found = try work.alloc(pdf_text.Word, hits.words.len);
     const count = pdf_text.words(chars, found);
     for (found[0..count]) |w| {

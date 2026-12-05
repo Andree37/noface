@@ -415,6 +415,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
                 .alloc = alloc,
                 .r = undefined,
                 .fonts = undefined,
+                .collector = null,
             };
             const clip: page_mod.Clip = .{
                 .x0 = 2,

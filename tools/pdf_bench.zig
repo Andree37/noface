@@ -16,8 +16,8 @@
 //! `area`, `book_from_text`, `measure_book`): a change to how the reader fits and crops
 //! pages is mirrored here. Fonts noface can't
 //! draw are left out (no stand-in face is loaded), as the library's cover leaves them.
-//! Shapes are filled in one raster made for the whole screen, and text drawn in fonts
-//! kept from page to page, as the view keeps them.
+//! Shapes are filled in one raster as wide as the screen, a band of its rows at a time,
+//! and text drawn in fonts kept from page to page, as the view keeps them.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -346,7 +346,7 @@ fn time_pages(
     // The view's raster and fonts, made as pdf_view.zig `View.open` makes them
     const kept = arena.allocator();
     var view: Kept = .{
-        .raster = try .init(kept, core.style.screen_width, core.style.screen_height),
+        .raster = try .init(kept, core.style.screen_width, pdf.render.raster_rows),
         .fonts = try .init(kept, null),
     };
     const t0 = core.os.now_us();
@@ -468,11 +468,11 @@ fn time_view(
     const t1 = core.os.now_us();
     const h = held(device, how.drawn.cropped(p), shown, area) orelse return error.NothingShown;
     fill_around(page, h); // Paper all round, as the reader fills it
-    draw_held(doc, work, view, index, page, h, device);
+    const drawn = draw_held(doc, work, view, index, page, h, device);
     const t2 = core.os.now_us();
     results.fonts_peak = @max(results.fonts_peak, view.fonts.used());
     results.letters_peak = @max(results.letters_peak, view.fonts.letters.used());
-    const chars = try pdf.text.chars(doc, p);
+    const chars = drawn orelse try pdf.text.chars(doc, p);
     const found = try work.alloc(pdf.text.Word, words_max);
     std.mem.doNotOptimizeAway(pdf.text.words(chars, found));
     const t3 = core.os.now_us();
@@ -667,7 +667,8 @@ fn fill_around(page: Page, h: Held) void {
     page.fill_rect(h.x1, h.y0, page.width - h.x1, rows, white); // Right
 }
 
-/// Page `index` drawn within `h` alone: pdf_view.zig `draw_held`.
+/// Page `index` drawn within `h` alone, its characters collected as it's drawn, null
+/// when it isn't drawn whole: pdf_view.zig `draw_held`.
 fn draw_held(
     doc: *Document,
     work: std.mem.Allocator,
@@ -676,7 +677,7 @@ fn draw_held(
     page: Page,
     h: Held,
     device: Matrix,
-) void {
+) ?[]const pdf.text.Char {
     assert(h.x0 < h.x1);
     assert(h.y0 < h.y1);
     const target: Page = .{
@@ -689,9 +690,13 @@ fn draw_held(
     const corner_y: f32 = @floatFromInt(h.y0);
     const device_held = device.then(.{ .e = -corner_x, .f = -corner_y });
     const fonts = &view.fonts;
-    pdf.render.draw(doc, work, index, target, device_held, fonts, &view.raster) catch |err| {
+    var collector: pdf.text.Collector = .{ .alloc = work };
+    const r = &view.raster;
+    pdf.render.draw(doc, work, index, target, device_held, fonts, r, &collector) catch |err| {
         std.debug.print("page {d} not drawn whole: {s}\n", .{ index + 1, @errorName(err) });
+        return null;
     };
+    return collector.list.items;
 }
 
 /// The library's cover drawn and written as a PNG, as its build does the first time it
@@ -769,7 +774,7 @@ fn print_results(w: *std.Io.Writer, results: *const Results, path: []const u8) !
     try print_once(w, "book margins (samples)", results.samples_us);
     try print_stat(w, "crop.measure (small draw)", results.measure);
     try print_stat(w, "render.draw (full size)", results.draw);
-    try print_stat(w, "chars + words (hold)", results.words);
+    try print_stat(w, "words (hold)", results.words);
     try print_stat(w, "page shown (all above)", results.view);
     try print_once(w, "cover (first_page + png)", results.cover_us);
     try print_tail(w, results);

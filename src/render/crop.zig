@@ -338,7 +338,7 @@ pub fn measure(
     const pixels = work.alloc(u8, size.w * size.h) catch return .failed; // Small: in 32 bits
     const page: Page = .{ .buf = pixels, .width = size.w, .height = size.h, .stride = size.w };
     const device = fit.into(p, size.w, size.h);
-    render.draw(doc, work, index, page, device, fonts, r) catch |err| {
+    render.draw(doc, work, index, page, device, fonts, r, null) catch |err| {
         // Run out of memory, it may have stopped short of ink it has: not known
         if (err == error.OutOfMemory) return .failed;
     };

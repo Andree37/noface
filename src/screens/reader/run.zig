@@ -27,10 +27,11 @@ const run_icons = @import("../../ui/run_icons.zig");
 const platform = @import("../../platform.zig");
 const card_screen = @import("../card.zig");
 const screen = @import("../screen.zig");
+const input_action = @import("../../input/action.zig");
 
 /// A touch while running: when the panel says it came down, and how long it stayed
 /// (null for a hold or a swipe, down long already).
-pub const Touch = struct { touched_us: u64, held_us: ?u64 = null };
+pub const Touch = input_action.Touch;
 
 /// Earlier phrases kept, for going back to.
 const history_max = 32;

@@ -32,6 +32,43 @@ pub const OpenError = fb.OpenError;
 pub const SendError = error{SendUpdate};
 pub const WaitError = error{WaitComplete};
 
+/// A refresh waited for apart from the caller, on a thread of its own, so the caller
+/// can work while the panel changes and look between pieces of that work whether it
+/// has finished: the driver only has a wait that blocks. Made in place by
+/// `Screen.wait_apart`, as the thread holds its address, and owned by the caller, who
+/// must `finish` it before it goes: the thread is only joined there.
+pub const Apart = struct {
+    done: std.atomic.Value(bool) = .init(false),
+    /// Whether the driver said it finished, written by the waiter before `done`.
+    finished_ok: bool = false,
+    waiter: ?std.Thread = null,
+
+    /// Whether the refresh has finished: never blocks.
+    pub fn is_done(w: *const Apart) bool {
+        return w.done.load(.acquire);
+    }
+
+    /// Waits for the refresh to finish, if it hasn't, and lets the waiter go.
+    pub fn finish(w: *Apart) WaitError!void {
+        if (w.waiter) |thread| thread.join();
+        w.waiter = null;
+        assert(w.is_done()); // Joined, or waited for in place
+        if (!w.finished_ok) return error.WaitComplete;
+    }
+
+    /// The refresh finished, as the driver said: the last the waiter touches.
+    fn set_done(w: *Apart, ok: bool) void {
+        assert(!w.is_done()); // Once per refresh
+        w.finished_ok = ok;
+        w.done.store(true, .release);
+        assert(w.is_done()); // Seen by the caller from now on, `finished_ok` with it
+    }
+};
+
+/// The waiter's stack: it makes one call to the driver, and this is the least either of
+/// the standard library's ways of starting a thread gives.
+const waiter_stack_bytes = 64 * 1024;
+
 /// The screen, its refreshes sent by panel driver `P`.
 pub fn Screen(comptime P: type) type {
     comptime assert(P.marker_first > 0); // Never a marker the driver keeps for none
@@ -82,6 +119,11 @@ pub fn Screen(comptime P: type) type {
 
         pub fn wait_complete(s: *S, marker: u32) WaitError!void {
             return wait_marker(P, S, s, marker);
+        }
+
+        /// Waits for refresh `marker` apart from the caller (`Apart`), into `apart`.
+        pub fn wait_apart(s: *S, marker: u32, apart: *Apart) void {
+            wait_marker_apart(P, S, s, marker, apart);
         }
 
         /// The whole screen flashed, from no screen held: for the launcher as it hands
@@ -159,6 +201,35 @@ fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError
     if (!P.wait(fd, marker)) return error.WaitComplete;
 }
 
+fn wait_marker_apart(comptime P: type, comptime S: type, s: *S, marker: u32, apart: *Apart) void {
+    // Only a marker of an update already sent can complete
+    assert(marker >= P.marker_first);
+    assert(marker < s.next_marker);
+    apart.* = .{};
+    const fd = s.fd orelse return apart.set_done(true); // In memory: nothing to wait for
+    const config: std.Thread.SpawnConfig = .{ .stack_size = waiter_stack_bytes };
+    const wait_into = Waiter(P).wait_into;
+    apart.waiter = std.Thread.spawn(config, wait_into, .{ fd, marker, apart }) catch {
+        // No thread to spare: waited for here, nothing done while the panel changes
+        return wait_into(fd, marker, apart);
+    };
+}
+
+/// The waiter of panel driver `P`'s refreshes.
+fn Waiter(comptime P: type) type {
+    // A panel driver's, waiting on markers it counts from its first
+    comptime assert(P.marker_first > 0);
+    comptime assert(@TypeOf(P.wait) == fn (i32, u32) bool);
+    return struct {
+        /// The driver's wait for `marker`, said in `apart` once it returns.
+        fn wait_into(fd: i32, marker: u32, apart: *Apart) void {
+            assert(fd >= 0);
+            assert(!apart.is_done());
+            apart.set_done(P.wait(fd, marker));
+        }
+    };
+}
+
 /// Each failure is said, not returned: on the way out there's nothing to do but go on.
 fn flash_screen(comptime S: type) void {
     var screen = S.open() catch |err| {
@@ -203,4 +274,21 @@ test "a screen in memory is refused at a size noface isn't laid out for" {
     const marker = try screen.show(.page);
     try screen.wait_complete(marker);
     try std.testing.expectEqual(@as(u32, 1), screen.updates);
+}
+
+test "a refresh waited for apart is done once the driver's wait returns" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    var apart: Apart = undefined;
+    screen.wait_apart(try screen.show(.screen), &apart);
+    try std.testing.expect(apart.is_done()); // A screen in memory: done at once
+    try apart.finish();
+    // Through the driver, on a thread of its own: done once it's joined
+    screen.fd = 0; // NoPanel reads nothing from it
+    screen.wait_apart(try screen.show(.screen), &apart);
+    try apart.finish();
+    try std.testing.expect(apart.is_done());
+    screen.fd = null;
 }

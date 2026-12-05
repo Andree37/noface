@@ -345,17 +345,23 @@ pub const Library = struct {
         return &l.state.page_entries[i];
     }
 
-    /// Gets the covers of library page `page_index` ready, so turning to it doesn't wait.
-    pub fn prepare_covers(l: *Library, pool: *covers.Pool, page_index: u32) void {
+    /// Gets the next cover of library page `page_index` ready, so turning to it doesn't
+    /// wait: decodes the first not kept yet, those before it kept as just used. False
+    /// once every one is ready, or there's no such page. One at a time, so the caller
+    /// can stop between them.
+    pub fn prepare_cover(l: *Library, pool: *covers.Pool, page_index: u32) bool {
         const s = l.state;
-        const ix = s.opened() orelse return;
-        if (page_index >= library_ui.page_count(s.count)) return; // Past the last page
+        const ix = s.opened() orelse return false;
+        if (page_index >= library_ui.page_count(s.count)) return false; // Past the last page
         const range = library_ui.page_range(page_index, s.count);
         var ids: [library_ui.page_books_max]u32 = undefined;
         const filled = view.page(l.sorted(ix), range.first, range.end, &ids);
         assert(filled == range.end - range.first);
-        for (ids[0..filled]) |id| _ = pool.grid_cover(ix.entry(id).thumbnail);
         assert(range.end <= s.count);
+        for (ids[0..filled]) |id| {
+            if (pool.prepare_grid(ix.entry(id).thumbnail)) return true;
+        }
+        return false;
     }
 
     /// Saves what reading (or marking) a book changed of it into record `id`, which it

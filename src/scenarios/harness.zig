@@ -159,8 +159,10 @@ pub const Shown = struct { page: u32, words: []const book_model.Word };
 
 /// The most books a scenario puts in the documents folder: the library's picture's
 /// shelf of them (looks.zig), or the hero, a first page of the library full under it,
-/// and one over, so a second page can be tried, whichever is more on this screen.
-pub const books_max = @max(shelf_books, 1 + library_ui.grid_size(true) + 1);
+/// a second full, and one over, so three pages can be paged through, whichever is more
+/// on this screen.
+pub const books_max = @max(shelf_books, three_pages_books);
+pub const three_pages_books = 1 + library_ui.grid_size(true) + library_ui.grid_size(false) + 1;
 pub const shelf_books = 6;
 
 /// Where a scenario begins: the app's folder and books, and how the fake device starts.

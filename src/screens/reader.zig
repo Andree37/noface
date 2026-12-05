@@ -260,6 +260,25 @@ fn open_book(r: *Reader) !void {
     assert(r.s.current == r.start);
 }
 
+/// A book's page turns, as input.zig `take_turns` asks for the turns waiting.
+const Turns = struct {
+    r: *Reader,
+
+    /// Which way a turn waiting behind the one being made goes: a tap that turns, or a
+    /// swipe, which turns as a tap does, so a burst of either, or both, jumps once.
+    /// Null for anything else, handled after the jump.
+    pub fn turn_of(t: Turns, action: input_mod.Action) ?i32 {
+        assert(t.r.view == .page);
+        assert(t.r.run == null); // Running takes its taps its own way, never summed
+        return switch (action) {
+            .tap => |tap| t.r.tap_turn(tap.x, tap.y),
+            .swipe => |swipe| swipe.direction,
+            .hold, .pull, .drag, .drag_end, .tick, .charger => null,
+            .lock, .unlock, .computer, .stop => null,
+        };
+    }
+};
+
 /// An open book and what's on screen over it, a screen on the stack (screen.zig).
 pub const Reader = struct {
     pub const Result = Outcome;
@@ -853,7 +872,8 @@ pub const Reader = struct {
             .tap => |t| try r.tap_page(t.x, t.y, t.touch()),
             .hold => |h| try r.hold_page(h.x, h.y),
             .swipe => |swipe| {
-                try r.turn_by(swipe.direction + r.a.input.take_turns(), swipe.touch());
+                const waiting = r.a.input.take_turns(Turns{ .r = r });
+                try r.turn_by(swipe.direction + waiting, swipe.touch());
             },
             .pull => {
                 const page = try r.s.lend_current();
@@ -880,8 +900,21 @@ pub const Reader = struct {
             return r.footnote.open(a, r.s, target);
         }
         if (y < touch_zones.top_zone) return r.open_toolbar();
-        const turned = touch_zones.turn_direction(x, a.input.panel.width);
-        try r.turn_by(turned + a.input.take_turns(), touch);
+        const turned = r.tap_turn(x, y).?; // On none of the above: a turn
+        try r.turn_by(turned + a.input.take_turns(Turns{ .r = r }), touch);
+    }
+
+    /// Which way a tap at `x`,`y` turns the page: null for one on what the page shows
+    /// over it (Back, a highlight, a note's mark) or on the top edge, which `tap_page`
+    /// takes first.
+    fn tap_turn(r: *Reader, x: i32, y: i32) ?i32 {
+        assert(r.view == .page);
+        const on_shown = r.s.on_back(x, y) or r.highlight_at(x, y) != null or
+            r.s.reference_at(x, y) != null;
+        if (on_shown or y < touch_zones.top_zone) return null;
+        const turned = touch_zones.turn_direction(x, r.a.input.panel.width);
+        assert(turned == 1 or turned == -1);
+        return turned;
     }
 
     /// Holding a picture shows it whole; holding a highlight selects it; holding a word

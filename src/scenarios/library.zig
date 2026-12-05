@@ -29,6 +29,8 @@ const hold = taps.hold;
 const keyboard = @import("../ui/keyboard.zig");
 const wait = taps.wait;
 const width = taps.width;
+const queued = taps.queued;
+const swipe = taps.swipe;
 
 /// What a book in the cloud needs of the device: its list, and a store it's kept in.
 const cloud_needs: std.EnumSet(Feature) = .initMany(&.{ .catalog, .store });
@@ -301,9 +303,41 @@ pub const all = [_]Scenario{
             }
 
             const unread_books = names: {
-                var list: [harness.books_max][]const u8 = undefined;
+                // The hero, the first page full under it, and one over
+                var list: [1 + library_ui.grid_size(true) + 1][]const u8 = undefined;
                 for (&list, 0..) |*name, i| {
                     name.* = std.fmt.comptimePrint("Unread {d:0>2}.epub", .{i});
+                }
+                const named = list;
+                break :names named;
+            };
+        }.run,
+    },
+    .{
+        .name = "a burst of library page turns, on the pager and by swipes alike, turns " ++
+            "once, to where they lead",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{ .library = true, .books = &paged_books };
+                const next = tap_on(library_ui.place(.next));
+                const prev = tap_on(library_ui.place(.prev));
+                const shown = try play_on(world, &.{wait(2_000)});
+                // One at a time, each once the page before is drawn
+                const apart = try play_on(world, &.{ next, wait(2_000), next, wait(2_000) });
+                // Touched while the first was being answered: three on and one back
+                const burst = try play_on(world, &.{
+                    next, queued(swipe(1)), queued(prev), queued(next), wait(2_000),
+                });
+                try expect(apart.updates == shown.updates + 2, "a turn wasn't drawn");
+                try expect(burst.updates == shown.updates + 1, "the burst drew each turn");
+                try expect(burst.screen_hash == apart.screen_hash, "the burst ended elsewhere");
+                try expect(burst.screen_hash != shown.screen_hash, "the burst didn't turn");
+            }
+
+            const paged_books = names: {
+                var list: [harness.three_pages_books][]const u8 = undefined;
+                for (&list, 0..) |*name, i| {
+                    name.* = std.fmt.comptimePrint("Paged {d:0>2}.epub", .{i});
                 }
                 const named = list;
                 break :names named;

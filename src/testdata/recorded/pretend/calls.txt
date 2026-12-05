@@ -131,6 +131,10 @@
 -- run
 ## the one book on the Unread tab's last page marked read leaves a page there is, never one past the last
 -- run
+## a burst of library page turns, on the pager and by swipes alike, turns once, to where they lead
+-- run
+-- run
+-- run
 ## finishing a book of a series offers the next, and it opens
 -- run
 ## the page, toolbar, text settings, a definition, a book's search, the lock screen, running, the library, its search and a series list look as they should

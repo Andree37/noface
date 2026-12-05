@@ -54,28 +54,33 @@ pub fn dither(alloc: std.mem.Allocator, pixels: []u8, w: u32) !void {
         }
         break :blk t;
     };
-    const errors = try alloc.alloc(i32, 2 * (w + 2));
+    // One row of errors, each pixel's from the row above at its index + 1. A pixel's
+    // error to its right and the two partial sums of the row below are carried in
+    // registers, and a slot is overwritten with the row below's error only once the
+    // pixel to its right has read it: one array, no second row to clear, the same sums.
+    const errors = try alloc.alloc(i32, w + 1);
     defer alloc.free(errors);
     @memset(errors, 0);
-    var current = errors[0 .. w + 2];
-    var next = errors[w + 2 ..];
-    assert(current.len == next.len);
     const h = pixels.len / w;
     for (0..h) |y| {
         const row = pixels[y * w ..][0..w];
-        for (row, 0..) |*p, x| {
+        // As each pixel starts: its share of the pixel before's error, and what the
+        // row below has so far under the pixel before and under this one
+        var right: i32 = 0;
+        var below: i32 = 0;
+        var below_right: i32 = 0;
+        for (row, errors[1..], errors[0..w]) |*p, above, *below_left| {
             // Wrapping math: values stay well inside i32, so the checks are just cost
-            const want = std.math.clamp(@as(i32, p.*) +% @divTrunc(current[x + 1], 16), -255, 510);
+            const want = std.math.clamp(@as(i32, p.*) +% @divTrunc(above +% right, 16), -255, 510);
             const got = nearest[@intCast(want + 255)];
             p.* = got;
             const e = std.math.clamp(want, 0, 255) -% got;
-            current[x + 2] +%= e *% 7;
-            next[x] +%= e *% 3;
-            next[x + 1] +%= e *% 5;
-            next[x + 2] +%= e;
+            right = e *% 7;
+            below_left.* = below +% e *% 3;
+            below = below_right +% e *% 5;
+            below_right = e;
         }
-        std.mem.swap([]i32, &current, &next);
-        @memset(next, 0);
+        errors[w] = below; // Under the last pixel: no pixel to its right overwrites it
     }
 }
 
@@ -488,6 +493,47 @@ test "dithering keeps only panel grays and the overall tone" {
     }
     const diff = @as(i64, before) - @as(i64, after);
     try std.testing.expect(@abs(diff) < 64 * 64 * 2);
+}
+
+test "dithering carries each error as Floyd-Steinberg's two rows of errors do" {
+    var prng = std.Random.DefaultPrng.init(0x64697468);
+    const random = prng.random();
+    var pixels: [37 * 23]u8 = undefined;
+    var want: [37 * 23]u8 = undefined;
+    for ([_]u32{ 1, 2, 37 }) |w| {
+        const picture = pixels[0 .. w * 23];
+        random.bytes(picture);
+        @memcpy(want[0..picture.len], picture);
+        try test_dither_two_rows(want[0..picture.len], w);
+        try dither(std.testing.allocator, picture, w);
+        try std.testing.expectEqualSlices(u8, want[0..picture.len], picture);
+    }
+}
+
+/// Floyd-Steinberg as written out: a row of errors for this row and one for the next.
+fn test_dither_two_rows(pixels: []u8, w: u32) !void {
+    assert(w > 0);
+    assert(pixels.len % w == 0);
+    const errors = try std.testing.allocator.alloc(i32, 2 * (w + 2));
+    defer std.testing.allocator.free(errors);
+    @memset(errors, 0);
+    var current = errors[0 .. w + 2];
+    var next = errors[w + 2 ..];
+    for (0..pixels.len / w) |y| {
+        for (pixels[y * w ..][0..w], 0..) |*p, x| {
+            const want = std.math.clamp(@as(i32, p.*) + @divTrunc(current[x + 1], 16), -255, 510);
+            const clamped = std.math.clamp(want, 0, 255);
+            const got: u8 = @intCast(@divTrunc(clamped + 8, panel_gray_step) * panel_gray_step);
+            p.* = got;
+            const e = clamped - got;
+            current[x + 2] += e * 7;
+            next[x] += e * 3;
+            next[x + 1] += e * 5;
+            next[x + 2] += e;
+        }
+        std.mem.swap([]i32, &current, &next);
+        @memset(next, 0);
+    }
 }
 
 const screen_size = Size{ .width = 1272, .height = 1696 };

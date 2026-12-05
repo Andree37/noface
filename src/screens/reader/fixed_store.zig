@@ -35,8 +35,9 @@ const magic = "NFFX";
 /// Raised by hand when reading a PDF's text or its ink (pdf/text.zig, pdf/text_ink.zig,
 /// model/page_ink.zig) or measuring its pages (render/) finds anything else, so saved
 /// files are read again; `made_by_print` says when.
-/// 1: the first.
-const version: u64 = 1;
+/// 1: the first. 2: pages measured with text's contrast (render/page.zig `text_ink`),
+/// its faint edges no longer ink; the test PDFs' print the same, their text solid.
+const version: u64 = 2;
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.

@@ -12,6 +12,7 @@ test {
     _ = @import("platform.zig");
     _ = @import("model/offers.zig");
     _ = @import("model/place.zig");
+    _ = @import("model/page_ink.zig");
     _ = @import("screens/reader/note_store.zig");
     _ = @import("epub/epub.zig");
     _ = @import("epub/picture.zig");
@@ -26,6 +27,7 @@ test {
     _ = @import("pdf/lexer.zig");
     _ = @import("pdf/object.zig");
     _ = @import("pdf/text.zig");
+    _ = @import("pdf/text_ink.zig");
     _ = @import("pdf/text_font.zig");
     _ = @import("pdf/text_state.zig");
     _ = @import("pdf/xref.zig");
@@ -47,6 +49,7 @@ test {
     _ = @import("ui/card.zig");
     _ = @import("ui/covers.zig");
     _ = @import("screens/reader/page_store.zig");
+    _ = @import("screens/reader/fixed_store.zig");
     _ = @import("screens/reader/records.zig");
     _ = @import("screens/reader/session.zig");
     _ = @import("screens/reader/view.zig");

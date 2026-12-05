@@ -37,6 +37,9 @@ const screen = @import("screen.zig");
 const sess = @import("reader/session.zig");
 const book_open = @import("reader/book_open.zig");
 const pdf_view = @import("reader/pdf_view.zig");
+const fixed_store_mod = @import("reader/fixed_store.zig");
+const page_ink_model = @import("../model/page_ink.zig");
+const crop = @import("../render/crop.zig");
 const outside_model = @import("../model/place.zig");
 const outside_place = @import("reader/outside_place.zig");
 const note_store = @import("reader/note_store.zig");
@@ -163,14 +166,34 @@ fn log_open(
     });
 }
 
+/// A book laid out by its file opened for drawing in the book's memory, its pages'
+/// ink `ink` as their text lays it out and its pages as saved measured, `measured`.
+fn open_view(
+    r: *Reader,
+    ink: []const ?page_ink_model.Shape,
+    measured: []const ?crop.Measured,
+) !*pdf_view.View {
+    assert(r.data.len > 0);
+    assert(measured.len == 0 or measured.len == ink.len);
+    const a = r.a;
+    const view = try r.alloc.create(pdf_view.View);
+    const pages = &a.regions.pages_budget;
+    const info = a.body.info;
+    view.* = try pdf_view.View.open(r.alloc, r.data, r.password, info, ink, measured, pages);
+    return view;
+}
+
 /// Opens the book in its memory: parses it, finds its pages and the place to open at.
 fn open_book(r: *Reader) !void {
     const a = r.a;
     const entry = r.entry;
     const t0 = now_us();
     r.data = try file.map(entry.path);
-    const parsed = try book_open.parse(a, r.alloc, r.data, r.password);
+    const state_path = try a.state_path(&r.path_buffer, entry.path);
+    const parsed = try book_open.parse(a, r.alloc, r.data, r.password, state_path);
     const book = parsed.book;
+    r.fixed_store = parsed.store;
+    r.page_ink = book.page_ink;
     // Laid out with the book's language's hyphenation, made once for the App and kept
     // for the next book of that language, but the open book's to lay out with
     const book_text: paginate.Text = .{
@@ -178,7 +201,6 @@ fn open_book(r: *Reader) !void {
         .hyphenator = a.languages.hyphenator(a.alloc, parsed.lang),
     };
     const t1 = now_us();
-    const state_path = try a.state_path(&r.path_buffer, entry.path);
     // Files 0.2.0 named by the file name, the library not yet having moved them: not
     // settled, the book's own are never written this opening
     const adopted = state.adopt_by_name(state_path, entry.path);
@@ -214,11 +236,7 @@ fn open_book(r: *Reader) !void {
         .saved = opened.saved,
     };
     if (r.progress) |*p| r.session.progress = p;
-    if (book.fixed_layout) {
-        const view = try r.alloc.create(pdf_view.View);
-        view.* = try pdf_view.View.open(r.alloc, r.data, r.password, a.body.info);
-        r.session.fixed = view;
-    }
+    if (book.fixed_layout) r.session.fixed = try open_view(r, book.page_ink, parsed.measured);
     r.s = &r.session;
     const own_files: note_store.Files = .{
         .state_path = state_path,
@@ -250,6 +268,12 @@ pub const Reader = struct {
     password: []const u8 = "",
     scratch: std.mem.Allocator = undefined, // One action's, emptied after it
     data: []const u8 = &.{}, // The book's file, mapped
+    /// Where what a book laid out by its file was read to hold is saved, and how much
+    /// of it is (reader/fixed_store.zig): null for any other book, or one never saved.
+    fixed_store: ?fixed_store_mod.Store = null,
+    /// A book laid out by its file: its pages' ink as their text lays it out, in the
+    /// book's memory, saved with its text. None for any other book.
+    page_ink: []const ?page_ink_model.Shape = &.{},
     path_buffer: [file.own_path_bytes_max]u8 = undefined,
     progress: ?paginate.Progressive = null, // A first open's layout, laid out in idle moments
     session: sess.Session = undefined,
@@ -321,6 +345,9 @@ pub const Reader = struct {
         assert(r.start < r.s.pages.len);
         try r.s.show(r.start, .jump, null, true);
         r.place_saved = sess.save_progress(&r.read_so_far, r.s, r.s.percent());
+        // A first open's reading saved once the page is up, so it's never waited for;
+        // pages measured later are saved as the book closes
+        if (r.fixed_store) |store| if (store.measured == null) r.save_fixed();
         // Said as it opens, not only as it closes: read on, the reading isn't kept
         if (!r.place_saved) {
             app.show_notice(r.a, "This book's place can't be saved now.");
@@ -563,6 +590,7 @@ pub const Reader = struct {
             };
             r.place_saved = sess.save_progress(&r.read_so_far, r.s, percent);
             sess.save_learned(r.s);
+            r.save_fixed(); // The pages measured since it opened
             // The rest once the library is back (`Leaving`): made now, from the text
             r.leaving = .{
                 .place = if (r.place_saved) r.outside.to_keep(r.s) else null,
@@ -573,6 +601,16 @@ pub const Reader = struct {
         r.release();
         assert(r.a.regions.book.empty());
         return .{ .done = outcome };
+    }
+
+    /// Saves what a book laid out by its file was read to hold, its pages' text, ink
+    /// and measures, when the saved file holds less: none yet, or fewer pages measured.
+    fn save_fixed(r: *Reader) void {
+        const store = if (r.fixed_store) |*s| s else return;
+        const view = r.s.fixed orelse return;
+        assert(r.page_ink.len == r.s.paragraphs.len);
+        assert(view.measured.len == r.s.paragraphs.len);
+        fixed_store_mod.save(store, r.scratch, r.s.paragraphs, r.page_ink, view.measured);
     }
 
     /// Lets go of what the book holds: its file, its pictures and its memory.

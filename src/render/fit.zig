@@ -10,9 +10,7 @@ const Matrix = @import("../pdf/text_state.zig").Matrix;
 pub fn size(p: pdf_document.Page, width: u32, height: u32) struct { w: u32, h: u32 } {
     assert(width > 0);
     assert(height > 0);
-    const turned = p.rotate == 90 or p.rotate == 270;
-    const shown_w = if (turned) p.crop.height() else p.crop.width();
-    const shown_h = if (turned) p.crop.width() else p.crop.height();
+    const shown_w, const shown_h = p.shown_size();
     const w_px: f32 = @floatFromInt(width);
     const h_px: f32 = @floatFromInt(height);
     // A page of no size, or a NaN, takes the whole area
@@ -32,9 +30,7 @@ pub fn into(p: pdf_document.Page, width: u32, height: u32) Matrix {
     assert(height > 0);
     const w = p.crop.width();
     const h = p.crop.height();
-    const turned = p.rotate == 90 or p.rotate == 270;
-    const shown_w = if (turned) h else w;
-    const shown_h = if (turned) w else h;
+    const shown_w, const shown_h = p.shown_size();
     const w_px: f32 = @floatFromInt(width);
     const h_px: f32 = @floatFromInt(height);
     const s = @min(w_px / shown_w, h_px / shown_h);

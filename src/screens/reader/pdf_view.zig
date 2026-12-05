@@ -1,8 +1,10 @@
 //! An open PDF's pages drawn for the reader: the document kept while the book is open,
 //! and each page drawn by the page renderer (src/render/) above the footer, inside the
 //! reading margins under the clock, turned as the page asks. Pages are cropped by the
-//! book's margins (render/crop.zig), each measured once, and drawing is held to the
-//! page's own crop box and the paper round what's shown. What a page takes to draw
+//! book's box (render/crop.zig), found from its text's ink as it opens (or from a few
+//! pages drawn small, for a book without text), each page measured once, and drawing
+//! is held to the page's own crop box, less a running head left off, and the paper
+//! round what's shown. What a page takes to draw
 //! lives in the pages budget, which a book laid out by its file never lays out with,
 //! emptied before each page.
 const std = @import("std");
@@ -15,6 +17,7 @@ const layout_text = @import("../../layout/text.zig");
 const render = @import("../../render/page.zig");
 const fit = @import("../../render/fit.zig");
 const crop = @import("../../render/crop.zig");
+const page_ink = @import("../../model/page_ink.zig");
 const memory = @import("../../base/memory.zig");
 const settings_model = @import("../../model/settings.zig");
 const truetype = @import("../../gfx/truetype.zig");
@@ -24,27 +27,45 @@ const Matrix = render.Matrix;
 
 pub const View = struct {
     doc: pdf_document.Document,
-    /// The face for fonts noface can't draw yet: the reader's own book font.
-    stand_in: ?truetype.Info,
-    /// The book's margins, cropped off every page: measured as its first page is drawn.
-    book: ?crop.Margins = null,
+    /// The fonts every page is measured and drawn in, kept from page to page in the
+    /// book's memory, apart from the pages budget, and let go of with the book. Fonts
+    /// noface can't draw yet are drawn in the reader's own book font.
+    fonts: render.Fonts,
+    /// The book's box, cropped to on every page: found from its text's ink as it opens,
+    /// or, when it has too little text, measured as its first page is drawn.
+    book: ?crop.Book,
     /// Each page as measured, once: null until it is.
     measured: []?crop.Measured,
+    /// The raster every page's shapes are filled in, measured or drawn: made once for
+    /// the whole screen, the most a page is drawn on, and kept while the book is open,
+    /// as it's left empty after each page.
+    raster: render.Raster,
 
     /// The PDF in `data` (the book's mapped file), opened again for drawing into the
-    /// book's memory `alloc`, with `password` when it asked for one.
+    /// book's memory `alloc`, with `password` when it asked for one, its box found from
+    /// `ink`, its pages' ink as their text lays it out (the parse's), in `work`. Its
+    /// pages as `saved` has them measured (reader/fixed_store.zig), copied, are never
+    /// measured again; none saved is none measured.
     pub fn open(
         alloc: std.mem.Allocator,
         data: []const u8,
         password: []const u8,
         stand_in: ?truetype.Info,
+        ink: []const ?page_ink.Shape,
+        saved: []const ?crop.Measured,
+        work: *memory.Budget,
     ) pdf_document.Error!View {
         assert(data.len > 0);
         const doc = try pdf_document.Document.open(alloc, data, password);
         assert(doc.pages.len > 0);
+        assert(ink.len == 0 or ink.len == doc.pages.len); // Read from the same file
+        assert(saved.len == 0 or saved.len == doc.pages.len); // Saved for the same file
         const pages = try alloc.alloc(?crop.Measured, doc.pages.len);
-        @memset(pages, null);
-        return .{ .doc = doc, .stand_in = stand_in, .measured = pages };
+        if (saved.len > 0) @memcpy(pages, saved) else @memset(pages, null);
+        const r = try render.Raster.init(alloc, style.screen_width, style.screen_height);
+        const fonts = try render.Fonts.init(alloc, stand_in);
+        const book = try book_from_text(work, ink);
+        return .{ .doc = doc, .fonts = fonts, .book = book, .measured = pages, .raster = r };
     }
 
     /// Draws page `index` into `page`, in its top `area_height` rows: its words found by
@@ -68,9 +89,10 @@ pub const View = struct {
         v.doc.work = budget.allocator();
         defer v.doc.work = v.doc.alloc; // Never left pointing at memory emptied next time
         const p = v.doc.pages[index];
-        const shown = margins_for(v, budget, index, page.width, area_height).cropped(p);
+        const how = shown_as(v, budget, index, page.width, area_height);
+        const shown = how.margins.cropped(p);
         const device = placed(shown, page.width, area_height);
-        const held = clip(device, p, shown, page.width, area_height);
+        const held = clip(device, how.drawn.cropped(p), shown, page.width, area_height);
         // Paper all round, the footer's band too, as on any book's page
         page.fill_rect(0, 0, page.width, page.height, style.white);
         const work = budget.allocator();
@@ -110,7 +132,8 @@ fn draw_held(
     const corner_x: f32 = @floatFromInt(h.x0);
     const corner_y: f32 = @floatFromInt(h.y0);
     const from_corner: Matrix = .{ .e = -corner_x, .f = -corner_y };
-    render.draw(&v.doc, work, index, target, device.then(from_corner), v.stand_in) catch |err| {
+    const device_held = device.then(from_corner);
+    render.draw(&v.doc, work, index, target, device_held, &v.fonts, &v.raster) catch |err| {
         // A page that can't be drawn whole shows as far as it got: the rest of the
         // book still opens
         const said = "pdf: page {d} not drawn whole: {s}\n";
@@ -118,9 +141,10 @@ fn draw_held(
     };
 }
 
-/// Where page `p`, shown cropped as `shown`, may draw: inside its own crop box, as the
-/// PDF asks, and inside the paper kept round what's shown, held to the `width` by
-/// `height` area above the footer; null when that leaves nothing.
+/// Where page `p` (its crop box less a band left off), shown cropped as `shown`, may
+/// draw: inside its own crop box, as the PDF asks, and inside the paper kept round
+/// what's shown, held to the `width` by `height` area above the footer; null when that
+/// leaves nothing.
 fn clip(
     device: Matrix,
     p: pdf_document.Page,
@@ -169,23 +193,21 @@ fn on_device(device: Matrix, b: pdf_document.Box) [4]f32 {
     return .{ low[0], low[1], high[0], high[1] };
 }
 
-/// The margins page `index` is cropped to, shown within `width` by `height`: the
-/// book's, slid or grown for this page's ink (crop.shown). Measured in `budget`.
-fn margins_for(
+/// How page `index` is shown within `width` by `height`: the book's box, slid or
+/// grown for this page's ink (crop.shown). Measured in `budget`.
+fn shown_as(
     v: *View,
     budget: *memory.Budget,
     index: u32,
     width: u32,
     height: u32,
-) crop.Margins {
+) crop.Shown {
     assert(index < v.doc.pages.len);
     assert(v.measured.len == v.doc.pages.len);
     const book = v.book orelse measure_book(v, budget, width, height);
     v.book = book;
     const page = measure_page(v, budget, index, width, height);
-    // What one measured pixel is of the page: how far ink may pass the box unseen
-    const slack = 1 / @as(f32, @floatFromInt(@min(small(width), small(height))));
-    return crop.shown(book, page, slack);
+    return crop.shown(book, index, page, v.doc.pages[index], area(width, height));
 }
 
 /// Page `index` as measured, once: drawn small in `budget`, emptied after.
@@ -200,40 +222,65 @@ fn measure_page(
     if (v.measured[index]) |m| return m;
     budget.reset(.keep);
     const work = budget.allocator();
-    const m = crop.measure(&v.doc, work, index, small(width), small(height), v.stand_in);
+    const r = &v.raster;
+    const m = crop.measure(&v.doc, work, index, small(width), small(height), &v.fonts, r);
     budget.reset(.keep);
     v.measured[index] = m;
     assert(v.measured[index] != null);
     return m;
 }
 
-/// The book's margins: the median of a few pages' with ink, each measured once. None
-/// cropped when no page measured has ink.
-fn measure_book(v: *View, budget: *memory.Budget, width: u32, height: u32) crop.Margins {
+/// The book's box from `ink`, its pages' ink as their text lays it out, worked out in
+/// `work` and emptied after: null when too few of its pages have text to tell (a scan,
+/// a book of pictures), which are drawn to find it instead.
+fn book_from_text(work: *memory.Budget, ink: []const ?page_ink.Shape) !?crop.Book {
+    assert(work.region.?.kind == .bump);
+    var with_text: u32 = 0;
+    for (ink) |s| with_text += @intFromBool(s != null);
+    assert(with_text <= ink.len);
+    // Most of its pages have text: their column is the book's
+    if (with_text == 0 or with_text * 2 < ink.len) return null;
+    work.reset(.keep);
+    defer work.reset(.keep);
+    return try crop.book_of(work.allocator(), ink);
+}
+
+/// The book's box from a few pages drawn, each side's in turn, each measured once:
+/// none cropped when no page measured has ink.
+fn measure_book(v: *View, budget: *memory.Budget, width: u32, height: u32) crop.Book {
     assert(v.doc.pages.len > 0);
     const pages: u32 = @intCast(v.doc.pages.len);
     const count = @min(pages, crop.samples_max);
-    var sides: [4][crop.samples_max]f32 = undefined;
-    var found: u32 = 0;
+    for (0..count) |k| {
+        _ = measure_page(v, budget, crop.sample_page(@intCast(k), count, pages), width, height);
+    }
+    budget.reset(.keep);
+    defer budget.reset(.keep);
+    const work = budget.allocator();
+    // The pages drawn, by index: those not drawn left out
+    const shapes = work.alloc(?page_ink.Shape, pages) catch return .{};
+    @memset(shapes, null);
     for (0..count) |k| {
         const index = crop.sample_page(@intCast(k), count, pages);
-        const m = switch (measure_page(v, budget, index, width, height)) {
-            .ink => |m| m,
-            .blank, .failed => continue,
-        };
-        sides[0][found] = m.left;
-        sides[1][found] = m.bottom;
-        sides[2][found] = m.right;
-        sides[3][found] = m.top;
-        found += 1;
+        switch (v.measured[index].?) {
+            .ink => |s| shapes[index] = s,
+            .blank, .failed => {},
+        }
     }
-    assert(found <= count);
-    if (found == 0) return .{};
+    return crop.book_of(work, shapes) catch .{}; // Nothing cropped, as with no ink
+}
+
+/// The area a page is fitted in within `width` by `height` (`placed`), and the paper
+/// kept round it, as crop.shown takes them.
+fn area(width: u32, height: u32) crop.Area {
+    const side = paper_side();
+    const top: u32 = style.reading.top;
+    assert(width > 2 * side);
+    assert(height > top + side);
     return .{
-        .left = crop.median(sides[0][0..found]),
-        .bottom = crop.median(sides[1][0..found]),
-        .right = crop.median(sides[2][0..found]),
-        .top = crop.median(sides[3][0..found]),
+        .width = @floatFromInt(width - 2 * side),
+        .height = @floatFromInt(height - top - side),
+        .side = @floatFromInt(side),
     };
 }
 

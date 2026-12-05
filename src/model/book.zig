@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
+const page_ink = @import("page_ink.zig");
 
 /// A byte range of a paragraph that links to another paragraph.
 /// `inside`: the target is an anchor partway into its paragraph (a page marker, say),
@@ -312,7 +313,28 @@ pub const Book = struct {
     /// Its pages laid out by the file itself (a PDF): a paragraph a page, its text, the
     /// page drawn as the file draws it rather than set by noface's layout.
     fixed_layout: bool = false,
+    /// A fixed layout's pages' ink, as their text lays it out, by page (null for one
+    /// with no text): what the reader crops its margins by. None for any other book.
+    page_ink: []const ?page_ink.Shape = &.{},
 };
+
+/// A book laid out by its file (a PDF): a paragraph a page, `paragraphs` holding each
+/// page's text, each starting its page and numbered for highlights and bookmarks as
+/// any book's, and `ink`, where each page's text lays out its ink. Made so by the
+/// format's parse and by what was saved of it, alike.
+pub fn fixed(paragraphs: []Paragraph, ink: []const ?page_ink.Shape) Book {
+    assert(paragraphs.len > 0); // A PDF has a page at least
+    assert(ink.len == paragraphs.len);
+    for (paragraphs) |*p| p.page_start = true;
+    number_positions(paragraphs);
+    return .{
+        .paragraphs = paragraphs,
+        .sections = @intCast(paragraphs.len),
+        .missing_refs = 0,
+        .fixed_layout = true,
+        .page_ink = ink,
+    };
+}
 
 /// Some books style every paragraph bold, so the reader's Bold switch could never
 /// make them regular. When most text paragraphs are bold, bold is that book's normal

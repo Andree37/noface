@@ -131,6 +131,38 @@ fn read_start(path: [*:0]const u8, buf: []u8) ReadError!struct { text: []const u
     return .{ .text = buf[0..n], .longer = longer };
 }
 
+/// Why a whole file wasn't read: as `ReadError`, or no room for it in the memory given.
+pub const WholeError = ReadError || error{OutOfMemory};
+
+/// A file of noface's own read whole, with read() into `alloc`, never mapped: a file
+/// renamed over on the user drive while mapped faults the program on its next read of
+/// the mapping, where a copy read in stays whole. Sized by its length as it's opened;
+/// an empty file reads as none.
+pub fn read_whole(alloc: std.mem.Allocator, path: [*:0]const u8) WholeError![]u8 {
+    assert(path[0] != 0);
+    const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (failed(rc)) return if (os.not_found(rc)) error.NotFound else error.CantRead;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd); // Ignored: only read: nothing is lost if closing fails
+    var end: linux.off_t = 0;
+    if (failed(linux.llseek(fd, 0, &end, linux.SEEK.END))) return error.CantRead;
+    // A file of noface's own is far below 4 GB: one larger can't be held whole here
+    const size = std.math.cast(u32, end) orelse return error.OutOfMemory;
+    if (size == 0) return error.NotFound;
+    const out = try alloc.alloc(u8, size);
+    errdefer alloc.free(out);
+    var done: u32 = 0;
+    // Each read moves at least a byte, or the file was cut short under it
+    while (done < size) {
+        const n = linux.pread(fd, out[done..].ptr, size - done, done);
+        if (failed(n) or n == 0) return error.CantRead;
+        done += @intCast(n);
+    }
+    assert(done == size);
+    assert(out.len == size);
+    return out;
+}
+
 /// One of the reader's own files that noface reads and writes back whole: a book's
 /// place, the settings, the reading speed. Missing, it's a new one. There but unreadable,
 /// what it holds is unknown: written over, it would be lost for good, so it never is.
@@ -437,6 +469,23 @@ test "only a file that isn't there, or is empty, maps as nothing in it" {
     try std.testing.expect(!failed(linux.symlink(path, path)));
     defer _ = linux.unlink(path);
     try std.testing.expectError(error.OpenFailed, map(path));
+}
+
+test "a whole file is read back as written; a missing or empty one reads as none" {
+    var buffer: [64]u8 = undefined;
+    const path = try test_path(&buffer, "", "whole");
+    const alloc = std.testing.allocator;
+    try std.testing.expectError(error.NotFound, read_whole(alloc, path));
+    try std.testing.expect(write_parts(path, &.{ "two ", "parts" }));
+    defer _ = linux.unlink(path); // Ignored: only /tmp is left fuller
+    const back = try read_whole(alloc, path);
+    defer alloc.free(back);
+    try std.testing.expectEqualStrings("two parts", back);
+    try std.testing.expect(!failed(linux.unlink(path)));
+    const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o644);
+    try std.testing.expect(!failed(rc));
+    try std.testing.expect(!failed(linux.close(@intCast(rc))));
+    try std.testing.expectError(error.NotFound, read_whole(alloc, path));
 }
 
 test "a save that can't be written leaves the old file as it was" {

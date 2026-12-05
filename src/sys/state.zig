@@ -171,6 +171,8 @@ fn md5_key(text: []const u8, ending: []const u8) u64 {
 pub const Kind = enum {
     pages,
     cover,
+    /// What a book laid out by its file (a PDF) was read to hold (reader/fixed_store.zig).
+    fixed,
     notes,
     state,
 
@@ -179,6 +181,7 @@ pub const Kind = enum {
         const word = switch (k) {
             .pages => "pages",
             .cover => "cover",
+            .fixed => "fixed",
             .notes => "notes",
             .state => "state",
         };
@@ -192,7 +195,7 @@ pub const Kind = enum {
     /// adopted or copied to another book, only removed.
     pub fn remade(k: Kind) bool {
         return switch (k) {
-            .pages, .cover => true,
+            .pages, .cover, .fixed => true,
             .notes, .state => false,
         };
     }
@@ -257,7 +260,8 @@ pub fn outside_newer(outside_last: u64, noface_last: u64) bool {
 }
 
 /// Another file about the same book, beside its state file: "<dir>/<kind>-<book>" for
-/// "<dir>/state-<book>". Used for saved page breaks, covers and local notes.
+/// "<dir>/state-<book>". Used for saved page breaks, covers, what a PDF was read to hold
+/// and local notes.
 pub fn sibling(buf: []u8, state_path: []const u8, kind: Kind) ![:0]u8 {
     const dir = std.fs.path.dirname(state_path) orelse ".";
     const name = std.fs.path.basename(state_path);
@@ -425,6 +429,7 @@ test "a book's files keep the names they have on the drive" {
     const want = [_][]const u8{
         "/d/pages-0bee89b07a248e27",
         "/d/cover-0bee89b07a248e27",
+        "/d/fixed-0bee89b07a248e27",
         "/d/notes-0bee89b07a248e27",
         "/d/state-0bee89b07a248e27",
     };

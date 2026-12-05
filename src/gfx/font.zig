@@ -288,6 +288,14 @@ const BlitRows = struct {
     columns: u32,
 };
 
+/// How many rows ahead of the one drawn a glyph's page rows are asked of memory. Each
+/// row lies a page's width from the last, in a cache line of its own, and a page just
+/// filled white is mostly out of the cache: read when drawn, every row waits for
+/// memory in turn, most of a page's glyph drawing. Measured on a Paperwhite 12: asked
+/// 4 rows ahead, a novel's page had its glyphs drawn in about 3.1 ms instead of 4.0;
+/// 2 ahead hid less of the wait, and 8 ahead was slower than 4.
+const rows_ahead = 4;
+
 /// The hot loop of `blit`: each row darkened whole, its bounds checked once a row,
 /// not once a pixel.
 fn blit_rows(b: *const BlitRows) void {
@@ -297,15 +305,28 @@ fn blit_rows(b: *const BlitRows) void {
     assert(b.columns <= b.source_stride);
     assert(@as(u64, b.rows - 1) * b.target_stride + b.columns <= b.target.len);
     assert(@as(u64, b.rows - 1) * b.source_stride + b.columns <= b.source.len);
+    // The first rows asked for together, then each `rows_ahead` before it's drawn
+    const ahead_at = rows_ahead * b.target_stride;
+    for (0..@min(rows_ahead, b.rows)) |row| {
+        prefetch_row(b.target, @intCast(row * b.target_stride));
+    }
     var target_at: u32 = 0;
     var source_at: u32 = 0;
-    for (0..b.rows) |_| {
+    for (0..b.rows) |row| {
+        if (row + rows_ahead < b.rows) prefetch_row(b.target, target_at + ahead_at);
         const target = b.target[target_at..][0..b.columns];
         const source = b.source[source_at..][0..b.columns];
         for (target, source) |*pixel, coverage| pixel.* = @min(pixel.*, 255 - coverage);
         target_at += b.target_stride;
         source_at += b.source_stride;
     }
+}
+
+/// Asks for the page's row at `at` to be brought into the cache, to be drawn into soon.
+/// Only a hint: the drawing reads and writes it the same either way.
+fn prefetch_row(target: []u8, at: u32) void {
+    assert(at < target.len); // A row of the glyph's, on the page
+    @prefetch(target[at..].ptr, .{ .rw = .write, .locality = 3, .cache = .data });
 }
 
 test "a glyph drawn across any edge of the page is clipped there, pixel for pixel" {

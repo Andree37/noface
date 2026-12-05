@@ -157,6 +157,7 @@ pub fn build(b: *std.Build) void {
     build_app(b, &host, target, fast);
     const check = build_checks(b);
     const tools = build_tools(b, target);
+    tools.dependOn(build_pdf_bench(b, target));
     const host_tools = build_host_tools(b, &host);
     build_package(b, &host);
     const scenarios = build_scenarios(b, target);
@@ -611,6 +612,47 @@ fn build_tools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step 
         tools_step.dependOn(&b.addInstallArtifact(tool, .{}).step);
     }
     return tools_step;
+}
+
+/// `zig build pdf-bench`: tools/pdf_bench.zig, which times each stage of opening and
+/// reading a PDF, built fast for this computer (zig-out/bin/pdf_bench_host) and for
+/// the device (zig-out/bin/pdf_bench), and for the device with the app's own safety
+/// checks (zig-out/bin/pdf_bench_safe), each laid out as the app is.
+fn build_pdf_bench(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step {
+    assert(target.result.cpu.arch == .arm); // For the device, like the app
+    const step = b.step("pdf-bench", "Build the PDF benchmark for this computer and the device");
+    const builds = [_]struct {
+        name: []const u8,
+        target: std.Build.ResolvedTarget,
+        optimize: std.builtin.OptimizeMode,
+    }{
+        .{ .name = "pdf_bench_host", .target = b.graph.host, .optimize = .ReleaseFast },
+        .{ .name = "pdf_bench", .target = target, .optimize = .ReleaseFast },
+        // As the app is built unless asked to be fast: its safety checks' cost seen
+        .{ .name = "pdf_bench_safe", .target = target, .optimize = .ReleaseSafe },
+    };
+    for (builds) |made| {
+        const core = b.createModule(.{
+            .root_source_file = b.path("src/core.zig"),
+            .target = made.target,
+            .optimize = made.optimize,
+            .link_libc = true,
+        });
+        src_imports(b, core, layout_model);
+        const exe = b.addExecutable(.{
+            .name = made.name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/pdf_bench.zig"),
+                .target = made.target,
+                .optimize = made.optimize,
+                .link_libc = true,
+                .imports = &.{.{ .name = "core", .module = core }},
+            }),
+        });
+        step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+    assert(step.dependencies.items.len == builds.len);
+    return step;
 }
 
 /// Scenario tests: the real app played by script on a screen in memory.

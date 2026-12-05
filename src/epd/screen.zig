@@ -65,9 +65,11 @@ pub const Apart = struct {
     }
 };
 
-/// The waiter's stack: it makes one call to the driver, and this is the least either of
-/// the standard library's ways of starting a thread gives.
-const waiter_stack_bytes = 64 * 1024;
+/// The waiter's stack: the standard library's own size. It makes one call to the driver,
+/// but a C library's threads also hold its thread-local storage on the stack, and refuse
+/// a stack smaller than that and its own least (glibc refused 64 KiB in a test binary);
+/// the size is only reserved, the waiter touching a few pages of it.
+const waiter_stack_bytes = std.Thread.SpawnConfig.default_stack_size;
 
 /// The screen, its refreshes sent by panel driver `P`.
 pub fn Screen(comptime P: type) type {

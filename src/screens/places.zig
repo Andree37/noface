@@ -147,6 +147,8 @@ pub const all = places: {
         const name = std.fmt.comptimePrint("goto.row.{d}", .{r});
         list = list ++ .{Place{ .name = name, .point = goto.place(.{ .row = r }) }};
     }
+    const cancel_point = search_sheet.place_cancel();
+    list = list ++ .{Place{ .name = "library.search.cancel", .point = cancel_point }};
     // The books the library's search lists as it's typed into
     for (0..search_sheet.max_rows) |r| {
         const name = std.fmt.comptimePrint("library.found.{d}", .{r});

@@ -124,6 +124,14 @@ pub fn place_hidden() style.Point {
     return point;
 }
 
+/// The middle of the Cancel button's taps.
+pub fn place_cancel() style.Point {
+    const y: i32 = @intCast(bar_top + bar_height / 2);
+    const point: style.Point = .{ .x = field_right + cancel_width / 2, .y = y };
+    assert(hit(top, point.x, point.y, 0, true) == .cancel);
+    return point;
+}
+
 /// The middle of row `row`'s taps, on a sheet with that many rows or more.
 pub fn place_row(row: u32) style.Point {
     assert(row < max_rows);

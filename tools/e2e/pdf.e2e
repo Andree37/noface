@@ -46,3 +46,18 @@ shot pdf-highlighted
 tap page.middle
 drawn 300
 still
+
+# Home, and opened again: its pages read as saved, drawn through the document opened once
+tap page.top
+drawn 300
+still
+tap toolbar.home
+log screen: Reader done
+drawn 300
+still
+wait 1000
+tap library.hero
+log open: pages read as saved
+drawn 3000
+still
+shot pdf-again

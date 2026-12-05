@@ -10,6 +10,7 @@ const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_state = @import("../pdf/text_state.zig");
 const text_draw = @import("text_draw.zig");
+const letters = @import("letters.zig");
 const Page = @import("../gfx/page.zig").Page;
 const raster = @import("raster.zig");
 const path_mod = @import("path.zig");
@@ -111,6 +112,44 @@ pub const Painter = struct {
         };
         pt.r.finish(.nonzero, &sink);
         assert(pt.r.top == pt.r.height);
+        assert(gray <= gs.fill);
+    }
+
+    /// Paints a letter's coverage, drawn once and kept (letters.zig), as `paint_glyph`
+    /// paints one just traced: through the same sink, its top left corner at `x`, `y`.
+    /// What falls off the page is left off, as the raster leaves it.
+    pub fn paint_letter(pt: *Painter, gs: *const State, c: letters.Coverage, x: i32, y: i32) void {
+        assert(c.bytes.len == c.width * c.height);
+        const gray = text_gray(gs.fill);
+        var sink: Sink = .{
+            .page = pt.page,
+            .gray = gray,
+            .alpha = gs.fill_alpha,
+            .clip = gs.clip,
+            .text = true,
+        };
+        const page_w: i64 = pt.page.width;
+        const page_h: i64 = pt.page.height;
+        // The letter's columns and rows on the page, as offsets into it
+        const col_from: u32 = @intCast(std.math.clamp(-@as(i64, x), 0, c.width));
+        const col_to: u32 = @intCast(std.math.clamp(page_w - x, col_from, c.width));
+        const row_from: u32 = @intCast(std.math.clamp(-@as(i64, y), 0, c.height));
+        const row_to: u32 = @intCast(std.math.clamp(page_h - y, row_from, c.height));
+        for (row_from..row_to) |row| {
+            const line = c.bytes[row * c.width ..][0..c.width];
+            const on_y: u32 = @intCast(y + @as(i32, @intCast(row)));
+            var col = col_from;
+            while (col < col_to) {
+                var to = col + 1;
+                while (to < col_to and line[to] == line[col]) to += 1;
+                if (line[col] > 0) {
+                    const covered = @as(f32, @floatFromInt(line[col])) / letters.coverage_full;
+                    const on_x: u32 = @intCast(x + @as(i32, @intCast(col)));
+                    sink.run(on_x, on_x + (to - col), on_y, covered);
+                }
+                col = to;
+            }
+        }
         assert(gray <= gs.fill);
     }
 

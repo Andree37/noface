@@ -16,6 +16,7 @@ const Page = @import("../gfx/page.zig").Page;
 const glyphs = @import("glyphs.zig");
 const page_mod = @import("page.zig");
 const raster = @import("raster.zig");
+const letters_mod = @import("letters.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
@@ -42,9 +43,10 @@ pub const Font = struct {
 };
 
 /// The fonts a document's pages are drawn in, each read once and kept, with its glyphs'
-/// outlines, from page to page in memory of their own, outside any page's: a book sets
-/// the same few fonts on every page. Made for one document, whose object numbers name
-/// them, and let go of with the memory it's made in when that closes.
+/// outlines and its letters as drawn, from page to page in memory of their own, outside
+/// any page's: a book sets the same few fonts on every page. Made for one document,
+/// whose object numbers name them, and let go of with the memory it's made in when
+/// that closes.
 pub const Fonts = struct {
     /// Fonts read in a page's memory and copied here, up to `kept_bytes`.
     kept: std.heap.FixedBufferAllocator,
@@ -54,23 +56,33 @@ pub const Fonts = struct {
     fonts_from: u32,
     /// The face drawn for fonts with no program noface draws.
     stand_in: ?truetype.Info,
+    /// The letters drawn in the fonts kept, by the fonts' addresses: let go of with
+    /// them.
+    letters: letters_mod.Letters,
     /// The kept memory ran out, or the table filled: what this page reads since is in
     /// its own memory, so all is let go of before the next page.
     full: bool = false,
 
     /// Fonts kept in `kept_bytes` taken from `alloc`, which lasts as long as they're used.
+    /// Their letters in `letters_mod.letters_bytes` more.
     pub fn init(alloc: std.mem.Allocator, stand_in: ?truetype.Info) error{OutOfMemory}!Fonts {
-        return init_in(try alloc.alloc(u8, kept_bytes), stand_in);
+        return init_in(try alloc.alloc(u8, kept_bytes), try .init(alloc), stand_in);
     }
 
-    /// Fonts kept in `memory`, which must hold their table.
-    fn init_in(memory: []u8, stand_in: ?truetype.Info) error{OutOfMemory}!Fonts {
+    /// Fonts kept in `memory`, which must hold their table, and their letters in
+    /// `letters`.
+    fn init_in(
+        memory: []u8,
+        letters: letters_mod.Letters,
+        stand_in: ?truetype.Info,
+    ) error{OutOfMemory}!Fonts {
         assert(memory.len <= kept_bytes);
         var fonts: Fonts = .{
             .kept = .init(memory),
             .map = .empty,
             .fonts_from = 0,
             .stand_in = stand_in,
+            .letters = letters,
         };
         try fonts.map.ensureTotalCapacity(fonts.kept.allocator(), kept_fonts_max);
         fonts.fonts_from = @intCast(fonts.kept.end_index);
@@ -86,6 +98,8 @@ pub const Fonts = struct {
         if (!fonts.full) return;
         fonts.map.clearRetainingCapacity();
         fonts.kept.end_index = fonts.fonts_from;
+        // Named by the fonts' addresses, which the next fonts read may take
+        fonts.letters.empty();
         fonts.full = false;
         assert(fonts.map.count() == 0);
     }
@@ -223,19 +237,117 @@ const Drawer = struct {
         assert(mode <= 7);
         const g = font.program.glyph(placed.glyph.code, &font.text);
         if (g == 0) return; // `.notdef`, or a glyph the font hasn't: nothing drawn
-        const outline = try d.pt.fonts.outline(font, d.pt.doc.work, g);
-        if (outline.len == 0) return;
         assert(font.program.em > 0); // As `glyphs.Program.of` makes it
-        // Each glyph's path is cleared once filled, so the next starts empty
-        assert(d.pt.glyph_path.points.items.len == 0);
         const em = 1 / font.program.em;
         const m = (Matrix{ .a = em, .d = em }).then(placed.trm);
+        // Upright, as body text is: drawn once at its size and quarter-pixel place
+        if (m.b == 0 and m.c == 0) {
+            if (try d.letter(font, g, m)) return;
+        }
+        const outline = try d.pt.fonts.outline(font, d.pt.doc.work, g);
+        if (outline.len == 0) return;
+        try d.fill(outline, m);
+        d.pt.paint_glyph(d.gs);
+    }
+
+    /// Fills the raster with `outline` traced through `m`, and leaves the path empty.
+    fn fill(d: *Drawer, outline: []const Vertex, m: Matrix) error{OutOfMemory}!void {
+        // Each glyph's path is cleared once filled, so the next starts empty
+        assert(d.pt.glyph_path.points.items.len == 0);
         try trace(d.pt, outline, m);
         d.pt.glyph_path.fill(d.pt.r);
-        d.pt.paint_glyph(d.gs);
         d.pt.glyph_path.clear();
+        assert(d.pt.glyph_path.points.items.len == 0);
+    }
+
+    /// Glyph `g` set by `m` painted from its letter, drawn the first time it's set at
+    /// its size and quarter-pixel place: false for one too large to keep or too far
+    /// off the page, traced and filled where it's set instead. A font read in the
+    /// page's memory has its letters drawn in the letters' scratch, never kept, as its
+    /// address may be another font's next page; they're drawn the same either way.
+    fn letter(d: *Drawer, font: *Font, g: u32, m: Matrix) error{OutOfMemory}!bool {
+        assert(m.b == 0);
+        assert(m.c == 0);
+        const place = letters_mod.Place.of(m) orelse return false;
+        const letters = &d.pt.fonts.letters;
+        const key = place.key(font, g, m);
+        if (font.kept) {
+            if (letters.get(key)) |c| {
+                d.pt.paint_letter(d.gs, c, place.x + c.x, place.y + c.y);
+                return true;
+            }
+        }
+        const outline = try d.pt.fonts.outline(font, d.pt.doc.work, g);
+        const snapped = place.snapped(m);
+        const box = box_of(outline, snapped);
+        const width: u32 = @intCast(box[2] - box[0]);
+        const height: u32 = @intCast(box[3] - box[1]);
+        const r = d.pt.r;
+        if (@as(u64, width) * height > letters_mod.letter_bytes_max) return false;
+        if (width > r.width or height > r.height) return false; // A page smaller than it
+        const bytes = if (font.kept)
+            letters.keep(key, width, height, box[0], box[1])
+        else
+            letters.scratch[0 .. width * height];
+        @memset(bytes, 0);
+        // Drawn with its top left corner at the raster's, where its whole box fits
+        const moved: Matrix = .{
+            .e = -@as(f32, @floatFromInt(box[0])),
+            .f = -@as(f32, @floatFromInt(box[1])),
+        };
+        try d.fill(outline, snapped.then(moved));
+        var capture: letters_mod.Capture = .{ .bytes = bytes, .width = width };
+        r.finish(.nonzero, &capture);
+        const c: letters_mod.Coverage = .{
+            .bytes = bytes,
+            .width = width,
+            .height = height,
+            .x = box[0],
+            .y = box[1],
+        };
+        d.pt.paint_letter(d.gs, c, place.x + c.x, place.y + c.y);
+        return true;
     }
 };
+
+/// The whole pixels `outline` through `m` may touch, its control points' too, as the
+/// least and one past the most x and y; none for no outline. Bounded, as a letter
+/// placed within `letters_mod.reach` of the origin and no larger than a page is.
+fn box_of(outline: []const Vertex, m: Matrix) [4]i32 {
+    if (outline.len == 0) return @splat(0);
+    const inf = std.math.inf(f32);
+    var box = [4]f32{ inf, inf, -inf, -inf };
+    for (outline) |v| {
+        const points = [_]raster.Point{
+            at(m, v.x, v.y), at(m, v.cx, v.cy), at(m, v.cx1, v.cy1),
+        };
+        const used: u32 = switch (v.kind) {
+            .move, .line => 1,
+            .curve => 2,
+            .cubic => 3,
+        };
+        for (points[0..used]) |p| {
+            box = .{
+                @min(box[0], p.x), @min(box[1], p.y),
+                @max(box[2], p.x), @max(box[3], p.y),
+            };
+        }
+    }
+    const limit = letters_mod.reach * 2;
+    const clamped = [4]f32{
+        std.math.clamp(@floor(box[0]), -limit, limit),
+        std.math.clamp(@floor(box[1]), -limit, limit),
+        std.math.clamp(@ceil(box[2]), -limit, limit),
+        std.math.clamp(@ceil(box[3]), -limit, limit),
+    };
+    var whole: [4]i32 = undefined;
+    for (&whole, clamped) |*w, v| w.* = @intFromFloat(v);
+    whole[2] = @max(whole[2], whole[0]);
+    whole[3] = @max(whole[3], whole[1]);
+    assert(whole[0] <= whole[2]);
+    assert(whole[1] <= whole[3]);
+    return whole;
+}
 
 /// A glyph's outline as a path through `m`, its quadratic curves made cubic.
 fn trace(pt: *page_mod.Painter, outline: []const Vertex, m: Matrix) error{OutOfMemory}!void {
@@ -362,7 +474,7 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     try std.testing.expectEqual(kept, roomy.used()); // Nothing read again
     // Room for the table alone: each page reads the font in its own memory, the same
     const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64)); // And alignment
-    var cramped = try Fonts.init_in(table_only, null);
+    var cramped = try Fonts.init_in(table_only, try .init(alloc), null);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
     try std.testing.expect(cramped.full);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));

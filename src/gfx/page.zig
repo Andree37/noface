@@ -30,6 +30,10 @@ const threshold_gray = 0x80;
 /// The shortest a stroke is taken to be: a zero-length one is a dot, never a division
 /// by zero.
 const stroke_length_min = 0.01;
+/// What a pill's whole fill into its rounded ends stops short of where whole coverage
+/// ends, in pixels: far more than rounding moves a square root, so a pixel filled whole
+/// is one the square root has as whole too.
+const solid_spare = 1;
 
 comptime {
     assert(dim_floor + 0xff / dim_share <= 0xff); // White dimmed is still a gray
@@ -107,16 +111,30 @@ pub const Page = struct {
             if (@abs(ey) >= radius + 0.5) continue;
             const row = @as(u32, @intCast(y)) * p.stride;
             const mid_cover = std.math.clamp(radius + 0.5 - @abs(ey), 0, 1);
+            // A row whose straight part is covered whole is covered whole into both
+            // rounded ends too, as far as their pixels' centres lie a pixel inside where
+            // the edge starts to blend: one fill, and only the pixels past it need a
+            // square root. A pixel short of that edge, they're covered whole with room
+            // to spare for rounding, so they're drawn just as the square root has them.
+            var solid_lo: i32 = 1;
+            var solid_hi: i32 = 0; // None, unless the straight part is covered whole
+            if (mid_cover >= 1) {
+                const reach = solid_reach(radius, ey);
+                solid_lo = @intFromFloat(@ceil(x0 - reach - 0.5));
+                solid_hi = @intFromFloat(@floor(x1 + reach - 0.5));
+                assert(solid_lo <= mid_lo);
+                assert(mid_hi <= solid_hi);
+            }
             var x: i32 = @max(left, 0);
             while (x <= right and x < p.width) : (x += 1) {
+                if (x >= solid_lo and x <= solid_hi) {
+                    const end = @min(solid_hi, @as(i32, @intCast(p.width)) - 1);
+                    const from = row + @as(u32, @intCast(x));
+                    @memset(p.buf[from .. row + @as(u32, @intCast(end)) + 1], value);
+                    x = end;
+                    continue;
+                }
                 if (x >= mid_lo and x <= mid_hi) {
-                    if (mid_cover >= 1) {
-                        const end = @min(mid_hi, @as(i32, @intCast(p.width)) - 1);
-                        const from = row + @as(u32, @intCast(x));
-                        @memset(p.buf[from .. row + @as(u32, @intCast(end)) + 1], value);
-                        x = end;
-                        continue;
-                    }
                     blend_at(p, row + @as(u32, @intCast(x)), v, mid_cover);
                     continue;
                 }
@@ -127,6 +145,20 @@ pub const Page = struct {
                 blend_at(p, row + @as(u32, @intCast(x)), v, coverage);
             }
         }
+    }
+
+    /// How far past a pill's straight part, on the row `ey` from its middle, pixel
+    /// centres are covered whole with a pixel to spare: a pixel short of where the
+    /// rounded end's coverage drops below whole (`radius` less half a pixel out). None
+    /// (0) on a row that has no such pixel past the straight part.
+    fn solid_reach(radius: f32, ey: f32) f32 {
+        assert(radius > 0);
+        const inner = radius - 0.5; // Out to here, a pixel's centre is covered whole
+        const across = inner * inner - ey * ey;
+        if (across <= 0) return 0;
+        const reach = @max(@sqrt(across) - solid_spare, 0);
+        assert(reach < radius);
+        return reach;
     }
 
     fn blend_at(p: Page, at: u32, v: f32, coverage: f32) void {
@@ -510,20 +542,21 @@ test "the fast pill draws exactly what the plain one did" {
     }.draw;
     var prng = std.Random.DefaultPrng.init(7);
     const rand = prng.random();
-    var a: [64 * 48]u8 = undefined;
-    var b: [64 * 48]u8 = undefined;
+    // Wide enough for a button's ends, whose middles are filled whole
+    var a: [128 * 112]u8 = undefined;
+    var b: [128 * 112]u8 = undefined;
     for (0..400) |_| {
         for (&a, &b) |*pa, *pb| {
             const g = rand.int(u8);
             pa.* = g;
             pb.* = g;
         }
-        const pa = Page{ .buf = &a, .width = 60, .height = 48, .stride = 64 };
-        const pb = Page{ .buf = &b, .width = 60, .height = 48, .stride = 64 };
-        const x0 = rand.float(f32) * 80 - 10;
-        const x1 = x0 + rand.float(f32) * 40;
-        const cy = rand.float(f32) * 60 - 6;
-        const r = rand.float(f32) * 20 + 0.5;
+        const pa = Page{ .buf = &a, .width = 120, .height = 112, .stride = 128 };
+        const pb = Page{ .buf = &b, .width = 120, .height = 112, .stride = 128 };
+        const x0 = rand.float(f32) * 160 - 20;
+        const x1 = x0 + rand.float(f32) * 80;
+        const cy = rand.float(f32) * 140 - 14;
+        const r = rand.float(f32) * 50 + 0.5;
         const value = rand.int(u8);
         pa.pill(x0, x1, cy, r, value);
         pill_reference(pb, x0, x1, cy, r, value);

@@ -51,6 +51,13 @@ comptime {
 /// How the reader got to a page (back_button.zig).
 pub const Move = back_button.Move;
 
+/// Page breaks laid out and not yet saved: the key they're saved under, the settings'
+/// they were laid out with, and the breaks, in the memory they were laid out in.
+pub const Unsaved = struct {
+    key: u64,
+    pages: []const book_model.Pos,
+};
+
 pub const Session = struct {
     app: *app.App,
     paragraphs: []const book_model.Paragraph,
@@ -72,13 +79,18 @@ pub const Session = struct {
     /// it, so anything else kept with the place is kept too, and it's never read again.
     saved: state.State,
     book_bytes: u64 = 0, // The book file's size, part of the saved breaks' key
+    /// Page breaks laid out while the book is open and not yet saved, kept until the
+    /// reader stops (`save_pages`), so the write and its fsync never come between taps.
+    unsaved: ?Unsaved = null,
     // A first open still being laid out: pages count from the reader's place until done
     progress: ?*paginate.Progressive = null,
     chapters: []const book_model.Chapter = &.{},
     /// A book laid out by its file (a PDF): its pages drawn by the page renderer, a
     /// paragraph each, never laid out by noface.
     fixed: ?*pdf_view.View = null,
-    words: Words = .{}, // Counted as the book opens, for time left and the speed
+    /// Counted as the book is first opened or read back with its saved pages, for time
+    /// left and the speed.
+    words: Words = .{},
     /// The book's own reading speed, as saved with its place (book_open.zig
     /// `read_notes`), and learned as it's read.
     book_speed: stats.BookSpeed = .{},
@@ -133,9 +145,11 @@ pub const Session = struct {
         s.progress = null;
         assert(s.current < s.pages.len);
         const pages_key = page_store.key(s.app, s.book_bytes, s.book_text());
-        // Saved as the book falls, without the break forced at the place for this open
+        // Saved as the book falls, without the break forced at the place for this open,
+        // once the reader stops; a settings change saved those before it
+        assert(s.unsaved == null);
         const saved = try p.unforced(s.app, whole.pages, whole.before);
-        page_store.save(p.alloc, s.pages_path, pages_key, saved);
+        s.unsaved = .{ .key = pages_key, .pages = saved };
         std.debug.print(
             "laid out in the background: {d} pages, {d} before the reader's place\n",
             .{ s.pages.len, whole.before },
@@ -143,6 +157,21 @@ pub const Session = struct {
         s.app.display.forget_pages(); // Indexes moved, so pages drawn so far are stale
         _ = try s.ensure(s.current, s.current);
         return true;
+    }
+
+    /// Saves the page breaks laid out since the book opened or last saved them, if
+    /// any, encoded in `alloc`. Called where the reader stops (locking, closing) and
+    /// before the memory they're in is emptied (a settings change). Lost to a crash
+    /// before that, the book is only laid out again in the background when next opened.
+    pub fn save_pages(s: *Session, alloc: std.mem.Allocator) void {
+        const unsaved = s.unsaved orelse return;
+        assert(unsaved.pages.len > 0);
+        assert(std.meta.eql(unsaved.pages[0], book_model.Pos{})); // From the book's start
+        // Counted as the book opened, whichever pages are saved
+        assert(s.words.before.len == s.paragraphs.len + 1);
+        const stored: page_store.Stored = .{ .pages = unsaved.pages, .words = s.words };
+        page_store.save(alloc, s.pages_path, unsaved.key, stored);
+        s.unsaved = null;
     }
 
     /// Puts the page number on the page on screen once it's known: only the footer
@@ -828,11 +857,13 @@ pub fn relayout(a: *app.App, s: *Session) !void {
     s.pages = &pages_fallback;
     s.current = 0;
     s.not_fresh(); // The page now shown starts where the old one did, partway read
+    // Breaks laid out for the settings before may be in the pages region: saved first
+    s.save_pages(a.regions.pages_budget.allocator());
     a.regions.pages_budget.reset(.keep);
     const alloc = a.regions.pages_budget.allocator();
     const stored = page_store.load(alloc, s.pages_path, pages_key, s.paragraphs);
-    if (stored) |pages| {
-        s.pages = pages;
+    if (stored) |saved| {
+        s.pages = saved.pages; // Its words the same as those counted as the book opened
         s.current = book_model.page_containing(s.pages, s.anchor.para, s.anchor.byte);
     } else {
         // The reader's page at once, laid out from its first word with the new

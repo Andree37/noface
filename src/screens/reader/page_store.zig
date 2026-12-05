@@ -1,4 +1,5 @@
-//! Page breaks saved per book, so opening a book doesn't lay out every page again.
+//! Page breaks saved per book, so opening a book doesn't lay out every page again, and
+//! with them the book's words counted (words.zig), so they aren't counted again either.
 //!
 //! Breaks depend on the book, the reader's settings, the screen, and the code that
 //! sets text. All of that goes into a key; a saved file with another key is ignored
@@ -16,6 +17,7 @@ const state = @import("../../sys/state.zig");
 const app = @import("../../app.zig");
 const paginate = @import("paginate.zig");
 const hyphen = @import("../../layout/hyphen.zig");
+const Words = @import("words.zig").Words;
 
 const magic = "NFPG";
 
@@ -35,7 +37,9 @@ const magic = "NFPG";
 /// 9: running text is a sentence's end, in any script; a title's page starts at what
 /// leads into it; a blank line carried onto a page takes no room, nor keeps a picture
 /// off it.
-const layout_version: u64 = 9;
+/// 10: the words before each paragraph are saved after the breaks, the files before
+/// holding none.
+const layout_version: u64 = 10;
 
 /// Everything the breaks depend on: the screen, the settings, and the book's text as
 /// it's laid out, its hyphenation's language too.
@@ -46,6 +50,7 @@ pub fn key(a: *const app.App, book_bytes: u64, book_text: paginate.Text) u64 {
     const s = a.user.settings;
     const l = a.layout;
     const parts = [_]u64{
+        Words.count_version,
         book_bytes,
         hyphenation_part(book_text.hyphenator),
         a.display.screen.width,
@@ -100,53 +105,73 @@ pub fn path_for(buf: []u8, state_path: []const u8) ![:0]u8 {
     return path;
 }
 
-/// The magic, the key, then the page count; each page's break follows in 8 bytes.
+/// The magic, the key, then the page count; each page's break follows in 8 bytes, then
+/// the words before each paragraph and the whole book's (`Words.before`), 8 bytes each,
+/// and last a hash of those words' bytes.
 pub const header_len = magic.len + 8 + 4;
 const page_len = 8;
+const word_len = 8;
+const words_hash_len = 8;
 
 comptime {
     // The header's offsets below are written out by hand
     assert(magic.len == 4);
     assert(header_len == 16);
     assert(page_len == 2 * @sizeOf(u32));
+    assert(word_len == @sizeOf(u64)); // `Words.before`'s
 }
 
-/// The saved breaks, or null when there are none for this key.
+/// What's saved for a book: its pages' breaks and its words, both in the memory they
+/// were read into.
+pub const Stored = struct {
+    pages: []const book_model.Pos,
+    words: Words,
+};
+
+/// The saved breaks and words, or null when there are none for this key.
 pub fn load(
     alloc: std.mem.Allocator,
     path: [*:0]const u8,
     want: u64,
     paragraphs: []const book_model.Paragraph,
-) ?[]const book_model.Pos {
+) ?Stored {
     assert(std.mem.len(path) > 0);
     const data = file.map(path) catch return null;
     defer file.unmap(data);
-    const pages = decode(alloc, data, want, paragraphs) orelse return null;
-    assert(pages.len > 0);
-    return pages;
+    const stored = decode(alloc, data, want, paragraphs) orelse return null;
+    assert(stored.pages.len > 0);
+    assert(stored.words.before.len == paragraphs.len + 1);
+    return stored;
 }
 
 pub fn save(
     alloc: std.mem.Allocator,
     path: [*:0]const u8,
     k: u64,
-    pages: []const book_model.Pos,
+    stored: Stored,
 ) void {
     assert(std.mem.len(path) > 0);
+    const pages = stored.pages;
     assert(pages.len > 0);
     // The breaks move forward as they're saved, as `decode` insists when they're read back
     for (pages[1..], pages[0 .. pages.len - 1]) |page, previous| {
         assert(previous.is_before(page));
     }
     // Not saving only costs laying the book out again next time
-    const bytes = encode(alloc, k, pages) catch return;
+    const bytes = encode(alloc, k, stored) catch return;
     defer alloc.free(bytes);
     _ = file.write_small(path, bytes); // Unwritten, it's laid out again, as above
 }
 
-pub fn encode(alloc: std.mem.Allocator, k: u64, pages: []const book_model.Pos) ![]u8 {
+pub fn encode(alloc: std.mem.Allocator, k: u64, stored: Stored) ![]u8 {
+    const pages = stored.pages;
+    const before = stored.words.before;
+    assert(before.len > 1); // A book has a paragraph at least
+    assert(before[0] == 0);
     const count: u32 = @intCast(pages.len);
-    const out = try alloc.alloc(u8, header_len + pages.len * page_len);
+    const words_at = header_len + pages.len * page_len;
+    const words_end = words_at + before.len * word_len;
+    const out = try alloc.alloc(u8, words_end + words_hash_len);
     @memcpy(out[0..magic.len], magic);
     std.mem.writeInt(u64, out[4..12], k, .little);
     std.mem.writeInt(u32, out[12..16], count, .little);
@@ -155,26 +180,42 @@ pub fn encode(alloc: std.mem.Allocator, k: u64, pages: []const book_model.Pos) !
         std.mem.writeInt(u32, out[at..][0..4], @intCast(p.para), .little);
         std.mem.writeInt(u32, out[at + 4 ..][0..4], @intCast(p.byte), .little);
     }
-    assert(out.len == header_len + @as(u64, count) * page_len);
+    for (before, 0..) |w, i| {
+        std.mem.writeInt(u64, out[words_at + i * word_len ..][0..word_len], w, .little);
+    }
+    const hash = std.hash.Wyhash.hash(0, out[words_at..words_end]);
+    std.mem.writeInt(u64, out[words_end..][0..words_hash_len], hash, .little);
     assert(std.mem.readInt(u32, out[12..16], .little) == pages.len);
+    assert(breaks_len(out[0..header_len]).? == words_at - header_len);
     return out;
 }
 
-/// Reads saved breaks. The file comes from disk, so anything off means "not saved":
-/// a break past the book's last paragraph or past its paragraph's text, or a first
-/// page that isn't the book's start.
+/// The bytes of breaks following the header `header`, as many as its page count says,
+/// or null for a header that isn't a pages file's.
+pub fn breaks_len(header: *const [header_len]u8) ?u64 {
+    if (!std.mem.eql(u8, header[0..magic.len], magic)) return null;
+    const count = std.mem.readInt(u32, header[12..16], .little);
+    return @as(u64, count) * page_len;
+}
+
+/// Reads saved breaks and words. The file comes from disk, so anything off means "not
+/// saved": a break past the book's last paragraph or past its paragraph's text, a first
+/// page that isn't the book's start, or words for another count of paragraphs, not
+/// counted forward, or not as hashed.
 pub fn decode(
     alloc: std.mem.Allocator,
     data: []const u8,
     want: u64,
     paragraphs: []const book_model.Paragraph,
-) ?[]const book_model.Pos {
+) ?Stored {
     if (data.len < header_len) return null;
     if (!std.mem.eql(u8, data[0..magic.len], magic)) return null;
     if (std.mem.readInt(u64, data[4..12], .little) != want) return null;
     const count = std.mem.readInt(u32, data[12..16], .little);
     if (count == 0) return null;
-    if (data.len != header_len + @as(u64, count) * page_len) return null;
+    const words_at = header_len + @as(u64, count) * page_len;
+    const words_end = words_at + (@as(u64, paragraphs.len) + 1) * word_len;
+    if (data.len != words_end + words_hash_len) return null;
     const pages = alloc.alloc(book_model.Pos, count) catch return null;
     for (pages, 0..) |*p, i| {
         const at = header_len + i * page_len;
@@ -188,10 +229,39 @@ pub fn decode(
             return null;
         }
     }
-    // What the checks above let through: a page on every break, all inside the book
+    // Both inside the file, as its length was checked against them
+    const words_bytes = data[@intCast(words_at)..@intCast(words_end)];
+    const words = decode_words(alloc, words_bytes, data[@intCast(words_end)..]) orelse {
+        alloc.free(pages);
+        return null;
+    };
+    // What the checks above let through: a page on every break, all inside the book,
+    // and words before each paragraph and after the last
     assert(pages.len == count);
     assert(pages[pages.len - 1].para < paragraphs.len);
-    return pages;
+    assert(words.before.len == paragraphs.len + 1);
+    return .{ .pages = pages, .words = words };
+}
+
+/// The words before each paragraph read back from `bytes`, hashed as `hash` says, or
+/// null when they aren't, or don't start at none and count forward.
+fn decode_words(alloc: std.mem.Allocator, bytes: []const u8, hash: []const u8) ?Words {
+    assert(bytes.len % word_len == 0);
+    assert(hash.len == words_hash_len);
+    const hashed = std.mem.readInt(u64, hash[0..words_hash_len], .little);
+    if (std.hash.Wyhash.hash(0, bytes) != hashed) return null;
+    const before = alloc.alloc(u64, bytes.len / word_len) catch return null;
+    for (before, 0..) |*w, i| {
+        w.* = std.mem.readInt(u64, bytes[i * word_len ..][0..word_len], .little);
+    }
+    const forward = for (before[1..], before[0 .. before.len - 1]) |w, previous| {
+        if (w < previous) break false;
+    } else true;
+    if (before[0] != 0 or !forward) {
+        alloc.free(before);
+        return null;
+    }
+    return .{ .before = before };
 }
 
 /// Whether a break read back can follow `previous` (null for the first page): inside
@@ -208,18 +278,32 @@ fn decode_fits(
     return after.is_before(p);
 }
 
-/// A book of ten paragraphs of 64 letters, for reading breaks back against.
+/// A book of ten paragraphs of 64 letters, for reading breaks back against, and the
+/// words before each of its paragraphs, as if each held one.
 const test_letters: [64]u8 = @splat('a');
 const test_book: [10]book_model.Paragraph = @splat(.{ .text = &test_letters });
+const test_words: Words = .{ .before = &.{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } };
 
-test "saved breaks come back only for the same key" {
+/// Encodes `pages` with the test book's words, in `alloc`.
+fn test_encode(alloc: std.mem.Allocator, k: u64, pages: []const book_model.Pos) ![]u8 {
+    return encode(alloc, k, .{ .pages = pages, .words = test_words });
+}
+
+/// Frees what `decode` read back.
+fn test_free(alloc: std.mem.Allocator, stored: Stored) void {
+    alloc.free(stored.pages);
+    alloc.free(stored.words.before);
+}
+
+test "saved breaks and words come back only for the same key" {
     const alloc = std.testing.allocator;
     const pages = [_]book_model.Pos{ .{}, .{ .para = 3, .byte = 40 }, .{ .para = 9, .byte = 0 } };
-    const bytes = try encode(alloc, 42, &pages);
+    const bytes = try test_encode(alloc, 42, &pages);
     defer alloc.free(bytes);
     const back = decode(alloc, bytes, 42, &test_book).?;
-    defer alloc.free(back);
-    try std.testing.expectEqualSlices(book_model.Pos, &pages, back);
+    defer test_free(alloc, back);
+    try std.testing.expectEqualSlices(book_model.Pos, &pages, back.pages);
+    try std.testing.expectEqualSlices(u64, test_words.before, back.words.before);
     try std.testing.expect(decode(alloc, bytes, 43, &test_book) == null);
     // The book has fewer paragraphs now
     try std.testing.expect(decode(alloc, bytes, 42, test_book[0..9]) == null);
@@ -229,27 +313,42 @@ test "saved breaks come back only for the same key" {
 test "damaged files read as not saved" {
     const alloc = std.testing.allocator;
     const backwards = [_]book_model.Pos{ .{}, .{ .para = 5 }, .{ .para = 2 } };
-    const bytes = try encode(alloc, 7, &backwards);
+    const bytes = try test_encode(alloc, 7, &backwards);
     defer alloc.free(bytes);
     try std.testing.expect(decode(alloc, bytes, 7, &test_book) == null);
     try std.testing.expect(decode(alloc, "NFPGjunk", 7, &test_book) == null);
+}
+
+test "words changed on the drive, or not counted forward, read as not saved" {
+    // The time left asserts the words before a place are no more than the book's
+    const alloc = std.testing.allocator;
+    const pages = [_]book_model.Pos{ .{}, .{ .para = 5 } };
+    const bytes = try test_encode(alloc, 7, &pages);
+    defer alloc.free(bytes);
+    const words_at = header_len + pages.len * page_len;
+    bytes[words_at + word_len] ^= 1; // The words before the second paragraph
+    try std.testing.expect(decode(alloc, bytes, 7, &test_book) == null);
+    const backwards: Words = .{ .before = &.{ 0, 1, 2, 3, 4, 3, 6, 7, 8, 9, 10 } };
+    const counted = try encode(alloc, 7, .{ .pages = &pages, .words = backwards });
+    defer alloc.free(counted);
+    try std.testing.expect(decode(alloc, counted, 7, &test_book) == null);
 }
 
 test "a break past its paragraph's text, or a first page not at the start, reads as not saved" {
     // Bookmarks and notes assert on these breaks' bytes, so a damaged file stops here
     const alloc = std.testing.allocator;
     const at_end = [_]book_model.Pos{ .{}, .{ .para = 3, .byte = 64 } };
-    const fits = try encode(alloc, 7, &at_end);
+    const fits = try test_encode(alloc, 7, &at_end);
     defer alloc.free(fits);
     const back = decode(alloc, fits, 7, &test_book).?;
-    defer alloc.free(back);
-    try std.testing.expectEqualSlices(book_model.Pos, &at_end, back);
+    defer test_free(alloc, back);
+    try std.testing.expectEqualSlices(book_model.Pos, &at_end, back.pages);
     const past_end = [_]book_model.Pos{ .{}, .{ .para = 3, .byte = 65 } };
-    const past = try encode(alloc, 7, &past_end);
+    const past = try test_encode(alloc, 7, &past_end);
     defer alloc.free(past);
     try std.testing.expect(decode(alloc, past, 7, &test_book) == null);
     const late_start = [_]book_model.Pos{ .{ .para = 1 }, .{ .para = 3 } };
-    const late = try encode(alloc, 7, &late_start);
+    const late = try test_encode(alloc, 7, &late_start);
     defer alloc.free(late);
     try std.testing.expect(decode(alloc, late, 7, &test_book) == null);
 }

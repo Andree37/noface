@@ -103,7 +103,9 @@ pub const Progressive = struct {
 
     /// Pages laid out at the start: the reader's page and a few to turn to.
     const first_pages = 4;
-    /// Pages per step, about 40 ms on the device, so a tap waits no longer than that.
+    /// Pages per step, so a tap waits no longer than a step: measured at 18 to 21 ms
+    /// on a Paperwhite 12 (ReleaseSafe), a page taking as long in a novel as in a book
+    /// with pictures, as pictures are only measured here, never decoded.
     pub const step_pages = 50;
 
     comptime {

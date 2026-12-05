@@ -324,8 +324,8 @@ const TestSink = struct {
     pixels: []u8,
     width: u32,
 
-    pub fn pixel(t: *TestSink, x: u32, y: u32, coverage: f32) void {
-        t.pixels[y * t.width + x] = @intFromFloat(@round(coverage * 255));
+    pub fn run(t: *TestSink, x0: u32, x1: u32, y: u32, coverage: f32) void {
+        for (x0..x1) |x| t.pixels[y * t.width + x] = @intFromFloat(@round(coverage * 255));
     }
 };
 

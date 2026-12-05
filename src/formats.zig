@@ -41,6 +41,15 @@ pub fn parse(
     return error.UnknownFormat;
 }
 
+/// Whether `parse` reads the book in `data` as one laid out by its file (a PDF), by what
+/// its bytes say it is, as `parse` asks: a device's own format first.
+pub fn fixed_layout(data: []const u8) bool {
+    inline for (natives) |F| {
+        if (F.sniff(data)) return false;
+    }
+    return pdf_format.sniff(data);
+}
+
 /// A book's own cover, inside `data`, from the first of the device's covers that finds
 /// one; null for none.
 pub fn cover(data: []const u8) ?[]const u8 {

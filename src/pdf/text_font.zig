@@ -83,6 +83,17 @@ pub const Font = struct {
         return f;
     }
 
+    /// The font with all it points to copied into `alloc`, so it outlasts the page's
+    /// memory it was read into: its character map, and a composite font's widths.
+    pub fn copy(f: *const Font, alloc: std.mem.Allocator) error{OutOfMemory}!Font {
+        var kept = f.*;
+        kept.widths.cid_ranges = try alloc.dupe(CidWidth, f.widths.cid_ranges);
+        kept.to_unicode = try f.to_unicode.clone(alloc);
+        assert(kept.to_unicode.count() == f.to_unicode.count());
+        assert(kept.widths.cid_ranges.len == f.widths.cid_ranges.len);
+        return kept;
+    }
+
     /// The glyphs of string `s` in turn: one byte a code for a simple font, two for a
     /// composite one (`Identity-H`, by far the most used; other CMaps read the same way
     /// until they're needed).

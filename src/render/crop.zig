@@ -1,78 +1,296 @@
-//! A PDF page's margins: how much of its crop box its ink leaves bare on each side,
-//! found by drawing it small and looking where the ink is. The reader crops the whole
-//! book by one box, its pages' median margins (`median`), so its text stays one size
-//! page to page: on each page the box only slides to take in that page's ink, and
-//! grows only when the ink is bigger than it, as a cover or a wide table is (`shown`).
+//! A PDF page's margins: how much of its crop box its ink leaves bare on each side. The
+//! reader crops the whole book by one box (`Book`), so its text stays one size page to
+//! page: the text's column on each side's pages (a book's left-hand pages often sit
+//! apart from its right-hand ones), found from where its pages' text lies, or from a
+//! few pages drawn small when it has no text to read, and widened to the screen's
+//! shape round the column. A running head or page number repeated over the book is left
+//! off. On each page the box only slides to take in that page's ink, and grows only
+//! when the ink is bigger than it, as a cover or a wide table is (`shown`). Where ink
+//! lies on a page is read by model/page_ink.zig's rules.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
-const truetype = @import("../gfx/truetype.zig");
+const page_ink = @import("../model/page_ink.zig");
 const Page = @import("../gfx/page.zig").Page;
 const fit = @import("fit.zig");
-const Matrix = @import("../pdf/text_state.zig").Matrix;
 const render = @import("page.zig");
 
 /// A page is measured drawn this many times smaller than it's shown: its ink found to
 /// within a few pixels, which the paper kept round the crop takes in.
 pub const measure_shrink = 4;
-/// Pages measured for a book's margins, spread through it: enough for a median that a
-/// cover, a blank page or a full-page picture doesn't move.
-pub const samples_max = 15;
+/// Pages drawn for a book's margins when its text can't give them (a scan): spread
+/// through it, a side's pages and the other's in turn, enough for a median on each side
+/// that a cover, a blank page or a full-page picture doesn't move. Five proved too few.
+pub const samples_max = 9;
 /// Lighter than this is paper, not ink: a scan's speckle and a page's faint tint.
 const ink_below = 0xe0;
-/// A row or column at the ink's edge holding fewer inked pixels than this is a speck
-/// (dust, a scan's shadow), not the page's ink, at the size a page is measured: a
-/// millimetre or so on a Kindle's page.
-const speck_pixels_max = 3;
 /// The most of a page a margin is taken as: two sides together under all of it, the
 /// ink between them kept, whatever a damaged page's drawing says.
 const margin_share_max = 0.45;
 
 /// The share of the page's crop box left bare on each side, from 0 (ink to its edge)
-/// to under a half, as the page lies before it's turned (`/Rotate`), y up.
+/// to under a half, as the page is shown (turned as `/Rotate` asks).
 pub const Margins = struct {
     left: f32 = 0,
-    bottom: f32 = 0,
-    right: f32 = 0,
     top: f32 = 0,
+    right: f32 = 0,
+    bottom: f32 = 0,
 
-    /// Page `p` with its crop box cut to these margins.
+    /// The margins box `b` leaves.
+    pub fn of(b: page_ink.Box) Margins {
+        assert(b.x0 <= b.x1);
+        assert(b.y0 <= b.y1);
+        return .{
+            .left = share(b.x0),
+            .top = share(b.y0),
+            .right = share(1 - b.x1),
+            .bottom = share(1 - b.y1),
+        };
+    }
+
+    /// Page `p` with its crop box cut to these margins, turned back to how the page
+    /// lies before `/Rotate` turns it.
     pub fn cropped(m: Margins, p: pdf_document.Page) pdf_document.Page {
         assert(m.left + m.right < 1);
         assert(m.bottom + m.top < 1);
+        // Each side as the page lies: its left, bottom, right, top
+        const lies: [4]f32 = switch (p.rotate) {
+            90 => .{ m.top, m.left, m.bottom, m.right },
+            180 => .{ m.right, m.top, m.left, m.bottom },
+            270 => .{ m.bottom, m.right, m.top, m.left },
+            else => .{ m.left, m.bottom, m.right, m.top },
+        };
         const x0 = @min(p.crop.x0, p.crop.x1);
         const y0 = @min(p.crop.y0, p.crop.y1);
         const w = p.crop.width();
         const h = p.crop.height();
         var cut = p;
         cut.crop = .{
-            .x0 = x0 + m.left * w,
-            .y0 = y0 + m.bottom * h,
-            .x1 = x0 + w - m.right * w,
-            .y1 = y0 + h - m.top * h,
+            .x0 = x0 + lies[0] * w,
+            .y0 = y0 + lies[1] * h,
+            .x1 = x0 + w - lies[2] * w,
+            .y1 = y0 + h - lies[3] * h,
         };
         return cut;
     }
 };
 
-/// What measuring a page found: its ink's margins, no ink at all, or nothing known (it
+/// What measuring a page found: where its ink is, no ink at all, or nothing known (it
 /// couldn't be drawn), when it's best shown whole.
-pub const Measured = union(enum) { ink: Margins, blank, failed };
+pub const Measured = union(enum) { ink: page_ink.Shape, blank, failed };
 
-/// The margins page `page` is shown with in a book cropped by `book`: the book's box,
-/// slid to take in the page's ink, or grown where the ink is bigger than it. `slack` is
-/// how far ink may pass the box before it moves, as a share of the page: what the
-/// measure can't tell apart (a measured pixel), which the paper round the page shows.
-pub fn shown(book: Margins, page: Measured, slack: f32) Margins {
-    assert(slack >= 0);
-    const ink = switch (page) {
-        .failed => return .{}, // Whole: what it does draw is never cut
-        .blank => return book,
-        .ink => |m| m,
+/// Where a band repeated through the book lies, down the page, in shares of it.
+const Zone = struct { y0: f32, y1: f32 };
+
+/// The box a book's pages are cropped by.
+pub const Book = struct {
+    /// The margins its text's column leaves, on the pages at even indexes (its first,
+    /// third..), then on the others: one height for both.
+    sides: [2]Margins = @splat(.{}),
+    /// Where a running head and a page number at the foot lie, when the book has them.
+    head: ?Zone = null,
+    foot: ?Zone = null,
+
+    /// Page ink `s` as the book keeps it: without a head or foot band where the book's
+    /// own lies.
+    pub fn kept(b: Book, s: page_ink.Shape) page_ink.Box {
+        assert(s.middle.y0 < s.middle.y1);
+        const box = s.ink(!repeats(b.head, s.head), !repeats(b.foot, s.foot));
+        assert(box.y0 <= s.middle.y0);
+        return box;
+    }
+
+    /// The margins outside which page ink `s` isn't drawn: past the middle of the gap
+    /// between a head or foot band left off and the rest. None elsewhere.
+    pub fn drawn(b: Book, s: page_ink.Shape) Margins {
+        assert(s.middle.y0 < s.middle.y1);
+        var m: Margins = .{};
+        if (repeats(b.head, s.head)) m.top = (s.head.?.box.y1 + s.head.?.rest) / 2;
+        if (repeats(b.foot, s.foot)) m.bottom = 1 - (s.foot.?.rest + s.foot.?.box.y0) / 2;
+        assert(m.top + m.bottom < 1);
+        return m;
+    }
+};
+
+/// Whether `band` lies where the book's repeated band `zone` does.
+fn repeats(zone: ?Zone, band: ?page_ink.Band) bool {
+    const z = zone orelse return false;
+    const b = band orelse return false;
+    assert(z.y0 <= z.y1);
+    assert(b.box.y0 <= b.box.y1);
+    return b.box.y0 < z.y1 and b.box.y1 > z.y0;
+}
+
+/// What's read of each page's ink for a book's box.
+const Measure = enum { head_y0, head_y1, foot_y0, foot_y1, left, right, top, bottom };
+
+/// The box the book whose pages' ink is `shapes` (null where unknown or none) is
+/// cropped by: a band at the top or foot on at least half its pages with ink, at much
+/// the same height, is a running head or page number, left off; the rest's column, on
+/// each side's pages, leaves its margins. Worked out in `work`.
+pub fn book_of(work: std.mem.Allocator, shapes: []const ?page_ink.Shape) error{OutOfMemory}!Book {
+    assert(shapes.len > 0);
+    assert(shapes.len <= std.math.maxInt(u32));
+    var inked: u32 = 0;
+    for (shapes) |s| inked += @intFromBool(s != null);
+    if (inked == 0) return .{};
+    const values = try work.alloc(f32, shapes.len);
+    var b: Book = .{};
+    b.head = zone_of(values, shapes, inked, .head_y0, .head_y1);
+    b.foot = zone_of(values, shapes, inked, .foot_y0, .foot_y1);
+    const top = median_of(values, shapes, b, .top, null).?;
+    const bottom = median_of(values, shapes, b, .bottom, null).?;
+    for (&b.sides, 0..) |*side, parity| {
+        const p: u32 = @intCast(parity);
+        // A side with no page with ink takes the whole book's
+        const left = median_of(values, shapes, b, .left, p) orelse
+            median_of(values, shapes, b, .left, null).?;
+        const right = median_of(values, shapes, b, .right, p) orelse
+            median_of(values, shapes, b, .right, null).?;
+        side.* = .{ .left = left, .right = right, .top = top, .bottom = bottom };
+    }
+    assert(b.sides[0].left + b.sides[0].right < 1);
+    return b;
+}
+
+/// Where the bands `y0` to `y1` lie when at least half the `inked` pages have one;
+/// null when fewer do.
+fn zone_of(
+    values: []f32,
+    shapes: []const ?page_ink.Shape,
+    inked: u32,
+    y0: Measure,
+    y1: Measure,
+) ?Zone {
+    assert(inked > 0);
+    assert(values.len == shapes.len);
+    const starts = gather(values, shapes, .{}, y0, null);
+    if (starts.len * 2 < inked) return null;
+    const from = median(starts);
+    const to = median(gather(values, shapes, .{}, y1, null));
+    return .{ .y0 = from, .y1 = @max(from, to) };
+}
+
+/// The median of `what` over the pages of `shapes` with ink, only those at indexes of
+/// parity `parity` when it's given; null when there are none.
+fn median_of(
+    values: []f32,
+    shapes: []const ?page_ink.Shape,
+    b: Book,
+    what: Measure,
+    parity: ?u32,
+) ?f32 {
+    assert(values.len == shapes.len);
+    if (parity) |p| assert(p < 2);
+    const found = gather(values, shapes, b, what, parity);
+    if (found.len == 0) return null;
+    return share(median(found));
+}
+
+/// `what` of each page of `shapes` that has it (of parity `parity` when it's given),
+/// into `values`.
+fn gather(
+    values: []f32,
+    shapes: []const ?page_ink.Shape,
+    b: Book,
+    what: Measure,
+    parity: ?u32,
+) []f32 {
+    assert(values.len == shapes.len);
+    var n: u32 = 0;
+    for (shapes, 0..) |shape, i| {
+        const s = shape orelse continue;
+        if (parity) |p| if (i % 2 != p) continue;
+        values[n] = value(b, s, what) orelse continue;
+        n += 1;
+    }
+    assert(n <= values.len);
+    return values[0..n];
+}
+
+/// `what` of page ink `s`, in a book `b`: null for a band it hasn't.
+// Assertions: reads fields every value of which is valid
+fn value(b: Book, s: page_ink.Shape, what: Measure) ?f32 {
+    return switch (what) {
+        .head_y0 => if (s.head) |h| h.box.y0 else null,
+        .head_y1 => if (s.head) |h| h.box.y1 else null,
+        .foot_y0 => if (s.foot) |f| f.box.y0 else null,
+        .foot_y1 => if (s.foot) |f| f.box.y1 else null,
+        .left => s.column[0],
+        .right => 1 - s.column[1],
+        .top => b.kept(s).y0,
+        .bottom => 1 - b.kept(s).y1,
     };
-    const across = span(book.left, book.right, ink.left, ink.right, slack);
-    const up = span(book.bottom, book.top, ink.bottom, ink.top, slack);
-    return .{ .left = across[0], .right = across[1], .bottom = up[0], .top = up[1] };
+}
+
+/// Pixels a page is fitted within, and the paper kept round it.
+pub const Area = struct { width: f32, height: f32, side: f32 };
+
+/// How a page is shown: the margins cropped off it, and those outside which nothing of
+/// it is drawn, even in the paper round what's shown.
+pub const Shown = struct { margins: Margins, drawn: Margins = .{} };
+
+/// How page `p`, at `index`, measured as `page`, is shown in a book cropped by `book`,
+/// fitted within `area`: the box of its side's pages widened to the area's shape round
+/// the column, slid to take in the page's ink or grown where the ink is bigger than
+/// it. Ink may pass the box by the paper round it before the box moves.
+pub fn shown(book: Book, index: u32, page: Measured, p: pdf_document.Page, area: Area) Shown {
+    assert(area.width > 0);
+    assert(area.height > 0);
+    const size = p.shown_size();
+    const box = widened(book.sides[index % 2], size, area);
+    const s = switch (page) {
+        .failed => return .{ .margins = .{} }, // Whole: what it does draw is never cut
+        .blank => return .{ .margins = box },
+        .ink => |s| s,
+    };
+    const ink = Margins.of(book.kept(s));
+    const slack = slack_of(box, size, area);
+    const across = span(box.left, box.right, ink.left, ink.right, slack[0]);
+    const down = span(box.top, box.bottom, ink.top, ink.bottom, slack[1]);
+    return .{
+        .margins = .{ .left = across[0], .right = across[1], .top = down[0], .bottom = down[1] },
+        .drawn = book.drawn(s),
+    };
+}
+
+/// Box `m` of a page shown `size` points, widened to the shape of `area`: as much as
+/// it takes on each side, as far as the page goes, so it fills the area round the
+/// same middle.
+fn widened(m: Margins, size: [2]f32, area: Area) Margins {
+    assert(area.width > 0);
+    assert(area.height > 0);
+    const w = (1 - m.left - m.right) * size[0];
+    const h = (1 - m.top - m.bottom) * size[1];
+    // A page of no size, or a NaN: as it is
+    if (!(w > 0 and h > 0)) return m;
+    const scale = @min(area.width / w, area.height / h);
+    const across = spread(m.left, m.right, (area.width / scale - w) / size[0]);
+    const down = spread(m.top, m.bottom, (area.height / scale - h) / size[1]);
+    return .{ .left = across[0], .right = across[1], .top = down[0], .bottom = down[1] };
+}
+
+/// Margins `lo` and `hi` less `free` between them: half from each, the rest from the
+/// other where one runs out.
+fn spread(lo: f32, hi: f32, free: f32) [2]f32 {
+    assert(lo >= 0);
+    assert(hi >= 0);
+    const room = @max(free, 0);
+    const from_hi = @min(hi, room - @min(lo, room / 2));
+    const from_lo = @min(lo, room - from_hi);
+    return .{ lo - from_lo, hi - from_hi };
+}
+
+/// The paper kept round `area`, as shares of a page shown `size` points cropped to
+/// `box`: across, then down.
+fn slack_of(box: Margins, size: [2]f32, area: Area) [2]f32 {
+    assert(area.side >= 0);
+    assert(area.width > 0);
+    const w = (1 - box.left - box.right) * size[0];
+    const h = (1 - box.top - box.bottom) * size[1];
+    if (!(w > 0 and h > 0)) return .{ 0, 0 }; // A page of no size, or a NaN
+    const scale = @min(area.width / w, area.height / h); // Pixels a point
+    return .{ area.side / (scale * size[0]), area.side / (scale * size[1]) };
 }
 
 /// One axis of `shown`: the book's margins `lo` and `hi`, as the ink's `ink_lo` and
@@ -81,6 +299,7 @@ fn span(lo: f32, hi: f32, ink_lo: f32, ink_hi: f32, slack: f32) [2]f32 {
     const box = 1 - lo - hi;
     const ink = 1 - ink_lo - ink_hi;
     assert(box > 0);
+    assert(slack >= 0);
     // Bigger than the box: the box grown to take in both, the page drawn smaller
     if (ink > box + slack) return .{ @min(lo, ink_lo), @min(hi, ink_hi) };
     // Past the box on one side by more than the slack: slid that way, its size kept
@@ -96,14 +315,16 @@ fn span(lo: f32, hi: f32, ink_lo: f32, ink_hi: f32, slack: f32) [2]f32 {
 }
 
 /// Page `index`, measured: drawn in `work` within `width` by `height` (already shrunk
-/// by the caller), its pictures decoded no bigger than they're drawn.
+/// by the caller), its pictures decoded no bigger than they're drawn, its text in the
+/// caller's `fonts`, its shapes filled in the caller's raster `r`.
 pub fn measure(
     doc: *pdf_document.Document,
     work: std.mem.Allocator,
     index: u32,
     width: u32,
     height: u32,
-    stand_in: ?truetype.Info,
+    fonts: *render.Fonts,
+    r: *render.Raster,
 ) Measured {
     assert(index < doc.pages.len);
     assert(width > 0);
@@ -117,103 +338,50 @@ pub fn measure(
     const pixels = work.alloc(u8, size.w * size.h) catch return .failed; // Small: in 32 bits
     const page: Page = .{ .buf = pixels, .width = size.w, .height = size.h, .stride = size.w };
     const device = fit.into(p, size.w, size.h);
-    render.draw(doc, work, index, page, device, stand_in) catch |err| {
+    render.draw(doc, work, index, page, device, fonts, r) catch |err| {
         // Run out of memory, it may have stopped short of ink it has: not known
         if (err == error.OutOfMemory) return .failed;
     };
-    const ink = ink_box(work, page) orelse return .blank;
-    const back = device.inverted() orelse return .failed;
-    return .{ .ink = margins_of(p.crop, back, ink) };
+    // Counts it can't make: nothing known, so nothing cropped
+    const shape = shape_of(work, page) catch return .failed;
+    return if (shape) |s| .{ .ink = s } else .blank;
 }
 
-/// The pixels with ink: the first and one past the last column and row.
-const Ink = struct { x0: u32, y0: u32, x1: u32, y1: u32 };
-
-/// Where `page`'s ink is, its edges past specks (`speck_pixels_max`); null for none.
-fn ink_box(work: std.mem.Allocator, page: Page) ?Ink {
+/// Where `page`'s ink is, counted in `work`: null for none.
+fn shape_of(work: std.mem.Allocator, page: Page) error{OutOfMemory}!?page_ink.Shape {
     assert(page.holds_rows());
-    const rows = work.alloc(u32, page.height) catch return whole(page);
-    const columns = work.alloc(u32, page.width) catch return whole(page);
-    @memset(rows, 0);
-    @memset(columns, 0);
-    for (0..page.height) |y| {
-        const row = page.buf[y * page.stride ..][0..page.width];
-        for (row, 0..) |pixel, x| {
-            if (pixel >= ink_below) continue;
-            rows[y] += 1;
-            columns[x] += 1;
-        }
-    }
-    const across = inked(columns) orelse return null;
-    const down = inked(rows) orelse return null;
-    assert(across[0] < across[1]);
-    return .{ .x0 = across[0], .x1 = across[1], .y0 = down[0], .y1 = down[1] };
-}
-
-/// The whole page as its ink: when the counts can't be made, nothing is cropped.
-fn whole(page: Page) Ink {
     assert(page.width > 0);
-    assert(page.height > 0);
-    return .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
-}
-
-/// The first and one past the last of `counts` that's more than a speck, the specks
-/// at each end passed over; null when there's no ink at all. A page of specks alone
-/// keeps them.
-fn inked(counts: []const u32) ?[2]u32 {
-    assert(counts.len > 0);
-    var any = false;
-    for (counts) |c| any = any or c > 0;
-    if (!any) return null;
-    var first: u32 = 0;
-    while (first < counts.len and counts[first] < speck_pixels_max) first += 1;
-    var end: u32 = @intCast(counts.len);
-    while (end > first and counts[end - 1] < speck_pixels_max) end -= 1;
-    if (first < end) return .{ first, end };
-    // Only specks: all the ink there is
-    first = 0;
-    while (counts[first] == 0) first += 1;
-    end = @intCast(counts.len);
-    while (counts[end - 1] == 0) end -= 1;
-    assert(first < end);
-    return .{ first, end };
-}
-
-/// The margins crop box `crop` leaves round `ink`, its pixels taken back to the page's
-/// units by `back`.
-fn margins_of(crop: pdf_document.Box, back: Matrix, ink: Ink) Margins {
-    assert(ink.x0 < ink.x1);
-    assert(ink.y0 < ink.y1);
-    const corners = [4][2]f32{
-        back.apply(@floatFromInt(ink.x0), @floatFromInt(ink.y0)),
-        back.apply(@floatFromInt(ink.x1), @floatFromInt(ink.y0)),
-        back.apply(@floatFromInt(ink.x0), @floatFromInt(ink.y1)),
-        back.apply(@floatFromInt(ink.x1), @floatFromInt(ink.y1)),
-    };
-    var low = corners[0];
-    var high = corners[0];
-    for (corners[1..]) |c| {
-        low = .{ @min(low[0], c[0]), @min(low[1], c[1]) };
-        high = .{ @max(high[0], c[0]), @max(high[1], c[1]) };
+    const rows = try work.alloc(u32, page.height);
+    @memset(rows, 0);
+    for (rows, 0..) |*count, y| {
+        const row = page.buf[y * page.stride ..][0..page.width];
+        for (row) |pixel| count.* += @intFromBool(pixel < ink_below);
     }
-    const x0 = @min(crop.x0, crop.x1);
-    const y0 = @min(crop.y0, crop.y1);
-    const w = crop.width();
-    const h = crop.height();
-    if (!(w > 0 and h > 0)) return .{}; // A page of no size: nothing to crop
-    return .{
-        .left = share(low[0] - x0, w),
-        .bottom = share(low[1] - y0, h),
-        .right = share(x0 + w - high[0], w),
-        .top = share(y0 + h - high[1], h),
+    const split = page_ink.rows_of(rows) orelse return null;
+    const counts = try work.alloc(u32, 3 * page.width);
+    @memset(counts, 0);
+    const w = page.width;
+    const parts = [3][]u32{ counts[0..w], counts[w..][0..w], counts[2 * w ..] };
+    for (0..page.height) |y| {
+        const part = parts[@backingInt(split.part(@intCast(y)))];
+        const row = page.buf[y * page.stride ..][0..page.width];
+        for (row, part) |pixel, *column| column.* += @intFromBool(pixel < ink_below);
+    }
+    const columns: page_ink.Columns = .{
+        .head = parts[0],
+        .middle = parts[1],
+        .foot = parts[2],
+        .counted = .drawn,
     };
+    return page_ink.shape_of(split, rows, columns);
 }
 
-/// `part` of `length` as a margin: never below none, and never all of it, as the other
+/// `part` of the page as a margin: never below none, and never all of it, as the other
 /// side's margin and the ink between need room.
-fn share(part: f32, length: f32) f32 {
-    assert(length > 0);
-    return std.math.clamp(part / length, 0, margin_share_max);
+fn share(part: f32) f32 {
+    assert(!std.math.isNan(part));
+    assert(margin_share_max < 0.5);
+    return std.math.clamp(part, 0, margin_share_max);
 }
 
 /// The median of `values` (sorted in place): what the book's pages mostly leave.
@@ -223,14 +391,16 @@ pub fn median(values: []f32) f32 {
     return values[values.len / 2];
 }
 
-/// The page of `count` measured `k`th, spread evenly through a book of `pages`.
+/// The page of `count` measured `k`th, spread evenly through a book of `pages`, of
+/// one side and the other in turn, so each side's margins are found.
 pub fn sample_page(k: u32, count: u32, pages: u32) u32 {
     assert(count > 0);
     assert(count <= pages);
     assert(k < count);
     // Each from the middle of its share of the book, so the first page, often a cover,
     // is only measured in a short book
-    const page: u32 = @intCast((@as(u64, 2 * k + 1) * pages) / (2 * count));
+    const middle: u32 = @intCast((@as(u64, 2 * k + 1) * pages) / (2 * count));
+    const page = if (middle % 2 != k % 2 and middle + 1 < pages) middle + 1 else middle;
     assert(page < pages);
     return page;
 }
@@ -242,10 +412,13 @@ test "a page's margins are what its ink leaves bare, as shares of its box" {
     var doc = try pdf_document.Document.open(alloc, @embedFile("../testdata/pages.pdf"), "");
     // Drawn without a face for its text, the page's ink is its gray box alone: from 30
     // to 270 across its 300, and 40 to 60 up its 400
-    const m = switch (measure(&doc, alloc, 0, 300, 400, null)) {
-        .ink => |m| m,
+    var r = try render.Raster.init(alloc, 300, 400);
+    var fonts = try render.Fonts.init(alloc, null);
+    const s = switch (measure(&doc, alloc, 0, 300, 400, &fonts, &r)) {
+        .ink => |s| s,
         .blank, .failed => return error.NoInk,
     };
+    const m = Margins.of(s.middle);
     try std.testing.expectApproxEqAbs(@as(f32, 0.1), m.left, 0.01);
     try std.testing.expectApproxEqAbs(@as(f32, 0.1), m.right, 0.01);
     try std.testing.expectApproxEqAbs(@as(f32, 0.1), m.bottom, 0.01);
@@ -254,35 +427,84 @@ test "a page's margins are what its ink leaves bare, as shares of its box" {
     try std.testing.expectApproxEqAbs(@as(f32, 240), cut.crop.width(), 1);
 }
 
+/// A page 100 points square.
+fn square() pdf_document.Page {
+    const box: pdf_document.Box = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 100 };
+    return .{ .dict = .{}, .media = box, .crop = box, .rotate = 0, .resources = .{} };
+}
+
+/// Page ink with its middle `middle`, its column the middle's width.
+fn ink_in(middle: page_ink.Box) Measured {
+    return .{ .ink = .{ .middle = middle, .column = .{ middle.x0, middle.x1 } } };
+}
+
 test "the book's box slides to take in a page's ink, and grows only for more ink" {
-    const book: Margins = .{ .left = 0.1, .right = 0.1, .bottom = 0.1, .top = 0.1 };
-    const slack = 0.01;
+    const box: Margins = .{ .left = 0.1, .right = 0.1, .bottom = 0.1, .top = 0.1 };
+    const book: Book = .{ .sides = @splat(box) };
+    // A square box in a square area 10 pixels a point: 10 pixels of paper are 0.01
+    const area: Area = .{ .width = 800, .height = 800, .side = 10 };
+    const p = square();
     // Ink a hair past the box: as the book's
-    const hair: Margins = .{ .left = 0.095, .right = 0.2, .bottom = 0.2, .top = 0.2 };
-    try std.testing.expectEqual(book, shown(book, .{ .ink = hair }, slack));
+    const hair = ink_in(.{ .x0 = 0.095, .y0 = 0.2, .x1 = 0.8, .y1 = 0.8 });
+    try std.testing.expectEqual(box, shown(book, 0, hair, p, area).margins);
     // A verso page's text block further left: the box slid, its size the same
-    const left: Margins = .{ .left = 0.05, .right = 0.15, .bottom = 0.1, .top = 0.1 };
-    const verso = shown(book, .{ .ink = left }, slack);
+    const left = ink_in(.{ .x0 = 0.05, .y0 = 0.1, .x1 = 0.85, .y1 = 0.9 });
+    const verso = shown(book, 1, left, p, area).margins;
     try std.testing.expectApproxEqAbs(@as(f32, 0.05), verso.left, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.15), verso.right, 0.0001);
     // A full-bleed cover: grown to all of it
-    try std.testing.expectEqual(Margins{}, shown(book, .{ .ink = .{} }, slack));
-    try std.testing.expectEqual(book, shown(book, .blank, slack));
-    try std.testing.expectEqual(Margins{}, shown(book, .failed, slack));
+    const cover = ink_in(.{ .x0 = 0, .y0 = 0, .x1 = 1, .y1 = 1 });
+    try std.testing.expectEqual(Margins{}, shown(book, 0, cover, p, area).margins);
+    try std.testing.expectEqual(box, shown(book, 0, .blank, p, area).margins);
+    try std.testing.expectEqual(Margins{}, shown(book, 0, .failed, p, area).margins);
 }
 
-test "a speck at the ink's edge is passed over, a page of specks kept" {
-    const counts = [_]u32{ 0, 1, 0, 0, 9, 12, 8, 0, 2, 0 };
-    try std.testing.expectEqual([2]u32{ 4, 7 }, inked(&counts).?);
-    const specks = [_]u32{ 0, 1, 0, 2, 0 };
-    try std.testing.expectEqual([2]u32{ 1, 4 }, inked(&specks).?);
-    try std.testing.expect(inked(&[_]u32{ 0, 0 }) == null);
+test "a narrow column is widened to the screen's shape round it, as far as the page goes" {
+    const area: Area = .{ .width = 800, .height = 800, .side = 0 };
+    const size = [2]f32{ 100, 100 };
+    // A column 40 wide and 80 high in a square area: 20 more each side
+    const centred = widened(.{ .left = 0.3, .right = 0.3, .top = 0.1, .bottom = 0.1 }, size, area);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), centred.left, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), centred.right, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), centred.top, 0.0001);
+    // Near the page's left: what the left can't give, the right gives
+    const near = widened(.{ .left = 0.1, .right = 0.5, .top = 0.1, .bottom = 0.1 }, size, area);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), near.left, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), near.right, 0.0001);
 }
 
-test "a book's margins are its pages' median, and spread through it" {
+test "a head repeated on most pages is left off, each side's column found apart" {
+    const band: page_ink.Box = .{ .x0 = 0.1, .y0 = 0.04, .x1 = 0.9, .y1 = 0.055 };
+    const head: page_ink.Band = .{ .box = band, .rest = 0.08 };
+    const middle: page_ink.Box = .{ .x0 = 0.05, .y0 = 0.08, .x1 = 0.9, .y1 = 0.9 };
+    const even: page_ink.Shape = .{ .middle = middle, .head = head, .column = .{ 0.2, 0.8 } };
+    const odd: page_ink.Shape = .{ .middle = middle, .head = head, .column = .{ 0.25, 0.85 } };
+    var plain = even;
+    plain.head = null; // A chapter's first page, with no head
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const b = try book_of(arena.allocator(), &.{ even, odd, plain, odd, null });
+    try std.testing.expectEqual(@as(f32, 0.2), b.sides[0].left);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), b.sides[1].left, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.15), b.sides[1].right, 0.0001);
+    try std.testing.expectEqual(@as(f32, 0.08), b.sides[0].top); // Under the head
+    try std.testing.expect(b.foot == null);
+    // Drawn from the middle of the head's gap; a page without one drawn whole
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0675), b.drawn(even).top, 0.0001);
+    try std.testing.expectEqual(Margins{}, b.drawn(plain));
+    // On fewer than half its pages, a band at the top is the page's own: kept
+    const rare = try book_of(arena.allocator(), &.{ even, plain, plain });
+    try std.testing.expect(rare.head == null);
+    try std.testing.expectEqual(@as(f32, 0.04), rare.kept(even).y0);
+}
+
+test "a book's margins are its pages' median, and spread through it, side by side" {
     var values = [_]f32{ 0.3, 0, 0.1, 0.12, 0.11 };
     try std.testing.expectEqual(@as(f32, 0.11), median(&values));
     try std.testing.expectEqual(@as(u32, 0), sample_page(0, 1, 1));
     try std.testing.expectEqual(@as(u32, 50), sample_page(0, 1, 100));
     try std.testing.expectEqual(@as(u32, 95), sample_page(9, 10, 100));
+    // The third sample, from the middle at 25, moved to the other side's 26
+    try std.testing.expectEqual(@as(u32, 26), sample_page(2, 10, 100));
+    try std.testing.expectEqual(@as(u32, 1), sample_page(1, 2, 2));
 }

@@ -13,6 +13,7 @@ const image = @import("../gfx/image.zig");
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
 const color = @import("color.zig");
 const page_mod = @import("page.zig");
+const raster = @import("raster.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
@@ -244,13 +245,15 @@ fn blit(pt: *page_mod.Painter, gs: anytype, info: Info, g: Gray) void {
 fn put(pt: *page_mod.Painter, gs: anytype, info: Info, x: u32, y: u32, v: u8) void {
     assert(x < pt.page.width);
     assert(y < pt.page.height);
-    const a = gs.fill_alpha * gs.clip.coverage(pt.page, x, y);
+    const a = gs.fill_alpha * gs.clip.coverage(x, y);
     if (!(a > 0)) return;
+    assert(a <= 1); // Each share at most 1, as is their product
     if (info.mask and v != 0) return;
     const gray: f32 = @floatFromInt(if (info.mask) gs.fill else v);
     const at = y * pt.page.stride + x;
     const dst: f32 = @floatFromInt(pt.page.buf[at]);
-    pt.page.buf[at] = @intFromFloat(@round(dst + (gray - dst) * @min(a, 1)));
+    // Between the two grays, so not below 0
+    pt.page.buf[at] = @intCast(raster.round_whole(dst + (gray - dst) * a));
 }
 
 /// A device coordinate as the pixel it falls in, kept on the page.

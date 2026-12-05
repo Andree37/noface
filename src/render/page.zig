@@ -9,7 +9,6 @@ const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_state = @import("../pdf/text_state.zig");
-const truetype = @import("../gfx/truetype.zig");
 const text_draw = @import("text_draw.zig");
 const Page = @import("../gfx/page.zig").Page;
 const raster = @import("raster.zig");
@@ -20,6 +19,8 @@ const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
 pub const Matrix = text_state.Matrix;
+pub const Raster = raster.Raster;
+pub const Fonts = text_draw.Fonts;
 const Point = raster.Point;
 
 pub const Error = pdf_document.Error;
@@ -31,26 +32,41 @@ const forms_depth_max = 8;
 /// The most a page's content may hold once unpacked.
 const content_size_max = 32 << 20;
 
-/// Where drawing is allowed: a rectangle of pixels, and a mask inside it when the clip
+/// Where drawing is allowed: a rectangle of pixels, and a mask over it when the clip
 /// isn't one.
 pub const Clip = struct {
     x0: u32,
     y0: u32,
     x1: u32,
     y1: u32,
-    mask: ?[]const u8 = null, // Page-sized coverage, when the clip is a shape
+    mask: ?Mask = null, // When the clip is a shape: its coverage, the rectangle within it
 
-    pub fn coverage(c: Clip, page: Page, x: u32, y: u32) f32 {
+    pub fn coverage(c: Clip, x: u32, y: u32) f32 {
         if (x < c.x0 or x >= c.x1 or y < c.y0 or y >= c.y1) return 0;
         const m = c.mask orelse return 1;
-        return @as(f32, @floatFromInt(m[y * page.width + x])) / 255;
+        return @as(f32, @floatFromInt(m.at(x, y))) / 255;
+    }
+};
+
+/// A clip's coverage over the pixels its shape reached, a byte a pixel: none past them.
+pub const Mask = struct {
+    bytes: []const u8,
+    x0: u32,
+    y0: u32,
+    width: u32,
+
+    fn at(m: Mask, x: u32, y: u32) u8 {
+        assert(x >= m.x0);
+        assert(y >= m.y0);
+        assert(x - m.x0 < m.width);
+        return m.bytes[(y - m.y0) * m.width + (x - m.x0)];
     }
 };
 
 pub const State = struct {
     ctm: Matrix,
     text: text_state.State = .{},
-    font: ?*const text_draw.Font = null,
+    font: ?*text_draw.Font = null, // Its outlines kept as they're first drawn
     fill: u8 = 0, // Gray: 0 black, 255 white
     stroke: u8 = 0,
     fill_alpha: f32 = 1,
@@ -73,12 +89,14 @@ pub const Painter = struct {
     page: Page,
     /// The page's own drawing memory, emptied when the page is drawn.
     alloc: std.mem.Allocator,
-    r: raster.Raster,
+    /// The raster lent by whoever draws: every cell nothing between shapes.
+    r: *raster.Raster,
     path: path_mod.Path = .{},
     /// A clip asked for (`W`, `W*`) by the path being built, applied when it's painted.
     pending_clip: ?raster.Rule = null,
-    /// The page's fonts, and the path a glyph is traced into, apart from the page's.
-    fonts: text_draw.Fonts,
+    /// The fonts lent by whoever draws, kept from page to page, and the path a glyph is
+    /// traced into, apart from the page's.
+    fonts: *text_draw.Fonts,
     glyph_path: path_mod.Path = .{},
 
     /// Paints the glyph traced into the raster in the fill colour.
@@ -102,51 +120,87 @@ const Sink = struct {
     alpha: f32,
     clip: Clip,
 
-    pub fn pixel(s: *Sink, x: u32, y: u32, coverage: f32) void {
+    /// Pixels `x0` to `x1` of row `y`, all `coverage`: wholly covered, opaque and
+    /// clipped by a rectangle alone, each takes the gray as it is, set at once.
+    pub fn run(s: *Sink, x0: u32, x1: u32, y: u32, coverage: f32) void {
+        assert(x0 < x1);
+        assert(x1 <= s.page.width);
+        const c = s.clip;
+        if (coverage >= 1 and s.alpha >= 1 and c.mask == null) {
+            if (y < c.y0 or y >= c.y1) return;
+            const from = @max(x0, c.x0);
+            const to = @min(x1, c.x1);
+            if (from < to) @memset(s.page.buf[y * s.page.stride ..][from..to], s.gray);
+            return;
+        }
+        for (x0..x1) |x| s.pixel(@intCast(x), y, coverage);
+    }
+
+    fn pixel(s: *Sink, x: u32, y: u32, coverage: f32) void {
         assert(x < s.page.width);
         assert(y < s.page.height);
-        const a = coverage * s.alpha * s.clip.coverage(s.page, x, y);
+        // Each share at most 1, as is their product
+        const a = coverage * s.alpha * s.clip.coverage(x, y);
         if (!(a > 0)) return;
+        assert(a <= 1);
         const at = y * s.page.stride + x;
         const dst: f32 = @floatFromInt(s.page.buf[at]);
         const src: f32 = @floatFromInt(s.gray);
-        s.page.buf[at] = @intFromFloat(@round(dst + (src - dst) * @min(a, 1)));
+        // Between the two grays, so not below 0
+        s.page.buf[at] = @intCast(raster.round_whole(dst + (src - dst) * a));
     }
 };
 
-/// Writes a mask's coverage: the clip being made.
+/// Writes a mask's coverage: the clip being made, over the pixels its shape reached
+/// inside the clip it narrows.
 const MaskSink = struct {
     mask: []u8,
-    width: u32,
+    box: raster.Box,
     within: Clip,
-    page: Page,
 
-    pub fn pixel(s: *MaskSink, x: u32, y: u32, coverage: f32) void {
-        const kept = coverage * s.within.coverage(s.page, x, y);
-        s.mask[y * s.width + x] = @intFromFloat(@round(@min(kept, 1) * 255));
+    pub fn run(s: *MaskSink, x0: u32, x1: u32, y: u32, coverage: f32) void {
+        assert(x0 < x1);
+        assert(coverage <= 1);
+        for (x0..x1) |x| {
+            const kept = coverage * s.within.coverage(@intCast(x), y);
+            if (!(kept > 0)) continue; // Outside the clip it narrows: left as none
+            // Reached by the shape and inside that clip: inside the box
+            assert(x >= s.box.x0);
+            assert(x < s.box.x1);
+            const at = (y - s.box.y0) * (s.box.x1 - s.box.x0) + (@as(u32, @intCast(x)) - s.box.x0);
+            s.mask[at] = @intCast(raster.round_whole(kept * 255));
+        }
     }
 };
 
 /// Draws page `page_index` of `doc` into `target`, the page's units turned into the
 /// target's pixels by `device` (the reader's fit, zoom and rotation), on white. Text
-/// in fonts noface can't draw yet is drawn in `stand_in`.
+/// is drawn in `fonts`, those not yet kept read into the page's memory, `doc.work`.
+/// Shapes are filled in `r`, which must hold the target's size, and is left empty
+/// again for the next draw.
 pub fn draw(
     doc: *Document,
     alloc: std.mem.Allocator,
     page_index: u32,
     target: Page,
     device: Matrix,
-    stand_in: ?truetype.Info,
+    fonts: *text_draw.Fonts,
+    r: *raster.Raster,
 ) Error!void {
     assert(page_index < doc.pages.len);
     assert(target.holds_rows());
+    // What fonts this page reads but can't keep live in its memory, alone
+    fonts.start_page();
     for (0..target.height) |y| @memset(target.buf[y * target.stride ..][0..target.width], 255);
+    r.resize(target.width, target.height);
+    // Every shape read, or cleared where one stopped part-way: empty for the next draw
+    defer assert(r.top == r.height);
     var pt: Painter = .{
         .doc = doc,
         .page = target,
         .alloc = alloc,
-        .r = try raster.Raster.init(alloc, target.width, target.height),
-        .fonts = .{ .stand_in = stand_in },
+        .r = r,
+        .fonts = fonts,
     };
     const page = doc.pages[page_index];
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = target.width, .y1 = target.height };
@@ -329,11 +383,11 @@ fn painted(pt: *Painter, f: *Frame, n: []const u8) Error!bool {
     if (fill_rule == null and !strokes and !eq(n, "n")) return false;
     if (eq(n, "s") or eq(n, "b") or eq(n, "b*")) pt.path.close();
     if (fill_rule) |rule| {
-        pt.path.fill(&pt.r);
+        pt.path.fill(pt.r);
         pt.paint(rule, gs.fill, gs.fill_alpha, gs.clip);
     }
     if (strokes) {
-        pt.path.stroke(&pt.r, stroke_of(gs));
+        pt.path.stroke(pt.r, stroke_of(gs));
         pt.paint(.nonzero, gs.stroke, gs.stroke_alpha, gs.clip);
     }
     if (pt.pending_clip) |rule| gs.clip = try clip_to(pt, gs.clip, rule);
@@ -364,8 +418,8 @@ fn stroke_of(gs: *const State) path_mod.Stroke {
 }
 
 /// The clip `within` narrowed by the path: to a rectangle when the path is one lying
-/// square to the page, else to a mask of its coverage. Without memory for a mask, the
-/// clip stays as it was: more is drawn, nothing is lost.
+/// square to the page, else to a mask of its coverage over the pixels it reached.
+/// Without memory for a mask, the clip stays as it was: more is drawn, nothing is lost.
 fn clip_to(pt: *Painter, within: Clip, rule: raster.Rule) Error!Clip {
     if (axis_rect(&pt.path)) |rect| {
         var c = within;
@@ -377,19 +431,26 @@ fn clip_to(pt: *Painter, within: Clip, rule: raster.Rule) Error!Clip {
         assert(c.y0 <= c.y1);
         return c;
     }
-    const mask = pt.alloc.alloc(u8, pt.page.width * pt.page.height) catch return within;
-    @memset(mask, 0);
-    var sink: MaskSink = .{
-        .mask = mask,
-        .width = pt.page.width,
-        .within = within,
-        .page = pt.page,
-    };
-    pt.path.fill(&pt.r);
-    pt.r.finish(rule, &sink);
+    pt.path.fill(pt.r);
+    // Past what the shape reached its coverage is none: the clip narrowed to it, to
+    // nothing when it reached nothing
+    const reached = pt.r.reach() orelse raster.Box{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 };
     var c = within;
-    c.mask = mask;
-    assert(mask.len == pt.page.width * pt.page.height);
+    c.x0 = @max(c.x0, reached.x0);
+    c.y0 = @max(c.y0, reached.y0);
+    c.x1 = @max(c.x0, @min(c.x1, reached.x1));
+    c.y1 = @max(c.y0, @min(c.y1, reached.y1));
+    const box: raster.Box = .{ .x0 = c.x0, .y0 = c.y0, .x1 = c.x1, .y1 = c.y1 };
+    const mask = pt.alloc.alloc(u8, (box.x1 - box.x0) * (box.y1 - box.y0)) catch {
+        pt.r.clear(); // Its shape let go of, for the next
+        return within;
+    };
+    @memset(mask, 0);
+    var sink: MaskSink = .{ .mask = mask, .box = box, .within = within };
+    pt.r.finish(rule, &sink);
+    c.mask = .{ .bytes = mask, .x0 = box.x0, .y0 = box.y0, .width = box.x1 - box.x0 };
+    assert(c.x0 <= c.x1);
+    assert(c.y0 <= c.y1);
     return c;
 }
 
@@ -531,7 +592,9 @@ fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u
     // The page's units to pixels: y flipped, as a page's y runs up and the screen's down
     const scale: f32 = @as(f32, @floatFromInt(size)) / 40;
     const device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(size) };
-    try draw(&doc, alloc, 0, target, device, null);
+    var r = try Raster.init(alloc, size, size);
+    var fonts = try Fonts.init(alloc, null);
+    try draw(&doc, alloc, 0, target, device, &fonts, &r);
     assert(pixels.len == @as(u64, size) * size);
     return pixels;
 }

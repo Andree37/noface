@@ -70,6 +70,24 @@ pub const Program = struct {
         return p;
     }
 
+    /// The program with its bytes and maps copied into `alloc`, so it outlasts the
+    /// page's memory it was unpacked into. A stand-in face is the caller's, never
+    /// copied. The copied bytes are read again as the font they are, which they were.
+    pub fn copy(p: *const Program, alloc: std.mem.Allocator) error{OutOfMemory}!Program {
+        var kept = p.*;
+        if (p.cid_to_gid) |map| kept.cid_to_gid = try alloc.dupe(u16, map);
+        if (!p.stand_in) switch (p.outlines) {
+            .sfnt => |*i| kept.outlines = .{
+                .sfnt = truetype.init_embedded(try alloc.dupe(u8, i.data)).?,
+            },
+            .cff => |*f| kept.outlines = .{ .cff = cff.init(try alloc.dupe(u8, f.cff.data), 0).? },
+            .none => {},
+        };
+        assert(std.meta.activeTag(kept.outlines) == std.meta.activeTag(p.outlines));
+        assert(kept.em == p.em);
+        return kept;
+    }
+
     /// The glyph for `code`: 0 (`.notdef`, drawn as nothing) for none.
     pub fn glyph(p: *const Program, code: u32, tf: *const text_font.Font) u32 {
         if (p.stand_in) return stand_in_glyph(p, code, tf);

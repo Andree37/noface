@@ -49,6 +49,16 @@ pub const Page = struct {
     crop: Box, // What's shown: the media box when the page gives none
     rotate: u16, // Clockwise, 0, 90, 180 or 270
     resources: Dict,
+
+    /// Its width and height in its own units as it's shown, turned as `rotate` asks.
+    pub fn shown_size(p: Page) [2]f32 {
+        assert(p.rotate % 90 == 0);
+        assert(p.rotate < 360);
+        const turned = p.rotate == 90 or p.rotate == 270;
+        const w = p.crop.width();
+        const h = p.crop.height();
+        return if (turned) .{ h, w } else .{ w, h };
+    }
 };
 
 pub const Document = struct {

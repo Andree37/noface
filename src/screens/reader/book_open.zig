@@ -12,22 +12,48 @@ const hyphen = @import("../../layout/hyphen.zig");
 const state = @import("../../sys/state.zig");
 const file = @import("../../sys/file.zig");
 const page_store = @import("page_store.zig");
+const fixed_store = @import("fixed_store.zig");
+const crop = @import("../../render/crop.zig");
 const note_store = @import("note_store.zig");
 const paginate = @import("paginate.zig");
 const sess = @import("session.zig");
 const hl = @import("highlight.zig");
 const outside_model = @import("../../model/place.zig");
 
-/// The book's text and contents, from its file, and its language, as far as its text
-/// tells.
+/// A book's text and contents and its language, as far as its text tells; for a book
+/// laid out by its file, where it's saved (null when it never is), and its pages as
+/// saved measured, none when nothing is.
+pub const Parsed = struct {
+    book: book_model.Book,
+    lang: ?hyphen.Lang,
+    store: ?fixed_store.Store,
+    measured: []const ?crop.Measured,
+};
+
+/// The book's text and contents, from its file, or for a book laid out by its file
+/// (a PDF), as saved beside its state `state_path` when it was last read on this
+/// screen, so its pages aren't read again.
 pub fn parse(
     a: *app.App,
     alloc: std.mem.Allocator,
     data: []const u8,
     password: []const u8,
-) !struct { book: book_model.Book, lang: ?hyphen.Lang } {
+    state_path: []const u8,
+) !Parsed {
+    const fixed = formats.fixed_layout(data);
+    const screen: fixed_store.Screen = .{
+        .width = a.display.screen.width,
+        .height = a.display.screen.height,
+    };
+    var store = if (fixed)
+        try fixed_store.store_at(alloc, state_path, data, screen, password)
+    else
+        null;
+    const saved = if (store) |*s| fixed_store.load(s, alloc) else null;
+    const scratch = &a.regions.scratch;
     // By what its first bytes say it is, whatever its name
-    const book = try formats.parse(alloc, &a.regions.scratch, data, password);
+    const book = if (saved) |s| s.book else try formats.parse(alloc, scratch, data, password);
+    assert(book.fixed_layout == fixed);
     // Positions are u32: a book's paragraphs fit its memory budget, far below that
     assert(book.paragraphs.len <= std.math.maxInt(u32));
     // Both parsers point the contents inside the book, as Go To relies on
@@ -35,7 +61,9 @@ pub fn parse(
     book_model.plain_body(book.paragraphs);
     const lang = hyphen.detect(book.paragraphs);
     std.debug.print("language {s}\n", .{if (lang) |l| @tagName(l) else "unknown"});
-    return .{ .book = book, .lang = lang };
+    if (saved != null) std.debug.print("open: pages read as saved\n", .{});
+    const measured = if (saved) |s| s.measured else &.{};
+    return .{ .book = book, .lang = lang, .store = store, .measured = measured };
 }
 
 /// Where a book's pages came from as it opened.

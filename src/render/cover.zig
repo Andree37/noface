@@ -22,7 +22,12 @@ pub fn first_page(alloc: std.mem.Allocator, data: []const u8, width: u32, height
     const size = fit.size(first, width, height);
     const pixels = alloc.alloc(u8, size.w * size.h) catch return null; // A cover's, in 32 bits
     const page: Page = .{ .buf = pixels, .width = size.w, .height = size.h, .stride = size.w };
-    render.draw(&doc, alloc, 0, page, fit.into(first, size.w, size.h), null) catch |err| {
+    // Its own raster and fonts: a cover is drawn once, at a size no view shares, and
+    // its fonts let go of with `alloc`
+    var r = render.Raster.init(alloc, size.w, size.h) catch return null;
+    var fonts = render.Fonts.init(alloc, null) catch return null;
+    const device = fit.into(first, size.w, size.h);
+    render.draw(&doc, alloc, 0, page, device, &fonts, &r) catch |err| {
         // Drawn as far as it got: still the page, and better than no cover
         if (err == error.OutOfMemory) return null;
     };

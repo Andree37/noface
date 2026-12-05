@@ -10,6 +10,8 @@ const memory = @import("../base/memory.zig");
 const book = @import("../model/book.zig");
 const document = @import("document.zig");
 const text = @import("text.zig");
+const text_ink = @import("text_ink.zig");
+const page_ink = @import("../model/page_ink.zig");
 const Document = document.Document;
 
 /// What opening a PDF can fail with: the document's own, a password included.
@@ -21,8 +23,9 @@ pub fn sniff(data: []const u8) bool {
 }
 
 /// The PDF's pages as paragraphs, their text read one page at a time through
-/// `scratch`, which is let go of after each. A page whose text can't be read is kept,
-/// empty: it's still drawn.
+/// `scratch`, which is let go of after each, and where each page's text lays out its
+/// ink, for the reader's crop. A page whose text can't be read is kept, empty: it's
+/// still drawn.
 pub fn parse(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,
@@ -47,30 +50,34 @@ pub fn parse_locked(
     var doc = try Document.open(alloc, data, password);
     doc.work = work.allocator();
     const paragraphs = try alloc.alloc(book.Paragraph, doc.pages.len);
-    for (paragraphs, 0..) |*p, i| {
+    const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
+    for (paragraphs, ink, 0..) |*p, *shape, i| {
         const at = work.mark();
         defer work.rewind(at);
-        p.* = .{ .text = try page_text(alloc, &doc, &work, @intCast(i)), .page_start = true };
+        const read = try read_page(alloc, &doc, &work, @intCast(i));
+        p.* = .{ .text = read.text };
+        shape.* = read.ink;
     }
     assert(paragraphs.len == doc.pages.len);
-    book.number_positions(paragraphs); // For highlights and bookmarks, as any book's
-    return .{
-        .paragraphs = paragraphs,
-        .sections = @intCast(paragraphs.len),
-        .missing_refs = 0,
-        .fixed_layout = true,
-    };
+    return book.fixed(paragraphs, ink);
 }
 
-/// Page `i`'s text, kept in `alloc`; empty for a page whose content can't be read.
-fn page_text(alloc: std.mem.Allocator, doc: *Document, work: *memory.Budget, i: u32) ![]const u8 {
+/// A page's text, kept in `alloc`, and where it lays out ink: empty and none for a
+/// page whose content can't be read.
+const Read = struct { text: []const u8, ink: ?page_ink.Shape };
+
+/// Page `i` read, its text and ink found in `work`.
+fn read_page(alloc: std.mem.Allocator, doc: *Document, work: *memory.Budget, i: u32) !Read {
     assert(i < doc.pages.len);
-    const chars = text.chars(doc, doc.pages[i]) catch |err| switch (err) {
+    const page = doc.pages[i];
+    const chars = text.chars(doc, page) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return "", // A damaged page: drawn as far as it goes, its text none
+        else => return .{ .text = "", .ink = null }, // A damaged page: drawn as far as it goes
     };
     const joined = try text.page_text(work.allocator(), chars);
-    return alloc.dupe(u8, joined);
+    const ink = try text_ink.shape(work.allocator(), page, chars);
+    assert(joined.len == 0 or chars.len > 0);
+    return .{ .text = try alloc.dupe(u8, joined), .ink = ink };
 }
 
 test "a PDF is a book of a paragraph a page, each page's text" {
@@ -84,5 +91,8 @@ test "a PDF is a book of a paragraph a page, each page's text" {
     try std.testing.expect(b.paragraphs[0].page_start);
     try std.testing.expectEqual(@as(?u32, 1), b.paragraphs[0].position);
     try std.testing.expect(std.mem.indexOf(u8, b.paragraphs[0].text, "noface") != null);
+    // Its text's ink found, for the reader's crop
+    try std.testing.expectEqual(@as(usize, 1), b.page_ink.len);
+    try std.testing.expect(b.page_ink[0] != null);
     try std.testing.expect(region.empty());
 }

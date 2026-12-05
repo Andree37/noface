@@ -68,3 +68,16 @@ pub const setup = @import("setup.zig");
 pub const evdev = @import("sys/evdev.zig");
 /// The test books, which the device tests' runner puts in its test folders.
 pub const test_books = @import("testdata/books.zig");
+/// Hyphenation's languages, told from a book's text as it opens.
+pub const hyphen = @import("layout/hyphen.zig");
+// PDF documents and their pages drawn, for the PDF benchmark (tools/pdf_bench.zig).
+pub const pdf_document = @import("pdf/document.zig");
+pub const pdf_format = @import("pdf/format.zig");
+pub const pdf_text = @import("pdf/text.zig");
+pub const pdf_render = @import("render/page.zig");
+pub const pdf_crop = @import("render/crop.zig");
+pub const pdf_fit = @import("render/fit.zig");
+pub const pdf_cover = @import("render/cover.zig");
+pub const page_ink = @import("model/page_ink.zig");
+/// What a PDF was read to hold, saved beside its state, as the reader saves it.
+pub const pdf_store = @import("screens/reader/fixed_store.zig");

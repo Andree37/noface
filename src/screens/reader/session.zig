@@ -26,6 +26,7 @@ const app = @import("../../app.zig");
 const display = @import("../../display.zig");
 const style = @import("../../ui/style.zig");
 const Zone = @import("../../input/action.zig").Zone;
+const Touch = @import("../../input/action.zig").Touch;
 const back_button = @import("back_button.zig");
 const placed = @import("../placed.zig");
 const reading_clock = @import("reading_clock.zig");
@@ -51,11 +52,12 @@ comptime {
 /// How the reader got to a page (back_button.zig).
 pub const Move = back_button.Move;
 
-/// Page breaks laid out and not yet saved: the key they're saved under, the settings'
-/// they were laid out with, and the breaks, in the memory they were laid out in.
+/// Page breaks laid out or used and not yet saved: the key they're saved under, the
+/// settings' they were laid out with, and the breaks, in the memory they were laid
+/// out in, or null for breaks read from the file, used again (page_store.zig `save`).
 pub const Unsaved = struct {
     key: u64,
-    pages: []const book_model.Pos,
+    pages: ?[]const book_model.Pos,
 };
 
 pub const Session = struct {
@@ -165,12 +167,14 @@ pub const Session = struct {
     /// before that, the book is only laid out again in the background when next opened.
     pub fn save_pages(s: *Session, alloc: std.mem.Allocator) void {
         const unsaved = s.unsaved orelse return;
-        assert(unsaved.pages.len > 0);
-        assert(std.meta.eql(unsaved.pages[0], book_model.Pos{})); // From the book's start
+        if (unsaved.pages) |pages| {
+            assert(pages.len > 0);
+            assert(std.meta.eql(pages[0], book_model.Pos{})); // From the book's start
+        }
         // Counted as the book opened, whichever pages are saved
         assert(s.words.before.len == s.paragraphs.len + 1);
-        const stored: page_store.Stored = .{ .pages = unsaved.pages, .words = s.words };
-        page_store.save(alloc, s.pages_path, unsaved.key, stored);
+        const book = page_store.book_key(s.book_bytes);
+        page_store.save(alloc, s.pages_path, book, unsaved.key, unsaved.pages, s.words);
         s.unsaved = null;
     }
 
@@ -612,7 +616,9 @@ pub const Session = struct {
         note_placed_words(hits.words[0..hits.word_count]);
     }
 
-    pub fn show(s: *Session, index: u32, move: Move, touched_us: ?u64, force_clean: bool) !void {
+    /// Shows page `index`, and logs how long the turn took from `touched`, the touch
+    /// that asked for it, if one did.
+    pub fn show(s: *Session, index: u32, move: Move, touched: ?Touch, force_clean: bool) !void {
         const a = s.app;
         s.set_page(index, move);
         assert(s.current == index);
@@ -633,14 +639,7 @@ pub const Session = struct {
         try neighbours;
         const done = now_us();
         s.note_placed(index);
-        if (touched_us) |t| {
-            std.debug.print("turn to {d}: touch to queued {d} us, touch to done {d} ms{s}\n", .{
-                index + 1,
-                queued -| t,
-                (done -| t) / std.time.us_per_ms,
-                if (clean) " (clean)" else "",
-            });
-        }
+        if (touched) |t| log_turn(index, t, queued, done, clean);
         assert(s.current == index);
     }
 
@@ -652,6 +651,33 @@ pub const Session = struct {
         assert(s.app.display.slot_for(index) != null); // The page shown kept: the center
     }
 };
+
+/// Logs a turn to page `index` (counted from 0) from the touch that asked for it, the
+/// refresh queued at `queued_us` and done at `done_us`. A tap on a page is taken as the
+/// finger lifts, so from the touch counts the time it rested on the glass too: "held"
+/// says how long, and "lift to queued" is noface's own part.
+fn log_turn(index: u32, touched: Touch, queued_us: u64, done_us: u64, clean: bool) void {
+    assert(index < std.math.maxInt(u32)); // Shown as counted from 1
+    assert(done_us >= queued_us); // Both on noface's own clock
+    const page = index + 1;
+    const to_queued = queued_us -| touched.touched_us;
+    const to_done_ms = (done_us -| touched.touched_us) / std.time.us_per_ms;
+    const note = if (clean) " (clean)" else "";
+    const format = "turn to {d}: touch to queued {d} us, touch to done {d} ms";
+    const held_us = touched.held_us orelse {
+        std.debug.print(format ++ "{s}\n", .{ page, to_queued, to_done_ms, note });
+        return;
+    };
+    const lift_to_queued = queued_us -| (touched.touched_us + held_us);
+    std.debug.print(format ++ ", held {d} ms, lift to queued {d} us{s}\n", .{
+        page,
+        to_queued,
+        to_done_ms,
+        held_us / std.time.us_per_ms,
+        lift_to_queued,
+        note,
+    });
+}
 
 /// Logs where a page's words a test holds or drags across were drawn (`words_placed`).
 fn note_placed_words(words: []const book_model.Word) void {
@@ -861,10 +887,14 @@ pub fn relayout(a: *app.App, s: *Session) !void {
     s.save_pages(a.regions.pages_budget.allocator());
     a.regions.pages_budget.reset(.keep);
     const alloc = a.regions.pages_budget.allocator();
-    const stored = page_store.load(alloc, s.pages_path, pages_key, s.paragraphs);
-    if (stored) |saved| {
-        s.pages = saved.pages; // Its words the same as those counted as the book opened
+    const book = page_store.book_key(s.book_bytes);
+    const stored = page_store.load(alloc, s.pages_path, book, pages_key, s.paragraphs);
+    const saved_pages = if (stored) |saved| saved.pages else null;
+    if (saved_pages) |pages| {
+        s.pages = pages; // Its words the same as those counted as the book opened
         s.current = book_model.page_containing(s.pages, s.anchor.para, s.anchor.byte);
+        // Used now: kept over those used longer ago when the reader next stops
+        if (!stored.?.latest) s.unsaved = .{ .key = pages_key, .pages = null };
     } else {
         // The reader's page at once, laid out from its first word with the new
         // settings; the rest follows in idle moments, as on a first open
@@ -878,7 +908,7 @@ pub fn relayout(a: *app.App, s: *Session) !void {
     assert(s.pages.len > 0);
     assert(s.current < s.pages.len);
     std.debug.print("relayout {s} in {d} ms\n", .{
-        if (stored != null) "from saved pages" else "first pages",
+        if (saved_pages != null) "from saved pages" else "first pages",
         (now_us() - t0) / std.time.us_per_ms,
     });
     std.debug.print("relayout: page {d} of {d}, anchor {d}:{d}\n", .{

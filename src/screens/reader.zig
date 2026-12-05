@@ -833,8 +833,7 @@ pub const Reader = struct {
         if (r.run != null) {
             switch (action) {
                 .tap => |t| {
-                    const touch: run_mode.Touch = .{ .touched_us = t.us, .held_us = t.held_us };
-                    try r.tap_running(t.x, t.y, touch);
+                    try r.tap_running(t.x, t.y, t.touch());
                 },
                 .hold => |h| try r.tap_running(h.x, h.y, .{ .touched_us = now_us() }),
                 .swipe => |swipe| {
@@ -851,9 +850,11 @@ pub const Reader = struct {
             return null;
         }
         switch (action) {
-            .tap => |t| try r.tap_page(t.x, t.y, t.us),
+            .tap => |t| try r.tap_page(t.x, t.y, t.touch()),
             .hold => |h| try r.hold_page(h.x, h.y),
-            .swipe => |swipe| try r.turn_by(swipe.direction + r.a.input.take_turns(), swipe.us),
+            .swipe => |swipe| {
+                try r.turn_by(swipe.direction + r.a.input.take_turns(), swipe.touch());
+            },
             .pull => {
                 const page = try r.s.lend_current();
                 r.open_child(.{ .panel = .{ .screen = panel.open(r.a, page) } });
@@ -865,12 +866,12 @@ pub const Reader = struct {
         return null;
     }
 
-    fn tap_page(r: *Reader, x: i32, y: i32, us: u64) !void {
+    fn tap_page(r: *Reader, x: i32, y: i32, touch: input_mod.Touch) !void {
         r.invariants();
         assert(r.view == .page);
         const a = r.a;
         if (r.s.on_back(x, y)) {
-            if (r.s.back_page()) |back| try r.s.show(back, .jump, us, false);
+            if (r.s.back_page()) |back| try r.s.show(back, .jump, touch, false);
             return;
         }
         if (r.highlight_at(x, y)) |id| return r.select_highlight(id);
@@ -880,7 +881,7 @@ pub const Reader = struct {
         }
         if (y < touch_zones.top_zone) return r.open_toolbar();
         const turned = touch_zones.turn_direction(x, a.input.panel.width);
-        try r.turn_by(turned + a.input.take_turns(), us);
+        try r.turn_by(turned + a.input.take_turns(), touch);
     }
 
     /// Holding a picture shows it whole; holding a highlight selects it; holding a word
@@ -950,7 +951,7 @@ pub const Reader = struct {
     }
 
     /// Turns `delta` pages, stopping at either end, and saves the place every few turns.
-    fn turn_by(r: *Reader, delta: i64, touched_us: ?u64) !void {
+    fn turn_by(r: *Reader, delta: i64, touched: ?input_mod.Touch) !void {
         assert(r.view == .page);
         const s = r.s;
         const current: i64 = @intCast(s.current);
@@ -959,7 +960,7 @@ pub const Reader = struct {
         const last: i64 = @intCast(s.pages.len - 1);
         const target = std.math.clamp(current + delta, 0, last);
         if (target == current) return;
-        try s.show(@intCast(target), .turn, touched_us, false);
+        try s.show(@intCast(target), .turn, touched, false);
         r.since_save += 1;
         if (r.since_save >= save_every) r.save();
         assert(r.since_save < save_every);

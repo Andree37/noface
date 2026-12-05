@@ -134,7 +134,8 @@ pub fn find_pages(
     const pages_name = try page_store.path_for(&pages_buffer, options.state_path);
     const pages_path = try alloc.dupeSentinel(u8, pages_name, 0);
     const pages_key = page_store.key(a, options.book_bytes, book_text);
-    const stored = page_store.load(alloc, pages_path, pages_key, paragraphs);
+    const book = page_store.book_key(options.book_bytes);
+    const stored = page_store.load(alloc, pages_path, book, pages_key, paragraphs);
     const stored_pages = if (stored) |s| s.pages else null;
     const words = if (stored) |s| s.words else try Words.count(alloc, paragraphs);
     assert(words.before.len == paragraphs.len + 1);
@@ -170,7 +171,12 @@ pub fn find_pages(
     // Saved pages are never none, and a book with paragraphs lays out a page at least
     assert(pages.len > 0);
     const laid_out = source == .@"laid out" and !options.fixed;
-    const unsaved: ?sess.Unsaved = if (laid_out) .{ .key = pages_key, .pages = pages } else null;
+    // Saved breaks used again are kept over those used longer ago, unless they're the
+    // ones used last already
+    const used = source == .@"saved pages" and !stored.?.latest;
+    var unsaved: ?sess.Unsaved = null;
+    if (laid_out) unsaved = .{ .key = pages_key, .pages = pages };
+    if (used) unsaved = .{ .key = pages_key, .pages = null };
     // A first open is laid out only from the reader's own place, never stock's
     const from: StartFrom = if (source == .@"first pages")
         .first_laid_out

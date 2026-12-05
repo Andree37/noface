@@ -6,11 +6,34 @@ const assert = std.debug.assert;
 /// A tap: where, when the finger touched (microseconds on the monotonic clock), and,
 /// for one that waited for the finger to lift, how long it stayed on the glass, by the
 /// panel's own clock: null for a tap taken as it touched.
-pub const Tap = struct { x: i32, y: i32, us: u64, held_us: ?u64 = null };
+pub const Tap = struct {
+    x: i32,
+    y: i32,
+    us: u64,
+    held_us: ?u64 = null,
+
+    pub fn touch(t: Tap) Touch {
+        return .{ .touched_us = t.us, .held_us = t.held_us };
+    }
+};
 
 /// A sideways stroke that lifted: `direction` 1 is on (leftwards), -1 back. `us` is
-/// when the finger landed, as a tap's, so a turn by swipe is timed as one by tap.
-pub const Swipe = struct { direction: i32, us: u64 };
+/// when the finger landed, as a tap's, so a turn by swipe is timed as one by tap, and
+/// `held_us` how long it stayed on the glass, by the panel's own clock.
+pub const Swipe = struct {
+    direction: i32,
+    us: u64,
+    held_us: u64,
+
+    pub fn touch(s: Swipe) Touch {
+        return .{ .touched_us = s.us, .held_us = s.held_us };
+    }
+};
+
+/// What a turn is timed from: when the finger touched, and how long it stayed before
+/// it was taken (null when taken as it touched), so what the finger took can be told
+/// from what noface took after it lifted.
+pub const Touch = struct { touched_us: u64, held_us: ?u64 = null };
 
 pub const Action = union(enum) {
     tap: Tap,

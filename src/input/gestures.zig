@@ -153,16 +153,16 @@ pub fn finger_up(in: *Touch, up_us: u64) ?Action {
 pub fn lifted(in: *Touch, down: Press, up_us: u64) ?Action {
     assert(down.slot == in.slot); // The finger that lifted
     const point = screen_point(in, in.slot);
+    // Both times from the panel's events, however late they're read
+    const held_us = up_us -| down.us;
     if (down.moved and !in.rolls_over) {
         const swipe = touch_zones.swipe_direction(down.x, down.y, point.x, point.y);
         if (swipe) |direction| {
             assert(direction == 1 or direction == -1);
-            return .{ .swipe = .{ .direction = direction, .us = down.us } };
+            return .{ .swipe = .{ .direction = direction, .us = down.us, .held_us = held_us } };
         }
         if (touch_zones.is_stroke(down.x, down.y, point.x, point.y)) return null;
     }
-    // Both times from the panel's events, however late they're read
-    const held_us = up_us -| down.us;
     return .{ .tap = .{ .x = down.x, .y = down.y, .us = down.us, .held_us = held_us } };
 }
 

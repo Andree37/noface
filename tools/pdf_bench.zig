@@ -41,7 +41,9 @@ const memory = core.memory;
 
 /// Words a page's hits hold, as the reader's: those past it aren't found by a tap.
 const words_max = @typeInfo(@FieldType(core.text.Hits, "words")).array.len;
-/// Times the document is opened, the reader opening it twice (its text, then its view).
+/// Times the document is opened alone, for its time: the reader opens it once, for its
+/// text on a first open (its view drawing through the same) or for its view when its
+/// text is read as saved.
 const opens = 3;
 /// The slowest pages listed.
 const slowest_max = 5;
@@ -465,7 +467,7 @@ fn time_view(
     };
     const t1 = core.os.now_us();
     const h = held(device, how.drawn.cropped(p), shown, area) orelse return error.NothingShown;
-    @memset(screen, 0xff); // Paper all round, as the reader fills it
+    fill_around(page, h); // Paper all round, as the reader fills it
     draw_held(doc, work, view, index, page, h, device);
     const t2 = core.os.now_us();
     results.fonts_peak = @max(results.fonts_peak, view.fonts.used());
@@ -653,6 +655,18 @@ fn on_device(device: Matrix, b: pdf.document.Box) [4]f32 {
     return .{ low[0], low[1], high[0], high[1] };
 }
 
+/// Paper on `page` outside `h`: pdf_view.zig `fill_around`.
+fn fill_around(page: Page, h: Held) void {
+    assert(h.x1 <= page.width);
+    assert(h.y1 <= page.height);
+    const white = core.style.white;
+    const rows = h.y1 - h.y0;
+    page.fill_rect(0, 0, page.width, h.y0, white); // Above
+    page.fill_rect(0, h.y1, page.width, page.height - h.y1, white); // Below
+    page.fill_rect(0, h.y0, h.x0, rows, white); // Left
+    page.fill_rect(h.x1, h.y0, page.width - h.x1, rows, white); // Right
+}
+
 /// Page `index` drawn within `h` alone: pdf_view.zig `draw_held`.
 fn draw_held(
     doc: *Document,
@@ -781,9 +795,10 @@ fn print_tail(w: *std.Io.Writer, results: *const Results) !void {
     assert(results.pages > 0);
     assert(results.slowest.len == slowest_max);
     const open_us = results.open.min_us;
-    const before_first = results.parse_us + results.plain_us + open_us;
-    try w.print("\nopen to first page: parse {d:.1} + plain {d:.1} + view open {d:.1}", .{
-        ms(results.parse_us), ms(results.plain_us), ms(open_us),
+    // The parse opens the document the view draws through: no second open
+    const before_first = results.parse_us + results.plain_us;
+    try w.print("\nopen to first page: parse {d:.1} + plain {d:.1}", .{
+        ms(results.parse_us), ms(results.plain_us),
     });
     try w.print(" + book margins {d:.1} + page 1 {d:.1} = {d:.1} ms\n", .{
         ms(results.samples_us),

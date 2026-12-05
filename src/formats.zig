@@ -41,6 +41,20 @@ pub fn parse(
     return error.UnknownFormat;
 }
 
+/// The book laid out by its file in `data` (a PDF), as `parse` reads it, with the
+/// document it was read through kept open in `alloc`, for drawing its pages.
+pub fn parse_fixed(
+    alloc: std.mem.Allocator,
+    scratch: *memory.Region,
+    data: []const u8,
+    password: []const u8,
+) ParseError!pdf_format.Opened {
+    assert(fixed_layout(data)); // Asked only of what is one
+    const opened = try pdf_format.parse_open(alloc, scratch, data, password);
+    assert(opened.book.fixed_layout);
+    return opened;
+}
+
 /// Whether `parse` reads the book in `data` as one laid out by its file (a PDF), by what
 /// its bytes say it is, as `parse` asks: a device's own format first.
 pub fn fixed_layout(data: []const u8) bool {

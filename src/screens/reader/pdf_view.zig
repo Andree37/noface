@@ -41,22 +41,21 @@ pub const View = struct {
     /// as it's left empty after each page.
     raster: render.Raster,
 
-    /// The PDF in `data` (the book's mapped file), opened again for drawing into the
-    /// book's memory `alloc`, with `password` when it asked for one, its box found from
-    /// `ink`, its pages' ink as their text lays it out (the parse's), in `work`. Its
-    /// pages as `saved` has them measured (reader/fixed_store.zig), copied, are never
-    /// measured again; none saved is none measured.
+    /// The PDF `doc`, opened in the book's memory `alloc`, kept for drawing its pages
+    /// there, its box found from `ink`, its pages' ink as their text lays it out (the
+    /// parse's), in `work`. Its pages as `saved` has them measured
+    /// (reader/fixed_store.zig), copied, are never measured again; none saved is none
+    /// measured.
     pub fn open(
         alloc: std.mem.Allocator,
-        data: []const u8,
-        password: []const u8,
+        doc: pdf_document.Document,
         stand_in: ?truetype.Info,
         ink: []const ?page_ink.Shape,
         saved: []const ?crop.Measured,
         work: *memory.Budget,
     ) pdf_document.Error!View {
-        assert(data.len > 0);
-        const doc = try pdf_document.Document.open(alloc, data, password);
+        assert(doc.data.len > 0);
+        assert(doc.work.ptr == doc.alloc.ptr); // Between pages: no page's memory held
         assert(doc.pages.len > 0);
         assert(ink.len == 0 or ink.len == doc.pages.len); // Read from the same file
         assert(saved.len == 0 or saved.len == doc.pages.len); // Saved for the same file
@@ -93,8 +92,9 @@ pub const View = struct {
         const shown = how.margins.cropped(p);
         const device = placed(shown, page.width, area_height);
         const held = clip(device, how.drawn.cropped(p), shown, page.width, area_height);
-        // Paper all round, the footer's band too, as on any book's page
-        page.fill_rect(0, 0, page.width, page.height, style.white);
+        // Paper all round, the footer's band too, as on any book's page: what's held
+        // the renderer puts on white itself, so each pixel is whitened once
+        fill_around(page, held);
         const work = budget.allocator();
         draw_held(v, work, index, page, held, device);
         hits.clear();
@@ -109,6 +109,19 @@ pub const View = struct {
 /// The pixels a page may draw on: a rectangle of the screen, from its first to one past
 /// its last column and row.
 const Held = struct { x0: u32, y0: u32, x1: u32, y1: u32 };
+
+/// Paper on `page` outside `held`, all of it when nothing is held: inside it, the
+/// page renderer draws on white of its own (render.draw).
+fn fill_around(page: Page, held: ?Held) void {
+    const h = held orelse return page.fill_rect(0, 0, page.width, page.height, style.white);
+    assert(h.x1 <= page.width);
+    assert(h.y1 <= page.height);
+    const rows = h.y1 - h.y0;
+    page.fill_rect(0, 0, page.width, h.y0, style.white); // Above
+    page.fill_rect(0, h.y1, page.width, page.height - h.y1, style.white); // Below
+    page.fill_rect(0, h.y0, h.x0, rows, style.white); // Left
+    page.fill_rect(h.x1, h.y0, page.width - h.x1, rows, style.white); // Right
+}
 
 /// Page `index` drawn by `device` within `held` alone: what lies outside isn't drawn.
 fn draw_held(

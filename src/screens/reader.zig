@@ -40,6 +40,7 @@ const pdf_view = @import("reader/pdf_view.zig");
 const fixed_store_mod = @import("reader/fixed_store.zig");
 const page_ink_model = @import("../model/page_ink.zig");
 const crop = @import("../render/crop.zig");
+const pdf_document = @import("../pdf/document.zig");
 const outside_model = @import("../model/place.zig");
 const outside_place = @import("reader/outside_place.zig");
 const note_store = @import("reader/note_store.zig");
@@ -167,19 +168,23 @@ fn log_open(
 }
 
 /// A book laid out by its file opened for drawing in the book's memory, its pages'
-/// ink `ink` as their text lays it out and its pages as saved measured, `measured`.
+/// ink `ink` as their text lays it out and its pages as saved measured, `measured`:
+/// through `document`, the one its text was just read through, or, read as saved,
+/// opened now.
 fn open_view(
     r: *Reader,
+    document: ?pdf_document.Document,
     ink: []const ?page_ink_model.Shape,
     measured: []const ?crop.Measured,
 ) !*pdf_view.View {
     assert(r.data.len > 0);
     assert(measured.len == 0 or measured.len == ink.len);
     const a = r.a;
+    const doc = document orelse try pdf_document.Document.open(r.alloc, r.data, r.password);
     const view = try r.alloc.create(pdf_view.View);
     const pages = &a.regions.pages_budget;
     const info = a.body.info;
-    view.* = try pdf_view.View.open(r.alloc, r.data, r.password, info, ink, measured, pages);
+    view.* = try pdf_view.View.open(r.alloc, doc, info, ink, measured, pages);
     return view;
 }
 
@@ -238,7 +243,9 @@ fn open_book(r: *Reader) !void {
         .unsaved = opened.unsaved,
     };
     if (r.progress) |*p| r.session.progress = p;
-    if (book.fixed_layout) r.session.fixed = try open_view(r, book.page_ink, parsed.measured);
+    if (book.fixed_layout) {
+        r.session.fixed = try open_view(r, parsed.document, book.page_ink, parsed.measured);
+    }
     r.s = &r.session;
     const own_files: note_store.Files = .{
         .state_path = state_path,

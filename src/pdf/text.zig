@@ -46,12 +46,31 @@ const Graphics = struct {
 
 /// The page's characters in the order the content stream draws them.
 pub fn chars(doc: *Document, page: document.Page) document.Error![]const Char {
-    var out: std.ArrayList(Char) = .empty;
+    var collector: Collector = .{ .alloc = doc.work };
     var fonts: FontCache = .{};
     const contents = try page_contents(doc, page);
-    try walk(doc, &out, &fonts, contents, page.resources, .{});
-    return out.items;
+    try walk(doc, &collector, &fonts, contents, page.resources, .{});
+    return collector.list.items;
 }
+
+/// A page's characters, collected as its glyphs are placed, in the order its content
+/// places them, invisible ones too: by `chars`, and by the renderer as it draws the
+/// page (render/text_draw.zig), each through this alone, so the two agree to the bit
+/// and a highlight saved by its characters' places in one is found in the other.
+pub const Collector = struct {
+    alloc: std.mem.Allocator,
+    list: std.ArrayList(Char) = .empty,
+
+    /// Glyph `placed`'s characters, `ctm` taking its user space to the page's own
+    /// units: the current transformation of a reading that starts at none.
+    pub fn add(c: *Collector, placed: text_state.Placed, ctm: Matrix) error{OutOfMemory}!void {
+        const count = c.list.items.len;
+        const t = placed.through(ctm);
+        try place(c.alloc, &c.list, placed.glyph, t.trm, t.end);
+        assert(c.list.items.len >= count);
+        assert(c.list.items.len - count <= text_font.chars_max);
+    }
+};
 
 /// The page's content streams, joined: `/Contents` may be one stream or an array.
 fn page_contents(doc: *Document, page: document.Page) document.Error![]const u8 {
@@ -114,7 +133,7 @@ const Frame = struct {
 /// fixed depth.
 fn walk(
     doc: *Document,
-    out: *std.ArrayList(Char),
+    collector: *Collector,
     fonts: *FontCache,
     stream: []const u8,
     resources: Dict,
@@ -123,7 +142,7 @@ fn walk(
     var frames: [forms_depth_max]Frame = undefined;
     frames[0] = .{ .reader = .init(stream), .resources = resources, .gs = gs };
     var depth: u32 = 1;
-    assert(out.items.len <= std.math.maxInt(u32));
+    assert(collector.list.items.len <= std.math.maxInt(u32));
     // Each turn reads one operator of the top stream; a stream has fewer than its bytes
     for (0..content_size_max) |_| {
         if (depth == 0) return;
@@ -140,7 +159,7 @@ fn walk(
             }
             continue;
         }
-        try operate(doc, out, fonts, f, op);
+        try operate(doc, collector, fonts, f, op);
     }
 }
 
@@ -171,7 +190,7 @@ fn form(doc: *Document, f: *Frame, op: content.Op) document.Error!?Frame {
 /// One operator's effect on the state, and the characters a text-showing one places.
 fn operate(
     doc: *Document,
-    out: *std.ArrayList(Char),
+    collector: *Collector,
     fonts: *FontCache,
     f: *Frame,
     op: content.Op,
@@ -193,18 +212,18 @@ fn operate(
         f.gs.text.font = try fonts.get(doc, f.resources, o[0].as_name() orelse "");
         f.gs.text.size = @floatCast(o[1].number() orelse 0);
     } else {
-        var sink: Placer = .{ .alloc = doc.work, .out = out };
-        _ = try f.machine.apply(&f.gs.text, op, f.gs.ctm, &sink);
+        var sink: Placer = .{ .collector = collector, .ctm = f.gs.ctm };
+        _ = try f.machine.apply(&f.gs.text, op, &sink);
     }
 }
 
-/// Puts each glyph placed as its characters.
+/// Puts each glyph placed as its characters, through the current transformation.
 const Placer = struct {
-    alloc: std.mem.Allocator,
-    out: *std.ArrayList(Char),
+    collector: *Collector,
+    ctm: Matrix,
 
     pub fn glyph(p: *Placer, placed: text_state.Placed) !void {
-        try place(p.alloc, p.out, placed.glyph, placed.trm, placed.end);
+        try p.collector.add(placed, p.ctm);
     }
 };
 

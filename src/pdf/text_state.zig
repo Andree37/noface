@@ -72,13 +72,23 @@ pub const State = struct {
     mode: u8 = 0, // Tr: 0 fill, 1 stroke, 2 both, 3 neither, 4 to 7 the same and clip
 };
 
-/// One glyph placed: its matrix from glyph space (an em of 1) to the device, and where
-/// its advance ends there.
+/// One glyph placed: its matrix from glyph space (an em of 1) to user space, and where
+/// its advance ends there, before the current transformation: whoever reads or draws it
+/// takes both on through the one it keeps (`through`).
 pub const Placed = struct {
     glyph: text_font.Glyph,
-    trm: Matrix,
+    at: Matrix,
     end: Matrix,
+
+    /// Its rendering matrix and its advance's end (9.4.4), through `ctm`.
+    pub fn through(p: Placed, ctm: Matrix) Through {
+        return .{ .trm = p.at.then(ctm), .end = p.end.then(ctm) };
+    }
 };
+
+/// A glyph placed, through a current transformation: from glyph space, and where its
+/// advance ends.
+pub const Through = struct { trm: Matrix, end: Matrix };
 
 /// The text object's matrices: the text matrix and the start of its line.
 pub const Machine = struct {
@@ -86,8 +96,8 @@ pub const Machine = struct {
     tlm: Matrix = .{},
 
     /// Applies a text operator but `Tf`, which the caller sets: true when `op` was one.
-    /// A text-showing one calls `sink.glyph` for each glyph placed, through `ctm`.
-    pub fn apply(m: *Machine, t: *State, op: content.Op, ctm: Matrix, sink: anytype) !bool {
+    /// A text-showing one calls `sink.glyph` for each glyph placed.
+    pub fn apply(m: *Machine, t: *State, op: content.Op, sink: anytype) !bool {
         const n = op.name;
         const o = op.operands;
         assert(n.len > 0);
@@ -109,7 +119,7 @@ pub const Machine = struct {
             }
         } else if (eq(n, "T*")) {
             m.next_line(t.*);
-        } else return m.show_op(t, n, o, ctm, sink);
+        } else return m.show_op(t, n, o, sink);
         return true;
     }
 
@@ -119,26 +129,25 @@ pub const Machine = struct {
         t: *State,
         n: []const u8,
         o: []const Object,
-        ctm: Matrix,
         sink: anytype,
     ) !bool {
         assert(n.len > 0);
         if (eq(n, "Tj") and o.len == 1) {
-            try m.show(t.*, ctm, o[0], sink);
+            try m.show(t.*, o[0], sink);
         } else if (eq(n, "'") and o.len == 1) {
             m.next_line(t.*);
-            try m.show(t.*, ctm, o[0], sink);
+            try m.show(t.*, o[0], sink);
         } else if (eq(n, "\"") and o.len == 3) {
             t.word_spacing = @floatCast(o[0].number() orelse 0);
             t.char_spacing = @floatCast(o[1].number() orelse 0);
             m.next_line(t.*);
-            try m.show(t.*, ctm, o[2], sink);
+            try m.show(t.*, o[2], sink);
         } else if (eq(n, "TJ") and o.len == 1 and o[0] == .array) {
             for (o[0].array) |item| {
                 if (item.number()) |adjust| {
                     const tx: f32 = @floatCast(-adjust / 1000 * t.size * t.scale);
                     m.tm = (Matrix{ .e = tx }).then(m.tm);
-                } else try m.show(t.*, ctm, item, sink);
+                } else try m.show(t.*, item, sink);
             }
         } else return false;
         assert(o.len <= content.operands_max);
@@ -151,7 +160,7 @@ pub const Machine = struct {
     }
 
     /// A string's glyphs placed in turn, the text matrix moved past each.
-    fn show(m: *Machine, t: State, ctm: Matrix, s: Object, sink: anytype) !void {
+    fn show(m: *Machine, t: State, s: Object, sink: anytype) !void {
         if (s != .string) return;
         const font = t.font orelse return; // Text with no font set draws nothing
         assert(t.mode <= 7);
@@ -165,8 +174,8 @@ pub const Machine = struct {
             const step: Matrix = .{ .e = advance };
             try sink.glyph(.{
                 .glyph = g,
-                .trm = size.then(m.tm).then(ctm),
-                .end = step.then(m.tm).then(ctm),
+                .at = size.then(m.tm),
+                .end = step.then(m.tm),
             });
             m.tm = step.then(m.tm);
         }

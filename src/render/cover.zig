@@ -27,7 +27,7 @@ pub fn first_page(alloc: std.mem.Allocator, data: []const u8, width: u32, height
     var r = render.Raster.init(alloc, size.w, size.h) catch return null;
     var fonts = render.Fonts.init(alloc, null) catch return null;
     const device = fit.into(first, size.w, size.h);
-    render.draw(&doc, alloc, 0, page, device, &fonts, &r) catch |err| {
+    render.draw(&doc, alloc, 0, page, device, &fonts, &r, null) catch |err| {
         // Drawn as far as it got: still the page, and better than no cover
         if (err == error.OutOfMemory) return null;
     };

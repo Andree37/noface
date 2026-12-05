@@ -88,13 +88,15 @@ pub const Path = struct {
         p.current = p.points.items[last.start];
     }
 
-    /// Fills the path into `r`: every contour closed, as filling closes them.
-    pub fn fill(p: *const Path, r: *Raster) void {
-        for (p.contours.items, 0..) |c, i| {
-            const pts = p.contour_points(i);
-            assert(c.start < p.points.items.len or pts.len == 0);
-            for (pts, 0..) |a, k| r.line(a, pts[(k + 1) % pts.len]);
-        }
+    /// The path's inside as a shape the raster draws (raster.zig `Raster.draw`).
+    pub fn filled(p: *const Path) Filled {
+        return .{ .path = p };
+    }
+
+    /// The path's stroke in style `s` as a shape the raster draws.
+    pub fn stroked(p: *const Path, s: Stroke) Stroked {
+        assert(s.width > 0);
+        return .{ .path = p, .stroke = s };
     }
 
     fn contour_points(p: *const Path, i: usize) []const Point { // usize: an index into a list
@@ -103,10 +105,34 @@ pub const Path = struct {
         const end = if (i + 1 < contours.len) contours[i + 1].start else p.points.items.len;
         return p.points.items[start..end];
     }
+};
 
-    /// The path's stroke into `r`: each contour's segments, dashed when asked, as bands
-    /// with their joins and caps, to be filled by the nonzero rule.
-    pub fn stroke(p: *const Path, r: *Raster, s: Stroke) void {
+/// A path's inside: every contour closed, as filling closes them. Borrows the path,
+/// which stays as it is while it's drawn.
+pub const Filled = struct {
+    path: *const Path,
+
+    pub fn edges(f: Filled, r: *Raster) void {
+        const p = f.path;
+        assert(p.contours.items.len <= p.points.items.len); // Each began with its point
+        for (p.contours.items, 0..) |c, i| {
+            const pts = p.contour_points(i);
+            assert(c.start < p.points.items.len or pts.len == 0);
+            for (pts, 0..) |a, k| r.line(a, pts[(k + 1) % pts.len]);
+        }
+    }
+};
+
+/// A path's stroke: each contour's segments, dashed when asked, as bands with their
+/// joins and caps, to be filled by the nonzero rule. Borrows the path and the dashes,
+/// which stay as they are while it's drawn.
+pub const Stroked = struct {
+    path: *const Path,
+    stroke: Stroke,
+
+    pub fn edges(t: Stroked, r: *Raster) void {
+        const p = t.path;
+        const s = t.stroke;
         assert(s.width > 0);
         for (p.contours.items, 0..) |c, i| {
             const pts = p.contour_points(i);
@@ -340,18 +366,15 @@ test "a stroke covers its width, its caps and its dashes" {
     try path.line_to(alloc, .{ .x = 35, .y = 5 });
     var pixels: [400]u8 = @splat(0);
     var sink: TestSink = .{ .pixels = &pixels, .width = 40 };
-    path.stroke(&r, .{ .width = 2 });
-    r.finish(.nonzero, &sink);
+    r.draw(path.stroked(.{ .width = 2 }), .nonzero, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 20]);
     try std.testing.expectEqual(@as(u8, 0), pixels[2 * 40 + 20]);
     try std.testing.expectEqual(@as(u8, 0), pixels[4 * 40 + 3]); // Butt: nothing before
     @memset(&pixels, 0);
-    path.stroke(&r, .{ .width = 2, .cap = .square });
-    r.finish(.nonzero, &sink);
+    r.draw(path.stroked(.{ .width = 2, .cap = .square }), .nonzero, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 4]); // Square: a half-width on
     @memset(&pixels, 0);
-    path.stroke(&r, .{ .width = 2, .dashes = &.{ 5, 5 } });
-    r.finish(.nonzero, &sink);
+    r.draw(path.stroked(.{ .width = 2, .dashes = &.{ 5, 5 } }), .nonzero, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 7]); // On: 5 to 10
     try std.testing.expectEqual(@as(u8, 0), pixels[4 * 40 + 12]); // Off: 10 to 15
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 17]); // On again
@@ -371,8 +394,7 @@ test "a filled curve and rectangle, and a path with no start, draw safely" {
     path.close();
     var pixels: [400]u8 = @splat(0);
     var sink: TestSink = .{ .pixels = &pixels, .width = 20 };
-    path.fill(&r);
-    r.finish(.nonzero, &sink);
+    r.draw(path.filled(), .nonzero, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[8 * 20 + 10]);
     try std.testing.expectEqual(@as(u8, 0), pixels[19 * 20 + 10]);
 }

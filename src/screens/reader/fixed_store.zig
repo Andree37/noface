@@ -40,7 +40,10 @@ const magic = "NFFX";
 /// 3: letters drawn once and painted again at the nearest quarter pixel
 /// (render/letters.zig), their edges an eighth of a pixel off at most; the test PDFs'
 /// print the same, their letters set on whole pixels.
-const version: u64 = 3;
+/// 4: dashed lines drawn with their dashes (render/page.zig `stroke_of`), which before
+/// were read from memory already let go of, mostly not drawn at all; the test PDFs'
+/// print the same, as they have none.
+const version: u64 = 4;
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.

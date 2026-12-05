@@ -33,6 +33,8 @@ const letters_max = table_slots * std.hash_map.default_max_load_percentage / 100
 /// kept, so a heading's or a drop cap's never crowd out a page's worth of body text's.
 /// Larger ones are traced and filled where they're set.
 pub const letter_bytes_max = letters_bytes / 16;
+/// The side of the largest square letter kept.
+pub const letter_side_max: u32 = std.math.sqrt(letter_bytes_max);
 /// Letters placed farther than this from the page's corner, in pixels, are off any
 /// screen when they're small enough to keep: they're traced where they're set.
 pub const reach: f32 = std.math.maxInt(i16);
@@ -42,6 +44,7 @@ pub const coverage_full = std.math.maxInt(u8);
 comptime {
     assert(letter_bytes_max * 4 <= letters_bytes);
     assert(letter_bytes_max == 256 * 256);
+    assert(letter_side_max * letter_side_max == letter_bytes_max);
     assert(quarters > 0);
 }
 

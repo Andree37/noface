@@ -225,6 +225,7 @@ fn open_book(r: *Reader) !void {
         .paragraphs = book.paragraphs,
         .hyphenator = book_text.hyphenator,
         .pages = opened.pages,
+        .words = opened.words,
         .current = opened.start,
         .anchor = opened.pages[opened.start],
         .chapters = book.chapters,
@@ -234,6 +235,7 @@ fn open_book(r: *Reader) !void {
         .back = .{ .place = opened.back, .turns_since_jump = opened.back_turns },
         .place = opened.place,
         .saved = opened.saved,
+        .unsaved = opened.unsaved,
     };
     if (r.progress) |*p| r.session.progress = p;
     if (book.fixed_layout) r.session.fixed = try open_view(r, book.page_ink, parsed.measured);
@@ -598,6 +600,8 @@ pub const Reader = struct {
                 .sends = r.outside.book != null,
             };
         }
+        // Its pages, before the memory they're in is let go of
+        r.s.save_pages(r.scratch);
         r.release();
         assert(r.a.regions.book.empty());
         return .{ .done = outcome };
@@ -767,6 +771,7 @@ pub const Reader = struct {
         }
         r.save(); // A lock is a natural stop, and anything after it may end noface
         sess.save_learned(r.s);
+        r.s.save_pages(r.scratch); // Before the device may sleep or be switched off
         assert(r.since_save == 0);
         if (r.place_saved) r.outside.keep(r.s);
         // The page's clock is drawn afresh as it's put back, in the same refresh

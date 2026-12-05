@@ -1164,8 +1164,9 @@ pub fn play_on_outcome(
 }
 
 /// A digest of the page breaks saved beside the book's state file, without the key
-/// they're saved under: where the pages break, nothing else, read a piece at a time so
-/// a book of any length is digested whole. 0 when none were saved.
+/// they're saved under or the words saved after them: where the pages break, nothing
+/// else, read a piece at a time so a book of any length is digested whole. 0 when none
+/// were saved.
 pub fn breaks_digest(state_path: []const u8) u64 {
     assert(state_path.len > 0);
     var path_buf: [file.own_path_bytes_max]u8 = undefined;
@@ -1174,21 +1175,22 @@ pub fn breaks_digest(state_path: []const u8) u64 {
     if (os.failed(rc)) return 0;
     const fd: i32 = @intCast(rc);
     defer _ = linux.close(fd); // Ignored: only read
+    var header: [page_store.header_len]u8 = undefined;
+    const got_header = linux.read(fd, &header, header.len);
+    if (os.failed(got_header) or got_header != header.len) return 0;
+    var left = page_store.breaks_len(&header) orelse return 0;
+    if (left == 0) return 0;
     var h = std.hash.Wyhash.init(0);
-    var skip: u32 = page_store.header_len;
-    var total: u64 = 0;
     var buf: [4096]u8 = undefined;
     // Each read moves on by at least a byte, or ends the file
     for (0..std.math.maxInt(u32)) |_| {
-        const got = linux.read(fd, &buf, buf.len);
+        if (left == 0) break;
+        const want: u32 = @intCast(@min(left, buf.len));
+        const got = linux.read(fd, &buf, want);
         if (os.failed(got) or got == 0) break;
-        const piece = buf[0..got];
-        const from = @min(skip, piece.len);
-        skip -= @intCast(from);
-        h.update(piece[from..]);
-        total += piece.len;
+        h.update(buf[0..got]);
+        left -= got;
     }
-    if (total <= page_store.header_len) return 0;
     return h.final();
 }
 

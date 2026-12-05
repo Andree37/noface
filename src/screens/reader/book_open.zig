@@ -17,12 +17,13 @@ const crop = @import("../../render/crop.zig");
 const note_store = @import("note_store.zig");
 const paginate = @import("paginate.zig");
 const sess = @import("session.zig");
+const Words = @import("words.zig").Words;
 const hl = @import("highlight.zig");
 const outside_model = @import("../../model/place.zig");
 
 /// A book's text and contents and its language, as far as its text tells; for a book
-/// laid out by its file, where it's saved (null when it never is), and its pages as
-/// saved measured, none when nothing is.
+/// laid out by its file, where it's saved (null when it never is), and its pages as saved
+/// measured, none when nothing is.
 pub const Parsed = struct {
     book: book_model.Book,
     lang: ?hyphen.Lang,
@@ -69,9 +70,10 @@ pub fn parse(
 /// Where a book's pages came from as it opened.
 pub const PagesSource = enum { @"saved pages", @"first pages", @"laid out" };
 
-/// A book's pages as it opens, and the page to open it at.
+/// A book's pages and words as it opens, and the page to open it at.
 pub const Opened = struct {
     pages: []const book_model.Pos,
+    words: Words, // Read back with saved pages, else counted
     pages_path: [:0]const u8,
     start: u32,
     seconds_read: u64,
@@ -86,10 +88,13 @@ pub const Opened = struct {
     at_top: bool,
     /// A later place another device read the book to, asked about as it opens.
     offer: ?outside_model.Outside,
+    /// The pages, when laid out whole as it opened: saved once the reader stops.
+    unsaved: ?sess.Unsaved,
 };
 
 /// The pages: saved ones, or a first few laid out from the reader's place (the rest
-/// follow in idle moments), or all of them at once.
+/// follow in idle moments), or all of them at once. The words: saved with the pages,
+/// else counted.
 pub fn find_pages(
     a: *app.App,
     alloc: std.mem.Allocator,
@@ -113,7 +118,10 @@ pub fn find_pages(
     const pages_name = try page_store.path_for(&pages_buffer, options.state_path);
     const pages_path = try alloc.dupeSentinel(u8, pages_name, 0);
     const pages_key = page_store.key(a, options.book_bytes, book_text);
-    const stored_pages = page_store.load(alloc, pages_path, pages_key, paragraphs);
+    const stored = page_store.load(alloc, pages_path, pages_key, paragraphs);
+    const stored_pages = if (stored) |s| s.pages else null;
+    const words = if (stored) |s| s.words else try Words.count(alloc, paragraphs);
+    assert(words.before.len == paragraphs.len + 1);
     // The place's file, its path in the book's memory, as long as the book is open; read
     // once, here: whether it can be saved over is decided as the book opens
     const own = state.open_own(try alloc.dupeSentinel(u8, options.state_path, 0), options.adopted);
@@ -137,8 +145,8 @@ pub fn find_pages(
     } else if (options.progress.*) |*p| {
         pages = p.pages();
         source = .@"first pages";
-    } else if (stored_pages) |stored| {
-        pages = stored;
+    } else if (stored_pages) |saved_pages| {
+        pages = saved_pages;
         source = .@"saved pages";
     } else {
         pages = try paginate.book(a, alloc, book_text);
@@ -146,7 +154,7 @@ pub fn find_pages(
     // Saved pages are never none, and a book with paragraphs lays out a page at least
     assert(pages.len > 0);
     const laid_out = source == .@"laid out" and !options.fixed;
-    if (laid_out) page_store.save(alloc, pages_path, pages_key, pages);
+    const unsaved: ?sess.Unsaved = if (laid_out) .{ .key = pages_key, .pages = pages } else null;
     // A first open is laid out only from the reader's own place, never stock's
     const from: StartFrom = if (source == .@"first pages")
         .first_laid_out
@@ -160,6 +168,7 @@ pub fn find_pages(
     }
     return .{
         .pages = pages,
+        .words = words,
         .pages_path = pages_path,
         .start = start,
         .seconds_read = saved.seconds,
@@ -170,6 +179,7 @@ pub fn find_pages(
         .saved = saved,
         .at_top = start == 0 or opens_at_top(pages[start], paragraphs, &went.open_at, from),
         .offer = went.offer,
+        .unsaved = unsaved,
     };
 }
 
@@ -322,10 +332,10 @@ fn start_page(
     };
 }
 
-/// What the reader counts and keeps with the book: words before each paragraph, for
-/// time left, the book's own speed and the words read as saved with its place, and the
-/// highlights and bookmarks, from the device's notes or, for a book the device doesn't
-/// sync, from noface's own notes.
+/// What the reader keeps with the book: the book's own speed and the words read as
+/// saved with its place, and the highlights and bookmarks, from the device's notes or,
+/// for a book the device doesn't sync, from noface's own notes. The words before each
+/// paragraph, which these go by, are the session's already (`find_pages`).
 pub fn read_notes(
     a: *app.App,
     alloc: std.mem.Allocator,
@@ -335,7 +345,6 @@ pub fn read_notes(
 ) !void {
     const paragraphs = session.paragraphs;
     assert(paragraphs.len > 0); // Parsing refuses a book without any
-    session.words = try .count(alloc, paragraphs);
     assert(session.words.before.len == paragraphs.len + 1);
     const saved = session.saved;
     session.book_speed = .of(saved.speed_pages, saved.speed_words, saved.speed_ms);

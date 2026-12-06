@@ -580,7 +580,7 @@ const Browser = struct {
         assert(held.page < library.page_count(b.lib.count()));
         assert(b.shown_books.filled <= library.page_books_max);
         const page_view = b.lib.view_of(b.pages.page, held.notice, today(a, now.unix_s));
-        const want = library.drawn_as(&a.regions.covers, b.shown_as_read(page_view), page_view);
+        const want = library.drawn_as(b.shown_as_read(page_view), page_view);
         if (held.drawn.same(&want)) return false;
         return !b.lib.covers_unmade(page_view);
     }
@@ -841,7 +841,7 @@ const Browser = struct {
         const page = a.display.page(b.pages.bufs[i]);
         try library.render(&a.regions.covers, a.ui, page, books_drawn, view);
         // What it read, read after it drew: the covers it decoded as it went are kept
-        const drawn = library.drawn_as(&a.regions.covers, books_drawn, view);
+        const drawn = library.drawn_as(books_drawn, view);
         b.pages.drew(i, &view, drawn);
         assert(b.pages.holding(view.index).? == i);
         // Said in the log, for a test to count the pages drawn (`draw_log`)
@@ -860,7 +860,7 @@ const Browser = struct {
         const books_shown = b.with_time_left(b.lib.read_page(view, b.shown_books));
         // Said in the log, for a test to find what a page says
         if (notice.len > 0) std.debug.print("library notice: {s}\n", .{notice});
-        const want = library.drawn_as(&a.regions.covers, books_shown, view);
+        const want = library.drawn_as(books_shown, view);
         if (b.pages.take(page_index, &want)) |i| {
             b.pages.shown = i;
             if (a.checks_copies) b.check_copy(books_shown, view);
@@ -921,7 +921,7 @@ const Browser = struct {
             const books_near = b.with_time_left(b.lib.read_page(view, b.near_books));
             // The first page's hero cover too, a step of its own, before it's drawn
             if (library.prepare_hero_cover(covers, a.ui, books_near)) return true;
-            const want = library.drawn_as(covers, books_near, view);
+            const want = library.drawn_as(books_near, view);
             if (b.pages.take(page, &want) != null) continue; // Ready
             const i = b.pages.begin_draw(page, b.pages.page);
             b.draw_into(i, books_near, view) catch |err| {

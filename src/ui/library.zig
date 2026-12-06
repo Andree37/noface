@@ -983,10 +983,12 @@ pub fn prepare_hero_cover(pool: *covers.Pool, fonts: Fonts, books: Books) bool {
 
 /// What a page was drawn from: everything `render` reads, so a page drawn from one is
 /// the same, pixel for pixel, as one drawn now from one the same (`same`). The books
-/// and the view by their contents, each cover by the making the pool keeps of it. The
-/// status strip isn't in it: `render` leaves it to be drawn as the page is shown, so
-/// the clock moving on draws no page again. The fonts are left out: they're made once,
-/// as noface starts.
+/// and the view by their contents; each cover by its book's, which says what it's made
+/// from and whether its picture is saved (`covers.Source`, `catalog.Entry.cover`),
+/// never by whether the pool keeps it, as one given back and made again is the same.
+/// The day only on the page whose hero says it. The status strip isn't in it: `render`
+/// leaves it to be drawn as the page is shown, so the clock moving on draws no page
+/// again. The fonts are left out: they're made once, as noface starts.
 pub const Drawn = struct {
     books_and_view: u64,
 
@@ -995,27 +997,28 @@ pub const Drawn = struct {
     }
 };
 
-/// What `render` would draw from, given the same arguments, at this moment: called
-/// just after it drew, it says what that drawing was drawn from.
-pub fn drawn_as(pool: *const covers.Pool, books: Books, view: View) Drawn {
+/// What `render` would draw from, given the same arguments: called just after it drew,
+/// it says what that drawing was drawn from.
+pub fn drawn_as(books: Books, view: View) Drawn {
     assert(books.shown.len <= books.count);
     assert(books.shown.len <= page_books_max);
     if (!view.draws_hero()) assert(books.hero == null);
-    // Each of the books' fields is added below: one more must be added too
+    // Each of the books' and the view's fields is added below: one more must be too
     comptime assert(@typeInfo(Books).@"struct".field_names.len == 4);
+    comptime assert(@typeInfo(View).@"struct".field_names.len == 6);
     var h = digest.Hasher.init(0);
-    digest.add(&h, view);
+    digest.add(&h, view.index);
+    digest.add(&h, view.filter);
+    digest.add(&h, view.query);
+    digest.add(&h, view.hidden);
+    digest.add(&h, view.notice);
+    // Only the hero says when: every other page is the same past midnight
+    if (view.draws_hero()) digest.add(&h, view.today);
     digest.add(&h, books.count);
     digest.add(&h, books.hero_time_left);
     digest.add(&h, books.hero != null);
-    if (books.hero) |hero| {
-        digest.add(&h, hero.*);
-        digest.add(&h, pool.hero_held(.of(hero)));
-    }
-    for (books.shown) |*e| {
-        digest.add(&h, e.*);
-        digest.add(&h, pool.grid_held(.of(e)));
-    }
+    if (books.hero) |hero| digest.add(&h, hero.*);
+    for (books.shown) |*e| digest.add(&h, e.*);
     return .{ .books_and_view = h.final() };
 }
 
@@ -1203,52 +1206,55 @@ test "a page is drawn from everything it shows: a change to any of it is another
     const day = std.time.s_per_day;
     const today: Day = .of(day, 0);
     const view: View = .{ .index = 1, .filter = .all, .today = today };
-    const drawn = drawn_as(&pool, books, view);
-    try std.testing.expect(drawn.same(&drawn_as(&pool, books, view)));
-    // Later the same day: nothing a page says moves on; the next day, "last read" may
+    const drawn = drawn_as(books, view);
+    try std.testing.expect(drawn.same(&drawn_as(books, view)));
+    // A page without the hero says nothing of when: the same the next day
     var later = view;
-    later.today = .of(day + day / 2, 0);
-    try std.testing.expect(drawn.same(&drawn_as(&pool, books, later)));
     later.today = .of(2 * day, 0);
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, later)));
+    try std.testing.expect(drawn.same(&drawn_as(books, later)));
     // A notice, and another filter
     var noticed = view;
     noticed.notice = "Said once";
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, noticed)));
+    try std.testing.expect(!drawn.same(&drawn_as(books, noticed)));
     var filtered = view;
     filtered.filter = .unread;
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, filtered)));
+    try std.testing.expect(!drawn.same(&drawn_as(books, filtered)));
     // A book read on, or hidden
     entries[0].percent += 1;
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view)));
+    try std.testing.expect(!drawn.same(&drawn_as(books, view)));
     entries[0].percent -= 1;
     entries[0].hidden = true;
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view)));
+    try std.testing.expect(!drawn.same(&drawn_as(books, view)));
     entries[0].hidden = false;
-    try std.testing.expect(drawn.same(&drawn_as(&pool, books, view)));
-    // Its cover made since it was drawn without (set in type: its picture won't decode)
+    try std.testing.expect(drawn.same(&drawn_as(books, view)));
+    // Its cover made, or given back by the pool: the same cover, the same drawing
     _ = try pool.grid_cover(fonts, .of(&entries[0]));
-    const covered = drawn_as(&pool, books, view);
-    try std.testing.expect(!drawn.same(&covered));
+    try std.testing.expect(drawn.same(&drawn_as(books, view)));
+    pool.clear();
+    try std.testing.expect(drawn.same(&drawn_as(books, view)));
+    // Its picture no longer saved: set in type, another drawing
+    entries[0].cover = .none;
+    try std.testing.expect(!drawn.same(&drawn_as(books, view)));
+    entries[0].cover = .saved;
     // The first page, and a book to continue on it that wasn't there
     var first = view;
     first.index = 0;
     var with_hero = books;
     with_hero.hero = &entries[0];
-    const unready = drawn_as(&pool, with_hero, first);
-    try std.testing.expect(!drawn_as(&pool, books, first).same(&unready));
-    // Its hero cover made ready as a step of its own: what the page is then drawn
-    // from, nothing left to make
-    const source: covers.Source = .of(&entries[0]);
+    const heroed = drawn_as(with_hero, first);
+    try std.testing.expect(!drawn_as(books, first).same(&heroed));
+    // Its hero says when it was last read: drawn again the next day, not later that one
+    var hero_later = first;
+    hero_later.today = .of(day + day / 2, 0);
+    try std.testing.expect(heroed.same(&drawn_as(with_hero, hero_later)));
+    hero_later.today = .of(2 * day, 0);
+    try std.testing.expect(!heroed.same(&drawn_as(with_hero, hero_later)));
+    // Its hero cover made ready as a step of its own, nothing left to make: the drawing
+    // the same, made or not
     try std.testing.expect(!prepare_hero_cover(&pool, fonts, books));
-    try std.testing.expect(pool.hero_held(source) == .not_kept);
     try std.testing.expect(prepare_hero_cover(&pool, fonts, with_hero));
-    try std.testing.expect(pool.hero_held(source) == .kept);
-    const ready = drawn_as(&pool, with_hero, first);
-    try std.testing.expect(!unready.same(&ready));
     try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero));
-    _ = try pool.hero_cover(fonts, source); // As drawing it reads it: the same making
-    try std.testing.expect(ready.same(&drawn_as(&pool, with_hero, first)));
+    try std.testing.expect(heroed.same(&drawn_as(with_hero, first)));
 }
 
 test "only the first page without a heading draws the hero" {

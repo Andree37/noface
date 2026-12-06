@@ -168,22 +168,18 @@ pub const Pool = struct {
         return kept.made_now;
     }
 
-    /// Which making of `source`'s cover the grid keeps, as `Held` says: looked up only,
-    /// nothing made or marked used.
-    pub fn grid_held(pool: *const Pool, source: Source) Held {
-        return held_in(&pool.grid.keys, &pool.grid.made, source);
+    /// Whether the grid keeps `source`'s cover: looked up only, nothing made or marked
+    /// used. What a cover shows is its source's alone (`Source`), kept or made again:
+    /// whether it's kept says only whether showing it takes making it.
+    pub fn grid_keeps(pool: *const Pool, source: Source) bool {
+        return pool.grid.slot_of(source.key()) != null;
     }
 
-    /// Which making of `source`'s cover the hero's covers keep, as `grid_held`.
-    pub fn hero_held(pool: *const Pool, source: Source) Held {
-        return held_in(&pool.hero.keys, &pool.hero.made, source);
+    /// Whether the hero's covers keep `source`'s, as `grid_keeps`.
+    pub fn hero_keeps(pool: *const Pool, source: Source) bool {
+        return pool.hero.slot_of(source.key()) != null;
     }
 };
-
-/// What a cover drawn now would be drawn from: none kept (drawing it makes it), or the
-/// one kept, by when it was made. A cover drawn while one was kept is the same while
-/// the same one is: the pixels of a slot change only as another is made into it.
-pub const Held = union(enum) { not_kept, kept: u32 };
 
 /// `slots` covers of `width` x `height`, each found by its source's key, given back by
 /// CLOCK: the hand passes over slots used since it last came round (clearing that),
@@ -199,14 +195,10 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
         keys: [slots]?u64 = @splat(null), // Null: no cover in it
         used: [slots]bool = @splat(false),
         hand: u32 = 0,
-        /// When each slot's cover was made, counted in `made_count`: a slot made again
-        /// is told apart from the one it was, even from the same source.
-        made: [slots]u32 = @splat(0),
-        made_count: u32 = 0,
 
         fn clear(s: *S) void {
             assert(s.hand < slots);
-            s.keys = @splat(null); // Nothing kept: `made` says nothing till made again
+            s.keys = @splat(null); // Nothing kept
             s.used = @splat(false);
             s.hand = 0;
         }
@@ -224,13 +216,21 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
         fn keep(s: *S, fonts: Fonts, source: Source) !struct { slot: u32, made_now: bool } {
             assert(s.hand < slots);
             const key = source.key();
-            const found: ?u32 = for (s.keys, 0..) |k, i| {
-                if (k == key) break @intCast(i);
-            } else null;
+            const found = s.slot_of(key);
             const slot = found orelse try s.fill(fonts, key, source);
             assert(s.keys[slot] == key);
             s.used[slot] = true;
             return .{ .slot = slot, .made_now = found == null };
+        }
+
+        /// The slot keeping the cover of source `key`, if one does.
+        fn slot_of(s: *const S, key: u64) ?u32 {
+            assert(s.hand < slots);
+            for (s.keys, 0..) |k, i| {
+                if (k == key) return @intCast(i);
+            }
+            assert(std.mem.indexOfScalar(?u64, &s.keys, key) == null);
+            return null;
         }
 
         /// Makes `source`'s cover in the slot the hand gives, and returns it: its picture
@@ -249,23 +249,9 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
             s.keys[slot] = null; // Made whole below, or nothing
             try make(fonts, &s.pixels[slot], width, height, source);
             s.keys[slot] = key;
-            s.made_count +%= 1; // Told apart from the last 2^32 made, more than ever kept
-            s.made[slot] = s.made_count;
             return slot;
         }
     };
-}
-
-/// Which making of `source`'s cover a shelf keeps (`Held`), by its slots' `keys` and
-/// when each was `made`: looked up only.
-fn held_in(keys: []const ?u64, made: []const u32, source: Source) Held {
-    assert(keys.len == made.len); // A slot's each
-    const key = source.key();
-    for (keys, made) |k, when| {
-        if (k == key) return .{ .kept = when };
-    }
-    assert(std.mem.indexOfScalar(?u64, keys, key) == null);
-    return .not_kept;
 }
 
 /// Makes `source`'s cover into `out`, a cover's `width` x `height` pixels: its picture
@@ -389,16 +375,15 @@ test "the pool keeps every cover it can and gives back the least lately used" {
     try std.testing.expect(pool.prepare_grid(fonts, typed));
     try std.testing.expect(!pool.prepare_grid(fonts, typed));
     // The hero's, the same, on a shelf of its own: kept as `hero_cover` then finds it
-    try std.testing.expect(pool.hero_held(first) == .not_kept);
+    try std.testing.expect(!pool.hero_keeps(first));
     try std.testing.expect(pool.prepare_hero(fonts, first));
-    const prepared = pool.hero_held(first);
-    try std.testing.expect(prepared == .kept);
+    try std.testing.expect(pool.hero_keeps(first));
     try std.testing.expect(!pool.prepare_hero(fonts, first));
     _ = try pool.hero_cover(fonts, first);
-    try std.testing.expectEqual(prepared, pool.hero_held(first));
+    try std.testing.expect(pool.hero_keeps(first));
 }
 
-test "a cover given back and made again is told apart from the one drawn before" {
+test "a cover given back and made again is the same cover, made from the same source" {
     const alloc = std.testing.allocator;
     var budget = memory.Budget{ .name = "covers", .child = alloc, .limit = 64 << 20 };
     var pool: Pool = undefined;
@@ -414,23 +399,19 @@ test "a cover given back and made again is told apart from the one drawn before"
         path.* = try std.fmt.bufPrintSentinel(name, "/no/such/cover-{d}", .{i}, 0);
     }
     const first = test_source(paths[0]);
-    try std.testing.expect(pool.grid_held(first) == .not_kept);
-    _ = try pool.grid_cover(fonts, first);
-    const drawn = pool.grid_held(first);
-    try std.testing.expect(drawn == .kept);
-    // Looking leaves it as it is, and showing it again draws from the same making
-    _ = try pool.grid_cover(fonts, first);
-    try std.testing.expectEqual(drawn, pool.grid_held(first));
-    // Every slot taken by others, it's given back, then made again: another making
+    try std.testing.expect(!pool.grid_keeps(first));
+    var drawn: [grid_cover_bytes]u8 = undefined;
+    @memcpy(&drawn, try pool.grid_cover(fonts, first));
+    try std.testing.expect(pool.grid_keeps(first));
+    // Every slot taken by others, it's given back, then made again: the same pixels,
+    // so a page drawn with it before is still as it would be drawn now
     for (paths[1..]) |path| _ = try pool.grid_cover(fonts, test_source(path));
-    try std.testing.expect(pool.grid_held(first) == .not_kept);
-    _ = try pool.grid_cover(fonts, first);
-    try std.testing.expect(pool.grid_held(first) == .kept);
-    try std.testing.expect(pool.grid_held(first).kept != drawn.kept);
+    try std.testing.expect(!pool.grid_keeps(first));
+    try std.testing.expectEqualSlices(u8, &drawn, try pool.grid_cover(fonts, first));
     // Another title on the same picture is another cover
     var renamed = first;
     renamed.title = "Another Title";
-    try std.testing.expect(pool.grid_held(renamed) == .not_kept);
+    try std.testing.expect(!pool.grid_keeps(renamed));
     // The hero's covers are kept apart from the grid's
-    try std.testing.expect(pool.hero_held(first) == .not_kept);
+    try std.testing.expect(!pool.hero_keeps(first));
 }

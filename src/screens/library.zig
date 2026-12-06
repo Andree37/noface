@@ -28,7 +28,6 @@ const search = @import("../model/search.zig");
 const books = @import("books.zig");
 const actions = @import("book_actions.zig");
 const page_cache = @import("../layout/page_cache.zig");
-const covers_ui = @import("../ui/covers.zig");
 const quick_model = @import("../model/quick.zig");
 const Library = books.Library;
 const Picked = books.Picked;

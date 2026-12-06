@@ -210,15 +210,16 @@ pub const all = [_]Scenario{
                 // Airplane mode turned on in the panel over the library, then the status
                 // read again once a minute has passed: the strip as if it had been on
                 // all along, with no Wi-Fi shown
-                const minute_on = wait(70_000);
+                // Past the status's minute, and settled once it's drawn
+                const minute_on = [_]Step{ taps.a_minute, settle };
                 const close = on_panel(.close);
                 const library: World = .{ .library = true };
-                const turned = try play_on(library, &.{
-                    pull_down, wait(100), on_panel(.airplane), close, minute_on,
-                });
+                const turned = try play_on(library, &([_]Step{
+                    pull_down, settle, on_panel(.airplane), close,
+                } ++ minute_on));
                 var off_world = library;
                 off_world.device = radio_off;
-                const steps = [_]Step{ pull_down, wait(100), close, minute_on };
+                const steps = [_]Step{ pull_down, settle, close } ++ minute_on;
                 const all_along = try play_on(off_world, &steps);
                 const same = turned.screen_hash == all_along.screen_hash;
                 try expect(same, "the strip kept the Wi-Fi the panel turned off");

@@ -20,6 +20,7 @@ const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const picture = @import("picture.zig");
 const painter_mod = @import("painter.zig");
+const device_profile = @import("../model/device.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
@@ -61,7 +62,35 @@ pub fn draw(
     collector: ?*walk.Collector,
 ) Error!void {
     assert(page_index < doc.pages.len);
+    // What the page's drawing may do in its time (raster.zig): past it, passed over
+    var budget: raster.Budget = .{};
+    const lent: Lent = .{ .fonts = fonts, .shape_raster = shape_raster, .budget = &budget };
+    try draw_lent(doc, work, page_index, target, device, lent, collector);
+    assert(budget.left <= raster.page_work_max);
+}
+
+/// What drawing a page borrows from whoever draws it: the fonts, the raster, the
+/// page's budget of work.
+const Lent = struct {
+    fonts: *text_draw.Fonts,
+    shape_raster: *raster.Raster,
+    budget: *raster.Budget,
+};
+
+/// `draw`, its work charged to what's left of `lent.budget`.
+fn draw_lent(
+    doc: *Document,
+    work: std.mem.Allocator,
+    page_index: u32,
+    target: Page,
+    device: Matrix,
+    lent: Lent,
+    collector: ?*walk.Collector,
+) Error!void {
+    assert(page_index < doc.pages.len);
     assert(target.holds_rows());
+    const fonts = lent.fonts;
+    const shape_raster = lent.shape_raster;
     // What fonts this page reads but can't keep live in its memory, alone
     fonts.start_page();
     for (0..target.height) |y| @memset(target.buf[y * target.stride ..][0..target.width], 255);
@@ -70,7 +99,7 @@ pub fn draw(
     defer assert(shape_raster.between_shapes());
     var drawing: Drawing = .{
         .doc = doc,
-        .painter = .init(target, shape_raster, work),
+        .painter = .init(target, shape_raster, work, lent.budget),
         .fonts = fonts,
     };
     const page = doc.pages[page_index];
@@ -89,6 +118,8 @@ const Drawing = struct {
     fonts: *text_draw.Fonts,
     /// The fonts this page reads that aren't kept, in its memory: each read once a page.
     page_fonts: std.AutoHashMapUnmanaged(FontName, *text_draw.Font) = .empty,
+    /// The page's pictures' grays, each made once however often it's drawn.
+    pictures: picture.Made = .empty,
 
     /// How a page's resources name a font: by reference, or by the address of the
     /// dictionary given in place, which the page reads once.
@@ -101,6 +132,7 @@ const Drawing = struct {
             .dict => |dict| .{ .dict = @intFromPtr(dict.entries.ptr) },
             .null, .boolean, .integer, .real, .name, .string, .array => return null, // No font
         };
+        assert(name != .dict or name.dict != 0);
         if (d.page_fonts.get(name)) |f| return f;
         const f = try d.fonts.get(d.doc, d.painter.work, named) orelse return null;
         switch (f.lifetime) {
@@ -114,7 +146,7 @@ const Drawing = struct {
     /// A glyph placed, drawn in its font; nothing with no font set.
     pub fn glyph(d: *Drawing, graphics: *const State, placed: text_state.Placed) Error!void {
         const set_in = graphics.font orelse return;
-        assert(graphics.text.mode <= 7);
+        assert(graphics.text.mode <= text_state.mode_invisible_clip); // The last mode
         assert(set_in.program.em > 0); // As its program is read
         const set: text_draw.Setting = .{
             .font = set_in,
@@ -143,12 +175,19 @@ const Drawing = struct {
             .line_cap => |cap| state.cap = cap_of(cap),
             .line_join => |join| state.join = join_of(join),
             .miter_limit => |limit| state.miter_limit = limit,
-            .dash => |dash| set_dash(state, dash.lengths, dash.phase),
+            .dash => |dash| set_dash(state, dash),
+            .save => painter.masks.save(),
+            .restore => painter.masks.restore(),
             .graphics_state => |name| try ext_state(d.doc, state, resources, name),
             .color => |set| set_color(state, set),
             .color_space => |set| try set_color_space(d, state, resources, set.target, set.name),
-            .image => |s| try picture.draw_image(painter, d.doc, ctm, state, resources, s),
-            .inline_image => |i| try picture.draw_inline(painter, d.doc, ctm, state, resources, i),
+            .image => |stream| {
+                const made = &d.pictures;
+                try picture.draw_image(painter, made, d.doc, ctm, state, resources, stream);
+            },
+            .inline_image => |image| {
+                try picture.draw_inline(painter, d.doc, ctm, state, resources, image);
+            },
         }
         assert(painter.raster.between_shapes());
     }
@@ -179,7 +218,7 @@ fn curve_to(painter: *Painter, ctm: Matrix, curve: walk.Curve) error{OutOfMemory
 }
 
 /// `re`: a closed subpath of the rectangle's corners in turn, through the transform,
-/// kept as a rectangle by the path.
+/// kept as a rectangle by the path; it takes a move alone's place, as any move does.
 fn rectangle(painter: *Painter, ctm: Matrix, rect: walk.Rectangle) error{OutOfMemory}!void {
     const count = painter.path.contours.items.len;
     try painter.path.rectangle(painter.work, .{
@@ -189,7 +228,9 @@ fn rectangle(painter: *Painter, ctm: Matrix, rect: walk.Rectangle) error{OutOfMe
         in_device(ctm, .{ .x = rect.x, .y = rect.y + rect.height }),
     });
     assert(painter.path.current != null); // Closed back to its corner
-    assert(painter.path.contours.items.len == count + 1);
+    // A contour of its own, or in place of a move alone just before it
+    assert(painter.path.contours.items.len >= count);
+    assert(painter.path.contours.items.len <= count + 1);
 }
 
 /// The painting operators (8.5.3): fill, stroke, both, or neither; then any clip the
@@ -287,56 +328,61 @@ fn set_color_space(
     }
 }
 
-fn set_dash(state: *Paint, array: Object, phase: f32) void {
-    state.dash_count = 0;
-    state.dash_phase = phase;
-    if (array != .array or array.array.len > path_mod.dash_max) return;
-    for (array.array) |d| {
-        assert(state.dash_count < path_mod.dash_max);
-        state.dashes[state.dash_count] = @floatCast(d.number() orelse 0);
-        state.dash_count += 1;
-    }
-    assert(state.dash_count <= path_mod.dash_max);
+/// `d`, or a graphics state's `/D`: the pattern's lengths and phase, kept as the line's.
+fn set_dash(state: *Paint, dash: walk.Dash) void {
+    comptime assert(walk.dash_lengths_max <= path_mod.dash_max);
+    assert(dash.count <= walk.dash_lengths_max);
+    @memcpy(state.dashes[0..dash.count], dash.lengths[0..dash.count]);
+    state.dash_count = dash.count;
+    state.dash_phase = dash.phase;
 }
 
 /// An `ExtGState` (8.4.5): its line style and its constant opacities.
-// Assertions: it only reads the file's own dictionary; set_dash checks the dashes.
+// Assertions: it only reads the file's own dictionary; `walk.Dash.of` reads the dashes.
 fn ext_state(doc: *Document, state: *Paint, resources: Dict, name: []const u8) Error!void {
     const states = try doc.dict_of(resources.get("ExtGState")) orelse return;
-    const d = try doc.dict_of(states.get(name)) orelse return;
-    if (d.get("LW")) |v| {
-        const width = (try doc.deref(v)).number() orelse painter_mod.line_width_default;
+    const parameters = try doc.dict_of(states.get(name)) orelse return;
+    if (parameters.get("LW")) |value| {
+        const width = (try doc.deref(value)).number() orelse painter_mod.line_width_default;
         state.line_width = @floatCast(@max(width, 0));
     }
-    if (d.get("LC")) |v| state.cap = cap_of((try doc.deref(v)).number() orelse 0);
-    if (d.get("LJ")) |v| state.join = join_of((try doc.deref(v)).number() orelse 0);
-    if (d.get("CA")) |v| state.stroke_alpha = opacity(try doc.deref(v));
-    if (d.get("ca")) |v| state.fill_alpha = opacity(try doc.deref(v));
-    if (d.get("D")) |v| {
-        const dash = try doc.deref(v);
+    if (parameters.get("LC")) |value| {
+        state.cap = cap_of(.of((try doc.deref(value)).number() orelse 0));
+    }
+    if (parameters.get("LJ")) |value| {
+        state.join = join_of(.of((try doc.deref(value)).number() orelse 0));
+    }
+    if (parameters.get("CA")) |value| state.stroke_alpha = opacity(try doc.deref(value));
+    if (parameters.get("ca")) |value| state.fill_alpha = opacity(try doc.deref(value));
+    if (parameters.get("D")) |value| {
+        const dash = try doc.deref(value);
         if (dash == .array and dash.array.len == 2) {
-            set_dash(state, dash.array[0], @floatCast(dash.array[1].number() orelse 0));
+            set_dash(state, .of(dash.array[0], dash.array[1]));
         }
     }
 }
 
-fn opacity(o: Object) f32 {
-    const v = o.number() orelse return 1;
-    return @floatCast(std.math.clamp(v, 0, 1));
+fn opacity(value: Object) f32 {
+    const number = value.number() orelse return 1;
+    return @floatCast(std.math.clamp(number, 0, 1));
 }
 
-/// A line cap's number (8.4.3.3): 1 round, 2 square, any other butt.
-fn cap_of(v: f64) path_mod.Cap {
-    if (v == 1) return .round;
-    if (v == 2) return .square;
-    return .butt;
+/// A line cap as a stroke draws it.
+fn cap_of(cap: walk.LineCap) path_mod.Cap {
+    return switch (cap) {
+        .butt => .butt,
+        .round => .round,
+        .square => .square,
+    };
 }
 
-/// A line join's number (8.4.3.4): 1 round, 2 bevel, any other miter.
-fn join_of(v: f64) path_mod.Join {
-    if (v == 1) return .round;
-    if (v == 2) return .bevel;
-    return .miter;
+/// A line join as a stroke draws it.
+fn join_of(join: walk.LineJoin) path_mod.Join {
+    return switch (join) {
+        .miter => .miter,
+        .round => .round,
+        .bevel => .bevel,
+    };
 }
 
 /// A page of the test PDFs drawn into pixels, `size` square at one pixel a unit.
@@ -413,17 +459,20 @@ test "a page of thousands of lines dashed a thousandth of a unit draws in bounde
     defer arena.deinit();
     const alloc = arena.allocator();
     // Once, each line was cut into up to 4096 dashes for each band of the page, a draw
-    // taking seconds, and past those the pattern went wrong. Its dashes now pass the
-    // most edges a shape holds in milliseconds, and that shape alone is passed over
+    // taking seconds, and past those the pattern went wrong. Each step along its dashes
+    // is work for the page's budget, which its time on the device bounds: they spend it
+    // and are passed over, with what the page draws after them, what it drew before kept
     var content: std.ArrayList(u8) = .empty;
-    try content.appendSlice(alloc, "[0.001 0.001] 0 d 0.1 w ");
+    try content.appendSlice(alloc, "0 g 0 0 10 10 re f [0.001 0.001] 0 d 0.1 w ");
     const lines = 3000;
-    for (0..lines) |i| try content.print(alloc, "0 {d} m 40 {d} l ", .{ i % 40, i * 7 % 40 });
-    try content.appendSlice(alloc, "S 0 g 0 0 10 10 re f");
+    for (0..lines) |line| {
+        try content.print(alloc, "0 {d} m 40 {d} l ", .{ line % 40, line * 7 % 40 });
+    }
+    try content.appendSlice(alloc, "S 0 g 30 30 10 10 re f");
     const pixels = try test_draw(alloc, content.items, 40);
-    // The lines passed over, the square after them drawn
-    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 20, 20));
-    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 5, 35));
+    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 5, 35)); // Drawn before
+    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 20, 20)); // The lines
+    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 35, 5)); // After them
 }
 
 test "random content draws safely" {
@@ -463,7 +512,7 @@ fn text_page(
     font: []const u8,
     objects: []const []const u8,
 ) ![]u8 {
-    assert(mode <= 7);
+    assert(mode <= text_state.mode_invisible_clip);
     assert(font.len > 0);
     const show = "BT /F1 40 Tf {d} Tr 5 10 Td (HH) Tj ET";
     const content = try std.fmt.allocPrint(alloc, show, .{mode});
@@ -730,4 +779,382 @@ test "the characters collected as a page is drawn are the page's text's, to the 
         }
     }
     try std.testing.expect(counted > 0);
+}
+
+/// The size of the pages the cases below draw, at a pixel a unit.
+const case_width = 200;
+const case_height = 120;
+
+/// A PDF of a page for each of `contents`, `case_width` by `case_height`, each with
+/// font /F1 (Go, embedded) and picture /Im, whose stream `image_stream` is when given.
+fn case_pdf(
+    alloc: std.mem.Allocator,
+    contents: []const []const u8,
+    image_stream: ?[]const u8,
+) ![]u8 {
+    assert(contents.len > 0);
+    assert(contents.len < 1000); // Object numbers as the cases count them
+    const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
+    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
+    var kids: std.ArrayList(u8) = .empty;
+    for (0..contents.len) |index| try kids.print(alloc, "{d} 0 R ", .{7 + index * 2});
+    var bodies: std.ArrayList([]const u8) = .empty;
+    try bodies.appendSlice(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        try std.fmt.allocPrint(alloc, "<< /Type /Pages /Kids [{s}] /Count {d} >>", .{
+            kids.items, contents.len,
+        }),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Go /FirstChar 72 /LastChar 72 " ++
+            "/Widths [700] /Encoding /WinAnsiEncoding /FontDescriptor 4 0 R >>",
+        "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 5 0 R >>",
+        try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf }),
+        image_stream orelse "<< >>",
+    });
+    for (contents, 0..) |content, index| {
+        try bodies.append(alloc, try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R " ++
+            "/MediaBox [0 0 {d} {d}] /Contents {d} 0 R /Resources << /Font << /F1 3 0 R >> " ++
+            "/XObject << /Im 6 0 R >> >> >>", .{ case_width, case_height, 8 + index * 2 }));
+        try bodies.append(alloc, try std.fmt.allocPrint(alloc, stream_format, .{
+            content.len, content,
+        }));
+    }
+    return pdf_document.test_pdf(alloc, bodies.items);
+}
+
+/// What drawing a case's page made: its pixels, and its error when it failed.
+const CaseDrawn = struct { pixels: []u8, failed: ?Error };
+
+/// Page `index` of `doc` drawn at a pixel a unit, in `fonts` and `shape_raster`, its
+/// memory `work`, its budget `budget_left`.
+fn case_draw(
+    alloc: std.mem.Allocator,
+    doc: *Document,
+    work: std.mem.Allocator,
+    index: u32,
+    lent: Lent,
+) !CaseDrawn {
+    assert(index < doc.pages.len);
+    assert(lent.budget.left <= raster.page_work_max);
+    const pixels = try alloc.alloc(u8, case_width * case_height);
+    const target: Page = .{
+        .buf = pixels,
+        .width = case_width,
+        .height = case_height,
+        .stride = case_width,
+    };
+    const device: Matrix = .{ .d = -1, .f = case_height };
+    draw_lent(doc, work, index, target, device, lent, null) catch |err| {
+        return .{ .pixels = pixels, .failed = err };
+    };
+    return .{ .pixels = pixels, .failed = null };
+}
+
+/// The fonts and raster a case draws with, and a budget of `budget_left`.
+const CaseTools = struct {
+    fonts: Fonts,
+    shape_raster: Raster,
+    budget: raster.Budget,
+
+    fn init(alloc: std.mem.Allocator) !CaseTools {
+        comptime assert(case_width <= raster_rows * raster_rows); // A raster holds a row
+        comptime assert(case_height > 0);
+        return .{
+            .fonts = try Fonts.init(alloc, null),
+            .shape_raster = try Raster.init(alloc, case_width, raster_rows),
+            .budget = .{},
+        };
+    }
+
+    /// Lent to a page, with `budget_left` to spend.
+    fn lent(tools: *CaseTools, budget_left: u64) Lent {
+        assert(budget_left <= raster.page_work_max);
+        tools.budget = .{ .left = budget_left };
+        assert(tools.shape_raster.holds(case_width));
+        return .{
+            .fonts = &tools.fonts,
+            .shape_raster = &tools.shape_raster,
+            .budget = &tools.budget,
+        };
+    }
+};
+
+/// Text a case shows: "HH" at 40 units.
+const case_text = "0 g BT /F1 40 Tf 5 60 Td (HH) Tj ET ";
+
+test "a page whose budget runs out keeps no letter it didn't draw, for pages after it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try case_pdf(alloc, &.{ case_text, case_text }, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var fresh = try CaseTools.init(alloc);
+    const alone = try case_draw(alloc, &doc, alloc, 1, fresh.lent(raster.page_work_max));
+    try std.testing.expect(ink(alone.pixels) > 0);
+    // Once, a letter past the budget was kept undrawn: blank on every page after
+    var tools = try CaseTools.init(alloc);
+    const spent = try case_draw(alloc, &doc, alloc, 0, tools.lent(0));
+    try std.testing.expectEqual(@as(u32, 0), ink(spent.pixels));
+    const after = try case_draw(alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    try std.testing.expectEqualSlices(u8, alone.pixels, after.pixels);
+}
+
+test "a clip of more edges than a shape holds clips as its shape filled draws" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Thousands of curves across the page in one path: once, past the most edges a
+    // shape holds, the clip took the page to nothing, and the fill was passed over
+    var path: std.ArrayList(u8) = .empty;
+    try path.appendSlice(alloc, "0 0 m ");
+    const curves = raster.shape_edges_max / 64 + 100;
+    for (0..curves) |index| {
+        const x: u32 = if (index % 2 == 0) case_width else 0;
+        try path.print(alloc, "{d} 0 {d} {d} {d} {d} c ", .{
+            x, x, case_height, case_width - x, case_height,
+        });
+    }
+    const clipped = try std.mem.concat(alloc, u8, &.{ path.items, "h W n 0 0 200 120 re f" });
+    const filled = try std.mem.concat(alloc, u8, &.{ path.items, "h f" });
+    const pdf = try case_pdf(alloc, &.{ clipped, filled }, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const by_clip = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const by_fill = try case_draw(alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    try std.testing.expect(ink(by_fill.pixels) > 0);
+    try std.testing.expectEqualSlices(u8, by_fill.pixels, by_clip.pixels);
+}
+
+test "subpaths of no length stroke a dot with round caps alone, a move alone nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // ISO 32000-1, 8.5.3.2: a subpath of points all at one place is a dot with round
+    // caps, nothing with butt or square ones, whose way is anyone's guess; a move
+    // alone is no subpath, and a move after a move takes its place (8.5.2.1)
+    const Case = struct { content: []const u8, inked: bool };
+    const cases = [_]Case{
+        .{ .content = "2 J 20 w 50 60 m 50 60 l S", .inked = false },
+        .{ .content = "0 J 20 w 50 60 m 50 60 l S", .inked = false },
+        .{ .content = "1 J 20 w 50 60 m 50 60 l S", .inked = true },
+        .{ .content = "1 J 20 w 50 60 m h S", .inked = true },
+        .{ .content = "1 J 20 w 50 60 m S", .inked = false },
+        .{ .content = "1 J 20 w 20 60 m 60 60 m 100 60 m 140 60 m S", .inked = false },
+        .{ .content = "1 J 20 w 20 60 m 60 60 m 100 60 l S", .inked = true },
+        // A rectangle after a move alone takes its place: once, a wrong count of
+        // contours stopped the page
+        .{ .content = "0 g 5 5 m 20 20 100 60 re f", .inked = true },
+    };
+    var contents: [cases.len][]const u8 = undefined;
+    for (&contents, cases) |*content, case| content.* = case.content;
+    const pdf = try case_pdf(alloc, &contents, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    for (cases, 0..) |case, index| {
+        const lent = tools.lent(raster.page_work_max);
+        const drawn_case = try case_draw(alloc, &doc, alloc, @intCast(index), lent);
+        try std.testing.expectEqual(case.inked, ink(drawn_case.pixels) > 0);
+    }
+    // The line from the second move, not the first
+    const line = try case_draw(alloc, &doc, alloc, cases.len - 2, tools.lent(raster.page_work_max));
+    try std.testing.expectEqual(@as(u8, 255), pixel_at_case(line.pixels, 30, 60));
+    try std.testing.expectEqual(@as(u8, 0), pixel_at_case(line.pixels, 80, 60));
+}
+
+test "a dash of no length with square caps faces the way its path runs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Dots every 40 units along a line at 45 degrees: each a square turned with it, a
+    // diamond on the page, where once each was a square lying square to the page
+    const pdf = try case_pdf(alloc, &.{"2 J 20 w [0 40] 0 d 20 10 m 120 110 l S"}, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const dots = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    // The first dot at (20, 10), y up: its centre inked, the corner a square lying
+    // square to the page would have, 9 units each way, not; its diamond's tip, past
+    // where that square's side would be, is
+    try std.testing.expectEqual(@as(u8, 0), pixel_at_case(dots.pixels, 20, 10));
+    try std.testing.expectEqual(@as(u8, 255), pixel_at_case(dots.pixels, 29, 19));
+    try std.testing.expectEqual(@as(u8, 0), pixel_at_case(dots.pixels, 20, 20));
+}
+
+test "a dash turning a corner turns it, joined, never cutting across" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // A square's sides, one dash 250 long round three of them: once drawn as the chord
+    // from its start to its end, through the square's inside
+    const dashed = "4 w [250 1000] 0 d 50 10 m 150 10 l 150 110 l 50 110 l h S";
+    const solid = "4 w 50 10 m 150 10 l 150 110 l 100 110 l S";
+    const pdf = try case_pdf(alloc, &.{ dashed, solid }, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const by_dash = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const by_line = try case_draw(alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    try std.testing.expectEqual(@as(u8, 255), pixel_at_case(by_dash.pixels, 100, 60));
+    try std.testing.expectEqualSlices(u8, by_line.pixels, by_dash.pixels);
+}
+
+test "a stroke of more edges than a shape holds is drawn whole, as one line at a time" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Rows of round dots, all in one stroke: once, past the most edges a shape holds,
+    // all of it was passed over
+    const style = "1 J 0.6 w [0.5 1] 0 d ";
+    var one: std.ArrayList(u8) = .empty;
+    var each: std.ArrayList(u8) = .empty;
+    try one.appendSlice(alloc, style);
+    try each.appendSlice(alloc, style);
+    // A row of dots on each row of the page, each dot its caps' two discs: past the
+    // most edges a shape holds together, apart from each other
+    const dots_per_row = case_width * 2 / 3;
+    const disc_edges = 14; // Of a disc's 16, those not lying flat, at least
+    comptime assert(case_height * dots_per_row * 2 * disc_edges > raster.shape_edges_max);
+    for (0..case_height) |y| {
+        try one.print(alloc, "0 {d} m 200 {d} l ", .{ y, y });
+        try each.print(alloc, "0 {d} m 200 {d} l S ", .{ y, y });
+    }
+    try one.appendSlice(alloc, "S");
+    const pdf = try case_pdf(alloc, &.{ one.items, each.items }, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const together = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const apart = try case_draw(alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    try std.testing.expect(ink(apart.pixels) > 0);
+    try std.testing.expectEqual(ink(apart.pixels), ink(together.pixels));
+}
+
+test "clips in thousands of saves take the memory of one, their masks let go at Q" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Each a triangle's clip in its own q and Q, the page filled inside the last: once,
+    // every mask was kept for the page, and once memory ran out the rest filled
+    // unclipped
+    const clip = "q 0 0 m 200 0 l 0 120 l h W n 0 g 0 0 200 120 re f Q ";
+    var many: std.ArrayList(u8) = .empty;
+    for (0..400) |_| try many.appendSlice(alloc, "q 0 0 m 200 0 l 0 120 l h W n Q ");
+    try many.appendSlice(alloc, clip);
+    const pdf = try case_pdf(alloc, &.{ clip, many.items }, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const memory_bytes = 1 << 20; // Room for a few masks, not hundreds
+    const buffer = try alloc.alloc(u8, memory_bytes);
+    var fixed = std.heap.FixedBufferAllocator.init(buffer);
+    const once = try case_draw(alloc, &doc, fixed.allocator(), 0, tools.lent(raster.page_work_max));
+    fixed.reset();
+    const lent = tools.lent(raster.page_work_max);
+    const repeated = try case_draw(alloc, &doc, fixed.allocator(), 1, lent);
+    try std.testing.expect(repeated.failed == null);
+    try std.testing.expect(ink(once.pixels) < case_width * case_height); // Half, clipped
+    try std.testing.expectEqualSlices(u8, once.pixels, repeated.pixels);
+}
+
+test "a picture of more samples than a page's memory holds is sampled down, the page drawn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // 8000 by 8000 bits, a megabyte a thousand rows: once made 64 MB of grays, past a
+    // page's memory, and the page failed there, its text after it lost
+    const side = 8000;
+    const bits = try alloc.alloc(u8, side / 8 * side);
+    @memset(bits, 0x0f);
+    const image_stream = try std.fmt.allocPrint(alloc, "<< /Type /XObject /Subtype /Image " ++
+        "/Width {d} /Height {d} /BitsPerComponent 1 /ColorSpace /DeviceGray /Length {d} >>" ++
+        "\nstream\n{s}\nendstream", .{ side, side, bits.len, bits });
+    const text = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET "; // Right of the picture
+    const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text;
+    const pdf = try case_pdf(alloc, &.{ text, shown }, image_stream);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const text_alone = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const buffer = try alloc.alloc(u8, raster.page_work_bytes);
+    var fixed = std.heap.FixedBufferAllocator.init(buffer);
+    const lent = tools.lent(raster.page_work_max);
+    const with_picture = try case_draw(alloc, &doc, fixed.allocator(), 1, lent);
+    try std.testing.expect(with_picture.failed == null);
+    // The text right of the picture as it is alone
+    for (100..case_width) |x| {
+        for (0..case_height) |y| {
+            const at = y * case_width + x;
+            try std.testing.expectEqual(text_alone.pixels[at], with_picture.pixels[at]);
+        }
+    }
+    try std.testing.expect(ink(text_alone.pixels) > 0);
+    const middle_row = (case_height / 2) * case_width;
+    try std.testing.expect(ink(with_picture.pixels[middle_row..][0..100]) > 0); // Picture
+}
+
+fn pixel_at_case(pixels: []const u8, x: u32, y_up: u32) u8 {
+    assert(x < case_width);
+    assert(y_up < case_height);
+    return pixels[(case_height - 1 - y_up) * case_width + x];
+}
+
+/// A TrueType glyph of `points` points on one contour, every one off the curve and far
+/// from the last: a damaged font's, each a curve cut into the most lines one may be.
+fn damaged_glyph(alloc: std.mem.Allocator, points: u16) ![]u8 {
+    assert(points > 1);
+    var glyph: std.ArrayList(u8) = .empty;
+    const header = [_]i16{ 1, -30000, -30000, 30000, 30000 }; // One contour and its box
+    for (header) |value| try glyph.appendSlice(alloc, &std.mem.toBytes(@byteSwap(value)));
+    try glyph.appendSlice(alloc, &std.mem.toBytes(@byteSwap(points - 1))); // Its last point
+    try glyph.appendSlice(alloc, &.{ 0, 0 }); // No instructions
+    try glyph.appendNTimes(alloc, 0, points); // Off the curve, each x and y in 16 bits
+    for (0..2) |axis| {
+        for (0..points) |index| {
+            const step: i16 = if ((index + axis) % 2 == 0) 20000 else -20000;
+            try glyph.appendSlice(alloc, &std.mem.toBytes(@byteSwap(step)));
+        }
+    }
+    return glyph.items;
+}
+
+test "a damaged glyph of more points than a letter's shape holds is read once, drawn as none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Once, each of a page's hundreds of glyphs was traced from a damaged font's huge
+    // outline every time it was set, unbounded: seconds on a computer, a minute on the
+    // device. Now an outline past the points a shape holds is kept as none when it's
+    // first read, and the page takes no time to speak of
+    const points: u16 = text_draw.outline_points_max + 1;
+    const program = try truetype.test_font(alloc, &.{ "", try damaged_glyph(alloc, points) });
+    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
+    var content: std.ArrayList(u8) = .empty;
+    for (0..400) |index| {
+        // Code 1, glyph 1: a font with no map for its codes draws each its glyph
+        try content.print(alloc, "BT /F1 {d} Tf 5 10 Td (\\001) Tj ET ", .{20 + index % 30});
+    }
+    const pdf = try pdf_document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 120] /Contents 4 0 R " ++
+            "/Resources << /Font << /F1 5 0 R >> >> >>",
+        try std.fmt.allocPrint(alloc, stream_format, .{ content.items.len, content.items }),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Damaged /FirstChar 1 /LastChar 1 " ++
+            "/Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
+        "<< /Type /FontDescriptor /FontName /Damaged /Flags 32 /FontFile2 7 0 R >>",
+        try std.fmt.allocPrint(alloc, stream_format, .{ program.len, program }),
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const started = now_ms();
+    const drawn_case = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const took = now_ms() - started;
+    try std.testing.expectEqual(@as(u32, 0), ink(drawn_case.pixels));
+    try std.testing.expect(took < device_profile.page_draw_ms_max(device_profile.target));
+    // Read once and kept as none
+    var kept = tools.fonts.map.valueIterator();
+    const font = kept.next().?.*;
+    try std.testing.expectEqual(@as(usize, 0), font.outlines.get(1).?.len);
+}
+
+/// Now, in milliseconds, for a test that times itself.
+fn now_ms() i64 {
+    var spec: std.c.timespec = undefined;
+    const failed = std.c.clock_gettime(.MONOTONIC, &spec);
+    assert(failed == 0);
+    return @as(i64, spec.sec) * std.time.ms_per_s + @divTrunc(spec.nsec, std.time.ns_per_ms);
 }

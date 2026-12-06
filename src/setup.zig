@@ -32,6 +32,7 @@ const device = @import("model/device.zig");
 const style = @import("ui/style.zig");
 const settings_model = @import("model/settings.zig");
 const file = @import("sys/file.zig");
+const render_raster = @import("render/raster.zig");
 
 /// What each memory region reserves, taken once at startup (`memory.Region`). Pages
 /// come in as they're first touched, so a region costs what's used, not its size.
@@ -155,6 +156,8 @@ comptime {
     const pages_most = b.book / book_bytes_per_page_min;
     assert(4 * pages_most * @sizeOf(book_model.Pos) <= b.pages);
     assert(b.pages % memory.unit_bytes == 0);
+    // A PDF's page is drawn in the pages region: it holds what drawing one may take
+    assert(render_raster.page_work_bytes <= b.pages);
     // The decoders have what the stb C libraries had
     assert(b.decoders >= 128 << 20);
     // A picture's workspace leaves a quarter of the decoders' region to glyphs

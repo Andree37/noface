@@ -88,7 +88,7 @@ pub fn replay(input: []const u8) common.Error!void {
 }
 
 fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, scale: core.cover.Scale) bool {
-    core.jpeg.decode_rows(work, data, sink, scale) catch return false;
+    core.jpeg.decode_rows(work, data, sink, scale, .adobe) catch return false;
     return true;
 }
 

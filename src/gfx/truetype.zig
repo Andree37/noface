@@ -1159,7 +1159,7 @@ fn to_int(whole: f32) i32 {
 
 /// A TrueType font made in memory for tests: the tables `init` needs, character 'A'
 /// mapped to glyph 1, and `glyphs` as the glyf table's glyphs, the first glyph 0.
-fn test_font(alloc: std.mem.Allocator, glyphs: []const []const u8) ![]u8 {
+pub fn test_font(alloc: std.mem.Allocator, glyphs: []const []const u8) ![]u8 {
     assert(glyphs.len > 1);
     assert(glyphs.len < 256);
     const tags = [_]*const [4]u8{ "cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp" };

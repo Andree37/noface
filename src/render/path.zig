@@ -1,12 +1,16 @@
 //! A path as a page builds it (ISO 32000-1, 8.5.2): moves, lines, Bézier curves and
 //! rectangles, each point put through the current transformation as it's added (the
 //! transform can't change while a path is built), curves cut into lines short enough
-//! to look round, and a point where the path already is left out, so no segment has
-//! no length. A rectangle (`re`) is kept as one, and four corners drawn by lines are
-//! one only when their sides run across and down by turns, so a clip by either is a
-//! rectangle of pixels and a bowtie never is. Filling hands its edges to a raster's shape
-//! (raster.zig); stroking turns each segment into a band of the line's width, with
-//! caps, joins and dashes, and hands those.
+//! to look round, and a point where the path already is left out, so no line drawn has
+//! no length. Each contour counts the segments the page gave it all the same, as a
+//! subpath of segments of no length is stroked (8.5.3.2: a dot with round caps, nothing
+//! with others) where one of a move alone never is, and a move straight after a move
+//! takes its place (8.5.2.1). A rectangle (`re`) is kept as one, and four corners drawn
+//! by lines are one only when their sides run across and down by turns, so a clip by
+//! either is a rectangle of pixels and a bowtie never is. Filling hands its edges to a
+//! raster's shape (raster.zig); stroking turns each segment into a band of the line's
+//! width, with caps, joins and dashes, each dash a polyline of its own turning corners
+//! as the path does, and hands those.
 const std = @import("std");
 const assert = std.debug.assert;
 const raster = @import("raster.zig");
@@ -19,6 +23,9 @@ pub const curve_segments_max = 64;
 const curve_step_px = 3;
 /// The most dash lengths a pattern may give; a longer one is drawn solid.
 pub const dash_max = 16;
+/// The work a step along a dash pattern takes, a dash begun or ended at each, as much
+/// as blending a dozen or so pixels, measured: its edges are work of their own.
+const dash_step_work = 16;
 /// Points around a round join or cap.
 const round_points = 16;
 /// Below this, half of one plus the cosine between two segments' normals, the corner
@@ -57,13 +64,20 @@ pub const Rectangle = struct { x0: f32, y0: f32, x1: f32, y1: f32 };
 
 pub const Path = struct {
     points: std.ArrayList(Point) = .empty,
-    /// Each contour's first point, whether it was closed, and the rectangle it is when
-    /// `re` made it one lying square to the page.
+    /// Each contour's first point, its segments, whether it was closed, and the
+    /// rectangle it is when `re` made it one lying square to the page.
     contours: std.ArrayList(Contour) = .empty,
     /// Where the path is: its last point. None before the first.
     current: ?Point = null,
 
-    const Contour = struct { start: u32, closed: bool = false, rectangle: ?Rectangle = null };
+    const Contour = struct {
+        start: u32,
+        /// The segments the page gave it, those of no length too, its closing one
+        /// counted: none for a move alone, which is never stroked.
+        segments: u32 = 0,
+        closed: bool = false,
+        rectangle: ?Rectangle = null,
+    };
 
     pub fn clear(path: *Path) void {
         path.points.clearRetainingCapacity();
@@ -71,19 +85,42 @@ pub const Path = struct {
         path.current = null;
     }
 
+    /// A move begins a contour; one straight after a move, nothing between, takes the
+    /// place of the contour that move began, which holds its point alone (8.5.2.1).
     pub fn move_to(path: *Path, alloc: std.mem.Allocator, at: Point) error{OutOfMemory}!void {
+        path.current = at;
+        const contours = path.contours.items;
+        if (contours.len > 0) {
+            const last = &contours[contours.len - 1];
+            if (last.segments == 0 and !last.closed) {
+                assert(last.start + 1 == path.points.items.len); // Its point alone
+                assert(last.rectangle == null); // A rectangle is closed
+                path.points.items[last.start] = at;
+                return;
+            }
+        }
         try path.contours.append(alloc, .{ .start = @intCast(path.points.items.len) });
         try path.points.append(alloc, at);
-        path.current = at;
         assert(path.contours.items.len > 0);
     }
 
     pub fn line_to(path: *Path, alloc: std.mem.Allocator, to: Point) error{OutOfMemory}!void {
         const from = try path.start_of(alloc, to) orelse return;
-        if (same(from, to)) return; // There already: no segment
+        path.segment_counted();
+        assert(path.current != null);
+        if (same(from, to)) return; // There already: a segment, but no line
         try path.points.append(alloc, to);
         path.current = to;
         assert(path.points.items.len > 0);
+    }
+
+    /// One more segment for the open contour, which `start_of` made sure of.
+    fn segment_counted(path: *Path) void {
+        const contours = path.contours.items;
+        assert(contours.len > 0);
+        const last = &contours[contours.len - 1];
+        assert(!last.closed);
+        last.segments += 1;
     }
 
     /// A cubic Bézier from the current point through `c1` and `c2` to `to`, as lines.
@@ -95,6 +132,7 @@ pub const Path = struct {
         to: Point,
     ) error{OutOfMemory}!void {
         const from = try path.start_of(alloc, to) orelse return;
+        path.segment_counted();
         const length = dist(from, c1) + dist(c1, c2) + dist(c2, to);
         const wanted = @ceil(length / curve_step_px);
         const pieces: u32 = if (wanted >= 1 and wanted <= curve_segments_max)
@@ -128,7 +166,8 @@ pub const Path = struct {
     }
 
     /// Closes the last contour back to its start, which it joins: a last point at the
-    /// start already is left out, as the closing segment reaches it.
+    /// start already is left out, as the closing segment reaches it. The closing
+    /// segment is one of its segments, so a point closed alone is stroked as a dot.
     pub fn close(path: *Path) void {
         if (path.contours.items.len == 0) return; // Nothing drawn yet: nothing to close
         const last = &path.contours.items[path.contours.items.len - 1];
@@ -137,6 +176,7 @@ pub const Path = struct {
         if (path.points.items.len - last.start > 1) {
             if (same(path.points.items[path.points.items.len - 1], start)) _ = path.points.pop();
         }
+        if (!last.closed) last.segments += 1;
         last.closed = true;
         path.current = start;
         assert(path.points.items.len > last.start);
@@ -237,21 +277,27 @@ pub fn fill(path: *const Path, shape: *Shape) error{OutOfMemory}!void {
 }
 
 /// The path's stroke in `style`: each contour's segments, dashed when asked, as bands
-/// with their joins and caps, added to `shape` to be filled by the nonzero rule.
+/// with their joins and caps, added to `shape` to be filled by the nonzero rule. A
+/// contour of a move alone draws nothing, and one whose segments have no length a dot
+/// with round caps alone (8.5.3.2), as the way a cap faces would be anyone's guess.
 pub fn stroke(path: *const Path, style: Stroke, shape: *Shape) error{OutOfMemory}!void {
     assert(style.width > 0);
     assert(style.dashes.len <= dash_max); // A longer pattern is drawn solid, as it's set
-    for (path.contours.items, 0..) |c, i| {
-        const points = path.contour_points(i);
+    for (path.contours.items, 0..) |contour, index| {
+        const points = path.contour_points(index);
         assert(points.len > 0); // Each began with its point
-        if (style.dashes.len == 0) {
-            try stroke_polyline(shape, points, c.closed, style);
-        } else try stroke_dashed(shape, points, c.closed, style);
+        if (contour.segments == 0) continue; // A move alone
+        if (points.len == 1) {
+            // Its segments all of no length
+            if (style.cap == .round) try disc(shape, points[0], style.width / 2);
+        } else if (style.dashes.len == 0) {
+            try stroke_polyline(shape, points, contour.closed, style);
+        } else try stroke_dashed(shape, points, contour.closed, style);
     }
 }
 
-/// One polyline's bands, joins and caps; a single point is a dot when its cap is round
-/// or square, as a zero-length stroke draws.
+/// One polyline's bands, joins and caps, its points two at least, none where the one
+/// before it is.
 fn stroke_polyline(
     shape: *Shape,
     points: []const Point,
@@ -260,12 +306,8 @@ fn stroke_polyline(
 ) error{OutOfMemory}!void {
     const half = style.width / 2;
     const count = points.len;
-    assert(count > 0);
+    assert(count >= 2);
     assert(half > 0);
-    if (count == 1) {
-        if (style.cap != .butt) try disc_or_square(shape, points[0], half, style.cap);
-        return;
-    }
     const segments = if (closed) count else count - 1;
     for (0..segments) |k| {
         const a = points[k];
@@ -280,27 +322,45 @@ fn stroke_polyline(
     }
 }
 
-/// A dash being drawn: where it starts and where it's reached, as one segment.
+/// A dash being drawn: the points it has passed, from where it starts, each corner of
+/// the path it turns, to where it's reached; and which way the path ran where it
+/// started, the way its caps face when it has no length.
 const Dash = struct {
-    start: ?Point = null,
-    end: Point = undefined,
+    points: std.ArrayList(Point) = .empty,
+    along: Point = undefined,
 
-    fn reach(d: *Dash, at: Point) void {
-        if (d.start == null) d.start = at;
-        d.end = at;
+    /// The dash carried on to `at`, on a segment running `along`.
+    fn reach(
+        dash: *Dash,
+        alloc: std.mem.Allocator,
+        at: Point,
+        along: Point,
+    ) error{OutOfMemory}!void {
+        const count = dash.points.items.len;
+        assert(!same(along, .{ .x = 0, .y = 0 })); // A segment's way: it has a length
+        if (count == 0) dash.along = along;
+        if (count > 0 and same(dash.points.items[count - 1], at)) return; // There already
+        try dash.points.append(alloc, at);
+        assert(dash.points.items.len > count);
     }
 
-    /// Its points, put in `out`: one where it has no length, a dot.
-    fn points(d: *const Dash, out: *[2]Point) []const Point {
-        const start = d.start.?;
-        out.* = .{ start, d.end };
-        return if (same(start, d.end)) out[0..1] else out[0..2];
+    /// Its stroke in `style`, then emptied for the next: a polyline, or a dot where it
+    /// has no length, its caps facing the way the path ran.
+    fn stroke(dash: *Dash, shape: *Shape, style: Stroke) error{OutOfMemory}!void {
+        const points = dash.points.items;
+        assert(points.len > 0);
+        if (points.len == 1) {
+            try caps_alone(shape, points[0], dash.along, style.width / 2, style.cap);
+        } else try stroke_polyline(shape, points, false, style);
+        dash.points.clearRetainingCapacity();
+        assert(dash.points.items.len == 0);
     }
 };
 
-/// The dashes of one polyline: its length walked, the pattern's on lengths stroked.
-/// Each step along it is a piece of the page's budget, as a pattern of tiny dashes
-/// steps nearly without end: past it the rest is passed over.
+/// The dashes of one polyline: its length walked, the pattern's on lengths stroked,
+/// each a polyline turning the corners it reaches. Each step along it is work for the
+/// page's budget, as a pattern of tiny dashes steps nearly without end: past it the
+/// rest is passed over.
 fn stroke_dashed(
     shape: *Shape,
     points: []const Point,
@@ -308,56 +368,54 @@ fn stroke_dashed(
     style: Stroke,
 ) error{OutOfMemory}!void {
     var total: f32 = 0;
-    for (style.dashes) |d| total += @max(d, 0);
+    for (style.dashes) |length| total += @max(length, 0);
     if (!(total > 0)) return stroke_polyline(shape, points, closed, style); // All zero: solid
-    assert(points.len > 0);
+    assert(points.len >= 2);
     assert(style.dashes.len > 0);
+    const lengths: u32 = @intCast(style.dashes.len);
     var index: u32 = 0;
     var left = @mod(style.phase, total);
-    // Where the phase starts in the pattern
+    // Where the phase starts in the pattern: within an entry, or at its start, a dash
+    // of no length there a dot
     for (0..dash_max * 2) |_| {
-        const d = @max(style.dashes[index], 0);
-        if (left < d) break;
-        left -= d;
-        index = (index + 1) % @as(u32, @intCast(style.dashes.len));
+        const length = @max(style.dashes[index], 0);
+        if (left < length or left == 0) break;
+        left -= length;
+        index = (index + 1) % lengths;
     }
     var remaining = @max(style.dashes[index], 0) - left;
     var on = index % 2 == 0;
     var dash: Dash = .{};
-    var dash_points: [2]Point = undefined;
+    defer dash.points.deinit(shape.work);
     const count = points.len;
     const segments = if (closed) count else count - 1;
     for (0..segments) |k| {
         var a = points[k];
         const b = points[(k + 1) % count];
+        const along = sub(b, a);
         var length = dist(a, b);
         // A segment cut into dashes; bounded by the page's budget, spent each turn
         while (length > 0) {
-            if (!shape.spend(1)) return;
+            if (!shape.spend(dash_step_work)) return;
             const step = @min(length, remaining);
             const t = step / length;
             const next: Point = .{ .x = a.x + (b.x - a.x) * t, .y = a.y + (b.y - a.y) * t };
             if (on) {
-                dash.reach(a);
-                dash.reach(next);
+                try dash.reach(shape.work, a, along);
+                try dash.reach(shape.work, next, along);
             }
             length -= step;
             remaining -= step;
             a = next;
             if (remaining <= 0) {
-                if (on and dash.start != null) {
-                    try stroke_polyline(shape, dash.points(&dash_points), false, style);
-                }
-                dash = .{};
+                if (on and dash.points.items.len > 0) try dash.stroke(shape, style);
                 on = !on;
-                index = (index + 1) % @as(u32, @intCast(style.dashes.len));
+                index = (index + 1) % lengths;
                 remaining = @max(style.dashes[index], 0);
             }
         }
     }
-    if (on and dash.start != null) {
-        try stroke_polyline(shape, dash.points(&dash_points), false, style);
-    }
+    if (on and dash.points.items.len > 0) try dash.stroke(shape, style);
 }
 
 /// The rectangle a segment's stroke covers, always wound the same way so the bands of
@@ -381,9 +439,11 @@ fn join(
     half: f32,
     style: Stroke,
 ) error{OutOfMemory}!void {
-    if (style.join == .round) return disc_or_square(shape, b, half, .round);
+    switch (style.join) {
+        .round => return disc(shape, b, half),
+        .miter, .bevel => {},
+    }
     assert(half > 0);
-    assert(style.join != .round);
     const n1 = normal(a, b, half);
     const n2 = normal(b, c, half);
     const turn = cross(sub(b, a), sub(c, b));
@@ -391,7 +451,8 @@ fn join(
     const p1: Point = .{ .x = b.x + n1.x * sign, .y = b.y + n1.y * sign };
     const p2: Point = .{ .x = b.x + n2.x * sign, .y = b.y + n2.y * sign };
     try polygon(shape, &.{ b, p1, p2 });
-    if (style.join != .miter) return;
+    if (style.join == .bevel) return;
+    assert(style.join == .miter);
     const cos = dot(n1, n2) / (half * half);
     const miter_ratio = 1 / @sqrt(@max((1 + cos) / 2, miter_fold_least));
     if (miter_ratio > style.miter_limit) return;
@@ -402,34 +463,72 @@ fn join(
 
 /// The cap at `b`, the end of a segment coming from `a`.
 fn cap(shape: *Shape, a: Point, b: Point, half: f32, kind: Cap) error{OutOfMemory}!void {
-    if (kind == .butt) return;
-    if (kind == .round) return disc_or_square(shape, b, half, .round);
-    assert(kind == .square);
     assert(half > 0);
-    const ahead = norm(sub(b, a), half);
-    const side = normal(a, b, half);
+    assert(!same(a, b)); // A segment, its way known
+    switch (kind) {
+        .butt => {},
+        .round => try disc(shape, b, half),
+        .square => try square(shape, b, sub(b, a), half, .ahead),
+    }
+}
+
+/// A dash of no length at `at`, on a path running `along`: both its caps, a disc for
+/// round, a square facing the path's way for square (its two halves, each a cap
+/// standing out from the point), nothing for butt.
+fn caps_alone(
+    shape: *Shape,
+    at: Point,
+    along: Point,
+    half: f32,
+    kind: Cap,
+) error{OutOfMemory}!void {
+    assert(half > 0);
+    assert(!same(along, .{ .x = 0, .y = 0 })); // A segment's, of some length
+    switch (kind) {
+        .butt => {},
+        .round => try disc(shape, at, half),
+        .square => try square(shape, at, along, half, .both_ways),
+    }
+}
+
+/// How far a square cap reaches along the path from its point: ahead alone, the cap
+/// at a line's end, or both ways, a dash of no length's two caps as one square.
+const Reach = enum { ahead, both_ways };
+
+/// A square cap at `at` facing `along`: `half` to each side, and `half` ahead of the
+/// point, or behind it too.
+fn square(
+    shape: *Shape,
+    at: Point,
+    along: Point,
+    half: f32,
+    reach: Reach,
+) error{OutOfMemory}!void {
+    assert(half > 0);
+    assert(!same(along, .{ .x = 0, .y = 0 })); // A segment's way: it has a length
+    const ahead = norm(along, half);
+    const side = norm(.{ .x = -along.y, .y = along.x }, half);
+    const back: Point = switch (reach) {
+        .ahead => .{ .x = 0, .y = 0 },
+        .both_ways => .{ .x = -ahead.x, .y = -ahead.y },
+    };
     try polygon(shape, &.{
-        .{ .x = b.x + side.x, .y = b.y + side.y },
-        .{ .x = b.x + side.x + ahead.x, .y = b.y + side.y + ahead.y },
-        .{ .x = b.x - side.x + ahead.x, .y = b.y - side.y + ahead.y },
-        .{ .x = b.x - side.x, .y = b.y - side.y },
+        .{ .x = at.x + side.x + back.x, .y = at.y + side.y + back.y },
+        .{ .x = at.x + side.x + ahead.x, .y = at.y + side.y + ahead.y },
+        .{ .x = at.x - side.x + ahead.x, .y = at.y - side.y + ahead.y },
+        .{ .x = at.x - side.x + back.x, .y = at.y - side.y + back.y },
     });
 }
 
-fn disc_or_square(shape: *Shape, at: Point, half: f32, kind: Cap) error{OutOfMemory}!void {
-    assert(kind != .butt);
+/// A disc `half` across each way at `at`: a round join or cap, or a round dot.
+fn disc(shape: *Shape, at: Point, half: f32) error{OutOfMemory}!void {
     assert(half > 0);
-    if (kind == .square) {
-        return polygon(shape, &.{
-            .{ .x = at.x - half, .y = at.y - half }, .{ .x = at.x + half, .y = at.y - half },
-            .{ .x = at.x + half, .y = at.y + half }, .{ .x = at.x - half, .y = at.y + half },
-        });
-    }
     var points: [round_points]Point = undefined;
     for (&points, circle) |*point, unit| {
         point.* = .{ .x = at.x + half * unit.x, .y = at.y + half * unit.y };
     }
     try polygon(shape, &points);
+    assert(points.len == round_points);
 }
 
 /// A polygon's edges, wound positively: reversed when its area is negative.
@@ -505,12 +604,12 @@ const TestSink = struct {
 fn test_stroke(r: *raster.Raster, path: *const Path, style: Stroke, pixels: []u8) !void {
     assert(pixels.len == r.width * r.height);
     assert(path.points.items.len > 0);
-    var shape: Shape = .init(std.testing.allocator, r.width, r.height);
+    var shape: Shape = .init(std.testing.allocator, r.width, r.height, null);
     defer shape.edges.deinit(std.testing.allocator);
     try stroke(path, style, &shape);
     @memset(pixels, 0);
     var sink: TestSink = .{ .pixels = pixels, .width = r.width };
-    r.draw(&shape, .nonzero, &sink);
+    r.draw(&shape, .nonzero, .blended, &sink);
 }
 
 test "a stroke covers its width, its caps and its dashes" {
@@ -547,12 +646,12 @@ test "a filled curve and rectangle, and a path with no start, draw safely" {
     try path.line_to(alloc, .{ .x = 18, .y = 2 });
     try path.curve_to(alloc, .{ .x = 18, .y = 18 }, .{ .x = 2, .y = 18 }, .{ .x = 2, .y = 2 });
     path.close();
-    var shape: Shape = .init(alloc, 20, 20);
+    var shape: Shape = .init(alloc, 20, 20, null);
     defer shape.edges.deinit(alloc);
     try fill(&path, &shape);
     var pixels: [400]u8 = @splat(0);
     var sink: TestSink = .{ .pixels = &pixels, .width = 20 };
-    r.draw(&shape, .nonzero, &sink);
+    r.draw(&shape, .nonzero, .blended, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[8 * 20 + 10]);
     try std.testing.expectEqual(@as(u8, 0), pixels[19 * 20 + 10]);
 }

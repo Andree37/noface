@@ -155,10 +155,13 @@ pub fn prepare(alloc: std.mem.Allocator, picture: Gray, size: Size) error{OutOfM
 }
 
 /// A picture's bytes as its book keeps them: the JPEG or PNG itself, or that deflated
-/// (as an EPUB may keep it), to be inflated to `inflate_to` bytes when it's drawn.
+/// (as an EPUB may keep it), to be inflated to `inflate_to` bytes when it's drawn; and
+/// how a JPEG's components are read, as a book's pictures are unless a PDF says how
+/// (jpeg.zig `ColourReading`). A PNG's are read as they are.
 pub const Encoded = struct {
     bytes: []const u8,
     inflate_to: ?u32 = null, // Null: kept as it is
+    colour: jpeg_decoder.ColourReading = .adobe,
 };
 
 /// What decoding a picture can fail with: data that isn't a picture noface reads, or
@@ -293,9 +296,11 @@ const Png = struct {
         data: []const u8,
         sink: *scaler.Sink,
         scale: Scale,
+        reading: jpeg_decoder.ColourReading,
     ) png_decoder.Error!void {
         assert(scale == least);
         assert(sink.mode == .waiting);
+        _ = reading; // No CMYK, nor a /Decode: a PNG's samples are what they are
         return png_decoder.decode_rows(work, data, sink);
     }
 };
@@ -315,7 +320,9 @@ fn decoded_into(
     var encoded = source.bytes;
     if (source.inflate_to) |size| encoded = try inflated(&work, source.bytes, size);
     inline for (formats) |Format| {
-        if (Format.sniff(encoded)) return decoded_as(Format, out, encoded, target, &work);
+        if (Format.sniff(encoded)) {
+            return decoded_as(Format, out, encoded, source.colour, target, &work);
+        }
     }
     return error.Undecodable;
 }
@@ -323,16 +330,17 @@ fn decoded_into(
 /// What one try at decoding a picture makes: a size, from the decoding at a scale.
 const Attempt = struct { size: Size, scale: Scale };
 
-/// Decodes a picture of `Format` as `target` asks, at the first scale it needs
-/// (`Target.scale_first`), or smaller when that needs more than the workspace has or its
-/// result more than `out` has, as far as a smaller try makes a difference: a smaller
-/// decoding or a smaller result. When none fits, out of memory if the last try was
-/// short of memory now, which may come back, and undecodable if it was past a limit,
-/// which no wait mends.
+/// Decodes a picture of `Format` as `target` asks, its components read as `reading`
+/// says, at the first scale it needs (`Target.scale_first`), or smaller when that needs
+/// more than the workspace has or its result more than `out` has, as far as a smaller
+/// try makes a difference: a smaller decoding or a smaller result. When none fits, out
+/// of memory if the last try was short of memory now, which may come back, and
+/// undecodable if it was past a limit, which no wait mends.
 fn decoded_as(
     comptime Format: type,
     out: std.mem.Allocator,
     encoded: []const u8,
+    reading: jpeg_decoder.ColourReading,
     target: Target,
     work: *workspace.Workspace,
 ) Error!Gray {
@@ -357,7 +365,7 @@ fn decoded_as(
             continue;
         }
         work.rewind(kept);
-        if (decoded_at(Format, out, encoded, attempt, work)) |gray| {
+        if (decoded_at(Format, out, encoded, reading, attempt, work)) |gray| {
             if (scale != first) {
                 log.info("picture of {d}x{d} decoded at 1/{d}: too large at its own", .{
                     whole.width,
@@ -374,19 +382,20 @@ fn decoded_as(
     return if (past_limit) error.Undecodable else error.OutOfMemory;
 }
 
-/// One try at decoding a picture of `Format`, at `attempt`'s scale and size: its
-/// working memory from `work`, its pixels from `out`.
+/// One try at decoding a picture of `Format`, its components read as `reading` says,
+/// at `attempt`'s scale and size: its working memory from `work`, its pixels from `out`.
 fn decoded_at(
     comptime Format: type,
     out: std.mem.Allocator,
     encoded: []const u8,
+    reading: jpeg_decoder.ColourReading,
     attempt: Attempt,
     work: *workspace.Workspace,
 ) Error!Gray {
     assert(attempt.size.width > 0);
     assert(attempt.size.height > 0);
     var sink = scaler.Sink{ .size = attempt.size, .out = out };
-    Format.decode(work.allocator(), encoded, &sink, attempt.scale) catch |err| {
+    Format.decode(work.allocator(), encoded, &sink, attempt.scale, reading) catch |err| {
         // Each decoder gives the sink back as it was, on an error
         assert(sink.mode == .waiting);
         if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -1067,7 +1076,7 @@ test "a picture too large for the workspace is decoded smaller, not dropped" {
         const own = Target{ .own = decoded.pixels_max };
         const size = own.size_at(.{ .width = 41, .height = 29 }, scale);
         var sink = scaler.Sink{ .size = size, .out = alloc };
-        try jpeg_decoder.decode_rows(work.allocator(), data, &sink, scale);
+        try jpeg_decoder.decode_rows(work.allocator(), data, &sink, scale, .adobe);
         alloc.free(sink.finish());
         peak.* = work.peak;
     }
@@ -1093,7 +1102,8 @@ test "a PNG drawn at a size memory won't hold isn't tried again at the same size
     const target = Target{ .size = .{ .width = 10, .height = 10 } };
     var work = workspace.Workspace.init(alloc, 1);
     defer work.reset();
-    try std.testing.expectError(error.Undecodable, decoded_as(Png, alloc, data, target, &work));
+    const decoding = decoded_as(Png, alloc, data, .adobe, target, &work);
+    try std.testing.expectError(error.Undecodable, decoding);
 }
 
 test "a picture past the workspace's limit is undecodable, one short of memory now isn't" {
@@ -1124,9 +1134,11 @@ fn test_decode_at(
     inline for (formats) |Format| {
         if (Format.sniff(encoded)) {
             const whole = Format.header_size(encoded) orelse return error.Undecodable;
-            if (scale == .whole) return decoded_as(Format, alloc, encoded, target, &work);
+            if (scale == .whole) {
+                return decoded_as(Format, alloc, encoded, .adobe, target, &work);
+            }
             const attempt = Attempt{ .size = target.size_at(whole, scale), .scale = scale };
-            return decoded_at(Format, alloc, encoded, attempt, &work);
+            return decoded_at(Format, alloc, encoded, .adobe, attempt, &work);
         }
     }
     return error.Undecodable;

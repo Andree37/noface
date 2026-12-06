@@ -131,8 +131,55 @@ pub const Curve = struct { control_first: ?Point, control_second: Point, to: Poi
 /// A rectangle `re` adds as a closed subpath of its own (8.5.2.1).
 pub const Rectangle = struct { x: f32, y: f32, width: f32, height: f32 };
 
-/// A dash pattern (8.4.3.6): its array of lengths as the content gives it, and its phase.
-pub const Dash = struct { lengths: Object, phase: f32 };
+/// A line's cap (8.4.3.3), by `J`'s number: 1 round, 2 square, any other butt.
+pub const LineCap = enum {
+    butt,
+    round,
+    square,
+
+    pub fn of(number: f64) LineCap {
+        if (number == 1) return .round;
+        if (number == 2) return .square;
+        return .butt;
+    }
+};
+
+/// A line's join (8.4.3.4), by `j`'s number: 1 round, 2 bevel, any other miter.
+pub const LineJoin = enum {
+    miter,
+    round,
+    bevel,
+
+    pub fn of(number: f64) LineJoin {
+        if (number == 1) return .round;
+        if (number == 2) return .bevel;
+        return .miter;
+    }
+};
+
+/// The most lengths a dash pattern may give; a longer one is drawn solid.
+pub const dash_lengths_max = 16;
+
+/// A dash pattern (8.4.3.6): its lengths, on and off in turn, and its phase. None for
+/// a solid line, as one past `dash_lengths_max` or not an array is drawn.
+pub const Dash = struct {
+    lengths: [dash_lengths_max]f32,
+    count: u32,
+    phase: f32,
+
+    /// The pattern `array` and `phase` give, as `d` and a graphics state's `/D` do; a
+    /// length that isn't a number is none.
+    // Assertions: a reading of the content's operands, any of which may be anything.
+    pub fn of(array: Object, phase: Object) Dash {
+        var dash: Dash = .{ .lengths = undefined, .count = 0, .phase = number_or(phase, 0) };
+        if (array != .array or array.array.len > dash_lengths_max) return dash;
+        for (array.array, 0..) |length, index| {
+            dash.lengths[index] = number_or(length, 0);
+        }
+        dash.count = @intCast(array.array.len);
+        return dash;
+    }
+};
 
 /// What the content asks a sink to draw or set, each operator's operands already read:
 /// path building and painting (8.5), the line's state (8.4), colours (8.6.8) and
@@ -147,10 +194,8 @@ pub const Command = union(enum) {
     clip: Rule,
     painting: Painting,
     line_width: f32,
-    /// `J`'s number: 1 round, 2 square, any other butt.
-    line_cap: f64,
-    /// `j`'s number: 1 round, 2 bevel, any other miter.
-    line_join: f64,
+    line_cap: LineCap,
+    line_join: LineJoin,
     miter_limit: f32,
     dash: Dash,
     /// `gs`: the graphics state parameter dictionary the resources name so.
@@ -162,6 +207,10 @@ pub const Command = union(enum) {
     image: xref.Stream,
     /// `BI`: an inline picture.
     inline_image: content.Inline,
+    /// `q`, or a form begun: the graphics state saved, the sink's part with it.
+    save,
+    /// `Q`, or a form ended: the state saved last put back, as each `save` is once.
+    restore,
 };
 
 /// The page's content streams, joined in `work`: `/Contents` may be one stream or an
@@ -261,16 +310,27 @@ pub fn walk(
         if (depth == 0) break;
         const f = &frames[depth - 1];
         const op = try f.reader.next(&operands) orelse {
+            if (f.form != null) try form_ended(F, sink, f);
             depth -= 1;
             continue;
         };
         assert(depth <= forms_depth_max);
         if (try operate(F, &reading, frames[0..depth], op)) |next| {
-            try form_frame(F, doc, &frames[depth - 1], &frames[depth], next);
+            const form = &frames[depth];
+            try form_frame(F, doc, &frames[depth - 1], form, next);
             depth += 1;
+            try sink.command(&form.gs, form.resources, .save); // As a form is drawn
         }
     } else unreachable; // Each operator a byte, of the page's or of those drawn from forms
     assert(reading.forms_left <= forms_walked_max);
+}
+
+/// The form frame `f` read to its end: the state its `Do` saved put back, and each its
+/// content saved and didn't put back.
+fn form_ended(comptime F: type, sink: anytype, f: *F) document.Error!void {
+    assert(f.form != null);
+    const unrestored = @min(f.depth, saved_max);
+    for (0..unrestored + 1) |_| try sink.command(&f.gs, f.resources, .restore);
 }
 
 /// The form a `Do` names, read next: by its object's number, which no frame under it
@@ -334,8 +394,8 @@ fn operate(comptime F: type, w: anytype, frames: []F, op: content.Op) document.E
     const o = op.operands;
     switch (content.group_of(Group, op.operator)) {
         .state => |s| switch (s) {
-            .q => save(F, f),
-            .Q => restore(F, f),
+            .q => if (save(F, f)) try w.sink.command(&f.gs, f.resources, .save),
+            .Q => if (restore(F, f)) try w.sink.command(&f.gs, f.resources, .restore),
             .cm => if (Matrix.of(o)) |m| {
                 f.gs.ctm = m.then(f.gs.ctm);
                 f.gs.page_ctm = m.then(f.gs.page_ctm);
@@ -424,19 +484,23 @@ fn xobject(comptime F: type, w: anytype, frames: []F, o: []const Object) documen
 }
 
 /// `q`: the graphics state saved, past the most saved counted all the same, so each
-/// `Q` matches its `q`.
-fn save(comptime F: type, f: *F) void {
-    if (f.depth < saved_max) f.saved[f.depth] = f.gs;
+/// `Q` matches its `q`. Whether it was saved.
+fn save(comptime F: type, f: *F) bool {
+    const saved = f.depth < saved_max;
+    if (saved) f.saved[f.depth] = f.gs;
     f.depth += 1;
     assert(f.depth > 0);
+    return saved;
 }
 
 /// `Q`: the graphics state its `q` saved put back; a `Q` with no `q` before it does
-/// nothing.
-fn restore(comptime F: type, f: *F) void {
-    if (f.depth == 0) return;
+/// nothing. Whether a state was put back, as its `q` saved one.
+fn restore(comptime F: type, f: *F) bool {
+    if (f.depth == 0) return false;
     f.depth -= 1;
-    if (f.depth < saved_max) f.gs = f.saved[f.depth];
+    const saved = f.depth < saved_max;
+    if (saved) f.gs = f.saved[f.depth];
+    return saved;
 }
 
 /// The XObject `Do`'s one operand names in `resources`, by reference: null for none,
@@ -566,12 +630,10 @@ fn line_command(operator: Line, o: []const Object) ?Command {
         .w => if (o.len == 1) .{
             .line_width = @max(number_or(o[0], line_width_default), 0),
         } else null,
-        .J => if (o.len == 1) .{ .line_cap = o[0].number() orelse 0 } else null,
-        .j => if (o.len == 1) .{ .line_join = o[0].number() orelse 0 } else null,
+        .J => if (o.len == 1) .{ .line_cap = .of(o[0].number() orelse 0) } else null,
+        .j => if (o.len == 1) .{ .line_join = .of(o[0].number() orelse 0) } else null,
         .M => if (o.len == 1) .{ .miter_limit = number_or(o[0], miter_limit_default) } else null,
-        .d => if (o.len == 2) .{
-            .dash = .{ .lengths = o[0], .phase = number_or(o[1], 0) },
-        } else null,
+        .d => if (o.len == 2) .{ .dash = .of(o[0], o[1]) } else null,
         .gs => if (o.len == 1) .{ .graphics_state = o[0].as_name() orelse return null } else null,
     };
 }
@@ -737,8 +799,8 @@ test "a form that draws itself is read once, not inside itself" {
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
     try walk(&doc, alloc, &recorder, null, contents, page.resources, gs);
     // The page draws the form thirty times, each move it makes once, its own thirty
-    // `Do`s passed over inside it
-    const moves = comptime repeated("move_to ", 30);
+    // `Do`s passed over inside it, each drawing saved and restored
+    const moves = comptime repeated("save move_to restore ", 30);
     try std.testing.expectEqualStrings(moves, recorder.commands.items);
 }
 
@@ -772,9 +834,10 @@ test "a sink is handed what the walk doesn't read, its own state saved and resto
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
     try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
-    // The walk reads `q`, `Q`, `cm`, `BT`, `ET`, `Tf`, `Tj` and `Do` itself: the sink is
-    // handed the rest, each as its command
-    try std.testing.expectEqualStrings("line_width line_width image image move_to line_to " ++
+    // The walk reads `cm`, `BT`, `ET`, `Tf`, `Tj` and `Do` itself: the sink is handed the
+    // rest, each as its command, `q` and `Q` and a form's bounds as saves and restores
+    try std.testing.expectEqualStrings("save line_width restore save line_width restore " ++
+        "image image move_to line_to " ++
         "curve_to curve_to curve_to rectangle close clip painting color color color_space " ++
         "dash graphics_state line_cap line_join miter_limit painting ", recorder.commands.items);
     try std.testing.expectEqual(@as(u32, 2), recorder.images);

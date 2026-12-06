@@ -753,7 +753,21 @@ const GrayFrom = enum {
     }
 };
 
-fn gray_from_of(frame: *const Frame, colour: Colour) GrayFrom {
+/// How a picture's components are read into its gray.
+pub const ColourReading = enum {
+    /// As pictures outside a PDF are, as stb_image read them: a CMYK picture's inks
+    /// stored turned round, as Adobe's programs write them; four components with no
+    /// Adobe marker, the first alone.
+    adobe,
+    /// As a PDF stores them (ISO 32000-1, 8.9.5.2, as pdf.js reads them): each
+    /// component its colour space's own, a CMYK picture's inks as they are, four
+    /// components with no Adobe marker CMYK.
+    raw,
+    /// As `raw`, each component turned round, as a PDF's `/Decode [1 0 ...]` maps it.
+    inverted,
+};
+
+fn gray_from_of(frame: *const Frame, colour: Colour, reading: ColourReading) GrayFrom {
     assert(frame.count == 1 or frame.count == 3 or frame.count == 4);
     if (frame.count == 1) return .y;
     const transform = colour.adobe_transform;
@@ -764,8 +778,28 @@ fn gray_from_of(frame: *const Frame, colour: Colour) GrayFrom {
     assert(frame.count == 4);
     if (transform == 0) return .cmyk;
     if (transform == 2) return .ycck;
-    // An unknown transform of four: the first component alone, as its gray has always been
-    return .y;
+    return switch (reading) {
+        // Only the first component counts: stb_image upsampled all four, then kept it
+        .adobe => .y,
+        .raw, .inverted => .cmyk,
+    };
+}
+
+/// What each component's sample is turned round by (exclusive or) before the gray is
+/// made of it as stb_image made it: CMYK's inks taken as stored turned round, the rest
+/// as they are, unless the reading says otherwise.
+fn flip_of(gray_from: GrayFrom, reading: ColourReading) u8 {
+    const flip: u8 = std.math.maxInt(u8);
+    return switch (gray_from) {
+        .y, .rgb => switch (reading) {
+            .adobe, .raw => 0,
+            .inverted => flip,
+        },
+        .cmyk, .ycck => switch (reading) {
+            .adobe, .inverted => 0,
+            .raw => flip,
+        },
+    };
 }
 
 /// When a picture's rows go to the sink: as its blocks are read (a baseline picture
@@ -774,10 +808,12 @@ fn gray_from_of(frame: *const Frame, colour: Colour) GrayFrom {
 /// coefficients transformed (a progressive picture).
 const Mode = enum { streaming, planes, progressive };
 
-const Plan = struct { gray_from: GrayFrom, mode: Mode };
+/// What the gray is made from, what each of its components' samples is turned round
+/// by first (`flip_of`), and when its rows go to the sink.
+const Plan = struct { gray_from: GrayFrom, flip: u8, mode: Mode };
 
-fn plan_of(found: *const Survey) Error!Plan {
-    const gray_from = gray_from_of(&found.frame, found.colour);
+fn plan_of(found: *const Survey, reading: ColourReading) Error!Plan {
+    const gray_from = gray_from_of(&found.frame, found.colour, reading);
     const kept = gray_from.count();
     assert(kept <= found.frame.count);
     var together = true;
@@ -790,7 +826,7 @@ fn plan_of(found: *const Survey) Error!Plan {
     const mode: Mode = if (found.frame.progressive)
         .progressive
     else if (together) .streaming else .planes;
-    return .{ .gray_from = gray_from, .mode = mode };
+    return .{ .gray_from = gray_from, .flip = flip_of(gray_from, reading), .mode = mode };
 }
 
 // The decoder.
@@ -915,9 +951,15 @@ const Decoder = struct {
 };
 
 /// Decodes a JPEG into `sink`, which `begin`s once the size is known, at `scale`, its
-/// memory from `work`, which frees nothing until the picture is done. On an error, the
-/// sink is as it was given.
-pub fn decode_rows(work: Allocator, data: []const u8, sink: *scaler.Sink, scale: Scale) Error!void {
+/// components read as `reading` says, its memory from `work`, which frees nothing until
+/// the picture is done. On an error, the sink is as it was given.
+pub fn decode_rows(
+    work: Allocator,
+    data: []const u8,
+    sink: *scaler.Sink,
+    scale: Scale,
+    reading: ColourReading,
+) Error!void {
     assert(sink.mode == .waiting);
     errdefer sink.abandon();
     if (!is_jpeg(data)) return error.BadJpeg;
@@ -925,7 +967,7 @@ pub fn decode_rows(work: Allocator, data: []const u8, sink: *scaler.Sink, scale:
     const tables = try work.create(Tables);
     tables.* = std.mem.zeroes(Tables);
     const found = try survey(data, tables);
-    const plan = try plan_of(&found);
+    const plan = try plan_of(&found, reading);
     // The tables again from the start, as the file changes them between scans
     tables.* = std.mem.zeroes(Tables);
     var walk = try Walk.init(data, tables);
@@ -2264,7 +2306,7 @@ const Resample = struct {
 };
 
 /// Readies the rows: each component the gray is made from upsampled, and a row of gray
-/// unless it's the first component's samples as they are.
+/// unless it's the first component's samples as they are, not turned round.
 fn begin_rows(decoder: *Decoder) Error!void {
     assert(decoder.rows_out == 0);
     assert(decoder.sink.mode != .waiting);
@@ -2273,7 +2315,7 @@ fn begin_rows(decoder: *Decoder) Error!void {
         resample.* = try resample_for(decoder, @intCast(index));
     }
     const copied = decoder.resamples[0].kind == .copy;
-    if (gray_from != .y or !copied) {
+    if (gray_from != .y or !copied or decoder.plan.flip != 0) {
         decoder.gray_line = try decoder.work.alloc(u8, decoder.scaled.width);
     }
     assert(gray_from.count() <= decoder.frame.count);
@@ -2299,7 +2341,7 @@ fn emit_rows(decoder: *Decoder) void {
         if (decoder.gray_line.len == 0) {
             decoder.sink.put_row(rows[0][0..decoder.scaled.width]);
         } else {
-            gray_row(gray_from, rows[0..count], decoder.gray_line);
+            gray_row(gray_from, decoder.plan.flip, rows[0..count], decoder.gray_line);
             decoder.sink.put_row(decoder.gray_line);
         }
         decoder.rows_out += 1;
@@ -2437,21 +2479,27 @@ fn blinn(x: u8, y: u8) u8 {
     return @intCast(result);
 }
 
-fn gray_row(gray_from: GrayFrom, rows: []const []const u8, out: []u8) void {
+/// A row of gray from its components' rows, each sample turned round by `flip` (an
+/// exclusive or, `flip_of`) first.
+fn gray_row(gray_from: GrayFrom, flip: u8, rows: []const []const u8, out: []u8) void {
     assert(rows.len == gray_from.count());
     assert(rows[0].len >= out.len);
     switch (gray_from) {
-        .y => @memcpy(out, rows[0][0..out.len]),
+        .y => for (out, rows[0][0..out.len]) |*pixel, y| {
+            pixel.* = y ^ flip;
+        },
         .rgb => for (out, 0..) |*pixel, i| {
-            pixel.* = decoded.luma(rows[0][i], rows[1][i], rows[2][i]);
+            pixel.* = decoded.luma(rows[0][i] ^ flip, rows[1][i] ^ flip, rows[2][i] ^ flip);
         },
         .cmyk => for (out, 0..) |*pixel, i| {
-            const k = rows[3][i];
-            const red = blinn(rows[0][i], k);
-            pixel.* = decoded.luma(red, blinn(rows[1][i], k), blinn(rows[2][i], k));
+            const k = rows[3][i] ^ flip;
+            const red = blinn(rows[0][i] ^ flip, k);
+            pixel.* = decoded.luma(red, blinn(rows[1][i] ^ flip, k), blinn(rows[2][i] ^ flip, k));
         },
+        // The gray of the three inks made of Y alone, as stb_image made it: turned
+        // round, as an ink's is, when the inks are read as stored turned round
         .ycck => for (out, 0..) |*pixel, i| {
-            pixel.* = blinn(255 - rows[0][i], rows[3][i]);
+            pixel.* = blinn(rows[0][i] ^ ~flip, rows[3][i] ^ flip);
         },
     }
 }
@@ -2829,13 +2877,21 @@ test "a progressive scan of AC holds one component, and one of DC only DC" {
     try std.testing.expectError(error.BadJpeg, read_scan_header(&frame, mixed));
 }
 
+/// A picture decoded at its own size, and the most its workspace took.
+const TestDecoded = struct { pixels: []u8, peak: u64 };
+
 /// A picture decoded at its own size, in a workspace whose most taken it gives with it.
-fn test_decode_whole(data: []const u8) !struct { pixels: []u8, peak: u64 } {
+fn test_decode_whole(data: []const u8) !TestDecoded {
+    return test_decode_read(data, .adobe);
+}
+
+/// A picture decoded at its own size, its components read as `reading` says.
+fn test_decode_read(data: []const u8, reading: ColourReading) !TestDecoded {
     const alloc = std.testing.allocator;
     var work = Workspace.init(alloc, 1 << 20);
     defer work.reset();
     var sink = scaler.Sink{ .size = frame_size(data).?, .out = alloc };
-    try decode_rows(work.allocator(), data, &sink, .whole);
+    try decode_rows(work.allocator(), data, &sink, .whole, reading);
     return .{ .pixels = sink.finish(), .peak = work.peak };
 }
 
@@ -2855,6 +2911,29 @@ test "a colour marker after the first scan is known before decoding, as one befo
     const plain = try test_decode_whole(test_picture("sequential444.jpg"));
     defer std.testing.allocator.free(plain.pixels);
     try std.testing.expect(!std.mem.eql(u8, plain.pixels, late.pixels));
+}
+
+test "a PDF's samples are read as stored, a CMYK picture's inks never taken as turned round" {
+    // A CMYK picture with Adobe's marker: its inks as stored are what a PDF's samples
+    // are (ISO 32000-1, 8.9.5.2); read turned round only as `/Decode [1 0 ...]` asks
+    const data = test_picture("cmyk.jpg");
+    const adobe = try test_decode_read(data, .adobe);
+    defer std.testing.allocator.free(adobe.pixels);
+    const raw = try test_decode_read(data, .raw);
+    defer std.testing.allocator.free(raw.pixels);
+    const inverted = try test_decode_read(data, .inverted);
+    defer std.testing.allocator.free(inverted.pixels);
+    try std.testing.expectEqualSlices(u8, adobe.pixels, inverted.pixels);
+    try std.testing.expect(!std.mem.eql(u8, adobe.pixels, raw.pixels));
+    // A gray picture: raw as stb_image read it, turned round under `/Decode [1 0]`
+    const gray = test_picture("gray.jpg");
+    const plain = try test_decode_read(gray, .raw);
+    defer std.testing.allocator.free(plain.pixels);
+    const flipped = try test_decode_read(gray, .inverted);
+    defer std.testing.allocator.free(flipped.pixels);
+    for (plain.pixels, flipped.pixels) |as_is, turned| {
+        try std.testing.expectEqual(255 - as_is, turned);
+    }
 }
 
 test "a progressive picture's colour is read past in no memory of its own" {
@@ -2967,7 +3046,7 @@ test "a picture's size is read from its frame as decoding reads it, or not at al
     var work = Workspace.init(alloc, 1 << 20);
     defer work.reset();
     var sink = scaler.Sink{ .size = frame_size(data).?, .out = alloc };
-    const decoding = decode_rows(work.allocator(), broken, &sink, .whole);
+    const decoding = decode_rows(work.allocator(), broken, &sink, .whole, .adobe);
     try std.testing.expectError(error.BadJpeg, decoding);
 }
 

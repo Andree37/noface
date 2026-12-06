@@ -32,14 +32,17 @@ pub const Base = union(enum) {
     tint: u8,
 
     /// The space it is.
-    pub fn space(b: Base) Space {
-        return switch (b) {
+    pub fn space(base: Base) Space {
+        const as_space: Space = switch (base) {
             .gray => .gray,
             .rgb => .rgb,
             .cmyk => .cmyk,
             .lab => .lab,
-            .tint => |t| .{ .tint = t },
+            .tint => |tints| .{ .tint = tints },
         };
+        assert(as_space != .indexed); // Never one: a base reads no other table
+        assert(as_space != .pattern);
+        return as_space;
     }
 };
 
@@ -67,43 +70,6 @@ pub const Space = union(enum) {
         return n;
     }
 };
-
-/// The colour operators (8.6.8): true when `n` was one, its gray put in `fill` or
-/// `stroke` and its space in the matching `*_space`.
-pub fn set(
-    doc: *Document,
-    work: std.mem.Allocator,
-    fill: *u8,
-    stroke: *u8,
-    fill_space: *Space,
-    stroke_space: *Space,
-    resources: Dict,
-    n: []const u8,
-    o: []const Object,
-) pdf_document.Error!bool {
-    assert(fill != stroke);
-    assert(fill_space != stroke_space);
-    const stroking = n.len > 0 and std.ascii.isUpper(n[0]);
-    const space = if (stroking) stroke_space else fill_space;
-    const gray = if (stroking) stroke else fill;
-    if (eq(n, "g") or eq(n, "G")) {
-        space.* = .gray;
-    } else if (eq(n, "rg") or eq(n, "RG")) {
-        space.* = .rgb;
-    } else if (eq(n, "k") or eq(n, "K")) {
-        space.* = .cmyk;
-    } else if (eq(n, "cs") or eq(n, "CS")) {
-        if (o.len != 1) return true;
-        space.* = try named(doc, work, resources, o[0]);
-        gray.* = initial(space.*);
-        return true;
-    } else if (!(eq(n, "sc") or eq(n, "scn") or eq(n, "SC") or eq(n, "SCN"))) {
-        return false;
-    }
-    gray.* = of(space.*, o);
-    assert(space.components() <= components_max);
-    return true;
-}
 
 /// A space's initial colour (8.6.5): black, or the first index, or no ink.
 // Assertions: a gray for each space, every value of which is valid.

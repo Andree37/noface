@@ -432,7 +432,7 @@ fn decrypt_strings(
     num: u32,
     gen: u16,
 ) Error!void {
-    assert(h.key_len >= 5);
+    assert(num < xref.objects_max);
     var stack: [object.depth_max + 1]*Object = undefined;
     stack[0] = v;
     var depth: u32 = 1;

@@ -5,6 +5,7 @@
 //! lock with a key the reader is given, not DRM: no Amazon or Adobe DRM is touched.
 const std = @import("std");
 const assert = std.debug.assert;
+const lexer = @import("lexer.zig");
 const object = @import("object.zig");
 const Dict = object.Dict;
 const Md5 = std.crypto.hash.Md5;
@@ -28,9 +29,48 @@ const password_max = 127;
 /// How a string or a stream is undone: by its crypt filter (7.6.5).
 pub const Method = enum { none, rc4, aes_128, aes_256 };
 
+/// The shortest and longest MD5-made file key, in bytes: 40 to 128 bits (7.6.4.3.2).
+const md5_key_len_min = 5;
+const md5_key_len_max = Md5.digest_length;
+/// AES-128's key, in bytes: AESV2 takes the longest MD5 key there is.
+const aes_128_key_len = 16;
+comptime {
+    assert(aes_128_key_len == md5_key_len_max);
+}
+
+/// A file key made by MD5 (revisions 2 to 4): its first `len` bytes, 5 to 16.
+const Md5Key = struct {
+    bytes: [md5_key_len_max]u8 = undefined,
+    len: u8,
+
+    fn slice(k: *const Md5Key) []const u8 {
+        assert(k.len >= md5_key_len_min);
+        assert(k.len <= md5_key_len_max);
+        return k.bytes[0..k.len];
+    }
+};
+
+/// The file key, by the revision that made it: MD5's, salted for each object, or
+/// AES-256's (revisions 5 and 6), used as it is. Each fits its own methods alone.
+pub const Key = union(enum) {
+    md5: Md5Key,
+    aes_256: [32]u8,
+
+    /// Whether strings or streams undone by `m` can be with this key.
+    fn fits(k: Key, m: Method) bool {
+        if (k == .md5) assert(k.md5.len >= md5_key_len_min);
+        if (k == .md5) assert(k.md5.len <= md5_key_len_max);
+        return switch (m) {
+            .none => true,
+            .rc4 => k == .md5,
+            .aes_128 => k == .md5 and k.md5.len == aes_128_key_len,
+            .aes_256 => k == .aes_256,
+        };
+    }
+};
+
 pub const Handler = struct {
-    key: [32]u8 = undefined,
-    key_len: u8,
+    key: Key,
     revision: u8,
     strings: Method,
     streams: Method,
@@ -44,17 +84,28 @@ pub const Handler = struct {
         const v = int(e, "V") orelse 0;
         const r = int(e, "R") orelse return error.Malformed;
         if (r < 2 or r > 6) return error.Unsupported;
+        if (v < 0 or v > 5) return error.Unsupported;
+        // Revisions 5 and 6 are AES-256's alone, which version 5 alone names (7.6.4.2)
+        if ((r >= 5) != (v == 5)) return error.Malformed;
+        const strings = try method(e, v, "StrF");
+        const streams = try method(e, v, "StmF");
+        // The key's kind and length, its bytes found once the password opens it
+        const key: Key = if (r >= 5)
+            .{ .aes_256 = undefined }
+        else
+            .{ .md5 = .{ .len = try md5_key_length(e, v) } };
+        if (!key.fits(strings) or !key.fits(streams)) return error.Malformed;
         var h: Handler = .{
-            .key_len = try key_length(e, v),
+            .key = key,
             .revision = @intCast(r),
-            .strings = try method(e, v, "StrF"),
-            .streams = try method(e, v, "StmF"),
+            .strings = strings,
+            .streams = streams,
             .encrypt_metadata = encrypts_metadata(e),
         };
         const found = if (r >= 5) h.open_aes_256(e, password) else h.open_md5(e, id, password);
         if (!try found) return error.NeedsPassword;
-        assert(h.key_len <= h.key.len);
-        assert(h.key_len >= 5);
+        assert(h.key.fits(h.strings));
+        assert(h.key.fits(h.streams));
         return h;
     }
 
@@ -68,44 +119,29 @@ pub const Handler = struct {
         gen: u16,
         string: bool,
     ) Error![]const u8 {
-        assert(h.key_len >= 5);
         const m = if (string) h.strings else h.streams;
-        if (m == .none) return data;
-        var key: [32]u8 = undefined;
-        const len = h.object_key(&key, num, gen, m);
-        assert(len <= key.len);
+        assert(h.key.fits(m)); // As `of` checked
         return switch (m) {
-            .none => unreachable, // Returned above
-            .rc4 => try rc4_copy(alloc, key[0..len], data),
-            .aes_128, .aes_256 => try aes_cbc(alloc, key[0..len], data),
+            .none => data,
+            .rc4 => {
+                const k = object_key(&h.key.md5, num, gen, false);
+                return try rc4_copy(alloc, k.slice(), data);
+            },
+            .aes_128 => {
+                const k = object_key(&h.key.md5, num, gen, true);
+                assert(k.len == aes_128_key_len);
+                return try aes_cbc(alloc, Aes128.initDec(k.bytes), data);
+            },
+            .aes_256 => try aes_cbc(alloc, Aes256.initDec(h.key.aes_256), data),
         };
-    }
-
-    /// The key for one object (7.6.3.2 algorithm 1): the file key salted with the
-    /// object's number for RC4 and AES-128; AES-256 uses the file key as it is.
-    fn object_key(h: *const Handler, out: *[32]u8, num: u32, gen: u16, m: Method) u32 {
-        assert(m != .none);
-        if (m == .aes_256) {
-            @memcpy(out, &h.key);
-            return 32;
-        }
-        var md5 = Md5.init(.{});
-        md5.update(h.key[0..h.key_len]);
-        md5.update(&.{ @truncate(num), @truncate(num >> 8), @truncate(num >> 16) });
-        md5.update(&.{ @truncate(gen), @truncate(gen >> 8) });
-        if (m == .aes_128) md5.update("sAlT");
-        var digest: [16]u8 = undefined;
-        md5.final(&digest);
-        const len = @min(@as(u32, h.key_len) + 5, 16);
-        @memcpy(out[0..len], digest[0..len]);
-        assert(len >= 10);
-        return len;
     }
 
     /// Revisions 2 to 4: the key made from `password` as the user's, else (as the
     /// owner's) from the user password the owner's unlocks. Whether either opened it.
     fn open_md5(h: *Handler, e: Dict, id: []const u8, password: []const u8) Error!bool {
         assert(h.revision <= 4);
+        const key_len = h.key.md5.len;
+        assert(key_len >= md5_key_len_min);
         const o = bytes(e, "O", 32) orelse return error.Malformed;
         const u = bytes(e, "U", 32) orelse return error.Malformed;
         const p = int(e, "P") orelse return error.Malformed;
@@ -115,17 +151,21 @@ pub const Handler = struct {
             .p = @truncate(@as(u64, @bitCast(p))), // The permission bits, as a u32's
             .id = id,
         };
-        if (h.md5_user(values, password)) return true;
-        var user: [32]u8 = undefined;
-        h.owner_to_user(values.o, password, &user);
-        const opened = h.md5_user(values, &user);
-        assert(h.key_len <= 16);
+        var key: Md5Key = .{ .len = key_len };
+        const opened = opened: {
+            if (h.md5_user(&key, values, password)) break :opened true;
+            var user: [32]u8 = undefined;
+            h.owner_to_user(key_len, values.o, password, &user);
+            break :opened h.md5_user(&key, values, &user);
+        };
+        h.key = .{ .md5 = key };
+        assert(h.key.md5.len == key_len);
         return opened;
     }
 
-    /// Algorithm 2 then 4 or 5: the key from `password` as the user's, kept when `U`
+    /// Algorithm 2 then 4 or 5: `key` made from `password` as the user's; whether `U`
     /// agrees with it.
-    fn md5_user(h: *Handler, values: Md5Values, password: []const u8) bool {
+    fn md5_user(h: *const Handler, key: *Md5Key, values: Md5Values, password: []const u8) bool {
         assert(h.revision <= 4);
         var md5 = Md5.init(.{});
         md5.update(pad(password)[0..]);
@@ -133,21 +173,20 @@ pub const Handler = struct {
         md5.update(&std.mem.toBytes(std.mem.nativeToLittle(u32, values.p)));
         md5.update(values.id);
         if (h.revision >= 4 and !h.encrypt_metadata) md5.update(&.{ 0xff, 0xff, 0xff, 0xff });
-        var digest: [16]u8 = undefined;
+        var digest: [Md5.digest_length]u8 = undefined;
         md5.final(&digest);
-        const n = h.key_len;
-        assert(n <= 16);
+        const n = key.len;
+        assert(n <= digest.len);
         if (h.revision >= 3) {
             for (0..50) |_| Md5.hash(digest[0..n], &digest, .{});
         }
-        @memcpy(h.key[0..n], digest[0..n]);
-        return h.check_user(values);
+        @memcpy(key.bytes[0..n], digest[0..n]);
+        return h.check_user(key.slice(), values);
     }
 
-    /// Whether `U` is what the key makes of the padding (2) or of the padding and ID (3+).
-    fn check_user(h: *const Handler, values: Md5Values) bool {
-        const key = h.key[0..h.key_len];
-        assert(key.len >= 5);
+    /// Whether `U` is what `key` makes of the padding (2) or of the padding and ID (3+).
+    fn check_user(h: *const Handler, key: []const u8, values: Md5Values) bool {
+        assert(key.len >= md5_key_len_min);
         assert(h.revision >= 2);
         if (h.revision == 2) {
             var out = padding;
@@ -157,26 +196,33 @@ pub const Handler = struct {
         var md5 = Md5.init(.{});
         md5.update(&padding);
         md5.update(values.id);
-        var out: [16]u8 = undefined;
+        var out: [Md5.digest_length]u8 = undefined;
         md5.final(&out);
         rc4_rounds(key, &out, false);
-        return std.mem.eql(u8, &out, values.u[0..16]);
+        return std.mem.eql(u8, &out, values.u[0..out.len]);
     }
 
-    /// Algorithm 7: the user password `O` holds, unlocked with the owner's.
-    fn owner_to_user(h: *const Handler, o: *const [32]u8, owner: []const u8, user: *[32]u8) void {
+    /// Algorithm 7: the user password `O` holds, unlocked with the owner's, through a key
+    /// of `key_len` bytes.
+    fn owner_to_user(
+        h: *const Handler,
+        key_len: u8,
+        o: *const [32]u8,
+        owner: []const u8,
+        user: *[32]u8,
+    ) void {
         assert(h.revision <= 4);
-        var digest: [16]u8 = undefined;
+        assert(key_len <= md5_key_len_max);
+        var digest: [Md5.digest_length]u8 = undefined;
         Md5.hash(pad(owner)[0..], &digest, .{});
         if (h.revision >= 3) {
             for (0..50) |_| Md5.hash(&digest, &digest, .{});
         }
         user.* = o.*;
-        const key = digest[0..h.key_len];
+        const key = digest[0..key_len];
         if (h.revision == 2) {
             rc4(key, user);
         } else rc4_rounds(key, user, true);
-        assert(key.len <= 16);
     }
 
     /// Revisions 5 and 6 (7.6.4.3.3 and 4): the password as the user's, then as the
@@ -191,18 +237,33 @@ pub const Handler = struct {
         const r6 = h.revision == 6;
         if (std.mem.eql(u8, &hash_2b(r6, pw, u[32..40], ""), u[0..32])) {
             const k = hash_2b(r6, pw, u[40..48], "");
-            h.key = aes_256_unwrap(&k, ue[0..32]);
+            h.key = .{ .aes_256 = aes_256_unwrap(&k, ue[0..32]) };
             return true;
         }
         if (std.mem.eql(u8, &hash_2b(r6, pw, o[32..40], u[0..48]), o[0..32])) {
             const k = hash_2b(r6, pw, o[40..48], u[0..48]);
-            h.key = aes_256_unwrap(&k, oe[0..32]);
+            h.key = .{ .aes_256 = aes_256_unwrap(&k, oe[0..32]) };
             return true;
         }
         assert(pw.len <= password_max);
         return false;
     }
 };
+
+/// The key for one object (7.6.3.2 algorithm 1): the file key salted with the object's
+/// number and generation, and for AES-128 with `sAlT`.
+fn object_key(file_key: *const Md5Key, num: u32, gen: u16, aes: bool) Md5Key {
+    assert(file_key.len >= md5_key_len_min);
+    var md5 = Md5.init(.{});
+    md5.update(file_key.slice());
+    md5.update(&.{ @truncate(num), @truncate(num >> 8), @truncate(num >> 16) });
+    md5.update(&.{ @truncate(gen), @truncate(gen >> 8) });
+    if (aes) md5.update("sAlT");
+    var out: Md5Key = .{ .len = @min(file_key.len + 5, md5_key_len_max) };
+    md5.final(&out.bytes);
+    assert(out.len >= file_key.len);
+    return out;
+}
 
 const Md5Values = struct { o: *const [32]u8, u: *const [32]u8, p: u32, id: []const u8 };
 
@@ -217,28 +278,45 @@ fn pad(password: []const u8) [32]u8 {
     return out;
 }
 
-/// The file key's length in bytes: 5 for V1, `/Length` bits for V2 and V4, 32 for V5.
-fn key_length(e: Dict, v: i64) Error!u8 {
-    assert(e.entries.len > 0); // /Filter at least
-    if (v == 5) return 32;
-    if (v == 1 or v == 0) return 5;
-    const bits = int(e, "Length") orelse 40;
+/// An MD5 file key's length in bytes: 5 for V1; `/Length` bits for V2 and V3, 40 when
+/// it gives none; for V4 its crypt filter's (7.6.5), else the top one's, else 128 bits,
+/// as AESV2 needs. The streams' filter first, as theirs is the most read.
+fn md5_key_length(e: Dict, v: i64) Error!u8 {
+    assert(v >= 0);
+    assert(v < 5);
+    if (v == 0 or v == 1) return md5_key_len_min;
+    const bits = if (v < 4) int(e, "Length") orelse 40 else bits: {
+        const named = filter_named(e, "StmF") orelse filter_named(e, "StrF");
+        const own = if (named) |f| int(f, "Length") else null;
+        const length = own orelse int(e, "Length") orelse 128;
+        // Some writers give it in bytes, as the spec's first edition read
+        break :bits if (length < 40) length * 8 else length;
+    };
     if (bits < 40 or bits > 128 or @mod(bits, 8) != 0) return error.Malformed;
     assert(bits >= 40);
     return @intCast(@divExact(bits, 8));
 }
 
+/// The crypt filter dictionary `/StmF` or `/StrF` names in `/CF`; null for none there.
+fn filter_named(e: Dict, which: []const u8) ?Dict {
+    assert(e.entries.len > 0); // /Filter at least
+    assert(which.len == 4); // StrF or StmF
+    const name = (e.get(which) orelse return null).as_name() orelse return null;
+    const filters = e.get("CF") orelse return null;
+    if (filters != .dict) return null;
+    const f = filters.dict.get(name) orelse return null;
+    return if (f == .dict) f.dict else null;
+}
+
 /// How strings or streams are undone: RC4 below V4, else by their named crypt filter.
 fn method(e: Dict, v: i64, which: []const u8) Error!Method {
+    assert(v >= 0);
     assert(which.len == 4); // StrF or StmF
     if (v < 4) return .rc4;
     const name = (e.get(which) orelse return .none).as_name() orelse return error.Malformed;
     if (std.mem.eql(u8, name, "Identity")) return .none;
-    const filters = (e.get("CF") orelse return error.Malformed);
-    if (filters != .dict) return error.Malformed;
-    const f = filters.dict.get(name) orelse return error.Malformed;
-    if (f != .dict) return error.Malformed;
-    const cfm = (f.dict.get("CFM") orelse return .none).as_name() orelse return error.Malformed;
+    const f = filter_named(e, which) orelse return error.Malformed;
+    const cfm = (f.get("CFM") orelse return .none).as_name() orelse return error.Malformed;
     if (std.mem.eql(u8, cfm, "V2")) return .rc4;
     if (std.mem.eql(u8, cfm, "AESV2")) return .aes_128;
     if (std.mem.eql(u8, cfm, "AESV3")) return .aes_256;
@@ -349,20 +427,14 @@ fn aes_256_unwrap(k: *const [32]u8, wrapped: *const [32]u8) [32]u8 {
     return out;
 }
 
-/// AES-CBC with the IV as the data's first 16 bytes, and its PKCS#5 padding removed
-/// when it reads as padding; a key of 16 bytes is AES-128, of 32 AES-256.
-fn aes_cbc(alloc: std.mem.Allocator, key: []const u8, data: []const u8) Error![]const u8 {
-    assert(key.len <= 32);
+/// AES-CBC through `ctx`, AES-128's or AES-256's, with the IV as the data's first 16
+/// bytes, and its PKCS#5 padding removed when it reads as padding.
+fn aes_cbc(alloc: std.mem.Allocator, ctx: anytype, data: []const u8) Error![]const u8 {
     if (data.len <= 16) return &.{}; // No more than its IV: an empty string
     if (data.len % 16 != 0) return error.Malformed;
+    assert(data.len > 16);
     const out = try alloc.alloc(u8, data.len - 16);
-    if (key.len == 32) {
-        cbc_decrypt(Aes256.initDec(key[0..32].*), data, out);
-    } else {
-        var k: [16]u8 = @splat(0);
-        @memcpy(k[0..key.len], key);
-        cbc_decrypt(Aes128.initDec(k), data, out);
-    }
+    cbc_decrypt(ctx, data, out);
     assert(out.len > 0); // More than the IV, as checked above
     const last = out[out.len - 1];
     const padded = last >= 1 and last <= 16 and for (out[out.len - last ..]) |b| {
@@ -423,6 +495,48 @@ fn rc4_rounds(key: []const u8, data: []u8, backward: bool) void {
         const round: u8 = @intCast(if (backward) 19 - n else n);
         for (k[0..key.len], key) |*o, b| o.* = b ^ round;
         rc4(k[0..key.len], data);
+    }
+}
+
+/// A 32-byte `/O` or `/U` of zeros, as a hex string.
+const test_zeros = "<0000000000000000000000000000000000000000000000000000000000000000>";
+
+/// The `/Encrypt` dictionary `text` read as a file gives it.
+fn test_dict(alloc: std.mem.Allocator, text: []const u8) !Dict {
+    var l = lexer.Lexer.init(text, 0);
+    return (try object.parse(alloc, &l)).dict;
+}
+
+test "a version and revision that don't go together are refused, never a crash" {
+    // Version 5 is AES-256's 32-byte key, revision 4 an MD5 key of 16 bytes at most: once,
+    // the one was made with the other's length and read past its digest
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const mismatched = [_][]const u8{
+        "<< /Filter /Standard /V 5 /R 4 /O " ++ test_zeros ++ " /U " ++ test_zeros ++ " /P -4 >>",
+        "<< /Filter /Standard /V 4 /R 6 /O " ++ test_zeros ++ " /U " ++ test_zeros ++ " /P -4 >>",
+    };
+    for (mismatched) |text| {
+        const e = try test_dict(alloc, text);
+        try std.testing.expectError(error.Malformed, Handler.of(e, "", ""));
+    }
+}
+
+test "AES-256 named under an MD5 key, or AES-128 with a short one, is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const filters = [_][]const u8{
+        "/CF << /StdCF << /CFM /AESV3 >> >>",
+        "/CF << /StdCF << /CFM /AESV2 /Length 5 >> >>",
+    };
+    for (filters) |cf| {
+        const format = "<< /Filter /Standard /V 4 /R 4 /StmF /StdCF /StrF /StdCF {s} " ++
+            "/O {s} /U {s} /P -4 >>";
+        const text = try std.fmt.allocPrint(alloc, format, .{ cf, test_zeros, test_zeros });
+        const e = try test_dict(alloc, text);
+        try std.testing.expectError(error.Malformed, Handler.of(e, "", ""));
     }
 }
 

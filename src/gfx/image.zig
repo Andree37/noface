@@ -6,6 +6,7 @@ const memory = @import("../base/memory.zig");
 const builtin = @import("builtin");
 const check = @import("../base/check.zig");
 const file = @import("../sys/file.zig");
+const inflate = @import("../base/inflate.zig");
 const Page = @import("page.zig").Page;
 const decoder_memory = @import("decoder_memory.zig");
 const decoded = @import("decoded.zig");
@@ -309,19 +310,15 @@ fn log_shrunk(sink: *const scaler.Sink, shrink: u8) void {
 }
 
 /// A deflated picture's `bytes`, inflated into `alloc`, or null for data that doesn't
-/// inflate to `size`, the size the book gave.
+/// inflate to exactly `size`, the size the book gave.
 fn inflated(alloc: std.mem.Allocator, bytes: []const u8, size: u32) ?[]u8 {
     assert(bytes.len <= std.math.maxInt(u32));
     const out = alloc.alloc(u8, size) catch return null;
-    var input: std.Io.Reader = .fixed(bytes);
-    // The output holds the history the inflater looks back into: no window needed
-    var inflater: std.compress.flate.Decompress = .init(&input, .raw, &.{});
-    var writer: std.Io.Writer = .fixed(out);
-    inflater.reader.streamExact(&writer, out.len) catch {
+    inflate.exact(bytes, out) catch {
         alloc.free(out);
         return null;
     };
-    assert(writer.end == out.len);
+    assert(out.len == size);
     return out;
 }
 
@@ -826,6 +823,13 @@ test "a deflated picture draws as the same picture kept as it is" {
     try std.testing.expect(decode_gray_from(alloc, source, 2) == null);
     const short = Encoded{ .bytes = deflated, .inflate_to = length + 1 };
     try std.testing.expect(prepare_from(alloc, short, 20, 14) == null);
+    // Inflating to more than the book said is as damaged as to fewer: its start isn't
+    // kept, though a JPEG without its last byte would still draw
+    const long = Encoded{ .bytes = deflated, .inflate_to = length - 1 };
+    try std.testing.expect(prepare_from(alloc, long, 20, 14) == null);
+    const cut = Encoded{ .bytes = data[0 .. data.len - 1] };
+    const drawn = prepare_from(alloc, cut, 20, 14).?;
+    alloc.free(drawn);
 }
 
 test "a JPEG decoded smaller looks like the whole picture scaled down" {

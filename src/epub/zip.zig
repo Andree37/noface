@@ -1,6 +1,7 @@
 //! Reading files out of a zip archive held in memory, as an EPUB is.
 //! Only what EPUBs use: stored and deflated files, no encryption, no zip64.
 const std = @import("std");
+const inflate = @import("../base/inflate.zig");
 
 /// A zip entry's general-purpose flag bit 0: the entry is encrypted, unreadable here.
 const flag_encrypted = 1;
@@ -175,21 +176,8 @@ fn read_deflated(alloc: std.mem.Allocator, e: *const Entry) ![]u8 {
     assert(e.size <= size_max);
     const out = try alloc.alloc(u8, e.size);
     errdefer alloc.free(out);
-    try inflate(e.data, out);
+    try inflate.exact(e.data, out);
     return out;
-}
-
-/// Inflates raw deflate data that makes exactly `out.len` bytes, as a deflated file's
-/// contents do: data that makes more or fewer is corrupt.
-pub fn inflate(data: []const u8, out: []u8) !void {
-    assert(data.len <= archive_size_max);
-    assert(out.len <= size_max);
-    var in: std.Io.Reader = .fixed(data);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var decompress: std.compress.flate.Decompress = .init(&in, .raw, &window);
-    var writer: std.Io.Writer = .fixed(out);
-    const inflated_size = decompress.reader.streamRemaining(&writer) catch return error.Corrupt;
-    if (inflated_size != out.len) return error.Corrupt;
 }
 
 const sample = @embedFile("testdata/sample.zip");

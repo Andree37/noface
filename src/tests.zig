@@ -71,6 +71,7 @@ test {
     _ = @import("base/check.zig");
     _ = @import("base/digest.zig");
     _ = @import("base/saved_file.zig");
+    _ = @import("base/inflate.zig");
     _ = @import("base/memory.zig");
     _ = @import("gfx/decoder_memory.zig");
     _ = @import("model/settings.zig");

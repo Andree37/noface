@@ -32,8 +32,6 @@ comptime {
 
 /// A size in pixels.
 pub const Size = scaler.Size;
-/// Box filter: each output pixel averages the source pixels it covers.
-pub const scale = scaler.scale;
 /// The largest size with a picture's shape that fits inside a box.
 pub const fitted = scaler.fitted;
 
@@ -139,7 +137,7 @@ pub fn fill_screen(
 
 /// Scales decoded grayscale pixels to `w` x `h` and dithers them for the panel,
 /// ready to copy onto pages. The caller owns the result. Row by row through a sink, as
-/// a decoder's: the same grays as `scale`'s, and a picture already at the size drawn
+/// a decoder's: the box filter's grays, and a picture already at the size drawn
 /// (as the device's own decoder gives it) is copied, not averaged pixel by pixel.
 pub fn prepare(
     alloc: std.mem.Allocator,
@@ -426,8 +424,8 @@ pub fn zoomed(
     }
 }
 
-/// Shrinking: each screen pixel averages every picture pixel it covers, as `scale`
-/// does for pages, with each column's span worked out once.
+/// Shrinking: each screen pixel averages every picture pixel it covers, as the sink's
+/// box filter does, with each column's span worked out once.
 fn averaged(src: Gray, cx: f32, cy: f32, zoom: f32, page: Page, dw: u32, dh: u32) void {
     assert(zoom > 0);
     assert(zoom < 1);
@@ -534,20 +532,6 @@ pub fn clamp_centre(c: f32, picture: f32, view: f32, zoom: f32) f32 {
     return std.math.clamp(c, half, picture - half);
 }
 
-test "scaling down averages" {
-    const src = [_]u8{ 0, 100, 200, 100 };
-    var dst: [1]u8 = undefined;
-    scale(&src, .{ .width = 2, .height = 2 }, &dst, .{ .width = 1, .height = 1 });
-    try std.testing.expectEqual(@as(u8, 100), dst[0]);
-}
-
-test "scaling up repeats" {
-    const src = [_]u8{ 10, 20 };
-    var dst: [4]u8 = undefined;
-    scale(&src, .{ .width = 2, .height = 1 }, &dst, .{ .width = 4, .height = 1 });
-    try std.testing.expectEqualSlices(u8, &[_]u8{ 10, 10, 20, 20 }, &dst);
-}
-
 test "dithering keeps only panel grays and the overall tone" {
     var pixels: [64 * 64]u8 = undefined;
     for (&pixels, 0..) |*p, i| p.* = @intCast((i % 64) * 4);
@@ -622,7 +606,8 @@ test "a picture prepared is the whole picture scaled, then dithered" {
         const pixels = source[0 .. sw * sh];
         random.bytes(pixels);
         const expected = want[0 .. w * h];
-        scale(pixels, .{ .width = sw, .height = sh }, expected, .{ .width = w, .height = h });
+        const source_size = Size{ .width = sw, .height = sh };
+        scaler.test_scale(pixels, source_size, expected, .{ .width = w, .height = h });
         try test_dither_two_rows(expected, w);
         const got = prepare(std.testing.allocator, pixels, sw, sh, w, h).?;
         defer std.testing.allocator.free(got);
@@ -720,10 +705,6 @@ test "pictures millions of pixels long fit without overflowing" {
     try std.testing.expectEqual(@as(u32, 1), tall.width);
     const wide = fitted(.{ .width = 3_000_000, .height = 1 }, screen_size);
     try std.testing.expectEqual(@as(u32, 1272), wide.width);
-    var src: [3000]u8 = @splat(200);
-    var dst: [1]u8 = undefined;
-    scale(&src, .{ .width = 1, .height = 3000 }, &dst, .{ .width = 1, .height = 1 });
-    try std.testing.expectEqual(@as(u8, 200), dst[0]);
 }
 
 /// Small pictures of every kind the decoders read, with the size and grays stb_image

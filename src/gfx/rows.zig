@@ -1,8 +1,8 @@
 //! Pictures leave the decoders row by row, into a `Sink` that scales them to the size
 //! wanted as they come, so a whole picture is never held: a box filter whose sums are
 //! kept per picture column while rows come in order, or per pixel while an interlaced
-//! PNG's passes come. The grays are exactly `scale`'s, the box filter over a whole
-//! picture.
+//! PNG's passes come. The grays are exactly `test_scale`'s, the box filter over a
+//! whole picture written out plainly, which the tests hold them to.
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -22,7 +22,7 @@ pub const Target = union(enum) {
 pub const Order = enum { rows, passes };
 
 /// The source pixels target pixel `index` averages, of `source` along a side shrunk or
-/// grown to `target`: as `scale` works them out.
+/// grown to `target`: as `test_scale` works them out.
 pub const Span = struct { from: u32, to: u32 };
 
 fn span(index: u32, source: u32, target: u32) Span {
@@ -54,32 +54,6 @@ pub fn divide_up(a: u64, b: u64) u64 {
     assert(b > 0);
     assert(a <= std.math.maxInt(u64) - b);
     return (a + b - 1) / b;
-}
-
-/// Box filter: each output pixel averages the source pixels it covers.
-pub fn scale(source: []const u8, source_size: Size, target: []u8, target_size: Size) void {
-    assert(source_size.width > 0);
-    assert(source_size.height > 0);
-    assert(source.len >= @as(u64, source_size.width) * source_size.height);
-    assert(target.len >= @as(u64, target_size.width) * target_size.height);
-    const sw = source_size.width;
-    const sh = source_size.height;
-    const dw = target_size.width;
-    const dh = target_size.height;
-    // In 64 bits: a picture can be millions of pixels along one side
-    for (0..dh) |y| {
-        const y0: u32 = @intCast(@as(u64, y) * sh / dh);
-        const y1 = @max(@as(u32, @intCast(@as(u64, y + 1) * sh / dh)), y0 + 1);
-        for (0..dw) |x| {
-            const x0: u32 = @intCast(@as(u64, x) * sw / dw);
-            const x1 = @max(@as(u32, @intCast(@as(u64, x + 1) * sw / dw)), x0 + 1);
-            var sum: u32 = 0;
-            for (y0..y1) |sy| {
-                for (x0..x1) |sx| sum += source[sy * sw + sx];
-            }
-            target[y * dw + x] = @intCast(sum / ((y1 - y0) * (x1 - x0)));
-        }
-    }
 }
 
 /// The largest size with a picture's shape that fits inside a box.
@@ -499,6 +473,34 @@ fn emit_row(comptime Sum: type, line: []u8, box: *const Sink.Box(Sum), rows: u32
     }
 }
 
+/// The box filter over a whole picture, written out plainly: each output pixel the
+/// average of the source pixels it covers. What the sink's grays must be, for the tests.
+pub fn test_scale(source: []const u8, source_size: Size, target: []u8, target_size: Size) void {
+    assert(source_size.width > 0);
+    assert(source_size.height > 0);
+    assert(source.len >= @as(u64, source_size.width) * source_size.height);
+    assert(target.len >= @as(u64, target_size.width) * target_size.height);
+    const sw = source_size.width;
+    const sh = source_size.height;
+    const dw = target_size.width;
+    const dh = target_size.height;
+    // In 64 bits: a picture can be millions of pixels along one side, and a box of
+    // millions of white pixels sums past 32 bits
+    for (0..dh) |y| {
+        const y0: u32 = @intCast(@as(u64, y) * sh / dh);
+        const y1 = @max(@as(u32, @intCast(@as(u64, y + 1) * sh / dh)), y0 + 1);
+        for (0..dw) |x| {
+            const x0: u32 = @intCast(@as(u64, x) * sw / dw);
+            const x1 = @max(@as(u32, @intCast(@as(u64, x + 1) * sw / dw)), x0 + 1);
+            var sum: u64 = 0;
+            for (y0..y1) |sy| {
+                for (x0..x1) |sx| sum += source[sy * sw + sx];
+            }
+            target[y * dw + x] = @intCast(sum / ((y1 - y0) * (x1 - x0)));
+        }
+    }
+}
+
 fn test_scaled(source: []const u8, source_size: Size, size: Size, order: Order) ![]u8 {
     assert(source.len == @as(u64, source_size.width) * source_size.height);
     assert(size.width > 0);
@@ -551,7 +553,7 @@ test "rows scaled as they come are exactly the whole picture scaled" {
         const pixels = source[0 .. source_size.width * source_size.height];
         random.bytes(pixels);
         const want = whole[0 .. size.width * size.height];
-        scale(pixels, source_size, want, size);
+        test_scale(pixels, source_size, want, size);
         for ([_]Order{ .rows, .passes }) |order| {
             const got = try test_scaled(pixels, source_size, size, order);
             defer std.testing.allocator.free(got);
@@ -595,7 +597,7 @@ test "rows scaled as they come are the whole picture scaled, wide and in large b
         const pixels = source[0 .. source_size.width * source_size.height];
         random.bytes(pixels);
         const want = whole[0 .. size.width * size.height];
-        scale(pixels, source_size, want, size);
+        test_scale(pixels, source_size, want, size);
         const got = try test_scaled(pixels, source_size, size, .rows);
         defer std.testing.allocator.free(got);
         try std.testing.expectEqualSlices(u8, want, got);
@@ -674,4 +676,26 @@ test "a box too large for 32-bit sums is summed in 64" {
     var many = Sink{ .target = .{ .divided = 1 }, .out = std.testing.allocator, .pixels_max = 10 };
     const twelve = Size{ .width = 4, .height = 3 };
     try std.testing.expectError(error.OutOfMemory, many.begin(arena.allocator(), twelve, .rows));
+}
+
+test "the whole picture's box filter averages down and repeats up" {
+    const four = [_]u8{ 0, 100, 200, 100 };
+    var one: [1]u8 = undefined;
+    test_scale(&four, .{ .width = 2, .height = 2 }, &one, .{ .width = 1, .height = 1 });
+    try std.testing.expectEqual(@as(u8, 100), one[0]);
+    const two = [_]u8{ 10, 20 };
+    var wide: [4]u8 = undefined;
+    test_scale(&two, .{ .width = 2, .height = 1 }, &wide, .{ .width = 4, .height = 1 });
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 10, 10, 20, 20 }, &wide);
+}
+
+test "the whole picture's box filter sums a box past 32 bits" {
+    // 5000 x 4000 white to one pixel: 20 million times 255, past what 32 bits hold
+    const size = Size{ .width = 5000, .height = 4000 };
+    const white = try std.testing.allocator.alloc(u8, size.width * size.height);
+    defer std.testing.allocator.free(white);
+    @memset(white, 255);
+    var one: [1]u8 = undefined;
+    test_scale(white, size, &one, .{ .width = 1, .height = 1 });
+    try std.testing.expectEqual(@as(u8, 255), one[0]);
 }

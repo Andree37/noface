@@ -3,7 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
-const Matrix = @import("../pdf/text_state.zig").Matrix;
+const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// The pixels page `p` takes fitted into `width` by `height`, turned as it asks: the
 /// whole area along one side, at least a pixel along the other.

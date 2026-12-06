@@ -269,23 +269,12 @@ fn octal(raw: []const u8, at: u32, out: *std.ArrayList(u8)) u32 {
     return n - 1;
 }
 
-/// A hex string's bytes (7.3.4.3): white space skipped, an odd last digit taken as if
-/// followed by 0.
+/// A hex string's bytes (7.3.4.3), as hex.zig decodes them.
 pub fn hex(alloc: std.mem.Allocator, raw: []const u8) Error![]const u8 {
-    var out: std.ArrayList(u8) = try .initCapacity(alloc, raw.len / 2 + 1);
-    var high: ?u8 = null;
-    for (raw) |c| {
-        if (lexer.is_space(c)) continue;
-        const v = std.fmt.charToDigit(c, 16) catch return error.Malformed;
-        assert(v < 16);
-        if (high) |h| {
-            out.appendAssumeCapacity(h * 16 + v);
-            high = null;
-        } else high = v;
-    }
-    if (high) |h| out.appendAssumeCapacity(h * 16);
-    assert(out.items.len <= raw.len / 2 + 1);
-    return out.items;
+    const out = try alloc.alloc(u8, hex_digits.decoded_max(raw));
+    const n = hex_digits.decode(out, raw) orelse return error.Malformed;
+    assert(n <= out.len);
+    return out[0..n];
 }
 
 /// `depth` arrays, each inside the one before.

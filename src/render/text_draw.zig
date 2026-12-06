@@ -20,7 +20,7 @@ const letters_mod = @import("letters.zig");
 const memory = @import("../base/memory.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
-const Matrix = text_state.Matrix;
+const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// The memory a document's fonts are kept in while it's open: their programs and the
 /// outlines of the glyphs drawn. 1118 KB kept at most over every page of a 219-page

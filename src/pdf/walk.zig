@@ -21,10 +21,11 @@ const content = @import("content.zig");
 const document = @import("document.zig");
 const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
+const matrix = @import("matrix.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
-const Matrix = text_state.Matrix;
+const Matrix = matrix.Matrix;
 
 /// Forms drawn inside forms this deep at most: deeper ones are passed over.
 const forms_depth_max = 8;
@@ -215,9 +216,9 @@ fn form(
     if (read.dict.get("Matrix")) |m| {
         const v = try doc.deref(m);
         const fm: ?Matrix = if (v == .array) Matrix.of(v.array) else null;
-        if (fm) |matrix| {
-            gs.ctm = matrix.then(gs.ctm);
-            gs.page_ctm = matrix.then(gs.page_ctm);
+        if (fm) |form_matrix| {
+            gs.ctm = form_matrix.then(gs.ctm);
+            gs.page_ctm = form_matrix.then(gs.page_ctm);
         }
     }
     const resources = try doc.dict_of(read.dict.get("Resources")) orelse f.resources;

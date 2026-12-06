@@ -9,7 +9,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const raster = @import("raster.zig");
 const memory = @import("../base/memory.zig");
-const Matrix = @import("../pdf/text_state.zig").Matrix;
+const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// The memory letters are kept in, their table and their coverage together. A 219-page
 /// book's text drawn and measured at the device's size filled it 14 times over the

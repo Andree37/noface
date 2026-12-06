@@ -12,6 +12,7 @@ const document = @import("document.zig");
 const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
 const walk = @import("walk.zig");
+const matrix = @import("matrix.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -22,7 +23,7 @@ const space_gap = 0.25;
 /// A baseline moved by more than this share of the font size starts a new line.
 const line_gap = 0.5;
 
-pub const Matrix = text_state.Matrix;
+pub const Matrix = matrix.Matrix;
 pub const Char = walk.Char;
 /// A page's characters as its content places them: by `chars`, and by the renderer as
 /// it draws the page, each through the one walk (walk.zig), so the two agree to the bit.

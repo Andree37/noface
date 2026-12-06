@@ -26,12 +26,14 @@ test {
     _ = @import("pdf/hex.zig");
     _ = @import("pdf/info.zig");
     _ = @import("pdf/lexer.zig");
+    _ = @import("pdf/matrix.zig");
     _ = @import("pdf/object.zig");
     _ = @import("pdf/text.zig");
     _ = @import("pdf/walk.zig");
     _ = @import("pdf/text_ink.zig");
     _ = @import("pdf/text_font.zig");
     _ = @import("pdf/text_state.zig");
+    _ = @import("pdf/utf16.zig");
     _ = @import("pdf/xref.zig");
     _ = @import("render/cff_charset.zig");
     _ = @import("render/color.zig");

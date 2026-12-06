@@ -7,6 +7,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const document = @import("document.zig");
 const encodings = @import("encodings.zig");
+const utf16 = @import("utf16.zig");
 const Object = @import("object.zig").Object;
 const Document = document.Document;
 
@@ -76,16 +77,10 @@ pub fn text_string(
         var it = std.unicode.Utf8View.initUnchecked(rest).iterator();
         while (it.nextCodepoint()) |cp| if (!out.append(cp)) break;
     } else if (std.mem.startsWith(u8, s, "\xFE\xFF")) {
-        var i: u32 = 2;
-        while (i + 1 < s.len) : (i += 2) {
-            var cp: u21 = @as(u21, s[i]) << 8 | s[i + 1];
-            if (cp >= 0xd800 and cp <= 0xdbff and i + 3 < s.len) {
-                const low = @as(u21, s[i + 2]) << 8 | s[i + 3];
-                if (low >= 0xdc00 and low <= 0xdfff) {
-                    cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
-                    i += 2;
-                }
-            }
+        var d: utf16.Decoder = .{ .bytes = s[2..] };
+        // Each turn reads two bytes or more
+        for (0..s.len) |_| {
+            const cp = d.next() orelse break;
             if (!out.append(cp)) break;
         }
     } else {
@@ -110,7 +105,7 @@ const Utf8 = struct {
     /// `cp` written when it fits: false once it doesn't, the text ending there. A
     /// character that says nothing (0, half a surrogate pair) is passed over.
     fn append(u: *Utf8, cp: u21) bool {
-        if (cp == 0 or (cp >= 0xd800 and cp <= 0xdfff)) return true;
+        if (cp == 0 or utf16.is_surrogate(cp)) return true;
         var buf: [4]u8 = undefined;
         const n = std.unicode.utf8Encode(cp, &buf) catch return true;
         if (u.list.items.len + n > u.bytes_max) return false;
@@ -130,8 +125,8 @@ test "text strings in each encoding come out as UTF-8" {
     const max = test_bytes_max;
     try std.testing.expectEqualStrings("Caf\u{e9}", try text_string(alloc, "Caf\xe9", max));
     try std.testing.expectEqualStrings("\u{2014}", try text_string(alloc, "\x84", max));
-    const utf16 = "\xFE\xFF\x00D\x00\xFC\xD8\x3D\xDE\x00";
-    try std.testing.expectEqualStrings("D\u{fc}\u{1F600}", try text_string(alloc, utf16, max));
+    const wide = "\xFE\xFF\x00D\x00\xFC\xD8\x3D\xDE\x00";
+    try std.testing.expectEqualStrings("D\u{fc}\u{1F600}", try text_string(alloc, wide, max));
     try std.testing.expectEqualStrings("ok", try text_string(alloc, "\xEF\xBB\xBFok", max));
 }
 

@@ -318,7 +318,7 @@ pub const Document = struct {
                 .dict => p,
                 else => null,
             };
-            chain.params[i] = xref.params_of(one);
+            chain.params[i] = filters.Params.of(one);
             if (chain.filters[i] == .crypt) chain.crypt_filter = crypt_filter_of(one);
         }
         chain.count = @intCast(names.len);

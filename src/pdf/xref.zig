@@ -271,32 +271,10 @@ fn unpack(alloc: std.mem.Allocator, s: Stream, window: *filters.Window) Error![]
     const name = filter.as_name() orelse return error.Unsupported; // A chain: not in xrefs
     const f = filters.Filter.of_name(name) orelse return error.Unsupported;
     if (f.is_picture()) return error.Malformed;
-    const params = params_of(s.dict.get("DecodeParms"));
+    const params = filters.Params.of(s.dict.get("DecodeParms"));
     const out = try filters.decode(alloc, s.data, f, params, stream_size_max, window);
     assert(out.len <= stream_size_max);
     return out;
-}
-
-/// A filter's parameters from its `/DecodeParms` dictionary, defaults where it has none.
-pub fn params_of(o: ?Object) filters.Params {
-    var p: filters.Params = .{};
-    const d = (o orelse return p);
-    if (d != .dict) return p;
-    assert(p.predictor == 1); // The defaults, until the dictionary sets them
-    const fields = .{
-        .{ "Predictor", "predictor" },      .{ "Colors", "colors" },
-        .{ "BitsPerComponent", "bits" },    .{ "Columns", "columns" },
-        .{ "EarlyChange", "early_change" },
-    };
-    inline for (fields) |f| {
-        if (d.dict.get(f[0])) |v| {
-            if (v == .integer and v.integer >= 0 and v.integer <= 1 << 20) {
-                @field(p, f[1]) = @intCast(v.integer);
-            }
-        }
-    }
-    assert(p.predictor <= 1 << 20);
-    return p;
 }
 
 /// `/W`'s three field widths, in bytes.

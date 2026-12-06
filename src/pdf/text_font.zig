@@ -11,6 +11,8 @@ const object = @import("object.zig");
 const document = @import("document.zig");
 const encodings = @import("encodings.zig");
 const glyph_list = @import("glyph_list.zig");
+const hex = @import("hex.zig");
+const utf16 = @import("utf16.zig");
 const standard_widths = @import("standard_widths.zig");
 const Document = document.Document;
 const Object = object.Object;
@@ -368,59 +370,29 @@ fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) document.Err
     }
 }
 
+/// A CMap's code: its hex digits as one number.
 fn code_of(t: lexer.Token) ?u32 {
     if (t != .hex) return null;
     assert(t.hex.len <= lexer.file_size_max);
-    var v: u32 = 0;
-    var digits: u32 = 0;
-    for (t.hex) |c| {
-        const d = std.fmt.charToDigit(c, 16) catch continue;
-        if (digits == 8) return null;
-        assert(d < 16);
-        v = v << 4 | d;
-        digits += 1;
-    }
-    return v;
+    return hex.value(t.hex);
 }
 
-/// UTF-16BE hex digits as characters, surrogate pairs joined.
+/// A CMap's characters: its hex digits' bytes as UTF-16BE, a single byte as Latin-1.
 fn chars_of(t: lexer.Token) ?Chars {
     if (t != .hex) return null;
     assert(t.hex.len <= lexer.file_size_max);
-    var units: [chars_max * 2]u16 = undefined;
-    var n: u32 = 0;
-    var unit: u32 = 0;
-    var digits: u32 = 0;
-    for (t.hex) |c| {
-        const d = std.fmt.charToDigit(c, 16) catch continue;
-        unit = unit << 4 | d;
-        digits += 1;
-        if (digits == 4) {
-            if (n == units.len) break;
-            units[n] = @intCast(unit);
-            n += 1;
-            unit = 0;
-            digits = 0;
-        }
-    }
-    if (digits == 2 and n == 0) return Chars.one(@intCast(unit)); // One byte: Latin-1
+    // Two bytes a unit, two units a character at most
+    var bytes: [chars_max * 4]u8 = undefined;
+    const n = hex.decode(&bytes, t.hex) orelse return null;
+    if (n == 1) return Chars.one(bytes[0]); // One byte: Latin-1
     var out: Chars = .{};
-    assert(n <= units.len);
-    var i: u32 = 0;
-    while (i < n and out.len < chars_max) {
-        const hi = units[i];
-        if (hi >= 0xd800 and hi <= 0xdbff and i + 1 < n) {
-            const lo = units[i + 1];
-            const high: u32 = @as(u32, hi) - 0xd800;
-            const low: u32 = lo -% 0xdc00 & 0x3ff;
-            out.code_points[out.len] = @intCast(0x10000 + (high << 10) + low);
-            i += 2;
-        } else {
-            out.code_points[out.len] = hi;
-            i += 1;
-        }
+    var d: utf16.Decoder = .{ .bytes = bytes[0..n] };
+    for (0..chars_max) |_| {
+        const cp = d.next() orelse break;
+        out.code_points[out.len] = cp;
         out.len += 1;
     }
+    assert(out.len <= chars_max);
     return out;
 }
 

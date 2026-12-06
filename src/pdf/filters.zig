@@ -7,6 +7,9 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const flate = std.compress.flate;
+const lexer = @import("lexer.zig");
+const object = @import("object.zig");
+const hex = @import("hex.zig");
 
 pub const Error = error{ Malformed, Unsupported, TooLarge, OutOfMemory };
 
@@ -61,7 +64,33 @@ pub const Params = struct {
     bits: u32 = 8,
     columns: u32 = 1,
     early_change: u32 = 1, // LZW only
+
+    /// The parameters a `/DecodeParms` dictionary gives, defaults where it gives none.
+    pub fn of(o: ?object.Object) Params {
+        var p: Params = .{};
+        const d = (o orelse return p);
+        if (d != .dict) return p;
+        assert(p.predictor == 1); // The defaults, until the dictionary sets them
+        const fields = .{
+            .{ "Predictor", "predictor" },      .{ "Colors", "colors" },
+            .{ "BitsPerComponent", "bits" },    .{ "Columns", "columns" },
+            .{ "EarlyChange", "early_change" },
+        };
+        inline for (fields) |f| {
+            if (d.dict.get(f[0])) |v| {
+                if (v == .integer and v.integer >= 0 and v.integer <= param_max) {
+                    @field(p, f[1]) = @intCast(v.integer);
+                }
+            }
+        }
+        assert(p.predictor <= param_max);
+        return p;
+    }
 };
+
+/// The most any of `Params` is taken as: past any real row, a number that can't overflow
+/// the row's sums.
+const param_max = 1 << 20;
 
 /// What Flate looks back through as it inflates (RFC 1951, 3.2.5). The caller's, kept for
 /// as long as it decodes: one made per stream in a page's bump region couldn't be given
@@ -200,25 +229,16 @@ fn paeth(a: u8, b: u8, c: u8) u8 {
     return c;
 }
 
-/// Pairs of hex digits up to `>`, white space skipped, an odd last digit followed by 0:
-/// half the data at most, so refused before it's read when that's past `size_max`.
+/// Hex digits up to `>`, as hex.zig decodes them: half the data at most, so refused
+/// before it's read when that's past `size_max`.
 fn ascii_hex(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
     assert(data.len <= std.math.maxInt(u32));
-    if (data.len / 2 + 1 > size_max) return error.TooLarge;
-    var out: std.ArrayList(u8) = try .initCapacity(alloc, data.len / 2 + 1);
-    var high: ?u8 = null;
-    for (data) |c| {
-        if (c == '>') break;
-        if (is_space(c)) continue;
-        const v = std.fmt.charToDigit(c, 16) catch return error.Malformed;
-        if (high) |h| {
-            out.appendAssumeCapacity(h * 16 + v);
-            high = null;
-        } else high = v;
-    }
-    if (high) |h| out.appendAssumeCapacity(h * 16);
-    assert(out.items.len <= data.len / 2 + 1);
-    return out.items;
+    const digits = data[0 .. std.mem.indexOfScalar(u8, data, '>') orelse data.len];
+    if (hex.decoded_max(digits) > size_max) return error.TooLarge;
+    const out = try alloc.alloc(u8, hex.decoded_max(digits));
+    const n = hex.decode(out, digits) orelse return error.Malformed;
+    assert(n <= out.len);
+    return out[0..n];
 }
 
 /// Base-85 groups of five characters into four bytes, `z` four zeros, up to `~>`: as
@@ -231,7 +251,7 @@ fn ascii85(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8
     for (data) |c| {
         if (out.items.len > size_max) return error.TooLarge;
         if (c == '~') break;
-        if (is_space(c)) continue;
+        if (lexer.is_space(c)) continue;
         if (c == 'z' and n == 0) {
             try out.appendNTimes(alloc, 0, 4);
             continue;
@@ -411,10 +431,6 @@ const Bits = struct {
     }
 };
 
-fn is_space(c: u8) bool {
-    return c == 0 or c == '\t' or c == '\n' or c == 0x0c or c == '\r' or c == ' ';
-}
-
 test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -480,8 +496,8 @@ test "the ASCII filters and run length undo their encodings" {
     defer arena.deinit();
     const alloc = arena.allocator();
     const w = try alloc.create(Window);
-    const hex = try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64, w);
-    try std.testing.expectEqualStrings("AB0", hex);
+    const from_hex = try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64, w);
+    try std.testing.expectEqualStrings("AB0", from_hex);
     // "Man " is 9jqo^ in base 85
     const man = try decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64, w);
     try std.testing.expectEqualStrings("Man sure", man);

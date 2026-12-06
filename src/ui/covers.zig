@@ -15,13 +15,16 @@ const catalog = @import("../model/catalog.zig");
 const image = @import("../gfx/image.zig");
 const Page = @import("../gfx/page.zig").Page;
 const memory = @import("../base/memory.zig");
+const page_cache = @import("../layout/page_cache.zig");
 
 /// Covers of the grid kept at once: the page shown and those either side are ready
 /// together, and a page's more stay for paging back and forth.
 pub const grid_slots: u32 = (pages_ready + 1) * library.page_books_max;
-/// The page shown and the one either side.
-const pages_ready = 3;
-/// Covers of the hero's size: the book to continue, and the few it was before.
+/// The page shown and the one either side (layout/page_cache.zig).
+const pages_ready = page_cache.slots;
+/// The covers of the hero's size a page shows: the first page's, the book to continue.
+pub const hero_per_page: u32 = 1;
+/// Covers of the hero's size kept: the book to continue, and the few it was before.
 pub const hero_slots: u32 = 4;
 
 /// What the pool takes, in the library's region.
@@ -66,7 +69,7 @@ comptime {
     // The page shown and both sides fit, with room to spare; what the pool takes is
     // counted in the library's region (setup.zig), which checks it all fits
     assert(grid_slots > pages_ready * library.page_books_max);
-    assert(hero_slots >= 1);
+    assert(hero_slots > hero_per_page);
     // On a cover set in type, the head's badges, the title's lines, its rule and the
     // author never meet, a long title's four lines kept, on the grid's covers and the
     // hero's

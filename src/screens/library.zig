@@ -29,6 +29,7 @@ const books = @import("books.zig");
 const actions = @import("book_actions.zig");
 const index = @import("../library/index.zig");
 const page_cache = @import("../layout/page_cache.zig");
+const covers_ui = @import("../ui/covers.zig");
 const Library = books.Library;
 const Picked = books.Library.Picked;
 const load_library = books.load_library;
@@ -247,17 +248,34 @@ const Pages = struct {
 /// (`Browser.prepare_near`).
 const Shown = struct { copied_us: u64, refresh: epd.Shown };
 
-/// The pages either side of `page_index` made ready while it's shown, the one turned
-/// toward (`toward`, 1 on or -1 back) first: the way a reader paging goes on. Null for
-/// none before the first page; one past the last is looked for, and isn't there.
-fn neighbours(page_index: u32, toward: i32) [2]?u32 {
+/// The pages either side of `page_index` of `page_count` made ready while it's shown,
+/// the one turned toward (`toward`, 1 on or -1 back) first: the way a reader paging
+/// goes on. Only pages there are: none before the first, nor past the last.
+fn neighbours(page_index: u32, toward: i32, page_count: u32) Near {
     assert(toward == 1 or toward == -1);
-    const after: ?u32 = page_index + 1;
+    assert(page_index < page_count);
+    const after: ?u32 = if (page_index + 1 < page_count) page_index + 1 else null;
     const before: ?u32 = if (page_index > 0) page_index - 1 else null;
-    const result: [2]?u32 = if (toward > 0) .{ after, before } else .{ before, after };
-    assert(result[0] != null or page_index == 0);
+    const in_order: [2]?u32 = if (toward > 0) .{ after, before } else .{ before, after };
+    var result: Near = .{};
+    for (in_order) |near| if (near) |page| {
+        result.pages[result.count] = page;
+        result.count += 1;
+    };
+    for (result.slice()) |page| assert(page < page_count);
     return result;
 }
+
+/// The pages either side of one shown that there are, nearest the way paging goes first.
+const Near = struct {
+    pages: [2 * page_cache.either_side]u32 = undefined,
+    count: u32 = 0,
+
+    fn slice(n: *const Near) []const u32 {
+        assert(n.count <= n.pages.len);
+        return n.pages[0..n.count];
+    }
+};
 
 /// The most steps making the pages either side of one shown ready takes (`prepare_near`):
 /// for each, a step a cover (the first page's hero's too) and one to draw it, and the
@@ -265,10 +283,10 @@ fn neighbours(page_index: u32, toward: i32) [2]?u32 {
 /// and of both those whose picture is still to be saved (`books.Library.make_cover`).
 /// Covers given back meanwhile can ask more: those pages are then drawn as they're
 /// turned to, so the work for one page shown is bounded however the pool fares.
-const near_steps_max = 2 * (library.page_books_max + hero_covers + 1) + 1 + saving_steps_max;
-const saving_steps_max = 3 * (library.page_books_max + hero_covers);
-/// A page's hero covers: the first page's one, the book to continue.
-const hero_covers = 1;
+const near_steps_max = 2 * page_cache.either_side * (page_covers_max + 1) + 1 + saving_steps_max;
+const saving_steps_max = pages_kept * page_covers_max;
+/// The most covers a page shows: its grid's and the first page's hero's.
+const page_covers_max = library.page_books_max + covers_ui.hero_per_page;
 
 /// How a page turned to was made ready: copied from one drawn ahead, or drawn then.
 const Made = enum { copy, draw };
@@ -789,9 +807,8 @@ const Browser = struct {
             return true;
         }
         const pages = library.page_count(b.lib.count());
-        for (neighbours(b.index, b.toward)) |near| {
-            const page = near orelse continue;
-            if (page >= pages) continue; // Past the last
+        const near = neighbours(b.index, b.toward, pages);
+        for (near.slice()) |page| {
             if (b.lib.prepare_cover(&a.regions.covers, a.ui, page)) return true;
             const books_near = b.books_of(b.lib.read_page(page, b.near_books));
             const view = b.view_of(page, ""); // A notice is the page shown's alone

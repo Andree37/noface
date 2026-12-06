@@ -244,11 +244,17 @@ fn picture_key(data: []const u8) u64 {
     return h.final();
 }
 
-/// Tells books apart for the kept lock screen.
+/// Tells books apart for the kept lock screen, and a book's cover picture saved since
+/// from none: by its picture as saved (`catalog.Entry.cover_picture`), never by where
+/// one is to be, which names a file only once it's made.
 fn key_for(e: *const catalog.Entry) u64 {
+    assert(e.path.len > 0); // A book on the device, as only those are read or locked on
+    const saved = e.cover_picture() orelse "";
+    if (e.cover != .saved) assert(saved.len == 0); // None shown till it's made
     var h = std.hash.Wyhash.init(0);
     h.update(e.path);
-    h.update(e.thumbnail orelse "");
+    h.update(&.{0}); // Where the path ends, so a picture's path can't run on from it
+    h.update(saved);
     return h.final();
 }
 

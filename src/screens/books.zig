@@ -407,12 +407,12 @@ pub const Library = struct {
     /// Gets the next cover of library page `page_index` ready, so turning to it doesn't
     /// wait: saves the first whose picture isn't saved yet (`make_cover`), else makes the
     /// first not kept yet (its picture decoded, or its title set in `fonts`), those
-    /// before it kept as just used. False once every one is ready, or there's no such
-    /// page. One at a time, so the caller can stop between them.
+    /// before it kept as just used. False once every one is ready. One at a time, so the
+    /// caller can stop between them.
     pub fn prepare_cover(l: *Library, pool: *covers.Pool, fonts: Fonts, page_index: u32) bool {
         const s = l.state;
+        assert(page_index < library_ui.page_count(s.count)); // A page there is
         const ix = s.opened() orelse return false;
-        if (page_index >= library_ui.page_count(s.count)) return false; // Past the last page
         if (l.make_cover(page_index)) return true;
         var ids: [library_ui.page_books_max]u32 = undefined;
         for (l.page_ids(ix, page_index, &ids)) |id| {
@@ -445,12 +445,12 @@ pub const Library = struct {
     /// on the first page) whose picture isn't saved at the library's size yet
     /// (`catalog.CoverState.unmade`), and writes its record so: drawn from then on, the
     /// cover shows the picture, where it showed the title set in type. False when none
-    /// is left to make, or there's no such page. One a call: each decodes a picture, or
+    /// is left to make. One a call: each decodes a picture, or
     /// draws a PDF's first page.
     pub fn make_cover(l: *Library, page_index: u32) bool {
         const s = l.state;
+        assert(page_index < library_ui.page_count(s.count)); // A page there is
         const ix = s.opened() orelse return false;
-        if (page_index >= library_ui.page_count(s.count)) return false; // Past the last page
         const id = l.unmade_on(ix, page_index) orelse return false;
         assert(id < ix.header.count); // One listed: the hidden are in the cloud
         l.make_cover_of(ix, id);
@@ -459,8 +459,8 @@ pub const Library = struct {
 
     /// Whether a cover of library page `page_index` is still to be made (`make_cover`).
     pub fn covers_unmade(l: *Library, page_index: u32) bool {
+        assert(page_index < library_ui.page_count(l.state.count)); // A page there is
         const ix = l.state.opened() orelse return false;
-        if (page_index >= library_ui.page_count(l.state.count)) return false;
         return l.unmade_on(ix, page_index) != null;
     }
 

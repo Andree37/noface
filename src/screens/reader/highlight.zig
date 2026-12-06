@@ -256,7 +256,7 @@ fn drag_selection(
     const page = a.display.on_screen();
     sel.previous = paint_selection(page, sel.clean, words, fixed, sel.head, none);
     const first = covered(page, none, sel.previous);
-    _ = try a.display.screen.show_region(first.x, first.y, first.w, first.h, .quick);
+    const shown = try a.display.screen.show_region(first.x, first.y, first.w, first.h, .quick);
     const follow = SelectionFollow{
         .a = a,
         .clean = sel.clean,
@@ -265,7 +265,7 @@ fn drag_selection(
         .head = &sel.head,
         .previous = &sel.previous,
     };
-    sel.drag = .{ .a = a, .follow = follow, .marker = a.display.screen.next_marker - 1 };
+    sel.drag = .{ .a = a, .follow = follow, .marker = shown };
     return screen.open(&sel.drag, &sel.ending);
 }
 

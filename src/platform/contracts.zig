@@ -504,8 +504,10 @@ pub fn wifi_saver_invariants(comptime M: type) void {
 /// A panel driver: whether the framebuffer's driver is it (by the name it gives), and
 /// how a refresh is sent to it and waited for, each by a marker counted from its
 /// `marker_first`, and the markers of updates done that it keeps for whoever reads them
-/// collected (`collect`, how many). Every Linux e-ink driver takes an update of an area
-/// and waits on it; which waveform does each refresh is its own.
+/// collected: whether it keeps them now (`keeps_done`, never waiting), and a collect of
+/// up to `done_kept_max` (`collect`, how many, or an error, never taken for none). Every
+/// Linux e-ink driver takes an update of an area and waits on it; which waveform does
+/// each refresh is its own.
 pub fn Panel(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     comptime assert(M.marker_first > 0); // A marker the driver keeps for none is never sent
@@ -514,7 +516,10 @@ pub fn Panel(comptime M: type) type {
         pub const accepts = fn ([]const u8) bool;
         pub const send = fn (i32, epd.Area, epd.Refresh, u32) bool;
         pub const wait = fn (i32, u32) bool;
-        pub const collect = fn (i32) u32;
+        pub const done_kept_max = u32;
+        pub const CollectError = type;
+        pub const keeps_done = fn (i32) bool;
+        pub const collect = fn (i32) M.CollectError!u32;
     };
 }
 

@@ -316,6 +316,21 @@ pub fn ioctl(fd: i32, request: u32, argument: usize) usize { // usize: Linux's s
     assert(request != 0);
     return linux_result(c.ioctl(fd, @intCast(request), argument));
 }
+/// Sleeps while `word` holds `expected`, until a `futex_wake` on it (Darwin's ulock, as
+/// the standard library's own futex there): the caller looks again.
+pub fn futex_wait(word: *const std.atomic.Value(u32), expected: u32) void {
+    comptime assert(builtin.os.tag.isDarwin()); // The only other system noface is tested on
+    const op: c.UL = .{ .op = .COMPARE_AND_WAIT, .NO_ERRNO = true };
+    // No time limit: woken, or the word changed before it slept
+    _ = c.__ulock_wait(op, &word.raw, expected, 0); // Ignored: the caller looks again
+}
+
+/// Wakes every thread sleeping on `word` in `futex_wait`.
+pub fn futex_wake(word: *const std.atomic.Value(u32)) void {
+    comptime assert(builtin.os.tag.isDarwin());
+    const op: c.UL = .{ .op = .COMPARE_AND_WAIT, .WAKE_ALL = true, .NO_ERRNO = true };
+    _ = c.__ulock_wake(op, &word.raw, 0); // Ignored: none asleep is no failure
+}
 /// Only stopping signals are caught, so a plain handler is all there is.
 pub const Sigaction = struct {
     handler: struct { handler: ?*const fn (i32) callconv(.c) void = null } = .{},

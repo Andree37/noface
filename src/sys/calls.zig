@@ -83,6 +83,26 @@ pub const ioctl = chosen.ioctl;
 pub const Sigaction = chosen.Sigaction;
 pub const sigaction = chosen.sigaction;
 
+/// Sleeps while `word` holds `expected`, until a `futex_wake` on it: the caller looks
+/// again, as a wake may come for nothing. Linux's futex; elsewhere the C library's own.
+pub const futex_wait = if (is_linux) futex_wait_linux else portable.futex_wait;
+
+/// Wakes every thread sleeping on `word` in `futex_wait`.
+pub const futex_wake = if (is_linux) futex_wake_linux else portable.futex_wake;
+
+fn futex_wait_linux(word: *const std.atomic.Value(u32), expected: u32) void {
+    const op: linux.FUTEX_OP = .{ .cmd = .WAIT, .private = true };
+    // Ignored: woken, the word changed before it slept, or a signal: the caller looks
+    // again whichever it was
+    _ = linux.futex_4arg(&word.raw, op, expected, null);
+}
+
+fn futex_wake_linux(word: *const std.atomic.Value(u32)) void {
+    const op: linux.FUTEX_OP = .{ .cmd = .WAKE, .private = true };
+    const woken = linux.futex_3arg(&word.raw, op, std.math.maxInt(i32));
+    assert(!failed(woken)); // A word of this process's own, always there
+}
+
 pub const Facts = portable.Facts;
 
 /// The size and change time of the file open on `fd`, or null if it can't be read.

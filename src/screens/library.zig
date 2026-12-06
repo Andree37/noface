@@ -243,14 +243,9 @@ const Pages = struct {
 };
 
 /// When each part of showing a library page ended, on noface's clock: the page copied
-/// to the screen, its refresh queued, the pages either side made ready while it ran
-/// (`Browser.prepare_near`), and the refresh done.
-const Shown = struct {
-    copied_us: u64,
-    queued_us: u64,
-    ahead_us: u64,
-    done_us: u64,
-};
+/// to the screen, then its refresh, the pages either side made ready while it ran
+/// (`Browser.prepare_near`).
+const Shown = struct { copied_us: u64, refresh: epd.Shown };
 
 /// The pages either side of `page_index` made ready while it's shown, the one turned
 /// toward (`toward`, 1 on or -1 back) first: the way a reader paging goes on. Null for
@@ -295,16 +290,17 @@ fn log_turn(
     assert(page_index < books.books_max); // Shown as counted from 1
     assert(started_us <= ready_us);
     assert(ready_us <= shown.copied_us);
-    const took = touched.took(shown.queued_us, shown.done_us);
+    const refresh = shown.refresh;
+    const took = touched.took(refresh.queued_us, refresh.done_us);
     const format = "library turn to {d} ({s}): touch to queued {d} us, touch to done {d} ms";
     const parts = ", {s} {d} us, copy {d} us, send {d} us, ahead {d} ms, refresh {d} ms\n";
     const page = page_index + 1;
     const ready = @tagName(made);
     const ready_took_us = ready_us - started_us;
     const copy_us = shown.copied_us - ready_us;
-    const send_us = shown.queued_us - shown.copied_us;
-    const ahead_ms = (shown.ahead_us - shown.queued_us) / std.time.us_per_ms;
-    const refresh_ms = (shown.done_us - shown.queued_us) / std.time.us_per_ms;
+    const send_us = refresh.queued_us - shown.copied_us;
+    const ahead_ms = (refresh.ahead_us - refresh.queued_us) / std.time.us_per_ms;
+    const refresh_ms = (refresh.done_us - refresh.queued_us) / std.time.us_per_ms;
     const held_ms = took.held_ms orelse {
         std.debug.print(format ++ parts, .{
             page,
@@ -401,10 +397,10 @@ const Browser = struct {
     /// The way the last turn went, 1 on or -1 back: the page that way is made ready
     /// first, as the reader is likely to go on.
     toward: i32 = 1,
-    /// Steps left of making the pages either side of the one shown ready (`prepare_near`),
-    /// its refresh having finished first, or a tick asking them looked at again: one a
-    /// tick, at once, until they're ready or the steps run out.
-    near_steps: u32 = 0,
+    /// Making the pages either side of the one shown ready (`prepare_near`): while its
+    /// refresh runs, then one step a tick, at once, until they're ready or the steps
+    /// run out; or a tick asking them looked at again.
+    ahead: epd.Ahead = .{},
     /// A cover of the page shown was saved since it was drawn, in type where its picture
     /// now is: the page is drawn again, without a flash, once all of its are saved.
     shown_covers_saved: bool = false,
@@ -491,7 +487,7 @@ const Browser = struct {
     pub fn setting(b: *const Browser) input_modes.Scope {
         const now = now_us();
         var tick_us: u64 = idle_tick_us;
-        const busy = b.near_steps > 0 or b.shown_covers_saved;
+        const busy = b.ahead.pending() or b.shown_covers_saved;
         if (b.list_stale or b.status_stale or b.leaving != null or busy) {
             tick_us = screen.after_shown_us;
         } else if (b.watching(now)) {
@@ -765,15 +761,24 @@ const Browser = struct {
         std.debug.print("library copy {s} a fresh drawing\n", .{if (same) "is" else "isn't"});
     }
 
+    /// Making the pages either side of the one shown ready, as work ahead of the reader
+    /// (`epd.Ahead`).
+    fn near_work(b: *Browser) epd.Ahead.Work {
+        return .{ .context = b, .step = prepare_near_step, .steps_max = near_steps_max };
+    }
+
+    fn prepare_near_step(context: *anyopaque) bool {
+        const b: *Browser = @ptrCast(@alignCast(context));
+        return b.prepare_near();
+    }
+
     /// One step of making the pages either side of the one shown ready, the way
     /// `toward` first, so a turn to either is a copy: a cover of one decoded, or, its
     /// covers ready, the page drawn, unless it's held as it would be drawn now. False
-    /// once both are ready, or the steps for this page shown have run out.
+    /// once both are ready, or one couldn't be drawn.
     fn prepare_near(b: *Browser) bool {
         const a = b.a;
         assert(b.notice.len == 0); // Said on the page shown alone: never on those ahead
-        if (b.near_steps == 0) return false;
-        b.near_steps -= 1;
         // The page shown's covers first: it's drawn again once they're saved (`on_tick`)
         if (b.lib.make_cover(b.index)) {
             b.shown_covers_saved = true;
@@ -798,12 +803,10 @@ const Browser = struct {
                     page + 1,
                     @errorName(err),
                 });
-                b.near_steps = 0;
                 return false;
             };
             return true;
         }
-        b.near_steps = 0;
         return false;
     }
 
@@ -845,38 +848,18 @@ const Browser = struct {
     }
 
     /// The buffer shown put on screen with `refresh`, and while the panel refreshes,
-    /// the pages either side made ready, one step at a time (`prepare_near`), looking
-    /// between each whether the refresh has finished: once it has, the rest are left
-    /// to the library's ticks, so they never hold a turn up past its refresh by more
-    /// than the one step running as it ends.
+    /// the pages either side made ready, a step at a time (`prepare_near`), the rest
+    /// on the library's ticks once it has finished (`epd.Ahead`).
     fn present(b: *Browser, refresh: epd.Refresh) !Shown {
         const a = b.a;
         assert(b.index < library.page_count(b.lib.count()));
         assert(b.pages.holding(b.index).? == b.pages.shown); // Made ready to show
         @memcpy(a.display.screen.pixels, b.pages.shown_buf());
         const copied_us = now_us();
-        var refreshing: epd.Apart = undefined;
-        a.display.screen.wait_apart(try a.display.screen.show(refresh), &refreshing);
-        const queued_us = now_us();
-        b.near_steps = near_steps_max;
-        // Nothing from here to `finish` can fail: the waiter is always joined
-        for (0..near_steps_max) |_| {
-            if (refreshing.is_done()) break;
-            if (!b.prepare_near()) break;
-        }
-        const ahead_us = now_us();
-        try refreshing.finish();
-        const shown: Shown = .{
-            .copied_us = copied_us,
-            .queued_us = queued_us,
-            .ahead_us = ahead_us,
-            .done_us = now_us(),
-        };
+        const screen_shown = try a.display.screen.show_ahead(refresh, &b.ahead, b.near_work());
+        const shown: Shown = .{ .copied_us = copied_us, .refresh = screen_shown };
         log_page(b.lib.page_shown(), b.index);
-        // The monotonic clock, read in turn
-        assert(shown.copied_us <= shown.queued_us);
-        assert(shown.queued_us <= shown.ahead_us);
-        assert(shown.ahead_us <= shown.done_us);
+        assert(shown.copied_us <= shown.refresh.queued_us); // The monotonic clock, in turn
         return shown;
     }
 
@@ -1259,15 +1242,15 @@ const Browser = struct {
         // Every cover of the page shown saved since it was drawn: the page alone drawn
         // again, without a flash, their pictures where their titles were set in type
         if (b.shown_covers_saved and !b.lib.covers_unmade(b.index)) return .page;
-        if (b.near_steps > 0) {
+        if (b.ahead.pending()) {
             // One step a tick, so a touch coming meanwhile waits for one at most
-            _ = b.prepare_near();
+            _ = b.ahead.step(b.near_work());
             return .nothing;
         }
         // Whatever this tick reads (the clock, the status, the catalog), the pages either
         // side are looked at again on the ticks after it, and drawn again if they'd now
         // look different, so a turn after a while is still a copy
-        b.near_steps = near_steps_max;
+        b.ahead.begin(b.near_work());
         const now = now_us();
         // The status: the whole screen while it's settling after a book; else just the
         // strip, once a new minute has begun, the clock showing minutes, even while a

@@ -349,6 +349,9 @@ pub fn assemble(p: Parts) !app.App {
     assert(pixels > 0);
     assert(p.files.settings.len > 0); // DataFiles.init ran
     const regions = try reserve_reading();
+    // The thread that waits for the panel's refreshes, while memory may still be asked
+    // for: its stack is
+    try p.screen.start_waiter();
     const ui = Fonts{
         .title = &k.title,
         .small = &k.small,

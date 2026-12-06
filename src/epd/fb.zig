@@ -30,6 +30,7 @@ const var_xres_at = 0;
 const var_yres_at = 4;
 const var_yoffset_at = 20;
 const var_bits_per_pixel_at = 24;
+const var_grayscale_at = 28;
 const fix_info_bytes = 68;
 const fix_smem_len_at = 20;
 const fix_line_length_at = 44;
@@ -38,6 +39,7 @@ const VarInfo = [var_info_bytes]u8;
 comptime {
     // Every field read lies inside the struct it's read from
     assert(var_bits_per_pixel_at + 4 <= var_info_bytes);
+    assert(var_grayscale_at + 4 <= var_info_bytes);
     assert(fix_line_length_at + 4 <= fix_info_bytes);
 }
 
@@ -45,6 +47,16 @@ comptime {
 fn read_var_info(fd: i32, out: *align(4) VarInfo) bool {
     assert(fd >= 0);
     return !failed(linux.ioctl(fd, fbioget_vscreeninfo, @intFromPtr(out)));
+}
+
+/// The screen's grayscale mode as its driver keeps it (fb_var_screeninfo's), which a
+/// panel driver may read for a mode of its own (an inverted night mode, say): null when
+/// it can't be read.
+pub fn grayscale(fd: i32) ?u32 {
+    assert(fd >= 0);
+    var variable: VarInfo align(4) = undefined;
+    if (!read_var_info(fd, &variable)) return null;
+    return field(&variable, var_grayscale_at);
 }
 
 fn field(bytes: []const u8, comptime at: u32) u32 {

@@ -280,6 +280,8 @@ pub fn ended(viewer: *Viewer) !void {
     assert(viewer.ending != null);
     assert(viewer.saved.len == viewer.a.display.screen.pixels.len);
     defer viewer.release();
+    // A finger followed as the device locked left its last refresh running
+    try viewer.a.display.screen.settle();
     try viewer.a.display.present(viewer.saved, .flash);
 }
 

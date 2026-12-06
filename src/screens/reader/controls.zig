@@ -37,17 +37,15 @@ pub const Book = struct { title: []const u8, running: bool };
 
 /// How the toolbar is drawn: with its Aa sheet open or not, and whether the whole
 /// page is shown again or only the bars.
-pub const Drawn = struct { sheet_open: bool, whole_page: bool };
-
-/// Draws the toolbar over the current page.
-pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, drawn: Drawn) !void {
+/// Draws the toolbar over the current page, with the Aa sheet if it's open.
+pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, sheet_open: bool) !void {
     assert(s.current < s.pages.len);
     const page = a.display.compose(try s.lend_current());
     // No page count until the pages are known
     const at: ?toolbar.Position =
         if (s.layout_pending()) null else .{ .index = s.current, .total = s.page_count() };
     var fonts = a.ui;
-    if (drawn.sheet_open and a.aa_kept.tab == .font) {
+    if (sheet_open and a.aa_kept.tab == .font) {
         fonts.families = a.load_family_samples();
         fonts.family_first = a.aa_kept.family_first;
         fonts.family_names = a.families();
@@ -59,17 +57,13 @@ pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, drawn: Drawn) !vo
         .bookmarked = s.is_bookmarked(s.current),
         .fixed = s.fixed != null,
     };
-    const sheet = if (drawn.sheet_open) a.aa_kept.tab else null;
+    const sheet = if (sheet_open) a.aa_kept.tab else null;
     try toolbar.render(offers, fonts, page, shown, &a.quick, sheet, a.user.settings);
     a.display.put_composed();
-    if (drawn.whole_page) {
-        try a.display.screen.wait_complete(try s.show_band(0, a.display.screen.height));
-        return;
-    }
-    try show_bars(a, s, drawn.sheet_open);
+    try show_bars(a, s);
 }
 
-pub fn close_toolbar(a: *app.App, s: *sess.Session, sheet_open: bool) !void {
+pub fn close_toolbar(a: *app.App, s: *sess.Session) !void {
     assert(s.current < s.pages.len);
     @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
     // The page's clock, as it is now, shown with the top bar's band it sits in: one
@@ -78,20 +72,16 @@ pub fn close_toolbar(a: *app.App, s: *sess.Session, sheet_open: bool) !void {
     a.stamp_clock();
     // The page under the bars is all that changed
     assert(a.display.screen.pixels.len > 0);
-    try show_bars(a, s, sheet_open);
+    try show_bars(a, s);
 }
 
-/// Shows the screen where the toolbar's bars are, or were: the top bar (or the
-/// tallest sheet's reach, as switching from More to a shorter tab uncovers the
-/// page) and the bottom bar.
-fn show_bars(a: *app.App, s: *const sess.Session, sheet_open: bool) !void {
-    const top: u32 = if (sheet_open) aa.max_height else toolbar.top_height;
-    assert(top < a.display.screen.height);
+/// Shows the screen where the toolbar's bars are, or were, and whatever changed
+/// between them (the page under a sheet closing, a new layout): one refresh from the
+/// top bar to the bottom one, so both show at once, as two at once could collide in
+/// the driver. Where nothing changed between them, the panel leaves it be.
+fn show_bars(a: *app.App, s: *const sess.Session) !void {
     assert(toolbar.bottom_top < a.display.screen.height);
-    const first = try s.show_band(0, top);
-    const bottom_height = a.display.screen.height - toolbar.bottom_top;
-    try a.display.screen.wait_complete(try s.show_band(toolbar.bottom_top, bottom_height));
-    try a.display.screen.wait_complete(first);
+    try a.display.screen.wait_complete(try s.show_band(0, a.display.screen.height));
 }
 
 /// What the toolbar's controls opened over the book, kept while it's open: the page
@@ -269,13 +259,12 @@ pub fn tap_sheet(
     y: i32,
 ) !SheetTap {
     assert(s.current < s.pages.len);
-    const sheet_only: Drawn = .{ .sheet_open = true, .whole_page = false };
     const grid: aa.Grid = .{ .families = a.families(), .first = a.aa_kept.family_first };
     switch (aa.hit(offers, a.aa_kept.tab, grid, x, y, s.fixed != null)) {
         .none => return .done,
         .tab => |tab| {
             a.aa_kept.tab = tab;
-            try draw_toolbar(a, s, book, sheet_only);
+            try draw_toolbar(a, s, book, true);
             return .done;
         },
         .text_size => return .{ .opened = try drag_setting(p, a, aa.size_row, x) },
@@ -296,7 +285,7 @@ pub fn tap_sheet(
         },
         .more_families => {
             a.aa_kept.family_first = aa.next_family_page(a.families(), a.aa_kept.family_first);
-            try draw_toolbar(a, s, book, sheet_only);
+            try draw_toolbar(a, s, book, true);
             return .done;
         },
         .toggle => |index| {
@@ -311,7 +300,7 @@ pub fn tap_sheet(
         },
     }
     try sess.relayout(a, s);
-    try draw_toolbar(a, s, book, .{ .sheet_open = true, .whole_page = true });
+    try draw_toolbar(a, s, book, true);
     a.user.save_settings(); // Once it's shown (`sess.relayout`)
     return .done;
 }
@@ -331,12 +320,12 @@ fn flip(
     switch (switch_hit.effect) {
         .relayout => {
             try sess.relayout(a, s);
-            try draw_toolbar(a, s, book, .{ .sheet_open = true, .whole_page = true });
+            try draw_toolbar(a, s, book, true);
         },
         .footer, .nothing => {
             // The footer is drawn into each page
             if (switch_hit.effect == .footer) a.display.forget_pages();
-            try draw_toolbar(a, s, book, .{ .sheet_open = true, .whole_page = false });
+            try draw_toolbar(a, s, book, true);
         },
     }
     a.user.save_settings(); // Once it's shown: a save on the user drive takes a while
@@ -396,7 +385,6 @@ pub fn resumed(
     book: Book,
     sheet_open: bool,
 ) !void {
-    const sheet_only: Drawn = .{ .sheet_open = true, .whole_page = false };
     // It has ended, whatever happens below
     defer p.* = .none;
     switch (p.*) {
@@ -409,7 +397,7 @@ pub fn resumed(
             std.debug.print("scrub: {d} updates in {d} ms\n", .{ scrub.updates, ms });
             if (lifted) s.set_page(scrub.target, .jump);
             assert(scrub.target < s.pages.len); // The pages it was dragged over, unchanged
-            try draw_toolbar(a, s, book, .{ .sheet_open = sheet_open, .whole_page = true });
+            try draw_toolbar(a, s, book, sheet_open);
             // What locks or leaves covers the toolbar at once: a clean flash is for nothing
             if (lifted) {
                 const scrub_height = a.display.screen.height - toolbar.scrub_top;
@@ -423,16 +411,16 @@ pub fn resumed(
                 row_value_set(a, setting.row, setting.value);
                 try sess.relayout(a, s);
             }
-            try draw_toolbar(a, s, book, .{ .sheet_open = true, .whole_page = true });
+            try draw_toolbar(a, s, book, true);
             if (lifted) try a.display.clean_band(setting.row.top, aa.row_height);
             // Once it's shown (`sess.relayout`), and only when it changed
             if (lifted and setting.value != setting.started) a.user.save_settings();
         },
         .start_at_boot => |ask| {
             try card_screen.closed(a, ask.background);
-            if (ask.ending.? != .done) return draw_toolbar(a, s, book, sheet_only);
+            if (ask.ending.? != .done) return draw_toolbar(a, s, book, true);
             if (start_at_boot.install()) return flip(a, s, book, ask.toggle);
-            try draw_toolbar(a, s, book, sheet_only);
+            try draw_toolbar(a, s, book, true);
             const notice = comptime offers_model.worded(
                 offers,
                 "Couldn't set up starting with the {device}.",
@@ -442,7 +430,7 @@ pub fn resumed(
         .lock_picture => |ask| {
             // The card's page and the sheet over it drawn whole, in one refresh
             card_screen.closed_quietly(a, ask.background);
-            try draw_toolbar(a, s, book, .{ .sheet_open = true, .whole_page = true });
+            try draw_toolbar(a, s, book, true);
         },
     }
 }

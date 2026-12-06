@@ -454,7 +454,7 @@ pub const Reader = struct {
             .lock => |c| if (c.ended() == .done) try r.woken(),
             .menu => |c| switch (c.ended()) {
                 .done => |result| switch (result) {
-                    .stay => try r.draw_toolbar(true),
+                    .stay => try r.draw_toolbar(),
                     .page => |target| try r.to_page(target),
                     .refresh => try r.to_page(@intCast(s.current)),
                     .started_over => {
@@ -462,11 +462,11 @@ pub const Reader = struct {
                         try r.s.show(0, .start_over, null, true);
                     },
                     .not_marked => {
-                        try r.draw_toolbar(true);
+                        try r.draw_toolbar();
                         app.show_notice(r.a, book_actions.not_marked_notice);
                     },
                 },
-                .closed, .interrupted => try r.draw_toolbar(true),
+                .closed, .interrupted => try r.draw_toolbar(),
             },
             .define => |c| try r.defined(c.ended()),
             .panel => |c| {
@@ -500,7 +500,7 @@ pub const Reader = struct {
                 assert(target < r.s.pages.len);
                 try r.to_page(target);
             },
-            .closed, .interrupted => try r.draw_toolbar(true),
+            .closed, .interrupted => try r.draw_toolbar(),
         }
     }
 
@@ -721,7 +721,7 @@ pub const Reader = struct {
         r.invariants();
         switch (r.view) {
             .page => try r.a.update_clock(),
-            .toolbar => try r.draw_toolbar(false),
+            .toolbar => try r.draw_toolbar(),
             .note, .highlight => {},
         }
     }
@@ -739,7 +739,7 @@ pub const Reader = struct {
         const fresh = platform.status.read(r.a.quick);
         if (fresh.same(&r.a.quick)) return;
         r.a.quick = fresh;
-        try r.draw_toolbar(false);
+        try r.draw_toolbar();
         assert(!r.status_due());
     }
 
@@ -751,7 +751,7 @@ pub const Reader = struct {
         switch (r.view) {
             // Running shows phrases, not the page and its footer
             .page => if (r.run == null) try r.s.show_footer(),
-            .toolbar => try r.draw_toolbar(false),
+            .toolbar => try r.draw_toolbar(),
             .note, .highlight => {},
         }
     }
@@ -761,12 +761,10 @@ pub const Reader = struct {
         return .{ .title = r.entry.title, .running = r.run != null };
     }
 
-    fn draw_toolbar(r: *Reader, whole_page: bool) !void {
+    fn draw_toolbar(r: *Reader) !void {
         assert(r.view == .toolbar);
         assert(r.s.current < r.s.pages.len);
-        const sheet_open = r.sheet() != null;
-        const drawn: controls.Drawn = .{ .sheet_open = sheet_open, .whole_page = whole_page };
-        try controls.draw_toolbar(r.a, r.s, r.toolbar_book(), drawn);
+        try controls.draw_toolbar(r.a, r.s, r.toolbar_book(), r.sheet() != null);
     }
 
     /// Back to the page alone, at the page holding `at`, every page laid out first.
@@ -1109,7 +1107,7 @@ pub const Reader = struct {
                 a.input.apply(r.setting(), false);
                 // Over the book's page, shown whole: the phrase screen the card was
                 // closed over isn't shown first, and none of it is left between the bars
-                try r.draw_toolbar(true);
+                try r.draw_toolbar();
             },
             .stop => try r.stop_running(), // The page, shown whole
         }
@@ -1124,7 +1122,7 @@ pub const Reader = struct {
         r.view = .{ .toolbar = .{} };
         // Its controls reach the bottom edge before the next touch arrives
         r.a.input.apply(r.setting(), false);
-        try r.draw_toolbar(false);
+        try r.draw_toolbar();
         // Read just after it's shown, so its first taps aren't kept waiting
         r.status_stale = true;
         assert(r.status_due());
@@ -1146,14 +1144,13 @@ pub const Reader = struct {
             .stay => {},
             .home => return .library,
             .close => {
-                try controls.close_toolbar(a, s, r.sheet() != null);
+                try controls.close_toolbar(a, s);
                 r.view = .page;
             },
             .text => {
                 const opening = r.sheet() == null;
                 r.view = .{ .toolbar = .{ .sheet_open = opening } };
-                // Closing it needs the page back under where it was
-                try r.draw_toolbar(!opening);
+                try r.draw_toolbar(); // Closing it, the page shows again under it
             },
             .more => {
                 // Made in place: it points into itself
@@ -1171,14 +1168,14 @@ pub const Reader = struct {
             },
             .bookmark => {
                 try bookmark.toggle(a, s, r.alloc);
-                try r.draw_toolbar(true);
+                try r.draw_toolbar();
             },
             .chapter_prev, .chapter_next => |direction| {
                 const sections = try r.scratch.alloc(u32, s.pages.len);
                 for (s.pages, sections) |p, *out| out.* = s.paragraphs[p.para].section;
                 const forward = direction == .chapter_next;
                 s.set_page(toolbar.chapter_target(sections, s.current, forward), .jump);
-                try r.draw_toolbar(true);
+                try r.draw_toolbar();
             },
             .scrub => r.open_over(.controls, try controls.drag_scrub(&r.pending, a, s, t.x)),
             .sheet => {

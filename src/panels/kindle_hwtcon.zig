@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
 const failed = @import("../sys/os.zig").failed;
 const epd = @import("../epd/screen.zig");
+const fb = @import("../epd/fb.zig");
 
 const Refresh = epd.Refresh;
 const Area = epd.Area;
@@ -83,14 +84,23 @@ const send_update: u32 = 0x4060462E; // _IOW('F', 0x2E, 96 bytes)
 const ioctl_wait_complete: u32 = 0xC008462F; // _IOWR('F', 0x2F, 8 bytes)
 /// MXCFB_WAIT_FOR_ANY_UPDATE_COMPLETE: hands back the markers of updates done, from the
 /// driver's queue of them. Its size says one marker, but the driver writes up to
-/// `done_markers_max`.
+/// `done_kept_max`. Given FLAG_CHECK (all ones) in the first marker instead, it only
+/// says which REAGL features the driver has, the same answer every time: nothing of
+/// whether any are queued, so it can't tell a collect whether it would wait.
 const ioctl_collect_done: u32 = 0xC0044637; // _IOWR('F', 0x37, 4 bytes)
-/// The most markers `ioctl_collect_done` writes at once: the driver's
-/// MAX_NUM_PENDING_UPDATES.
-const done_markers_max = 64;
-/// The value the driver takes, in the first marker, as asking only whether it can
-/// collect: never sent by `collect`.
-const collect_query: u32 = 0xFFFF_FFFF;
+/// MXCFB_GET_UPDATE_FLAGS: the driver's fast-mode flags, set by the device's own
+/// software, which reads them back.
+const ioctl_update_flags: u32 = 0xC004463C; // _IOWR('F', 0x3C, 4 bytes)
+/// In those flags: fast mode, in which the driver keeps no markers of updates done.
+const update_flags_fast: u32 = 1;
+/// The framebuffer's grayscale mode in the device's night mode, inverted: the driver
+/// keeps no markers of updates done in it either.
+const grayscale_inverted: u32 = 2;
+
+/// The most markers a collect takes at once: the driver's MAX_NUM_PENDING_UPDATES.
+/// Collecting once this many have finished keeps its queue (512, which it warns about
+/// past half) far from full.
+pub const done_kept_max: u32 = 64;
 
 /// The first marker sent: any number the driver isn't using itself.
 pub const marker_first: u32 = 0x7000;
@@ -110,6 +120,7 @@ comptime {
     assert(ioctl_size(send_update) == @sizeOf(UpdateData));
     assert(ioctl_size(ioctl_wait_complete) == @sizeOf(MarkerData));
     assert(ioctl_size(ioctl_collect_done) == @sizeOf(u32));
+    assert(ioctl_size(ioctl_update_flags) == @sizeOf(u32));
 }
 
 /// Whether the framebuffer's driver, by the name it gives, is this one: only it
@@ -145,20 +156,37 @@ pub fn wait(fd: i32, marker: u32) bool {
     return !failed(linux.ioctl(fd, ioctl_wait_complete, @intFromPtr(&data)));
 }
 
-/// Collects the markers of updates done that the driver keeps (all but in its night or
-/// fast modes), and returns how many. It queues every update's as it finishes, before
-/// its waiters wake, for the stock window manager to read; that's paused while noface
-/// runs (kindle/home.zig), and unread, the queue fills (512), the driver warning in the
-/// kernel's log at every update past half. Waits until one is queued, two seconds at
-/// most: called only once an update has finished.
-pub fn collect(fd: i32) u32 {
+/// Whether the driver keeps the markers of updates done now: not in its night mode
+/// (the framebuffer's grayscale inverted) nor in its fast mode, the modes its own queue
+/// skips (hwtcon_extra_feature.c `store_completed_markers`). Never waits. A mode that
+/// can't be read is taken as keeping them, as the driver does by default.
+pub fn keeps_done(fd: i32) bool {
     assert(fd >= 0);
-    var done: [done_markers_max]u32 = @splat(0);
-    assert(done[0] != collect_query); // Collecting, not asking whether it can
+    if (fb.grayscale(fd)) |mode| {
+        if (mode == grayscale_inverted) return false;
+    }
+    var flags: u32 = 0;
+    const rc = linux.ioctl(fd, ioctl_update_flags, @intFromPtr(&flags));
+    if (failed(rc)) return true;
+    return flags & update_flags_fast == 0;
+}
+
+pub const CollectError = error{CollectFailed};
+
+/// Collects the markers of updates done that the driver keeps (`keeps_done`), and
+/// returns how many. It queues each update's as it finishes, before its waiters wake,
+/// unless the update had nothing to change, for the stock window manager to read;
+/// that's paused while noface runs (kindle/home.zig), and unread, the queue fills
+/// (512), the driver warning in the kernel's log at every update past half. Waits
+/// until one is queued, two seconds at most. A failure (a signal, say) is an error,
+/// never taken for none queued.
+pub fn collect(fd: i32) CollectError!u32 {
+    assert(fd >= 0);
+    var done: [done_kept_max]u32 = @splat(0);
     const rc = linux.ioctl(fd, ioctl_collect_done, @intFromPtr(&done));
-    if (failed(rc)) return 0;
+    if (failed(rc)) return error.CollectFailed;
     const count: u32 = @intCast(rc / @sizeOf(u32)); // The bytes written
-    assert(count <= done_markers_max);
+    assert(count <= done_kept_max);
     return count;
 }
 

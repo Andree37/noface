@@ -35,10 +35,21 @@ pub fn wait(fd: i32, marker: u32) bool {
     return true;
 }
 
+/// The most a collect takes: there's never any to take, but a collect takes one at least.
+pub const done_kept_max: u32 = 1;
+
 /// Nothing kept of updates done: there's no queue of them to collect.
-pub fn collect(fd: i32) u32 {
+pub fn keeps_done(fd: i32) bool {
     assert(fd >= 0);
-    return 0;
+    return false;
+}
+
+pub const CollectError = error{};
+
+/// Never made, as `keeps_done` says none are kept.
+pub fn collect(fd: i32) CollectError!u32 {
+    assert(fd >= 0);
+    unreachable; // `keeps_done` is asked first
 }
 
 test "the pretend driver is told by its own name alone" {

@@ -52,6 +52,10 @@ comptime {
 /// How the reader got to a page (back_button.zig).
 pub const Move = back_button.Move;
 
+/// The most steps drawing the pages either side of the one shown takes (`draw_near`): one
+/// for each of those the page cache keeps besides it, and the one that finds none left.
+const near_steps_max = display.slots_count;
+
 /// Page breaks laid out or used and not yet saved: the key they're saved under, the
 /// settings' they were laid out with, and the breaks, in the memory they were laid
 /// out in, or null for breaks read from the file, used again (page_store.zig `save`).
@@ -114,6 +118,9 @@ pub const Session = struct {
     /// Where the reader was before jumping elsewhere, for the Back button.
     back: back_button.Back = .{},
     turns: u32 = 0, // Pages shown, for the clean refresh (`settings_model.clean_every_pages`)
+    /// Drawing the pages either side of the one shown, so a turn to either is a copy:
+    /// while its refresh runs, then a step a tick (`epd.Ahead`), the reader's.
+    ahead: epd.Ahead = .{},
 
     /// How many pages there are so far: a page per break, which a book's paragraphs bound.
     pub fn page_count(s: *const Session) u32 {
@@ -629,38 +636,66 @@ pub const Session = struct {
         const due = s.turns % settings_model.clean_every_pages == 0;
         const clean = force_clean or (a.user.settings.refresh and due);
         const refresh: epd.Refresh = if (clean) .flash else .page;
-        const marker = try a.display.screen.show(refresh);
-        const queued = now_us();
-        // The panel takes ~200 ms to change, the processor idle meanwhile: both
-        // neighbours are drawn then, into their own slots, so the next turn is only a copy
-        // and nothing waits for them after. The refresh is waited for even if one fails.
-        const neighbours = s.ensure_neighbours(index);
-        try a.display.screen.wait_complete(marker);
-        try neighbours;
-        const done = now_us();
+        // The panel takes ~200 ms to change, the processor idle meanwhile: the pages
+        // either side are drawn then, into their own slots, so the next turn is only a
+        // copy; what the refresh leaves undone, the reader's ticks do (`step_ahead`)
+        const shown = try a.display.screen.show_ahead(refresh, &s.ahead, near_work(s));
         s.note_placed(index);
-        if (touched) |t| log_turn(index, t, queued, done, clean);
+        if (touched) |t| log_turn(index, t, shown, clean);
         assert(s.current == index);
     }
 
-    /// Draws the pages either side of `index`, the page shown, unless they're drawn.
-    fn ensure_neighbours(s: *Session, index: u32) !void {
+    /// Whether some of the pages either side of the one shown are still to be drawn.
+    pub fn ahead_pending(s: *const Session) bool {
+        return s.ahead.pending();
+    }
+
+    /// One step of drawing the pages either side of the one shown, for a tick.
+    pub fn step_ahead(s: *Session) void {
+        assert(s.ahead.pending());
+        _ = s.ahead.step(near_work(s));
+    }
+
+    /// Drawing the pages either side of the one shown, as work ahead (`epd.Ahead`).
+    fn near_work(s: *Session) epd.Ahead.Work {
+        return .{ .context = s, .step = draw_near_step, .steps_max = near_steps_max };
+    }
+
+    fn draw_near_step(context: *anyopaque) bool {
+        const s: *Session = @ptrCast(@alignCast(context));
+        return s.draw_near();
+    }
+
+    /// Draws one of the pages either side of the one shown that isn't drawn, the next
+    /// first: false once none is left, or one couldn't be drawn, which is then drawn as
+    /// it's turned to, saying why.
+    fn draw_near(s: *Session) bool {
+        const index = s.current;
         assert(index < s.pages.len);
-        if (index + 1 < s.pages.len) _ = try s.ensure(index + 1, index);
-        if (index > 0) _ = try s.ensure(index - 1, index);
-        assert(s.app.display.slot_for(index) != null); // The page shown kept: the center
+        const after: ?u32 = if (index + 1 < s.pages.len) index + 1 else null;
+        const before: ?u32 = if (index > 0) index - 1 else null;
+        for ([_]?u32{ after, before }) |near| {
+            const page = near orelse continue;
+            if (s.app.display.slot_for(page) != null) continue;
+            _ = s.ensure(page, index) catch |err| {
+                std.debug.print("page {d} not drawn ahead: {s}\n", .{ page + 1, @errorName(err) });
+                return false;
+            };
+            return true;
+        }
+        return false;
     }
 };
 
-/// Logs a turn to page `index` (counted from 0) from the touch that asked for it, the
-/// refresh queued at `queued_us` and done at `done_us`. A tap on a page is taken as the
-/// finger lifts, so from the touch counts the time it rested on the glass too: "held"
-/// says how long, and "lift to queued" is noface's own part.
-fn log_turn(index: u32, touched: Touch, queued_us: u64, done_us: u64, clean: bool) void {
+/// Logs a turn to page `index` (counted from 0) from the touch that asked for it, its
+/// refresh `shown`. A tap on a page is taken as the finger lifts, so from the touch
+/// counts the time it rested on the glass too: "held" says how long, and "lift to
+/// queued" is noface's own part.
+fn log_turn(index: u32, touched: Touch, shown: epd.Shown, clean: bool) void {
     assert(index < std.math.maxInt(u32)); // Shown as counted from 1
-    assert(done_us >= queued_us); // Both on noface's own clock
+    assert(shown.done_us >= shown.queued_us); // Both on noface's own clock
     const page = index + 1;
-    const took = touched.took(queued_us, done_us);
+    const took = touched.took(shown.queued_us, shown.done_us);
     const note = if (clean) " (clean)" else "";
     const format = "turn to {d}: touch to queued {d} us, touch to done {d} ms";
     const held_ms = took.held_ms orelse {

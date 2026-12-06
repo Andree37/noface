@@ -408,7 +408,7 @@ pub const Reader = struct {
             }
         }
         if (r.s.layout_pending()) tick_us = layout_tick_us;
-        if (r.status_due()) tick_us = screen.after_shown_us;
+        if (r.status_due() or r.draws_ahead()) tick_us = screen.after_shown_us;
         // The Back button counts, where a resting thumb otherwise wouldn't
         const exempt = if (r.reading()) r.s.back_zone() else null;
         assert(tick_us > 0);
@@ -726,6 +726,12 @@ pub const Reader = struct {
         }
     }
 
+    /// Whether the pages either side of the one shown are being drawn ahead of a turn:
+    /// while the page alone is up, not running, which draws its own.
+    fn draws_ahead(r: *const Reader) bool {
+        return r.reading() and r.run == null and r.s.ahead_pending();
+    }
+
     /// Whether the status is to be read now: out of date, with the toolbar showing it.
     fn status_due(r: *const Reader) bool {
         return r.status_stale and r.view == .toolbar;
@@ -810,6 +816,11 @@ pub const Reader = struct {
         r.invariants();
         const a = r.a;
         if (r.status_due()) try r.read_status();
+        if (r.draws_ahead()) {
+            // A page either side drawn a tick at a time, so a touch waits for one at most
+            r.s.step_ahead();
+            return;
+        }
         if (r.s.layout_pending()) { // A first open laid out a little more
             if (try r.s.layout_step()) try r.show_page_count();
             // Running goes on meanwhile: its pages are laid out ahead as it turns

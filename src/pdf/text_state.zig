@@ -12,6 +12,16 @@ const matrix = @import("matrix.zig");
 const Object = object.Object;
 const Matrix = matrix.Matrix;
 
+/// Text rendering modes (`Tr`, 9.3.6): 0 fill, 1 stroke, 2 both, 3 neither, and 4 to 7
+/// the same, each adding the glyphs to the clip. The last, neither drawn and clipping,
+/// is the highest a mode can be; one past it is read as filling, the first.
+pub const mode_fill = 0;
+pub const mode_invisible_clip = 7;
+/// Glyph widths and `TJ`'s adjustments are in thousandths of a unit of text space
+/// (9.2.4, 9.4.3); `Tz` is a percentage (9.3.4).
+const thousandths = 1000;
+const percent = 100;
+
 /// What text is drawn with, saved and restored with the graphics state (9.3.1).
 pub const State = struct {
     font: ?*const text_font.Font = null,
@@ -21,7 +31,7 @@ pub const State = struct {
     scale: f32 = 1, // Tz, as a share
     leading: f32 = 0, // TL
     rise: f32 = 0, // Ts
-    mode: u8 = 0, // Tr: 0 fill, 1 stroke, 2 both, 3 neither, 4 to 7 the same and clip
+    mode: u8 = mode_fill, // Tr, `mode_invisible_clip` at most
 };
 
 /// One glyph placed: its matrix from glyph space (an em of 1) to user space, and where
@@ -42,9 +52,12 @@ pub const Placed = struct {
 /// advance ends.
 pub const Through = struct { trm: Matrix, end: Matrix };
 
-/// The text operators the text object reads (9.3 and 9.4): all but `Tf`, which the
-/// caller sets, and `ET`, which ends the object and changes nothing read here.
-pub const Operator = enum { BT, Tc, Tw, Tz, TL, Ts, Tr, Td, TD, Tm, @"T*", Tj, @"'", @"\"", TJ };
+/// The text operators that set the text state and the text object's matrices (9.3 and
+/// 9.4.2): all but `Tf`, which the caller sets, and `ET`, which ends the object and
+/// changes nothing read here.
+pub const Setting = enum { BT, Tc, Tw, Tz, TL, Ts, Tr, Td, TD, Tm, @"T*" };
+/// The text-showing operators (9.4.3).
+pub const Showing = enum { Tj, @"'", @"\"", TJ };
 
 /// The text object's matrices: the text matrix and the start of its line.
 pub const Machine = struct {
@@ -52,14 +65,8 @@ pub const Machine = struct {
     tlm: Matrix = .{},
 
     /// Applies text operator `operator` with its operands `o`; one with the wrong
-    /// operands changes nothing. A text-showing one calls `sink.glyph` for each glyph.
-    pub fn apply(
-        m: *Machine,
-        t: *State,
-        operator: Operator,
-        o: []const Object,
-        sink: anytype,
-    ) !void {
+    /// operands changes nothing.
+    pub fn apply(m: *Machine, t: *State, operator: Setting, o: []const Object) void {
         assert(o.len <= content.operands_max);
         switch (operator) {
             .BT => m.* = .{},
@@ -70,7 +77,7 @@ pub const Machine = struct {
                 t.word_spacing = @floatCast(v);
             },
             .Tz => if (one(o)) |v| {
-                t.scale = @floatCast(v / 100);
+                t.scale = @floatCast(v / percent);
             },
             .TL => if (one(o)) |v| {
                 t.leading = @floatCast(v);
@@ -79,7 +86,8 @@ pub const Machine = struct {
                 t.rise = @floatCast(v);
             },
             .Tr => if (one(o)) |v| {
-                t.mode = if (v >= 0 and v <= 7) @intFromFloat(v) else 0;
+                const known = v >= mode_fill and v <= mode_invisible_clip; // NaN fails too
+                t.mode = if (known) @intFromFloat(v) else mode_fill;
             },
             .Td, .TD => if (o.len == 2) {
                 const tx: f32 = @floatCast(o[0].number() orelse 0);
@@ -93,21 +101,21 @@ pub const Machine = struct {
                 m.tm = given;
             },
             .@"T*" => m.next_line(t.*),
-            .Tj, .@"'", .@"\"", .TJ => try m.show_op(t, operator, o, sink),
         }
-        assert(t.mode <= 7);
+        assert(t.mode <= mode_invisible_clip);
     }
 
-    /// The text-showing operators (9.4.3): `Tj`, `'`, `"` and `TJ`.
-    fn show_op(
+    /// Applies text-showing operator `operator` with its operands `o`, calling
+    /// `sink.glyph` for each glyph it places; one with the wrong operands shows nothing.
+    pub fn show_op(
         m: *Machine,
         t: *State,
-        operator: Operator,
+        operator: Showing,
         o: []const Object,
         sink: anytype,
     ) !void {
         assert(o.len <= content.operands_max);
-        assert(t.mode <= 7);
+        assert(t.mode <= mode_invisible_clip);
         switch (operator) {
             .Tj => if (o.len == 1) try m.show(t.*, o[0], sink),
             .@"'" => if (o.len == 1) {
@@ -123,12 +131,11 @@ pub const Machine = struct {
             .TJ => if (o.len == 1 and o[0] == .array) {
                 for (o[0].array) |item| {
                     if (item.number()) |adjust| {
-                        const tx: f32 = @floatCast(-adjust / 1000 * t.size * t.scale);
+                        const tx: f32 = @floatCast(-adjust / thousandths * t.size * t.scale);
                         m.tm = (Matrix{ .e = tx }).then(m.tm);
                     } else try m.show(t.*, item, sink);
                 }
             },
-            .BT, .Tc, .Tw, .Tz, .TL, .Ts, .Tr, .Td, .TD, .Tm, .@"T*" => unreachable, // `apply`'s
         }
     }
 
@@ -141,13 +148,13 @@ pub const Machine = struct {
     fn show(m: *Machine, t: State, s: Object, sink: anytype) !void {
         if (s != .string) return;
         const font = t.font orelse return; // Text with no font set draws nothing
-        assert(t.mode <= 7);
+        assert(t.mode <= mode_invisible_clip);
         var glyphs = font.glyphs(s.string);
         const size: Matrix = .{ .a = t.size * t.scale, .d = t.size, .f = t.rise };
         for (0..s.string.len) |_| {
             const g = glyphs.next() orelse break;
             assert(g.chars.len <= text_font.chars_max);
-            const advance = (g.width / 1000 * t.size + t.char_spacing +
+            const advance = (g.width / thousandths * t.size + t.char_spacing +
                 if (g.space) t.word_spacing else 0) * t.scale;
             const step: Matrix = .{ .e = advance };
             try sink.glyph(.{

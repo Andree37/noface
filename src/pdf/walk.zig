@@ -34,6 +34,13 @@ const forms_depth_max = 8;
 const saved_max = 64;
 /// The most a page's content stream may hold once unpacked.
 const content_size_max = 32 << 20;
+/// The most bytes of forms a page's walk reads, each form counted each time it's drawn:
+/// an eighth of the most one content stream holds, past any real page's forms (a
+/// symbol drawn a thousand times is a few hundred kilobytes). Past it a form isn't
+/// drawn, so a few small forms each drawing the next many times can't make a page's
+/// work their product, a page read in seconds on the device; every operator the walk
+/// reads is one of these bytes or the page's own.
+const forms_walked_max = content_size_max / 8;
 /// A character's box reaches this share of its font's height below the baseline, the
 /// rest above it: a descender's room.
 const below_share = 0.2;
@@ -168,7 +175,7 @@ pub fn page_contents(
     const refs: []const Object = switch (c) {
         .ref => &.{c},
         .array => |a| a,
-        else => return "",
+        .null, .boolean, .integer, .real, .name, .string, .dict => return "", // No stream
     };
     var joined: std.ArrayList(u8) = .empty;
     assert(refs.len <= std.math.maxInt(u32));
@@ -220,7 +227,8 @@ const XObjects = std.AutoHashMapUnmanaged(u32, XObject);
 /// Walks the content `stream` with `resources` from state `gs`, forms inside it read in
 /// turn on a stack of fixed depth, through `sink`, each glyph's characters put in
 /// `collector` when given: all of them once it returns, some of them when it fails.
-/// What the walk reads, its operands and XObjects, lives in `work`, the page's memory.
+/// What the walk reads, its XObjects and the room for an operator's operands, lives in
+/// `work`, the page's memory.
 pub fn walk(
     doc: *Document,
     work: std.mem.Allocator,
@@ -235,7 +243,8 @@ pub fn walk(
     frames[0] = .{ .reader = .init(stream), .resources = resources, .form = null, .gs = gs };
     var depth: u32 = 1;
     var xobjects: XObjects = .empty;
-    assert(gs.text.mode <= 7);
+    var operands: content.Operands = .{ .work = work };
+    assert(gs.text.mode <= text_state.mode_invisible_clip);
     const Reading = Walk(@TypeOf(sink));
     var reading: Reading = .{
         .doc = doc,
@@ -244,11 +253,14 @@ pub fn walk(
         .collector = collector,
         .xobjects = &xobjects,
     };
-    // Each turn reads one operator of the top stream; a stream has fewer than its bytes
-    for (0..content_size_max) |_| {
-        if (depth == 0) return;
+    // Each turn reads an operator, a byte of the page's or a form's at least, or leaves
+    // a form, entered by one of them
+    const turns_max = 2 * (@as(u64, stream.len) + forms_walked_max + 1);
+    var turn: u64 = 0;
+    while (turn < turns_max) : (turn += 1) {
+        if (depth == 0) break;
         const f = &frames[depth - 1];
-        const op = try f.reader.next(work) orelse {
+        const op = try f.reader.next(&operands) orelse {
             depth -= 1;
             continue;
         };
@@ -257,7 +269,8 @@ pub fn walk(
             try form_frame(F, doc, &frames[depth - 1], &frames[depth], next);
             depth += 1;
         }
-    }
+    } else unreachable; // Each operator a byte, of the page's or of those drawn from forms
+    assert(reading.forms_left <= forms_walked_max);
 }
 
 /// The form a `Do` names, read next: by its object's number, which no frame under it
@@ -275,8 +288,41 @@ fn Walk(comptime SinkPointer: type) type {
         sink: SinkPointer,
         collector: ?*Collector,
         xobjects: *XObjects,
+        /// The bytes of forms the walk may still read (`forms_walked_max`).
+        forms_left: u64 = forms_walked_max,
     };
 }
+
+/// Every operator by the part of the walk that reads it, each in exactly one group
+/// (content.group_of, which checks so as it's compiled): the walk switches once on the
+/// group, and each part on its own operators, whole.
+const Group = union(enum) {
+    state: enum { q, Q, cm },
+    font: enum { Tf },
+    text_setting: text_state.Setting,
+    text_showing: text_state.Showing,
+    xobject: enum { Do },
+    path: Path,
+    painting: Paints,
+    line: Line,
+    color: Colors,
+    color_space: enum { cs, CS },
+    inline_image: enum { BI },
+    // Ending a text object changes nothing read here. Marked content, compatibility
+    // sections, rendering intents, flatness and Type 3 glyph widths say nothing of
+    // where things are drawn; shadings aren't drawn yet; `ID` and `EI` come inside
+    // `BI`'s operator; and a word no PDF names is a later PDF's: all passed over
+    passed: enum { ET, BMC, BDC, EMC, MP, DP, BX, EX, ri, i, d0, d1, sh, ID, EI, unknown },
+};
+
+/// The path operators (8.5.2).
+const Path = enum { m, l, c, v, y, re, h, W, @"W*" };
+/// The painting operators (8.5.3).
+const Paints = enum { b, B, @"b*", @"B*", f, F, @"f*", S, s, n };
+/// The line's state (8.4.3) and a graphics state dictionary's (8.4.5).
+const Line = enum { w, J, j, M, d, gs };
+/// The colour operators (8.6.8) but those setting a space.
+const Colors = enum { g, G, rg, RG, k, K, sc, SC, scn, SCN };
 
 /// One operator of the top frame of `frames`, read by `w` (a `*Walk`): the state this
 /// reads, the glyphs a text-showing one places, the sink's command for what's drawn;
@@ -286,50 +332,54 @@ fn operate(comptime F: type, w: anytype, frames: []F, op: content.Op) document.E
     assert(op.operands.len <= content.operands_max);
     const f = &frames[frames.len - 1];
     const o = op.operands;
-    switch (op.operator) {
-        .q => save(F, f),
-        .Q => restore(F, f),
-        .cm => if (Matrix.of(o)) |m| {
-            f.gs.ctm = m.then(f.gs.ctm);
-            f.gs.page_ctm = m.then(f.gs.page_ctm);
+    switch (content.group_of(Group, op.operator)) {
+        .state => |s| switch (s) {
+            .q => save(F, f),
+            .Q => restore(F, f),
+            .cm => if (Matrix.of(o)) |m| {
+                f.gs.ctm = m.then(f.gs.ctm);
+                f.gs.page_ctm = m.then(f.gs.page_ctm);
+            },
         },
-        .Tf => if (o.len == 2) try set_font(F, w, f, o),
-        .BT, .Tc, .Tw, .Tz, .TL, .Ts, .Tr, .Td, .TD, .Tm, .@"T*" => try text(F, w, f, op),
-        .Tj, .TJ, .@"'", .@"\"" => try text(F, w, f, op), // Showing text
-        .Do => return xobject(F, w, frames, op),
-        .m, .l, .c, .v, .y, .re, .h, .W, .@"W*" => {
-            if (path_command(op)) |c| try w.sink.command(&f.gs, f.resources, c);
-        },
-        .b, .B, .@"b*", .@"B*", .f, .F, .@"f*", .S, .s, .n => {
-            const c: Command = .{ .painting = painting_of(op.operator) };
+        .font => if (o.len == 2) try set_font(F, w, f, o),
+        .text_setting => |t| f.machine.apply(&f.gs.text, t, o),
+        .text_showing => |t| try show_text(F, w, f, t, o),
+        .xobject => return xobject(F, w, frames, o),
+        .path => |p| if (path_command(p, o)) |c| try w.sink.command(&f.gs, f.resources, c),
+        .painting => |p| {
+            const c: Command = .{ .painting = painting_of(p) };
             try w.sink.command(&f.gs, f.resources, c);
         },
-        .w, .J, .j, .M, .d, .gs => {
-            if (line_command(op)) |c| try w.sink.command(&f.gs, f.resources, c);
+        .line => |l| if (line_command(l, o)) |c| try w.sink.command(&f.gs, f.resources, c),
+        .color => |c| try w.sink.command(&f.gs, f.resources, color_command(c, o)),
+        .color_space => |c| if (o.len == 1) {
+            const target: Target = switch (c) {
+                .cs => .fill,
+                .CS => .stroke,
+            };
+            const set: Command = .{ .color_space = .{ .target = target, .name = o[0] } };
+            try w.sink.command(&f.gs, f.resources, set);
         },
-        .g, .G, .rg, .RG, .k, .K, .sc, .SC, .scn, .SCN, .cs, .CS => {
-            if (color_command(op)) |c| try w.sink.command(&f.gs, f.resources, c);
-        },
-        .BI => if (op.inline_image) |img| {
+        .inline_image => if (op.inline_image) |img| {
             try w.sink.command(&f.gs, f.resources, .{ .inline_image = img });
         },
-        // Ending a text object changes nothing read here. Marked content, compatibility
-        // sections, rendering intents, flatness and Type 3 glyph widths say nothing of
-        // where things are drawn; shadings aren't drawn yet; `ID` and `EI` come inside
-        // `BI`'s operator; and a word no PDF names is a later PDF's: all passed over
-        .ET, .BMC, .BDC, .EMC, .MP, .DP, .BX, .EX, .ri, .i, .d0, .d1 => {},
-        .sh, .ID, .EI, .unknown => {},
+        .passed => {},
     }
     return null;
 }
 
-/// A text operator, applied by the text object, each glyph it shows handed on.
-fn text(comptime F: type, w: anytype, f: *F, op: content.Op) document.Error!void {
-    const operator = content.subset(text_state.Operator, op.operator).?;
+/// A text-showing operator, applied by the text object, each glyph it shows handed on.
+fn show_text(
+    comptime F: type,
+    w: anytype,
+    f: *F,
+    operator: text_state.Showing,
+    o: []const Object,
+) document.Error!void {
     const P = Placer(@TypeOf(w.sink), @TypeOf(f.gs));
     var placer: P = .{ .sink = w.sink, .gs = &f.gs, .collector = w.collector };
-    try f.machine.apply(&f.gs.text, operator, op.operands, &placer);
-    assert(f.gs.text.mode <= 7);
+    try f.machine.show_op(&f.gs.text, operator, o, &placer);
+    assert(f.gs.text.mode <= text_state.mode_invisible_clip);
 }
 
 /// `Tf`: the font its name gives and its size, the sink's font and its text's together.
@@ -342,14 +392,15 @@ fn set_font(comptime F: type, w: anytype, f: *F, o: []const Object) document.Err
     assert((f.gs.font == null) == (f.gs.text.font == null));
 }
 
-/// `Do`: a picture handed to the sink, or the frame of the form it names, read once a
-/// page; null for anything else, or for a form already being read in `frames`, which
-/// would draw itself without end, or one too deep.
-fn xobject(comptime F: type, w: anytype, frames: []F, op: content.Op) document.Error!?Next {
-    assert(op.operator == .Do);
+/// `Do` with its operands `o`: a picture handed to the sink, or the frame of the form it
+/// names, read once a page; null for anything else, for a form already being read in
+/// `frames`, which would draw itself without end, one too deep, or one longer than the
+/// bytes of forms the page may still read (`forms_walked_max`).
+fn xobject(comptime F: type, w: anytype, frames: []F, o: []const Object) document.Error!?Next {
     assert(frames.len <= forms_depth_max);
+    assert(w.forms_left <= forms_walked_max);
     const f = &frames[frames.len - 1];
-    const ref = try xobject_named(w.doc, f.resources, op.operands) orelse return null;
+    const ref = try xobject_named(w.doc, f.resources, o) orelse return null;
     const found = try w.xobjects.getOrPut(w.work, ref.num);
     if (!found.found_existing) {
         // Nothing until it's read, so memory running out leaves none half read
@@ -363,6 +414,8 @@ fn xobject(comptime F: type, w: anytype, frames: []F, op: content.Op) document.E
             for (frames) |reading| {
                 if (reading.form == ref.num) return null; // Inside itself
             }
+            if (form.bytes.len > w.forms_left) return null;
+            w.forms_left -= form.bytes.len;
             return .{ .num = ref.num, .form = form };
         },
         .other => {},
@@ -450,13 +503,12 @@ fn form_frame(
     into.* = .{ .reader = .init(form.bytes), .resources = resources, .form = next.num, .gs = gs };
 }
 
-/// The path operators (8.5.2), their operands read: null for one with the wrong count.
+/// The path operators (8.5.2), their operands `o` read: null for one with the wrong
+/// count.
 // Assertions: a reading of the content's operands, any of which may be anything.
-fn path_command(op: content.Op) ?Command {
-    const o = op.operands;
+fn path_command(operator: Path, o: []const Object) ?Command {
     assert(o.len <= content.operands_max);
-    const Path = enum { m, l, c, v, y, re, h, W, @"W*" };
-    return switch (content.subset(Path, op.operator).?) {
+    return switch (operator) {
         .m => if (o.len == 2) .{ .move_to = point(o[0], o[1]) } else null,
         .l => if (o.len == 2) .{ .line_to = point(o[0], o[1]) } else null,
         .c => if (o.len == 6) .{ .curve_to = .{
@@ -487,9 +539,8 @@ fn path_command(op: content.Op) ?Command {
 }
 
 /// What a painting operator (8.5.3) does with the path.
-fn painting_of(operator: content.Operator) Painting {
-    const Paints = enum { b, B, @"b*", @"B*", f, F, @"f*", S, s, n };
-    const p: Painting = switch (content.subset(Paints, operator).?) {
+fn painting_of(operator: Paints) Painting {
+    const p: Painting = switch (operator) {
         .f, .F => .{ .close = false, .fill = .nonzero, .stroke = false },
         .@"f*" => .{ .close = false, .fill = .even_odd, .stroke = false },
         .S => .{ .close = false, .fill = null, .stroke = true },
@@ -507,14 +558,11 @@ fn painting_of(operator: content.Operator) Painting {
 }
 
 /// The line's state (8.4.3) and a graphics state dictionary's (8.4.5), their operands
-/// read: null for one with the wrong count.
+/// `o` read: null for one with the wrong count.
 // Assertions: a reading of the content's operands, any of which may be anything.
-fn line_command(op: content.Op) ?Command {
-    const o = op.operands;
+fn line_command(operator: Line, o: []const Object) ?Command {
     assert(o.len <= content.operands_max);
-    const Line = enum { w, J, j, M, d, gs };
-    if (o.len == 0) return null;
-    return switch (content.subset(Line, op.operator).?) {
+    return switch (operator) {
         .w => if (o.len == 1) .{
             .line_width = @max(number_or(o[0], line_width_default), 0),
         } else null,
@@ -528,27 +576,19 @@ fn line_command(op: content.Op) ?Command {
     };
 }
 
-/// The colour operators (8.6.8), their operands read: null for `cs` or `CS` without
-/// its one.
+/// The colour operators setting a colour (8.6.8), their operands `o` the components.
 // Assertions: a reading of the content's operands, any of which may be anything.
-fn color_command(op: content.Op) ?Command {
-    const o = op.operands;
+fn color_command(operator: Colors, o: []const Object) Command {
     assert(o.len <= content.operands_max);
-    const Colors = enum { g, G, rg, RG, k, K, sc, SC, scn, SCN, cs, CS };
-    const which = content.subset(Colors, op.operator).?;
-    const target: Target = switch (which) {
-        .g, .rg, .k, .sc, .scn, .cs => .fill,
-        .G, .RG, .K, .SC, .SCN, .CS => .stroke,
+    const target: Target = switch (operator) {
+        .g, .rg, .k, .sc, .scn => .fill,
+        .G, .RG, .K, .SC, .SCN => .stroke,
     };
-    const space: ?DeviceSpace = switch (which) {
+    const space: ?DeviceSpace = switch (operator) {
         .g, .G => .gray,
         .rg, .RG => .rgb,
         .k, .K => .cmyk,
         .sc, .SC, .scn, .SCN => null,
-        .cs, .CS => {
-            if (o.len != 1) return null;
-            return .{ .color_space = .{ .target = target, .name = o[0] } };
-        },
     };
     return .{ .color = .{ .target = target, .space = space, .components = o } };
 }
@@ -567,7 +607,6 @@ fn number_or(o: Object, otherwise: f64) f32 {
 /// dictionary itself. Null for none, or for a name that isn't one.
 fn font_named(doc: *Document, resources: Dict, name: Object) document.Error!?Object {
     const n = name.as_name() orelse return null;
-    if (n.len == 0) return null; // `/` alone: no font has it as its key
     const fonts = try doc.dict_of(resources.get("Font")) orelse return null;
     return fonts.get(n);
 }

@@ -82,7 +82,7 @@ pub fn parse_document(
     for (paragraphs, ink, 0..) |*p, *shape, i| {
         const at = work.mark();
         defer work.rewind(at);
-        const read = try read_page(alloc, &doc, &work, @intCast(i));
+        const read = try read_page_kept(alloc, &doc, &work, @intCast(i));
         p.* = .{ .text = read.text };
         shape.* = read.ink;
     }
@@ -94,18 +94,43 @@ pub fn parse_document(
 /// page whose content can't be read.
 const Read = struct { text: []const u8, ink: ?page_ink.Shape };
 
-/// Page `i` read, its text and ink found in `work`.
-fn read_page(alloc: std.mem.Allocator, doc: *Document, work: *memory.Budget, i: u32) !Read {
+/// A page whose content can't be read, or doesn't fit the page's memory: still drawn,
+/// as far as it goes, its text none.
+const unread: Read = .{ .text = "", .ink = null };
+
+/// Page `i` read as `read_page` reads it, kept in `alloc`. The page's memory, `work`,
+/// refusing it fails that page alone, as it's the page's own: it's kept empty, and the
+/// rest of the book is read. The book's memory running out goes up.
+fn read_page_kept(
+    alloc: std.mem.Allocator,
+    doc: *Document,
+    work: *memory.Budget,
+    i: u32,
+) error{OutOfMemory}!Read {
+    assert(i < doc.pages.len);
+    const refused = work.refused;
+    const read = read_page(doc, work, i) catch |err| switch (err) {
+        error.OutOfMemory => {
+            if (work.refused > refused) return unread; // The page's: too large
+            return err; // The book's
+        },
+    };
+    assert(read.text.len <= work.limit);
+    return .{ .text = try alloc.dupe(u8, read.text), .ink = read.ink };
+}
+
+/// Page `i` read, its text and ink found in `work`, the text left there.
+fn read_page(doc: *Document, work: *memory.Budget, i: u32) error{OutOfMemory}!Read {
     assert(i < doc.pages.len);
     const page = doc.pages[i];
     const chars = text.chars(doc, work.allocator(), page) catch |err| {
         try document.pass_over(err);
-        return .{ .text = "", .ink = null }; // A damaged page: drawn as far as it goes
+        return unread; // A damaged page: drawn as far as it goes
     };
     const joined = try text.page_text(work.allocator(), chars);
     const ink = try text_ink.shape(work.allocator(), page, chars);
     assert(joined.len == 0 or chars.len > 0);
-    return .{ .text = try alloc.dupe(u8, joined), .ink = ink };
+    return .{ .text = joined, .ink = ink };
 }
 
 test "a PDF is a book of a paragraph a page, each page's text" {
@@ -123,4 +148,66 @@ test "a PDF is a book of a paragraph a page, each page's text" {
     try std.testing.expectEqual(@as(usize, 1), b.page_ink.len);
     try std.testing.expect(b.page_ink[0] != null);
     try std.testing.expect(region.empty());
+}
+
+/// A stream object of `data`.
+fn test_stream(alloc: std.mem.Allocator, dict: []const u8, data: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(alloc, "<< {s} /Length {d} >>\nstream\n{s}\nendstream", .{
+        dict, data.len, data,
+    });
+}
+
+test "a page too large for the page's memory is read as empty, the book opened" {
+    // A first page of a text-showing array of eighty thousand strings, past the 64 KB
+    // given each page: once, the page's memory turning it down failed the whole book
+    var region = try memory.Region.reserve("pdf test", .bump, memory.unit_bytes);
+    defer region.release();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var large: std.ArrayList(u8) = .empty;
+    try large.appendSlice(alloc, "BT /F1 12 Tf [");
+    for (0..80_000) |_| try large.appendSlice(alloc, "(a) ");
+    try large.appendSlice(alloc, "] TJ ET");
+    const pdf = try document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources 7 0 R >>",
+        try test_stream(alloc, "", large.items),
+        try test_stream(alloc, "", "BT /F1 12 Tf (small) Tj ET"),
+        "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >>",
+    });
+    const b = try parse(alloc, &region, pdf);
+    try std.testing.expectEqual(2, b.paragraphs.len);
+    try std.testing.expectEqualStrings("", b.paragraphs[0].text);
+    try std.testing.expectEqualStrings("small", b.paragraphs[1].text);
+}
+
+test "forms drawing forms many times over are read to a bound, the book opened" {
+    // Seven forms each drawing the next ten times: ten million drawings, once run out
+    // of a 64 MB page memory, the book refused
+    var region = try memory.Region.reserve("pdf test", .bump, 64 << 20);
+    defer region.release();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var bodies: std.ArrayList([]const u8) = .empty;
+    try bodies.appendSlice(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /X 5 0 R >> " ++
+            "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >>",
+    });
+    const show = "/X Do /X Do /X Do /X Do /X Do /X Do /X Do /X Do /X Do /X Do ";
+    try bodies.append(alloc, try test_stream(alloc, "", "BT /F1 12 Tf (page) Tj ET " ++ show));
+    const levels = 7;
+    for (0..levels) |level| {
+        const data = if (level + 1 < levels) show else "[1 2 3 4 5 6 7 8 9 10 11 12] 0 d";
+        const dict = try std.fmt.allocPrint(alloc, "/Subtype /Form /Resources " ++
+            "<< /XObject << /X {d} 0 R >> >>", .{5 + level + 1});
+        try bodies.append(alloc, try test_stream(alloc, dict, data));
+    }
+    const b = try parse(alloc, &region, try document.test_pdf(alloc, bodies.items));
+    try std.testing.expectEqualStrings("page", b.paragraphs[0].text);
 }

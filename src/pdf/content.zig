@@ -114,23 +114,41 @@ pub const Operator = enum {
     }
 };
 
-/// The member of `Subset`, an enum of some operators' names, that `o` is; null for one
-/// it doesn't name. A part of the walk takes the operators it reads as its own enum,
-/// to switch on them whole, through a table made once at compile time.
-pub fn subset(comptime Subset: type, o: Operator) ?Subset {
+/// The group of `Groups` operator `o` is in, as that group's own enum. `Groups` is a
+/// tagged union, each of its fields an enum of some operators by their names: every
+/// operator in exactly one of them, as checked at compile time, so a reader of the
+/// operators switches once on the groups and each group's part on its own enum, whole,
+/// with no operator forgotten or read twice. Found through a table made once.
+pub fn group_of(comptime Groups: type, o: Operator) Groups {
+    const table = comptime grouped(Groups);
+    comptime assert(table.len == Operator.names.len);
+    return table[@backingInt(o)];
+}
+
+/// Each operator's group in `Groups`, by its number.
+fn grouped(comptime Groups: type) [Operator.names.len]Groups {
     // The compiler's steps one lookup of a name in a small enum's map takes, with room
-    const subset_branches_per_name = 1000;
-    const table = comptime table: {
-        // A name looked up in `Subset` for each operator's
-        @setEvalBranchQuota(Operator.names.len * subset_branches_per_name);
-        for (@typeInfo(Subset).@"enum".field_names) |name| assert(@hasField(Operator, name));
-        var t: [Operator.names.len]?Subset = undefined;
-        for (Operator.names, &t) |name, *slot| slot.* = std.meta.stringToEnum(Subset, name);
-        break :table t;
-    };
-    const found = table[@backingInt(o)];
-    if (found) |s| assert(std.mem.eql(u8, @tagName(s), @tagName(o)));
-    return found;
+    const branches_per_name = 1000;
+    const info = @typeInfo(Groups).@"union";
+    @setEvalBranchQuota(Operator.names.len * info.field_names.len * branches_per_name);
+    var table: [Operator.names.len]Groups = undefined;
+    for (Operator.names, &table) |name, *slot| {
+        var count: u32 = 0;
+        for (info.field_names, info.field_types) |group, Members| {
+            if (std.meta.stringToEnum(Members, name)) |member| {
+                slot.* = @unionInit(Groups, group, member);
+                count += 1;
+            }
+        }
+        if (count != 1) @compileError("an operator not in exactly one group: " ++ name);
+    }
+    // Each group's members name operators, none another word
+    for (info.field_types) |Members| {
+        for (@typeInfo(Members).@"enum".field_names) |name| {
+            if (!@hasField(Operator, name)) @compileError("no operator: " ++ name);
+        }
+    }
+    return table;
 }
 
 pub const Op = struct {
@@ -145,6 +163,28 @@ pub const Inline = struct {
     data: []const u8,
 };
 
+/// The fewest and most bytes one operator's operands are read into (`Operands`): past
+/// the most, more than any page's (a text-showing array of a hundred thousand strings),
+/// the operator is too large to read and the stream ends there, as a damaged one does.
+const operands_bytes_min = 4 << 10;
+const operands_bytes_max = 16 << 20;
+/// The times the room is doubled from the fewest bytes to the most.
+const operands_growths_max = std.math.log2_int(u32, operands_bytes_max / operands_bytes_min);
+
+comptime {
+    assert(operands_bytes_min << operands_growths_max == operands_bytes_max);
+}
+
+/// What one operator's operands are read into, emptied for the next: so a stream's
+/// operands take the memory of its largest operator, never of all of them, however many
+/// the stream (or the forms it draws, each time it draws them) holds. Shared by every
+/// stream a walk reads, as an operator's operands are used before the next is read.
+pub const Operands = struct {
+    /// Where the room is made, each time more is needed: the page's memory.
+    work: std.mem.Allocator,
+    fixed: std.heap.FixedBufferAllocator = .init(&.{}),
+};
+
 pub const Reader = struct {
     l: Lexer,
     operands: [operands_max]Object = undefined,
@@ -154,9 +194,30 @@ pub const Reader = struct {
         return .{ .l = Lexer.init(stream, 0) };
     }
 
-    /// The next operator, its operands in `alloc` until the next call; null at the end
-    /// of the stream or where it can't be read on.
-    pub fn next(r: *Reader, alloc: std.mem.Allocator) object.Error!?Op {
+    /// The next operator, its operands in `operands` until the next call of any reader
+    /// it's handed to; null at the end of the stream or where it can't be read on.
+    /// `OutOfMemory` when the page's memory can't make room for them.
+    pub fn next(r: *Reader, operands: *Operands) error{OutOfMemory}!?Op {
+        assert(r.l.at <= r.l.data.len);
+        const start = r.l;
+        // Each turn reads the operator, or makes twice the room for it and reads it again
+        for (0..operands_growths_max + 2) |_| {
+            operands.fixed.reset();
+            if (r.read(operands.fixed.allocator())) |op| {
+                return op;
+            } else |err| switch (err) {
+                error.OutOfMemory => r.l = start,
+            }
+            const had: u32 = @intCast(operands.fixed.buffer.len);
+            if (had == operands_bytes_max) return null; // Too large: the stream ends here
+            const room = @max(operands_bytes_min, 2 * had);
+            operands.fixed = .init(try operands.work.alloc(u8, room));
+        }
+        unreachable; // The room reaches the most within the turns, which returns
+    }
+
+    /// The next operator, its operands in `alloc`, as `next`.
+    fn read(r: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
         assert(r.l.at <= r.l.data.len);
         var count: u32 = 0;
         // Each turn takes a token: no more turns than bytes left
@@ -181,7 +242,7 @@ pub const Reader = struct {
     /// `BI`, its dictionary as keys and values up to `ID`, one white space, then its
     /// bytes up to the `EI` that ends them: the first `EI` standing alone between white
     /// spaces, as other readers find it.
-    fn inline_image(r: *Reader, alloc: std.mem.Allocator) object.Error!?Op {
+    fn inline_image(r: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
         assert(r.l.at <= r.l.data.len);
         var items: std.ArrayList(object.Entry) = .empty;
         for (0..operands_max) |_| {
@@ -244,13 +305,13 @@ fn is_value_keyword(k: []const u8) bool {
 test "operators come with their operands, an inline picture with its bytes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
+    var operands: Operands = .{ .work = arena.allocator() };
     var r = Reader.init("q 1 0 0 1 72 720 cm BT /F1 12 Tf [(He) -50 (llo)] TJ ET " ++
         "BI /W 2 /H 1 /BPC 8 /CS /G ID \x00\xff EI Q");
     const names = [_][]const u8{ "q", "cm", "BT", "Tf", "TJ", "ET", "BI", "Q" };
     const counts = [_]usize{ 0, 6, 0, 2, 1, 0, 0, 0 };
     for (names, counts) |name, count| {
-        const op = (try r.next(alloc)).?;
+        const op = (try r.next(&operands)).?;
         try std.testing.expectEqualStrings(name, @tagName(op.operator));
         try std.testing.expectEqual(count, op.operands.len);
         if (std.mem.eql(u8, name, "TJ")) try std.testing.expectEqual(3, op.operands[0].array.len);
@@ -259,23 +320,20 @@ test "operators come with their operands, an inline picture with its bytes" {
             try std.testing.expectEqual(2, img.dict.get("W").?.integer);
         }
     }
-    try std.testing.expect(try r.next(alloc) == null);
+    try std.testing.expect(try r.next(&operands) == null);
 }
 
 test "an operator is read by its name, another word as unknown, and a number is no reference" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
+    var operands: Operands = .{ .work = arena.allocator() };
     var r = Reader.init("1 0 R 0.5 g T* foo");
-    const unknown = (try r.next(alloc)).?;
+    const unknown = (try r.next(&operands)).?;
     try std.testing.expect(unknown.operator == .unknown); // `R`, which no content has
     try std.testing.expectEqual(2, unknown.operands.len);
-    try std.testing.expect((try r.next(alloc)).?.operator == .g);
-    try std.testing.expect((try r.next(alloc)).?.operator == .@"T*");
-    try std.testing.expect((try r.next(alloc)).?.operator == .unknown);
-    const Few = enum { g, Tf };
-    try std.testing.expectEqual(@as(?Few, .g), subset(Few, .g));
-    try std.testing.expectEqual(@as(?Few, null), subset(Few, .G));
+    try std.testing.expect((try r.next(&operands)).?.operator == .g);
+    try std.testing.expect((try r.next(&operands)).?.operator == .@"T*");
+    try std.testing.expect((try r.next(&operands)).?.operator == .unknown);
 }
 
 test "memory running out reading an operand goes up, not taken for the stream's end" {
@@ -283,22 +341,55 @@ test "memory running out reading an operand goes up, not taken for the stream's 
     // memory read as a page that ends there
     var buffer: [16]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    var operands: Operands = .{ .work = fixed.allocator() };
     var r = Reader.init("[1 2 3 4 5 6 7 8] TJ");
-    try std.testing.expectError(error.OutOfMemory, r.next(fixed.allocator()));
+    try std.testing.expectError(error.OutOfMemory, r.next(&operands));
+}
+
+test "a stream's operands take the room of its largest operator, not of all of them" {
+    // Once, every operator's operands were kept for the page's life: a form drawing
+    // another ten times, seven deep, of a few arrays each, ran a page out of 64 MB
+    const buffer = try std.testing.allocator.alloc(u8, 256 << 10);
+    defer std.testing.allocator.free(buffer);
+    var fixed = std.heap.FixedBufferAllocator.init(buffer);
+    var operands: Operands = .{ .work = fixed.allocator() };
+    const show = "[(a) 1 (b) 2 (c) 3 (d) 4 (e) 5] TJ ";
+    const count = 10_000;
+    const stream = try std.testing.allocator.alloc(u8, show.len * count);
+    defer std.testing.allocator.free(stream);
+    for (0..count) |i| @memcpy(stream[i * show.len ..][0..show.len], show);
+    var r = Reader.init(stream);
+    for (0..count) |_| {
+        const op = (try r.next(&operands)).?;
+        try std.testing.expectEqual(10, op.operands[0].array.len);
+    }
+    try std.testing.expect(try r.next(&operands) == null);
+    // An operator past the most is the stream's end, as a damaged one: no room made for it
+    const huge = try std.testing.allocator.alloc(u8, operands_bytes_max);
+    defer std.testing.allocator.free(huge);
+    @memset(huge, ' ');
+    huge[0] = '[';
+    for (1..huge.len / 2 - 1) |i| huge[2 * i] = '1';
+    huge[huge.len - 1] = ']';
+    var big_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer big_arena.deinit();
+    var roomy: Operands = .{ .work = big_arena.allocator() };
+    var too_large = Reader.init(huge);
+    try std.testing.expect(try too_large.next(&roomy) == null);
 }
 
 test "a damaged stream ends where it breaks, never a crash" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const alloc = arena.allocator();
+    var operands: Operands = .{ .work = arena.allocator() };
     var r = Reader.init("BT (unclosed Tj");
-    try std.testing.expect((try r.next(alloc)).?.operator == .BT);
-    try std.testing.expect(try r.next(alloc) == null);
+    try std.testing.expect((try r.next(&operands)).?.operator == .BT);
+    try std.testing.expect(try r.next(&operands) == null);
     // An inline picture's key that can't be read ends the stream there: once, it was
     // taken as an error that left the page unread
     var bad_key = Reader.init("q BI /W#zz 1 ID \x00 EI Q");
-    try std.testing.expect((try bad_key.next(alloc)).?.operator == .q);
-    try std.testing.expect(try bad_key.next(alloc) == null);
+    try std.testing.expect((try bad_key.next(&operands)).?.operator == .q);
+    try std.testing.expect(try bad_key.next(&operands) == null);
     var prng = std.Random.DefaultPrng.init(0x636f6e);
     var bytes: [200]u8 = undefined;
     const alphabet = "q Q cm BT ET Tj TJ [ ] ( ) < > / 1 2 . BI ID EI";
@@ -306,7 +397,7 @@ test "a damaged stream ends where it breaks, never a crash" {
         for (&bytes) |*b| b.* = alphabet[prng.random().uintLessThan(usize, alphabet.len)];
         var fuzz = Reader.init(&bytes);
         for (0..bytes.len) |_| {
-            const op = fuzz.next(alloc) catch break;
+            const op = fuzz.next(&operands) catch break;
             if (op == null) break;
         }
     }

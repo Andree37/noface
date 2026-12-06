@@ -33,7 +33,7 @@ const byte_values = std.math.maxInt(u8) + 1;
 /// Draws the image XObject `Do` names; false when it names something else (a form).
 pub fn draw_named(
     pt: *page_mod.Painter,
-    gs: anytype,
+    gs: *const page_mod.State,
     resources: Dict,
     op: pdf_content.Op,
 ) page_mod.Error!bool {
@@ -56,7 +56,7 @@ pub fn draw_named(
 // Assertions: it only reads the file's own picture; Info.of and draw check what's ours.
 pub fn draw_inline(
     pt: *page_mod.Painter,
-    gs: anytype,
+    gs: *const page_mod.State,
     resources: Dict,
     img: pdf_content.Inline,
 ) page_mod.Error!void {
@@ -120,7 +120,7 @@ fn inline_space(o: Object) Object {
 
 fn draw(
     pt: *page_mod.Painter,
-    gs: anytype,
+    gs: *const page_mod.State,
     info: Info,
     d: pdf_document.Decoded,
 ) page_mod.Error!void {
@@ -264,7 +264,12 @@ fn sample(row: []const u8, at: u64, bits: u32) u32 {
 
 /// The picture drawn through the transform: its unit square's corners bound the pixels
 /// it may touch, and each of those is sampled through the inverse.
-fn blit(pt: *page_mod.Painter, gs: anytype, info: Info, g: Gray) page_mod.Error!void {
+fn blit(
+    pt: *page_mod.Painter,
+    gs: *const page_mod.State,
+    info: Info,
+    g: Gray,
+) page_mod.Error!void {
     assert(g.width > 0);
     assert(g.height > 0);
     assert(g.pixels.len == @as(u64, g.width) * g.height);
@@ -281,7 +286,7 @@ fn blit(pt: *page_mod.Painter, gs: anytype, info: Info, g: Gray) page_mod.Error!
             @max(box[2], p[0]), @max(box[3], p[1]),
         };
     }
-    const clip = gs.clip;
+    const clip = gs.paint.clip;
     const held: raster.Box = .{
         .x0 = @max(clip.x0, edge(box[0])),
         .y0 = @max(clip.y0, edge(box[1])),
@@ -290,7 +295,7 @@ fn blit(pt: *page_mod.Painter, gs: anytype, info: Info, g: Gray) page_mod.Error!
     };
     if (held.x0 >= held.x1 or held.y0 >= held.y1) return;
     // Inside the clip's rectangle, opaque and not a stencil: nothing to blend
-    const stored = gs.fill_alpha == 1 and clip.mask == null and !info.mask;
+    const stored = gs.paint.fill_alpha == 1 and clip.mask == null and !info.mask;
     if (stored and m.b == 0 and m.c == 0) return blit_upright(pt, inv, g, held);
     for (held.y0..held.y1) |y| {
         for (held.x0..held.x1) |x| {
@@ -357,14 +362,14 @@ fn row_at(g: Gray, v: f32) ?u32 {
 }
 
 /// One sample onto the page: a stencil paints the fill colour where it's 0.
-fn put(pt: *page_mod.Painter, gs: anytype, info: Info, x: u32, y: u32, v: u8) void {
+fn put(pt: *page_mod.Painter, gs: *const page_mod.State, info: Info, x: u32, y: u32, v: u8) void {
     assert(x < pt.page.width);
     assert(y < pt.page.height);
-    const a = gs.fill_alpha * gs.clip.coverage(x, y);
+    const a = gs.paint.fill_alpha * gs.paint.clip.coverage(x, y);
     if (!(a > 0)) return;
     assert(a <= 1); // Each share at most 1, as is their product
     if (info.mask and v != 0) return;
-    const gray: f32 = @floatFromInt(if (info.mask) gs.fill else v);
+    const gray: f32 = @floatFromInt(if (info.mask) gs.paint.fill else v);
     const at = y * pt.page.stride + x;
     const dst: f32 = @floatFromInt(pt.page.buf[at]);
     // Between the two grays, so not below 0
@@ -415,7 +420,6 @@ test "an upright picture's samples land as the general path puts them, flipped o
                 .alloc = alloc,
                 .r = undefined,
                 .fonts = undefined,
-                .collector = null,
             };
             const clip: page_mod.Clip = .{
                 .x0 = 2,
@@ -424,7 +428,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
                 .y1 = size - 2,
                 .mask = clip_mask,
             };
-            const gs: page_mod.State = .{ .ctm = m, .clip = clip };
+            const gs: page_mod.State = .{ .ctm = m, .paint = .{ .clip = clip } };
             try blit(&pt, &gs, info, g);
         }
         try std.testing.expectEqualSlices(u8, &drawn[1], &drawn[0]);

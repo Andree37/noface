@@ -1,15 +1,15 @@
-//! A PDF page drawn in grays (ISO 32000-1, 8): its content stream run with the graphics
-//! state, paths filled and stroked through the raster, clipped by rectangles or masks,
-//! colours of any space taken as the gray an e-ink panel shows, forms drawn in place
-//! and pictures sampled through their transform. Text is drawn by text.zig's glyphs
-//! (renderer's text, next); what this can't draw yet is passed over, never a crash.
+//! A PDF page drawn in grays (ISO 32000-1, 8): its content walked with the graphics
+//! state (pdf/walk.zig, as its text is read), paths filled and stroked through the
+//! raster, clipped by rectangles or masks, colours of any space taken as the gray an
+//! e-ink panel shows, and pictures sampled through their transform. Text is drawn by
+//! text_draw.zig; what this can't draw yet is passed over, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_state = @import("../pdf/text_state.zig");
-const pdf_text = @import("../pdf/text.zig");
+const walk = @import("../pdf/walk.zig");
 const text_draw = @import("text_draw.zig");
 const letters = @import("letters.zig");
 const Page = @import("../gfx/page.zig").Page;
@@ -27,12 +27,6 @@ const Point = raster.Point;
 
 pub const Error = pdf_document.Error;
 
-/// Graphics states saved at once (`q`), at most; past it a `q` saves nothing.
-const saved_max = 64;
-/// Forms drawn inside forms this deep at most.
-const forms_depth_max = 8;
-/// The most a page's content may hold once unpacked.
-const content_size_max = 32 << 20;
 /// The rows of the band a raster made to draw a reader's pages holds (raster.zig): as
 /// tall as the largest letter kept (letters.zig), drawn at the raster's top, so each
 /// is filled in one band. A page's taller shapes are filled in more bands, each pixel
@@ -70,14 +64,12 @@ pub const Mask = struct {
     }
 };
 
-pub const State = struct {
-    ctm: Matrix,
-    /// The current transformation without the device's: to the page's own units, made
-    /// by the very steps pdf/text.zig's reading makes its own, from none, so the
-    /// characters collected as the page is drawn sit where `pdf_text.chars` puts them.
-    page_ctm: Matrix = .{},
-    text: text_state.State = .{},
-    font: ?*text_draw.Font = null, // Its outlines kept as they're first drawn
+/// The graphics state as a page is drawn: the walk's (pdf/walk.zig), in fonts that keep
+/// their glyphs' outlines as they're first drawn, and how it paints.
+pub const State = walk.Graphics(text_draw.Font, Paint);
+
+/// The part of the graphics state only the drawing reads: colours, lines and the clip.
+pub const Paint = struct {
     fill: u8 = 0, // Gray: 0 black, 255 white
     stroke: u8 = 0,
     fill_alpha: f32 = 1,
@@ -95,6 +87,7 @@ pub const State = struct {
 };
 
 /// Everything one page's drawing shares: the target, the raster, the path being built.
+/// The walk's sink (pdf/walk.zig): it draws what the page's content does but place text.
 pub const Painter = struct {
     doc: *Document,
     page: Page,
@@ -109,25 +102,55 @@ pub const Painter = struct {
     /// traced into, apart from the page's.
     fonts: *text_draw.Fonts,
     glyph_path: path_mod.Path = .{},
-    /// The page's characters collected as its glyphs are placed, when asked for: as
-    /// `pdf_text.chars` reads them, once the page is drawn whole.
-    collector: ?*pdf_text.Collector,
+
+    /// The font `named` gives, read the first time it's asked for and kept.
+    pub fn font(pt: *Painter, named: Object) Error!?*text_draw.Font {
+        return pt.fonts.get(pt.doc, named);
+    }
+
+    /// A glyph placed, drawn in its font.
+    pub fn glyph(pt: *Painter, gs: *const State, placed: text_state.Placed) Error!void {
+        return text_draw.glyph(pt, gs, placed);
+    }
+
+    /// `Do`: true for a picture, drawn; false for anything else, a form the walk reads.
+    pub fn xobject(pt: *Painter, gs: *State, resources: Dict, op: pdf_content.Op) Error!bool {
+        return picture.draw_named(pt, gs, resources, op);
+    }
+
+    /// An operator the walk leaves to the drawing: an inline picture, path building and
+    /// painting, colour and the line's state.
+    pub fn operate(pt: *Painter, gs: *State, resources: Dict, op: pdf_content.Op) Error!void {
+        const n = op.name;
+        const o = op.operands;
+        assert(n.len > 0);
+        assert(pt.r.top == pt.r.height); // The raster is left empty after each shape
+        if (op.inline_image) |img| {
+            try picture.draw_inline(pt, gs, resources, img);
+        } else if (try build(pt, gs, n, o)) {
+            // A path built
+        } else if (try painted(pt, gs, n)) {
+            // A path painted
+        } else if (try set_color(pt, gs, resources, n, o)) {
+            // A colour set
+        } else try line_state(pt, gs, resources, n, o);
+    }
 
     /// Paints the glyph traced into `glyph_path` in the fill colour, with text's
     /// contrast, and leaves the path empty.
     pub fn paint_glyph(pt: *Painter, gs: *const State) void {
-        const gray = text_gray(gs.fill);
+        const gray = text_gray(gs.paint.fill);
         var sink: Sink = .{
             .page = pt.page,
             .gray = gray,
-            .alpha = gs.fill_alpha,
-            .clip = gs.clip,
+            .alpha = gs.paint.fill_alpha,
+            .clip = gs.paint.clip,
             .text = true,
         };
         pt.r.draw(pt.glyph_path.filled(), .nonzero, &sink);
         pt.glyph_path.clear();
         assert(pt.r.top == pt.r.height);
-        assert(gray <= gs.fill);
+        assert(gray <= gs.paint.fill);
     }
 
     /// Paints a letter's coverage, drawn once and kept (letters.zig), as `paint_glyph`
@@ -135,12 +158,12 @@ pub const Painter = struct {
     /// What falls off the page is left off, as the raster leaves it.
     pub fn paint_letter(pt: *Painter, gs: *const State, c: letters.Coverage, x: i32, y: i32) void {
         assert(c.bytes.len == c.width * c.height);
-        const gray = text_gray(gs.fill);
+        const gray = text_gray(gs.paint.fill);
         var sink: Sink = .{
             .page = pt.page,
             .gray = gray,
-            .alpha = gs.fill_alpha,
-            .clip = gs.clip,
+            .alpha = gs.paint.fill_alpha,
+            .clip = gs.paint.clip,
             .text = true,
         };
         const page_w: i64 = pt.page.width;
@@ -165,7 +188,7 @@ pub const Painter = struct {
                 col = to;
             }
         }
-        assert(gray <= gs.fill);
+        assert(gray <= gs.paint.fill);
     }
 
     /// Paints `shape`'s coverage by `rule` in `gray`, `alpha` of it, inside `clip`.
@@ -313,8 +336,8 @@ const MaskSink = struct {
 /// is drawn in `fonts`, those not yet kept read into the page's memory, `doc.work`.
 /// Shapes are filled in `r`, which must hold a row of the target's width, and is left
 /// empty again for the next draw. The page's characters are put in `collector`, when
-/// given, as `pdf_text.chars` reads them: all of them once it returns, some of them
-/// when it fails.
+/// given, by the walk `pdf_text.chars` reads them by: all of them once it returns,
+/// some of them when it fails.
 pub fn draw(
     doc: *Document,
     alloc: std.mem.Allocator,
@@ -323,7 +346,7 @@ pub fn draw(
     device: Matrix,
     fonts: *text_draw.Fonts,
     r: *raster.Raster,
-    collector: ?*pdf_text.Collector,
+    collector: ?*walk.Collector,
 ) Error!void {
     assert(page_index < doc.pages.len);
     assert(target.holds_rows());
@@ -339,143 +362,29 @@ pub fn draw(
         .alloc = alloc,
         .r = r,
         .fonts = fonts,
-        .collector = collector,
     };
     const page = doc.pages[page_index];
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = target.width, .y1 = target.height };
-    const stream = try page_contents(doc, page);
-    try walk(&pt, stream, page.resources, .{ .ctm = device, .clip = whole });
+    const stream = try walk.page_contents(doc, page);
+    const gs: State = .{ .ctm = device, .paint = .{ .clip = whole } };
+    try walk.walk(doc, &pt, collector, stream, page.resources, gs);
 }
 
-fn page_contents(doc: *Document, page: pdf_document.Page) Error![]const u8 {
-    const c = page.dict.get("Contents") orelse return "";
-    const refs: []const Object = switch (c) {
-        .ref => &.{c},
-        .array => |a| a,
-        else => return "",
-    };
-    var joined: std.ArrayList(u8) = .empty;
-    for (refs) |r| {
-        if (r != .ref) continue;
-        const s = try doc.stream(r.ref) orelse continue;
-        const d = doc.decoded(s, content_size_max) catch continue; // A broken part: the rest
-        if (d.undecoded != null) continue;
-        try joined.appendSlice(doc.work, d.bytes);
-        try joined.append(doc.work, '\n');
-    }
-    assert(joined.items.len <= content_size_max * refs.len + refs.len);
-    return joined.items;
-}
-
-/// A stream being drawn: its operators, resources, and the states `q` saved.
-const Frame = struct {
-    reader: pdf_content.Reader,
+fn set_color(
+    pt: *Painter,
+    gs: *State,
     resources: Dict,
-    gs: State,
-    saved: [saved_max]State = undefined,
-    depth: u32 = 0,
-    machine: text_state.Machine = .{},
-};
-
-fn walk(pt: *Painter, stream: []const u8, resources: Dict, gs: State) Error!void {
-    assert(gs.clip.x0 <= gs.clip.x1);
-    assert(gs.clip.y0 <= gs.clip.y1);
-    var frames: [forms_depth_max]Frame = undefined;
-    frames[0] = .{ .reader = .init(stream), .resources = resources, .gs = gs };
-    var depth: u32 = 1;
-    for (0..content_size_max) |_| {
-        if (depth == 0) return;
-        const f = &frames[depth - 1];
-        const op = try f.reader.next(pt.doc.work) orelse {
-            depth -= 1;
-            continue;
-        };
-        assert(depth <= forms_depth_max);
-        if (eq(op.name, "Do")) {
-            const drawn = try picture.draw_named(pt, &f.gs, f.resources, op);
-            if (drawn) continue;
-            if (depth < forms_depth_max) {
-                if (try form(pt, f, op)) |next| {
-                    frames[depth] = next;
-                    depth += 1;
-                }
-            }
-            continue;
-        }
-        if (op.inline_image) |img| {
-            try picture.draw_inline(pt, &f.gs, f.resources, img);
-            continue;
-        }
-        try operate(pt, f, op);
-    }
-}
-
-fn form(pt: *Painter, f: *Frame, op: pdf_content.Op) Error!?Frame {
-    assert(eq(op.name, "Do"));
-    if (op.operands.len != 1) return null;
-    const doc = pt.doc;
-    const name = op.operands[0].as_name() orelse return null;
-    const xobjects = try doc.dict_of(f.resources.get("XObject")) orelse return null;
-    const ref = xobjects.get(name) orelse return null;
-    if (ref != .ref) return null;
-    const s = try doc.stream(ref.ref) orelse return null;
-    const subtype = (s.dict.get("Subtype") orelse return null).as_name() orelse return null;
-    if (!eq(subtype, "Form")) return null;
-    const d = doc.decoded(s, content_size_max) catch return null;
-    var gs = f.gs;
-    if (s.dict.get("Matrix")) |m| {
-        const v = try doc.deref(m);
-        const fm: ?Matrix = if (v == .array) Matrix.of(v.array) else null;
-        if (fm) |matrix| {
-            gs.ctm = matrix.then(gs.ctm);
-            gs.page_ctm = matrix.then(gs.page_ctm);
-        }
-    }
-    const resources = try doc.dict_of(s.dict.get("Resources")) orelse f.resources;
-    assert(d.bytes.len <= content_size_max or d.undecoded != null);
-    return .{ .reader = .init(d.bytes), .resources = resources, .gs = gs };
-}
-
-/// One operator: the state, text, path building and painting, colour.
-fn operate(pt: *Painter, f: *Frame, op: pdf_content.Op) Error!void {
-    const n = op.name;
-    const o = op.operands;
-    assert(n.len > 0);
-    assert(pt.r.top == pt.r.height); // The raster is left empty after each shape
-    if (eq(n, "q")) {
-        if (f.depth < saved_max) f.saved[f.depth] = f.gs;
-        f.depth += 1;
-    } else if (eq(n, "Q")) {
-        if (f.depth == 0) return; // A Q with no q before it: nothing to restore
-        f.depth -= 1;
-        if (f.depth < saved_max) f.gs = f.saved[f.depth];
-    } else if (eq(n, "cm")) {
-        if (Matrix.of(o)) |m| {
-            f.gs.ctm = m.then(f.gs.ctm);
-            f.gs.page_ctm = m.then(f.gs.page_ctm);
-        }
-    } else if (try text_draw.operate(pt, &f.gs, &f.machine, f.resources, op)) {
-        // Text set or drawn
-    } else if (try build(pt, f, n, o)) {
-        // A path built
-    } else if (try painted(pt, f, n)) {
-        // A path painted
-    } else if (try set_color(pt, f, n, o)) {
-        // A colour set
-    } else try line_state(pt, f, n, o);
-}
-
-fn set_color(pt: *Painter, f: *Frame, n: []const u8, o: []const Object) Error!bool {
-    const gs = &f.gs;
-    const fill_space = &gs.fill_space;
-    const stroke_space = &gs.stroke_space;
-    return color.set(pt.doc, &gs.fill, &gs.stroke, fill_space, stroke_space, f.resources, n, o);
+    n: []const u8,
+    o: []const Object,
+) Error!bool {
+    const p = &gs.paint;
+    return color.set(pt.doc, &p.fill, &p.stroke, &p.fill_space, &p.stroke_space, resources, n, o);
 }
 
 /// The path operators (8.5.2): its points through the current transform.
-fn build(pt: *Painter, f: *Frame, n: []const u8, o: []const Object) Error!bool {
+fn build(pt: *Painter, gs: *const State, n: []const u8, o: []const Object) Error!bool {
     assert(n.len > 0);
-    const m = f.gs.ctm;
+    const m = gs.ctm;
     const a = pt.alloc;
     if (eq(n, "m") and o.len == 2) {
         try pt.path.move_to(a, point(m, o[0], o[1]));
@@ -517,9 +426,9 @@ fn rectangle(pt: *Painter, m: Matrix, o: []const Object) Error!void {
 
 /// The painting operators (8.5.3): fill, stroke, both, or neither; then any clip the
 /// path asked for, and the path is done.
-fn painted(pt: *Painter, f: *Frame, n: []const u8) Error!bool {
+fn painted(pt: *Painter, gs: *State, n: []const u8) Error!bool {
     assert(n.len > 0);
-    const gs = &f.gs;
+    const p = &gs.paint;
     const fill_rule: ?raster.Rule = if (eq(n, "f") or eq(n, "F") or eq(n, "B") or eq(n, "b"))
         .nonzero
     else if (eq(n, "f*") or eq(n, "B*") or eq(n, "b*")) .even_odd else null;
@@ -527,13 +436,13 @@ fn painted(pt: *Painter, f: *Frame, n: []const u8) Error!bool {
         eq(n, "b") or eq(n, "b*");
     if (fill_rule == null and !strokes and !eq(n, "n")) return false;
     if (eq(n, "s") or eq(n, "b") or eq(n, "b*")) pt.path.close();
-    if (fill_rule) |rule| pt.paint(pt.path.filled(), rule, gs.fill, gs.fill_alpha, gs.clip);
+    if (fill_rule) |rule| pt.paint(pt.path.filled(), rule, p.fill, p.fill_alpha, p.clip);
     if (strokes) {
         var dashes: [path_mod.dash_max]f32 = undefined;
         const stroked = pt.path.stroked(stroke_of(gs, &dashes));
-        pt.paint(stroked, .nonzero, gs.stroke, gs.stroke_alpha, gs.clip);
+        pt.paint(stroked, .nonzero, p.stroke, p.stroke_alpha, p.clip);
     }
-    if (pt.pending_clip) |rule| gs.clip = try clip_to(pt, gs.clip, rule);
+    if (pt.pending_clip) |rule| p.clip = try clip_to(pt, p.clip, rule);
     pt.pending_clip = null;
     pt.path.clear();
     assert(pt.r.top == pt.r.height);
@@ -545,16 +454,17 @@ fn painted(pt: *Painter, f: *Frame, n: []const u8) Error!bool {
 /// in the caller's `dashes`, which it borrows.
 fn stroke_of(gs: *const State, dashes: *[path_mod.dash_max]f32) path_mod.Stroke {
     const scale = @sqrt(@abs(gs.ctm.a * gs.ctm.d - gs.ctm.b * gs.ctm.c));
-    for (dashes[0..gs.dash_count], gs.dashes[0..gs.dash_count]) |*d, src| d.* = src * scale;
-    const width = gs.line_width * scale;
-    assert(gs.dash_count <= path_mod.dash_max);
+    const p = &gs.paint;
+    for (dashes[0..p.dash_count], p.dashes[0..p.dash_count]) |*d, src| d.* = src * scale;
+    const width = p.line_width * scale;
+    assert(p.dash_count <= path_mod.dash_max);
     const stroke: path_mod.Stroke = .{
         .width = if (width >= 1) width else 1,
-        .cap = gs.cap,
-        .join = gs.join,
-        .miter_limit = gs.miter_limit,
-        .dashes = dashes[0..gs.dash_count],
-        .phase = gs.dash_phase * scale,
+        .cap = p.cap,
+        .join = p.join,
+        .miter_limit = p.miter_limit,
+        .dashes = dashes[0..p.dash_count],
+        .phase = p.dash_phase * scale,
     };
     assert(stroke.width >= 1); // A hairline is a pixel wide
     return stroke;
@@ -632,26 +542,32 @@ fn pixel(v: f32) u32 {
 }
 
 /// Line width, caps, joins, dashes and graphics state dictionaries (8.4).
-fn line_state(pt: *Painter, f: *Frame, n: []const u8, o: []const Object) Error!void {
+fn line_state(
+    pt: *Painter,
+    gs: *State,
+    resources: Dict,
+    n: []const u8,
+    o: []const Object,
+) Error!void {
     assert(n.len > 0);
-    const gs = &f.gs;
+    const p = &gs.paint;
     if (eq(n, "w") and o.len == 1) {
-        gs.line_width = @floatCast(@max(o[0].number() orelse 1, 0));
+        p.line_width = @floatCast(@max(o[0].number() orelse 1, 0));
     } else if (eq(n, "J") and o.len == 1) {
-        gs.cap = cap_of(o[0]);
+        p.cap = cap_of(o[0]);
     } else if (eq(n, "j") and o.len == 1) {
-        gs.join = join_of(o[0]);
+        p.join = join_of(o[0]);
     } else if (eq(n, "M") and o.len == 1) {
-        gs.miter_limit = @floatCast(o[0].number() orelse 10);
+        p.miter_limit = @floatCast(o[0].number() orelse 10);
     } else if (eq(n, "d") and o.len == 2) {
-        set_dash(gs, o[0], o[1]);
+        set_dash(p, o[0], o[1]);
     } else if (eq(n, "gs") and o.len == 1) {
-        try ext_state(pt.doc, gs, f.resources, o[0]);
+        try ext_state(pt.doc, p, resources, o[0]);
     }
-    assert(gs.dash_count <= path_mod.dash_max);
+    assert(p.dash_count <= path_mod.dash_max);
 }
 
-fn set_dash(gs: *State, array: Object, phase: Object) void {
+fn set_dash(gs: *Paint, array: Object, phase: Object) void {
     gs.dash_count = 0;
     gs.dash_phase = @floatCast(phase.number() orelse 0);
     if (array != .array or array.array.len > path_mod.dash_max) return;
@@ -665,7 +581,7 @@ fn set_dash(gs: *State, array: Object, phase: Object) void {
 
 /// An `ExtGState` (8.4.5): its line style and its constant opacities.
 // Assertions: it only reads the file's own dictionary; set_dash checks the dashes.
-fn ext_state(doc: *Document, gs: *State, resources: Dict, name: Object) Error!void {
+fn ext_state(doc: *Document, gs: *Paint, resources: Dict, name: Object) Error!void {
     const states = try doc.dict_of(resources.get("ExtGState")) orelse return;
     const d = try doc.dict_of(states.get(name.as_name() orelse return)) orelse return;
     if (d.get("LW")) |v| {

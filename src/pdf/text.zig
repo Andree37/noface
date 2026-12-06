@@ -1,6 +1,6 @@
-//! A page's text and where each character sits (ISO 32000-1, 9.4): its content stream
-//! read with the graphics and text state, each glyph placed through the text and
-//! current transformation matrices, and the page's characters joined into text with
+//! A page's text and where each character sits (ISO 32000-1, 9.4): its content walked
+//! (walk.zig) as the renderer walks it, each glyph's characters placed through the text
+//! and current transformation matrices, and the page's characters joined into text with
 //! spaces and line ends where the gaps between them fall. Boxes are in the page's own
 //! units, y up, as the content stream gives them; the reader turns them into screen
 //! places. Pictures, paths and colour are the renderer's and are passed over here.
@@ -11,16 +11,11 @@ const content = @import("content.zig");
 const document = @import("document.zig");
 const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
+const walk = @import("walk.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
 
-/// Forms drawn inside forms this deep at most: deeper ones are passed over.
-const forms_depth_max = 8;
-/// Graphics states saved (`q`) at once, at most; past it a `q` saves nothing.
-const saved_max = 64;
-/// The most a page's content stream may hold once unpacked.
-const content_size_max = 32 << 20;
 /// A gap wider than this share of the font size between two characters on a line is a
 /// space between words.
 const space_gap = 0.25;
@@ -28,240 +23,62 @@ const space_gap = 0.25;
 const line_gap = 0.5;
 
 pub const Matrix = text_state.Matrix;
-
-/// One character placed on the page: its box in page units, y up.
-pub const Char = struct {
-    code_point: u21,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    size: f32, // Its height on the page, the font size as drawn
-};
-
-const Graphics = struct {
-    ctm: Matrix = .{},
-    text: text_state.State = .{},
-};
+pub const Char = walk.Char;
+/// A page's characters as its content places them: by `chars`, and by the renderer as
+/// it draws the page, each through the one walk (walk.zig), so the two agree to the bit.
+pub const Collector = walk.Collector;
 
 /// The page's characters in the order the content stream draws them.
 pub fn chars(doc: *Document, page: document.Page) document.Error![]const Char {
     var collector: Collector = .{ .alloc = doc.work };
-    var fonts: FontCache = .{};
-    const contents = try page_contents(doc, page);
-    try walk(doc, &collector, &fonts, contents, page.resources, .{});
+    var reading: Reading = .{ .doc = doc };
+    const contents = try walk.page_contents(doc, page);
+    try walk.walk(doc, &reading, &collector, contents, page.resources, Reading.start);
     return collector.list.items;
 }
 
-/// A page's characters, collected as its glyphs are placed, in the order its content
-/// places them, invisible ones too: by `chars`, and by the renderer as it draws the
-/// page (render/text_draw.zig), each through this alone, so the two agree to the bit
-/// and a highlight saved by its characters' places in one is found in the other.
-pub const Collector = struct {
-    alloc: std.mem.Allocator,
-    list: std.ArrayList(Char) = .empty,
+/// The walk's sink for a page's text: it reads the fonts' text and draws nothing, the
+/// characters collected by the walk itself.
+const Reading = struct {
+    doc: *Document,
+    /// Each font the page names, made once.
+    fonts: std.AutoHashMapUnmanaged(u32, *Font) = .empty,
 
-    /// Glyph `placed`'s characters, `ctm` taking its user space to the page's own
-    /// units: the current transformation of a reading that starts at none.
-    pub fn add(c: *Collector, placed: text_state.Placed, ctm: Matrix) error{OutOfMemory}!void {
-        const count = c.list.items.len;
-        const t = placed.through(ctm);
-        try place(c.alloc, &c.list, placed.glyph, t.trm, t.end);
-        assert(c.list.items.len >= count);
-        assert(c.list.items.len - count <= text_font.chars_max);
-    }
-};
+    /// A font as text is read in: its text's alone.
+    const Font = struct { text: text_font.Font };
+    /// Nothing is painted, so no state of its own beside the walk's.
+    const State = walk.Graphics(Font, void);
+    /// A page's state as its text is read: in its own units, through a device that
+    /// leaves them as they are.
+    const start: State = .{ .ctm = .{}, .paint = {} };
 
-/// The page's content streams, joined: `/Contents` may be one stream or an array.
-fn page_contents(doc: *Document, page: document.Page) document.Error![]const u8 {
-    const c = page.dict.get("Contents") orelse return "";
-    const refs: []const Object = switch (c) {
-        .ref => &.{c},
-        .array => |a| a,
-        else => return "",
-    };
-    var joined: std.ArrayList(u8) = .empty;
-    assert(refs.len <= std.math.maxInt(u32));
-    for (refs) |r| {
-        if (r != .ref) continue;
-        const s = try doc.stream(r.ref) orelse continue;
-        const d = doc.decoded(s, content_size_max) catch continue; // A broken part: the rest
-        if (d.undecoded != null) continue;
-        try joined.appendSlice(doc.work, d.bytes);
-        try joined.append(doc.work, '\n'); // Streams join between tokens, never inside one
-        assert(joined.items[joined.items.len - 1] == '\n');
-    }
-    return joined.items;
-}
-
-/// The fonts a page names, made once each.
-const FontCache = struct {
-    map: std.AutoHashMapUnmanaged(u32, *text_font.Font) = .empty,
-
-    fn get(
-        cache: *FontCache,
-        doc: *Document,
-        resources: Dict,
-        name: []const u8,
-    ) document.Error!?*const text_font.Font {
-        assert(name.len <= std.math.maxInt(u32));
-        const fonts = try doc.dict_of(resources.get("Font")) orelse return null;
-        const ref = fonts.get(name) orelse return null;
-        if (ref == .ref) {
-            if (cache.map.get(ref.ref.num)) |f| return f;
+    /// The font `named` gives, made the first time a reference to it is read.
+    pub fn font(r: *Reading, named: Object) document.Error!?*Font {
+        if (named == .ref) {
+            if (r.fonts.get(named.ref.num)) |f| return f;
         }
-        const dict = try doc.dict_of(ref) orelse return null;
-        const f = try doc.work.create(text_font.Font);
-        f.* = try text_font.Font.of(doc, dict);
-        assert(f.widths.simple.len == 256);
-        if (ref == .ref) try cache.map.put(doc.work, ref.ref.num, f);
+        const dict = try r.doc.dict_of(named) orelse return null;
+        const f = try r.doc.work.create(Font);
+        f.* = .{ .text = try text_font.Font.of(r.doc, dict) };
+        assert(f.text.widths.simple.len == 256);
+        if (named == .ref) {
+            assert(!r.fonts.contains(named.ref.num)); // Made once, else found above
+            try r.fonts.put(r.doc.work, named.ref.num, f);
+        }
         return f;
     }
+
+    /// The walk has collected the glyph's characters, all that's read of it.
+    pub fn glyph(_: *Reading, _: *const State, _: text_state.Placed) document.Error!void {}
+
+    /// No picture is read: a `Do` is a form's or nothing.
+    pub fn xobject(_: *Reading, _: *State, _: Dict, _: content.Op) document.Error!bool {
+        return false;
+    }
+
+    /// Paths, colours and pictures are the renderer's: passed over.
+    pub fn operate(_: *Reading, _: *State, _: Dict, _: content.Op) document.Error!void {}
 };
-
-/// A content stream being read: its operators, resources and the state saved by `q`.
-const Frame = struct {
-    reader: content.Reader,
-    resources: Dict,
-    gs: Graphics,
-    saved: [saved_max]Graphics = undefined,
-    depth: u32 = 0,
-    machine: text_state.Machine = .{},
-};
-
-/// The content `stream` with `resources`, forms inside it read in turn on a stack of
-/// fixed depth.
-fn walk(
-    doc: *Document,
-    collector: *Collector,
-    fonts: *FontCache,
-    stream: []const u8,
-    resources: Dict,
-    gs: Graphics,
-) document.Error!void {
-    var frames: [forms_depth_max]Frame = undefined;
-    frames[0] = .{ .reader = .init(stream), .resources = resources, .gs = gs };
-    var depth: u32 = 1;
-    assert(collector.list.items.len <= std.math.maxInt(u32));
-    // Each turn reads one operator of the top stream; a stream has fewer than its bytes
-    for (0..content_size_max) |_| {
-        if (depth == 0) return;
-        const f = &frames[depth - 1];
-        const op = try f.reader.next(doc.work) orelse {
-            depth -= 1;
-            continue;
-        };
-        assert(depth <= forms_depth_max);
-        if (std.mem.eql(u8, op.name, "Do") and depth < forms_depth_max) {
-            if (try form(doc, f, op)) |next| {
-                frames[depth] = next;
-                depth += 1;
-            }
-            continue;
-        }
-        try operate(doc, collector, fonts, f, op);
-    }
-}
-
-/// The form `Do` names, as a frame to read with its own resources and matrix; null for
-/// a picture or anything else.
-fn form(doc: *Document, f: *Frame, op: content.Op) document.Error!?Frame {
-    assert(std.mem.eql(u8, op.name, "Do"));
-    if (op.operands.len != 1) return null;
-    const name = op.operands[0].as_name() orelse return null;
-    const xobjects = try doc.dict_of(f.resources.get("XObject")) orelse return null;
-    const ref = xobjects.get(name) orelse return null;
-    if (ref != .ref) return null;
-    const s = try doc.stream(ref.ref) orelse return null;
-    const subtype = (s.dict.get("Subtype") orelse return null).as_name() orelse return null;
-    if (!std.mem.eql(u8, subtype, "Form")) return null;
-    const d = doc.decoded(s, content_size_max) catch return null;
-    var gs = f.gs;
-    if (s.dict.get("Matrix")) |m| {
-        const v = try doc.deref(m);
-        const fm: ?Matrix = if (v == .array) Matrix.of(v.array) else null;
-        if (fm) |matrix| gs.ctm = matrix.then(gs.ctm);
-    }
-    const resources = try doc.dict_of(s.dict.get("Resources")) orelse f.resources;
-    assert(d.bytes.len <= content_size_max or d.undecoded != null);
-    return .{ .reader = .init(d.bytes), .resources = resources, .gs = gs };
-}
-
-/// One operator's effect on the state, and the characters a text-showing one places.
-fn operate(
-    doc: *Document,
-    collector: *Collector,
-    fonts: *FontCache,
-    f: *Frame,
-    op: content.Op,
-) document.Error!void {
-    const n = op.name;
-    const o = op.operands;
-    assert(n.len > 0);
-    assert(o.len <= content.operands_max);
-    if (eq(n, "q")) {
-        if (f.depth < saved_max) f.saved[f.depth] = f.gs;
-        f.depth += 1;
-    } else if (eq(n, "Q")) {
-        if (f.depth == 0) return; // A Q with no q before it: nothing to restore
-        f.depth -= 1;
-        if (f.depth < saved_max) f.gs = f.saved[f.depth];
-    } else if (eq(n, "cm")) {
-        if (Matrix.of(o)) |m| f.gs.ctm = m.then(f.gs.ctm);
-    } else if (eq(n, "Tf") and o.len == 2) {
-        f.gs.text.font = try fonts.get(doc, f.resources, o[0].as_name() orelse "");
-        f.gs.text.size = @floatCast(o[1].number() orelse 0);
-    } else {
-        var sink: Placer = .{ .collector = collector, .ctm = f.gs.ctm };
-        _ = try f.machine.apply(&f.gs.text, op, &sink);
-    }
-}
-
-/// Puts each glyph placed as its characters, through the current transformation.
-const Placer = struct {
-    collector: *Collector,
-    ctm: Matrix,
-
-    pub fn glyph(p: *Placer, placed: text_state.Placed) !void {
-        try p.collector.add(placed, p.ctm);
-    }
-};
-
-/// The glyph's characters, its box from its origin to its advance, from a little below
-/// the baseline to the font's height above it.
-fn place(
-    alloc: std.mem.Allocator,
-    out: *std.ArrayList(Char),
-    g: text_font.Glyph,
-    trm: Matrix,
-    end: Matrix,
-) !void {
-    const height = @sqrt(trm.c * trm.c + trm.d * trm.d);
-    if (!(height > 0)) return; // Drawn at no size, or at none a number gives: nothing to read
-    const x0 = trm.e;
-    const x1 = end.e;
-    const y = trm.f;
-    const n = g.chars.len;
-    assert(n <= text_font.chars_max);
-    assert(height > 0); // As checked above, NaN included
-    for (g.chars.slice(), 0..) |cp, i| {
-        // A ligature's letters share its box, each a slice of it
-        const share = (x1 - x0) / @as(f32, @floatFromInt(n));
-        const left = x0 + share * @as(f32, @floatFromInt(i));
-        try out.append(alloc, .{
-            .code_point = cp,
-            .x0 = @min(left, left + share),
-            .x1 = @max(left, left + share),
-            .y0 = y - height * 0.2,
-            .y1 = y + height * 0.8,
-            .size = height,
-        });
-    }
-}
-
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
-}
 
 /// The page's text from its characters: a space where the gap to the next character
 /// on the line is wider than a word's, a line end where the baseline moves, as the

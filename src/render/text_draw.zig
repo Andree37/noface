@@ -6,7 +6,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
-const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_font = @import("../pdf/text_font.zig");
 const text_state = @import("../pdf/text_state.zig");
@@ -21,7 +20,6 @@ const letters_mod = @import("letters.zig");
 const memory = @import("../base/memory.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
-const Dict = pdf_object.Dict;
 const Matrix = text_state.Matrix;
 
 /// The memory a document's fonts are kept in while it's open: their programs and the
@@ -118,16 +116,10 @@ pub const Fonts = struct {
         return fonts.kept.end_index;
     }
 
-    /// The font a resource name gives, read the first time it's asked for.
-    pub fn get(
-        fonts: *Fonts,
-        doc: *Document,
-        resources: Dict,
-        name: []const u8,
-    ) pdf_document.Error!?*Font {
-        assert(name.len <= std.math.maxInt(u32));
-        const dict_of_fonts = try doc.dict_of(resources.get("Font")) orelse return null;
-        const ref = dict_of_fonts.get(name) orelse return null;
+    /// The font `ref` gives, as a page's resources name it (pdf/walk.zig), read the first
+    /// time it's asked for.
+    pub fn get(fonts: *Fonts, doc: *Document, ref: Object) pdf_document.Error!?*Font {
+        assert(fonts.kept.end_index >= fonts.fonts_from);
         if (ref == .ref) {
             if (fonts.map.get(ref.ref.num)) |f| return f;
         }
@@ -210,38 +202,23 @@ fn made_in(alloc: std.mem.Allocator, read: Font) error{OutOfMemory}!*Font {
     return f;
 }
 
-/// A text operator: `Tf` sets the font, the rest go through the text state and draw
-/// what they show. False for any other operator.
-pub fn operate(
+/// Draws glyph `placed`, which the walk placed (pdf/walk.zig), in the font and fill of
+/// `gs`: from its letter when it's upright, else traced and filled where it's set.
+pub fn glyph(
     pt: *page_mod.Painter,
-    gs: *page_mod.State,
-    machine: *text_state.Machine,
-    resources: Dict,
-    op: pdf_content.Op,
-) pdf_document.Error!bool {
-    assert(op.name.len > 0);
-    if (std.mem.eql(u8, op.name, "Tf")) {
-        if (op.operands.len != 2) return true;
-        const f = try pt.fonts.get(pt.doc, resources, op.operands[0].as_name() orelse "");
-        gs.text.font = if (f) |font| &font.text else null;
-        gs.font = f;
-        gs.text.size = @floatCast(op.operands[1].number() orelse 0);
-        // The text state's font and the font drawn are set together, or not at all
-        assert((gs.font == null) == (gs.text.font == null));
-        return true;
-    }
+    gs: *const page_mod.State,
+    placed: text_state.Placed,
+) pdf_document.Error!void {
     var drawer: Drawer = .{ .pt = pt, .gs = gs };
-    return machine.apply(&gs.text, op, &drawer);
+    return drawer.glyph(placed);
 }
 
-/// Draws each glyph the text state places, and collects its characters when asked,
-/// whether it's drawn or not, as `pdf_text.chars` reads them.
+/// Draws a glyph in its font, through the device.
 const Drawer = struct {
     pt: *page_mod.Painter,
-    gs: *page_mod.State,
+    gs: *const page_mod.State,
 
-    pub fn glyph(d: *Drawer, placed: text_state.Placed) pdf_document.Error!void {
-        if (d.pt.collector) |c| try c.add(placed, d.gs.page_ctm);
+    fn glyph(d: *Drawer, placed: text_state.Placed) pdf_document.Error!void {
         const font = d.gs.font orelse return;
         const mode = d.gs.text.mode;
         if (mode == 3 or mode == 7) return; // Invisible: read, never drawn
@@ -552,6 +529,8 @@ test "the characters collected as a page is drawn are the page's text's, to the 
         var doc = try Document.open(alloc, t.data, t.password);
         const pixels = try alloc.alloc(u8, 300 * 400);
         const target: Page = .{ .buf = pixels, .width = 300, .height = 400, .stride = 300 };
+        const plain = try alloc.alloc(u8, pixels.len);
+        const plain_target: Page = .{ .buf = plain, .width = 300, .height = 400, .stride = 300 };
         var r = try page_mod.Raster.init(alloc, target.width, page_mod.raster_rows);
         var fonts = try Fonts.init(alloc, face);
         for (doc.pages, 0..) |p, i| {
@@ -560,6 +539,10 @@ test "the characters collected as a page is drawn are the page's text's, to the 
             for (devices) |device| {
                 var collector: pdf_text.Collector = .{ .alloc = alloc };
                 try page_mod.draw(&doc, alloc, @intCast(i), target, device, &fonts, &r, &collector);
+                // Collecting takes nothing from the drawing: the same pixels without it
+                const index: u32 = @intCast(i);
+                try page_mod.draw(&doc, alloc, index, plain_target, device, &fonts, &r, null);
+                try std.testing.expectEqualSlices(u8, pixels, plain);
                 // To the bit: the same characters, in the same order, at the same places,
                 // as both are made by the same steps on the same numbers
                 const got = collector.list.items;

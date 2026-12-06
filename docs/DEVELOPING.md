@@ -35,6 +35,9 @@ Needs [Zig](https://ziglang.org) 0.17.
   suites run against noface's code on a Mac, opt-in and not a gate (see
   [Conformance suites](#conformance-suites)); the tool's build and its own unit tests
   are gates.
+- `zig build fuzz -- pdf [iterations] [seed] [corpus folder]`: inputs made to break a
+  format's readers, run until one crashes or hangs (see [Fuzzing](#fuzzing)); a short
+  run is part of `zig build test`.
 - `zig build clean`: empties the build cache (`.zig-cache`). Zig keeps every version
   it has built and never removes one, so it grows by gigabytes as the code changes;
   everything is rebuilt as it's next needed.
@@ -665,6 +668,33 @@ only links to `fetch` downloads, `--timeout-scale <n>` multiplies the time limit
 cache, never in the repository. `zig build conformance-test` runs the tool's own unit
 tests. The gates build the tool and run those tests (never the suites), so a change to
 the code the suites read can't break the tool unseen.
+
+### Fuzzing
+
+`zig build fuzz -- <format> [iterations] [seed] [corpus folder]` runs noface's readers
+of outside files on inputs made to break them (`tools/fuzz.zig`), built with the app's
+own safety checks, and stops at the first that crashes or takes longer than it may:
+
+```sh
+zig build fuzz -- pdf 200000 7                                   # made PDFs
+zig build fuzz -- pdf 200000 7 ~/.cache/noface-conformance/pdfjs # and the corpus's, changed
+zig build fuzz -- pdf replay fuzz-pdf-crash.bin                  # one saved input again
+```
+
+Each format is a module in `tools/fuzz/`, which makes its inputs and runs each through
+the real entry points in the device's memory regions (`setup.region_bytes`). A PDF
+goes through the library's reading of its title (`info.about`), its objects alone, the
+book opened as the reader opens it (every page's text read) and its first pages read
+and drawn at the device's size. Its inputs are whole PDFs of every part noface reads,
+with numbers at the edges and the empty name as likely as any, written with a table of
+each kind or none and some objects packed in object streams; or the corpus's files;
+each then changed in a few places as damage would. Inputs are made from the seed and
+their number alone, so a seed makes the same run again. A watchdog ends the run on an
+input that takes longer than its limit in processor time; the input that crashed, hung
+or ran an entry point out of memory is saved to `fuzz-<format>-<why>.bin` in the
+folder the run is in. The inputs that once broke a reader run first, every time
+(`tools/fuzz/pdf_regressions.zig`). `zig build test`, and so the gates, runs a short
+run of each format with a fixed seed, its regressions with it.
 
 ## Where common changes go
 

@@ -165,6 +165,8 @@ pub fn build(b: *std.Build) void {
     build_package(b, &host);
     const scenarios = build_scenarios(b, target);
     const tests = build_tests(b, &host);
+    // Its long run is opt-in; its short run of each format is a unit test
+    tests.dependOn(build_fuzz(b));
     build_clean(b);
     const layouts = build_layouts(b);
     // The computer's tools built whole too: their tests alone compile only what they reach,
@@ -711,6 +713,39 @@ fn build_conformance(b: *std.Build) *std.Build.Step {
     gate.dependOn(tests);
     assert(gate.dependencies.items.len == 2);
     return gate;
+}
+
+/// `zig build fuzz -- <format> [iterations] [seed] [corpus folder]`: tools/fuzz.zig,
+/// which runs noface's readers of outside files on inputs made to break them, and stops
+/// at the first that crashes or hangs (docs/DEVELOPING.md, "Fuzzing"). Built with the
+/// app's own safety checks, as the device runs it, so an overflow or an assertion an
+/// input reaches is a crash here too. What it returns: its unit tests, a short run of
+/// each format in the same build, which `zig build test` runs.
+fn build_fuzz(b: *std.Build) *std.Build.Step {
+    const step = b.step("fuzz", "Fuzz a format's readers (opt-in): fuzz -- <format> [n] [seed]");
+    const optimize: std.builtin.OptimizeMode = .ReleaseSafe;
+    const core = b.createModule(.{
+        .root_source_file = b.path("src/core.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    src_imports(b, core, layout_model);
+    const root = b.createModule(.{
+        .root_source_file = b.path("tools/fuzz.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = core }},
+    });
+    const exe = b.addExecutable(.{ .name = "fuzz", .root_module = root });
+    const run = b.addRunArtifact(exe);
+    // What follows `--` on the command line: the format, and how long to run it
+    run.addPassthruArgs();
+    step.dependOn(&run.step);
+    assert(step.dependencies.items.len == 1);
+    const tests = b.addRunArtifact(b.addTest(.{ .name = "fuzz-test", .root_module = root }));
+    return &tests.step;
 }
 
 /// Scenario tests: the real app played by script on a screen in memory.

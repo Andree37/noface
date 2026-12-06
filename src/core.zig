@@ -73,6 +73,8 @@ pub const hyphen = @import("layout/hyphen.zig");
 // PDF documents and their pages drawn, for the PDF benchmark (tools/pdf_bench.zig).
 pub const pdf_document = @import("pdf/document.zig");
 pub const pdf_format = @import("pdf/format.zig");
+/// A PDF's title and author as the library reads them, for the fuzzer (tools/fuzz.zig).
+pub const pdf_info = @import("pdf/info.zig");
 pub const pdf_text = @import("pdf/text.zig");
 pub const pdf_render = @import("render/page.zig");
 pub const pdf_crop = @import("render/crop.zig");

@@ -601,11 +601,13 @@ const Line = struct {
     n: u32 = 0,
     next: u32 = 0, // Where the next line starts, in the paragraph's text
     ends_para: bool = false, // Set like a paragraph's last line: not spread
-    hyphen_end: bool = false, // The last word is the first part of a broken word
+    /// The last word is a broken word's first part, its hyphen this far on from the
+    /// part's start: the part's width, measured as the line was laid out.
+    hyphen_at: ?f32 = null,
 
     fn add(line: *Line, word: []const u8, w: f32, wf: *Font, sf: ?BoldStart) void {
         assert(line.n < max_words);
-        assert(!line.hyphen_end); // A broken word ends its line
+        assert(line.hyphen_at == null); // A broken word ends its line
         line.words[line.n] = word;
         line.widths[line.n] = w;
         line.fonts[line.n] = wf;
@@ -673,7 +675,7 @@ fn fill_line(
                 if (try hyphenated(l, wf, sf, word, room)) |b| {
                     line.add(word[0..b.at], b.width, wf, sf);
                     j += b.at;
-                    line.hyphen_end = b.hyphen;
+                    if (b.hyphen) line.hyphen_at = b.part_width;
                 }
             }
             break;
@@ -711,14 +713,14 @@ fn fill_line_word_end(text: []const u8, start: u32, limit: u32) u32 {
 }
 
 /// The longest first part of `word` (by its hyphenation points) that fits in `room`,
-/// with its width, the hyphen included where one is drawn.
+/// with its width, the hyphen included where one is drawn, and without it.
 fn hyphenated(
     l: *const Layout,
     wf: *Font,
     sf: ?BoldStart,
     word: []const u8,
     room: f32,
-) !?struct { at: u32, hyphen: bool, width: f32 } {
+) !?struct { at: u32, hyphen: bool, width: f32, part_width: f32 } {
     assert(room > 0);
     var found: [hyphen.breaks_max]hyphen.Break = undefined;
     const breaks = hyphen.breaks(l.hyphenator, word, &found);
@@ -728,8 +730,11 @@ fn hyphenated(
         const b = breaks[k];
         assert(b.at < word.len); // A part of the word, never all of it
         const hyphen_width = if (b.hyphen) try wf.measure("-") else 0;
-        const w = try word_width(wf, sf, word[0..b.at]) + hyphen_width;
-        if (w <= room) return .{ .at = b.at, .hyphen = b.hyphen, .width = w };
+        const part_width = try word_width(wf, sf, word[0..b.at]);
+        const w = part_width + hyphen_width;
+        if (w <= room) {
+            return .{ .at = b.at, .hyphen = b.hyphen, .width = w, .part_width = part_width };
+        }
     }
     return null;
 }
@@ -789,22 +794,21 @@ fn draw_line(
             .end = word_end,
         });
         var shrink: f32 = 0; // A small mark takes less room than was measured
-        const hyphen_after = line.hyphen_end and k + 1 == line.n;
-        var word_end_x = x; // Where the word's last letter ends, for a hyphen after it
+        // A broken word's hyphen, after its last letter: where the layout measured it,
+        // or where its small marks, drawn smaller than measured, end
+        const hyphen_at: ?f32 = if (k + 1 == line.n) line.hyphen_at else null;
+        var hyphen_x: ?f32 = if (hyphen_at) |at| x + at else null;
         if (has_reference(para.links, paras, word_start, @intCast(word.len))) {
             const in_word: InWord = .{ .text = word, .start = word_start, .bold = line.starts[k] };
             const marked = try draw_with_marks(p, l, wf, in_word, para.links, paras, x, place);
             shrink = marked.shrink;
-            word_end_x = marked.end_x;
+            if (hyphen_x != null) hyphen_x = marked.end_x;
         } else {
             try draw_word(p, wf, line.starts[k], x, place.baseline, word);
-            // Measured only for the hyphen it places: measuring every word drawn again
-            // cost a tenth of drawing a page
-            if (hyphen_after) word_end_x = x + try word_width(wf, line.starts[k], word);
         }
-        if (hyphen_after) {
-            assert(word_end_x >= x);
-            try wf.draw(p, word_end_x, place.baseline, "-");
+        if (hyphen_x) |at| {
+            assert(at >= x);
+            try wf.draw(p, at, place.baseline, "-");
         }
         x += w + place.gap - shrink;
     }

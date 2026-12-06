@@ -81,6 +81,7 @@ pub const pdf_cover = @import("render/cover.zig");
 pub const page_ink = @import("model/page_ink.zig");
 /// What a PDF was read to hold, saved beside its state, as the reader saves it.
 pub const pdf_store = @import("screens/reader/fixed_store.zig");
+pub const pdf_place = @import("screens/reader/pdf_place.zig");
 // The way a book is opened whatever its format, an EPUB's title and author as the
 // library reads them, and gray pages written as PNG, for the conformance suites
 // (tools/conformance.zig), which open public test files as the reader opens books.

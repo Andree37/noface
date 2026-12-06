@@ -23,7 +23,7 @@ pub const measure_shrink = 4;
 /// that a cover, a blank page or a full-page picture doesn't move. Five proved too few.
 pub const samples_max = 9;
 /// Lighter than this is paper, not ink: a scan's speckle and a page's faint tint.
-const ink_below = 0xe0;
+pub const ink_below = 0xe0;
 /// The most of a page a margin is taken as: two sides together under all of it, the
 /// ink between them kept, whatever a damaged page's drawing says.
 const margin_share_max = 0.45;

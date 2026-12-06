@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const line_of = @import("../../text/line.zig").of;
 const page_store = @import("page_store.zig");
 const pdf_view = @import("pdf_view.zig");
+const pdf_place = @import("pdf_place.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const paginate = @import("paginate.zig");
 const check = @import("../../base/check.zig");
@@ -37,7 +38,9 @@ const touch_zones = @import("../../input/touch.zig");
 /// The page counter in the footer's middle: its left, this far left of the middle.
 const counter_left_of_middle_px = style.space.wide;
 /// The footer: the page number and time left, repainted alone when the count arrives.
-const footer_height_px = style.space.band;
+/// The band under a page: its counter, the time left. A PDF's page is placed above it
+/// (pdf_place.zig `Area.of_screen`).
+pub const footer_height_px = style.space.band;
 const footer_baseline_above_bottom_px = style.space.wider;
 
 comptime {
@@ -563,9 +566,9 @@ pub const Session = struct {
         layout.hyphenator = s.hyphenator;
         layout.stop = s.page_end(index);
         if (s.fixed) |v| {
-            const above_footer = a.display.screen.height - footer_height_px;
+            const area = pdf_place.Area.of_screen(page.width, a.display.screen.height);
             const para = s.pages[index].para;
-            try v.draw(a, para, page, above_footer, hits, layout.marks, layout.underline);
+            try v.draw(a, para, page, area, hits, layout.marks, layout.underline);
         } else {
             _ = try text.render_page(a.body, page, s.paragraphs, s.pages[index], &layout, hits);
         }

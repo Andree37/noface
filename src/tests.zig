@@ -45,6 +45,7 @@ test {
     _ = @import("render/cover.zig");
     _ = @import("render/crop.zig");
     _ = @import("screens/reader/pdf_view.zig");
+    _ = @import("screens/reader/pdf_place.zig");
     _ = @import("render/text_draw.zig");
     _ = @import("render/letters.zig");
     _ = @import("screens/reader/page_number.zig");

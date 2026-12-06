@@ -2,8 +2,9 @@
 //! the PDFs in the repository and a sample of those it links to, each opened through
 //! noface's own code as the reader opens a book: the document opened, every page's
 //! text read (render/../pdf/format.zig `parse`, what the reader's open does), then
-//! every page measured, drawn at the device's size and its words found
-//! (render/page.zig `draw`, pdf/text.zig `words`). Its first pages are drawn again at
+//! every page measured, cropped and placed on the device's screen as the reader places
+//! it (screens/reader/pdf_place.zig), drawn and its words found (render/page.zig
+//! `draw`, pdf/text.zig `words`). Its first pages are drawn again at
 //! a fixed width and compared with CoreGraphics' drawing of them (reference.zig);
 //! one that differs much is flagged as looking wrong. What the file uses that noface
 //! doesn't draw yet (JBIG2, CCITT, JPX, Type 3 fonts, shadings, blend modes and the
@@ -22,6 +23,7 @@ const pdf = struct {
     const render = core.pdf_render;
     const crop = core.pdf_crop;
     const fit = core.pdf_fit;
+    const place = core.pdf_place;
 };
 const Document = pdf.document.Document;
 /// A PDF's dictionary and object, by the types the document's table holds them as.
@@ -166,7 +168,11 @@ pub fn child(
     report.pages = @intCast(doc.pages.len);
     var scratch = try memory.Region.reserve("scratch", .bump, core.setup.region_bytes.scratch);
     try stage(ctx, out, "parse", 0);
-    if (pdf.format.parse(alloc, &scratch, data)) |_| {} else |err| {
+    // Its pages' ink as their text lays it out, which the book's box is found from
+    var ink: []const ?core.page_ink.Shape = &.{};
+    if (pdf.format.parse(alloc, &scratch, data)) |parsed| {
+        ink = parsed.page_ink;
+    } else |err| {
         report.parse_error = @errorName(err);
     }
     const stand_in = try stand_in_face(ctx);
@@ -174,7 +180,17 @@ pub fn child(
     var raster = try pdf.render.Raster.init(alloc, core.style.screen_width, pdf.render.raster_rows);
     var pages = try memory.Region.reserve("pages", .bump, core.setup.region_bytes.pages);
     var budget: memory.Budget = .{ .name = "pdf page", .region = &pages, .limit = pages.bytes.len };
-    const view: View = .{ .doc = &doc, .budget = &budget, .fonts = &fonts, .raster = &raster };
+    var view: View = .{
+        .doc = &doc,
+        .budget = &budget,
+        .fonts = &fonts,
+        .raster = &raster,
+        .measured = try alloc.alloc(?pdf.crop.Measured, doc.pages.len),
+        .book = .{},
+    };
+    @memset(view.measured, null);
+    try stage(ctx, out, "book", 0);
+    view.book = try book_of(&view, ink);
     try draw_pages(ctx, &view, out, &report);
     try compare_pages(ctx, &view, .{ .file = file, .out = out, .program = program }, &report);
     try stage(ctx, out, "scan", 0);
@@ -224,33 +240,67 @@ fn stage(ctx: *const common.Context, out: []const u8, name: []const u8, page: u3
 }
 
 /// The document and what drawing it keeps between pages, as the reader's view keeps
-/// them (screens/reader/pdf_view.zig `View`): its fonts and raster, and a budget each
-/// page's work is made in and let go of after.
+/// them (screens/reader/pdf_view.zig `View`): its fonts and raster, a budget each
+/// page's work is made in and let go of after, each page as measured, and the book's
+/// box its pages are cropped by.
 const View = struct {
     doc: *Document,
     budget: *memory.Budget,
     fonts: *pdf.render.Fonts,
     raster: *pdf.render.Raster,
+    measured: []?pdf.crop.Measured,
+    book: pdf.crop.Book,
 };
 
-/// The reader's area for a page: the screen's width, above the footer.
-fn device_area() [2]u32 {
+/// The reader's area for a page on the device the build is laid out for
+/// (pdf_place.zig `Area`).
+fn device_area() pdf.place.Area {
     const screen = core.device.screen(core.device.target);
-    const footer: u32 = core.style.space.band;
-    assert(screen.height_px > footer);
-    assert(screen.width_px > 0);
-    return .{ screen.width_px, screen.height_px - footer };
+    const area = pdf.place.Area.of_screen(screen.width_px, screen.height_px);
+    assert(area.width == screen.width_px);
+    assert(area.height < screen.height_px);
+    return area;
+}
+
+/// The book's box, as the reader's view finds it: from `ink`, its pages' ink as their
+/// text lays it out, or, with too little text, from its sample pages measured.
+fn book_of(view: *View, ink: []const ?core.page_ink.Shape) !pdf.crop.Book {
+    assert(view.measured.len == view.doc.pages.len);
+    assert(ink.len == 0 or ink.len == view.doc.pages.len);
+    if (try pdf.place.book_from_text(view.budget, ink)) |book| return book;
+    const pages: u32 = @intCast(view.doc.pages.len);
+    const count = @min(pages, pdf.crop.samples_max);
+    for (0..count) |k| _ = measure_page(view, pdf.crop.sample_page(@intCast(k), count, pages));
+    return pdf.place.book_from_samples(view.budget, view.measured);
+}
+
+/// Page `index` as measured, once, as the reader's view measures it, in the view's
+/// budget, emptied after.
+fn measure_page(view: *View, index: u32) pdf.crop.Measured {
+    assert(index < view.measured.len);
+    if (view.measured[index]) |m| return m;
+    view.budget.reset(.keep);
+    view.doc.work = view.budget.allocator();
+    defer view.doc.work = view.doc.alloc;
+    const small = device_area().measured();
+    const work = view.budget.allocator();
+    const doc = view.doc;
+    const fonts = view.fonts;
+    const m = pdf.crop.measure(doc, work, index, small.width, small.height, fonts, view.raster);
+    view.budget.reset(.keep);
+    view.measured[index] = m;
+    return m;
 }
 
 fn draw_pages(
     ctx: *const common.Context,
-    view: *const View,
+    view: *View,
     out: []const u8,
     report: *Report,
 ) !void {
     assert(report.pages == view.doc.pages.len);
     const area = device_area();
-    const screen = try ctx.gpa.alloc(u8, area[0] * area[1]);
+    const screen = try ctx.gpa.alloc(u8, area.width * area.height);
     for (0..report.pages) |index| {
         try stage(ctx, out, "page", @intCast(index + 1));
         view.budget.reset(.keep);
@@ -258,9 +308,9 @@ fn draw_pages(
         defer view.doc.work = view.doc.alloc;
         const page: Page = .{
             .buf = screen,
-            .width = area[0],
-            .height = area[1],
-            .stride = area[0],
+            .width = area.width,
+            .height = area.height,
+            .stride = area.width,
         };
         if (draw_page(view, @intCast(index), page)) |words| {
             report.drawn += 1;
@@ -277,22 +327,29 @@ fn draw_pages(
     assert(report.drawn + report.failed == report.pages);
 }
 
-/// Page `index` measured for its margins, drawn fitted to `page` with its characters
-/// collected, and its words found: what the reader does for a page. The count of words.
-fn draw_page(view: *const View, index: u32, page: Page) !u32 {
+/// Page `index` measured for its margins, cropped by the book's box, placed on `page`
+/// and drawn within what it may draw on with its characters collected, and its words
+/// found: what the reader does for a page (pdf_view.zig `View.draw`). The count of
+/// words, 0 for a page of which nothing is shown.
+fn draw_page(view: *View, index: u32, page: Page) !u32 {
     assert(index < view.doc.pages.len);
     assert(page.holds_rows());
+    const m = measure_page(view, index);
+    view.doc.work = view.budget.allocator();
     const work = view.budget.allocator();
     const doc = view.doc;
-    const small = .{
-        @max(1, page.width / pdf.crop.measure_shrink),
-        @max(1, page.height / pdf.crop.measure_shrink),
-    };
-    _ = pdf.crop.measure(doc, work, index, small[0], small[1], view.fonts, view.raster);
-    view.budget.reset(.keep);
-    const device = pdf.fit.into(doc.pages[index], page.width, page.height);
+    const area: pdf.place.Area = .{ .width = page.width, .height = page.height };
+    const p = doc.pages[index];
+    const how = pdf.crop.shown(view.book, index, m, p, pdf.place.crop_area(area));
+    const shown = how.margins.cropped(p);
+    const device = pdf.place.placed(shown, area);
+    const held = pdf.place.clip(device, how.drawn.cropped(p), shown, area);
+    pdf.place.fill_around(page, held);
+    const h = held orelse return 0; // Nothing of it on the screen
+    const target = pdf.place.target_of(page, h, device);
     var collector: pdf.text.Collector = .{ .alloc = work };
-    try pdf.render.draw(doc, work, index, page, device, view.fonts, view.raster, &collector);
+    const into = target.page;
+    try pdf.render.draw(doc, work, index, into, target.device, view.fonts, view.raster, &collector);
     const found = try work.alloc(pdf.text.Word, words_max);
     const words = pdf.text.words(collector.list.items, found);
     assert(words <= found.len);

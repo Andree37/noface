@@ -386,7 +386,7 @@ fn compare_page(
 ) !?reference.Blocks {
     assert(index < view.doc.pages.len);
     const p = view.doc.pages[index];
-    if (p.rotate != 0) {
+    if (p.rotate != .none) {
         report.not_compared = "turned page";
         return null;
     }

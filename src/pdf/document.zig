@@ -11,6 +11,8 @@ const object = @import("object.zig");
 const filters = @import("filters.zig");
 const xref = @import("xref.zig");
 const crypt = @import("crypt.zig");
+const matrix = @import("matrix.zig");
+const Matrix = matrix.Matrix;
 const Lexer = lexer.Lexer;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -40,40 +42,103 @@ const object_stream_max = 64 << 20;
 /// The fewest bytes an object stream's number and offset pair takes: `0 0 `.
 const object_stream_pair_min = 4;
 
-/// A rectangle in the page's own units (1/72 inch): lower left, upper right.
+/// A rectangle in the page's own units (1/72 inch): its lower left corner, then its
+/// upper right. Finite, its corners in order with room between, as `Document` reads a
+/// page's and the reader's crop cuts one (`checked`), so whoever reads it needn't sort
+/// its corners or look for a NaN.
 pub const Box = struct {
     x0: f32,
     y0: f32,
     x1: f32,
     y1: f32,
 
+    /// `b`, its invariants asserted: what any box made from numbers must pass.
+    pub fn checked(b: Box) Box {
+        assert(b.x0 < b.x1);
+        assert(b.y0 < b.y1);
+        assert(std.math.isFinite(b.x1 - b.x0));
+        assert(std.math.isFinite(b.y1 - b.y0));
+        return b;
+    }
+
     pub fn width(b: Box) f32 {
-        return @abs(b.x1 - b.x0);
+        assert(b.x0 < b.x1);
+        return b.x1 - b.x0;
     }
 
     pub fn height(b: Box) f32 {
-        return @abs(b.y1 - b.y0);
+        assert(b.y0 < b.y1);
+        return b.y1 - b.y0;
     }
 };
 
 /// US Letter, the box a page without any is given, as other readers do.
 const letter: Box = .{ .x0 = 0, .y0 = 0, .x1 = 612, .y1 = 792 };
 
+/// How a page is turned to be shown, clockwise (`/Rotate`, 7.7.3.3).
+pub const Rotation = enum(u16) {
+    none = 0,
+    quarter = 90,
+    half = 180,
+    three_quarters = 270,
+
+    /// `/Rotate`'s degrees as a rotation: a multiple of 90, any other read down to one.
+    pub fn of_degrees(degrees: i64) Rotation {
+        const quarters = @mod(@divTrunc(degrees, 90), 4);
+        assert(quarters >= 0);
+        assert(quarters < 4);
+        return @fromBackingInt(@as(u16, @intCast(quarters * 90)));
+    }
+
+    /// Whether it turns the page onto its side, its width shown as its height.
+    pub fn sideways(r: Rotation) bool {
+        return switch (r) {
+            .none, .half => false,
+            .quarter, .three_quarters => true,
+        };
+    }
+
+    /// The matrix taking a box `s.width` by `s.height` in the page's units, from its
+    /// lower left corner, y up, to where the page shows it turned, from its top left, y
+    /// down: `s.scale` to a unit, moved by `s.x` and `s.y`. The one place a page's
+    /// points are turned, for its drawing and its text's ink alike.
+    pub fn shown(r: Rotation, s: Shown) Matrix {
+        assert(s.width > 0);
+        assert(s.height > 0);
+        const k = s.scale;
+        return switch (r) {
+            .none => .{ .a = k, .b = 0, .c = 0, .d = -k, .e = s.x, .f = s.y + k * s.height },
+            .quarter => .{ .a = 0, .b = k, .c = k, .d = 0, .e = s.x, .f = s.y },
+            .half => .{ .a = -k, .b = 0, .c = 0, .d = k, .e = s.x + k * s.width, .f = s.y },
+            .three_quarters => .{
+                .a = 0,
+                .b = -k,
+                .c = -k,
+                .d = 0,
+                .e = s.x + k * s.height,
+                .f = s.y + k * s.width,
+            },
+        };
+    }
+
+    /// What `shown` turns: a box's size, the scale and the move after.
+    pub const Shown = struct { scale: f32, width: f32, height: f32, x: f32 = 0, y: f32 = 0 };
+};
+
 pub const Page = struct {
     dict: Dict,
     media: Box,
     crop: Box, // What's shown: the media box when the page gives none
-    rotate: u16, // Clockwise, 0, 90, 180 or 270
+    rotate: Rotation,
     resources: Dict,
 
     /// Its width and height in its own units as it's shown, turned as `rotate` asks.
     pub fn shown_size(p: Page) [2]f32 {
-        assert(p.rotate % 90 == 0);
-        assert(p.rotate < 360);
-        const turned = p.rotate == 90 or p.rotate == 270;
         const w = p.crop.width();
         const h = p.crop.height();
-        return if (turned) .{ h, w } else .{ w, h };
+        assert(w > 0);
+        assert(h > 0);
+        return if (p.rotate.sideways()) .{ h, w } else .{ w, h };
     }
 };
 
@@ -272,6 +337,7 @@ pub const Document = struct {
         size_max: u32,
     ) Error!Decoded {
         assert(size_max > 0);
+        assert(data.len <= lexer.file_size_max);
         return doc.unfiltered_by(alloc, try doc.filter_chain(dict), data, size_max);
     }
 
@@ -435,13 +501,13 @@ pub const Document = struct {
         const media = (try doc.box(inherited.media)) orelse letter;
         const crop = (try doc.box(inherited.crop)) orelse media;
         const resources = try doc.dict_of(inherited.resources) orelse Dict{};
-        var rotate: u16 = 0;
+        var rotate: Rotation = .none;
         if (inherited.rotate) |r| {
             const v = try doc.deref(r);
-            if (v == .integer) rotate = @intCast(@mod(@divTrunc(v.integer, 90), 4) * 90);
+            if (v == .integer) rotate = .of_degrees(v.integer);
         }
-        assert(rotate % 90 == 0);
-        assert(rotate < 360);
+        assert(media.width() >= 1);
+        assert(crop.width() > 0);
         return .{
             .dict = d,
             .media = media,
@@ -451,24 +517,27 @@ pub const Document = struct {
         };
     }
 
+    /// The box `o` gives, its corners in order; null for none, for one past what 32 bits
+    /// hold (taken as none given), or for one less than a unit across or down (nothing
+    /// to show).
     fn box(doc: *Document, o: ?Object) Error!?Box {
+        assert(doc.cache.len == doc.table.entries.len);
         const v = try doc.deref(o orelse return null);
         if (v != .array or v.array.len != 4) return null;
         var n: [4]f32 = undefined;
         for (v.array, &n) |item, *out| {
             const x = (try doc.deref(item)).number() orelse return null;
             out.* = @floatCast(x);
+            if (!std.math.isFinite(out.*)) return null;
         }
-        const b: Box = .{
-            .x0 = @min(n[0], n[2]),
-            .y0 = @min(n[1], n[3]),
-            .x1 = @max(n[0], n[2]),
-            .y1 = @max(n[1], n[3]),
-        };
-        if (b.width() < 1 or b.height() < 1) return null; // Nothing to show: none given
-        assert(b.x1 >= b.x0);
-        assert(b.y1 >= b.y0);
-        return b;
+        const x0 = @min(n[0], n[2]);
+        const y0 = @min(n[1], n[3]);
+        const x1 = @max(n[0], n[2]);
+        const y1 = @max(n[1], n[3]);
+        // Its sides finite and a unit at least, NaN failing too
+        if (!(x1 - x0 >= 1 and x1 - x0 <= std.math.floatMax(f32))) return null;
+        if (!(y1 - y0 >= 1 and y1 - y0 <= std.math.floatMax(f32))) return null;
+        return Box.checked(.{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 });
     }
 };
 
@@ -646,12 +715,34 @@ test "pages come in order, each with what it inherits" {
     var doc = try Document.open(alloc, pdf, "");
     try std.testing.expectEqual(@as(usize, 3), doc.pages.len);
     try std.testing.expectEqual(@as(f32, 600), doc.pages[0].media.width());
-    try std.testing.expectEqual(@as(u16, 90), doc.pages[0].rotate);
+    try std.testing.expectEqual(Rotation.quarter, doc.pages[0].rotate);
     try std.testing.expectEqual(@as(f32, 290), doc.pages[1].crop.width());
     try std.testing.expect(doc.pages[1].resources.get("X") != null);
-    try std.testing.expectEqual(@as(u16, 270), doc.pages[2].rotate);
+    try std.testing.expectEqual(Rotation.three_quarters, doc.pages[2].rotate);
     try std.testing.expectEqual(@as(f32, 200), doc.pages[2].crop.height());
     try std.testing.expect((try doc.value(.{ .num = 99, .gen = 0 })) == .null);
+}
+
+test "a box past what 32 bits hold is taken as none given, so every box is finite" {
+    // Once read as an infinite box, or one infinitely wide, whose fit was a NaN
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var bodies = three_pages;
+    const huge = "1000000000000000000000000000000000000000"; // 10 to the 39th
+    // 3 times 10 to the 38th: an f32, twice which isn't
+    const wide = "300000000000000000000000000000000000000";
+    bodies[2] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " ++ huge ++ " " ++ huge ++ "] >>";
+    bodies[4] = "<< /Type /Page /Parent 4 0 R /CropBox [-" ++ wide ++ " 0 " ++ wide ++ " 1] >>";
+    const doc = try Document.open(alloc, try test_pdf(alloc, &bodies), "");
+    // Past an f32: taken as none given, it's US Letter
+    try std.testing.expectEqual(letter.width(), doc.pages[0].media.width());
+    for (doc.pages) |p| {
+        try std.testing.expect(std.math.isFinite(p.crop.width()));
+        try std.testing.expect(std.math.isFinite(p.shown_size()[0]));
+    }
+    // Its crop box as wide as two f32s: the media box shown
+    try std.testing.expectEqual(doc.pages[1].media.width(), doc.pages[1].crop.width());
 }
 
 test "a page tree of many nodes is read whole; one that loops back is refused" {

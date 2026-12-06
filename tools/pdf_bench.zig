@@ -462,9 +462,9 @@ fn place_column(
 ) void {
     assert(index < results.pages);
     assert(results.column.left.len == results.pages);
-    if (p.rotate != 0) return;
+    if (p.rotate != .none) return;
     const side = results.book.sides[index % 2];
-    const x0 = @min(p.crop.x0, p.crop.x1);
+    const x0 = p.crop.x0;
     const w = p.crop.width();
     const left = device.apply(x0 + side.left * w, 0)[0];
     const right = device.apply(x0 + (1 - side.right) * w, 0)[0];

@@ -13,8 +13,8 @@ pub fn size(p: pdf_document.Page, width: u32, height: u32) struct { w: u32, h: u
     const shown_w, const shown_h = p.shown_size();
     const w_px: f32 = @floatFromInt(width);
     const h_px: f32 = @floatFromInt(height);
-    // A page of no size, or a NaN, takes the whole area
-    if (!(shown_w > 0 and shown_h > 0)) return .{ .w = width, .h = height };
+    assert(shown_w > 0); // As every page's box is
+    assert(shown_h > 0);
     const s = @min(w_px / shown_w, h_px / shown_h);
     const w: u32 = @intFromFloat(std.math.clamp(@round(shown_w * s), 1, w_px));
     const h: u32 = @intFromFloat(std.math.clamp(@round(shown_h * s), 1, h_px));
@@ -36,12 +36,7 @@ pub fn into(p: pdf_document.Page, width: u32, height: u32) Matrix {
     const s = @min(w_px / shown_w, h_px / shown_h);
     const ox = (w_px - shown_w * s) / 2;
     const oy = (h_px - shown_h * s) / 2;
-    const turn: Matrix = switch (p.rotate) {
-        90 => .{ .a = 0, .b = s, .c = s, .d = 0, .e = ox, .f = oy },
-        180 => .{ .a = -s, .b = 0, .c = 0, .d = s, .e = ox + s * w, .f = oy },
-        270 => .{ .a = 0, .b = -s, .c = -s, .d = 0, .e = ox + s * h, .f = oy + s * w },
-        else => .{ .a = s, .b = 0, .c = 0, .d = -s, .e = ox, .f = oy + s * h },
-    };
+    const turn = p.rotate.shown(.{ .scale = s, .width = w, .height = h, .x = ox, .y = oy });
     const to_origin: Matrix = .{ .e = -p.crop.x0, .f = -p.crop.y0 };
     return to_origin.then(turn);
 }
@@ -52,7 +47,7 @@ test "a page is fitted whole and centred, turned as it asks" {
         .dict = .{},
         .media = box,
         .crop = box,
-        .rotate = 0,
+        .rotate = .none,
         .resources = .{},
     };
     const m = into(upright, 100, 100);
@@ -61,7 +56,7 @@ test "a page is fitted whole and centred, turned as it asks" {
     try std.testing.expectApproxEqAbs(@as(f32, 25), top_left[0], 0.01);
     try std.testing.expectApproxEqAbs(@as(f32, 0), top_left[1], 0.01);
     var turned = upright;
-    turned.rotate = 90;
+    turned.rotate = .quarter;
     const t = into(turned, 200, 100);
     // Turned: 200 wide, 100 high, filling the area; the page's bottom-left at the top-left
     const corner = t.apply(0, 0);

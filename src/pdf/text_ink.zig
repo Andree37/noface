@@ -23,11 +23,10 @@ pub fn shape(
     page: document.Page,
     chars: []const text.Char,
 ) error{OutOfMemory}!?page_ink.Shape {
-    assert(page.rotate % 90 == 0);
     assert(chars.len <= std.math.maxInt(u32));
     const size = page.shown_size();
-    // A page of no size, or a NaN: nothing to place letters on
-    if (!(size[0] > 0 and size[1] > 0)) return null;
+    assert(size[0] > 0); // As every page's box has room
+    assert(size[1] > 0);
     const grid: Grid = .{
         .page = page,
         .size = size,
@@ -167,21 +166,17 @@ fn cells_of(grid: Grid, c: text.Char) ?Cells {
 }
 
 /// Point (`x`, `y`) of page `page`, shown `size` points, as shares of it across and
-/// down as shown, turned as the page asks (as render/fit.zig turns it).
-// Assertions: arithmetic on the file's own numbers, which may be anything.
+/// down as shown, turned as the page asks, as render/fit.zig turns it.
+// Assertions: arithmetic on the file's own numbers; the page's box checked as it's read.
 fn shown(page: document.Page, size: [2]f32, x: f32, y: f32) [2]f32 {
-    const x0 = @min(page.crop.x0, page.crop.x1);
-    const y0 = @min(page.crop.y0, page.crop.y1);
-    const right = x - x0; // From the crop box's left, its bottom
-    const up = y - y0;
-    const across = page.crop.width();
-    const high = page.crop.height();
-    const at: [2]f32 = switch (page.rotate) {
-        90 => .{ up, right },
-        180 => .{ across - right, up },
-        270 => .{ high - up, across - right },
-        else => .{ right, high - up },
-    };
+    const right = x - page.crop.x0; // From the crop box's left, its bottom
+    const up = y - page.crop.y0;
+    const turn = page.rotate.shown(.{
+        .scale = 1,
+        .width = page.crop.width(),
+        .height = page.crop.height(),
+    });
+    const at = turn.apply(right, up);
     return .{ at[0] / size[0], at[1] / size[1] };
 }
 
@@ -191,7 +186,7 @@ test "a page's text lays out its ink: a running head apart, the column past a nu
         .dict = .{},
         .media = box,
         .crop = box,
-        .rotate = 0,
+        .rotate = .none,
         .resources = .{},
     };
     var chars: std.ArrayList(text.Char) = .empty;
@@ -216,7 +211,7 @@ test "a page's text lays out its ink: a running head apart, the column past a nu
     try std.testing.expectApproxEqAbs(@as(f32, 0.8), s.column[1], 0.005);
     // The page turned a quarter: its text's top is at the shown page's right
     var turned = page;
-    turned.rotate = 90;
+    turned.rotate = .quarter;
     const t = (try shape(arena.allocator(), turned, chars.items)).?;
     try std.testing.expect(t.middle.x1 > 0.9);
     try std.testing.expect(t.head == null);

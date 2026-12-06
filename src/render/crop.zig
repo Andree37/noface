@@ -55,22 +55,23 @@ pub const Margins = struct {
         assert(m.bottom + m.top < 1);
         // Each side as the page lies: its left, bottom, right, top
         const lies: [4]f32 = switch (p.rotate) {
-            90 => .{ m.top, m.left, m.bottom, m.right },
-            180 => .{ m.right, m.top, m.left, m.bottom },
-            270 => .{ m.bottom, m.right, m.top, m.left },
-            else => .{ m.left, m.bottom, m.right, m.top },
+            .none => .{ m.left, m.bottom, m.right, m.top },
+            .quarter => .{ m.top, m.left, m.bottom, m.right },
+            .half => .{ m.right, m.top, m.left, m.bottom },
+            .three_quarters => .{ m.bottom, m.right, m.top, m.left },
         };
-        const x0 = @min(p.crop.x0, p.crop.x1);
-        const y0 = @min(p.crop.y0, p.crop.y1);
+        const x0 = p.crop.x0;
+        const y0 = p.crop.y0;
         const w = p.crop.width();
         const h = p.crop.height();
         var cut = p;
-        cut.crop = .{
+        // Under a half each side, so the cut box keeps a tenth of the page at least
+        cut.crop = .checked(.{
             .x0 = x0 + lies[0] * w,
             .y0 = y0 + lies[1] * h,
             .x1 = x0 + w - lies[2] * w,
             .y1 = y0 + h - lies[3] * h,
-        };
+        });
         return cut;
     }
 };
@@ -262,8 +263,8 @@ fn widened(m: Margins, size: [2]f32, area: Area) Margins {
     assert(area.height > 0);
     const w = (1 - m.left - m.right) * size[0];
     const h = (1 - m.top - m.bottom) * size[1];
-    // A page of no size, or a NaN: as it is
-    if (!(w > 0 and h > 0)) return m;
+    assert(w > 0); // A page's box has room, and the margins leave some of it
+    assert(h > 0);
     const scale = @min(area.width / w, area.height / h);
     const across = spread(m.left, m.right, (area.width / scale - w) / size[0]);
     const down = spread(m.top, m.bottom, (area.height / scale - h) / size[1]);
@@ -288,7 +289,8 @@ fn slack_of(box: Margins, size: [2]f32, area: Area) [2]f32 {
     assert(area.width > 0);
     const w = (1 - box.left - box.right) * size[0];
     const h = (1 - box.top - box.bottom) * size[1];
-    if (!(w > 0 and h > 0)) return .{ 0, 0 }; // A page of no size, or a NaN
+    assert(w > 0); // A page's box has room, and the margins leave some of it
+    assert(h > 0);
     const scale = @min(area.width / w, area.height / h); // Pixels a point
     return .{ area.side / (scale * size[0]), area.side / (scale * size[1]) };
 }
@@ -426,7 +428,7 @@ test "a page's margins are what its ink leaves bare, as shares of its box" {
 /// A page 100 points square.
 fn square() pdf_document.Page {
     const box: pdf_document.Box = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 100 };
-    return .{ .dict = .{}, .media = box, .crop = box, .rotate = 0, .resources = .{} };
+    return .{ .dict = .{}, .media = box, .crop = box, .rotate = .none, .resources = .{} };
 }
 
 /// Page ink with its middle `middle`, its column the middle's width.

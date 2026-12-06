@@ -108,6 +108,20 @@ pub const Document = struct {
         data: []const u8,
         password: []const u8,
     ) OpenError!Document {
+        var doc = try open_objects(alloc, data, password);
+        assert(doc.pages.len == 0);
+        doc.pages = try doc.list_pages();
+        assert(doc.pages.len > 0);
+        return doc;
+    }
+
+    /// `open` but for its pages, which aren't listed: its objects alone, as what the
+    /// document says of itself needs.
+    pub fn open_objects(
+        alloc: std.mem.Allocator,
+        data: []const u8,
+        password: []const u8,
+    ) OpenError!Document {
         if (data.len > lexer.file_size_max) return error.Malformed;
         if (!sniff(data)) return error.Malformed;
         const window = try alloc.create(filters.Window);
@@ -124,7 +138,6 @@ pub const Document = struct {
             .window = window,
         };
         if (table.trailer.get("Encrypt")) |e| try doc.unlock(e, password);
-        doc.pages = try doc.list_pages();
         assert(doc.cache.len == table.entries.len);
         return doc;
     }

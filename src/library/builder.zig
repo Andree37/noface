@@ -667,8 +667,11 @@ fn unread_about(format: catalog.Format, cover: catalog.CoverState) About {
 fn read_pdf(b: *Build, data: []const u8, cover_path: [:0]const u8) About {
     assert(data.len > 0);
     const cover = cover_state(cover_path, b.places.cover);
-    const about = pdf_info.about(b.scratch.allocator(), data) orelse
-        return unread_about(.pdf, cover);
+    const text_bytes_max = index.text_bytes_max;
+    // No room for it, or not read as one: listed by its file name all the same
+    const read = pdf_info.about(b.scratch.allocator(), data, text_bytes_max) catch null;
+    const about = read orelse return unread_about(.pdf, cover);
+    assert(about.title.len <= text_bytes_max); // As `about` cuts it
     return .{
         .title = about.title,
         .author = about.author,

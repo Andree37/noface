@@ -182,7 +182,7 @@ fn read_deflated(alloc: std.mem.Allocator, e: *const Entry) ![]u8 {
     assert(e.size <= size_max);
     const out = try alloc.alloc(u8, e.size);
     errdefer alloc.free(out);
-    try inflate.exact(e.data, out);
+    try inflate.exact(alloc, e.data, out);
     return out;
 }
 
@@ -202,6 +202,33 @@ test "stored and deflated files come out whole" {
     try std.testing.expect(std.mem.startsWith(u8, text, "hello hello"));
     try std.testing.expectEqual(@as(usize, 35 * 3), text.len);
     try std.testing.expect(find(list, "nothing") == null);
+}
+
+/// An archive as Go's archive/zip writes one: each deflated file ends with an empty
+/// final block after its last byte, its sizes after its data, and one file deflated from
+/// nothing at all. Three files: the mimetype stored, "hello " 1000 times, and nothing.
+const go_written = @embedFile("testdata/go_written.zip");
+
+test "an archive written by Go's archive/zip is read whole" {
+    const alloc = std.testing.allocator;
+    const list = try entries(alloc, go_written);
+    defer alloc.free(list);
+    try std.testing.expectEqual(@as(usize, 3), list.len);
+    const mime = try read(alloc, &find(list, "mimetype").?);
+    try std.testing.expectEqualStrings("application/epub+zip", mime);
+    const text_entry = find(list, "OEBPS/a.txt").?;
+    try std.testing.expect(deflated(&text_entry));
+    const text = try read(alloc, &text_entry);
+    defer alloc.free(text);
+    try std.testing.expectEqual(@as(usize, 6000), text.len);
+    for (0..text.len / 6) |index| {
+        try std.testing.expectEqualStrings("hello ", text[index * 6 ..][0..6]);
+    }
+    const empty_entry = find(list, "OEBPS/empty.css").?;
+    try std.testing.expect(deflated(&empty_entry));
+    const empty = try read(alloc, &empty_entry);
+    defer alloc.free(empty);
+    try std.testing.expectEqual(@as(usize, 0), empty.len);
 }
 
 test "random and broken archives are refused, never crash" {

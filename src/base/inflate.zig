@@ -5,16 +5,20 @@ const std = @import("std");
 const assert = std.debug.assert;
 const flate = std.compress.flate;
 
-pub const Error = error{Corrupt};
+pub const Error = error{ Corrupt, OutOfMemory };
 
 /// Inflates `compressed`, raw deflate, into `out`, which it must fill exactly. The
-/// output holds every byte the inflater looks back into, so it needs no window of its
-/// own: nothing on the stack, whatever the size.
-pub fn exact(compressed: []const u8, out: []u8) Error!void {
+/// inflater gets a window of its own from `work`, handed back before this returns:
+/// without one it writes straight into `out`, and then can't read the block headers
+/// that may follow the last byte (an empty final block, as Go's compress/flate and
+/// zlib's flushes end a stream with), which need room to be read into.
+pub fn exact(work: std.mem.Allocator, compressed: []const u8, out: []u8) Error!void {
     assert(compressed.len <= std.math.maxInt(u32));
     assert(out.len <= std.math.maxInt(u32));
+    const window = try work.alloc(u8, flate.max_window_len);
+    defer work.free(window);
     var input: std.Io.Reader = .fixed(compressed);
-    var inflater: flate.Decompress = .init(&input, .raw, &.{});
+    var inflater: flate.Decompress = .init(&input, .raw, window);
     var writer: std.Io.Writer = .fixed(out);
     // More than `out` holds fails the write; fewer is counted short
     const inflated_size = inflater.reader.streamRemaining(&writer) catch return error.Corrupt;
@@ -22,44 +26,125 @@ pub fn exact(compressed: []const u8, out: []u8) Error!void {
     assert(writer.end == out.len);
 }
 
-/// `data` as deflate's stored blocks: its bytes as they are, after a block header.
-fn test_stored(comptime data: []const u8) [data.len + 5]u8 {
+/// `data` as deflate's stored blocks: its bytes as they are, after a block header, the
+/// block the last unless `more` follow.
+fn test_stored(comptime data: []const u8, comptime more: bool) [data.len + 5]u8 {
     const length: u16 = data.len;
     const bytes: [2]u8 = @bitCast(std.mem.nativeToLittle(u16, length));
-    return .{ 1, bytes[0], bytes[1], ~bytes[0], ~bytes[1] } ++ data.*;
+    const final: u8 = if (more) 0 else 1;
+    return .{ final, bytes[0], bytes[1], ~bytes[0], ~bytes[1] } ++ data.*;
 }
 
+/// What zlib's sync and full flushes write: an empty stored block, not the last, which
+/// brings the stream to a byte's edge.
+const test_flush_marker = test_stored("", true);
+/// What Go's compress/flate ends every stream with: an empty stored block, the last.
+const test_final_stored = test_stored("", false);
+/// An empty fixed-code block, the last: its header's three bits and the end-of-block
+/// code's seven, zeros, as zlib's finish writes it after a flush.
+const test_final_fixed = [_]u8{ 0x03, 0x00 };
+
 test "deflate data inflates only to exactly its size" {
-    const stored = test_stored("abcdef");
+    const alloc = std.testing.allocator;
+    const stored = test_stored("abcdef", false);
     var out: [8]u8 = undefined;
-    try exact(&stored, out[0..6]);
+    try exact(alloc, &stored, out[0..6]);
     try std.testing.expectEqualStrings("abcdef", out[0..6]);
     // More than the size given, or fewer, is corrupt: never the start of it kept
-    try std.testing.expectError(error.Corrupt, exact(&stored, out[0..3]));
-    try std.testing.expectError(error.Corrupt, exact(&stored, out[0..7]));
-    try std.testing.expectError(error.Corrupt, exact("not deflate", out[0..6]));
+    try std.testing.expectError(error.Corrupt, exact(alloc, &stored, out[0..3]));
+    try std.testing.expectError(error.Corrupt, exact(alloc, &stored, out[0..7]));
+    try std.testing.expectError(error.Corrupt, exact(alloc, "not deflate", out[0..6]));
+    // The window comes from the caller: none to be had is said so, not taken as damage
+    var failing: std.testing.FailingAllocator = .init(alloc, .{ .fail_index = 0 });
+    try std.testing.expectError(error.OutOfMemory, exact(failing.allocator(), &stored, out[0..6]));
+}
+
+test "a stream ending in an empty block after its last byte inflates whole" {
+    const alloc = std.testing.allocator;
+    var out: [6]u8 = undefined;
+    // Go's: the data's blocks, then an empty stored one to end
+    const go = test_stored("abcdef", true) ++ test_final_stored;
+    try exact(alloc, &go, &out);
+    try std.testing.expectEqualStrings("abcdef", &out);
+    // A sync flush by zlib, then its finish with nothing more: an empty fixed block
+    const sync = test_stored("abcdef", true) ++ test_flush_marker ++ test_final_fixed;
+    try exact(alloc, &sync, &out);
+    try std.testing.expectEqualStrings("abcdef", &out);
+    // An empty file deflated, as Go writes one: a single empty final block
+    try exact(alloc, &test_final_stored, out[0..0]);
+    try exact(alloc, &test_final_fixed, out[0..0]);
+    // Still exact: a byte more asked for than the blocks hold is corrupt
+    try std.testing.expectError(error.Corrupt, exact(alloc, &go, out[0..5]));
+    try std.testing.expectError(error.Corrupt, exact(alloc, &test_final_fixed, out[0..1]));
+}
+
+/// `text` deflated by the standard library's compressor, `finish`ed as the last block
+/// unless `flushed`, when its blocks are brought to a byte's edge and the stream left
+/// open for more. Freed by the caller.
+fn test_deflated(alloc: std.mem.Allocator, text: []const u8, flushed: bool) ![]u8 {
+    assert(text.len > 0);
+    // The compressor asks for room to write into from the start
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, text.len);
+    errdefer compressed.deinit();
+    const window = try alloc.alloc(u8, flate.max_window_len);
+    defer alloc.free(window);
+    var compress: flate.Compress = try .init(&compressed.writer, window, .raw, .default);
+    try compress.writer.writeAll(text);
+    if (flushed) try compress.writer.flush() else try compress.finish();
+    // Never empty: even a flush leaves the blocks it wrote
+    assert(compressed.written().len > 0);
+    return compressed.toOwnedSlice();
+}
+
+/// Text that repeats with a change every few thousand bytes, so most of it deflates to
+/// copies back over what came out before.
+fn test_text(text: []u8) void {
+    const phrase = "the quick brown fox ";
+    for (text, 0..) |*byte, index| {
+        byte.* = phrase[index % phrase.len] ^ @as(u8, @intCast(index / 4000));
+    }
 }
 
 test "compressed data that looks back over its own output inflates whole" {
     const alloc = std.testing.allocator;
     var text: [20_000]u8 = undefined;
-    const phrase = "the quick brown fox ";
-    for (&text, 0..) |*byte, index| {
-        byte.* = phrase[index % phrase.len] ^ @as(u8, @intCast(index / 4000));
-    }
-    // The compressor asks for room to write into from the start
-    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, text.len);
-    defer compressed.deinit();
-    const window = try alloc.alloc(u8, flate.max_window_len);
-    defer alloc.free(window);
-    var compress: flate.Compress = try .init(&compressed.writer, window, .raw, .default);
-    try compress.writer.writeAll(&text);
-    try compress.finish();
-    // Repeats, so most of it is copies back over what came out before
-    try std.testing.expect(compressed.written().len * 10 < text.len);
+    test_text(&text);
+    const compressed = try test_deflated(alloc, &text, false);
+    defer alloc.free(compressed);
+    try std.testing.expect(compressed.len * 10 < text.len);
     const out = try alloc.alloc(u8, text.len);
     defer alloc.free(out);
-    try exact(compressed.written(), out);
+    try exact(alloc, compressed, out);
     try std.testing.expectEqualSlices(u8, &text, out);
-    try std.testing.expectError(error.Corrupt, exact(compressed.written(), out[0 .. text.len - 1]));
+    try std.testing.expectError(error.Corrupt, exact(alloc, compressed, out[0 .. text.len - 1]));
+}
+
+test "flushed streams inflate whole, however they end" {
+    const alloc = std.testing.allocator;
+    // Longer than the window, so the end's copies reach back past what one window holds
+    var text: [3 * flate.history_len]u8 = undefined;
+    test_text(&text);
+    const half = text.len / 2;
+    const first = try test_deflated(alloc, text[0..half], true);
+    defer alloc.free(first);
+    // A full flush: what follows starts afresh, never looking back past the marker
+    const rest = try test_deflated(alloc, text[half..], false);
+    defer alloc.free(rest);
+    const full = try std.mem.concat(alloc, u8, &.{ first, &test_flush_marker, rest });
+    defer alloc.free(full);
+    const out = try alloc.alloc(u8, text.len);
+    defer alloc.free(out);
+    try exact(alloc, full, out);
+    try std.testing.expectEqualSlices(u8, &text, out);
+    // A sync flush after all of it, then a finish with nothing more to write
+    const whole = try test_deflated(alloc, &text, true);
+    defer alloc.free(whole);
+    const ends = [_][]const u8{ &test_final_fixed, &test_final_stored };
+    for (ends) |end| {
+        const sync = try std.mem.concat(alloc, u8, &.{ whole, &test_flush_marker, end });
+        defer alloc.free(sync);
+        @memset(out, 0);
+        try exact(alloc, sync, out);
+        try std.testing.expectEqualSlices(u8, &text, out);
+    }
 }

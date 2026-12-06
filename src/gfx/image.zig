@@ -381,9 +381,10 @@ fn log_shrunk(scale: Scale, whole: Size) void {
 fn inflated(alloc: std.mem.Allocator, bytes: []const u8, size: u32) Error![]u8 {
     assert(bytes.len <= std.math.maxInt(u32));
     const out = try alloc.alloc(u8, size);
-    inflate.exact(bytes, out) catch {
-        alloc.free(out);
-        return error.Undecodable;
+    errdefer alloc.free(out);
+    inflate.exact(alloc, bytes, out) catch |err| switch (err) {
+        error.Corrupt => return error.Undecodable,
+        error.OutOfMemory => return error.OutOfMemory,
     };
     assert(out.len == size);
     return out;

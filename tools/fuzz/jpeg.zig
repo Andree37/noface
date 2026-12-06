@@ -8,6 +8,7 @@ const core = @import("core");
 const common = @import("common.zig");
 const mutate = @import("mutate.zig");
 const pictures = @import("pictures.zig");
+const regressions = @import("jpeg_regressions.zig");
 const Allocator = std.mem.Allocator;
 
 /// A JPEG's tables and frame are in its first few hundred bytes: half the damage goes
@@ -59,7 +60,8 @@ pub const Format = struct {
         return mutate.damaged(alloc, random, source, head_bytes);
     }
 
-    /// `input` decoded straight, or through the picture layer, as chosen from its bytes.
+    /// `input` decoded straight, then through the picture layer, at a scale and sizes
+    /// chosen from its bytes.
     pub fn check(f: *Format, input: []const u8) void {
         assert(input.len <= std.math.maxInt(u32));
         f.memory.begin();
@@ -67,19 +69,18 @@ pub const Format = struct {
         var prng = common.input_random(input);
         const random = prng.random();
         const gpa = f.memory.gpa();
-        if (random.uintLessThan(u8, 4) == 0) {
-            const outcome = pictures.through_image(gpa, random, input) catch |err| {
-                std.debug.panic("fuzz jpeg: {t}", .{err});
-            };
-            return f.tally.note(outcome);
-        }
         f.tally.note(decoded(gpa, random, input));
+        _ = pictures.through_image(gpa, random, input) catch |err| {
+            std.debug.panic("fuzz jpeg: {t}", .{err});
+        };
         assert(f.memory.decoders.live == 0); // The picture layer's memory given back
     }
 };
 
 pub fn fuzz(run: *const common.Run) common.Error!void {
-    _ = try common.fuzz_format(Format, run, &.{});
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    _ = try common.fuzz_format(Format, run, try regressions.all(arena.allocator()));
 }
 
 pub fn replay(input: []const u8) common.Error!void {
@@ -95,10 +96,7 @@ fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, scale: core.
 fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
     const scale = random.enumValue(core.cover.Scale);
     const own = core.jpeg.frame_size(input);
-    const size: core.rows.Size = if (own != null and random.boolean()) .{
-        .width = @intCast(core.rows.divide_up(own.?.width, scale.divisor())),
-        .height = @intCast(core.rows.divide_up(own.?.height, scale.divisor())),
-    } else pictures.any_size(random);
+    const size = pictures.own_or_any(random, own, scale);
     assert(size.width > 0);
     const pixels = pictures.decoded_at(gpa, decode, input, scale, size) orelse return .refused;
     gpa.free(pixels);
@@ -201,8 +199,11 @@ test "a picture cut into its segments and joined again in order is itself" {
     }
 }
 
-test "a short run of damaged JPEGs: none crashes, hangs or leaks" {
-    const tally = try common.fuzz_format(Format, &test_run, &.{});
+test "a short run of damaged JPEGs and every regression: none crashes, hangs or leaks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const kept = try regressions.all(arena.allocator());
+    const tally = try common.fuzz_format(Format, &test_run, kept);
     try std.testing.expect(tally.counts.get(.read) > 0);
     try std.testing.expect(tally.counts.get(.refused) > 0);
 }

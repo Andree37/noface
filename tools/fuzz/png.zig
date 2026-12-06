@@ -76,8 +76,8 @@ pub const Format = struct {
         }
     }
 
-    /// `input` decoded straight and against its data written plainly, or through the
-    /// picture layer, as chosen from its bytes.
+    /// `input` decoded straight and against its data written plainly, then through the
+    /// picture layer, at sizes chosen from its bytes.
     pub fn check(f: *Format, input: []const u8) void {
         assert(input.len <= std.math.maxInt(u32));
         f.memory.begin();
@@ -85,16 +85,13 @@ pub const Format = struct {
         var prng = common.input_random(input);
         const random = prng.random();
         const gpa = f.memory.gpa();
-        if (random.uintLessThan(u8, 4) == 0) {
-            const outcome = pictures.through_image(gpa, random, input) catch |err| {
-                std.debug.panic("fuzz png: {t}", .{err});
-            };
-            return f.tally.note(outcome);
-        }
         const outcome = decoded(gpa, random, input) catch |err| {
             std.debug.panic("fuzz png: {t}", .{err});
         };
         f.tally.note(outcome);
+        _ = pictures.through_image(gpa, random, input) catch |err| {
+            std.debug.panic("fuzz png: {t}", .{err});
+        };
     }
 };
 
@@ -116,7 +113,7 @@ fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, scale: core.
 /// data written plainly, when that data is a whole zlib stream.
 fn decoded(gpa: Allocator, random: std.Random, input: []const u8) !common.Outcome {
     const own = core.png.header_size(input);
-    const size = if (own != null and random.boolean()) own.? else pictures.any_size(random);
+    const size = pictures.own_or_any(random, own, .whole);
     const pixels = pictures.decoded_at(gpa, decode, input, .whole, size);
     defer if (pixels) |got| gpa.free(got);
     // A picture decoded has the size its header gives, read the same way

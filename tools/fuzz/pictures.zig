@@ -25,6 +25,27 @@ pub fn any_size(random: std.Random) core.rows.Size {
     return size;
 }
 
+/// The most pixels a picture is decoded to at its own size: past it, a size at random
+/// instead, as a small file can say it's of hundreds of megapixels.
+const own_pixels_max = side_max * side_max;
+
+/// The picture's own size at `scale`, half the time, when it says one no larger than
+/// `own_pixels_max`; else a size at random.
+pub fn own_or_any(
+    random: std.Random,
+    own: ?core.rows.Size,
+    scale: core.cover.Scale,
+) core.rows.Size {
+    const whole = own orelse return any_size(random);
+    const size = core.rows.Size{
+        .width = @intCast(core.rows.divide_up(whole.width, scale.divisor())),
+        .height = @intCast(core.rows.divide_up(whole.height, scale.divisor())),
+    };
+    assert(size.width > 0);
+    const small = @as(u64, size.width) * size.height <= own_pixels_max;
+    return if (small and random.boolean()) size else any_size(random);
+}
+
 /// A decoder's rows, the way each format's is called.
 pub const Decode = *const fn (
     work: std.mem.Allocator,

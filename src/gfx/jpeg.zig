@@ -1374,6 +1374,15 @@ fn next_restart(decoder: *Decoder, last: bool) Error!void {
     assert(decoder.reader.stop == .none);
 }
 
+/// After a row of blocks or MCUs: a scan whose data ran out is turned down there, not
+/// once every row after has been decoded from zeros, which a small file declaring a
+/// picture of hundreds of megapixels would take seconds to.
+fn check_row(decoder: *Decoder) Error!void {
+    check_made_up(&decoder.reader);
+    if (decoder.reader.cut_short) return error.BadJpeg;
+    assert(decoder.reader.made_up_bits <= decoder.reader.code_bits);
+}
+
 /// One component on its own, block by block in raster order.
 fn decode_scan_single(decoder: *Decoder) Error!void {
     const index = decoder.scan.order[0];
@@ -1389,6 +1398,7 @@ fn decode_scan_single(decoder: *Decoder) Error!void {
             try decode_block_at(decoder, index, @intCast(block_x), @intCast(block_y));
             try next_restart(decoder, block_y + 1 == blocks_y and block_x + 1 == blocks_x);
         }
+        try check_row(decoder);
         switch (decoder.plan.mode) {
             .streaming => {
                 component.rows_done = @as(u32, @intCast(block_y + 1)) * side;
@@ -1419,6 +1429,7 @@ fn decode_scan_interleaved(decoder: *Decoder) Error!void {
             const last = mcu_y + 1 == decoder.mcu_rows and mcu_x + 1 == decoder.mcu_columns;
             try next_restart(decoder, last);
         }
+        try check_row(decoder);
         switch (decoder.plan.mode) {
             .streaming => stream_band(decoder, @intCast(mcu_y)),
             .planes, .progressive => {},

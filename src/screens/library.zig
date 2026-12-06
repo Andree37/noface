@@ -323,9 +323,14 @@ const Near = struct {
 /// Covers given back meanwhile can ask more: those pages are then drawn as they're
 /// turned to, so the work for one page shown is bounded however the pool fares.
 const near_steps_max = 2 * page_cache.either_side * (page_covers_max + 1) + 1 + saving_steps_max;
-const saving_steps_max = pages_kept * page_covers_max;
-/// The most covers a page shows: its grid's and the first page's hero's.
-const page_covers_max = library.page_books_max + covers_ui.hero_per_page;
+/// A step for each cover of the pages kept drawn: as many as the library puts off when
+/// they can't be made for now, so none is asked twice within them.
+const saving_steps_max = books.covers_asked_max;
+const page_covers_max = books.page_covers_max;
+
+comptime {
+    assert(books.covers_asked_max == pages_kept * page_covers_max);
+}
 
 /// How a page turned to was made ready: copied from one drawn ahead, or drawn then.
 const Made = enum { copy, draw };

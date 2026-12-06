@@ -243,7 +243,13 @@ fn text_of(alloc: std.mem.Allocator, t: *xml.Tokenizer, tag: *const xml.Tag) ![]
 }
 
 fn read_package(alloc: std.mem.Allocator, files: []const zip.Entry) !Package {
-    const container = try read_file(alloc, files, "META-INF/container.xml");
+    // A zip without one is no EPUB at all, where one whose package is missing or
+    // damaged is an EPUB damaged: the library lists the second by its name
+    const container = read_file(alloc, files, "META-INF/container.xml") catch |err|
+        switch (err) {
+            error.MissingFile => return error.NoContainer,
+            else => |other| return other,
+        };
     var path: ?[]const u8 = null;
     var t = xml.Tokenizer{ .data = container };
     while (t.next()) |tok| {

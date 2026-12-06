@@ -21,12 +21,14 @@ const state = @import("../sys/state.zig");
 const platform = @import("../platform.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const hidden = @import("../model/hidden.zig");
+const overrides = @import("../model/series_override.zig");
 const files = @import("../library/files.zig");
 const index = @import("../library/index.zig");
 const builder = @import("../library/builder.zig");
 const view = @import("../library/view.zig");
 const library_ui = @import("../ui/library.zig");
 const covers = @import("../ui/covers.zig");
+const page_cache = @import("../layout/page_cache.zig");
 const Fonts = @import("../ui/fonts.zig").Fonts;
 const style = @import("../ui/style.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
@@ -148,6 +150,49 @@ pub const Look = struct {
     }
 };
 
+/// The most covers a library page shows: its grid's and the first page's hero's.
+pub const page_covers_max = library_ui.page_books_max + covers.hero_per_page;
+
+/// The most covers the library screen asks to have made while one page is shown: those
+/// of every page it keeps drawn, the one shown and those either side
+/// (screens/library.zig `prepare_near`), each asked by a step of its own.
+pub const covers_asked_max = page_cache.slots * page_covers_max;
+
+/// The books whose cover couldn't be made for now (`builder.Made.later`: no memory, a
+/// full drive), by id, the latest over the oldest: not tried again while they're here,
+/// so a cover that won't make isn't tried at every step, each a picture decoded or a
+/// PDF's page drawn. As many as the library screen asks for while one page is shown
+/// (`covers_asked_max`), so those of every page it keeps drawn fit at once, none pushed
+/// out to be tried again before the rest are. An id names another book once the
+/// library is read again: emptied then (`clear`).
+const CoversLater = struct {
+    ids: [covers_asked_max]?u32 = @splat(null),
+    next: u32 = 0,
+
+    /// Notes that book `id`'s cover couldn't be made for now.
+    fn note(later: *CoversLater, id: u32) void {
+        assert(later.next < later.ids.len);
+        assert(!later.has(id));
+        later.ids[later.next] = id;
+        later.next = (later.next + 1) % @as(u32, later.ids.len);
+    }
+
+    /// Whether book `id`'s cover couldn't be made for now, lately.
+    fn has(later: *const CoversLater, id: u32) bool {
+        assert(later.next < later.ids.len);
+        for (later.ids) |noted| {
+            if (noted == id) return true;
+        }
+        return false;
+    }
+
+    /// None noted, as the library is read again: its ids are that reading's.
+    fn clear(later: *CoversLater) void {
+        later.* = .{};
+        assert(later.next == 0);
+    }
+};
+
 /// A library's index open, its arrangement, and its books read back: one block of the
 /// library's region.
 const State = struct {
@@ -172,30 +217,8 @@ const State = struct {
     search_slots: [search_sheet.max_rows]index.Slot = @splat(.{}),
     search_entries: [search_sheet.max_rows]catalog.Entry = undefined,
     search_filled: u32 = 0,
-    /// The books whose cover couldn't be made for now (`builder.Made.later`: no memory,
-    /// a full drive), by id, the latest over the oldest: not tried again while they're
-    /// here, so a page whose cover won't make doesn't try it at every step. As many as a
-    /// page's books and the hero, so a page never tries one twice in a row; one turned
-    /// back to later is tried again.
-    covers_later: [library_ui.page_books_max + 1]?u32 = @splat(null),
-    covers_later_next: u32 = 0,
-
-    /// Notes that book `id`'s cover couldn't be made for now (`covers_later`).
-    fn cover_later(s: *State, id: u32) void {
-        assert(s.covers_later_next < s.covers_later.len);
-        assert(!s.tried_later(id));
-        s.covers_later[s.covers_later_next] = id;
-        s.covers_later_next = (s.covers_later_next + 1) % @as(u32, s.covers_later.len);
-    }
-
-    /// Whether book `id`'s cover couldn't be made for now, lately (`covers_later`).
-    fn tried_later(s: *const State, id: u32) bool {
-        assert(s.covers_later_next < s.covers_later.len);
-        for (s.covers_later) |later| {
-            if (later == id) return true;
-        }
-        return false;
-    }
+    /// The books whose cover couldn't be made for now (`CoversLater`).
+    covers_later: CoversLater = .{},
 
     fn dir(s: *const State) []const u8 {
         assert(s.dir_len > 0);
@@ -494,7 +517,7 @@ pub const Library = struct {
         for (l.page_ids(ix, page_index, &ids)) |id| {
             const e = ix.entry(id);
             // Made above, each before any is prepared, or to be tried again later
-            if (e.cover == .unmade) assert(s.tried_later(id));
+            if (e.cover == .unmade) assert(s.covers_later.has(id));
             if (pool.prepare_grid(fonts, .of(&e))) return true;
         }
         assert(!l.covers_unmade(page_view));
@@ -563,7 +586,7 @@ pub const Library = struct {
     fn to_make(l: *const Library, ix: *const index.Index, id: u32) bool {
         assert(id < ix.header.records());
         const unmade = ix.record(id).flags.cover == .unmade;
-        return unmade and !l.state.tried_later(id);
+        return unmade and !l.state.covers_later.has(id);
     }
 
     /// Makes book `id`'s cover, which isn't yet, and writes its record as it came out:
@@ -584,7 +607,7 @@ pub const Library = struct {
         const scratch = l.sources.scratch;
         const made = builder.make_cover(scratch, e.path, cover_path, cover_size, formats.kind);
         const cover: catalog.CoverState = switch (made) {
-            .later => return l.state.cover_later(id),
+            .later => return l.state.covers_later.note(id),
             .saved => .saved,
             .none => .none,
             .failed => .failed,
@@ -595,7 +618,7 @@ pub const Library = struct {
         r.flags.cover = cover;
         ix.write_record(id, &r) catch |err| {
             log("library: a cover's record not written ({s})\n", .{@errorName(err)});
-            return l.state.cover_later(id);
+            return l.state.covers_later.note(id);
         };
         l.read_again(ix, id, read_back);
     }
@@ -795,6 +818,8 @@ pub fn load(sources: Sources) !Library {
 fn open_index(sources: Sources, s: *State) void {
     assert(s.ix == null);
     assert(sources.scratch.live == 0);
+    // The ids put off were the last reading's: a book there may be another one now
+    s.covers_later.clear();
     const scratch = sources.scratch;
     scratch.restart(); // Its report this load's own
     // What the load took, said before it's let go of
@@ -1260,6 +1285,12 @@ test "an EPUB whose cover can't be saved for now stays to be made, put off, then
     try std.testing.expect(!test_make_cover(&library, 0));
     try std.testing.expectEqual(catalog.CoverState.unmade, test_cover_state(&library, "Book 0"));
     try std.testing.expect(!file.exists(cover));
+    // Read again: the ids put off were that reading's, so it's tried again, once
+    library.reload(null);
+    test_arrange(&library, .listed, .title, .all, "");
+    try std.testing.expect(test_covers_unmade(&library, 0));
+    try std.testing.expect(test_make_cover(&library, 0));
+    try std.testing.expect(!test_covers_unmade(&library, 0));
     library.deinit();
     // The drive has room again: the next library made, with no build, makes it
     try std.testing.expect(std.c.rmdir(tmp) == 0);
@@ -1339,6 +1370,43 @@ test "a PDF is listed by its own title or its file's name, its cover made as it'
     try std.testing.expectEqual(catalog.CoverState.saved, test_cover_state(&library, plain_title));
 }
 
+test "a build keeps each cover as made while its file is the same, but one removed since" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 1, 1 << 10);
+    defer test_folder_remove(root);
+    var t: TestLibrary = undefined;
+    try t.init(root);
+    defer t.deinit();
+    const locked = try test_write_book(root, "Locked.pdf", @embedFile("../testdata/locked.pdf"));
+    // The locked one's series set by hand: the book is read again for its own
+    var line_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const line = try overrides.format_line(&line_buffer, locked, .{ .name = "Saga", .index = 1 });
+    var series_buffer: [file.own_path_bytes_max]u8 = undefined;
+    try test_write(try overrides.file_path(&series_buffer, t.sources.state_dir), line);
+    var cover_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const cover = try test_cover_path(&t, &cover_buffer, root, "Book 0.epub");
+    {
+        var library = try load(t.sources);
+        defer library.deinit();
+        test_arrange(&library, .listed, .title, .all, "");
+        try std.testing.expect(test_make_cover(&library, 0));
+        try std.testing.expect(test_make_cover(&library, 0));
+        const failed = test_cover_state(&library, "Locked");
+        try std.testing.expectEqual(catalog.CoverState.failed, failed);
+        try std.testing.expectEqual(catalog.CoverState.saved, test_cover_state(&library, "Book 0"));
+    }
+    // The saved picture removed behind noface's back, and a build (a book more)
+    try std.testing.expect(!os.failed(calls.unlink(cover)));
+    try test_add_epub(root, "Book 1");
+    var library = try load(t.sources);
+    defer library.deinit();
+    // Never tried again after every build, though read again for its own series
+    try std.testing.expectEqual(catalog.CoverState.failed, test_cover_state(&library, "Locked"));
+    try std.testing.expectEqualStrings("Saga", test_book_titled(&library, "Locked").series.?.name);
+    // Made again as it's next shown, not shown as saved from a file that's gone
+    try std.testing.expectEqual(catalog.CoverState.unmade, test_cover_state(&library, "Book 0"));
+}
+
 /// How many books `library` lists, the hero among them.
 fn test_listed(library: *Library) u32 {
     return library.count() + @intFromBool(library.hero() != null);
@@ -1366,12 +1434,89 @@ test "a book the walk finds that can't be read whole is listed by its name, neve
     var junk_path: [file.own_path_bytes_max]u8 = undefined;
     const junk = try std.fmt.bufPrintSentinel(&junk_path, "{s}/documents/Junk.epub", .{root}, 0);
     try test_write(junk, "not a book");
+    // A zip without an EPUB's container: no EPUB, left out too
+    const alloc = std.testing.allocator;
+    const zip_only = try test_epub(alloc, "Zip", 1 << 10, null);
+    defer alloc.free(zip_only);
+    test_mangle(zip_only, "container.xml", "containex.xml");
+    _ = try test_write_book(root, "Zip.epub", zip_only);
+    // An EPUB whose package lists nothing to read: damaged, listed by its name
+    const spineless = try test_epub(alloc, "Own Title", 1 << 10, null);
+    defer alloc.free(spineless);
+    test_mangle(spineless, "<itemref", "<itemrex");
+    _ = try test_write_book(root, "Spineless.epub", spineless);
     var library = try load(t.sources);
     defer library.deinit();
     test_arrange(&library, .listed, .title, .all, "");
-    try std.testing.expectEqual(@as(u32, 1), test_listed(&library));
+    try std.testing.expectEqual(@as(u32, 2), test_listed(&library));
     const torn = test_book_titled(&library, "Torn");
-    try std.testing.expectEqual(catalog.Origin{ .walked = .pdf }, torn.origin);
+    try std.testing.expectEqual(catalog.Origin{ .walked = .by_name }, torn.origin);
+    const by_name = test_book_titled(&library, "Spineless");
+    try std.testing.expectEqual(catalog.Origin{ .walked = .by_name }, by_name.origin);
+}
+
+/// Writes `data` as the book `name` in the test library at `root`'s documents: its
+/// path, in `test_book_path`.
+fn test_write_book(root: []const u8, name: []const u8, data: []const u8) ![:0]const u8 {
+    assert(name.len > 0);
+    const format = "{s}/documents/{s}";
+    const path = try std.fmt.bufPrintSentinel(&test_book_path, format, .{ root, name }, 0);
+    try test_write(path, data);
+    return path;
+}
+
+/// The path of the book `test_write_book` wrote last.
+var test_book_path: [file.own_path_bytes_max]u8 = undefined;
+
+/// Every `from` in `bytes` made `to`, the same length: a test book damaged in place.
+fn test_mangle(bytes: []u8, from: []const u8, to: []const u8) void {
+    assert(from.len == to.len);
+    assert(std.mem.indexOf(u8, bytes, from) != null); // Something to damage
+    var at: usize = 0; // usize: a place in a test's bytes
+    while (std.mem.indexOfPos(u8, bytes, at, from)) |found| {
+        @memcpy(bytes[found..][0..to.len], to);
+        at = found + to.len;
+    }
+}
+
+/// `path`'s change time set to a fixed one, whenever it was written: a file written
+/// again reads as unchanged by its size and time.
+fn test_touch(path: [:0]const u8) !void {
+    var out: [64]u8 = undefined;
+    const argv = [_:null]?[*:0]const u8{ "/usr/bin/touch", "-t", "202001010000", path };
+    _ = process.run(&argv, &out) orelse return error.CantTouch;
+}
+
+test "a book listed by its name is read again at the next build, till it reads whole" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 0, 1 << 10);
+    defer test_folder_remove(root);
+    var t: TestLibrary = undefined;
+    try t.init(root);
+    defer t.deinit();
+    const alloc = std.testing.allocator;
+    const whole = try test_epub(alloc, "Own Title", 1 << 10, null);
+    defer alloc.free(whole);
+    const damaged = try alloc.dupe(u8, whole);
+    defer alloc.free(damaged);
+    test_mangle(damaged, "<itemref", "<itemrex");
+    const path = try test_write_book(root, "Mended.epub", damaged);
+    try test_touch(path);
+    {
+        var library = try load(t.sources);
+        defer library.deinit();
+        const named = test_book_titled(&library, "Mended");
+        try std.testing.expectEqual(catalog.Origin{ .walked = .by_name }, named.origin);
+    }
+    // Mended in place, its size and time as they were: only a book listed by its name
+    // is read again, as the next build happens (a book more)
+    try test_write(path, whole);
+    try test_touch(path);
+    try test_add_epub(root, "Book 1");
+    var library = try load(t.sources);
+    defer library.deinit();
+    const read = test_book_titled(&library, "Own Title");
+    try std.testing.expectEqual(catalog.Origin{ .walked = .epub }, read.origin);
 }
 
 /// An EPUB titled `title` with a small cover added to the test library at `root`.

@@ -37,9 +37,11 @@ pub const Origin = union(enum) {
     walked: Format,
 };
 
-/// What a book noface's walk found is, by its bytes (formats.zig `kind`): an EPUB, a
-/// PDF, or a file it couldn't read to say (too large to map), listed by its name.
-pub const Format = enum { epub, pdf, unread };
+/// What a book noface's walk found is, by its bytes (formats.zig `kind`), read whole: an
+/// EPUB, or a PDF. Or one listed by its file's name alone (`by_name`), not read whole:
+/// too large to map or to read in the build's memory, or damaged; the library's next
+/// build reads it again (library/builder.zig `LastBuild.known_if`), till it reads whole.
+pub const Format = enum { epub, pdf, by_name };
 
 /// What noface has of a book's cover picture. A book of the device's catalog has the
 /// device's own (`saved`) or none; one noface's walk found has its picture made by

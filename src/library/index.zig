@@ -90,7 +90,7 @@ pub const Record = extern struct {
         device,
         epub,
         pdf,
-        unread,
+        by_name,
 
         pub fn of(book_origin: catalog.Origin) Found {
             const found: Found = switch (book_origin) {
@@ -98,7 +98,7 @@ pub const Record = extern struct {
                 .walked => |walked_as| switch (walked_as) {
                     .epub => .epub,
                     .pdf => .pdf,
-                    .unread => .unread,
+                    .by_name => .by_name,
                 },
             };
             assert((found == .device) == (book_origin == .device));
@@ -110,7 +110,7 @@ pub const Record = extern struct {
                 .device => .device,
                 .epub => .{ .walked = .epub },
                 .pdf => .{ .walked = .pdf },
-                .unread => .{ .walked = .unread },
+                .by_name => .{ .walked = .by_name },
             };
             assert((found == .device) == (book_origin == .device));
             return book_origin;
@@ -191,7 +191,10 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// in one state (`catalog.CoverState`), a PDF's made as it's first shown as an EPUB's
 /// is, and what noface's walk found by its bytes (`Record.Found`), its flags a packed
 /// byte; every book read again once, a cover saved before kept. 14: every file starts
-/// with the head every saved file does, its version in it, where a magic named it.
+/// with the head every saved file does, its version in it, where a magic named it; and
+/// a book the walk listed by its name alone is kept so (`catalog.Format.by_name`), read
+/// again at the next build, where 13 kept it as read. 13 and 14 never shipped (0.5.0
+/// wrote 12), so the second change is folded into 14, not a version of its own.
 pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 14 };
 
 /// The print of what the test "an index is written as its version's recorded print"

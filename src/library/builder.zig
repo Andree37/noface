@@ -571,16 +571,16 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     // The last build's record of it: what the book says of itself, if its file is as it
     // was, and how far the reader is, whatever: kept, so a place that can't be read as
     // it's merged leaves the book as it was, never shown unread
-    var known: ?About = null;
+    var known: ?Known = null;
     var reading: catalog.Progress = .none;
     if (b.last) |*last| {
         if (last.find(path)) |id| {
-            known = last.about_if(id, facts);
+            known = last.known_if(id, facts, b.places.cover);
             reading = last.reading(id).progress;
         }
     }
     var title_buffer: [files.path_bytes_max]u8 = undefined;
-    const about = known orelse read_walked(b, path, cover_path, &title_buffer) orelse return;
+    const about = walked_about(b, path, cover_path, known, &title_buffer) orelse return;
     // Added when its file was put here: its change time, none before 1970
     const added: u64 = @intCast(@max(facts.modified_s, 0));
     const e = walked_entry(path, &about, cover_path, reading, added);
@@ -608,6 +608,39 @@ const About = struct {
     format: catalog.Format,
     cover: catalog.CoverState,
 };
+
+/// What the last build kept of a book whose file is as it was then
+/// (`LastBuild.known_if`).
+const Known = struct {
+    about: About,
+    /// Its texts are what the book says of itself, read whole: it wasn't listed by its
+    /// name alone (`catalog.Format.by_name`), and its series isn't one set by hand over
+    /// its own, which the record no longer has.
+    whole: bool,
+};
+
+/// What the walked book at `path` says of itself: as the last build read it, when its
+/// file is as it was and that was read whole (`known`); else read again, its cover as
+/// the last build left it when its file is the same. Null as `read_walked` says.
+fn walked_about(
+    b: *Build,
+    path: [:0]const u8,
+    cover_path: [:0]const u8,
+    known: ?Known,
+    title_buffer: *[files.path_bytes_max]u8,
+) ?About {
+    assert(path.len > 0);
+    assert(cover_path.len > 0);
+    const kept = known orelse return read_walked(b, path, cover_path, title_buffer);
+    if (kept.whole) return kept.about;
+    // Its file as it was, unreadable now: listed as the last build listed it
+    var about = read_walked(b, path, cover_path, title_buffer) orelse return kept.about;
+    // Its file as it was, so its cover as made or found unmakeable, never tried again
+    // after every build; but for a book read whole only now, which finds it afresh
+    const first_whole = kept.about.format == .by_name and about.format != .by_name;
+    if (!first_whole) about.cover = kept.about.cover;
+    return about;
+}
 
 /// What the book at `path` says of itself, read by what its bytes say it is, its title
 /// and series from its file's name (`catalog.file_name`, its title into `title_buffer`)
@@ -641,8 +674,9 @@ fn read_own(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
             return null;
         },
         error.EmptyFile => return null, // No bytes: no book of any format
-        // Too large to map: listed by its name, and opening it says why it won't
-        error.MmapFailed => return unread_about(.unread, .none),
+        // Too large to map now: listed by its name, read again at the next build, and
+        // opening it says why it won't. Never mapped: no cover to make
+        error.MmapFailed => return by_name_about(.none),
     };
     defer file.unmap(data);
     const kind = b.places.kind_of(data) orelse return null; // Its bytes say it's no book
@@ -654,23 +688,27 @@ fn read_own(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
     };
 }
 
-/// A book listed by its name alone: of `file_format`, nothing read of it.
-fn unread_about(format: catalog.Format, cover: catalog.CoverState) About {
-    if (format == .unread) assert(cover == .none); // Never mapped: no cover to make
-    return .{ .title = "", .author = "", .series = null, .format = format, .cover = cover };
+/// A book listed by its name alone, nothing read of it (`catalog.Format.by_name`).
+fn by_name_about(cover: catalog.CoverState) About {
+    assert(cover != .failed); // Found unmakeable only once it's been tried
+    return .{ .title = "", .author = "", .series = null, .format = .by_name, .cover = cover };
 }
 
 /// A PDF's title and author, from its own information; its cover, its first page, is
 /// drawn as the library first shows it (`make_cover`), as an EPUB's picture is made.
-/// One locked, damaged past reading, or too large to read in the build's memory is
-/// listed by its file name, its cover found as it's first shown.
+/// One locked is listed by its file name till it's opened; one damaged past reading,
+/// or too large to read in the build's memory, by its name alone, read again at the
+/// next build. Either way its cover is found as it's first shown.
 fn read_pdf(b: *Build, data: []const u8, cover_path: [:0]const u8) About {
     assert(data.len > 0);
     const cover = cover_state(cover_path, b.places.cover);
     const text_bytes_max = index.text_bytes_max;
-    // No room for it, or not read as one: listed by its file name all the same
-    const read = pdf_info.about(b.scratch.allocator(), data, text_bytes_max) catch null;
-    const about = read orelse return unread_about(.pdf, cover);
+    const read = pdf_info.about(b.scratch.allocator(), data, text_bytes_max) catch |err|
+        switch (err) {
+            error.OutOfMemory => null, // No room to read it: by its name, this time
+        };
+    // Damaged past reading, or no room: listed by its name all the same
+    const about = read orelse return by_name_about(cover);
     assert(about.title.len <= text_bytes_max); // As `about` cuts it
     return .{
         .title = about.title,
@@ -684,14 +722,23 @@ fn read_pdf(b: *Build, data: []const u8, cover_path: [:0]const u8) About {
 /// What an EPUB says of itself, read from the book without its cover's picture: a
 /// cover not yet saved at the library's size is made as the library first shows it
 /// (`make_cover`), so a build of thousands never decodes thousands of pictures. Null for
-/// a zip that isn't an EPUB; one too large to read in the build's memory is listed by
-/// its file name, its cover found as it's first shown.
+/// a zip that isn't an EPUB; one damaged, or too large to read in the build's memory,
+/// is listed by its name alone, read again at the next build, its cover found as it's
+/// first shown.
 fn read_epub(b: *Build, data: []const u8, cover_path: [:0]const u8) ?About {
     assert(data.len > 0);
     assert(b.scratch.region.?.kind == .bump);
     const about = epub.info(b.scratch.allocator(), data, false) catch |err| switch (err) {
-        error.OutOfMemory => return unread_about(.epub, cover_state(cover_path, b.places.cover)),
-        else => return null, // Its bytes say it's no EPUB
+        // A zip that's no EPUB: no container naming a package, or none noface reads
+        error.NotZip, error.NoContainer, error.NoPackage => return null,
+        // An EPUB damaged, or too large to read here: listed, never dropped
+        error.OutOfMemory,
+        error.Truncated,
+        error.Corrupt,
+        error.Unsupported,
+        error.MissingFile,
+        error.NoSpine,
+        => return by_name_about(cover_state(cover_path, b.places.cover)),
     };
     assert(about.cover == null); // Not read: made later, if it's a picture at all
     return .{
@@ -871,22 +918,27 @@ const LastBuild = struct {
         return null;
     }
 
-    /// What record `id` read of its book, if the file is as it was then, and its series
-    /// is the book's own, not one set by hand: its cover as made since, if it was.
-    fn about_if(read: *const LastBuild, id: u32, facts: calls.Facts) ?About {
+    /// What record `id` kept of its book, if the file is as it was then: its cover as
+    /// made since, if it was, and still there as made at `size`.
+    fn known_if(read: *const LastBuild, id: u32, facts: calls.Facts, size: CoverSize) ?Known {
         assert(id < read.ix.header.count);
         const r = read.ix.record(id);
         if (r.flags.origin == .device) return null; // Not walked to then
         if (r.file_size != facts.size or r.file_modified != facts.modified_s) return null;
-        if (r.flags.series_by_hand) return null;
         const e = read.ix.entry(id);
-        assert(e.origin == .walked);
+        const format = e.origin.walked; // Walked to, as its record says
+        // A picture removed behind noface's back, or saved at another size, is made
+        // again as the library first shows it, never a missing file shown or mapped
+        const cover = if (e.cover == .saved) cover_state(e.thumbnail.?, size) else e.cover;
         return .{
-            .title = e.title,
-            .author = e.author,
-            .series = e.series,
-            .format = e.origin.walked,
-            .cover = e.cover,
+            .about = .{
+                .title = e.title,
+                .author = e.author,
+                .series = e.series,
+                .format = format,
+                .cover = cover,
+            },
+            .whole = format != .by_name and !r.flags.series_by_hand,
         };
     }
 

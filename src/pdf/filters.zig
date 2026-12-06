@@ -86,8 +86,8 @@ pub fn decode(
     const out = switch (filter) {
         .flate => try predicted(alloc, try inflate(alloc, data, size_max, window), params),
         .lzw => try predicted(alloc, try lzw(alloc, data, params, size_max), params),
-        .ascii_hex => try ascii_hex(alloc, data),
-        .ascii85 => try ascii85(alloc, data),
+        .ascii_hex => try ascii_hex(alloc, data, size_max),
+        .ascii85 => try ascii85(alloc, data, size_max),
         .run_length => try run_length(alloc, data, size_max),
         .crypt => try alloc.dupe(u8, data), // Undone by the document's handler already
         .dct, .jpx, .ccitt, .jbig2 => unreachable, // Asserted above
@@ -108,21 +108,18 @@ fn inflate(
     assert(window.len == flate.max_window_len);
     var in: std.Io.Reader = .fixed(data);
     var d: flate.Decompress = .init(&in, .zlib, window);
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    errdefer out.deinit();
-    const chunk = 64 * 1024;
-    // Each turn adds up to a chunk, or ends: the bound is the most that may come out
-    for (0..size_max / chunk + 2) |_| {
-        _ = d.reader.stream(&out.writer, .limited(chunk)) catch |err| switch (err) {
-            error.EndOfStream => break,
-            error.ReadFailed => break, // Damaged past here: what came out stands
-            error.WriteFailed => return error.OutOfMemory,
-        };
-        if (out.written().len > size_max) return error.TooLarge;
-    }
-    const bytes = try out.toOwnedSlice();
-    assert(bytes.len <= size_max);
-    return bytes;
+    var out: std.ArrayList(u8) = .empty;
+    // Read to its end, however its blocks come: one byte past the most is too much
+    assert(size_max < std.math.maxInt(u32));
+    d.reader.appendRemaining(alloc, &out, .limited(size_max + 1)) catch |err| {
+        switch (err) {
+            error.ReadFailed => {}, // Damaged past here: what came out stands
+            error.StreamTooLong => return error.TooLarge,
+            error.OutOfMemory => return error.OutOfMemory,
+        }
+    };
+    assert(out.items.len <= size_max);
+    return out.items;
 }
 
 /// Rows undone through their predictor: PNG's, each row's own, or TIFF's for 8-bit
@@ -203,9 +200,11 @@ fn paeth(a: u8, b: u8, c: u8) u8 {
     return c;
 }
 
-/// Pairs of hex digits up to `>`, white space skipped, an odd last digit followed by 0.
-fn ascii_hex(alloc: std.mem.Allocator, data: []const u8) Error![]u8 {
+/// Pairs of hex digits up to `>`, white space skipped, an odd last digit followed by 0:
+/// half the data at most, so refused before it's read when that's past `size_max`.
+fn ascii_hex(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
     assert(data.len <= std.math.maxInt(u32));
+    if (data.len / 2 + 1 > size_max) return error.TooLarge;
     var out: std.ArrayList(u8) = try .initCapacity(alloc, data.len / 2 + 1);
     var high: ?u8 = null;
     for (data) |c| {
@@ -222,12 +221,15 @@ fn ascii_hex(alloc: std.mem.Allocator, data: []const u8) Error![]u8 {
     return out.items;
 }
 
-/// Base-85 groups of five characters into four bytes, `z` four zeros, up to `~>`.
-fn ascii85(alloc: std.mem.Allocator, data: []const u8) Error![]u8 {
-    var out: std.ArrayList(u8) = try .initCapacity(alloc, data.len / 5 * 4 + 4);
+/// Base-85 groups of five characters into four bytes, `z` four zeros, up to `~>`: as
+/// a `z` makes four bytes of one, its output is checked against `size_max` as it grows.
+fn ascii85(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
+    assert(size_max > 0);
+    var out: std.ArrayList(u8) = .empty;
     var group: [5]u8 = undefined;
     var n: u32 = 0;
     for (data) |c| {
+        if (out.items.len > size_max) return error.TooLarge;
         if (c == '~') break;
         if (is_space(c)) continue;
         if (c == 'z' and n == 0) {
@@ -249,6 +251,7 @@ fn ascii85(alloc: std.mem.Allocator, data: []const u8) Error![]u8 {
         @memset(group[n..], 84); // Padded with the highest digit, as the spec says
         try out.appendSlice(alloc, word85(group, n)[0 .. n - 1]);
     }
+    if (out.items.len > size_max) return error.TooLarge;
     return out.items;
 }
 
@@ -430,6 +433,42 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 2, 3, 4 }, out);
     const small = decode(alloc, compressed.written(), .flate, .{}, 4, inflating);
     try std.testing.expectError(error.TooLarge, small);
+}
+
+test "Flate's stored blocks are read to the end, however many there are" {
+    // Two hundred stored blocks of a hundred bytes: once, the bytes were read a block a
+    // turn for a count of turns made for 64 KB each, and 900 of the 20000 came out
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const blocks = 200;
+    const block_len = 100;
+    var z: std.ArrayList(u8) = .empty;
+    try z.appendSlice(alloc, &.{ 0x78, 0x01 }); // zlib's header: deflate, no dictionary
+    for (0..blocks) |i| {
+        const final: u8 = if (i == blocks - 1) 1 else 0;
+        // A stored block's header: its length, then the length's complement
+        try z.appendSlice(alloc, &.{ final, block_len, 0, 0xff - block_len, 0xff });
+        try z.appendNTimes(alloc, 'x', block_len);
+    }
+    const xs = try alloc.alloc(u8, blocks * block_len);
+    @memset(xs, 'x');
+    var adler: [4]u8 = undefined;
+    std.mem.writeInt(u32, &adler, std.hash.Adler32.hash(xs), .big);
+    try z.appendSlice(alloc, &adler);
+    const w = try alloc.create(Window);
+    const out = try decode(alloc, z.items, .flate, .{}, 1 << 20, w);
+    try std.testing.expectEqualSlices(u8, xs, out);
+    try std.testing.expectError(error.TooLarge, decode(alloc, z.items, .flate, .{}, 19999, w));
+}
+
+test "a run of ASCII85's z past the most is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const w = try alloc.create(Window);
+    try std.testing.expectError(error.TooLarge, decode(alloc, "zzzz~>", .ascii85, .{}, 15, w));
+    try std.testing.expectEqual(16, (try decode(alloc, "zzzz~>", .ascii85, .{}, 16, w)).len);
 }
 
 test "the ASCII filters and run length undo their encodings" {

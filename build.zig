@@ -158,8 +158,9 @@ pub fn build(b: *std.Build) void {
     const check = build_checks(b);
     const tools = build_tools(b, target);
     tools.dependOn(build_pdf_bench(b, target));
-    // Opt-in, never a gate: it downloads the suites and runs for minutes
-    build_conformance(b);
+    // Its run is opt-in (it downloads the suites and runs for minutes); its build and its
+    // own tests are a gate, so a change to the code it reads can't break it unseen
+    const conformance = build_conformance(b);
     const host_tools = build_host_tools(b, &host);
     build_package(b, &host);
     const scenarios = build_scenarios(b, target);
@@ -168,7 +169,10 @@ pub fn build(b: *std.Build) void {
     const layouts = build_layouts(b);
     // The computer's tools built whole too: their tests alone compile only what they reach,
     // so a broken `main` would first show at a release's `zig build package`
-    const gates = .{ b.getInstallStep(), check, tools, host_tools, scenarios, tests, layouts };
+    const gates = .{
+        b.getInstallStep(), check, tools,   host_tools,
+        scenarios,          tests, layouts, conformance,
+    };
     build_gates(b, &gates);
 }
 
@@ -661,10 +665,11 @@ fn build_pdf_bench(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.S
 /// suites (the W3C's EPUB tests, pdf.js's PDFs, PngSuite) against noface's own code on
 /// this computer, given the face text is drawn in, and reports what passes
 /// (docs/DEVELOPING.md). Built with the app's own safety checks, so a broken file shows
-/// as a crash with its place, not as wrong output. Not one of the gates: it downloads
-/// the suites (`fetch`) and runs for minutes (`run`); `zig build conformance-test` runs
-/// the tool's own unit tests.
-fn build_conformance(b: *std.Build) void {
+/// as a crash with its place, not as wrong output. Running it is never a gate: it
+/// downloads the suites (`fetch`) and runs for minutes (`run`). What it returns is: the
+/// tool compiled whole and its own unit tests run (`zig build conformance-test`), as
+/// the suites' code is noface's own and a change to it must not break the tool unseen.
+fn build_conformance(b: *std.Build) *std.Build.Step {
     const step = b.step("conformance", "Run the EPUB, PDF and PNG conformance suites (opt-in)");
     // Debug keeps every frame of a crash's trace, where ReleaseSafe's inlining folds
     // them: slower, for reading where one crash happened
@@ -700,6 +705,12 @@ fn build_conformance(b: *std.Build) void {
     const tests = b.step("conformance-test", "Run the conformance tool's own unit tests");
     tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module })).step);
     assert(step.dependencies.items.len == 1);
+    // The gate: built, not run, and its tests
+    const gate = b.step("conformance-build", "Build the conformance tool and run its tests");
+    gate.dependOn(&exe.step);
+    gate.dependOn(tests);
+    assert(gate.dependencies.items.len == 2);
+    return gate;
 }
 
 /// Scenario tests: the real app played by script on a screen in memory.

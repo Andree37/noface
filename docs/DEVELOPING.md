@@ -33,7 +33,8 @@ Needs [Zig](https://ziglang.org) 0.17.
   committed. Its exit status is the answer: read that, not what scrolls past.
 - `zig build conformance -- fetch`, then `-- run`: public EPUB, PDF and PNG test
   suites run against noface's code on a Mac, opt-in and not a gate (see
-  [Conformance suites](#conformance-suites)).
+  [Conformance suites](#conformance-suites)); the tool's build and its own unit tests
+  are gates.
 - `zig build clean`: empties the build cache (`.zig-cache`). Zig keeps every version
   it has built and never removes one, so it grows by gigabytes as the code changes;
   everything is rebuilt as it's next needed.
@@ -662,7 +663,8 @@ frame, to read where one crash happened, by running that file alone:
 only links to `fetch` downloads, `--timeout-scale <n>` multiplies the time limits, and
 `--cache <dir>` puts it all elsewhere. The test files and the report stay in the
 cache, never in the repository. `zig build conformance-test` runs the tool's own unit
-tests.
+tests. The gates build the tool and run those tests (never the suites), so a change to
+the code the suites read can't break the tool unseen.
 
 ## Where common changes go
 

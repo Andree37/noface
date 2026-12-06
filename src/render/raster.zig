@@ -13,9 +13,10 @@
 //! buffer of the whole page would: the pixels are the same. Most shapes (a letter, a
 //! line of a table, a word's underline) fit in one band.
 //!
-//! A page's shapes add at most `page_edges_max` edges between them: past it, the rest
-//! of its shapes are passed over, so a page of millions of dashes is drawn in bounded
-//! time and memory.
+//! A page's shapes make at most `page_work_max` pieces of work between them (an edge,
+//! a step along a dash pattern): past it, the rest of its shapes are passed over. One
+//! shape holds at most `shape_edges_max` edges: past it, that shape is. So a page of
+//! millions of dashes, or of millions of shapes, is drawn in bounded time and memory.
 //!
 //! Only the rows and columns edges reached are read: a glyph costs its own size, not
 //! the page's width. Within them only the chunks of cells an edge added to are read:
@@ -59,19 +60,24 @@ const row_past: u32 = 2;
 /// 255th, so a product's own rounding can't carry it to a step.
 pub const coverage_least: f32 = 0.5 / @as(f32, std.math.maxInt(u8) + 1);
 
-/// The most edges one page's shapes add between them, the work a page may make: past
-/// it the rest of its shapes are passed over. Five times the busiest page of a 219-page
-/// book (51 thousand, its largest shape 7.7 thousand); its edges, 7 MB at most in one
-/// shape, fit a page's work memory with room. A page of 3000 lines dashed a thousandth
-/// of a unit at a time, which once took seconds a draw and still ran out early, stops
-/// here in a few milliseconds.
-pub const page_edges_max: u32 = 1 << 18;
+/// The most work one page's shapes make between them, each edge added and each step
+/// along a dash pattern a piece: past it the rest of its shapes are passed over. Eighty
+/// times the busiest page of a 219-page book (51 thousand edges), and past the busiest
+/// of the pdf.js test corpus (3.6 million, a page of paths made to test speed): a few
+/// seconds of drawing on a Paperwhite at the most.
+pub const page_work_max: u32 = 1 << 22;
+/// The most edges one shape holds: past it the shape is passed over. Thirty times the
+/// largest shape of that book (7.7 thousand edges); 7 MB of edges, which a page's work
+/// memory holds with room. A page of 3000 lines dashed a thousandth of a unit at a
+/// time, which once took seconds a draw, passes it in a few milliseconds.
+pub const shape_edges_max: u32 = 1 << 18;
 
 comptime {
     assert(chunk_cells > 0);
     assert(std.math.isPowerOfTwo(chunk_cells)); // A chunk's place is a shift away
     assert(word_marks == 1 << @bitSizeOf(u6)); // A mark's place in its word is a u6
     assert(coverage_least * std.math.maxInt(u8) < 0.5);
+    assert(shape_edges_max <= page_work_max); // A shape is some of a page's work
 }
 
 /// One edge of a shape as the raster steps it down the rows it crosses: where it is
@@ -90,7 +96,7 @@ pub const Edge = struct {
 };
 
 /// A shape as its edges, added once (`line`) and drawn band by band (`Raster.draw`), in
-/// a page's memory, and the page's budget of edges (`page_edges_max`): made for each
+/// a page's memory, and the page's budget of work (`page_work_max`): made for each
 /// page, its list emptied for each shape (`begin`).
 pub const Shape = struct {
     work: std.mem.Allocator,
@@ -105,9 +111,10 @@ pub const Shape = struct {
     /// The least and most across any edge reaches, on the page.
     left: f32,
     right: f32,
-    /// Edges the page may still add.
-    edges_left: u32 = page_edges_max,
-    /// The page's budget ran out as the shape was made: drawn as nothing.
+    /// Work the page may still make.
+    work_left: u32 = page_work_max,
+    /// The page's budget ran out as the shape was made, or the shape's edges past
+    /// `shape_edges_max`: drawn as nothing.
     over: bool = false,
 
     /// A page's shapes, `width` by `height` pixels, their edges in `work`.
@@ -135,19 +142,21 @@ pub const Shape = struct {
         s.left = @floatFromInt(s.width);
         s.right = 0;
         s.over = false;
-        assert(s.edges_left <= page_edges_max);
+        assert(s.work_left <= page_work_max);
     }
 
     /// Whether `count` more pieces of work fit the page's budget, taken from it when
-    /// they do; when they don't, the shape is over and drawn as nothing.
+    /// they do, and the shape isn't over; when they don't, the shape and the rest of the
+    /// page are over, drawn as nothing.
     pub fn spend(s: *Shape, count: u32) bool {
-        if (s.over or count > s.edges_left) {
+        if (s.over) return false;
+        if (count > s.work_left) {
             s.over = true;
-            s.edges_left = 0;
+            s.work_left = 0;
             return false;
         }
-        s.edges_left -= count;
-        assert(s.edges_left <= page_edges_max);
+        s.work_left -= count;
+        assert(s.work_left <= page_work_max);
         return true;
     }
 
@@ -156,6 +165,10 @@ pub const Shape = struct {
     /// past the right edge carries the row's reading to that edge.
     pub fn line(s: *Shape, a: Point, b: Point) error{OutOfMemory}!void {
         if (!s.spend(1)) return;
+        if (s.edges.items.len == shape_edges_max) {
+            s.over = true; // Too many to hold: this shape alone passed over
+            return;
+        }
         if (!finite(a) or !finite(b)) return; // A point no number gives: nothing drawn
         if (a.y == b.y) return; // A horizontal edge sweeps no area
         const down = a.y < b.y;
@@ -831,7 +844,7 @@ test "a page's shapes past its budget are drawn as nothing" {
     defer r.deinit(alloc);
     var shape: Shape = .init(alloc, 8, 8);
     defer shape.edges.deinit(alloc);
-    shape.edges_left = 3; // Room for three edges of the four a square has
+    shape.work_left = 3; // Room for three edges of the four a square has
     const square = [_]Point{
         .{ .x = 2, .y = 2 }, .{ .x = 6, .y = 2 }, .{ .x = 6, .y = 6 }, .{ .x = 2, .y = 6 },
     };

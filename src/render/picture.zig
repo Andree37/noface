@@ -36,8 +36,9 @@ const decoded_per_drawn = 4;
 const byte_values = std.math.maxInt(u8) + 1;
 
 /// Draws the picture `Do` named, its stream `s`, through `ctm` in `paint`'s clip;
-/// what it reads, read into the painter's work memory. One whose data can't be read
-/// is passed over.
+/// what it reads, read into the painter's work memory. One whose data can't be read,
+/// or doesn't fit the page's memory once unpacked, is passed over and the rest of the
+/// page drawn, as the JPEG decoder draws a picture too large for its memory smaller.
 pub fn draw_image(
     painter: *Painter,
     doc: *Document,
@@ -48,9 +49,8 @@ pub fn draw_image(
 ) Error!void {
     assert(s.dict.get("Subtype") != null); // An image, as the walk read it
     const info = try Info.of(doc, painter.work, s.dict, resources);
-    const d = doc.decoded(painter.work, s, samples_max) catch |err| {
-        return pdf_document.pass_over(err);
-    };
+    // Unreadable, or too large to unpack: passed over
+    const d = doc.decoded(painter.work, s, samples_max) catch return;
     assert(d.bytes.len <= @max(samples_max, s.data.len));
     try draw(painter, ctm, paint, info, d);
 }
@@ -66,9 +66,8 @@ pub fn draw_inline(
     img: pdf_content.Inline,
 ) Error!void {
     const info = try Info.of(doc, painter.work, img.dict, resources);
-    const d = doc.unfiltered(painter.work, img.dict, img.data, samples_max) catch |err| {
-        return pdf_document.pass_over(err);
-    };
+    // Unreadable, or too large to unpack: passed over, as `draw_image` passes one over
+    const d = doc.unfiltered(painter.work, img.dict, img.data, samples_max) catch return;
     try draw(painter, ctm, paint, info, d);
 }
 

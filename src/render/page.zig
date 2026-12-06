@@ -413,16 +413,17 @@ test "a page of thousands of lines dashed a thousandth of a unit draws in bounde
     defer arena.deinit();
     const alloc = arena.allocator();
     // Once, each line was cut into up to 4096 dashes for each band of the page, a draw
-    // taking seconds, and past those the pattern went wrong. Its dashes now stop at the
-    // page's budget, the rest passed over, in milliseconds
+    // taking seconds, and past those the pattern went wrong. Its dashes now pass the
+    // most edges a shape holds in milliseconds, and that shape alone is passed over
     var content: std.ArrayList(u8) = .empty;
     try content.appendSlice(alloc, "[0.001 0.001] 0 d 0.1 w ");
     const lines = 3000;
     for (0..lines) |i| try content.print(alloc, "0 {d} m 40 {d} l ", .{ i % 40, i * 7 % 40 });
     try content.appendSlice(alloc, "S 0 g 0 0 10 10 re f");
     const pixels = try test_draw(alloc, content.items, 40);
-    // Past the budget the square after the lines is passed over too
-    try std.testing.expect(std.mem.allEqual(u8, pixels, 255));
+    // The lines passed over, the square after them drawn
+    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 20, 20));
+    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 5, 35));
 }
 
 test "random content draws safely" {

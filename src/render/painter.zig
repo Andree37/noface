@@ -293,7 +293,9 @@ pub const Painter = struct {
 
     /// The clip `within` narrowed by the path: to a rectangle of whole pixels when the
     /// path is a rectangle `re` made lying square to the page, else to a mask of its
-    /// coverage by `rule` over the pixels its edges reach, drawn once.
+    /// coverage by `rule` over the pixels its edges reach, drawn once. Without memory
+    /// for a mask, the clip stays as it was: more is drawn, nothing is lost, as a page
+    /// clipping many times over keeps a mask for each.
     pub fn clip_to(p: *Painter, within: Clip, rule: raster.Rule) error{OutOfMemory}!Clip {
         if (p.path.rectangle_only()) |r| {
             const box: raster.Box = .{
@@ -312,7 +314,7 @@ pub const Painter = struct {
         const reach = if (p.shape.over) none else p.shape.reach() orelse none;
         var c = narrowed(within, reach);
         const box: raster.Box = .{ .x0 = c.x0, .y0 = c.y0, .x1 = c.x1, .y1 = c.y1 };
-        const mask = try p.work.alloc(u8, (box.x1 - box.x0) * (box.y1 - box.y0));
+        const mask = p.work.alloc(u8, (box.x1 - box.x0) * (box.y1 - box.y0)) catch return within;
         @memset(mask, 0);
         var sink: MaskSink = .{ .mask = mask, .box = box, .within = within };
         p.raster.draw(&p.shape, rule, &sink);

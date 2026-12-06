@@ -60,11 +60,23 @@ pub fn parse_open(
     password: []const u8,
 ) ParseError!Opened {
     assert(sniff(data)); // Asked only of what said it's one
+    return parse_document(alloc, scratch, try Document.open(alloc, data, password));
+}
+
+/// `parse_open` of a document opened already, in `alloc`: for a reader that opened it
+/// to draw pages saved before, then found them not of this file, so it isn't opened
+/// twice.
+pub fn parse_document(
+    alloc: std.mem.Allocator,
+    scratch: *memory.Region,
+    opened: Document,
+) ParseError!Opened {
     assert(scratch.kind == .bump);
+    assert(opened.pages.len > 0);
     const found_end = scratch.end;
     defer assert(scratch.end == found_end);
     var work = memory.Budget{ .name = "pdf page", .region = scratch, .limit = scratch.bytes.len };
-    var doc = try Document.open(alloc, data, password);
+    var doc = opened;
     const paragraphs = try alloc.alloc(book.Paragraph, doc.pages.len);
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
     for (paragraphs, ink, 0..) |*p, *shape, i| {

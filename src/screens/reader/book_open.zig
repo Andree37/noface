@@ -24,6 +24,7 @@ const Words = @import("words.zig").Words;
 const hl = @import("highlight.zig");
 const outside_model = @import("../../model/place.zig");
 const pdf_document = @import("../../pdf/document.zig");
+const pdf_format = @import("../../pdf/format.zig");
 
 /// A book's text and contents and its language, as far as its text tells; its file as
 /// formats.zig `print` tells it apart, what its saved breaks and words are kept under;
@@ -37,12 +38,12 @@ pub const Parsed = struct {
     pub const Kind = union(enum) { flowing, fixed: Fixed };
 
     /// A book laid out by its file: where what it was read to hold is saved (null for
-    /// one opened with a password, never saved), its pages as saved measured (none when
-    /// nothing is), the document its pages are drawn through, read just now or opened
-    /// for its saved text, and its pages' ink as their text lays it out.
+    /// one opened with a password, never saved), its pages as saved measured (null when
+    /// nothing is), the document its pages are drawn through, and its pages' ink as
+    /// their text lays it out, a page's each.
     pub const Fixed = struct {
         store: ?fixed_store.Store,
-        measured: []const ?crop.Measured,
+        measured: ?[]const ?crop.Measured,
         document: pdf_document.Document,
         ink: []const ?page_ink.Shape,
     };
@@ -118,32 +119,35 @@ fn read_fixed(
     const info = a.body.info;
     const state_path = book.state_path;
     var store = try fixed_store.store_at(alloc, state_path, book.print, screen, info, password);
+    // Opened once, in the book's memory, its pages drawn through it however its text is
+    // found: as saved, or read from it now
+    const doc = try pdf_document.Document.open(alloc, data, password);
+    const pages: u32 = @intCast(doc.pages.len);
     if (store) |*saved_at| {
-        const unread = saved_at.*; // As it is before reading what's saved there
-        if (fixed_store.load(saved_at, alloc)) |saved| {
-            const doc = try pdf_document.Document.open(alloc, data, password);
-            // The saved file's key looks at the file's print, not at how its pages are
-            // found: one listing another count of pages is read again, never drawn from
-            if (doc.pages.len == saved.book.paragraphs.len) {
-                std.debug.print("open: pages read as saved\n", .{});
-                return .{ .book = saved.book, .kind = .{ .fixed = .{
-                    .store = store,
-                    .measured = saved.measured,
-                    .document = doc,
-                    .ink = saved.book.page_ink,
-                } } };
-            }
-            saved_at.* = unread; // Nothing saved for this book after all
+        // A saved file of another count of pages is read as none, nothing made of it
+        if (fixed_store.load(saved_at, alloc, pages)) |saved| {
+            assert(saved.book.paragraphs.len == pages);
+            std.debug.print("open: pages read as saved\n", .{});
+            return .{ .book = saved.book, .kind = .{ .fixed = .{
+                .store = store,
+                .measured = saved.measured,
+                .document = doc,
+                .ink = saved.book.page_ink,
+            } } };
         }
     }
-    return switch (try formats.open(alloc, &a.regions.scratch, data, kind, password)) {
-        .flowing => unreachable, // A kind laid out by its file opens laid out
-        .fixed => |opened| .{ .book = opened.book, .kind = .{ .fixed = .{
-            .store = store,
-            .measured = &.{},
-            .document = opened.doc,
-            .ink = opened.book.page_ink,
-        } } },
+    const opened = try pdf_format.parse_document(alloc, &a.regions.scratch, doc);
+    assert(opened.book.paragraphs.len == pages);
+    return .{
+        .book = opened.book,
+        .kind = .{
+            .fixed = .{
+                .store = store,
+                .measured = null, // None saved: each is measured as it's first drawn
+                .document = opened.doc,
+                .ink = opened.book.page_ink,
+            },
+        },
     };
 }
 
@@ -305,7 +309,8 @@ fn fixed_pages(
 ) !Found {
     assert(paragraphs.len > 0); // Parsing refuses a book without any
     assert(fixed.document.pages.len == paragraphs.len);
-    if (fixed.measured.len > 0) assert(fixed.measured.len == paragraphs.len);
+    if (fixed.measured) |saved| assert(saved.len == paragraphs.len);
+    assert(fixed.ink.len == paragraphs.len);
     const pages = try alloc.alloc(book_model.Pos, paragraphs.len);
     for (pages, 0..) |*page, i| page.* = .{ .para = @intCast(i), .byte = 0 };
     const view = try alloc.create(pdf_view.View);

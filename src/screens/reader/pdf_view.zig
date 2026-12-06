@@ -46,22 +46,26 @@ pub const View = struct {
     /// The PDF `doc`, opened in the book's memory `alloc`, kept for drawing its pages
     /// there, its box found from `ink`, its pages' ink as their text lays it out (the
     /// parse's), in `work`. Its pages as `saved` has them measured
-    /// (reader/fixed_store.zig), copied, are never measured again; none saved is none
-    /// measured.
+    /// (reader/fixed_store.zig), copied, are never measured again; none saved (null) is
+    /// none measured.
     pub fn open(
         alloc: std.mem.Allocator,
         doc: pdf_document.Document,
         stand_in: ?truetype.Info,
         ink: []const ?page_ink.Shape,
-        saved: []const ?crop.Measured,
+        saved: ?[]const ?crop.Measured,
         work: *memory.Budget,
     ) pdf_document.Error!View {
         assert(doc.data.len > 0);
         assert(doc.pages.len > 0);
-        assert(ink.len == 0 or ink.len == doc.pages.len); // Read from the same file
-        assert(saved.len == 0 or saved.len == doc.pages.len); // Saved for the same file
+        assert(ink.len == doc.pages.len); // Read from the same file, a page's each
         const pages = try alloc.alloc(?crop.Measured, doc.pages.len);
-        if (saved.len > 0) @memcpy(pages, saved) else @memset(pages, null);
+        if (saved) |measured| {
+            assert(measured.len == doc.pages.len); // Saved for the same file
+            @memcpy(pages, measured);
+        } else {
+            @memset(pages, null);
+        }
         const r = try render.Raster.init(alloc, style.screen_width, render.raster_rows);
         const fonts = try render.Fonts.init(alloc, stand_in);
         const book = try place.book_from_text(work, ink);

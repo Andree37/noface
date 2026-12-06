@@ -281,7 +281,8 @@ fn time_saved(
     pdf.store.save(&store, alloc, book.paragraphs, book.page_ink, measured, false);
     const t2 = core.os.now_us();
     var again: pdf.store.Store = .{ .path = saved_path, .key = k, .face = no_face };
-    const back = pdf.store.load(&again, alloc) orelse return error.NotSaved;
+    const pages: u32 = @intCast(book.paragraphs.len);
+    const back = pdf.store.load(&again, alloc, pages) orelse return error.NotSaved;
     const t3 = core.os.now_us();
     results.save_text_us = t1 - t0;
     results.save_all_us = t2 - t1;

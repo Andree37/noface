@@ -23,24 +23,43 @@ const Matrix = @import("../pdf/matrix.zig").Matrix;
 const Painter = painter_mod.Painter;
 
 /// The memory a document's fonts are kept in while it's open: their programs and the
-/// outlines of the glyphs drawn. 1118 KB kept at most over every page of a 219-page
+/// outlines of the glyphs drawn. 1077 KB kept at most over every page of a 219-page
 /// book set in 36 fonts, measured, with room for books set in more. Past it, all kept
 /// is let go of before the next page and read again as pages need it.
 pub const kept_bytes: u32 = 2 << 20;
 /// The most fonts kept at once: their table is made once, at its full size, in the
-/// kept memory. A page setting more reads the rest each time it sets them.
+/// kept memory. A page setting more keeps the rest in its own memory, read once.
 const kept_fonts_max = 256;
 
 /// A font as both its text and its glyphs.
 pub const Font = struct {
     text: text_font.Font,
     program: glyphs.Program,
-    /// Each glyph's outline as first drawn: a page sets its few dozen letters thousands
-    /// of times, and a book the same ones on every page; each is read once.
-    outlines: std.AutoHashMapUnmanaged(u32, []const Vertex) = .empty,
-    /// In the fonts' kept memory, its outlines too; else in the page's, let go of with it.
-    kept: bool,
+    /// Each glyph's outline as first drawn, by glyph, a slot for each the program has,
+    /// made with the font: a page sets its few dozen letters thousands of times, and a
+    /// book the same ones on every page; each is read once.
+    outlines: []?[]const Vertex,
+    lifetime: Lifetime,
+
+    /// Font `text` and `program` in `alloc`, its outlines' slots empty.
+    fn made(
+        alloc: std.mem.Allocator,
+        text: text_font.Font,
+        program: glyphs.Program,
+        lifetime: Lifetime,
+    ) error{OutOfMemory}!*Font {
+        const slots = try alloc.alloc(?[]const Vertex, program.glyph_count());
+        @memset(slots, null);
+        const f = try alloc.create(Font);
+        f.* = .{ .text = text, .program = program, .outlines = slots, .lifetime = lifetime };
+        assert(f.outlines.len == program.glyph_count());
+        return f;
+    }
 };
+
+/// How long a font lasts: kept with the document's fonts, its outlines and letters too,
+/// or read in a page's memory, let go of with it, its letters never kept.
+pub const Lifetime = enum { kept, page };
 
 /// The fonts a document's pages are drawn in, each read once and kept, with its glyphs'
 /// outlines and its letters as drawn, from page to page in memory of their own, outside
@@ -50,7 +69,7 @@ pub const Font = struct {
 pub const Fonts = struct {
     /// Fonts read in a page's memory and copied here, up to `kept_bytes`.
     kept: std.heap.FixedBufferAllocator,
-    /// Each font by its object's number, the table in `kept` for good.
+    /// Each font kept by its object's number, the table in `kept` for good.
     map: std.AutoHashMapUnmanaged(u32, *Font),
     /// Where the fonts start in `kept`, past their table.
     fonts_from: u32,
@@ -59,8 +78,8 @@ pub const Fonts = struct {
     /// The letters drawn in the fonts kept, by the fonts' addresses: let go of with
     /// them.
     letters: letters_mod.Letters,
-    /// The kept memory ran out, or the table filled: what this page reads since is in
-    /// its own memory, so all is let go of before the next page.
+    /// The kept memory ran out, or the table filled: all is let go of before the next
+    /// page, so the fonts it then sets can be kept.
     full: bool = false,
     /// Whether a font read since these were made was drawn in the stand-in face: pages
     /// measured with them then depend on which face that is (reader/fixed_store.zig).
@@ -97,8 +116,8 @@ pub const Fonts = struct {
         return fonts;
     }
 
-    /// Before each page: when the last filled what's kept, all of it is let go of, as
-    /// what was read after lived in that page's memory, now emptied.
+    /// Before each page: when the last filled what's kept, all of it is let go of, so
+    /// the fonts this page sets are kept anew.
     pub fn start_page(fonts: *Fonts) void {
         assert(fonts.kept.end_index >= fonts.fonts_from);
         if (!fonts.full) return;
@@ -116,55 +135,56 @@ pub const Fonts = struct {
         return fonts.kept.end_index;
     }
 
-    /// The font `ref` gives, as a page's resources name it (pdf/walk.zig), read the first
-    /// time it's asked for into `work`, the page's memory, then kept when there's room.
+    /// The font `named` gives, as a page's resources name it (pdf/walk.zig): kept, or
+    /// read into `work`, the page's memory, and kept when there's room. One given in
+    /// place, with no number to find it by, or past what's kept, lasts the page: the
+    /// page's own fonts (page.zig) find it again.
     pub fn get(
         fonts: *Fonts,
         doc: *Document,
         work: std.mem.Allocator,
-        ref: Object,
+        named: Object,
     ) pdf_document.Error!?*Font {
         assert(fonts.kept.end_index >= fonts.fonts_from);
-        if (ref == .ref) {
-            if (fonts.map.get(ref.ref.num)) |f| return f;
+        if (named == .ref) {
+            if (fonts.map.get(named.ref.num)) |f| return f;
         }
-        const dict = try doc.dict_of(ref) orelse return null;
+        const dict = try doc.dict_of(named) orelse return null;
         // Read in the page's memory, where its program is unpacked, then kept
         const text = try text_font.Font.of(doc, work, dict);
-        const read: Font = .{
-            .text = text,
-            .program = try glyphs.Program.of(doc, work, dict, &text, fonts.stand_in),
-            .kept = false,
-        };
-        if (read.program.stand_in) fonts.stand_in_drawn = true;
-        // A font given in place, with no number to find it by, is read for each use
-        if (ref != .ref) return try made_in(work, read);
-        if (fonts.map.count() == kept_fonts_max) fonts.full = true;
-        const kept: ?*Font = if (fonts.full) null else fonts.keep(read) catch null;
-        // Out of kept memory: what's read since lives in the page's, let go of before the next
-        if (kept == null) fonts.full = true;
-        const f = kept orelse try made_in(work, read);
-        // Found again on this page however it was read: one read in its memory is let
-        // go of before the next, as `full` says
-        const num = ref.ref.num;
-        if (fonts.map.count() < kept_fonts_max) fonts.map.putAssumeCapacityNoClobber(num, f);
-        assert(f.kept or fonts.full);
+        const program = try glyphs.Program.of(doc, work, dict, &text, fonts.stand_in);
+        if (program.outlines == .stand_in) fonts.stand_in_drawn = true;
+        if (named == .ref) {
+            if (fonts.keep(named.ref.num, text, program)) |f| return f;
+        }
+        const f = try Font.made(work, text, program, .page);
         assert(f.program.em > 0);
         return f;
     }
 
-    /// Font `read` copied into the kept memory.
-    fn keep(fonts: *Fonts, read: Font) error{OutOfMemory}!*Font {
-        assert(!fonts.full);
-        assert(!read.kept);
+    /// The font `text` and `program` read copied into the kept memory under `num`; null
+    /// when there's no room or the table is full, which lets all go before the next page.
+    fn keep(fonts: *Fonts, num: u32, text: text_font.Font, program: glyphs.Program) ?*Font {
+        assert(!fonts.map.contains(num)); // Kept once, else found
+        if (fonts.full) return null;
+        if (fonts.map.count() == kept_fonts_max) {
+            fonts.full = true;
+            return null;
+        }
         const kept = fonts.kept.allocator();
-        const f = try kept.create(Font);
-        f.* = .{
-            .text = try read.text.copy(kept),
-            .program = try read.program.copy(kept),
-            .kept = true,
-        };
+        const copy_text = text.copy(kept) catch return fonts.filled();
+        const copy_program = program.copy(kept) catch return fonts.filled();
+        const f = Font.made(kept, copy_text, copy_program, .kept) catch return fonts.filled();
+        fonts.map.putAssumeCapacityNoClobber(num, f);
+        assert(fonts.map.count() <= kept_fonts_max);
         return f;
+    }
+
+    /// The kept memory ran out: no more kept until all is let go of before the next
+    /// page.
+    fn filled(fonts: *Fonts) ?*Font {
+        fonts.full = true;
+        return null;
     }
 
     /// Glyph `g`'s outline in font `f`, read in the page's memory `work` the first time
@@ -176,36 +196,26 @@ pub const Fonts = struct {
         g: u32,
     ) error{OutOfMemory}![]const Vertex {
         assert(g != 0); // `.notdef` is never drawn
-        if (f.outlines.get(g)) |o| return o;
+        if (g >= f.outlines.len) return &.{}; // A glyph the font hasn't: nothing drawn
+        if (f.outlines[g]) |o| return o;
         const read = try f.program.outline(work, g);
-        if (!f.kept) {
-            try f.outlines.put(work, g, read);
-            return read;
+        switch (f.lifetime) {
+            .page => f.outlines[g] = read,
+            .kept => {
+                // A kept font's outlines stay in the kept memory; once it's full,
+                // they're read for each glyph until the next page
+                if (fonts.full) return read;
+                const copied = fonts.kept.allocator().dupe(Vertex, read) catch {
+                    fonts.full = true;
+                    return read;
+                };
+                assert(copied.len == read.len);
+                f.outlines[g] = copied;
+            },
         }
-        // A kept font's outlines stay in the kept memory; once it's full, they're read
-        // for each glyph until the next page
-        if (fonts.full) return read;
-        const kept = fonts.kept.allocator();
-        const copied = kept.dupe(Vertex, read) catch {
-            fonts.full = true;
-            return read;
-        };
-        f.outlines.put(kept, g, copied) catch {
-            fonts.full = true;
-            return read;
-        };
-        assert(copied.len == read.len);
-        return copied;
+        return f.outlines[g].?;
     }
 };
-
-/// Font `read` in `alloc`, the page's memory, let go of with it.
-fn made_in(alloc: std.mem.Allocator, read: Font) error{OutOfMemory}!*Font {
-    assert(!read.kept);
-    const f = try alloc.create(Font);
-    f.* = read;
-    return f;
-}
 
 /// Text rendering modes (9.3.6) that draw nothing: invisible, and invisible but adding
 /// to the clip. A scan's OCR layer is set so: read, never drawn.
@@ -266,7 +276,7 @@ fn letter(
     const letters = &fonts.letters;
     const font = set.font;
     const key = place.key(font, g, m);
-    if (font.kept) {
+    if (font.lifetime == .kept) {
         if (letters.get(key)) |c| {
             painter.paint_letter(set.paint, c, place.x + c.x, place.y + c.y);
             return true;
@@ -289,7 +299,7 @@ fn letter(
     };
     try trace(&painter.glyph_path, painter.work, outline, snapped.then(moved));
     const shape = try painter.glyph_shape();
-    const bytes = if (font.kept)
+    const bytes = if (font.lifetime == .kept)
         letters.keep(key, width, height, box[0], box[1])
     else
         letters.scratch[0 .. width * height];

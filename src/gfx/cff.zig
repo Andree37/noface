@@ -205,6 +205,31 @@ pub const Font = struct {
     fd_select: Buffer = .{},
 };
 
+/// `font`, read from `from`, as read from `to`, a copy of those bytes: each part where
+/// it was, so nothing is read again.
+pub fn moved_to(font: Font, from: []const u8, to: []const u8) Font {
+    assert(from.len == to.len);
+    var moved: Font = undefined;
+    const info = @typeInfo(Font).@"struct";
+    inline for (info.field_names, info.field_types) |name, field_type| {
+        comptime assert(field_type == Buffer); // Each part a stretch of the font's bytes
+        @field(moved, name) = buffer_moved(@field(font, name), from, to);
+    }
+    assert(moved.cff.data.len == font.cff.data.len);
+    return moved;
+}
+
+/// Part `b` of `from` as the same part of `to`.
+fn buffer_moved(b: Buffer, from: []const u8, to: []const u8) Buffer {
+    if (b.data.len == 0) return .{};
+    // usize: an address, which the part's place in the font is the distance from
+    const at: usize = @intFromPtr(b.data.ptr) - @intFromPtr(from.ptr);
+    assert(at + b.data.len <= from.len); // A part of the font
+    const moved: Buffer = .{ .data = to[at..][0..b.data.len], .cursor = b.cursor };
+    assert(moved.cursor <= moved.data.len);
+    return moved;
+}
+
 /// Reads the CFF table at `table` of `data`. Null for one stb_truetype turned down.
 pub fn init(data: []const u8, table: u32) ?Font {
     assert(data.len <= std.math.maxInt(u32));

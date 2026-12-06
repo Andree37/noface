@@ -194,6 +194,20 @@ pub fn init(data: []const u8) ?Info {
 /// A font as a PDF embeds it: often a subset with no Unicode map and no metrics, so only
 /// its outlines and `head` are needed. Its maps, if any, are found by `find_map`. Null
 /// for one without outlines. The book and screen fonts are read by `init`, unchanged.
+/// `info` as read from `data`, a copy of the bytes it was read from: its tables where
+/// they were, so nothing is read again.
+pub fn moved_to(info: Info, data: []const u8) Info {
+    assert(data.len == info.data.len);
+    var moved = info;
+    moved.data = data;
+    moved.outlines = switch (info.outlines) {
+        .truetype => info.outlines,
+        .cff => |f| .{ .cff = cff.moved_to(f, info.data, data) },
+    };
+    assert(std.meta.activeTag(moved.outlines) == std.meta.activeTag(info.outlines));
+    return moved;
+}
+
 // Assertions: it reads a font, outside data: what it can't use gives null.
 pub fn init_embedded(data: []const u8) ?Info {
     if (data.len > std.math.maxInt(u32)) return null;

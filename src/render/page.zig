@@ -87,10 +87,28 @@ const Drawing = struct {
     painter: Painter,
     /// The fonts lent by whoever draws, kept from page to page.
     fonts: *text_draw.Fonts,
+    /// The fonts this page reads that aren't kept, in its memory: each read once a page.
+    page_fonts: std.AutoHashMapUnmanaged(FontName, *text_draw.Font) = .empty,
 
-    /// The font `named` gives, read the first time it's asked for and kept.
+    /// How a page's resources name a font: by reference, or by the address of the
+    /// dictionary given in place, which the page reads once.
+    const FontName = union(enum) { ref: u32, dict: usize }; // usize: an address
+
+    /// The font `named` gives, read the first time it's asked for: kept, or this page's.
     pub fn font(d: *Drawing, named: Object) Error!?*text_draw.Font {
-        return d.fonts.get(d.doc, d.painter.work, named);
+        const name: FontName = switch (named) {
+            .ref => |r| .{ .ref = r.num },
+            .dict => |dict| .{ .dict = @intFromPtr(dict.entries.ptr) },
+            .null, .boolean, .integer, .real, .name, .string, .array => return null, // No font
+        };
+        if (d.page_fonts.get(name)) |f| return f;
+        const f = try d.fonts.get(d.doc, d.painter.work, named) orelse return null;
+        switch (f.lifetime) {
+            .kept => {},
+            .page => try d.page_fonts.putNoClobber(d.painter.work, name, f),
+        }
+        assert(f.program.em > 0);
+        return f;
     }
 
     /// A glyph placed, drawn in its font; nothing with no font set.
@@ -528,6 +546,49 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
     try std.testing.expect(cramped.full);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
+}
+
+test "a font that can't be kept is read once a page however often the page sets it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
+    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
+    const program = try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf });
+    const font = "<< /Type /Font /Subtype /TrueType /BaseFont /Go /FirstChar 72 " ++
+        "/LastChar 72 /Widths [700] /Encoding /WinAnsiEncoding /FontDescriptor 5 0 R >>";
+    const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 6 0 R >>";
+    // Once, past the kept fonts' table, each `Tf` read and unpacked the font again
+    var work_used: [2]u64 = undefined;
+    for (&work_used, [_]u32{ 1, 40 }) |*used, sets| {
+        var content: std.ArrayList(u8) = .empty;
+        for (0..sets) |_| try content.appendSlice(alloc, "BT /F1 40 Tf 5 10 Td (H) Tj ET ");
+        const pdf = try pdf_document.test_pdf(alloc, &.{
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 7 0 R " ++
+                "/Resources << /Font << /F1 4 0 R >> >> >>",
+            font,
+            descriptor,
+            program,
+            try std.fmt.allocPrint(alloc, stream_format, .{ content.items.len, content.items }),
+        });
+        var doc = try Document.open(alloc, pdf, "");
+        // Room for the fonts' table alone: each font this page's
+        const roomy = try Fonts.init(alloc, null);
+        const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64));
+        var fonts = try Fonts.init_in(table_only, try .init(alloc), null);
+        const pixels = try alloc.alloc(u8, 100 * 60);
+        const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
+        var r = try Raster.init(alloc, target.width, target.height);
+        const work_memory = try alloc.alloc(u8, 4 << 20);
+        var work = std.heap.FixedBufferAllocator.init(work_memory);
+        try draw(&doc, work.allocator(), 0, target, .{ .d = -1, .f = 60 }, &fonts, &r, null);
+        try std.testing.expect(fonts.full); // Not kept
+        used.* = work.end_index;
+    }
+    // Forty sets of it take a few operands more than one, never forty fonts' programs
+    try std.testing.expect(work_used[1] < work_used[0] + ttf.len);
 }
 
 test "a page that runs out of memory partway keeps no letter it didn't draw" {

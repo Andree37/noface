@@ -22,6 +22,9 @@ const flag_symbolic = 1 << 2;
 pub const Outlines = union(enum) {
     sfnt: truetype.Info, // TrueType, or OpenType with CFF outlines
     cff: cff.Font, // A bare CFF font
+    /// The face the caller gives, for a font with no program noface draws: its glyphs
+    /// found by the characters the codes stand for. The caller's, never copied.
+    stand_in: truetype.Info,
     none,
 };
 
@@ -34,8 +37,6 @@ pub const Program = struct {
     /// A composite font's CID to glyph: null for the identity.
     cid_to_gid: ?[]const u16 = null,
     composite: bool,
-    /// Drawn in the stand-in face, by the characters the codes stand for.
-    stand_in: bool = false,
 
     /// The program for font `dict`, whose text `tf` already read; `stand_in` the face
     /// drawn when the font has none noface draws.
@@ -54,11 +55,10 @@ pub const Program = struct {
         if (descriptor) |d| p.outlines = try embedded(doc, work, d);
         if (p.outlines == .none) {
             const face = stand_in orelse return p;
-            p.outlines = .{ .sfnt = face };
-            p.stand_in = true;
+            p.outlines = .{ .stand_in = face };
         }
         p.em = switch (p.outlines) {
-            .sfnt => |*i| @floatFromInt(truetype.units_per_em(i)),
+            .sfnt, .stand_in => |*i| @floatFromInt(truetype.units_per_em(i)),
             .cff, .none => 1000,
         };
         const symbolic = if (descriptor) |d| flags(doc, d) & flag_symbolic != 0 else false;
@@ -68,23 +68,24 @@ pub const Program = struct {
         }
         assert(p.em > 0);
         assert(p.composite == composite);
-        assert(!p.stand_in or p.outlines == .sfnt);
         return p;
     }
 
     /// The program with its bytes and maps copied into `alloc`, so it outlasts the
-    /// page's memory it was unpacked into. A stand-in face is the caller's, never
-    /// copied. The copied bytes are read again as the font they are, which they were.
+    /// page's memory it was unpacked into, what was read of them moved onto the copy.
+    /// A stand-in face is the caller's, never copied.
     pub fn copy(p: *const Program, alloc: std.mem.Allocator) error{OutOfMemory}!Program {
         var kept = p.*;
         if (p.cid_to_gid) |map| kept.cid_to_gid = try alloc.dupe(u16, map);
-        if (!p.stand_in) switch (p.outlines) {
-            .sfnt => |*i| kept.outlines = .{
-                .sfnt = truetype.init_embedded(try alloc.dupe(u8, i.data)).?,
+        switch (p.outlines) {
+            .sfnt => |i| kept.outlines = .{
+                .sfnt = truetype.moved_to(i, try alloc.dupe(u8, i.data)),
             },
-            .cff => |*f| kept.outlines = .{ .cff = cff.init(try alloc.dupe(u8, f.cff.data), 0).? },
-            .none => {},
-        };
+            .cff => |f| kept.outlines = .{
+                .cff = cff.moved_to(f, f.cff.data, try alloc.dupe(u8, f.cff.data)),
+            },
+            .stand_in, .none => {},
+        }
         assert(std.meta.activeTag(kept.outlines) == std.meta.activeTag(p.outlines));
         assert(kept.em == p.em);
         return kept;
@@ -93,7 +94,7 @@ pub const Program = struct {
     /// The glyph for `g`: by a simple font's code, a composite font's CID; 0
     /// (`.notdef`, drawn as nothing) for none.
     pub fn glyph(p: *const Program, g: text_font.Glyph, tf: *const text_font.Font) u32 {
-        if (p.stand_in) return stand_in_glyph(p, g.code, tf);
+        if (p.outlines == .stand_in) return stand_in_glyph(&p.outlines.stand_in, g.code, tf);
         if (!p.composite) return p.by_code[g.code & 0xff];
         const map = p.cid_to_gid orelse return g.cid;
         return if (g.cid < map.len) map[g.cid] else 0;
@@ -105,16 +106,26 @@ pub const Program = struct {
         alloc: std.mem.Allocator,
         g: u32,
     ) error{OutOfMemory}![]Vertex {
-        // A stand-in face is a TrueType one, as `of` takes it
-        assert(!p.stand_in or p.outlines == .sfnt);
+        if (g >= p.glyph_count()) return &.{}; // A glyph the font hasn't: nothing drawn
+        assert(p.outlines != .none); // Which has none
+        assert(g < cff.glyphs_max);
         return switch (p.outlines) {
-            .sfnt => |*i| if (g < i.glyph_count)
-                truetype.glyph_shape(i, alloc, @intCast(g))
-            else
-                &.{},
+            .sfnt, .stand_in => |*i| truetype.glyph_shape(i, alloc, @intCast(g)),
             .cff => |*f| cff_shape(f, alloc, g),
-            .none => &.{},
+            .none => unreachable, // Of no glyphs, as just checked
         };
+    }
+
+    /// How many glyphs the program has: those past them have no outline.
+    pub fn glyph_count(p: *const Program) u32 {
+        const count = switch (p.outlines) {
+            .sfnt, .stand_in => |*i| i.glyph_count,
+            .cff => |*f| cff.glyphs_of(f).count,
+            .none => 0,
+        };
+        assert(count <= cff.glyphs_max); // Counted in 16 bits by every kind
+        if (p.outlines == .none) assert(count == 0);
+        return count;
     }
 
     /// A simple font's code to glyph (9.6.6.4): a symbolic TrueType font's (3, 0) map,
@@ -132,7 +143,7 @@ pub const Program = struct {
                 g.* = sfnt_glyph(i, @intCast(code), tf.chars[code], symbolic);
             },
             .cff => |*f| try cff_map(p, alloc, f, tf),
-            .none => {},
+            .stand_in, .none => {}, // Found by character, or none
         }
         assert(p.by_code.len == 256);
     }
@@ -214,15 +225,14 @@ fn cid_map(
             for (map, 0..) |*g, k| g.* = std.mem.readInt(u16, bytes[k * 2 ..][0..2], .big);
             return map;
         },
-        .none => return null,
+        .stand_in, .none => return null, // Found by character, or none
     }
 }
 
 /// The stand-in face's glyph for the character `code` stands for.
-fn stand_in_glyph(p: *const Program, code: u32, tf: *const text_font.Font) u32 {
-    assert(p.stand_in);
-    assert(p.outlines == .sfnt);
-    const i = &p.outlines.sfnt;
+fn stand_in_glyph(i: *const truetype.Info, code: u32, tf: *const text_font.Font) u32 {
+    assert(i.data.len > 0);
+    assert(i.glyph_count > 0);
     if (i.index_map == 0) return 0;
     const chars = tf.to_unicode.get(code) orelse {
         const char = switch (tf.kind) {

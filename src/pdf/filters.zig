@@ -24,10 +24,10 @@ pub const Filter = enum {
     jpx,
     ccitt,
     jbig2,
-    /// The document's own encryption, undone before any filter (crypt.zig).
-    crypt,
 
-    /// The filter a name gives, in full or as inline images abbreviate it (8.9.7).
+    /// The filter a name gives, in full or as inline images abbreviate it (8.9.7). A
+    /// `/Crypt` filter is none of these: it names the document's own encryption, which
+    /// the document undoes before any filter (document.zig `filter_chain`).
     pub fn of_name(name: []const u8) ?Filter {
         const names = [_]struct { []const u8, Filter }{
             .{ "FlateDecode", .flate },          .{ "Fl", .flate },
@@ -38,9 +38,9 @@ pub const Filter = enum {
             .{ "DCTDecode", .dct },              .{ "DCT", .dct },
             .{ "JPXDecode", .jpx },              .{ "CCITTFaxDecode", .ccitt },
             .{ "CCF", .ccitt },                  .{ "JBIG2Decode", .jbig2 },
-            .{ "Crypt", .crypt },
         };
-        comptime assert(names.len == 17); // Each filter by its name, most by a short one too
+        // Each filter by its name, all but JPX and JBIG2 by a short one too
+        comptime assert(names.len == 2 * @typeInfo(Filter).@"enum".field_names.len - 2);
         for (names) |n| {
             assert(n[0].len > 0);
             if (std.mem.eql(u8, n[0], name)) return n[1];
@@ -56,7 +56,7 @@ pub const Filter = enum {
             .jpx => .jpx,
             .ccitt => .ccitt,
             .jbig2 => .jbig2,
-            .flate, .lzw, .ascii_hex, .ascii85, .run_length, .crypt => null,
+            .flate, .lzw, .ascii_hex, .ascii85, .run_length => null,
         };
     }
 };
@@ -78,7 +78,6 @@ pub const Params = struct {
         var p: Params = .{};
         const d = (o orelse return p);
         if (d != .dict) return p;
-        assert(p.predictor == 1); // The defaults, until the dictionary sets them
         const fields = .{
             .{ "Predictor", "predictor" },      .{ "Colors", "colors" },
             .{ "BitsPerComponent", "bits" },    .{ "Columns", "columns" },
@@ -86,12 +85,11 @@ pub const Params = struct {
         };
         inline for (fields) |f| {
             if (d.dict.get(f[0])) |v| {
-                if (v == .integer and v.integer >= 0 and v.integer <= param_max) {
-                    @field(p, f[1]) = @intCast(v.integer);
-                }
+                if (v.int_in(u32, .{ .min = 0, .max = param_max })) |n| @field(p, f[1]) = n;
             }
         }
         assert(p.predictor <= param_max);
+        assert(p.columns <= param_max);
         return p;
     }
 };
@@ -107,6 +105,11 @@ pub const Window = [flate.max_window_len]u8;
 
 /// The most a predictor's row may hold: wider rows than any page's picture are refused.
 const row_bytes_max = 1 << 20;
+/// The most colour components a predictor's pixel is read with (`/Colors`): past
+/// DeviceN's most, 32 (annex C).
+const colors_max = 32;
+/// A byte's most, and the most two bytes' difference reaches either way: Paeth's bound.
+const byte_max = std.math.maxInt(u8);
 
 /// `data` undone through `filter` into `alloc`, no more than `size_max` bytes; Flate
 /// inflated through `window`, which holds nothing once it returns.
@@ -126,7 +129,6 @@ pub fn decode(
         .ascii_hex => try ascii_hex(alloc, data, size_max),
         .ascii85 => try ascii85(alloc, data, size_max),
         .run_length => try run_length(alloc, data, size_max),
-        .crypt => try alloc.dupe(u8, data), // Undone by the document's handler already
         .dct, .jpx, .ccitt, .jbig2 => unreachable, // Asserted above
     };
     if (out.len > size_max) return error.TooLarge;
@@ -163,7 +165,7 @@ fn inflate(
 /// samples. None (1) leaves the data as it is.
 fn predicted(alloc: std.mem.Allocator, data: []u8, p: Params) Error![]u8 {
     if (p.predictor == 1) return data;
-    if (p.colors == 0 or p.colors > 32 or p.columns == 0) return error.Malformed;
+    if (p.colors == 0 or p.colors > colors_max or p.columns == 0) return error.Malformed;
     if (p.bits != 1 and p.bits != 2 and p.bits != 4 and p.bits != 8 and p.bits != 16) {
         return error.Malformed;
     }
@@ -230,8 +232,8 @@ fn paeth(a: u8, b: u8, c: u8) u8 {
     const pa = @abs(p - a);
     const pb = @abs(p - b);
     const pc = @abs(p - c);
-    assert(pa <= 510);
-    assert(pb <= 510);
+    assert(pa <= 2 * byte_max);
+    assert(pb <= 2 * byte_max);
     if (pa <= pb and pa <= pc) return a;
     if (pb <= pc) return b;
     return c;
@@ -318,7 +320,23 @@ fn run_length(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![
     return out.items;
 }
 
-/// LZW's codes, 9 to 12 bits wide (7.4.4): 256 clears the table, 257 ends the data.
+/// LZW's codes (7.4.4.2): the 256 bytes, then `lzw_clear`, which empties the table,
+/// `lzw_end`, which ends the data, and the strings the table adds from `lzw_first` on,
+/// up to `lzw_codes_max`; each code from `lzw_width_min` to `lzw_width_max` bits wide.
+const lzw_literals = 256;
+const lzw_clear = lzw_literals;
+const lzw_end = lzw_literals + 1;
+const lzw_first = lzw_literals + 2;
+const lzw_width_min = 9;
+const lzw_width_max = 12;
+const lzw_codes_max = 1 << lzw_width_max;
+const bits_per_byte = 8;
+
+comptime {
+    assert(lzw_literals == 1 << (lzw_width_min - 1)); // A byte and one bit more at first
+}
+
+/// LZW's codes, as wide as the table needs: `lzw_clear` clears it, `lzw_end` ends.
 fn lzw(alloc: std.mem.Allocator, data: []const u8, p: Params, size_max: u32) Error![]u8 {
     assert(size_max > 0);
     const early: u32 = if (p.early_change == 0) 0 else 1;
@@ -326,11 +344,11 @@ fn lzw(alloc: std.mem.Allocator, data: []const u8, p: Params, size_max: u32) Err
     var out: std.ArrayList(u8) = .empty;
     var bits: Bits = .{ .data = data };
     var previous: ?u16 = null;
-    // Each turn takes at least 9 bits
-    for (0..data.len * 8 / 9 + 1) |_| {
+    // Each turn takes at least the narrowest code's bits
+    for (0..data.len * bits_per_byte / lzw_width_min + 1) |_| {
         const code = bits.take(table.width(early)) orelse break;
-        if (code == 257) break;
-        if (code == 256) {
+        if (code == lzw_end) break;
+        if (code == lzw_clear) {
             table.clear();
             previous = null;
             continue;
@@ -345,22 +363,25 @@ fn lzw(alloc: std.mem.Allocator, data: []const u8, p: Params, size_max: u32) Err
 
 /// LZW's table of strings, each a code's string before it plus one byte.
 const Lzw = struct {
-    prefix: [4096]u16 = undefined,
-    last: [4096]u8 = undefined,
-    first: [4096]u8 = undefined,
-    count: u16 = 258,
+    prefix: [lzw_codes_max]u16 = undefined,
+    last: [lzw_codes_max]u8 = undefined,
+    first: [lzw_codes_max]u8 = undefined,
+    count: u16 = lzw_first,
 
     fn clear(t: *Lzw) void {
-        t.count = 258;
-        assert(t.count <= 4096);
+        assert(t.count >= lzw_first);
+        assert(t.count <= lzw_codes_max);
+        t.count = lzw_first;
     }
 
+    /// The width the next code is read at: the fewest bits that hold the next string
+    /// the table adds, or (`early`, as most writers do) the one after it.
     fn width(t: *const Lzw, early: u32) u4 {
         const next = t.count + early;
-        if (next < 512) return 9;
-        if (next < 1024) return 10;
-        if (next < 2048) return 11;
-        return 12;
+        for (lzw_width_min..lzw_width_max) |bits| {
+            if (next < @as(u32, 1) << @intCast(bits)) return @intCast(bits);
+        }
+        return lzw_width_max;
     }
 
     /// Writes `code`'s string onto `out` and adds the string it makes with the one before.
@@ -371,7 +392,7 @@ const Lzw = struct {
         code: u16,
         previous: ?u16,
     ) Error!void {
-        assert(t.count <= 4096);
+        assert(t.count <= lzw_codes_max);
         if (code > t.count or (code == t.count and previous == null)) return error.Malformed;
         const start = out.items.len;
         const known = code < t.count;
@@ -380,7 +401,7 @@ const Lzw = struct {
         try t.write(alloc, out, if (known) code else previous.?);
         if (!known) try out.append(alloc, out.items[start]);
         const prev = previous orelse return; // The first code after a clear adds none
-        if (t.count == 4096) return; // Full: codes stay 12 bits until a clear
+        if (t.count == lzw_codes_max) return; // Full: codes stay widest until a clear
         t.prefix[t.count] = prev;
         t.last[t.count] = out.items[start];
         t.first[t.count] = t.first_of(prev);
@@ -388,7 +409,7 @@ const Lzw = struct {
     }
 
     fn first_of(t: *const Lzw, code: u16) u8 {
-        return if (code < 256) @intCast(code) else t.first[code];
+        return if (code < lzw_literals) @intCast(code) else t.first[code];
     }
 
     /// `code`'s string, written from its end back through its prefixes.
@@ -398,11 +419,11 @@ const Lzw = struct {
         out: *std.ArrayList(u8),
         code: u16,
     ) Error!void {
-        var stack: [4096]u8 = undefined;
+        var stack: [lzw_codes_max]u8 = undefined;
         var n: u32 = 0;
         var c = code;
-        while (c >= 256) : (n += 1) {
-            if (c == 256 or c == 257 or n == stack.len) return error.Malformed;
+        while (c >= lzw_literals) : (n += 1) {
+            if (c == lzw_clear or c == lzw_end or n == stack.len) return error.Malformed;
             stack[n] = t.last[c];
             c = t.prefix[c];
         }
@@ -425,13 +446,14 @@ const Bits = struct {
     at: u64 = 0, // In bits
 
     fn take(b: *Bits, n: u4) ?u16 {
-        assert(n >= 9);
-        assert(n <= 12);
-        if (b.at + n > @as(u64, b.data.len) * 8) return null;
+        assert(n >= lzw_width_min);
+        assert(n <= lzw_width_max);
+        if (b.at + n > @as(u64, b.data.len) * bits_per_byte) return null;
         var v: u16 = 0;
         for (0..n) |_| {
-            const byte = b.data[@intCast(b.at / 8)];
-            const bit: u1 = @truncate(byte >> @intCast(7 - b.at % 8));
+            const byte = b.data[@intCast(b.at / bits_per_byte)];
+            const bit_shift = bits_per_byte - 1 - b.at % bits_per_byte; // High bit first
+            const bit: u1 = @truncate(byte >> @intCast(bit_shift));
             v = (v << 1) | bit;
             b.at += 1;
         }

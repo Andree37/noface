@@ -151,12 +151,17 @@ pub const Document = struct {
     alloc: std.mem.Allocator,
     data: []const u8,
     table: xref.Table,
-    /// Each object in use, as the table lists it: read once, and while it's being read
-    /// marked so, so an object its own reading needs (a stream whose `/Filter` is inside
-    /// it) is refused.
-    cache: []Slot,
-    /// Each object stream's unpacked bytes, by its number, once one of its objects is read.
-    unpacked: std.AutoHashMapUnmanaged(u32, Unpacked) = .empty,
+    /// Each object read, by its place in the table: kept only for those read, so a table
+    /// of millions of entries costs nothing until they are. Marked while it's being read,
+    /// so an object its own reading needs (a stream whose `/Filter` is inside it) is
+    /// refused; one that can't be read is kept as failed, not read again.
+    objects: std.AutoHashMapUnmanaged(u32, Slot) = .empty,
+    /// Each object stream's unpacked bytes, by its number, once one of its objects is
+    /// read; or why it couldn't be, so a broken one isn't unpacked again for each.
+    unpacked: std.AutoHashMapUnmanaged(u32, Unpack) = .empty,
+    /// The objects being read inside one another's reading: an object stream's filter
+    /// in another's, and so on, held to `nesting_max`.
+    nesting: u32 = 0,
     pages: []const Page = &.{},
     /// What every Flate stream is inflated through, the table's own first: made once in
     /// `alloc` and kept, as one made for each stream in `work` would be stranded there.
@@ -192,17 +197,14 @@ pub const Document = struct {
         const window = try alloc.create(filters.Window);
         const table = try xref.read(alloc, data, window);
         assert(table.trailer.get("Root") != null); // As xref reads a table only with one
-        const cache = try alloc.alloc(Slot, table.entries.len);
-        @memset(cache, .unread);
         var doc: Document = .{
             .alloc = alloc,
             .data = data,
             .table = table,
-            .cache = cache,
             .window = window,
         };
         if (table.trailer.get("Encrypt")) |e| try doc.unlock(e, password);
-        assert(doc.cache.len == table.entries.len);
+        assert(doc.nesting == 0);
         return doc;
     }
 
@@ -223,7 +225,7 @@ pub const Document = struct {
 
     /// `o` itself, or what it refers to: a reference to nothing is null (7.3.10).
     pub fn deref(doc: *Document, o: Object) Error!Object {
-        assert(doc.cache.len == doc.table.entries.len);
+        assert(doc.nesting <= nesting_max);
         var current = o;
         for (0..ref_chain_max) |_| {
             if (current != .ref) return current;
@@ -244,43 +246,64 @@ pub const Document = struct {
     /// one than the table gives is to the one in use, as pdf.js reads it: a careless
     /// update writes an object back under the generation before.
     fn locate(doc: *const Document, ref: Ref) ?u32 {
-        assert(doc.cache.len == doc.table.entries.len);
         const i = doc.table.find(ref.num) orelse return null;
         if (doc.table.entries[i].gen() > ref.gen) return null;
-        assert(i < doc.cache.len);
+        assert(i < doc.table.entries.len);
         return i;
     }
 
     /// Object `ref`'s value, read once: `.null` for one the table doesn't have in use
     /// (`locate`). `Malformed` for one whose reading comes back to it, as it can't be
-    /// read first.
+    /// read first, or one read inside more objects' reading than `nesting_max`; what an
+    /// object that can't be read fails with is kept, and it isn't read again.
     pub fn value(doc: *Document, ref: Ref) Error!Object {
-        assert(doc.cache.len == doc.table.entries.len);
+        assert(doc.nesting <= nesting_max);
         const i = doc.locate(ref) orelse return .null;
-        const entry = doc.table.entries[i];
-        const slot = &doc.cache[i];
-        switch (slot.*) {
+        if (doc.objects.get(i)) |slot| switch (slot) {
             .read => |v| return v,
             .reading => return error.Malformed,
-            .unread => {},
-        }
-        slot.* = .reading;
-        errdefer slot.* = .unread;
-        const v: Object = switch (entry) {
-            .at => |at| try doc.read_at(at.offset, .{ .num = ref.num, .gen = at.gen }),
-            .in_stream => |s| try doc.in_stream(s.stream, s.index),
+            .failed => |err| return err,
         };
+        if (doc.nesting == nesting_max) return error.Malformed;
+        try doc.objects.putNoClobber(doc.alloc, i, .reading);
+        doc.nesting += 1;
+        defer doc.nesting -= 1;
+        const v = doc.read_object(i, ref) catch |err| {
+            // Memory isn't the object's: it's read again when asked, as it may then fit
+            const failed: Slot = switch (err) {
+                error.OutOfMemory => {
+                    const removed = doc.objects.remove(i);
+                    assert(removed);
+                    return err;
+                },
+                error.Malformed, error.Unsupported, error.TooLarge => |e| .{ .failed = e },
+            };
+            doc.objects.getPtr(i).?.* = failed;
+            return err;
+        };
+        const slot = doc.objects.getPtr(i).?;
         assert(slot.* == .reading); // Nothing else read this object meanwhile
         slot.* = .{ .read = v };
         return v;
     }
 
+    /// The object at place `i` in the table, `ref` as asked for.
+    fn read_object(doc: *Document, i: u32, ref: Ref) Error!Object {
+        assert(i < doc.table.entries.len);
+        assert(doc.nesting > 0); // As `value` counts it
+        return switch (doc.table.entries[i]) {
+            .at => |at| try doc.read_at(at.offset, .{ .num = ref.num, .gen = at.gen }),
+            .in_stream => |s| try doc.in_stream(s.stream, s.index),
+        };
+    }
+
     /// Object `ref`, at `offset`, as the table gives it, its strings undone when the
     /// document is encrypted (but the `/Encrypt` dictionary's own, which never are). Its
     /// head may name another object only where the file has no other (xref.zig
-    /// `repaired`): read as the table's, the head taken as damaged.
+    /// `repaired`): read as the table's, the head taken as damaged. An offset past the
+    /// file, which a table may give, holds nothing: `indirect_at` refuses it.
     fn read_at(doc: *Document, offset: u32, ref: Ref) Error!Object {
-        assert(offset < doc.data.len);
+        assert(doc.nesting > 0); // Read for `value` alone
         const found = try xref.indirect_at(doc.alloc, doc.data, offset);
         var v = found.value;
         if (doc.crypt) |*h| {
@@ -318,7 +341,7 @@ pub const Document = struct {
     ) Error!Decoded {
         assert(size_max > 0);
         assert(doc.data.len <= lexer.file_size_max);
-        const chain = try doc.filter_chain(s.dict);
+        const chain = try doc.filter_chain(s.dict, .stream);
         var bytes: []const u8 = s.data;
         if (doc.crypt) |*h| {
             if (encrypted_stream(s.dict, h.encrypt_metadata)) {
@@ -329,9 +352,9 @@ pub const Document = struct {
         return doc.unfiltered_by(alloc, chain, bytes, size_max);
     }
 
-    /// `bytes` with the filters `dict` names undone into `alloc`, as `decoded` does
-    /// after decrypting: for data already decrypted, an inline picture's in a content
-    /// stream.
+    /// An inline picture's bytes, in a content stream, with the filters its dictionary
+    /// `dict` names undone into `alloc`, as `decoded` does after decrypting: by their
+    /// full names or the abbreviations an inline picture's own keys may take (8.9.7).
     pub fn unfiltered(
         doc: *Document,
         alloc: std.mem.Allocator,
@@ -341,7 +364,8 @@ pub const Document = struct {
     ) Error!Decoded {
         assert(size_max > 0);
         assert(data.len <= lexer.file_size_max);
-        return doc.unfiltered_by(alloc, try doc.filter_chain(dict), data, size_max);
+        const chain = try doc.filter_chain(dict, .inline_image);
+        return doc.unfiltered_by(alloc, chain, data, size_max);
     }
 
     /// `data` through each of `chain`'s filters in turn, up to a picture codec's, which
@@ -366,31 +390,46 @@ pub const Document = struct {
         return .{ .bytes = bytes, .undecoded = null, .params = .{} };
     }
 
-    /// The stream's `/Filter`, one name or an array, each with its `/DecodeParms`, and
-    /// the crypt filter a `/Crypt` one names (`/Identity` when it names none).
-    fn filter_chain(doc: *Document, d: Dict) Error!Chain {
+    /// The `/Filter` a stream's dictionary `d` gives, one name or an array, each with its
+    /// `/DecodeParms`; and the crypt filter a `/Crypt` one names (`/Identity` when it
+    /// names none), which the document's handler undoes, never a filter of the chain.
+    /// An inline picture's own keys may be abbreviated (`/F`, `/DP`); a stream's `/F` is
+    /// another thing, a file the stream's data is kept in (7.3.8.2).
+    fn filter_chain(doc: *Document, d: Dict, keys: Keys) Error!Chain {
         var chain: Chain = .{};
-        assert(chain.count == 0);
-        const f = try doc.deref(d.get("Filter") orelse d.get("F") orelse return chain);
-        const p = try doc.deref(d.get("DecodeParms") orelse d.get("DP") orelse .null);
+        const filter_given = switch (keys) {
+            .stream => d.get("Filter"),
+            .inline_image => d.get("Filter") orelse d.get("F"),
+        };
+        const params_given = switch (keys) {
+            .stream => d.get("DecodeParms"),
+            .inline_image => d.get("DecodeParms") orelse d.get("DP"),
+        };
+        const f = try doc.deref(filter_given orelse return chain);
+        const p = try doc.deref(params_given orelse .null);
         const names: []const Object = switch (f) {
             .name => &.{f},
             .array => |a| a,
-            else => return error.Malformed,
+            .null, .boolean, .integer, .real, .string, .dict, .ref => return error.Malformed,
         };
         if (names.len > chain_max) return error.Unsupported;
         for (names, 0..) |n, i| {
             const name = (try doc.deref(n)).as_name() orelse return error.Malformed;
-            chain.filters[i] = filters.Filter.of_name(name) orelse return error.Unsupported;
             const one: ?Object = switch (p) {
                 .array => |a| if (i < a.len) try doc.deref(a[i]) else null,
                 .dict => p,
-                else => null,
+                .null, .boolean, .integer, .real, .name, .string, .ref => null,
             };
-            chain.params[i] = filters.Params.of(one);
-            if (chain.filters[i] == .crypt) chain.crypt_filter = crypt_filter_of(one);
+            if (std.mem.eql(u8, name, "Crypt")) {
+                chain.crypt_filter = crypt_filter_of(one);
+                continue;
+            }
+            const filter = filters.Filter.of_name(name) orelse return error.Unsupported;
+            chain.filters[chain.count] = filter;
+            chain.params[chain.count] = filters.Params.of(one);
+            chain.count += 1;
         }
-        chain.count = @intCast(names.len);
+        assert(chain.count <= names.len);
         assert(chain.count <= chain_max);
         return chain;
     }
@@ -408,9 +447,29 @@ pub const Document = struct {
         return v;
     }
 
+    /// Object stream `num` unpacked, once: what it fails with kept as well, so a broken
+    /// one isn't unpacked again for each of its objects.
     fn unpack(doc: *Document, num: u32) Error!Unpacked {
-        assert(num < xref.objects_max);
-        if (doc.unpacked.get(num)) |u| return u;
+        assert(num < xref.objects_max); // As the table takes its entries (xref.zig)
+        if (doc.unpacked.get(num)) |u| switch (u) {
+            .unpacked => |found| return found,
+            .failed => |err| return err,
+        };
+        const u = doc.unpack_stream(num) catch |err| switch (err) {
+            // Memory isn't the stream's: it's unpacked again when asked, as it may fit
+            error.OutOfMemory => return err,
+            error.Malformed, error.Unsupported, error.TooLarge => |e| {
+                try doc.unpacked.put(doc.alloc, num, .{ .failed = e });
+                return e;
+            },
+        };
+        try doc.unpacked.put(doc.alloc, num, .{ .unpacked = u });
+        assert(u.first <= u.bytes.len);
+        return u;
+    }
+
+    /// Object stream `num` read and its objects' offsets found.
+    fn unpack_stream(doc: *Document, num: u32) Error!Unpacked {
         // The object stream at its own generation, as the table gives it
         const i = doc.table.find(num) orelse return error.Malformed;
         const ref: Ref = .{ .num = num, .gen = doc.table.entries[i].gen() };
@@ -419,49 +478,48 @@ pub const Document = struct {
         const kept = doc.alloc;
         const s = try doc.stream(kept, ref) orelse return error.Malformed;
         const bytes = (try doc.decoded(kept, s, object_stream_max)).bytes;
+        assert(bytes.len <= object_stream_max);
         const n = s.dict.get("N") orelse return error.Malformed;
         const first = s.dict.get("First") orelse return error.Malformed;
-        if (n != .integer or first != .integer) return error.Malformed;
         // Each object's number and offset take two digits and two spaces at least, so a
         // count the bytes can't hold is refused before room is made for it
-        if (n.integer < 0 or n.integer > bytes.len / object_stream_pair_min) {
+        const count_max = bytes.len / object_stream_pair_min;
+        const count = n.int_in(u32, .{ .min = 0, .max = @intCast(count_max) }) orelse
             return error.Malformed;
-        }
-        if (first.integer < 0 or first.integer > bytes.len) return error.Malformed;
-        const offsets = try doc.alloc.alloc(u32, @intCast(n.integer));
+        const within: lexer.Bounds = .{ .min = 0, .max = @intCast(bytes.len) };
+        const first_at = first.int_in(u32, within) orelse return error.Malformed;
+        const offsets = try doc.alloc.alloc(u32, count);
         var l = Lexer.init(bytes, 0);
         for (offsets) |*o| {
             _ = try l.next() orelse return error.Malformed; // The object's number
             const off = try l.next() orelse return error.Malformed;
-            if (off != .integer or off.integer < 0 or off.integer > bytes.len) {
-                return error.Malformed;
-            }
-            o.* = @intCast(off.integer);
+            o.* = off.int_in(u32, within) orelse return error.Malformed;
         }
-        const first_at: u32 = @intCast(first.integer);
-        const u: Unpacked = .{ .bytes = bytes, .first = first_at, .offsets = offsets };
-        try doc.unpacked.put(doc.alloc, num, u);
-        assert(u.offsets.len == n.integer);
-        return u;
+        assert(offsets.len == count);
+        return .{ .bytes = bytes, .first = first_at, .offsets = offsets };
     }
 
     /// The pages in order: the page tree walked depth first with an explicit stack, each
-    /// page given what it inherits. A node met again (a tree whose kids lead back up it,
-    /// or share a node) is refused, as no page list ends or is meant by it.
+    /// page given what it inherits. Each object the walk enters by reference is marked
+    /// (`Entered`): a node or a node's array of kids met again (a tree whose kids lead
+    /// back up it, or that share them) is refused, as no page list ends or is meant by
+    /// it, and a page met again is listed once. So a few objects can't list a page for
+    /// each way through them, and the turns are as many as the kids the file's arrays
+    /// list, its own bytes.
     fn list_pages(doc: *Document) Error![]const Page {
         const root_ref = doc.table.trailer.get("Root");
         const catalog = try doc.dict_of(root_ref) orelse return error.Malformed;
         const root_object = catalog.get("Pages") orelse return error.Malformed;
         const root = try doc.dict_of(root_object) orelse return error.Malformed;
-        var entered = try std.DynamicBitSetUnmanaged.initEmpty(doc.alloc, doc.cache.len);
-        if (root_object == .ref) entered.set(doc.table.find(root_object.ref.num).?);
+        var entered: Entered = try .init(doc);
+        const root_new = entered.enter(root_object);
+        assert(root_new); // Nothing else entered yet
         var pages: std.ArrayList(Page) = .empty;
         var stack: [tree_depth_max]Node = undefined;
-        stack[0] = .{ .kids = try doc.kids(root), .inherited = inherit(.{}, root) };
+        stack[0] = .{ .kids = try doc.kids(root, &entered), .inherited = inherit(.{}, root) };
         var depth: u32 = 1;
-        // Each turn visits a kid or leaves a node. Each node is entered once, so the turns
-        // are at most the kids the tree's arrays hold and its nodes: fewer than a file's
-        // bytes could ever give
+        // Each turn visits a kid or leaves a node: at most the kids the tree's arrays
+        // hold and its nodes, each array and node entered once
         for (0..lexer.file_size_max) |_| {
             if (depth == 0) break;
             const top = &stack[depth - 1];
@@ -475,16 +533,12 @@ pub const Document = struct {
             top.next += 1;
             const inherited = inherit(top.inherited, kid);
             if (is_page(kid)) {
+                if (!entered.enter(kid_object)) continue; // Listed once
                 try pages.append(doc.alloc, try doc.page(kid, inherited));
             } else {
                 if (depth == tree_depth_max) return error.Malformed;
-                if (kid_object == .ref) {
-                    // A dictionary read through it: a number the table has
-                    const node = doc.table.find(kid_object.ref.num).?;
-                    if (entered.isSet(node)) return error.Malformed;
-                    entered.set(node);
-                }
-                stack[depth] = .{ .kids = try doc.kids(kid), .inherited = inherited };
+                if (!entered.enter(kid_object)) return error.Malformed;
+                stack[depth] = .{ .kids = try doc.kids(kid, &entered), .inherited = inherited };
                 depth += 1;
             }
         } else return error.Malformed;
@@ -494,10 +548,12 @@ pub const Document = struct {
     }
 
     /// A page tree node's `/Kids`: none for a node without, `Malformed` for one that
-    /// isn't an array.
-    fn kids(doc: *Document, node: Dict) Error![]const Object {
-        const k = try doc.deref(node.get("Kids") orelse return &.{});
+    /// isn't an array, or for an array another node's kids were read from.
+    fn kids(doc: *Document, node: Dict, entered: *Entered) Error![]const Object {
+        const given = node.get("Kids") orelse return &.{};
+        const k = try doc.deref(given);
         if (k != .array) return error.Malformed;
+        if (!entered.enter(given)) return error.Malformed;
         return k.array;
     }
 
@@ -525,7 +581,8 @@ pub const Document = struct {
     /// hold (taken as none given), or for one less than a unit across or down (nothing
     /// to show).
     fn box(doc: *Document, o: ?Object) Error!?Box {
-        assert(doc.cache.len == doc.table.entries.len);
+        assert(doc.nesting == 0); // Read as the pages are listed, nothing else being read
+        assert(doc.pages.len == 0); // Listing them
         const v = try doc.deref(o orelse return null);
         if (v != .array or v.array.len != 4) return null;
         var n: [4]f32 = undefined;
@@ -545,12 +602,30 @@ pub const Document = struct {
     }
 };
 
-/// An object as the document holds it: not read yet, being read, or read.
+/// Why an object or an object stream couldn't be read: the file's fault, kept.
+const Failure = error{ Malformed, Unsupported, TooLarge };
+
+/// An object as the document holds it once asked for: being read, read, or failed.
 const Slot = union(enum) {
-    unread,
     reading,
     read: Object,
+    failed: Failure,
 };
+
+/// An object stream as the document holds it once asked for.
+const Unpack = union(enum) {
+    unpacked: Unpacked,
+    failed: Failure,
+};
+
+/// Whose keys a dictionary naming filters has: a stream's, or an inline picture's,
+/// which may abbreviate them (8.9.7).
+const Keys = enum { stream, inline_image };
+
+/// Objects read inside one another's reading this deep at most: an object stream whose
+/// filter is in another, whose filter is in another, and so on. No real file nests
+/// more than a couple; past this, the reading fails, never the stack.
+const nesting_max = 16;
 
 /// A stream's data, its general filters undone; `undecoded` the picture codec still to
 /// undo, with its parameters.
@@ -646,6 +721,30 @@ const Inherited = struct {
     media: ?Object = null,
     crop: ?Object = null,
     rotate: ?Object = null,
+};
+
+/// The objects a walk of the page tree has entered, by their places in the table.
+const Entered = struct {
+    doc: *const Document,
+    set: std.DynamicBitSetUnmanaged,
+
+    fn init(doc: *const Document) error{OutOfMemory}!Entered {
+        const count = doc.table.entries.len;
+        return .{ .doc = doc, .set = try .initEmpty(doc.alloc, count) };
+    }
+
+    /// Whether `o`, given as the tree gives it, is met for the first time, marking it.
+    /// Only a reference can be met again: one given in place is read in one place.
+    fn enter(e: *Entered, o: Object) bool {
+        assert(e.set.bit_length == e.doc.table.entries.len);
+        if (o != .ref) return true;
+        // A reference the table hasn't is to nothing, which no walk enters
+        const i = e.doc.table.find(o.ref.num) orelse return true;
+        assert(i < e.set.bit_length);
+        if (e.set.isSet(i)) return false;
+        e.set.set(i);
+        return true;
+    }
 };
 
 /// A page tree node being walked: its kids, the next to visit, what it hands down.
@@ -978,4 +1077,250 @@ fn expect_readable(alloc: std.mem.Allocator, pdf: []const u8, password: []const 
     const s = (try doc.stream(alloc, contents.ref)).?;
     const text = (try doc.decoded(alloc, s, 1 << 20)).bytes;
     try std.testing.expect(std.mem.indexOf(u8, text, "(Hello noface) Tj") != null);
+}
+
+/// Whether opening `pdf` returns, opened or refused, never a crash: what a file of any
+/// bytes must do.
+fn expect_opens_or_refused(alloc: std.mem.Allocator, pdf: []const u8) !void {
+    assert(pdf.len > 0);
+    assert(std.mem.startsWith(u8, pdf, "%PDF-"));
+    if (Document.open(alloc, pdf, "")) |doc| {
+        try std.testing.expect(doc.pages.len > 0);
+    } else |err| switch (err) {
+        error.Malformed, error.Unsupported, error.TooLarge => {},
+        error.OutOfMemory, error.NeedsPassword => return err,
+    }
+}
+
+test "a file's integers of any size are refused or read, never overflowed" {
+    // A stream's /Length and a table's first number of most of an i64 were once added
+    // to an offset and overflowed: both read as a book's library entry, at every start
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const most = "9223372036854775807";
+    const length = try test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R /Length " ++ most ++ " >>\nstream\nxx\nendstream",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    });
+    try expect_opens_or_refused(alloc, length);
+    const lines = [_][]const u8{ "xref\n" ++ most ++ " 4", "xref\n1 " ++ most, "xref\n-1 4" };
+    for (lines) |line| {
+        const table = try std.mem.replaceOwned(u8, alloc, length, "xref\n0 4", line);
+        try expect_opens_or_refused(alloc, table);
+    }
+}
+
+/// A PDF whose table is a stream of `/W [1 4 2]` rows: objects 1 (the catalog) and 2
+/// (the page tree) at their offsets, then `extra`'s rows, then the table's own.
+fn test_stream_table_pdf(alloc: std.mem.Allocator, extra: []const [3]u32) ![]const u8 {
+    assert(extra.len > 0);
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(alloc, "%PDF-1.5\n");
+    const catalog_at: u32 = @intCast(out.items.len);
+    try out.appendSlice(alloc, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    const pages_at: u32 = @intCast(out.items.len);
+    try out.appendSlice(alloc, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    const table_at: u32 = @intCast(out.items.len);
+    var rows: std.ArrayList([3]u32) = .empty;
+    try rows.appendSlice(alloc, &.{ .{ 1, catalog_at, 0 }, .{ 1, pages_at, 0 } });
+    try rows.appendSlice(alloc, extra);
+    try rows.append(alloc, .{ 1, table_at, 0 });
+    const count = rows.items.len;
+    try out.print(alloc, "{d} 0 obj\n<< /Type /XRef /Size {d} /Index [1 {d}] /Root 1 0 R " ++
+        "/W [1 4 2] /Length {d} >>\nstream\n", .{ count, count + 1, count, count * 7 });
+    for (rows.items) |r| {
+        try out.append(alloc, @intCast(r[0]));
+        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u32, r[1])));
+        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u16, @intCast(r[2]))));
+    }
+    try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
+    assert(out.items.len > table_at);
+    return out.items;
+}
+
+test "an object in an object stream numbered past any object is in none" {
+    // Object 3 in object stream number 8388608, the most numbers there are: once taken
+    // as one, and its reading tripped an assertion that it was below the most
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const past = try test_stream_table_pdf(alloc, &.{.{ 2, xref.objects_max, 0 }});
+    try expect_opens_or_refused(alloc, past);
+    const last = try test_stream_table_pdf(alloc, &.{.{ 2, xref.objects_max - 1, 0 }});
+    try expect_opens_or_refused(alloc, last);
+}
+
+test "an entry's offset past the file holds nothing, its object refused" {
+    // The table giving /Info an offset past the file's end: once, reading it tripped an
+    // assertion, from the library's reading of its title at every start
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const bodies = three_pages ++ [_][]const u8{"<< /Title (t) >>"};
+    const pdf = try test_pdf(alloc, &bodies);
+    const info = try std.mem.replaceOwned(u8, alloc, pdf, "/Root 1 0 R", "/Root 1 0 R /Info 7 0 R");
+    const line_7 = std.mem.indexOf(u8, info, "xref\n").? + "xref\n0 8\n".len + 7 * 20;
+    @memcpy(info[line_7..][0..10], "4000000000");
+    // Its head damaged too, so no scan finds it elsewhere
+    const head_7 = std.mem.indexOf(u8, info, "7 0 obj").?;
+    @memcpy(info[head_7..][0.."7 0 obj".len], "7 0 xbj");
+    var doc = try Document.open(alloc, info, "");
+    try std.testing.expectError(error.Malformed, doc.deref(doc.table.trailer.get("Info").?));
+}
+
+/// A PDF whose page's `/Rotate` is in object stream 100000 of `count`, each stream's
+/// `/Filter` an object in the next: reading it reads each inside the last's reading.
+fn test_object_stream_chain(alloc: std.mem.Allocator, count: u32) ![]const u8 {
+    assert(count > 0);
+    var out: std.ArrayList(u8) = .empty;
+    var offsets: std.ArrayList(u32) = .empty;
+    try out.appendSlice(alloc, "%PDF-1.5\n");
+    const plain = [_][]const u8{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 200000 0 R >>",
+    };
+    for (plain, 1..) |b, i| {
+        try offsets.append(alloc, @intCast(out.items.len));
+        try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ i, b });
+    }
+    for (0..count) |i| {
+        try offsets.append(alloc, @intCast(out.items.len));
+        const body = try std.fmt.allocPrint(alloc, "{d} 0 []", .{200000 + i});
+        const filter = if (i + 1 < count)
+            try std.fmt.allocPrint(alloc, "/Filter {d} 0 R ", .{200000 + i + 1})
+        else
+            "";
+        try out.print(alloc, "{d} 0 obj\n<< /Type /ObjStm /N 1 /First {d} {s}/Length {d} >>" ++
+            "\nstream\n{s}\nendstream\nendobj\n", .{
+            100000 + i, body.len - "[]".len, filter, body.len, body,
+        });
+    }
+    const table_at: u32 = @intCast(out.items.len);
+    var rows: std.ArrayList([3]u32) = .empty;
+    for (offsets.items) |o| try rows.append(alloc, .{ 1, o, 0 });
+    for (0..count) |i| try rows.append(alloc, .{ 2, @intCast(100000 + i), 0 });
+    try rows.append(alloc, .{ 1, table_at, 0 });
+    try out.print(alloc, "900000 0 obj\n<< /Type /XRef /Size 900001 /Root 1 0 R /W [1 4 2] " ++
+        "/Index [1 3 100000 {d} 200000 {d} 900000 1] /Length {d} >>\nstream\n", .{
+        count, count, rows.items.len * 7,
+    });
+    for (rows.items) |r| {
+        try out.append(alloc, @intCast(r[0]));
+        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u32, r[1])));
+        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u16, @intCast(r[2]))));
+    }
+    try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
+    assert(out.items.len > table_at);
+    return out.items;
+}
+
+test "objects read inside each other's reading are held to a depth, never the stack's" {
+    // Ten thousand object streams, each one's filter in the next: once, each was read
+    // inside the last's reading until the stack ran out, from the library at every start
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const deep = try test_object_stream_chain(alloc, 10_000);
+    try expect_opens_or_refused(alloc, deep);
+    var doc = try Document.open_objects(alloc, deep, "");
+    try std.testing.expectError(error.Malformed, doc.value(.{ .num = 200000, .gen = 0 }));
+    try std.testing.expectEqual(0, doc.nesting);
+    // A short chain is read, each stream's filter an empty array: no filter at all
+    var short = try Document.open(alloc, try test_object_stream_chain(alloc, 4), "");
+    try std.testing.expect((try short.value(.{ .num = 200000, .gen = 0 })) == .array);
+}
+
+test "an object stream that can't be unpacked is kept as failed, not unpacked again" {
+    // Once, a broken one was unpacked again for each of its objects, on every page
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_object_stream_pdf(alloc, "/N 2 /First 9 /Filter /Bogus", test_packed);
+    var doc = try Document.open_objects(alloc, pdf, "");
+    try std.testing.expectError(error.Unsupported, doc.value(.{ .num = 6, .gen = 0 }));
+    try std.testing.expect(doc.unpacked.get(5).? == .failed);
+    try std.testing.expectError(error.Unsupported, doc.value(.{ .num = 6, .gen = 0 }));
+    try std.testing.expectEqual(1, doc.unpacked.count());
+}
+
+test "a table stream declaring more rows than its file has bytes is refused, not given room" {
+    // Eight thousand bytes inflating to eight million one-byte rows: once, room for
+    // each was made, 1.3 GB, from the library's reading of the file at every start.
+    // Read now in 16 MB, the file scanned for its objects instead
+    const buffer = try std.testing.allocator.alloc(u8, 16 << 20);
+    defer std.testing.allocator.free(buffer);
+    var fixed = std.heap.FixedBufferAllocator.init(buffer);
+    const alloc = fixed.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rows = try arena.allocator().alloc(u8, xref.objects_max - 1);
+    @memset(rows, 1); // In use, at offset 0: the row's other fields are none wide
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(arena.allocator(), 4096);
+    var window: filters.Window = undefined;
+    var c: std.compress.flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
+    try c.writer.writeAll(rows);
+    try c.writer.flush();
+    try c.finish();
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(alloc, "%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    try out.appendSlice(alloc, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] >>\nendobj\n");
+    try out.appendSlice(alloc, "3 0 obj\n<< /Type /Page >>\nendobj\n");
+    const table_at = out.items.len;
+    try out.print(alloc, "9 0 obj\n<< /Type /XRef /Size {d} /Root 1 0 R /W [1 0 0] " ++
+        "/Filter /FlateDecode /Length {d} >>\nstream\n", .{ rows.len, compressed.written().len });
+    try out.appendSlice(alloc, compressed.written());
+    try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
+    const doc = try Document.open(alloc, out.items, "");
+    try std.testing.expectEqual(1, doc.pages.len);
+    try std.testing.expect(doc.table.entries.len < 16);
+}
+
+test "a stream's /F is a file it's kept in, no filter; an inline picture's is its filter" {
+    // Once /F and /DP were read as a filter on any stream, so one kept with its file's
+    // name was refused as malformed
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const bodies = three_pages ++ [_][]const u8{
+        "<< /F (data.bin) /DP << /Predictor 12 >> /Length 5 >>\nstream\nhello\nendstream",
+    };
+    var doc = try Document.open(alloc, try test_pdf(alloc, &bodies), "");
+    const s = (try doc.stream(alloc, .{ .num = 7, .gen = 0 })).?;
+    try std.testing.expectEqualStrings("hello", (try doc.decoded(alloc, s, 64)).bytes);
+    var l = Lexer.init("<< /F /AHx >>", 0);
+    const inline_dict = (try object.parse(alloc, &l)).dict;
+    const d = try doc.unfiltered(alloc, inline_dict, "6869>", 64);
+    try std.testing.expectEqualStrings("hi", d.bytes);
+}
+
+test "a page tree's shared kids are read once: a page listed once, a shared array refused" {
+    // Forty nodes sharing one array of forty pages: once listed 1600 pages, and a file
+    // of a few objects more listed millions
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const nodes = 40;
+    const pages = 40;
+    var bodies: std.ArrayList([]const u8) = .empty;
+    var node_refs: std.ArrayList(u8) = .empty;
+    var page_refs: std.ArrayList(u8) = .empty;
+    for (0..nodes) |i| try node_refs.print(alloc, "{d} 0 R ", .{4 + i});
+    for (0..pages) |i| try page_refs.print(alloc, "{d} 0 R ", .{4 + nodes + i});
+    try bodies.append(alloc, "<< /Type /Catalog /Pages 2 0 R >>");
+    const root_format = "<< /Type /Pages /Kids [{s}] >>";
+    const root = try std.fmt.allocPrint(alloc, root_format, .{node_refs.items});
+    try bodies.append(alloc, root);
+    try bodies.append(alloc, try std.fmt.allocPrint(alloc, "[{s}]", .{page_refs.items}));
+    for (0..nodes) |_| try bodies.append(alloc, "<< /Type /Pages /Kids 3 0 R >>");
+    for (0..pages) |_| try bodies.append(alloc, "<< /Type /Page >>");
+    const shared = try test_pdf(alloc, bodies.items);
+    try std.testing.expectError(error.Malformed, Document.open(alloc, shared, ""));
+    // Each node its own array, of the same pages: each page listed once
+    const own = try std.fmt.allocPrint(alloc, "<< /Type /Pages /Kids [{s}] >>", .{page_refs.items});
+    for (bodies.items[3..][0..nodes]) |*b| b.* = own;
+    const doc = try Document.open(alloc, try test_pdf(alloc, bodies.items), "");
+    try std.testing.expectEqual(pages, doc.pages.len);
 }

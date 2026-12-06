@@ -7,6 +7,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
 const hex = @import("hex.zig");
+const ranges_mod = @import("ranges.zig");
 const Lexer = lexer.Lexer;
 
 /// The longest code, in bytes (9.7.6.2).
@@ -115,7 +116,18 @@ const Space = struct {
 };
 
 /// Codes `first` to `last` selecting CIDs from `cid` on.
-pub const CidRange = struct { first: u32, last: u32, cid: u32 };
+pub const CidRange = struct {
+    first: u32,
+    last: u32,
+    cid: u32,
+
+    /// Its codes from `first` to `last`, the CIDs they select with them (ranges.zig).
+    pub fn part(r: CidRange, first: u32, last: u32) CidRange {
+        assert(r.first <= first);
+        assert(last <= r.last);
+        return .{ .first = first, .last = last, .cid = r.cid + (first - r.first) };
+    }
+};
 
 fn value_of(bytes: []const u8) u32 {
     assert(bytes.len <= code_bytes_max);
@@ -130,7 +142,8 @@ fn starts_by(code: u32, r: CidRange) bool {
 }
 
 /// The CMap a stream embeds (9.7.5.3): its codespace ranges and its CIDs, from `cidrange`
-/// and `cidchar`, in `alloc`. The identity when it names no codespace.
+/// and `cidchar`, in `alloc`, the first `ranges.ranges_max` of them, where they overlap
+/// each code the last's. The identity when it names no codespace.
 pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap {
     assert(data.len <= lexer.file_size_max);
     var c: Cmap = .{ .cids = .identity };
@@ -141,6 +154,7 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap 
     var count: u32 = 0;
     // Each turn takes a token, and a stream has no more tokens than bytes
     for (0..data.len) |_| {
+        if (ranges.items.len == ranges_mod.ranges_max) break;
         const token = (l.next() catch break) orelse break;
         if (token == .keyword) {
             mode = mode_of(token.keyword) orelse mode;
@@ -162,10 +176,10 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap 
     }
     if (c.spaces_count == 0) return .identity;
     if (ranges.items.len > 0) {
-        std.sort.block(CidRange, ranges.items, {}, order_first);
-        c.cids = .{ .ranges = ranges.items };
+        c.cids = .{ .ranges = try ranges_mod.disjoint(CidRange, alloc, ranges.items) };
     }
     assert(c.spaces_count <= spaces_max);
+    assert(ranges.items.len <= ranges_mod.ranges_max);
     return c;
 }
 
@@ -185,18 +199,15 @@ fn mode_of(keyword: []const u8) ?Mode {
 
 /// `<first> <last> cid`: codes to CIDs from `cid` on; null for entries that aren't.
 fn range_of(first: lexer.Token, last: lexer.Token, cid: lexer.Token) ?CidRange {
-    if (first != .hex or last != .hex or cid != .integer) return null;
+    if (first != .hex or last != .hex) return null;
     const lo = hex.value(first.hex) orelse return null;
     const hi = hex.value(last.hex) orelse return null;
     if (hi < lo) return null;
-    if (cid.integer < 0 or cid.integer > std.math.maxInt(u32) - (hi - lo)) return null;
+    // Its first CID held to those left, so its last is a CID too
+    const cid_bounds: lexer.Bounds = .{ .min = 0, .max = std.math.maxInt(u32) - (hi - lo) };
+    const from = cid.int_in(u32, cid_bounds) orelse return null;
     assert(lo <= hi);
-    assert(cid.integer >= 0);
-    return .{ .first = lo, .last = hi, .cid = @intCast(cid.integer) };
-}
-
-fn order_first(_: void, a: CidRange, b: CidRange) bool {
-    return a.first < b.first;
+    return .{ .first = lo, .last = hi, .cid = from };
 }
 
 test "an embedded CMap's codespaces split a string into codes of their own lengths" {
@@ -222,4 +233,17 @@ test "an embedded CMap's codespaces split a string into codes of their own lengt
     // The identity: two bytes a code, each its own CID
     const ab = Cmap.identity.next("AB").?;
     try std.testing.expectEqual(@as(u32, 0x4142), Cmap.identity.cid(ab.value));
+}
+
+test "overlapping CID ranges give each code the last range's that holds it" {
+    // A wide range, then a narrow one inside it: once a code past the narrow one was
+    // looked for in it alone, the last starting before it, and found in none
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = "begincodespacerange <00> <ff> endcodespacerange " ++
+        "2 begincidrange <00> <40> 100 <10> <1f> 500 endcidrange";
+    const c = try read(arena.allocator(), text);
+    try std.testing.expectEqual(@as(u32, 105), c.cid(5));
+    try std.testing.expectEqual(@as(u32, 505), c.cid(0x15));
+    try std.testing.expectEqual(@as(u32, 100 + 0x30), c.cid(0x30));
 }

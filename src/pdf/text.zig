@@ -266,3 +266,80 @@ test "a page's words are where its text has them, each boxed round its character
     // Past the room given, the rest are left out
     try std.testing.expectEqual(@as(u32, 1), words(&page, out[0..1]));
 }
+
+/// The text of a page showing `abc` in font `font`, with `extra` as object 6.
+fn text_in_font(alloc: std.mem.Allocator, font: []const u8, extra: []const u8) ![]const u8 {
+    assert(font.len > 0);
+    assert(extra.len > 0);
+    const show = "BT /F1 12 Tf (abc) Tj ET";
+    const pdf = try document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
+            show.len, show,
+        }),
+        font,
+        extra,
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    return page_text(alloc, try chars(&doc, alloc, doc.pages[0]));
+}
+
+test "a font's numbers of any size, and a font of nothing, are read without a crash" {
+    // `/Differences` from most of an i64 once overflowed as each name counted it up, and
+    // a font of an empty dictionary tripped an assertion it had `/Subtype`: each as the
+    // book opened
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const fonts = [_][]const u8{
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding " ++
+            "<< /Differences [9223372036854775807 /a /b -9223372036854775807 /c] >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar " ++
+            "9223372036854775807 /Widths [1 2 3] >>",
+        "<< >>",
+    };
+    for (fonts) |font| {
+        try std.testing.expectEqualStrings("abc", try text_in_font(alloc, font, "null"));
+    }
+}
+
+test "a font's map that can't be read is passed over, the font read without it" {
+    // A `ToUnicode` stream of a filter noface hasn't: once the whole page's text was lost
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
+    const bogus = "<< /Filter /Bogus /Length 2 >>\nstream\nxx\nendstream";
+    try std.testing.expectEqualStrings("abc", try text_in_font(alloc, font, bogus));
+}
+
+test "a ToUnicode map of every code over and over is read to its most, not for each" {
+    // Two hundred ranges of every two-byte code: once thirteen million writes for each
+    // page, the book's opening hours long; now as many as one map holds
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var map: std.ArrayList(u8) = .empty;
+    try map.appendSlice(alloc, "beginbfrange ");
+    for (0..200) |i| try map.print(alloc, "<{X:0>2}0000> <{X:0>2}FFFF> <0041>\n", .{ i, i });
+    try map.appendSlice(alloc, "endbfrange");
+    const stream = try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
+        map.items.len, map.items,
+    });
+    const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
+    const text = try text_in_font(alloc, font, stream);
+    try std.testing.expectEqual(3, try std.unicode.utf8CountCodepoints(text)); // One each
+    var doc = try Document.open(alloc, try document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "null",
+        font,
+        stream,
+    }), "");
+    const dict = (try doc.dict_of(.{ .ref = .{ .num = 5, .gen = 0 } })).?;
+    const read = try text_font.Font.of(&doc, alloc, dict);
+    try std.testing.expect(read.to_unicode.count() <= 1 << 16);
+}

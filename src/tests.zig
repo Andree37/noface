@@ -29,6 +29,7 @@ test {
     _ = @import("pdf/lexer.zig");
     _ = @import("pdf/matrix.zig");
     _ = @import("pdf/object.zig");
+    _ = @import("pdf/ranges.zig");
     _ = @import("pdf/text.zig");
     _ = @import("pdf/walk.zig");
     _ = @import("pdf/text_ink.zig");

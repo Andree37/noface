@@ -518,7 +518,7 @@ fn first_wrong(report: *const Report) ?Wrong {
 /// objects (at most `objects_scanned_max`): their dictionaries' filters, font types,
 /// shadings, patterns, blend modes, masks, groups and annotations.
 fn scan(doc: *Document) Features {
-    assert(doc.cache.len == doc.table.entries.len);
+    assert(doc.table.nums.len == doc.table.entries.len);
     var found: Features = .empty;
     if (doc.crypt != null) found.insert(.encrypted);
     const count = @min(doc.table.entries.len, objects_scanned_max);

@@ -146,7 +146,7 @@ const huffman_head_bytes = 1 + code_length_max;
 /// A restart interval's and a line count's body: one 16-bit number.
 const number_bytes = 2;
 /// What names an APP0 segment JFIF's, and an APP14 segment Adobe's, whose colour
-/// transform comes after a version byte and two flag words, as stb_image read it.
+/// transform comes after a version byte and two flag words (Adobe's technical note 5116).
 const jfif_name = "JFIF\x00";
 const adobe_name = "Adobe\x00";
 const adobe_transform_at = adobe_name.len + 1 + 2 + 2;
@@ -735,7 +735,8 @@ fn survey(data: []const u8, tables: *Tables) Error!Survey {
     unreachable; // Each step reads at least two bytes: the walk ended before the turns
 }
 
-/// What the gray of a picture is made from, as stb_image decided it.
+/// What the gray of a picture is made from: the components a colour marker or their
+/// names say, else the first alone.
 const GrayFrom = enum {
     y,
     rgb,
@@ -763,7 +764,7 @@ fn gray_from_of(frame: *const Frame, colour: Colour) GrayFrom {
     assert(frame.count == 4);
     if (transform == 0) return .cmyk;
     if (transform == 2) return .ycck;
-    // Only the first component counts: stb_image upsampled all four, then kept it
+    // An unknown transform of four: the first component alone, as its gray has always been
     return .y;
 }
 
@@ -2417,7 +2418,7 @@ fn resample_generic(out: []u8, near: []const u8, width: u32, factor: u8) []const
     return out;
 }
 
-/// Ink times ink, rounded: how stb_image combined CMYK.
+/// Ink times ink, rounded to the nearest of 255ths: how two inks over each other darken.
 fn blinn(x: u8, y: u8) u8 {
     const product = @as(u32, x) * y + 128;
     const result = (product + (product >> 8)) >> 8;

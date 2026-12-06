@@ -24,8 +24,10 @@ pub const grid_slots: u32 = (pages_ready + 1) * library.page_books_max;
 const pages_ready = page_cache.slots;
 /// The covers of the hero's size a page shows: the first page's, the book to continue.
 pub const hero_per_page: u32 = 1;
-/// Covers of the hero's size kept: the book to continue, and the few it was before.
-pub const hero_slots: u32 = 4;
+/// Covers of the hero's size kept, as the grid's are: the first page's, and as many
+/// again as the pages made ready beside it, for the books it was before (a book read
+/// on another device, or the last one finished, coming back to lead).
+pub const hero_slots: u32 = (pages_ready + 1) * hero_per_page;
 
 /// What the pool takes, in the library's region.
 pub const bytes: u64 = grid_slots * grid_cover_bytes + hero_slots * hero_cover_bytes;

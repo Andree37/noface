@@ -320,20 +320,35 @@ pub const Library = struct {
         // Another filter or search lets other books through, in the same order
         if (look_new.order != s.look.order or look_new.part != s.look.part) s.sorted = false;
         s.look = look_new;
+        l.lay_out_look();
+    }
+
+    /// The look as the books now let it be, then the books laid out for it: the one way
+    /// a library is laid out (`lay_out`).
+    fn lay_out_look(l: *Library) void {
+        l.listed_once_none_hidden();
         l.lay_out();
     }
 
-    /// Sorts the books, unless they are already, and counts those the look lets through.
     /// The hidden books show till none is hidden (the last shown again, or downloaded):
-    /// then the books listed, as there's nothing else to show.
+    /// then the books listed, as there's nothing else to show. The one change to the
+    /// look the library makes itself, made before every laying out, never inside it.
+    fn listed_once_none_hidden(l: *Library) void {
+        const s = l.state;
+        if (s.look.part != .hidden) return;
+        if (l.hidden_count() > 0) return;
+        s.look.part = .listed;
+        s.sorted = false;
+        assert(s.look.part == .listed);
+    }
+
+    /// Sorts the books, unless they are already, and counts those the look lets through:
+    /// the look as `listed_once_none_hidden` left it, never changed here.
     fn lay_out(l: *Library) void {
         const s = l.state;
+        if (s.look.part == .hidden) assert(l.hidden_count() > 0);
         s.count = 0;
         s.hero_slot.id = null;
-        if (s.look.part == .hidden and l.hidden_count() == 0) {
-            s.look.part = .listed;
-            s.sorted = false;
-        }
         // No index: loading or reloading tried to build one, and a drive that won't
         // take it leaves the library empty till the next reload
         const ix = s.opened() orelse return;
@@ -631,7 +646,7 @@ pub const Library = struct {
             return;
         };
         s.sorted = false;
-        l.lay_out();
+        l.lay_out_look();
     }
 
     /// The next book of `e`'s series not read yet, read back and picked, or null.
@@ -709,7 +724,7 @@ pub const Library = struct {
         s.ix = null;
         s.sorted = false;
         open_index(l.sources, s);
-        l.lay_out();
+        l.lay_out_look();
         assert(s.sorted == (s.ix != null)); // Laid out once there's an index to lay out
     }
 };
@@ -771,7 +786,7 @@ pub fn load(sources: Sources) !Library {
     sources.shared.in_use = true;
     open_index(sources, s);
     var result: Library = .{ .shared = sources.shared, .sources = sources, .state = s };
-    result.lay_out(); // Arranged as a look starts, before anything reads it
+    result.lay_out_look(); // Arranged as a look starts, before anything reads it
     return result;
 }
 

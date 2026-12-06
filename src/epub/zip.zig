@@ -79,38 +79,44 @@ pub fn directory(data: []const u8) error{ NotZip, Truncated }!Directory {
     return .{ .start = start, .bytes = bytes, .count = count };
 }
 
-/// Every file in the archive, from its central directory.
+/// Every file in the archive, from its central directory: its headers one after
+/// another, read inside the directory's own bytes (`directory`, what `format.print`
+/// hashes), which they must fill exactly.
 pub fn entries(alloc: std.mem.Allocator, data: []const u8) ![]Entry {
     const dir = try directory(data);
-    const count = dir.count;
     var out: std.ArrayList(Entry) = .empty;
     errdefer out.deinit(alloc);
-    // In 64 bits: the lengths after each header can carry it past the archive's end
-    var at: u64 = dir.start;
-    for (0..count) |_| {
-        if (at + central_header_size > data.len) return error.Truncated;
-        const header = data[@intCast(at)..];
+    var rest = dir.bytes;
+    for (0..dir.count) |_| {
+        if (rest.len < central_header_size) return error.Truncated;
+        const header = rest[0..central_header_size];
         if (!std.mem.eql(u8, header[0..4], &std.zip.central_file_header_sig)) {
             return error.Truncated;
         }
         const name_length = std.mem.readInt(u16, header[28..30], .little);
         const extra_length = std.mem.readInt(u16, header[30..32], .little);
         const comment_length = std.mem.readInt(u16, header[32..34], .little);
-        if (at + central_header_size + name_length > data.len) return error.Truncated;
-        at += central_header_size + @as(u64, name_length) + extra_length + comment_length;
+        const record_size = @as(u32, central_header_size) + name_length + extra_length +
+            comment_length;
+        if (record_size > rest.len) return error.Truncated;
+        const name = rest[central_header_size..][0..name_length];
+        rest = rest[record_size..];
         const flags = std.mem.readInt(u16, header[8..10], .little);
         if (flags & flag_encrypted != 0) continue;
         const compressed = std.mem.readInt(u32, header[20..24], .little);
         const local = std.mem.readInt(u32, header[42..46], .little);
         const stored = entries_stored(data, local, compressed) orelse continue;
         try out.append(alloc, .{
-            .name = header[central_header_size..][0..name_length],
+            .name = name,
             .method = std.mem.readInt(u16, header[10..12], .little),
             .data = stored,
             .size = std.mem.readInt(u32, header[24..28], .little),
         });
     }
-    assert(out.items.len <= count);
+    // Every header the end record counted, and nothing else: a count that disagrees
+    // with the directory's size is a damaged archive
+    if (rest.len != 0) return error.Truncated;
+    assert(out.items.len <= dir.count);
     return out.toOwnedSlice(alloc);
 }
 
@@ -215,4 +221,23 @@ test "random and broken archives are refused, never crash" {
             if (deflated(&e)) alloc.free(got);
         }
     }
+}
+
+test "the files are read from inside the directory, which they fill exactly" {
+    const alloc = std.testing.allocator;
+    const dir = try directory(sample);
+    const end_at = dir.start + dir.bytes.len;
+    var copy: [sample.len]u8 = sample.*;
+    const count_at = end_at + 10; // The end record follows the directory here
+    try std.testing.expect(std.mem.eql(u8, copy[end_at..][0..4], &std.zip.end_record_sig));
+    // One file counted more than the directory holds: the walk would run on into the
+    // end record
+    std.mem.writeInt(u16, copy[count_at..][0..2], dir.count + 1, .little);
+    try std.testing.expectError(error.Truncated, entries(alloc, &copy));
+    // One fewer: the directory's last header is left over
+    std.mem.writeInt(u16, copy[count_at..][0..2], dir.count - 1, .little);
+    try std.testing.expectError(error.Truncated, entries(alloc, &copy));
+    std.mem.writeInt(u16, copy[count_at..][0..2], dir.count, .little);
+    const list = try entries(alloc, &copy);
+    alloc.free(list);
 }

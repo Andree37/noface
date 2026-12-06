@@ -201,6 +201,30 @@ pub const all = [_]Scenario{
         .needs = needs(&.{.radio}),
     },
     .{
+        .name = "the library's status strip, put back as the quick panel closes, is drawn " ++
+            "again as the status moved on under it, the panel having read it first",
+        .run = struct {
+            fn run() !void {
+                // Airplane mode turned on in the panel over the library, then the status
+                // read again once a minute has passed: the strip as if it had been on
+                // all along, with no Wi-Fi shown
+                const minute_on = wait(70_000);
+                const close = on_panel(.close);
+                const library: World = .{ .library = true };
+                const turned = try play_on(library, &.{
+                    pull_down, wait(100), on_panel(.airplane), close, minute_on,
+                });
+                var off_world = library;
+                off_world.device = radio_off;
+                const steps = [_]Step{ pull_down, wait(100), close, minute_on };
+                const all_along = try play_on(off_world, &steps);
+                const same = turned.screen_hash == all_along.screen_hash;
+                try expect(same, "the strip kept the Wi-Fi the panel turned off");
+            }
+        }.run,
+        .needs = needs(&.{.radio}),
+    },
+    .{
         .name = "with Bluetooth on, turning Wi-Fi off warns first, and a second tap does it",
         .run = struct {
             fn run() !void {

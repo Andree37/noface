@@ -19,6 +19,9 @@ const Prop = struct { key: []const u8, value: []const u8 };
 
 /// The radio's switch, as airplane mode turns it: "0" while off.
 const radio_key = "com.lab126.cmd wirelessEnable";
+/// Wi-Fi's connection, and what wifid says of it with the radio off.
+const wifi_state_key = "com.lab126.wifid cmState";
+const wifi_state_radio_off = "NA";
 const bluetooth_key = "com.lab126.btfd BTstate";
 const awake_key = "com.lab126.powerd preventScreenSaver";
 const sync_call = "com.lab126.quickactions syncAndCheck 1";
@@ -26,7 +29,7 @@ const lights_service = "com.lab126.powerd";
 const download_action = "com.lab126.readnow kppDownloadAction";
 
 /// What `date` prints, always the same, so tests see the same screen every run.
-const date_fixed = "12:00 - 01 Jan 2026";
+const date_fixed = "12:00 - 01 Jan 2026 +0000";
 
 pub const FakeKindle = struct {
     alloc: std.mem.Allocator,
@@ -390,6 +393,10 @@ pub const FakeKindle = struct {
                     return null;
                 }
             }
+        }
+        // The radio down, nothing is connected, whatever wifid said before, as on a Kindle
+        if (std.mem.eql(u8, key, wifi_state_key) and k.radio_off()) {
+            return answer_copy(wifi_state_radio_off, out);
         }
         const value = k.get(key);
         if (value.len == 0) return null; // An unknown property: lipc fails

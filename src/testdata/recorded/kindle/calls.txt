@@ -408,6 +408,11 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
 /usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+## the library's status strip, put back as the quick panel closes, is drawn again as the status moved on under it, the panel having read it first
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.cmd wirelessEnable 0
+-- run
 ## with Bluetooth on, turning Wi-Fi off warns first, and a second tap does it
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid

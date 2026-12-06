@@ -20,7 +20,6 @@ const Font = @import("gfx/font.zig").Font;
 const Page = @import("gfx/page.zig").Page;
 const file = @import("sys/file.zig");
 const platform = @import("platform.zig");
-const clock = @import("sys/clock.zig");
 const input_mod = @import("input/input.zig");
 const heartbeat = @import("sys/heartbeat.zig");
 const app = @import("app.zig");
@@ -219,7 +218,7 @@ fn test_run(init: std.process.Init.Minimal) bool {
 }
 
 /// What differs on the device from an App as assembled: where books and dictionaries
-/// come from, the clock's offset, and the settings brought up to date.
+/// come from, and the settings brought up to date.
 fn main_reader_configure(
     shared: *app.App,
     init: std.process.Init.Minimal,
@@ -234,7 +233,6 @@ fn main_reader_configure(
     shared.input.panel.says_idle_in_log(test_run(init));
     shared.dictionary_base = init.environ.getPosix("NOFACE_DICT_URL") orelse
         dict_download.default_base;
-    shared.utc_offset = clock.utc_offset();
     shared.apply_settings() catch {
         shared.user.settings = .{};
         try shared.apply_settings();

@@ -103,8 +103,8 @@ pub const App = struct {
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages
     /// The reader's settings, speed and journal, and their files (user_data.zig).
     user: user_data.UserData,
+    /// The status as last read, with the offset from UTC every local time is read with.
     quick: quick_model.Quick = .{},
-    utc_offset: i64,
     clock_minute: u64 = 0,
     layout: text.Layout,
     /// Hyphenation and dictionaries, by language (languages.zig).
@@ -132,7 +132,7 @@ pub const App = struct {
 
     /// Today, as the journal counts days: the local calendar day.
     pub fn today(a: *const App) i32 {
-        return journal_model.day_of(unix_time(), a.utc_offset);
+        return journal_model.day_of(unix_time(), a.quick.utc_offset_s);
     }
 
     /// Fonts are kept per size, so stepping through sizes doesn't reload them.
@@ -256,12 +256,13 @@ pub const App = struct {
         const left = (a.display.screen.width - clock_width_px) / 2;
         target.fill_rect(left, clock_top_px, clock_width_px, clock_height_px, 0xff);
         var buf: [8]u8 = undefined;
-        const time = clock.format_clock(&buf, @intCast(unix_time()), a.utc_offset);
+        const now_s = unix_time(); // Once: the minute drawn is the minute kept
+        const time = clock.format_clock(&buf, @intCast(now_s), a.quick.utc_offset_s);
         const center_x: f32 = @floatFromInt(a.display.screen.width / 2);
         const font = a.ui.caption;
         const baseline_y = font.centred_baseline(clock_top_px, clock_height_px);
         draw.centered(font, target, center_x, baseline_y, time) catch {}; // Ignored: a blank clock.
-        a.clock_minute = unix_time() / 60;
+        a.clock_minute = now_s / std.time.s_per_min;
     }
 
     /// Notes the battery level if it changed, for how long it will last.

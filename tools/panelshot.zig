@@ -193,7 +193,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             .stride = screen_width,
         },
         .quick = &quick,
-        .today = .of(core.os.unix_time(), core.clock.utc_offset()),
+        .today = .of(core.os.unix_time(), quick.utc_offset_s),
         .book_regular = book_regular,
     };
 

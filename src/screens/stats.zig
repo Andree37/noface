@@ -39,7 +39,7 @@ fn summarize(a: *const app.App, library: *books.Library) stats_ui.Summary {
     // The journal starts the day noface started keeping it, so the year also counts
     // what was known before: books marked read that were last opened this year (the
     // device's own record), and each book's time read in noface. Whichever is more.
-    const totals = library.totals(year_start, a.utc_offset);
+    const totals = library.totals(year_start, a.quick.utc_offset_s);
     s.books = totals.books;
     s.finished = totals.finished;
     s.in_progress = totals.in_progress;

@@ -44,6 +44,11 @@ pub const Quick = struct {
     network_len: u32 = 0,
     clock: [clock_bytes_max]u8 = undefined,
     clock_len: u32 = 0,
+    /// Seconds east of UTC, read with the clock, in the same call: the one source of
+    /// local time, for the reader's clock, the journal's days and the library's, so a
+    /// change of daylight saving or time zone reaches all of them as it reaches the
+    /// clock the status shows.
+    utc_offset_s: i64 = 0,
 
     pub const network_bytes_max = 32;
     /// The Wi-Fi icon's arcs, each a step of the signal.

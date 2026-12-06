@@ -403,7 +403,6 @@ pub fn assemble(p: Parts) !app.App {
         // The Aa sheet opens on the page of typefaces with the one chosen, and stays on
         // whichever the reader turns to after
         .aa_kept = .{ .family_first = aa.family_page_of(families, chosen) },
-        .utc_offset = 0,
         .layout = layout,
     };
 }

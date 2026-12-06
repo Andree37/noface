@@ -29,6 +29,7 @@ const books = @import("books.zig");
 const actions = @import("book_actions.zig");
 const page_cache = @import("../layout/page_cache.zig");
 const covers_ui = @import("../ui/covers.zig");
+const quick_model = @import("../model/quick.zig");
 const Library = books.Library;
 const Picked = books.Picked;
 const load_library = books.load_library;
@@ -150,18 +151,42 @@ const LibrarySearch = struct {
     }
 };
 
-/// Today, in local time: all a library page says of when (`library.Day`).
-fn today(a: *const app.App) library.Day {
-    const result: library.Day = .of(os.unix_time(), a.utc_offset);
-    assert(result.start_unix <= os.unix_time());
-    return result;
-}
+/// The two clocks as one decision reads them, each once: the monotonic one for how long
+/// till what's due, and the wall clock for the minute the status strip shows and the
+/// day a page says. The wall clock can step either way (the network setting it), so
+/// nothing compares two readings of it: a decision reads it once and passes it on.
+const Now = struct {
+    mono_us: u64,
+    unix_s: u64,
 
-/// The minute (since 1970) it is now: the status strip's clock shows minutes, so it's
-/// read again once a new one has begun.
-fn minute_now() u64 {
-    const result = os.unix_time() / std.time.s_per_min;
-    assert(result * std.time.s_per_min <= os.unix_time());
+    fn read() Now {
+        return .{ .mono_us = now_us(), .unix_s = os.unix_time() };
+    }
+
+    /// The minute (since 1970) it is: the status strip's clock shows minutes, so it's
+    /// read again once a new one has begun.
+    fn minute(now: Now) u64 {
+        const result = now.unix_s / std.time.s_per_min;
+        assert(result * std.time.s_per_min <= now.unix_s);
+        return result;
+    }
+
+    /// How long till the next minute begins: at least a second, a minute at most.
+    fn until_minute_us(now: Now) u64 {
+        const into_minute_s = now.unix_s % std.time.s_per_min;
+        const result = (std.time.s_per_min - into_minute_s) * std.time.us_per_s;
+        assert(result > 0);
+        assert(result <= std.time.us_per_min);
+        return result;
+    }
+};
+
+/// The local day `unix_s` falls on, by the offset read with the status: all a library
+/// page says of when (`library.Day`).
+fn today(a: *const app.App, unix_s: u64) library.Day {
+    const result: library.Day = .of(unix_s, a.quick.utc_offset_s);
+    assert(result.start_unix <= unix_s);
+    assert(result.utc_offset == a.quick.utc_offset_s);
     return result;
 }
 
@@ -188,6 +213,11 @@ const Pages = struct {
     /// The page of books the library shows: on screen, or made ready next to be. The
     /// one place it's kept: whatever's drawn or read back for it says which page it is.
     page: u32 = 0,
+
+    /// The status the strip on screen was drawn from: what a fresh reading is compared
+    /// with, never the status as last read, which a screen over the library (the quick
+    /// panel) reads and keeps without drawing the library's strip.
+    strip: quick_model.Quick = .{},
 
     /// A page held, what it was drawn from, and the notice it says at its foot, for that
     /// drawing alone: drawn again as anything else moved on, it says it still.
@@ -510,29 +540,30 @@ const Browser = struct {
 
     /// What the ticks have to do first at `now`, the one place that's decided: for
     /// `setting`, which ticks at once while any is due, and for `on_tick`, which does it.
-    fn due(b: *const Browser, now: u64) Chore {
+    /// The same `now` always decides the same.
+    fn due(b: *const Browser, now: Now) Chore {
         assert(b.pages.page < library.page_count(b.lib.count())); // A page there is
-        assert(b.status_read_us <= now);
+        assert(b.status_read_us <= now.mono_us);
         if (b.list_stale) return .woken_list;
         if (b.status_stale) return .status;
         // Every cover of the page shown saved since it was drawn, or anything else it's
         // drawn from moved on: the page alone drawn again, without a flash
-        if (b.shown_stale()) return .redraw;
+        if (b.shown_stale(now)) return .redraw;
         if (b.ahead.pending()) return .near_step;
-        if (minute_now() != b.status_minute) return .status;
-        if (now < b.status_until and now >= b.status_read_us + status_poll_us) return .status;
-        if (now < b.next_look_us) return .idle;
+        if (now.minute() != b.status_minute) return .status;
+        const mono = now.mono_us;
+        if (mono < b.status_until and mono >= b.status_read_us + status_poll_us) return .status;
+        if (mono < b.next_look_us) return .idle;
         return .look;
     }
 
     /// How long from `now` till a chore is next due, with none due now: a new minute, the
     /// status's next read while it settles, or the next look at the catalog.
-    fn until_due(b: *const Browser, now: u64) u64 {
-        assert(b.due(now) == .idle);
-        const into_minute_s = os.unix_time() % std.time.s_per_min;
-        var result: u64 = (std.time.s_per_min - into_minute_s) * std.time.us_per_s;
-        result = @min(result, b.next_look_us - now);
-        if (now < b.status_until) result = @min(result, b.status_read_us + status_poll_us - now);
+    fn until_due(b: *const Browser, now: Now) u64 {
+        assert(b.due(now) == .idle); // The same `now`: the same decision
+        const mono = now.mono_us;
+        var result = @min(now.until_minute_us(), b.next_look_us - mono);
+        if (mono < b.status_until) result = @min(result, b.status_read_us + status_poll_us - mono);
         assert(result > 0);
         assert(result <= idle_tick_us);
         return result;
@@ -541,14 +572,14 @@ const Browser = struct {
     /// Whether the page shown, as drawn, isn't what it would be drawn from now, once its
     /// covers are all made (`books.Library.make_cover`): it's drawn again then. Its
     /// books are those read for it, which a cover made reads again.
-    fn shown_stale(b: *const Browser) bool {
+    fn shown_stale(b: *const Browser, now: Now) bool {
         const a = b.a;
         const held = b.pages.held[b.pages.shown] orelse return false; // Never drawn whole
         if (held.page != b.pages.page) return false; // A turn's page, not shown yet
         if (b.shown_books.page != b.pages.page) return false; // Read as it's drawn
         assert(held.page < library.page_count(b.lib.count()));
         assert(b.shown_books.filled <= library.page_books_max);
-        const page_view = b.lib.view_of(b.pages.page, held.notice, today(a));
+        const page_view = b.lib.view_of(b.pages.page, held.notice, today(a, now.unix_s));
         const want = library.drawn_as(&a.regions.covers, b.shown_as_read(page_view), page_view);
         if (held.drawn.same(&want)) return false;
         return !b.lib.covers_unmade(page_view);
@@ -557,7 +588,7 @@ const Browser = struct {
     /// The library's `touches`, set each time round as a book changes them. It ticks at
     /// once while a chore is due (`due`), else when the next one will be.
     pub fn setting(b: *const Browser) input_modes.Scope {
-        const now = now_us();
+        const now: Now = .read();
         const tick_us: u64 = switch (b.due(now)) {
             .idle => b.until_due(now),
             .woken_list, .status, .redraw, .near_step, .look => screen.after_shown_us,
@@ -577,7 +608,7 @@ const Browser = struct {
     pub fn on_tick(b: *Browser) !screen.Step(void) {
         b.invariants();
         assert(b.over == .none); // In front, ticking
-        const now = now_us();
+        const now: Now = .read();
         const next: Next = switch (b.due(now)) {
             .woken_list => try b.on_woken_read(),
             .status => status: {
@@ -590,7 +621,7 @@ const Browser = struct {
                 _ = b.ahead.step(b.near_work());
                 break :near .nothing;
             },
-            .look => b.look_again(now),
+            .look => b.look_again(now.mono_us),
             .idle => .nothing,
         };
         if (next == .everything) {
@@ -797,7 +828,7 @@ const Browser = struct {
 
     /// What's set over library page `page_index` as it's drawn now, saying `notice`.
     fn view_of(b: *const Browser, page_index: u32, notice: []const u8) library.View {
-        const result = b.lib.view_of(page_index, notice, today(b.a));
+        const result = b.lib.view_of(page_index, notice, today(b.a, os.unix_time()));
         assert(result.index == page_index);
         return result;
     }
@@ -949,6 +980,7 @@ const Browser = struct {
         b.invariants();
         assert(b.pages.holding(b.pages.page).? == b.pages.shown); // Made ready to show
         try library.draw_status(a.ui, a.display.page(b.pages.shown_buf()), &a.quick);
+        b.pages.strip = a.quick;
         @memcpy(a.display.screen.pixels, b.pages.shown_buf());
         const copied_us = now_us();
         const screen_shown = try a.display.screen.show_ahead(refresh, &b.ahead, b.near_work());
@@ -964,15 +996,18 @@ const Browser = struct {
     fn read_status(b: *Browser) !void {
         const a = b.a;
         const fresh = platform.status.read(a.quick);
+        // Read once the status is: the minute its clock was read in
+        const read_at: Now = .read();
         b.status_stale = false;
-        b.status_minute = minute_now();
-        b.status_read_us = now_us();
-        const shown_same = fresh.same_strip(&a.quick);
+        b.status_minute = read_at.minute();
+        b.status_read_us = read_at.mono_us;
         a.quick = fresh; // For what else shows it: the panel, the reader's toolbar
-        if (shown_same) return;
+        // Against the strip on screen, whatever read the status since it was drawn
+        if (fresh.same_strip(&b.pages.strip)) return;
         // Into the page shown too, so a sheet drawn over it shows the strip as it is
         const buf = b.pages.shown_buf();
         try library.draw_status(a.ui, a.display.page(buf), &a.quick);
+        b.pages.strip = a.quick;
         const band = library.status_height * a.display.screen.stride;
         assert(library.status_height <= a.display.screen.height);
         assert(band <= buf.len);

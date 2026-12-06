@@ -8,6 +8,7 @@ const unicode = @import("../text/unicode.zig");
 const process = @import("../sys/process.zig");
 const power_supply = @import("../sys/power_supply.zig");
 const quick_model = @import("../model/quick.zig");
+const clock = @import("../sys/clock.zig");
 const lipc = @import("lipc.zig");
 const bluetooth = @import("bluetooth.zig");
 const radio = @import("radio.zig");
@@ -203,8 +204,15 @@ fn apply_wifi_signal(quick: *quick_model.Quick, text: []const u8) void {
     assert(quick.wifi_bars <= 3);
 }
 
-fn apply_clock(quick: *quick_model.Quick, text: []const u8) void {
-    assert(text.len > 0);
+/// The clock as `date` printed it, its offset from UTC last (`readings`): the offset
+/// kept apart, the clock shown without it. Without one, the offset stays as it was.
+fn apply_clock(quick: *quick_model.Quick, printed: []const u8) void {
+    assert(printed.len > 0);
+    const space = std.mem.lastIndexOfScalar(u8, printed, ' ') orelse printed.len;
+    const zone = clock.parse_offset(printed[@min(space + 1, printed.len)..]);
+    if (zone) |offset| quick.utc_offset_s = offset;
+    const text = if (zone == null) printed else std.mem.trimEnd(u8, printed[0..space], " ");
+    if (text.len == 0) return;
     const length: u32 = @intCast(@min(text.len, quick.clock.len));
     assert(length <= quick.clock.len);
     @memcpy(quick.clock[0..length], text[0..length]);
@@ -261,7 +269,8 @@ pub const readings = [_]Reading{
         .apply = flag("plugged", .not_zero),
     },
     .{
-        .argv = &.{ "/bin/date", "+%H:%M - %d %b %Y" },
+        // The offset in the same call, so the two never disagree across a change
+        .argv = &.{ "/bin/date", "+%H:%M - %d %b %Y %z" },
         .healthy = "",
         .apply = apply_clock,
     },
@@ -290,6 +299,21 @@ test "a light or battery level past its end is read as its end" {
     try std.testing.expectEqual(@as(u32, @min(7, quick_model.max_warmth)), quick.warmth);
     number("battery", quick_model.battery_full)(&quick, "101\n");
     try std.testing.expectEqual(@as(u32, quick_model.battery_full), quick.battery);
+}
+
+test "the clock is read with its offset from UTC, which follows a change of season" {
+    var quick: quick_model.Quick = .{};
+    apply_clock(&quick, "12:00 - 29 Mar 2026 +0000");
+    try std.testing.expectEqualStrings("12:00 - 29 Mar 2026", quick.clock_text());
+    try std.testing.expectEqual(@as(i64, 0), quick.utc_offset_s);
+    // Summer time begun: the next reading moves it, the clock with it
+    apply_clock(&quick, "13:01 - 29 Mar 2026 +0100");
+    try std.testing.expectEqualStrings("13:01 - 29 Mar 2026", quick.clock_text());
+    try std.testing.expectEqual(@as(i64, std.time.s_per_hour), quick.utc_offset_s);
+    // A date without it: the clock taken whole, the offset as it was
+    apply_clock(&quick, "13:02 - 29 Mar 2026");
+    try std.testing.expectEqualStrings("13:02 - 29 Mar 2026", quick.clock_text());
+    try std.testing.expectEqual(@as(i64, std.time.s_per_hour), quick.utc_offset_s);
 }
 
 test "signal maps to icon arcs" {

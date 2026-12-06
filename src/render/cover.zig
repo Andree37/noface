@@ -14,7 +14,6 @@ const memory = @import("../base/memory.zig");
 const fit = @import("fit.zig");
 const render = @import("page.zig");
 const png = @import("../gfx/png.zig");
-const jpeg = @import("../gfx/jpeg.zig");
 
 /// The JPEG or PNG in `picture` as a PNG file as large as fits `width` by `height` in
 /// its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
@@ -30,10 +29,11 @@ pub fn of_picture(
 ) error{ OutOfMemory, NotAPicture }![]const u8 {
     assert(width > 0);
     assert(height > 0);
-    if (!png.is_png(picture) and !jpeg.is_jpeg(picture)) return error.NotAPicture;
     const box = image.Size{ .width = width, .height = height };
-    const gray = image.decode_fitted(alloc, .{ .bytes = picture }, box) orelse
-        return error.OutOfMemory;
+    const gray = image.decode_fitted(alloc, .{ .bytes = picture }, box) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Undecodable => return error.NotAPicture,
+    };
     const page: Page = .{
         .buf = gray.pixels,
         .width = gray.width,

@@ -178,13 +178,13 @@ pub fn prepare_from(alloc: std.mem.Allocator, source: Encoded, size: Size) Error
 
 /// Decodes a picture as its book keeps it as large as fits `box` in its own shape, its
 /// grays as they are, undithered: a cover kept to be scaled again as it's shown. The
-/// caller owns the pixels; null when it can't be decoded, which its caller shows as
-/// none either way.
-pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, box: Size) ?Gray {
+/// caller owns the pixels. Running out of memory is told apart from a picture that
+/// can't be decoded, as a cover tried again later is from one that never will be.
+pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, box: Size) Error!Gray {
     assert(box.width > 0);
     assert(box.height > 0);
     const memory_in = decoder_memory.allocator();
-    const gray = decoded_into(alloc, source, .{ .fit = box }, memory_in) catch return null;
+    const gray = try decoded_into(alloc, source, .{ .fit = box }, memory_in);
     assert(gray.width <= box.width);
     assert(gray.height <= box.height);
     return gray;

@@ -958,17 +958,18 @@ const Browser = struct {
         return shown;
     }
 
-    /// Reads the clock, battery, charger and Wi-Fi again, and if anything moved on,
-    /// draws the status strip along the top again, alone: no flash, nothing else on the
-    /// page drawn again, and a notice on it stays.
+    /// Reads the clock, battery, charger and Wi-Fi again, and if anything the status
+    /// strip along the top shows moved on, draws it again, alone: no flash, nothing else
+    /// on the page drawn again, and a notice on it stays.
     fn read_status(b: *Browser) !void {
         const a = b.a;
         const fresh = platform.status.read(a.quick);
         b.status_stale = false;
         b.status_minute = minute_now();
         b.status_read_us = now_us();
-        if (fresh.same(&a.quick)) return;
-        a.quick = fresh;
+        const shown_same = fresh.same_strip(&a.quick);
+        a.quick = fresh; // For what else shows it: the panel, the reader's toolbar
+        if (shown_same) return;
         // Into the page shown too, so a sheet drawn over it shows the strip as it is
         const buf = b.pages.shown_buf();
         try library.draw_status(a.ui, a.display.page(buf), &a.quick);

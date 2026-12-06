@@ -75,6 +75,19 @@ pub const Quick = struct {
         return if (q.wifi_on) q.wifi_bars else null;
     }
 
+    /// Whether two readings show the same in a status strip along a screen's top (the
+    /// library's): its clock, the battery and its bolt, and the Wi-Fi signal
+    /// (ui/icons.zig `status_cluster`), so a strip drawn from the first needs no redraw
+    /// for the second, whatever else moved on (the light, a switch in the panel).
+    pub fn same_strip(a: *const Quick, b: *const Quick) bool {
+        assert(a.clock_len <= a.clock.len);
+        assert(b.clock_len <= b.clock.len);
+        if (a.battery != b.battery) return false;
+        if (a.plugged != b.plugged) return false;
+        if (a.wifi_shown() != b.wifi_shown()) return false;
+        return std.mem.eql(u8, a.clock_time(), b.clock_time());
+    }
+
     /// Whether two readings would draw the same, so a screen drawn from the first
     /// needs no redraw for the second.
     /// Every field counts, so a new one can't be left out: the clock and the signal
@@ -94,6 +107,22 @@ pub const Quick = struct {
         return std.mem.eql(u8, a.clock_text(), b.clock_text());
     }
 };
+
+test "a status strip shows the clock, the battery and Wi-Fi, not the light" {
+    const first: Quick = .{ .battery = 50, .wifi_on = true, .wifi_bars = 2 };
+    var shown = first;
+    var lit = shown;
+    lit.brightness += 1;
+    lit.warmth += 1;
+    try std.testing.expect(shown.same_strip(&lit));
+    try std.testing.expect(!shown.same(&lit));
+    lit.battery -= 1;
+    try std.testing.expect(!shown.same_strip(&lit));
+    const later = "9:42 PM";
+    @memcpy(shown.clock[0..later.len], later);
+    shown.clock_len = later.len;
+    try std.testing.expect(!shown.same_strip(&first));
+}
 
 test "the time is shown without its AM or PM, a 24-hour one whole" {
     var q = Quick{};

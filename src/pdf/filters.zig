@@ -462,13 +462,17 @@ test "Flate's stored blocks are read to the end, however many there are" {
     try std.testing.expectError(error.TooLarge, decode(alloc, z.items, .flate, .{}, 19999, w));
 }
 
-test "a run of ASCII85's z past the most is refused" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-    const w = try alloc.create(Window);
-    try std.testing.expectError(error.TooLarge, decode(alloc, "zzzz~>", .ascii85, .{}, 15, w));
-    try std.testing.expectEqual(16, (try decode(alloc, "zzzz~>", .ascii85, .{}, 16, w)).len);
+test "a run of ASCII85's z past the most is refused as it grows" {
+    // Each `z` four bytes: once, all of them were written out before the most was
+    // checked, four times the stream's own size, more than the memory given here
+    var buffer: [1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    const zs: [4096]u8 = @splat('z');
+    var w: Window = undefined;
+    const alloc = fixed.allocator();
+    try std.testing.expectError(error.TooLarge, decode(alloc, &zs, .ascii85, .{}, 64, &w));
+    fixed.reset();
+    try std.testing.expectEqual(16, (try decode(alloc, zs[0..4], .ascii85, .{}, 16, &w)).len);
 }
 
 test "the ASCII filters and run length undo their encodings" {

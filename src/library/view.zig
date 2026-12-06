@@ -54,32 +54,61 @@ pub fn sort(
     for (sorted, 0..) |*item, i| {
         item.* = .{ .id = ids.first + @as(u32, @intCast(i)), .key = 0 };
     }
-    if (order.reads_texts()) {
-        catalog.sort_by(Item, sorted, order, Books{ .ix = ix, .order = order });
-    } else {
-        catalog.sort_by(Item, sorted, order, Numbers{ .ix = ix });
-    }
+    catalog.sort_by(Item, sorted, order, Books{ .ix = ix, .order = order });
+    assert(sorted.len == ids.len);
     return sorted;
 }
 
-/// The books of an index, for `catalog.sort_by`. By series, an item's key is when its
-/// series was last read, which a u32 holds (`catalog.series_last_max`); by author,
-/// where its author's surname is in their name: its start, then its length, 16 bits
-/// each.
+/// The books of an index, for `catalog.sort_by`: by their numbers first, which needn't
+/// find their texts, and whole only where those don't tell. Recently, an item's key is
+/// when its book was last read; by date added, when it was added: each seconds since
+/// 1970, which a u32 holds till 2106 (`catalog.series_last_max`), so comparing two
+/// reads no record. By series, it's when its series was last read; by author, where its
+/// author's surname is in their name: its start, then its length, 16 bits each.
 const Books = struct {
     ix: *const index.Index,
     order: catalog.Order,
 
     pub fn entry(b: Books, item: Item) catalog.Entry {
+        assert(item.id < b.ix.header.records());
         var e = b.ix.entry(item.id);
         switch (b.order) {
             .series => if (e.series) |*s| {
                 s.last = item.key;
             },
             .author => e.surname = e.author[item.key >> 16 ..][0 .. item.key & 0xffff],
-            .recent, .progress, .title, .added => {}, // Nothing of the key to put back
+            // The key's numbers, compared before the entry is found
+            .recent, .progress, .title, .added => {},
         }
+        if (b.order == .author) assert(e.surname.len <= e.author.len);
         return e;
+    }
+
+    /// What book `item` is compared by first, only what the order compares filled: from
+    /// its key (`set_numbers`), or its record.
+    pub fn numbers(b: Books, item: Item) catalog.Numbers {
+        assert(b.order.numbers_first()); // Asked only in an order that goes by them
+        assert(item.id < b.ix.header.records());
+        return switch (b.order) {
+            .recent => .{ .last_read = item.key, .added = 0, .stage = 0, .percent = 0 },
+            .added => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
+            .progress => .of(b.ix.numbers(item.id)),
+            .title, .author, .series => unreachable, // Asserted above
+        };
+    }
+
+    /// Book `item`'s key set to the number its order compares first, when one fits it.
+    pub fn set_numbers(b: Books, item: *Item) void {
+        assert(b.order.numbers_first());
+        const max = catalog.series_last_max;
+        const of_book: catalog.Numbers = .of(b.ix.numbers(item.id));
+        item.key = switch (b.order) {
+            .recent => @intCast(@min(of_book.last_read, max)),
+            .added => @intCast(@min(of_book.added, max)),
+            .progress => 0, // Its record read as it's compared: more than a key holds
+            .title, .author, .series => unreachable, // Asserted above
+        };
+        if (b.order == .recent) assert(item.key <= of_book.last_read);
     }
 
     pub fn set_surname(b: Books, item: *Item) void {
@@ -95,24 +124,6 @@ const Books = struct {
     pub fn set_series_last(_: Books, item: *Item, last: u64) void {
         comptime assert(catalog.series_last_max == std.math.maxInt(u32));
         item.key = @intCast(last); // At most `series_last_max`, as sort_by gives it
-    }
-};
-
-/// The books of an index by their numbers alone, for an order that reads no texts:
-/// none to find, about half a sort's time.
-const Numbers = struct {
-    ix: *const index.Index,
-
-    pub fn entry(b: Numbers, item: Item) catalog.Entry {
-        return b.ix.numbers(item.id);
-    }
-
-    pub fn set_series_last(_: Numbers, _: *Item, _: u64) void {
-        unreachable; // Only an order by series sets it, which reads texts
-    }
-
-    pub fn set_surname(_: Numbers, _: *Item) void {
-        unreachable; // Only an order by author sets it, which reads texts
     }
 };
 

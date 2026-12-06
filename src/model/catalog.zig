@@ -228,13 +228,12 @@ pub const Order = enum {
     added,
     series,
 
-    /// Whether books sort in it by their texts (title, author, series), or by their
-    /// numbers alone: `before` reads nothing else for these. Books never read have no
-    /// date to sort by, recently or by progress, and go by title.
-    pub fn reads_texts(o: Order) bool {
+    /// Whether books sort in it by their numbers first (`before_by_numbers`), their
+    /// texts read only for a tie, or by their texts alone.
+    pub fn numbers_first(o: Order) bool {
         return switch (o) {
-            .added => false,
-            .recent, .progress, .title, .author, .series => true,
+            .added, .recent, .progress => true,
+            .title, .author, .series => false,
         };
     }
 
@@ -275,24 +274,68 @@ comptime {
     assert(order.next() == .recent);
 }
 
-/// Whether `a` goes before `b` in `order`. Whether a book is in the cloud, coming down
-/// or here never orders it: a book asked for stays where it was, coming down and once
-/// it's here, until it's read, and a cloud badge says which can't be opened yet.
+/// Whether `a` goes before `b` in `order`: by their numbers where those tell
+/// (`before_by_numbers`), else by their texts. Whether a book is in the cloud, coming
+/// down or here never orders it: a book asked for stays where it was, coming down and
+/// once it's here, until it's read, and a cloud badge says which can't be opened yet.
 // Assertions: a comparison, true or false for any two books; `sort_by` checks the order.
 fn before(order: Order, a: Entry, b: Entry) bool {
+    if (before_by_numbers(order, .of(a), .of(b))) |by_numbers| return by_numbers;
     return switch (order) {
-        .recent => by_recent(a, b),
-        .added => a.added > b.added,
+        // Tied on their numbers: by title, as books never read have no date to go by
+        .recent, .progress => by_title(a, b),
         .title => by_title(a, b),
         .author => by_author(a, b),
-        .progress => by_progress(a, b),
         .series => by_series(a, b),
+        .added => unreachable, // Its numbers always tell (`before_by_numbers`)
     };
+}
+
+/// What a book is ordered by before its texts, in the orders that go by numbers first
+/// (`Order.numbers_first`): when it was last read, when added, and how far through.
+pub const Numbers = struct {
+    last_read: u64,
+    added: u64,
+    stage: u2,
+    percent: u32,
+
+    pub fn of(e: Entry) Numbers {
+        const numbers: Numbers = .{
+            .last_read = e.last_read(),
+            .added = e.added,
+            .stage = stage(e),
+            .percent = e.percent,
+        };
+        assert(numbers.last_read <= e.last);
+        return numbers;
+    }
+};
+
+/// Whether `a` goes before `b` in `order` by their numbers alone, which reading a
+/// book's texts isn't needed for: null when only their texts can tell, a tie on the
+/// numbers or an order by texts. A sort of the library's index asks this first, and
+/// reads a book's texts only when it's null (`sort_by`).
+// Assertions: a comparison, true, false or neither for any two books; `sort_by` checks
+// the order.
+pub fn before_by_numbers(order: Order, a: Numbers, b: Numbers) ?bool {
+    return switch (order) {
+        .added => a.added > b.added,
+        .recent => by_recent_numbers(a, b),
+        .progress => by_progress_numbers(a, b),
+        .title, .author, .series => null,
+    };
+}
+
+/// The book read most lately first, by `last_read`; null for two read last at once, or
+/// never read, which go by title.
+fn by_recent_numbers(a: Numbers, b: Numbers) ?bool {
+    if (a.last_read != b.last_read) return a.last_read > b.last_read;
+    return null;
 }
 
 /// The book read most lately first, by `last_read`; those never read after, by title.
 fn by_recent(a: Entry, b: Entry) bool {
-    if (a.last_read() != b.last_read()) return a.last_read() > b.last_read();
+    if (by_recent_numbers(.of(a), .of(b))) |by_numbers| return by_numbers;
     return by_title(a, b);
 }
 
@@ -371,11 +414,12 @@ fn stage(e: Entry) u2 {
     return 1;
 }
 
-/// Books under way first, furthest along at the top; within the rest, most recent.
-fn by_progress(a: Entry, b: Entry) bool {
-    if (stage(a) != stage(b)) return stage(a) < stage(b);
-    if (stage(a) == 0 and a.percent != b.percent) return a.percent > b.percent;
-    return by_recent(a, b);
+/// Books under way first, furthest along at the top; within the rest, most recent;
+/// null for a tie, which goes by title.
+fn by_progress_numbers(a: Numbers, b: Numbers) ?bool {
+    if (a.stage != b.stage) return a.stage < b.stage;
+    if (a.stage == 0 and a.percent != b.percent) return a.percent > b.percent;
+    return by_recent_numbers(a, b);
 }
 
 /// What a book sorts under alphabetically: its series, so a series stays together,
@@ -654,6 +698,12 @@ const Listed = struct {
         return e;
     }
 
+    pub fn numbers(_: Listed, e: Entry) Numbers {
+        return .of(e);
+    }
+
+    pub fn set_numbers(_: Listed, _: *Entry) void {}
+
     pub fn set_series_last(_: Listed, e: *Entry, last: u64) void {
         e.series.?.last = last; // Only a book in a series is given one
     }
@@ -672,8 +722,16 @@ pub const series_last_max: u64 = std.math.maxInt(u32);
 /// of books kept elsewhere. `books.entry(item)` is an item's book, its series' `last`
 /// as `books.set_series_last(&item, last)` last set it (only for a book in a series),
 /// never past `series_last_max`, and its `surname` as `books.set_surname(&item)` set it.
+/// `books.numbers(item)` is what the book is ordered by before its texts, quicker to
+/// find than its entry (kept in the item, or its record alone read), only what `order`
+/// compares by given: compared first (`before_by_numbers`), the whole entry found only
+/// when that doesn't tell; `books.set_numbers(&item)` sets the item up for it first,
+/// in an order that goes by numbers first.
 pub fn sort_by(comptime T: type, items: []T, order: Order, books: anytype) void {
     assert(items.len <= std.math.maxInt(u32)); // A book's place in them is a u32
+    if (order.numbers_first()) {
+        for (items) |*item| books.set_numbers(item);
+    }
     if (order == .series) series_last_set(T, items, books);
     if (order == .author) {
         for (items) |*item| books.set_surname(item);
@@ -683,7 +741,14 @@ pub fn sort_by(comptime T: type, items: []T, order: Order, books: anytype) void 
         books: Books,
         order: Order,
 
+        // Assertions: a comparison, true or false for any two books; checked below.
         fn less(c: @This(), a: T, b: T) bool {
+            if (c.order.numbers_first()) {
+                const numbers_a = c.books.numbers(a);
+                const numbers_b = c.books.numbers(b);
+                const by_numbers = before_by_numbers(c.order, numbers_a, numbers_b);
+                if (by_numbers) |decided| return decided;
+            }
             return before(c.order, c.books.entry(a), c.books.entry(b));
         }
     }{ .books = books, .order = order };

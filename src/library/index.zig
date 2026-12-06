@@ -417,11 +417,13 @@ pub const Index = struct {
         var texts: [8][:0]const u8 = undefined;
         const whole = split_blob(ix.blob(&r), &texts);
         assert(whole); // Checked as opened, and never written since
-        return ix.entry_of(id, &r, &texts);
+        const e = ix.entry_of(id, &r, &texts);
+        e.cover_invariants(); // Its texts read: where its cover is kept among them
+        return e;
     }
 
-    /// Book `id` without its texts, all empty: for sorting by an order that reads
-    /// only numbers, which needn't find them.
+    /// Book `id` without its texts, all empty: for sorting by its numbers first, which
+    /// needn't find them. Nothing it says of its cover, kept among its texts, is read.
     pub fn numbers(ix: *const Index, id: u32) catalog.Entry {
         const r = ix.record(id);
         const none: [8][:0]const u8 = @splat("");
@@ -440,6 +442,7 @@ pub const Index = struct {
         const whole = split_blob(slot.text[0..bytes.len], &texts);
         assert(whole); // Checked as opened, and never written since
         slot.entry = ix.entry_of(id, &r, &texts);
+        slot.entry.cover_invariants();
         slot.id = id;
         assert(slot.holds());
     }
@@ -580,7 +583,6 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
             null,
     };
     assert(e.percent <= 100);
-    e.cover_invariants();
     return e;
 }
 

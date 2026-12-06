@@ -116,12 +116,21 @@ fn Frame(comptime State: type) type {
     return struct {
         reader: content.Reader,
         resources: Dict,
+        /// The form object it reads, by number; null for the page's own content.
+        form: ?u32,
         gs: State,
         saved: [saved_max]State = undefined,
         depth: u32 = 0,
         machine: text_state.Machine = .{},
     };
 }
+
+/// A form's content unpacked, and its dictionary: read once a page, however often its
+/// content draws it.
+const Form = struct { bytes: []const u8, dict: Dict };
+
+/// The forms a page's walk has read, by object number.
+const Forms = std.AutoHashMapUnmanaged(u32, Form);
 
 /// Walks the content `stream` with `resources` from state `gs`, forms inside it read in
 /// turn on a stack of fixed depth, through `sink`, each glyph's characters put in
@@ -136,8 +145,9 @@ pub fn walk(
 ) document.Error!void {
     const F = Frame(@TypeOf(gs));
     var frames: [forms_depth_max]F = undefined;
-    frames[0] = .{ .reader = .init(stream), .resources = resources, .gs = gs };
+    frames[0] = .{ .reader = .init(stream), .resources = resources, .form = null, .gs = gs };
     var depth: u32 = 1;
+    var forms: Forms = .empty;
     assert(gs.text.mode <= 7);
     // Each turn reads one operator of the top stream; a stream has fewer than its bytes
     for (0..content_size_max) |_| {
@@ -151,7 +161,7 @@ pub fn walk(
         if (eq(op.name, "Do")) {
             if (try sink.xobject(&f.gs, f.resources, op)) continue; // A picture, drawn
             if (depth == forms_depth_max) continue; // Too deep: passed over
-            if (try form(F, doc, f, op)) |next| {
+            if (try form(F, doc, &forms, frames[0..depth], op)) |next| {
                 frames[depth] = next;
                 depth += 1;
             }
@@ -161,21 +171,37 @@ pub fn walk(
     }
 }
 
-/// The form `Do` names, as a frame to read with its own resources and matrix; null for
-/// a picture or anything else.
-fn form(comptime F: type, doc: *Document, f: *F, op: content.Op) document.Error!?F {
+/// The form `Do` names, as a frame to read with its own resources and matrix, read
+/// once a page into `forms`; null for a picture, anything else, or a form already
+/// being read in `frames`, which would draw itself without end.
+fn form(
+    comptime F: type,
+    doc: *Document,
+    forms: *Forms,
+    frames: []const F,
+    op: content.Op,
+) document.Error!?F {
     assert(eq(op.name, "Do"));
+    assert(frames.len > 0);
+    const f = &frames[frames.len - 1];
     if (op.operands.len != 1) return null;
     const name = op.operands[0].as_name() orelse return null;
     const xobjects = try doc.dict_of(f.resources.get("XObject")) orelse return null;
     const ref = xobjects.get(name) orelse return null;
     if (ref != .ref) return null;
-    const s = try doc.stream(ref.ref) orelse return null;
-    const subtype = (s.dict.get("Subtype") orelse return null).as_name() orelse return null;
-    if (!eq(subtype, "Form")) return null;
-    const d = doc.decoded(s, content_size_max) catch return null;
+    for (frames) |reading| {
+        if (reading.form == ref.ref.num) return null; // Inside itself
+    }
+    const found = try forms.getOrPut(doc.work, ref.ref.num);
+    if (!found.found_existing) {
+        found.value_ptr.* = try form_read(doc, ref.ref) orelse {
+            forms.removeByPtr(found.key_ptr);
+            return null;
+        };
+    }
+    const read = found.value_ptr.*;
     var gs = f.gs;
-    if (s.dict.get("Matrix")) |m| {
+    if (read.dict.get("Matrix")) |m| {
         const v = try doc.deref(m);
         const fm: ?Matrix = if (v == .array) Matrix.of(v.array) else null;
         if (fm) |matrix| {
@@ -183,9 +209,21 @@ fn form(comptime F: type, doc: *Document, f: *F, op: content.Op) document.Error!
             gs.page_ctm = matrix.then(gs.page_ctm);
         }
     }
-    const resources = try doc.dict_of(s.dict.get("Resources")) orelse f.resources;
-    assert(d.bytes.len <= content_size_max or d.undecoded != null);
-    return .{ .reader = .init(d.bytes), .resources = resources, .gs = gs };
+    const resources = try doc.dict_of(read.dict.get("Resources")) orelse f.resources;
+    assert(read.bytes.len <= content_size_max);
+    return .{ .reader = .init(read.bytes), .resources = resources, .form = ref.ref.num, .gs = gs };
+}
+
+/// Form `ref`'s content unpacked and its dictionary; null when it isn't a form, or its
+/// content can't be read.
+fn form_read(doc: *Document, ref: object.Ref) document.Error!?Form {
+    const s = try doc.stream(ref) orelse return null;
+    const subtype = (s.dict.get("Subtype") orelse return null).as_name() orelse return null;
+    if (!eq(subtype, "Form")) return null;
+    const d = doc.decoded(s, content_size_max) catch return null;
+    if (d.undecoded != null) return null; // A picture codec's bytes are no content
+    assert(d.bytes.len <= content_size_max);
+    return .{ .bytes = d.bytes, .dict = s.dict };
 }
 
 /// One operator: the state this reads, the glyphs a text-showing one places, and the
@@ -339,6 +377,45 @@ const Recorder = struct {
         try r.ops.append(r.doc.work, ' ');
     }
 };
+
+/// `s` `n` times over, for a test's content.
+fn repeated(comptime s: []const u8, comptime n: u32) []const u8 {
+    comptime assert(n > 0);
+    var out: []const u8 = "";
+    for (0..n) |_| out = out ++ s;
+    assert(out.len == s.len * n);
+    return out;
+}
+
+test "a form that draws itself is read once, not inside itself" {
+    // Form 5 draws itself thirty times, as the page does: once, each `Do` unpacked the
+    // form again, eight deep, until a quarter of a gigabyte ran out in under a second.
+    // Read now in a megabyte, which once ran out at once
+    const buffer = try std.testing.allocator.alloc(u8, 1 << 20);
+    defer std.testing.allocator.free(buffer);
+    var fixed = std.heap.FixedBufferAllocator.init(buffer);
+    const alloc = fixed.allocator();
+    const show = comptime repeated("/X Do ", 30);
+    const form_body = "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] " ++
+        "/Resources << /XObject << /X 5 0 R >> >> /Length 180 >>\nstream\n" ++ show ++
+        "\nendstream";
+    const pdf = try document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
+            "/Resources << /XObject << /X 5 0 R >> >> >>",
+        "<< /Length 180 >>\nstream\n" ++ show ++ "\nendstream",
+        form_body,
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    var recorder: Recorder = .{ .doc = &doc };
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    try walk(&doc, &recorder, null, contents, page.resources, gs);
+    // The page's thirty, and each of those reads the form's thirty, passed over inside it
+    try std.testing.expectEqual(30 + 30 * 30, recorder.xobjects);
+}
 
 test "a sink is left what the walk doesn't read, its own state saved and restored with q" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

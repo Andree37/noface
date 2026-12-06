@@ -59,7 +59,10 @@ const saved_file = @import("../../base/saved_file.zig");
 /// contrast took it to white, so pages set in it measure their text; the test PDFs'
 /// print the same, their text black.
 /// 7: the file starts with the head every saved file does, the version in it, its key
-/// the book's print (formats.zig `print`) and the screen; every PDF read and measured
+/// the book's print (formats.zig `print`) and the screen; and a PDF's composite fonts
+/// are split by their own CMaps, its Flate streams read to their end, its streams undone
+/// by their own crypt filters and its wrong table entries found where the file has them
+/// (pdf/), so such a book's text and measures can differ: every PDF read and measured
 /// once again. The test PDFs' print moves with the header alone.
 const version: u32 = 7;
 

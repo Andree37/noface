@@ -678,6 +678,7 @@ it. The build or a test fails if a second place is needed and missed.
 | A value from the device in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/status.zig`) | reading it with the others, the redraw when it changes, the fake device's answer |
 | A value kept per book | a field in `State` (`sys/state.zig`) | saving and reading it by name; older files read it as its default |
 | A file noface keeps | `sys/paths.zig` | the app and the launcher both use it |
+| A change to what a saved store holds or how it works it out (the library's index, a book's page breaks, a PDF's pages) | raise its version (`file_format` in `library/index.zig`, `layout_version` in `screens/reader/page_store.zig`, `version` in `screens/reader/fixed_store.zig`) and record the print its test then prints | every reader's files of that store made again once, by the head they start with (`base/saved_file.zig`); the store's test fails until it's raised |
 | A place on the device | its family's `storage` (`kindle/paths.zig`) | the app and the launcher both use it |
 | A tone, corner or the status strip's height | `ui/style.zig` | every screen using it |
 | An item in the reader's ⋮ menu | `screens/reader/more.zig` | |

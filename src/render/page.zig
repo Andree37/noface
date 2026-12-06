@@ -57,7 +57,7 @@ pub fn draw(
     target: Page,
     device: Matrix,
     fonts: *text_draw.Fonts,
-    r: *raster.Raster,
+    shape_raster: *raster.Raster,
     collector: ?*walk.Collector,
 ) Error!void {
     assert(page_index < doc.pages.len);
@@ -65,19 +65,19 @@ pub fn draw(
     // What fonts this page reads but can't keep live in its memory, alone
     fonts.start_page();
     for (0..target.height) |y| @memset(target.buf[y * target.stride ..][0..target.width], 255);
-    r.resize(target.width, target.height);
+    shape_raster.resize(target.width, target.height);
     // Every shape drawn whole, as `Raster.draw` draws them: empty for the next draw
-    defer assert(r.between_shapes());
+    defer assert(shape_raster.between_shapes());
     var drawing: Drawing = .{
         .doc = doc,
-        .painter = .init(target, r, work),
+        .painter = .init(target, shape_raster, work),
         .fonts = fonts,
     };
     const page = doc.pages[page_index];
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = target.width, .y1 = target.height };
     const stream = try walk.page_contents(doc, work, page);
-    const gs: State = .{ .ctm = device, .paint = .{ .clip = whole } };
-    try walk.walk(doc, work, &drawing, collector, stream, page.resources, gs);
+    const graphics: State = .{ .ctm = device, .paint = .{ .clip = whole } };
+    try walk.walk(doc, work, &drawing, collector, stream, page.resources, graphics);
 }
 
 /// The walk's sink (pdf/walk.zig) as a page is drawn: its fonts, and what it paints
@@ -112,32 +112,33 @@ const Drawing = struct {
     }
 
     /// A glyph placed, drawn in its font; nothing with no font set.
-    pub fn glyph(d: *Drawing, gs: *const State, placed: text_state.Placed) Error!void {
-        const set_in = gs.font orelse return;
-        assert(gs.text.mode <= 7);
+    pub fn glyph(d: *Drawing, graphics: *const State, placed: text_state.Placed) Error!void {
+        const set_in = graphics.font orelse return;
+        assert(graphics.text.mode <= 7);
         assert(set_in.program.em > 0); // As its program is read
         const set: text_draw.Setting = .{
             .font = set_in,
-            .mode = gs.text.mode,
-            .ctm = gs.ctm,
-            .paint = &gs.paint,
+            .mode = graphics.text.mode,
+            .ctm = graphics.ctm,
+            .paint = &graphics.paint,
         };
         try text_draw.draw(&d.painter, d.fonts, set, placed);
     }
 
     /// What the content asks drawn or set, each command whole.
-    pub fn command(d: *Drawing, gs: *State, resources: Dict, c: walk.Command) Error!void {
-        const p = &d.painter;
-        const state = &gs.paint;
-        assert(p.raster.between_shapes()); // The raster is left empty after each shape
+    pub fn command(d: *Drawing, graphics: *State, resources: Dict, c: walk.Command) Error!void {
+        const painter = &d.painter;
+        const state = &graphics.paint;
+        const ctm = graphics.ctm;
+        assert(painter.raster.between_shapes()); // The raster is left empty after each shape
         switch (c) {
-            .move_to => |at| try p.path.move_to(p.work, in_device(gs.ctm, at)),
-            .line_to => |at| try p.path.line_to(p.work, in_device(gs.ctm, at)),
-            .curve_to => |curve| try curve_to(p, gs.ctm, curve),
-            .rectangle => |rect| try rectangle(p, gs.ctm, rect),
-            .close => p.path.close(),
-            .clip => |rule| p.pending_clip = rule_of(rule),
-            .painting => |painting| try paint(p, state, gs.ctm, painting),
+            .move_to => |at| try painter.path.move_to(painter.work, in_device(ctm, at)),
+            .line_to => |at| try painter.path.line_to(painter.work, in_device(ctm, at)),
+            .curve_to => |curve| try curve_to(painter, ctm, curve),
+            .rectangle => |rect| try rectangle(painter, ctm, rect),
+            .close => painter.path.close(),
+            .clip => |rule| painter.pending_clip = rule_of(rule),
+            .painting => |painting| try paint(painter, state, ctm, painting),
             .line_width => |width| state.line_width = width,
             .line_cap => |cap| state.cap = cap_of(cap),
             .line_join => |join| state.join = join_of(join),
@@ -146,17 +147,17 @@ const Drawing = struct {
             .graphics_state => |name| try ext_state(d.doc, state, resources, name),
             .color => |set| set_color(state, set),
             .color_space => |set| try set_color_space(d, state, resources, set.target, set.name),
-            .image => |s| try picture.draw_image(p, d.doc, gs.ctm, state, resources, s),
-            .inline_image => |i| try picture.draw_inline(p, d.doc, gs.ctm, state, resources, i),
+            .image => |s| try picture.draw_image(painter, d.doc, ctm, state, resources, s),
+            .inline_image => |i| try picture.draw_inline(painter, d.doc, ctm, state, resources, i),
         }
-        assert(p.raster.between_shapes());
+        assert(painter.raster.between_shapes());
     }
 };
 
 /// A point of user space as the device's: through the current transformation.
 fn in_device(ctm: Matrix, at: walk.Point) Point {
-    const p = ctm.apply(at.x, at.y);
-    return .{ .x = p[0], .y = p[1] };
+    const device_point = ctm.apply(at.x, at.y);
+    return .{ .x = device_point[0], .y = device_point[1] };
 }
 
 /// The raster's fill rule for a rule the content names.
@@ -169,45 +170,50 @@ fn rule_of(rule: walk.Rule) raster.Rule {
 
 /// `c`, `v` and `y` (8.5.2.2): `v`'s first control point the current point, where the
 /// path is; a curve with no start begins one at its end.
-fn curve_to(p: *Painter, ctm: Matrix, curve: walk.Curve) error{OutOfMemory}!void {
+fn curve_to(painter: *Painter, ctm: Matrix, curve: walk.Curve) error{OutOfMemory}!void {
     const second = in_device(ctm, curve.control_second);
     const to = in_device(ctm, curve.to);
-    const current = p.path.current orelse second;
+    const current = painter.path.current orelse second;
     const first = if (curve.control_first) |at| in_device(ctm, at) else current;
-    try p.path.curve_to(p.work, first, second, to);
+    try painter.path.curve_to(painter.work, first, second, to);
 }
 
 /// `re`: a closed subpath of the rectangle's corners in turn, through the transform,
 /// kept as a rectangle by the path.
-fn rectangle(p: *Painter, ctm: Matrix, r: walk.Rectangle) error{OutOfMemory}!void {
-    const count = p.path.contours.items.len;
-    try p.path.rectangle(p.work, .{
-        in_device(ctm, .{ .x = r.x, .y = r.y }),
-        in_device(ctm, .{ .x = r.x + r.width, .y = r.y }),
-        in_device(ctm, .{ .x = r.x + r.width, .y = r.y + r.height }),
-        in_device(ctm, .{ .x = r.x, .y = r.y + r.height }),
+fn rectangle(painter: *Painter, ctm: Matrix, rect: walk.Rectangle) error{OutOfMemory}!void {
+    const count = painter.path.contours.items.len;
+    try painter.path.rectangle(painter.work, .{
+        in_device(ctm, .{ .x = rect.x, .y = rect.y }),
+        in_device(ctm, .{ .x = rect.x + rect.width, .y = rect.y }),
+        in_device(ctm, .{ .x = rect.x + rect.width, .y = rect.y + rect.height }),
+        in_device(ctm, .{ .x = rect.x, .y = rect.y + rect.height }),
     });
-    assert(p.path.current != null); // Closed back to its corner
-    assert(p.path.contours.items.len == count + 1);
+    assert(painter.path.current != null); // Closed back to its corner
+    assert(painter.path.contours.items.len == count + 1);
 }
 
 /// The painting operators (8.5.3): fill, stroke, both, or neither; then any clip the
 /// path asked for, and the path is done.
-fn paint(p: *Painter, state: *Paint, ctm: Matrix, painting: walk.Painting) error{OutOfMemory}!void {
-    if (painting.close) p.path.close();
+fn paint(
+    painter: *Painter,
+    state: *Paint,
+    ctm: Matrix,
+    painting: walk.Painting,
+) error{OutOfMemory}!void {
+    if (painting.close) painter.path.close();
     if (painting.fill) |rule| {
-        try p.fill(rule_of(rule), state.fill, state.fill_alpha, state.clip);
+        try painter.fill(rule_of(rule), state.fill, state.fill_alpha, state.clip);
     }
     if (painting.stroke) {
         var dashes: [path_mod.dash_max]f32 = undefined;
         const style = stroke_of(state, ctm, &dashes);
-        try p.stroke(style, state.stroke, state.stroke_alpha, state.clip);
+        try painter.stroke(style, state.stroke, state.stroke_alpha, state.clip);
     }
-    if (p.pending_clip) |rule| state.clip = try p.clip_to(state.clip, rule);
-    p.pending_clip = null;
-    p.path.clear();
-    assert(p.path.contours.items.len == 0);
-    assert(p.raster.between_shapes());
+    if (painter.pending_clip) |rule| state.clip = try painter.clip_to(state.clip, rule);
+    painter.pending_clip = null;
+    painter.path.clear();
+    assert(painter.path.contours.items.len == 0);
+    assert(painter.raster.between_shapes());
 }
 
 /// The stroke's style in pixels: the line width through the transform's scale, a

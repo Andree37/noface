@@ -62,123 +62,123 @@ pub const Path = struct {
 
     const Contour = struct { start: u32, closed: bool = false, rectangle: ?Rectangle = null };
 
-    pub fn clear(p: *Path) void {
-        p.points.clearRetainingCapacity();
-        p.contours.clearRetainingCapacity();
-        p.current = null;
+    pub fn clear(path: *Path) void {
+        path.points.clearRetainingCapacity();
+        path.contours.clearRetainingCapacity();
+        path.current = null;
     }
 
-    pub fn move_to(p: *Path, alloc: std.mem.Allocator, at: Point) error{OutOfMemory}!void {
-        try p.contours.append(alloc, .{ .start = @intCast(p.points.items.len) });
-        try p.points.append(alloc, at);
-        p.current = at;
-        assert(p.contours.items.len > 0);
+    pub fn move_to(path: *Path, alloc: std.mem.Allocator, at: Point) error{OutOfMemory}!void {
+        try path.contours.append(alloc, .{ .start = @intCast(path.points.items.len) });
+        try path.points.append(alloc, at);
+        path.current = at;
+        assert(path.contours.items.len > 0);
     }
 
-    pub fn line_to(p: *Path, alloc: std.mem.Allocator, to: Point) error{OutOfMemory}!void {
-        const from = try p.start_of(alloc, to) orelse return;
+    pub fn line_to(path: *Path, alloc: std.mem.Allocator, to: Point) error{OutOfMemory}!void {
+        const from = try path.start_of(alloc, to) orelse return;
         if (same(from, to)) return; // There already: no segment
-        try p.points.append(alloc, to);
-        p.current = to;
-        assert(p.points.items.len > 0);
+        try path.points.append(alloc, to);
+        path.current = to;
+        assert(path.points.items.len > 0);
     }
 
     /// A cubic Bézier from the current point through `c1` and `c2` to `to`, as lines.
     pub fn curve_to(
-        p: *Path,
+        path: *Path,
         alloc: std.mem.Allocator,
         c1: Point,
         c2: Point,
         to: Point,
     ) error{OutOfMemory}!void {
-        const from = try p.start_of(alloc, to) orelse return;
+        const from = try path.start_of(alloc, to) orelse return;
         const length = dist(from, c1) + dist(c1, c2) + dist(c2, to);
         const wanted = @ceil(length / curve_step_px);
-        const n: u32 = if (wanted >= 1 and wanted <= curve_segments_max)
+        const pieces: u32 = if (wanted >= 1 and wanted <= curve_segments_max)
             @intFromFloat(wanted)
         else if (wanted > curve_segments_max) curve_segments_max else 1;
-        assert(n <= curve_segments_max);
+        assert(pieces <= curve_segments_max);
         var last = from;
-        for (1..n + 1) |i| {
-            const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n));
+        for (1..pieces + 1) |i| {
+            const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(pieces));
             const q = bezier(from, c1, c2, to, t);
             if (same(q, last)) continue; // There already: no segment
-            try p.points.append(alloc, q);
+            try path.points.append(alloc, q);
             last = q;
         }
-        p.current = last;
-        assert(n >= 1);
+        path.current = last;
+        assert(pieces >= 1);
     }
 
     /// Where a segment to `to` starts: the current point, in a new contour when the
     /// last was closed (8.5.2.1); null for none, where `to` begins a contour instead.
-    fn start_of(p: *Path, alloc: std.mem.Allocator, to: Point) error{OutOfMemory}!?Point {
-        const at = p.current orelse {
-            try p.move_to(alloc, to); // A segment with no start begins one at its end
+    fn start_of(path: *Path, alloc: std.mem.Allocator, to: Point) error{OutOfMemory}!?Point {
+        const at = path.current orelse {
+            try path.move_to(alloc, to); // A segment with no start begins one at its end
             return null;
         };
-        const contours = p.contours.items;
+        const contours = path.contours.items;
         assert(contours.len > 0); // A current point began one
-        if (contours[contours.len - 1].closed) try p.move_to(alloc, at);
-        assert(!p.contours.items[p.contours.items.len - 1].closed);
+        if (contours[contours.len - 1].closed) try path.move_to(alloc, at);
+        assert(!path.contours.items[path.contours.items.len - 1].closed);
         return at;
     }
 
     /// Closes the last contour back to its start, which it joins: a last point at the
     /// start already is left out, as the closing segment reaches it.
-    pub fn close(p: *Path) void {
-        if (p.contours.items.len == 0) return; // Nothing drawn yet: nothing to close
-        const last = &p.contours.items[p.contours.items.len - 1];
-        assert(last.start < p.points.items.len); // It began with its point
-        const start = p.points.items[last.start];
-        if (p.points.items.len - last.start > 1) {
-            if (same(p.points.items[p.points.items.len - 1], start)) _ = p.points.pop();
+    pub fn close(path: *Path) void {
+        if (path.contours.items.len == 0) return; // Nothing drawn yet: nothing to close
+        const last = &path.contours.items[path.contours.items.len - 1];
+        assert(last.start < path.points.items.len); // It began with its point
+        const start = path.points.items[last.start];
+        if (path.points.items.len - last.start > 1) {
+            if (same(path.points.items[path.points.items.len - 1], start)) _ = path.points.pop();
         }
         last.closed = true;
-        p.current = start;
-        assert(p.points.items.len > last.start);
+        path.current = start;
+        assert(path.points.items.len > last.start);
     }
 
     /// `re`'s rectangle, its corners `corners` in turn through the transform, a closed
     /// contour of its own, kept as a rectangle when it lies square to the page: each
     /// side running across or down.
     pub fn rectangle(
-        p: *Path,
+        path: *Path,
         alloc: std.mem.Allocator,
         corners: [4]Point,
     ) error{OutOfMemory}!void {
-        try p.move_to(alloc, corners[0]);
-        for (corners[1..]) |corner| try p.line_to(alloc, corner);
-        p.close();
-        const contour = &p.contours.items[p.contours.items.len - 1];
+        try path.move_to(alloc, corners[0]);
+        for (corners[1..]) |corner| try path.line_to(alloc, corner);
+        path.close();
+        const contour = &path.contours.items[path.contours.items.len - 1];
         contour.rectangle = square_to_page(corners);
         assert(contour.closed);
-        assert(p.points.items.len - contour.start <= corners.len); // Its corners at most
+        assert(path.points.items.len - contour.start <= corners.len); // Its corners at most
     }
 
     /// The rectangle the path is, lying square to the page, when it's that and nothing
     /// else: one `re` made, or four corners given in turn, each side running across
     /// and down by turns, as producers draw a page's frame by lines.
-    pub fn rectangle_only(p: *const Path) ?Rectangle {
-        if (p.contours.items.len != 1) return null;
-        if (p.contours.items[0].rectangle) |r| {
+    pub fn rectangle_only(path: *const Path) ?Rectangle {
+        if (path.contours.items.len != 1) return null;
+        if (path.contours.items[0].rectangle) |r| {
             assert(r.x0 <= r.x1);
             assert(r.y0 <= r.y1);
             return r;
         }
-        const pts = p.contour_points(0);
+        const points = path.contour_points(0);
         // Back at its start without closing: that point is the start again
-        const back = pts.len == 5 and same(pts[0], pts[4]);
-        const corners = if (back) pts[0..4] else pts;
+        const back = points.len == 5 and same(points[0], points[4]);
+        const corners = if (back) points[0..4] else points;
         if (corners.len != 4) return null;
         return turning_rectangle(corners[0..4].*);
     }
 
-    fn contour_points(p: *const Path, i: usize) []const Point { // usize: an index into a list
-        const start = p.contours.items[i].start;
-        const contours = p.contours.items;
-        const end = if (i + 1 < contours.len) contours[i + 1].start else p.points.items.len;
-        return p.points.items[start..end];
+    fn contour_points(path: *const Path, i: usize) []const Point { // usize: an index into a list
+        const start = path.contours.items[i].start;
+        const contours = path.contours.items;
+        const end = if (i + 1 < contours.len) contours[i + 1].start else path.points.items.len;
+        return path.points.items[start..end];
     }
 };
 
@@ -224,26 +224,26 @@ fn turning_rectangle(corners: [4]Point) ?Rectangle {
 }
 
 /// The path's inside, every contour closed as filling closes them, added to `shape`.
-pub fn fill(p: *const Path, shape: *Shape) error{OutOfMemory}!void {
-    assert(p.contours.items.len <= p.points.items.len); // Each began with its point
-    for (p.contours.items, 0..) |c, i| {
-        const pts = p.contour_points(i);
-        assert(c.start < p.points.items.len);
-        for (pts, 0..) |a, k| try shape.line(a, pts[(k + 1) % pts.len]);
+pub fn fill(path: *const Path, shape: *Shape) error{OutOfMemory}!void {
+    assert(path.contours.items.len <= path.points.items.len); // Each began with its point
+    for (path.contours.items, 0..) |c, i| {
+        const points = path.contour_points(i);
+        assert(c.start < path.points.items.len);
+        for (points, 0..) |a, k| try shape.line(a, points[(k + 1) % points.len]);
     }
 }
 
-/// The path's stroke in style `s`: each contour's segments, dashed when asked, as bands
+/// The path's stroke in `style`: each contour's segments, dashed when asked, as bands
 /// with their joins and caps, added to `shape` to be filled by the nonzero rule.
-pub fn stroke(p: *const Path, s: Stroke, shape: *Shape) error{OutOfMemory}!void {
-    assert(s.width > 0);
-    assert(s.dashes.len <= dash_max); // A longer pattern is drawn solid, as it's set
-    for (p.contours.items, 0..) |c, i| {
-        const pts = p.contour_points(i);
-        assert(pts.len > 0); // Each began with its point
-        if (s.dashes.len == 0) {
-            try stroke_polyline(shape, pts, c.closed, s);
-        } else try stroke_dashed(shape, pts, c.closed, s);
+pub fn stroke(path: *const Path, style: Stroke, shape: *Shape) error{OutOfMemory}!void {
+    assert(style.width > 0);
+    assert(style.dashes.len <= dash_max); // A longer pattern is drawn solid, as it's set
+    for (path.contours.items, 0..) |c, i| {
+        const points = path.contour_points(i);
+        assert(points.len > 0); // Each began with its point
+        if (style.dashes.len == 0) {
+            try stroke_polyline(shape, points, c.closed, style);
+        } else try stroke_dashed(shape, points, c.closed, style);
     }
 }
 
@@ -251,29 +251,29 @@ pub fn stroke(p: *const Path, s: Stroke, shape: *Shape) error{OutOfMemory}!void 
 /// or square, as a zero-length stroke draws.
 fn stroke_polyline(
     shape: *Shape,
-    pts: []const Point,
+    points: []const Point,
     closed: bool,
-    s: Stroke,
+    style: Stroke,
 ) error{OutOfMemory}!void {
-    const half = s.width / 2;
-    const n = pts.len;
-    assert(n > 0);
+    const half = style.width / 2;
+    const count = points.len;
+    assert(count > 0);
     assert(half > 0);
-    if (n == 1) {
-        if (s.cap != .butt) try disc_or_square(shape, pts[0], half, s.cap);
+    if (count == 1) {
+        if (style.cap != .butt) try disc_or_square(shape, points[0], half, style.cap);
         return;
     }
-    const segments = if (closed) n else n - 1;
+    const segments = if (closed) count else count - 1;
     for (0..segments) |k| {
-        const a = pts[k];
-        const b = pts[(k + 1) % n];
+        const a = points[k];
+        const b = points[(k + 1) % count];
         try band(shape, a, b, half);
         // The join at b with the next segment, but at an open path's last point
-        if (closed or k + 1 < segments) try join(shape, a, b, pts[(k + 2) % n], half, s);
+        if (closed or k + 1 < segments) try join(shape, a, b, points[(k + 2) % count], half, style);
     }
     if (!closed) {
-        try cap(shape, pts[1], pts[0], half, s.cap);
-        try cap(shape, pts[n - 2], pts[n - 1], half, s.cap);
+        try cap(shape, points[1], points[0], half, style.cap);
+        try cap(shape, points[count - 2], points[count - 1], half, style.cap);
     }
 }
 
@@ -300,33 +300,33 @@ const Dash = struct {
 /// steps nearly without end: past it the rest is passed over.
 fn stroke_dashed(
     shape: *Shape,
-    pts: []const Point,
+    points: []const Point,
     closed: bool,
-    s: Stroke,
+    style: Stroke,
 ) error{OutOfMemory}!void {
     var total: f32 = 0;
-    for (s.dashes) |d| total += @max(d, 0);
-    if (!(total > 0)) return stroke_polyline(shape, pts, closed, s); // All zero: solid
-    assert(pts.len > 0);
-    assert(s.dashes.len > 0);
+    for (style.dashes) |d| total += @max(d, 0);
+    if (!(total > 0)) return stroke_polyline(shape, points, closed, style); // All zero: solid
+    assert(points.len > 0);
+    assert(style.dashes.len > 0);
     var index: u32 = 0;
-    var left = @mod(s.phase, total);
+    var left = @mod(style.phase, total);
     // Where the phase starts in the pattern
     for (0..dash_max * 2) |_| {
-        const d = @max(s.dashes[index], 0);
+        const d = @max(style.dashes[index], 0);
         if (left < d) break;
         left -= d;
-        index = (index + 1) % @as(u32, @intCast(s.dashes.len));
+        index = (index + 1) % @as(u32, @intCast(style.dashes.len));
     }
-    var remaining = @max(s.dashes[index], 0) - left;
+    var remaining = @max(style.dashes[index], 0) - left;
     var on = index % 2 == 0;
     var dash: Dash = .{};
     var dash_points: [2]Point = undefined;
-    const n = pts.len;
-    const segments = if (closed) n else n - 1;
+    const count = points.len;
+    const segments = if (closed) count else count - 1;
     for (0..segments) |k| {
-        var a = pts[k];
-        const b = pts[(k + 1) % n];
+        var a = points[k];
+        const b = points[(k + 1) % count];
         var length = dist(a, b);
         // A segment cut into dashes; bounded by the page's budget, spent each turn
         while (length > 0) {
@@ -343,25 +343,27 @@ fn stroke_dashed(
             a = next;
             if (remaining <= 0) {
                 if (on and dash.start != null) {
-                    try stroke_polyline(shape, dash.points(&dash_points), false, s);
+                    try stroke_polyline(shape, dash.points(&dash_points), false, style);
                 }
                 dash = .{};
                 on = !on;
-                index = (index + 1) % @as(u32, @intCast(s.dashes.len));
-                remaining = @max(s.dashes[index], 0);
+                index = (index + 1) % @as(u32, @intCast(style.dashes.len));
+                remaining = @max(style.dashes[index], 0);
             }
         }
     }
-    if (on and dash.start != null) try stroke_polyline(shape, dash.points(&dash_points), false, s);
+    if (on and dash.start != null) {
+        try stroke_polyline(shape, dash.points(&dash_points), false, style);
+    }
 }
 
 /// The rectangle a segment's stroke covers, always wound the same way so the bands of
 /// a path add up under nonzero instead of cancelling where they cross.
 fn band(shape: *Shape, a: Point, b: Point, half: f32) error{OutOfMemory}!void {
-    const n = normal(a, b, half);
+    const side = normal(a, b, half);
     try polygon(shape, &.{
-        .{ .x = a.x + n.x, .y = a.y + n.y }, .{ .x = b.x + n.x, .y = b.y + n.y },
-        .{ .x = b.x - n.x, .y = b.y - n.y }, .{ .x = a.x - n.x, .y = a.y - n.y },
+        .{ .x = a.x + side.x, .y = a.y + side.y }, .{ .x = b.x + side.x, .y = b.y + side.y },
+        .{ .x = b.x - side.x, .y = b.y - side.y }, .{ .x = a.x - side.x, .y = a.y - side.y },
     });
 }
 
@@ -374,11 +376,11 @@ fn join(
     b: Point,
     c: Point,
     half: f32,
-    s: Stroke,
+    style: Stroke,
 ) error{OutOfMemory}!void {
-    if (s.join == .round) return disc_or_square(shape, b, half, .round);
+    if (style.join == .round) return disc_or_square(shape, b, half, .round);
     assert(half > 0);
-    assert(s.join != .round);
+    assert(style.join != .round);
     const n1 = normal(a, b, half);
     const n2 = normal(b, c, half);
     const turn = cross(sub(b, a), sub(c, b));
@@ -386,10 +388,10 @@ fn join(
     const p1: Point = .{ .x = b.x + n1.x * sign, .y = b.y + n1.y * sign };
     const p2: Point = .{ .x = b.x + n2.x * sign, .y = b.y + n2.y * sign };
     try polygon(shape, &.{ b, p1, p2 });
-    if (s.join != .miter) return;
+    if (style.join != .miter) return;
     const cos = dot(n1, n2) / (half * half);
     const miter_ratio = 1 / @sqrt(@max((1 + cos) / 2, miter_fold_least));
-    if (miter_ratio > s.miter_limit) return;
+    if (miter_ratio > style.miter_limit) return;
     const mid = norm(.{ .x = n1.x + n2.x, .y = n1.y + n2.y }, half * miter_ratio);
     const tip: Point = .{ .x = b.x + mid.x * sign, .y = b.y + mid.y * sign };
     try polygon(shape, &.{ p1, tip, p2 });
@@ -401,13 +403,13 @@ fn cap(shape: *Shape, a: Point, b: Point, half: f32, kind: Cap) error{OutOfMemor
     if (kind == .round) return disc_or_square(shape, b, half, .round);
     assert(kind == .square);
     assert(half > 0);
-    const d = norm(sub(b, a), half);
-    const n = normal(a, b, half);
+    const ahead = norm(sub(b, a), half);
+    const side = normal(a, b, half);
     try polygon(shape, &.{
-        .{ .x = b.x + n.x, .y = b.y + n.y },
-        .{ .x = b.x + n.x + d.x, .y = b.y + n.y + d.y },
-        .{ .x = b.x - n.x + d.x, .y = b.y - n.y + d.y },
-        .{ .x = b.x - n.x, .y = b.y - n.y },
+        .{ .x = b.x + side.x, .y = b.y + side.y },
+        .{ .x = b.x + side.x + ahead.x, .y = b.y + side.y + ahead.y },
+        .{ .x = b.x - side.x + ahead.x, .y = b.y - side.y + ahead.y },
+        .{ .x = b.x - side.x, .y = b.y - side.y },
     });
 }
 
@@ -420,20 +422,22 @@ fn disc_or_square(shape: *Shape, at: Point, half: f32, kind: Cap) error{OutOfMem
             .{ .x = at.x + half, .y = at.y + half }, .{ .x = at.x - half, .y = at.y + half },
         });
     }
-    var pts: [round_points]Point = undefined;
-    for (&pts, circle) |*p, unit| p.* = .{ .x = at.x + half * unit.x, .y = at.y + half * unit.y };
-    try polygon(shape, &pts);
+    var points: [round_points]Point = undefined;
+    for (&points, circle) |*point, unit| {
+        point.* = .{ .x = at.x + half * unit.x, .y = at.y + half * unit.y };
+    }
+    try polygon(shape, &points);
 }
 
 /// A polygon's edges, wound positively: reversed when its area is negative.
-fn polygon(shape: *Shape, pts: []const Point) error{OutOfMemory}!void {
-    assert(pts.len >= 3);
-    assert(pts.len <= round_points);
+fn polygon(shape: *Shape, points: []const Point) error{OutOfMemory}!void {
+    assert(points.len >= 3);
+    assert(points.len <= round_points);
     var area: f32 = 0;
-    for (pts, 0..) |a, i| area += cross(a, pts[(i + 1) % pts.len]);
-    for (0..pts.len) |i| {
-        const a = pts[i];
-        const b = pts[(i + 1) % pts.len];
+    for (points, 0..) |a, i| area += cross(a, points[(i + 1) % points.len]);
+    for (0..points.len) |i| {
+        const a = points[i];
+        const b = points[(i + 1) % points.len];
         if (area >= 0) try shape.line(a, b) else try shape.line(b, a);
     }
 }
@@ -475,9 +479,9 @@ fn dist(a: Point, b: Point) f32 {
 
 /// `v` made `length` long; nothing for a vector of no length.
 fn norm(v: Point, length: f32) Point {
-    const l = @sqrt(dot(v, v));
-    if (!(l > 0)) return .{ .x = 0, .y = 0 };
-    return .{ .x = v.x / l * length, .y = v.y / l * length };
+    const length_now = @sqrt(dot(v, v));
+    if (!(length_now > 0)) return .{ .x = 0, .y = 0 };
+    return .{ .x = v.x / length_now * length, .y = v.y / length_now * length };
 }
 
 /// The segment's normal, `half` long.
@@ -495,12 +499,12 @@ const TestSink = struct {
 };
 
 /// A test's path, stroked in style `s` into `pixels` through raster `r`.
-fn test_stroke(r: *raster.Raster, p: *const Path, s: Stroke, pixels: []u8) !void {
+fn test_stroke(r: *raster.Raster, path: *const Path, style: Stroke, pixels: []u8) !void {
     assert(pixels.len == r.width * r.height);
-    assert(p.points.items.len > 0);
+    assert(path.points.items.len > 0);
     var shape: Shape = .init(std.testing.allocator, r.width, r.height);
     defer shape.edges.deinit(std.testing.allocator);
-    try stroke(p, s, &shape);
+    try stroke(path, style, &shape);
     @memset(pixels, 0);
     var sink: TestSink = .{ .pixels = pixels, .width = r.width };
     r.draw(&shape, .nonzero, &sink);

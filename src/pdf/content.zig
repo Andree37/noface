@@ -14,8 +14,127 @@ const Object = object.Object;
 /// more than a shading's or a colour's handful. More are dropped as the stream breaks.
 pub const operands_max = 32;
 
+/// A content stream's operators (annex A), each by its own name, read once from the
+/// stream's word, so whoever reads them switches on them; `unknown` for any other word,
+/// a later PDF's operator or one inside `BX` ... `EX`, which readers pass over.
+pub const Operator = enum {
+    b,
+    B,
+    @"b*",
+    @"B*",
+    BDC,
+    BI,
+    BMC,
+    BT,
+    BX,
+    c,
+    cm,
+    CS,
+    cs,
+    d,
+    d0,
+    d1,
+    Do,
+    DP,
+    EI,
+    EMC,
+    ET,
+    EX,
+    f,
+    F,
+    @"f*",
+    G,
+    g,
+    gs,
+    h,
+    i,
+    ID,
+    j,
+    J,
+    K,
+    k,
+    l,
+    m,
+    M,
+    MP,
+    n,
+    q,
+    Q,
+    re,
+    RG,
+    rg,
+    ri,
+    s,
+    S,
+    SC,
+    sc,
+    SCN,
+    scn,
+    sh,
+    @"T*",
+    Tc,
+    Td,
+    TD,
+    Tf,
+    Tj,
+    TJ,
+    TL,
+    Tm,
+    Tr,
+    Ts,
+    Tw,
+    Tz,
+    v,
+    w,
+    W,
+    @"W*",
+    y,
+    @"'",
+    @"\"",
+    unknown,
+
+    /// The operator `word` names.
+    pub fn of(word: []const u8) Operator {
+        assert(word.len > 0);
+        return by_name.get(word) orelse .unknown;
+    }
+
+    const names = @typeInfo(Operator).@"enum".field_names;
+    /// Every operator but `unknown` by its name.
+    const by_name = std.StaticStringMap(Operator).initComptime(kvs: {
+        var kvs: [names.len - 1]struct { []const u8, Operator } = undefined;
+        for (names[0 .. names.len - 1], &kvs, 0..) |name, *kv, i| {
+            kv.* = .{ name, @fromBackingInt(i) };
+        }
+        break :kvs kvs;
+    });
+    comptime {
+        assert(names.len == 74); // ISO 32000-1's 73, and `unknown`
+        assert(std.mem.eql(u8, names[names.len - 1], "unknown"));
+    }
+};
+
+/// The member of `Subset`, an enum of some operators' names, that `o` is; null for one
+/// it doesn't name. A part of the walk takes the operators it reads as its own enum,
+/// to switch on them whole, through a table made once at compile time.
+pub fn subset(comptime Subset: type, o: Operator) ?Subset {
+    // The compiler's steps one lookup of a name in a small enum's map takes, with room
+    const subset_branches_per_name = 1000;
+    const table = comptime table: {
+        // A name looked up in `Subset` for each operator's
+        @setEvalBranchQuota(Operator.names.len * subset_branches_per_name);
+        for (@typeInfo(Subset).@"enum".field_names) |name| assert(@hasField(Operator, name));
+        var t: [Operator.names.len]?Subset = undefined;
+        for (Operator.names, &t) |name, *slot| slot.* = std.meta.stringToEnum(Subset, name);
+        break :table t;
+    };
+    const found = table[@backingInt(o)];
+    if (found) |s| assert(std.mem.eql(u8, @tagName(s), @tagName(o)));
+    return found;
+}
+
 pub const Op = struct {
-    name: []const u8, // The operator: `Tj`, `re`, `cm` and the like
+    operator: Operator,
     operands: []const Object,
     /// An inline picture's dictionary and bytes, for `BI`.
     inline_image: ?Inline = null,
@@ -42,15 +161,15 @@ pub const Reader = struct {
         var count: u32 = 0;
         // Each turn takes a token: no more turns than bytes left
         for (0..r.l.data.len - r.l.at + 1) |_| {
-            const saved = r.l;
             const token = (r.l.next() catch return null) orelse return null;
             if (token == .keyword and !is_value_keyword(token.keyword)) {
-                const op: Op = .{ .name = token.keyword, .operands = r.operands[0..count] };
-                if (std.mem.eql(u8, op.name, "BI")) return try r.inline_image(alloc);
-                return op;
+                const operator = Operator.of(token.keyword);
+                if (operator == .BI) return try r.inline_image(alloc);
+                return .{ .operator = operator, .operands = r.operands[0..count] };
             }
-            r.l = saved;
-            const value = object.parse(alloc, &r.l) catch |err| return damaged(err);
+            const value = object.parse_from(alloc, &r.l, token, .content) catch |err| {
+                return damaged(err);
+            };
             if (count == operands_max) return null; // Too many to belong to one operator
             r.operands[count] = value;
             count += 1;
@@ -66,14 +185,15 @@ pub const Reader = struct {
         assert(r.l.at <= r.l.data.len);
         var items: std.ArrayList(object.Entry) = .empty;
         for (0..operands_max) |_| {
-            const saved = r.l;
             const token = (r.l.next() catch return null) orelse return null;
             if (token == .keyword and std.mem.eql(u8, token.keyword, "ID")) break;
             if (token != .name) return null;
-            r.l = saved;
-            const key = object.parse(alloc, &r.l) catch |err| return damaged(err);
-            const v = object.parse(alloc, &r.l) catch |err| return damaged(err);
-            try items.append(alloc, .{ .key = key.name, .value = v });
+            const key = object.name(alloc, token.name) catch |err| return damaged(err);
+            const first = (r.l.next() catch return null) orelse return null;
+            const v = object.parse_from(alloc, &r.l, first, .content) catch |err| {
+                return damaged(err);
+            };
+            try items.append(alloc, .{ .key = key, .value = v });
         } else return null;
         const begin = r.l.at + 1; // One white space after ID
         if (begin > r.l.data.len) return null;
@@ -82,7 +202,7 @@ pub const Reader = struct {
         assert(std.mem.eql(u8, r.l.data[end + 1 ..][0..2], "EI"));
         r.l.at = end + 3; // Past the white space and the `EI`
         return .{
-            .name = "BI",
+            .operator = .BI,
             .operands = &.{},
             .inline_image = .{ .dict = .{ .entries = items.items }, .data = r.l.data[begin..end] },
         };
@@ -131,7 +251,7 @@ test "operators come with their operands, an inline picture with its bytes" {
     const counts = [_]usize{ 0, 6, 0, 2, 1, 0, 0, 0 };
     for (names, counts) |name, count| {
         const op = (try r.next(alloc)).?;
-        try std.testing.expectEqualStrings(name, op.name);
+        try std.testing.expectEqualStrings(name, @tagName(op.operator));
         try std.testing.expectEqual(count, op.operands.len);
         if (std.mem.eql(u8, name, "TJ")) try std.testing.expectEqual(3, op.operands[0].array.len);
         if (op.inline_image) |img| {
@@ -140,6 +260,22 @@ test "operators come with their operands, an inline picture with its bytes" {
         }
     }
     try std.testing.expect(try r.next(alloc) == null);
+}
+
+test "an operator is read by its name, another word as unknown, and a number is no reference" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var r = Reader.init("1 0 R 0.5 g T* foo");
+    const unknown = (try r.next(alloc)).?;
+    try std.testing.expect(unknown.operator == .unknown); // `R`, which no content has
+    try std.testing.expectEqual(2, unknown.operands.len);
+    try std.testing.expect((try r.next(alloc)).?.operator == .g);
+    try std.testing.expect((try r.next(alloc)).?.operator == .@"T*");
+    try std.testing.expect((try r.next(alloc)).?.operator == .unknown);
+    const Few = enum { g, Tf };
+    try std.testing.expectEqual(@as(?Few, .g), subset(Few, .g));
+    try std.testing.expectEqual(@as(?Few, null), subset(Few, .G));
 }
 
 test "memory running out reading an operand goes up, not taken for the stream's end" {
@@ -156,12 +292,12 @@ test "a damaged stream ends where it breaks, never a crash" {
     defer arena.deinit();
     const alloc = arena.allocator();
     var r = Reader.init("BT (unclosed Tj");
-    try std.testing.expectEqualStrings("BT", (try r.next(alloc)).?.name);
+    try std.testing.expect((try r.next(alloc)).?.operator == .BT);
     try std.testing.expect(try r.next(alloc) == null);
     // An inline picture's key that can't be read ends the stream there: once, it was
     // taken as an error that left the page unread
     var bad_key = Reader.init("q BI /W#zz 1 ID \x00 EI Q");
-    try std.testing.expectEqualStrings("q", (try bad_key.next(alloc)).?.name);
+    try std.testing.expect((try bad_key.next(alloc)).?.operator == .q);
     try std.testing.expect(try bad_key.next(alloc) == null);
     var prng = std.Random.DefaultPrng.init(0x636f6e);
     var bytes: [200]u8 = undefined;

@@ -37,7 +37,7 @@ pub fn draw_named(
     resources: Dict,
     op: pdf_content.Op,
 ) page_mod.Error!bool {
-    assert(std.mem.eql(u8, op.name, "Do"));
+    assert(op.operator == .Do);
     if (op.operands.len != 1) return false;
     const doc = pt.doc;
     const xobjects = try doc.dict_of(resources.get("XObject")) orelse return false;

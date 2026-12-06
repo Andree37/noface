@@ -67,31 +67,58 @@ const Frame = struct {
     items: std.ArrayList(Object) = .empty,
 };
 
-/// Reads one object from `l`, nested ones whole.
+/// Where an object is read from: a file's body, where an integer may begin a reference
+/// (`12 0 R`), or a content stream, which holds none (7.8.2), so an integer there is
+/// never looked past for one.
+pub const Context = enum { file, content };
+
+/// Reads one object from a file's body in `l`, nested ones whole.
 pub fn parse(alloc: std.mem.Allocator, l: *Lexer) Error!Object {
+    assert(l.at <= l.data.len);
+    const first = try l.next() orelse return error.Malformed;
+    return parse_from(alloc, l, first, .file);
+}
+
+/// Reads one object from `l` read in `context`, its first token `first` already taken
+/// from it, so a reader that looked at a token to tell an object from an operator
+/// needn't read it again.
+pub fn parse_from(
+    alloc: std.mem.Allocator,
+    l: *Lexer,
+    first: lexer.Token,
+    context: Context,
+) Error!Object {
     assert(l.at <= l.data.len);
     var stack: [depth_max]Frame = undefined;
     var depth: u32 = 0;
+    var token = first;
     // Each turn takes a token, and a file has no more tokens than bytes
     for (0..l.data.len + 1) |_| {
-        const token = try l.next() orelse return error.Malformed;
-        const value: Object = switch (token) {
-            .array_open, .dict_open => {
+        // A value, or none for a bracket that opens one
+        const read: ?Object = switch (token) {
+            .array_open, .dict_open => opened: {
                 if (depth == depth_max) return error.Malformed;
                 stack[depth] = .{ .dict = token == .dict_open };
                 depth += 1;
-                continue;
+                break :opened null;
             },
             .array_close, .dict_close => closed: {
                 if (depth == 0) return error.Malformed;
                 depth -= 1;
                 break :closed try close(alloc, &stack[depth], token == .dict_close);
             },
-            else => try simple(alloc, l, token),
+            .integer, .real, .name, .literal, .hex, .keyword => simple: {
+                break :simple try simple(alloc, l, token, context);
+            },
+        };
+        const value = read orelse {
+            token = try l.next() orelse return error.Malformed;
+            continue;
         };
         if (depth == 0) return value;
         assert(depth <= depth_max);
         try stack[depth - 1].items.append(alloc, value);
+        token = try l.next() orelse return error.Malformed;
     }
     return error.Malformed; // More tokens than bytes can't be
 }
@@ -114,11 +141,14 @@ fn close(alloc: std.mem.Allocator, frame: *Frame, dict_close: bool) Error!Object
 }
 
 /// A token that is a whole value: a number, a reference, a name, a string, a keyword.
-fn simple(alloc: std.mem.Allocator, l: *Lexer, token: lexer.Token) Error!Object {
+fn simple(alloc: std.mem.Allocator, l: *Lexer, token: lexer.Token, context: Context) Error!Object {
     assert(token != .array_open);
     assert(token != .dict_open);
     return switch (token) {
-        .integer => |i| reference(l, i) orelse .{ .integer = i },
+        .integer => |i| switch (context) {
+            .file => reference(l, i) orelse .{ .integer = i },
+            .content => .{ .integer = i },
+        },
         .real => |r| .{ .real = r },
         .name => |n| .{ .name = try name(alloc, n) },
         .literal => |s| .{ .string = try literal(alloc, s) },

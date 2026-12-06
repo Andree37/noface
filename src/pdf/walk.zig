@@ -168,7 +168,7 @@ pub fn walk(
             continue;
         };
         assert(depth <= forms_depth_max);
-        if (eq(op.name, "Do")) {
+        if (op.operator == .Do) {
             if (try sink.xobject(&f.gs, f.resources, op)) continue; // A picture, drawn
             if (depth == forms_depth_max) continue; // Too deep: passed over
             if (try form(F, doc, work, &forms, frames[0..depth], op)) |next| {
@@ -192,7 +192,7 @@ fn form(
     frames: []const F,
     op: content.Op,
 ) document.Error!?F {
-    assert(eq(op.name, "Do"));
+    assert(op.operator == .Do);
     assert(frames.len > 0);
     const f = &frames[frames.len - 1];
     if (op.operands.len != 1) return null;
@@ -230,7 +230,7 @@ fn form(
 fn form_read(doc: *Document, work: std.mem.Allocator, ref: object.Ref) document.Error!?Form {
     const s = try doc.stream(work, ref) orelse return null;
     const subtype = (s.dict.get("Subtype") orelse return null).as_name() orelse return null;
-    if (!eq(subtype, "Form")) return null;
+    if (!std.mem.eql(u8, subtype, "Form")) return null;
     const d = doc.decoded(work, s, content_size_max) catch |err| {
         try document.pass_over(err);
         return null;
@@ -250,31 +250,34 @@ fn operate(
     f: *F,
     op: content.Op,
 ) document.Error!void {
-    const n = op.name;
     const o = op.operands;
-    assert(n.len > 0);
     assert(o.len <= content.operands_max);
-    if (eq(n, "q")) {
-        if (f.depth < saved_max) f.saved[f.depth] = f.gs;
-        f.depth += 1;
-    } else if (eq(n, "Q")) {
-        if (f.depth == 0) return; // A Q with no q before it: nothing to restore
-        f.depth -= 1;
-        if (f.depth < saved_max) f.gs = f.saved[f.depth];
-    } else if (eq(n, "cm")) {
-        if (Matrix.of(o)) |m| {
+    assert(op.operator != .Do); // Read by the walk itself
+    if (content.subset(Own, op.operator)) |own| switch (own) {
+        .q => {
+            if (f.depth < saved_max) f.saved[f.depth] = f.gs;
+            f.depth += 1;
+        },
+        .Q => {
+            if (f.depth == 0) return; // A Q with no q before it: nothing to restore
+            f.depth -= 1;
+            if (f.depth < saved_max) f.gs = f.saved[f.depth];
+        },
+        .cm => if (Matrix.of(o)) |m| {
             f.gs.ctm = m.then(f.gs.ctm);
             f.gs.page_ctm = m.then(f.gs.page_ctm);
-        }
-    } else if (eq(n, "Tf")) {
-        if (o.len == 2) try set_font(F, doc, sink, f, o);
-    } else {
+        },
+        .Tf => if (o.len == 2) try set_font(F, doc, sink, f, o),
+    } else if (content.subset(text_state.Operator, op.operator)) |text| {
         const P = Placer(@TypeOf(sink), @TypeOf(f.gs));
         var placer: P = .{ .sink = sink, .gs = &f.gs, .collector = collector };
-        const text = try f.machine.apply(&f.gs.text, op, &placer);
-        if (!text) try sink.operate(&f.gs, f.resources, op);
-    }
+        try f.machine.apply(&f.gs.text, text, o, &placer);
+    } else try sink.operate(&f.gs, f.resources, op);
 }
+
+/// The operators the walk reads itself, beside the text object's and `Do`: the
+/// graphics state saved and restored, the transformation, and the font.
+const Own = enum { q, Q, cm, Tf };
 
 /// `Tf`: the font its name gives and its size, the sink's font and its text's together.
 fn set_font(
@@ -350,10 +353,6 @@ fn place(
     }
 }
 
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
-}
-
 /// A sink that writes down what the walk hands it: the operators it's left, each glyph's
 /// first character with the line width it was placed at and where the page's units put
 /// its origin, and how many `Do`s it was asked to draw.
@@ -387,8 +386,8 @@ const Recorder = struct {
     }
 
     pub fn operate(r: *Recorder, gs: *State, _: Dict, op: content.Op) document.Error!void {
-        if (eq(op.name, "w")) gs.paint.width = @floatCast(op.operands[0].number().?);
-        try r.ops.appendSlice(r.work, op.name);
+        if (op.operator == .w) gs.paint.width = @floatCast(op.operands[0].number().?);
+        try r.ops.appendSlice(r.work, @tagName(op.operator));
         try r.ops.append(r.work, ' ');
     }
 };

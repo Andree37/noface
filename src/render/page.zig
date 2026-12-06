@@ -121,7 +121,8 @@ pub const Painter = struct {
     /// An operator the walk leaves to the drawing: an inline picture, path building and
     /// painting, colour and the line's state.
     pub fn operate(pt: *Painter, gs: *State, resources: Dict, op: pdf_content.Op) Error!void {
-        const n = op.name;
+        // Matched by name until the drawing's dispatch switches on the operator
+        const n = @tagName(op.operator);
         const o = op.operands;
         assert(n.len > 0);
         assert(pt.r.top == pt.r.height); // The raster is left empty after each shape

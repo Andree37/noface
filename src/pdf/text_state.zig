@@ -90,68 +90,94 @@ pub const Placed = struct {
 /// advance ends.
 pub const Through = struct { trm: Matrix, end: Matrix };
 
+/// The text operators the text object reads (9.3 and 9.4): all but `Tf`, which the
+/// caller sets, and `ET`, which ends the object and changes nothing read here.
+pub const Operator = enum { BT, Tc, Tw, Tz, TL, Ts, Tr, Td, TD, Tm, @"T*", Tj, @"'", @"\"", TJ };
+
 /// The text object's matrices: the text matrix and the start of its line.
 pub const Machine = struct {
     tm: Matrix = .{},
     tlm: Matrix = .{},
 
-    /// Applies a text operator but `Tf`, which the caller sets: true when `op` was one.
-    /// A text-showing one calls `sink.glyph` for each glyph placed.
-    pub fn apply(m: *Machine, t: *State, op: content.Op, sink: anytype) !bool {
-        const n = op.name;
-        const o = op.operands;
-        assert(n.len > 0);
+    /// Applies text operator `operator` with its operands `o`; one with the wrong
+    /// operands changes nothing. A text-showing one calls `sink.glyph` for each glyph.
+    pub fn apply(
+        m: *Machine,
+        t: *State,
+        operator: Operator,
+        o: []const Object,
+        sink: anytype,
+    ) !void {
         assert(o.len <= content.operands_max);
-        if (eq(n, "BT")) {
-            m.* = .{};
-        } else if (set(t, n, o)) {
-            // The text state set
-        } else if ((eq(n, "Td") or eq(n, "TD")) and o.len == 2) {
-            const tx: f32 = @floatCast(o[0].number() orelse 0);
-            const ty: f32 = @floatCast(o[1].number() orelse 0);
-            if (eq(n, "TD")) t.leading = -ty;
-            m.tlm = (Matrix{ .e = tx, .f = ty }).then(m.tlm);
-            m.tm = m.tlm;
-        } else if (eq(n, "Tm")) {
-            if (Matrix.of(o)) |matrix| {
+        switch (operator) {
+            .BT => m.* = .{},
+            .Tc => if (one(o)) |v| {
+                t.char_spacing = @floatCast(v);
+            },
+            .Tw => if (one(o)) |v| {
+                t.word_spacing = @floatCast(v);
+            },
+            .Tz => if (one(o)) |v| {
+                t.scale = @floatCast(v / 100);
+            },
+            .TL => if (one(o)) |v| {
+                t.leading = @floatCast(v);
+            },
+            .Ts => if (one(o)) |v| {
+                t.rise = @floatCast(v);
+            },
+            .Tr => if (one(o)) |v| {
+                t.mode = if (v >= 0 and v <= 7) @intFromFloat(v) else 0;
+            },
+            .Td, .TD => if (o.len == 2) {
+                const tx: f32 = @floatCast(o[0].number() orelse 0);
+                const ty: f32 = @floatCast(o[1].number() orelse 0);
+                if (operator == .TD) t.leading = -ty;
+                m.tlm = (Matrix{ .e = tx, .f = ty }).then(m.tlm);
+                m.tm = m.tlm;
+            },
+            .Tm => if (Matrix.of(o)) |matrix| {
                 m.tlm = matrix;
                 m.tm = matrix;
-            }
-        } else if (eq(n, "T*")) {
-            m.next_line(t.*);
-        } else return m.show_op(t, n, o, sink);
-        return true;
+            },
+            .@"T*" => m.next_line(t.*),
+            .Tj, .@"'", .@"\"", .TJ => try m.show_op(t, operator, o, sink),
+        }
+        assert(t.mode <= 7);
     }
 
     /// The text-showing operators (9.4.3): `Tj`, `'`, `"` and `TJ`.
     fn show_op(
         m: *Machine,
         t: *State,
-        n: []const u8,
+        operator: Operator,
         o: []const Object,
         sink: anytype,
-    ) !bool {
-        assert(n.len > 0);
-        if (eq(n, "Tj") and o.len == 1) {
-            try m.show(t.*, o[0], sink);
-        } else if (eq(n, "'") and o.len == 1) {
-            m.next_line(t.*);
-            try m.show(t.*, o[0], sink);
-        } else if (eq(n, "\"") and o.len == 3) {
-            t.word_spacing = @floatCast(o[0].number() orelse 0);
-            t.char_spacing = @floatCast(o[1].number() orelse 0);
-            m.next_line(t.*);
-            try m.show(t.*, o[2], sink);
-        } else if (eq(n, "TJ") and o.len == 1 and o[0] == .array) {
-            for (o[0].array) |item| {
-                if (item.number()) |adjust| {
-                    const tx: f32 = @floatCast(-adjust / 1000 * t.size * t.scale);
-                    m.tm = (Matrix{ .e = tx }).then(m.tm);
-                } else try m.show(t.*, item, sink);
-            }
-        } else return false;
+    ) !void {
         assert(o.len <= content.operands_max);
-        return true;
+        assert(t.mode <= 7);
+        switch (operator) {
+            .Tj => if (o.len == 1) try m.show(t.*, o[0], sink),
+            .@"'" => if (o.len == 1) {
+                m.next_line(t.*);
+                try m.show(t.*, o[0], sink);
+            },
+            .@"\"" => if (o.len == 3) {
+                t.word_spacing = @floatCast(o[0].number() orelse 0);
+                t.char_spacing = @floatCast(o[1].number() orelse 0);
+                m.next_line(t.*);
+                try m.show(t.*, o[2], sink);
+            },
+            .TJ => if (o.len == 1 and o[0] == .array) {
+                for (o[0].array) |item| {
+                    if (item.number()) |adjust| {
+                        const tx: f32 = @floatCast(-adjust / 1000 * t.size * t.scale);
+                        m.tm = (Matrix{ .e = tx }).then(m.tm);
+                    } else try m.show(t.*, item, sink);
+                }
+            },
+            .BT, .Tc, .Tw, .Tz, .TL, .Ts, .Tr, .Td, .TD, .Tm, .@"T*" => unreachable, // `apply`'s
+        }
     }
 
     fn next_line(m: *Machine, t: State) void {
@@ -182,30 +208,11 @@ pub const Machine = struct {
     }
 };
 
-/// The text state operators but `Tf` (9.3): true when `n` was one.
-fn set(t: *State, n: []const u8, o: []const Object) bool {
-    assert(n.len > 0);
-    if (o.len != 1) return false;
-    const v = o[0].number() orelse return false;
-    if (eq(n, "Tc")) {
-        t.char_spacing = @floatCast(v);
-    } else if (eq(n, "Tw")) {
-        t.word_spacing = @floatCast(v);
-    } else if (eq(n, "Tz")) {
-        t.scale = @floatCast(v / 100);
-    } else if (eq(n, "TL")) {
-        t.leading = @floatCast(v);
-    } else if (eq(n, "Ts")) {
-        t.rise = @floatCast(v);
-    } else if (eq(n, "Tr")) {
-        t.mode = if (v >= 0 and v <= 7) @intFromFloat(v) else 0;
-    } else return false;
-    assert(t.mode <= 7);
-    return true;
-}
-
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
+/// A text state operator's one number (9.3); null for any other operands.
+fn one(o: []const Object) ?f64 {
+    assert(o.len <= content.operands_max);
+    if (o.len != 1) return null;
+    return o[0].number();
 }
 
 test "a matrix and its inverse take a point there and back" {

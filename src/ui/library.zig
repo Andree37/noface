@@ -16,6 +16,7 @@ const Fonts = @import("fonts.zig").Fonts;
 const covers = @import("covers.zig");
 const digest = @import("../base/digest.zig");
 const memory = @import("../base/memory.zig");
+const search = @import("../model/search.zig");
 
 const margin = style.margin;
 const whole_percent = 100; // A book read through
@@ -710,28 +711,32 @@ fn draw_cell(
     assert(y >= plain_grid_top);
     try draw_cover(pool, fonts, page, e, x, y);
     const bar_y = y + style.cover.height + cell.bar_gap;
-    const title_y: i32 = @intCast(bar_y + cell_title_below);
-    const title_width: f32 = style.cover.width;
-    const left: f32 = @floatFromInt(x);
-    if (!e.is_local()) {
-        page.tint(x, y, style.cover.width, style.cover.height, style.finished_cover);
-        if (e.availability == .downloading) {
+    const foot_y = y + style.cover.height;
+    switch (e.availability) {
+        .local => {
+            if (e.in_progress()) {
+                const bar_top = bar_y + cell.bar_drop;
+                progress_bar(page, x, bar_top, style.cover.width, e.percent, cell.bar_thick);
+                try percent_badge(fonts.caption, page, x, foot_y, e.percent);
+            }
+            if (e.is_read()) tick_badge(page, x, y);
+            if (e.series) |s| try series_badge(fonts.caption, page, x, y, s.index);
+        },
+        // Not on the device: its cover faded, and a badge saying where it is
+        .cloud => {
+            page.tint(x, y, style.cover.width, style.cover.height, style.finished_cover);
+            cloud_badge(page, x, foot_y);
+        },
+        .downloading => {
+            page.tint(x, y, style.cover.width, style.cover.height, style.finished_cover);
             // Where the cloud was: the book is coming, and taps on it say so
-            try downloading_badge(fonts.caption, page, x, y + style.cover.height);
-        } else {
-            cloud_badge(page, x, y + style.cover.height);
-        }
-        const step = cell.title_step;
-        _ = try draw.wrapped(fonts.caption, page, left, title_y, step, e.title, title_width, 1);
-        return;
+            try downloading_badge(fonts.caption, page, x, foot_y);
+        },
     }
-    if (e.in_progress()) {
-        progress_bar(page, x, bar_y + cell.bar_drop, style.cover.width, e.percent, cell.bar_thick);
-        try percent_badge(fonts.caption, page, x, y + style.cover.height, e.percent);
-    }
-    if (e.is_read()) tick_badge(page, x, y);
-    if (e.series) |s| try series_badge(fonts.caption, page, x, y, s.index);
+    const title_y: i32 = @intCast(bar_y + cell_title_below);
+    const left: f32 = @floatFromInt(x);
     const step = cell.title_step;
+    const title_width: f32 = style.cover.width;
     _ = try draw.wrapped(fonts.caption, page, left, title_y, step, e.title, title_width, 1);
 }
 
@@ -756,6 +761,15 @@ fn draw_status(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !void 
     );
 }
 
+/// How a heading says how many books there are, and the most that takes.
+const heading_count_format = "{d} book{s}";
+const heading_count_bytes_max = std.fmt.count(heading_count_format, .{ std.math.maxInt(u32), "s" });
+
+/// A search's words as a heading says them, in quotation marks, and the most that takes:
+/// the longest search typed, whole.
+const quoted_format = "\u{201c}{s}\u{201d}";
+const quoted_bytes_max = std.fmt.count(quoted_format, .{""}) + search.query_bytes_max;
+
 /// What the hero's place says in its stead: a search's results, or the hidden books.
 const Heading = struct {
     kicker: []const u8, // What's shown, quiet, over it
@@ -776,9 +790,9 @@ fn draw_heading(fonts: Fonts, page: Page, heading: Heading) !void {
     fonts.caption.fade(page, margin, kicker_y, @intFromFloat(avail), style.quiet);
     const headline_y = hero_top + search_head.query_drop;
     try draw.clipped(fonts.hero, page, left, headline_y, heading.headline, avail);
-    var count: [32]u8 = undefined;
+    var count: [heading_count_bytes_max]u8 = undefined;
     const plural = if (heading.count == 1) "" else "s";
-    const books = line_of(&count, "{d} book{s}", .{ heading.count, plural });
+    const books = line_of(&count, heading_count_format, .{ heading.count, plural });
     try fonts.small.draw(page, left, hero_top + search_head.count_drop, books);
     const label = heading.button;
     const w = try fonts.small.measure(label);
@@ -869,8 +883,9 @@ pub fn render(
 
     if (with_hero) {
         if (query.len > 0) {
-            var quoted: [80]u8 = undefined;
-            const shown = std.fmt.bufPrint(&quoted, "\u{201c}{s}\u{201d}", .{query}) catch query;
+            assert(query.len <= search.query_bytes_max); // A search's words, typed
+            var quoted: [quoted_bytes_max]u8 = undefined;
+            const shown = line_of(&quoted, quoted_format, .{query});
             try draw_heading(fonts, page, .{
                 .kicker = "Search results",
                 .headline = shown,

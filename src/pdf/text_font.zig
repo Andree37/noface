@@ -1,9 +1,10 @@
 //! What a font's codes in a page's strings mean as text (ISO 32000-1, 9.10): the Unicode
 //! characters each stands for and how wide it is, for search, words, the dictionary and
 //! highlights. A `ToUnicode` map wins when the font has one; else a simple font's
-//! encoding (its base, with `/Differences` read through the Adobe Glyph List), and a
-//! composite font's codes as two bytes each (`Identity-H`). Drawing the glyphs is the
-//! renderer's; this is only what they say and where they sit.
+//! encoding (its base, with `/Differences` read through the Adobe Glyph List). A
+//! composite font's codes are split by its CMap (cmap.zig), which gives each its CID,
+//! the glyph and the width it has. Drawing the glyphs is the renderer's; this is only
+//! what they say and where they sit.
 const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
@@ -13,6 +14,7 @@ const encodings = @import("encodings.zig");
 const glyph_list = @import("glyph_list.zig");
 const hex = @import("hex.zig");
 const utf16 = @import("utf16.zig");
+const cmap_mod = @import("cmap.zig");
 const standard_widths = @import("standard_widths.zig");
 const Document = document.Document;
 const Object = object.Object;
@@ -49,74 +51,112 @@ pub const Chars = struct {
 /// size, and whether it is the single-byte space, which word spacing (`Tw`) widens.
 pub const Glyph = struct {
     code: u32,
+    /// The glyph the code selects in a composite font's program: its CID, by the
+    /// font's CMap. A simple font's code selects its glyph itself: the code again.
+    cid: u32,
     chars: Chars,
     width: f32,
     space: bool,
 };
 
 pub const Font = struct {
-    composite: bool,
-    /// A simple font's code to character, its encoding's.
-    simple: [256]u21 = @splat(0),
-    widths: Widths = .{},
+    kind: Kind,
     to_unicode: Map = .empty,
+
+    /// A simple font, its codes one byte each, or a composite one, its codes as its CMap
+    /// splits them (9.6, 9.7).
+    pub const Kind = union(enum) {
+        simple: Simple,
+        composite: Composite,
+    };
+
+    pub const Simple = struct {
+        /// Each code's character, its encoding's.
+        chars: [256]u21,
+        /// Each code's width.
+        widths: [256]f32,
+    };
+
+    pub const Composite = struct {
+        cmap: cmap_mod.Cmap,
+        widths: CidWidths,
+    };
 
     /// The font `dict` describes, its maps read from `doc` into `work`, the page's
     /// memory (`copy` keeps it past the page).
     pub fn of(doc: *Document, work: std.mem.Allocator, dict: Dict) document.Error!Font {
+        assert(doc.pages.len > 0 or doc.cache.len > 0); // An open document's
         const subtype_object: Object = dict.get("Subtype") orelse .null;
         const subtype = subtype_object.as_name() orelse "";
-        var f: Font = .{ .composite = std.mem.eql(u8, subtype, "Type0") };
+        var f: Font = .{ .kind = if (std.mem.eql(u8, subtype, "Type0")) .{
+            .composite = .{
+                .cmap = try encoding_cmap(doc, work, dict),
+                .widths = try CidWidths.read(doc, work, dict),
+            },
+        } else .{ .simple = try read_simple(doc, dict) } };
         assert(f.to_unicode.count() == 0);
-        if (f.composite) {
-            try f.widths.read_cid(doc, work, dict);
-        } else {
-            f.simple = try simple_encoding(doc, dict);
-            try f.widths.read_simple(doc, dict, &f.simple);
-        }
+        defer assert(f.to_unicode.count() <= std.math.maxInt(u32));
         if (dict.get("ToUnicode")) |t| {
             if (t == .ref) {
                 if (try doc.stream(work, t.ref)) |s| {
-                    const data = (try doc.decoded(work, s, 1 << 24)).bytes;
+                    const data = (try doc.decoded(work, s, cmap_size_max)).bytes;
                     try read_cmap(work, data, &f.to_unicode);
                 }
             }
         }
-        assert(f.widths.simple.len == 256);
         return f;
     }
 
     /// The font with all it points to copied into `alloc`, so it outlasts the page's
-    /// memory it was read into: its character map, and a composite font's widths.
+    /// memory it was read into: its character map, and a composite font's CMap and
+    /// widths.
     pub fn copy(f: *const Font, alloc: std.mem.Allocator) error{OutOfMemory}!Font {
         var kept = f.*;
-        kept.widths.cid_ranges = try alloc.dupe(CidWidth, f.widths.cid_ranges);
+        switch (f.kind) {
+            .simple => {},
+            .composite => |c| kept.kind = .{ .composite = .{
+                .cmap = try c.cmap.copy(alloc),
+                .widths = try c.widths.copy(alloc),
+            } },
+        }
         kept.to_unicode = try f.to_unicode.clone(alloc);
         assert(kept.to_unicode.count() == f.to_unicode.count());
-        assert(kept.widths.cid_ranges.len == f.widths.cid_ranges.len);
+        assert(std.meta.activeTag(kept.kind) == std.meta.activeTag(f.kind));
         return kept;
     }
 
-    /// The glyphs of string `s` in turn: one byte a code for a simple font, two for a
-    /// composite one (`Identity-H`, by far the most used; other CMaps read the same way
-    /// until they're needed).
+    /// The glyphs of string `s` in turn: a byte a code for a simple font, as its CMap
+    /// splits them for a composite one.
     pub fn glyphs(f: *const Font, s: []const u8) Glyphs {
         assert(s.len <= lexer.file_size_max);
         return .{ .font = f, .s = s };
     }
 
-    fn glyph(f: *const Font, code: u32) Glyph {
-        if (!f.composite) assert(code <= 0xff);
-        if (f.composite) assert(code <= 0xffff);
-        const chars = f.to_unicode.get(code) orelse if (f.composite)
-            Chars{} // A composite font without a map: its codes say nothing as text
-        else if (f.simple[@intCast(code)] != 0) Chars.one(f.simple[@intCast(code)]) else Chars{};
-        assert(chars.len <= chars_max);
-        return .{
-            .code = code,
-            .chars = chars,
-            .width = f.widths.of(code, f.composite),
-            .space = !f.composite and code == ' ',
+    /// Code `code`, `len` bytes long, as a glyph: its characters by the `ToUnicode` map,
+    /// else a simple font's encoding (a composite font's codes say nothing without one).
+    fn glyph(f: *const Font, code: u32, len: u8) Glyph {
+        assert(len >= 1);
+        assert(len <= cmap_mod.code_bytes_max);
+        const mapped = f.to_unicode.get(code);
+        return switch (f.kind) {
+            .simple => |s| .{
+                .code = code,
+                .cid = code,
+                .chars = mapped orelse if (s.chars[code] != 0) Chars.one(s.chars[code]) else .{},
+                .width = s.widths[code],
+                .space = code == ' ',
+            },
+            .composite => |c| composite: {
+                const cid = c.cmap.cid(code);
+                break :composite .{
+                    .code = code,
+                    .cid = cid,
+                    .chars = mapped orelse .{},
+                    .width = c.widths.of(cid),
+                    // Word spacing widens a one-byte 32 alone, in any font (9.3.3)
+                    .space = len == 1 and code == ' ',
+                };
+            },
         };
     }
 };
@@ -127,107 +167,163 @@ pub const Glyphs = struct {
     at: u32 = 0,
 
     pub fn next(g: *Glyphs) ?Glyph {
-        const size: u32 = if (g.font.composite) 2 else 1;
         assert(g.at <= g.s.len);
-        if (g.at + size > g.s.len) return null;
-        var code: u32 = 0;
-        for (g.s[g.at..][0..size]) |b| code = code << 8 | b;
-        g.at += size;
+        const rest = g.s[g.at..];
+        const code: cmap_mod.Code = switch (g.font.kind) {
+            .simple => if (rest.len > 0) .{ .value = rest[0], .len = 1 } else return null,
+            .composite => |c| c.cmap.next(rest) orelse return null,
+        };
+        g.at += code.len;
         assert(g.at <= g.s.len);
-        return g.font.glyph(code);
+        return g.font.glyph(code.value, code.len);
     }
 };
 
-/// A font's widths: a simple font's by code, a composite font's ranges (`/W`) and its
-/// default (`/DW`).
-const Widths = struct {
-    simple: [256]f32 = @splat(width_unknown),
-    cid_ranges: []const CidWidth = &.{},
-    cid_default: f32 = 1000,
+/// The most a font's CMap stream may hold once unpacked: past any real font's.
+const cmap_size_max = 1 << 24;
 
-    fn of(w: *const Widths, code: u32, composite: bool) f32 {
-        if (!composite) return w.simple[@intCast(code & 0xff)];
-        for (w.cid_ranges) |r| {
-            if (code >= r.first and code <= r.last) return r.width;
+/// A composite font's `/Encoding`: `Identity-H` or `-V` by name, or an embedded CMap.
+/// A predefined CJK CMap by name is read as the identity (cmap.zig).
+fn encoding_cmap(
+    doc: *Document,
+    work: std.mem.Allocator,
+    dict: Dict,
+) document.Error!cmap_mod.Cmap {
+    assert(dict.entries.len > 0); // `/Subtype` at least
+    const e = dict.get("Encoding") orelse return .identity;
+    if (e != .ref) return .identity; // A name: the identity, or one noface can't read
+    const s = try doc.stream(work, e.ref) orelse return .identity;
+    const data = (try doc.decoded(work, s, cmap_size_max)).bytes;
+    assert(data.len <= cmap_size_max);
+    return cmap_mod.read(work, data);
+}
+
+/// A simple font's characters, its encoding's (`simple_encoding`), and its widths: its
+/// `/Widths` from `/FirstChar`, or a standard font's own by character when it gives
+/// none.
+fn read_simple(doc: *Document, dict: Dict) document.Error!Font.Simple {
+    assert(dict.entries.len > 0); // `/Subtype` at least
+    var s: Font.Simple = .{
+        .chars = try simple_encoding(doc, dict),
+        .widths = @splat(width_unknown),
+    };
+    const first = try doc.deref(dict.get("FirstChar") orelse .null);
+    const list = try doc.deref(dict.get("Widths") orelse .null);
+    if (first != .integer or list != .array) {
+        // None given: a standard font's own, by each code's character
+        const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
+        if (standard(base_font.as_name() orelse "")) |font| {
+            for (&s.widths, s.chars) |*width, char| width.* = standard_width(font, char);
         }
-        return w.cid_default;
+        return s;
+    }
+    if (first.integer < 0 or first.integer > 255) return s;
+    if (try missing_width(doc, dict)) |m| s.widths = @splat(m);
+    for (list.array, 0..) |item, i| {
+        const code = @as(u64, @intCast(first.integer)) + i;
+        if (code > 255) break;
+        const v = (try doc.deref(item)).number() orelse continue;
+        s.widths[@intCast(code)] = @floatCast(v);
+    }
+    assert(first.integer <= 255);
+    return s;
+}
+
+/// A composite font's widths (9.7.4.3): its runs of CIDs from `/W`, sorted, each found
+/// by halves, and the default `/DW` for a CID none gives.
+const CidWidths = struct {
+    runs: []const Run = &.{},
+    widths: []const f32 = &.{},
+    default: f32 = 1000,
+
+    /// CIDs `first` to `last`: one width each from `widths[at..]` (`c [w1 w2 ...]`), or
+    /// the one at `at` for all (`first last w`).
+    const Run = struct { first: u32, last: u32, at: u32, each: bool };
+
+    fn of(w: *const CidWidths, cid: u32) f32 {
+        // The runs starting at or before it, the last of them the one that may hold it
+        const before = std.sort.partitionPoint(Run, w.runs, cid, starts_by);
+        if (before == 0) return w.default;
+        const r = w.runs[before - 1];
+        assert(r.first <= cid);
+        if (cid > r.last) return w.default;
+        return w.widths[if (r.each) r.at + (cid - r.first) else r.at];
     }
 
-    fn read_simple(
-        w: *Widths,
-        doc: *Document,
-        dict: Dict,
-        chars: *const [256]u21,
-    ) document.Error!void {
-        assert(w.cid_ranges.len == 0); // A simple font's widths are by code alone
-        const first = try doc.deref(dict.get("FirstChar") orelse .null);
-        const list = try doc.deref(dict.get("Widths") orelse .null);
-        if (first != .integer or list != .array) {
-            // None given: a standard font's own, by each code's character
-            const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
-            if (standard(base_font.as_name() orelse "")) |font| {
-                for (&w.simple, chars) |*width, char| width.* = standard_width(font, char);
-            }
-            return;
-        }
-        if (first.integer < 0 or first.integer > 255) return;
-        if (try missing_width(doc, dict)) |m| w.simple = @splat(m);
-        for (list.array, 0..) |item, i| {
-            const code = @as(u64, @intCast(first.integer)) + i;
-            if (code > 255) break;
-            const v = (try doc.deref(item)).number() orelse continue;
-            w.simple[@intCast(code)] = @floatCast(v);
-        }
-        assert(w.simple.len == 256);
+    fn copy(w: *const CidWidths, alloc: std.mem.Allocator) error{OutOfMemory}!CidWidths {
+        const kept: CidWidths = .{
+            .runs = try alloc.dupe(Run, w.runs),
+            .widths = try alloc.dupe(f32, w.widths),
+            .default = w.default,
+        };
+        assert(kept.runs.len == w.runs.len);
+        assert(kept.widths.len == w.widths.len);
+        return kept;
     }
 
-    /// `/W` (9.7.4.3): `c [w1 w2 ...]` gives widths from `c` on; `first last w` one
-    /// width for the range.
-    fn read_cid(
-        w: *Widths,
-        doc: *Document,
-        work: std.mem.Allocator,
-        dict: Dict,
-    ) document.Error!void {
-        assert(w.cid_ranges.len == 0); // Read once, as the font is made
-        const kids = try doc.deref(dict.get("DescendantFonts") orelse return);
-        if (kids != .array or kids.array.len == 0) return;
-        const descendant = try doc.dict_of(kids.array[0]) orelse return;
+    /// `/W` and `/DW` of the font's descendant, read into `work`.
+    fn read(doc: *Document, work: std.mem.Allocator, dict: Dict) document.Error!CidWidths {
+        assert(dict.entries.len > 0); // `/Subtype` at least
+        var w: CidWidths = .{};
+        const kids = try doc.deref(dict.get("DescendantFonts") orelse return w);
+        if (kids != .array or kids.array.len == 0) return w;
+        const descendant = try doc.dict_of(kids.array[0]) orelse return w;
         const dw = try doc.deref(descendant.get("DW") orelse .null);
-        if (dw.number()) |d| w.cid_default = @floatCast(d);
-        const list = try doc.deref(descendant.get("W") orelse return);
-        if (list != .array) return;
-        var ranges: std.ArrayList(CidWidth) = .empty;
+        if (dw.number()) |d| w.default = @floatCast(d);
+        const list = try doc.deref(descendant.get("W") orelse return w);
+        if (list != .array) return w;
+        var runs: std.ArrayList(Run) = .empty;
+        var widths: std.ArrayList(f32) = .empty;
         var i: u32 = 0;
-        while (i + 1 < list.array.len) {
-            const first = (try doc.deref(list.array[i])).number() orelse return;
+        // Each turn takes two or three of its items
+        for (0..list.array.len) |_| {
+            if (i + 1 >= list.array.len) break;
+            const first = (try doc.deref(list.array[i])).number() orelse break;
             const second = try doc.deref(list.array[i + 1]);
             if (second == .array) {
-                for (second.array, 0..) |item, k| {
-                    const width = (try doc.deref(item)).number() orelse continue;
-                    const c = cid(first + @as(f64, @floatFromInt(k))) orelse continue;
-                    const one: CidWidth = .{ .first = c, .last = c, .width = @floatCast(width) };
-                    try ranges.append(work, one);
-                }
                 i += 2;
+                const c = cid_of(first) orelse continue;
+                if (second.array.len == 0) continue;
+                const at: u32 = @intCast(widths.items.len);
+                for (second.array) |item| {
+                    const width = (try doc.deref(item)).number() orelse w.default;
+                    try widths.append(work, @floatCast(width));
+                }
+                const count = @min(second.array.len, cid_max + 1 - c);
+                const last: u32 = c + @as(u32, @intCast(count)) - 1;
+                try runs.append(work, .{ .first = c, .last = last, .at = at, .each = true });
             } else {
                 if (i + 2 >= list.array.len) break;
-                const last = second.number() orelse return;
-                const width = (try doc.deref(list.array[i + 2])).number() orelse return;
-                try ranges.append(work, .{
-                    .first = cid(first) orelse 0,
-                    .last = cid(last) orelse 0,
-                    .width = @floatCast(width),
-                });
+                const last = second.number() orelse break;
+                const width = (try doc.deref(list.array[i + 2])).number() orelse break;
                 i += 3;
+                const lo = cid_of(first) orelse 0;
+                const hi = cid_of(last) orelse 0;
+                if (hi < lo) continue; // A range of none
+                const at: u32 = @intCast(widths.items.len);
+                try widths.append(work, @floatCast(width));
+                try runs.append(work, .{ .first = lo, .last = hi, .at = at, .each = false });
             }
         }
-        w.cid_ranges = ranges.items;
-        assert(i <= list.array.len + 1);
+        std.sort.block(Run, runs.items, {}, order_run);
+        for (runs.items) |r| assert(r.at < widths.items.len);
+        w.runs = runs.items;
+        w.widths = widths.items;
+        return w;
     }
 };
 
-const CidWidth = struct { first: u32, last: u32, width: f32 };
+fn order_run(_: void, a: CidWidths.Run, b: CidWidths.Run) bool {
+    return a.first < b.first;
+}
+
+/// Whether run `r` starts at or before `cid`: true for a sorted list's first ones.
+fn starts_by(cid: u32, r: CidWidths.Run) bool {
+    return r.first <= cid;
+}
+
+/// The highest CID there is (9.7.4.1).
+const cid_max = 0xffff;
 
 /// The standard font a base font name is, its subset tag (`ABCDEF+`) left off.
 fn standard(base_font: []const u8) ?*const standard_widths.Font {
@@ -254,9 +350,9 @@ fn standard_width(font: *const standard_widths.Font, char: u21) f32 {
     return @floatFromInt(if (found) |i| font.widths[i].width else font.default);
 }
 
-/// A number the file gives as a CID: a whole one from 0 to 65535, else none.
-fn cid(x: f64) ?u32 {
-    if (!(x >= 0 and x <= 0xffff)) return null;
+/// A number the file gives as a CID: a whole one from 0 to `cid_max`, else none.
+fn cid_of(x: f64) ?u32 {
+    if (!(x >= 0 and x <= cid_max)) return null;
     return @intFromFloat(x);
 }
 
@@ -331,7 +427,7 @@ fn order_name(name: []const u8, e: glyph_list.Entry) std.math.Order {
 }
 
 fn hex_code(digits: []const u8) u21 {
-    const v = std.fmt.parseInt(u32, digits, 16) catch return 0;
+    const v = hex.value(digits) orelse return 0;
     if (v > 0x10ffff or (v >= 0xd800 and v <= 0xdfff)) return 0;
     return @intCast(v);
 }
@@ -491,6 +587,44 @@ test "a simple font's encoding with differences, and its widths" {
     try std.testing.expect(g.next().?.space);
     try std.testing.expectEqual(@as(u21, 0x20AC), g.next().?.chars.slice()[0]);
     try std.testing.expect(g.next() == null);
+}
+
+test "a composite font's codes are split by its own CMap, each width by its CID" {
+    // A CMap of one-byte codes: once every composite font was read two bytes a code, so
+    // "AB" was one glyph, code 0x4142, and said nothing
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const encoding = "begincmap 1 begincodespacerange <00> <ff> endcodespacerange " ++
+        "1 begincidrange <20> <7e> 1 endcidrange endcmap";
+    const to_unicode = "begincmap 1 beginbfrange <41> <42> <0041> endbfrange endcmap";
+    const stream = "<< /Length {d} >>\nstream\n{s}\nendstream";
+    const pdf = try document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Font /Subtype /Type0 /Encoding 5 0 R /ToUnicode 6 0 R " ++
+            "/DescendantFonts [7 0 R] >>",
+        try std.fmt.allocPrint(alloc, stream, .{ encoding.len, encoding }),
+        try std.fmt.allocPrint(alloc, stream, .{ to_unicode.len, to_unicode }),
+        "<< /Type /Font /Subtype /CIDFontType2 /DW 1000 " ++
+            "/W [1 [100 200] 5 9 300 34 [700 710]] >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const font = try Font.of(&doc, alloc, (try doc.dict_of(.{ .ref = .{ .num = 4, .gen = 0 } })).?);
+    var g = font.glyphs("AB ");
+    const a = g.next().?;
+    try std.testing.expectEqual(@as(u21, 'A'), a.chars.slice()[0]);
+    try std.testing.expectEqual(@as(u32, 'A' - 0x20 + 1), a.cid);
+    try std.testing.expectEqual(@as(f32, 700), a.width);
+    try std.testing.expectEqual(@as(f32, 710), g.next().?.width);
+    const space = g.next().?;
+    try std.testing.expect(space.space); // A one-byte 32: word spacing widens it
+    try std.testing.expect(g.next() == null);
+    // Each run found by its CID, a CID no run gives the default
+    const widths = font.kind.composite.widths;
+    const want = [_][2]f32{ .{ 2, 200 }, .{ 7, 300 }, .{ 4, 1000 }, .{ 35, 710 }, .{ 99, 1000 } };
+    for (want) |w| try std.testing.expectEqual(w[1], widths.of(@intFromFloat(w[0])));
 }
 
 test "a standard font with no widths given takes its own, by character" {

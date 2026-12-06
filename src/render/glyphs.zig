@@ -50,7 +50,8 @@ pub const Program = struct {
         const descendant = try descendant_of(doc, dict);
         const holder = descendant orelse dict;
         const descriptor = try doc.dict_of(holder.get("FontDescriptor"));
-        var p: Program = .{ .outlines = .none, .em = 1000, .composite = tf.composite };
+        const composite = tf.kind == .composite;
+        var p: Program = .{ .outlines = .none, .em = 1000, .composite = composite };
         if (descriptor) |d| p.outlines = try embedded(doc, work, d);
         if (p.outlines == .none) {
             const face = stand_in orelse return p;
@@ -62,11 +63,12 @@ pub const Program = struct {
             .cff, .none => 1000,
         };
         const symbolic = if (descriptor) |d| flags(doc, d) & flag_symbolic != 0 else false;
-        if (tf.composite) {
-            p.cid_to_gid = try cid_map(doc, work, holder, p.outlines);
-        } else try p.simple_map(work, tf, symbolic);
+        switch (tf.kind) {
+            .composite => p.cid_to_gid = try cid_map(doc, work, holder, p.outlines),
+            .simple => |*s| try p.simple_map(work, s, symbolic),
+        }
         assert(p.em > 0);
-        assert(p.composite == tf.composite);
+        assert(p.composite == composite);
         assert(!p.stand_in or p.outlines == .sfnt);
         return p;
     }
@@ -89,12 +91,13 @@ pub const Program = struct {
         return kept;
     }
 
-    /// The glyph for `code`: 0 (`.notdef`, drawn as nothing) for none.
-    pub fn glyph(p: *const Program, code: u32, tf: *const text_font.Font) u32 {
-        if (p.stand_in) return stand_in_glyph(p, code, tf);
-        if (!p.composite) return p.by_code[code & 0xff];
-        const map = p.cid_to_gid orelse return code;
-        return if (code < map.len) map[code] else 0;
+    /// The glyph for `g`: by a simple font's code, a composite font's CID; 0
+    /// (`.notdef`, drawn as nothing) for none.
+    pub fn glyph(p: *const Program, g: text_font.Glyph, tf: *const text_font.Font) u32 {
+        if (p.stand_in) return stand_in_glyph(p, g.code, tf);
+        if (!p.composite) return p.by_code[g.code & 0xff];
+        const map = p.cid_to_gid orelse return g.cid;
+        return if (g.cid < map.len) map[g.cid] else 0;
     }
 
     /// Glyph `g`'s outline in font units, allocated from `alloc`.
@@ -121,13 +124,13 @@ pub const Program = struct {
     fn simple_map(
         p: *Program,
         alloc: std.mem.Allocator,
-        tf: *const text_font.Font,
+        tf: *const text_font.Font.Simple,
         symbolic: bool,
     ) error{OutOfMemory}!void {
         assert(!p.composite);
         switch (p.outlines) {
             .sfnt => |*i| for (&p.by_code, 0..) |*g, code| {
-                g.* = sfnt_glyph(i, @intCast(code), tf.simple[code], symbolic);
+                g.* = sfnt_glyph(i, @intCast(code), tf.chars[code], symbolic);
             },
             .cff => |*f| try cff_map(p, alloc, f, tf),
             .none => {},
@@ -164,7 +167,7 @@ fn cff_map(
     p: *Program,
     alloc: std.mem.Allocator,
     f: *const cff.Font,
-    tf: *const text_font.Font,
+    tf: *const text_font.Font.Simple,
 ) error{OutOfMemory}!void {
     assert(!p.composite);
     const font = f.cff.data;
@@ -177,7 +180,7 @@ fn cff_map(
     for (sids, 0..) |sid, g| {
         const char = text_font.from_glyph_name(cff_charset.name(font, i, sid));
         if (char == 0) continue;
-        for (&p.by_code, tf.simple) |*slot, wanted| {
+        for (&p.by_code, tf.chars) |*slot, wanted| {
             if (wanted == char and slot.* == 0) slot.* = @intCast(g);
         }
     }
@@ -225,8 +228,11 @@ fn stand_in_glyph(p: *const Program, code: u32, tf: *const text_font.Font) u32 {
     const i = &p.outlines.sfnt;
     if (i.index_map == 0) return 0;
     const chars = tf.to_unicode.get(code) orelse {
-        const char = tf.simple[code & 0xff];
-        if (tf.composite or char == 0) return 0;
+        const char = switch (tf.kind) {
+            .simple => |*s| s.chars[code & 0xff],
+            .composite => return 0, // Its codes say nothing as text without a map
+        };
+        if (char == 0) return 0;
         return truetype.glyph_index(i, char);
     };
     if (chars.len == 0) return 0;

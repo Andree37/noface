@@ -18,6 +18,7 @@ test {
     _ = @import("epub/picture.zig");
     _ = @import("epub/xml.zig");
     _ = @import("epub/zip.zig");
+    _ = @import("pdf/cmap.zig");
     _ = @import("pdf/content.zig");
     _ = @import("pdf/crypt.zig");
     _ = @import("pdf/document.zig");

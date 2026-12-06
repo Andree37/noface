@@ -63,13 +63,13 @@ const Reading = struct {
 
     /// The font `named` gives, made the first time a reference to it is read.
     pub fn font(r: *Reading, named: Object) document.Error!?*Font {
+        assert(r.fonts.count() <= std.math.maxInt(u32));
         if (named == .ref) {
             if (r.fonts.get(named.ref.num)) |f| return f;
         }
         const dict = try r.doc.dict_of(named) orelse return null;
         const f = try r.work.create(Font);
         f.* = .{ .text = try text_font.Font.of(r.doc, r.work, dict) };
-        assert(f.text.widths.simple.len == 256);
         if (named == .ref) {
             assert(!r.fonts.contains(named.ref.num)); // Made once, else found above
             try r.fonts.put(r.work, named.ref.num, f);

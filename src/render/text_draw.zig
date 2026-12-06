@@ -228,7 +228,7 @@ const Drawer = struct {
         const mode = d.gs.text.mode;
         if (mode == 3 or mode == 7) return; // Invisible: read, never drawn
         assert(mode <= 7);
-        const g = font.program.glyph(placed.glyph.code, &font.text);
+        const g = font.program.glyph(placed.glyph, &font.text);
         if (g == 0) return; // `.notdef`, or a glyph the font hasn't: nothing drawn
         assert(font.program.em > 0); // As `glyphs.Program.of` makes it
         const em = 1 / font.program.em;

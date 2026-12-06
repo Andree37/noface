@@ -38,8 +38,8 @@ controls reading needs. There is no store, no recommendations and nothing to scr
 past, and where the device's own software does something better, noface leaves it to
 it rather than copying it.
 
-It works with the books already on your device and with EPUBs you copy over USB, and
-it keeps the parts of the device you'd miss working (see
+It works with the books already on your device and with EPUBs and PDFs you copy over
+USB, and it keeps the parts of the device you'd miss working (see
 [What keeps working](#what-keeps-working)). noface doesn't change the device's own
 software: you can go back to it from noface's panel at any time.
 
@@ -50,6 +50,8 @@ software: you can go back to it from noface's panel at any time.
 - The home screen shows your books only. The store, recommendations and ads aren't
   part of it.
 - EPUBs copied over USB show up in the library and open in noface, with no conversion.
+- PDFs open too, each page cropped to the book's margins so the text fills the screen.
+  Holding a word looks it up or highlights it, and a PDF with a password asks for it.
 - Wi‑Fi is turned off while you read and turned back on when you leave the book.
   The battery shows an estimate of how long the charge will last at the rate you read.
 - The book you're reading shows how much time it has left on the home screen. Each
@@ -86,7 +88,7 @@ more devices are supported.
 | Books from Amazon and Send to Kindle | In noface's library with the rest, and they open in noface when they have no DRM. |
 | Books with DRM | Open in the Kindle's own reader, as before. noface never works around DRM. |
 | Books in your Amazon library | Listed in noface's library with the rest. Download one, remove the download, or hide one you don't want listed and show it again later. Deleting a book from your Amazon library is done in the Kindle's own screens. |
-| Highlights and bookmarks | On books from Amazon they sync with the Kindle apps both ways. On EPUBs copied over USB they stay with noface, as Amazon doesn't know those books. |
+| Highlights and bookmarks | On books from Amazon they sync with the Kindle apps both ways. On EPUBs and PDFs copied over USB they stay with noface, as Amazon doesn't know those books. |
 | Where you stopped | On books from Amazon and Send to Kindle, the Kindle apps and your other devices go on from where you left off in noface, and noface from where they, or the Kindle's own reader, did. Read on your phone since, and the library shows how far you got; opening the book, noface asks whether to go there, as the Kindle does. |
 | Wi‑Fi, airplane mode, Bluetooth, sync, light, warmth | In noface's pull-down panel, with the warmth's schedule on a Kindle with warm light. Wi‑Fi is off while a book is open, to save battery, and comes back when you leave the book, so syncing happens between books. |
 | Typefaces | The Kindle's own, and any you add. |

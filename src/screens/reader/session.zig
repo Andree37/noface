@@ -155,8 +155,12 @@ pub const Session = struct {
         try s.app.display.show_band(footer_top, s.app.display.screen.height - footer_top);
     }
 
+    /// What laying out a first open's pages can fail with (`layout_step`).
+    pub const LayoutError = @typeInfo(@typeInfo(@TypeOf(layout_step)).@"fn".return_type.?)
+        .error_union.error_set;
+
     /// Lays out until page `index` exists, or the book ends, for turning on.
-    pub fn layout_until(s: *Session, index: u32) !void {
+    pub fn layout_until(s: *Session, index: u32) LayoutError!void {
         assert(s.current < s.paging.pages.len);
         // Only turning on waits for pages: the ones before are there
         assert(index > s.current);
@@ -598,7 +602,12 @@ pub const Session = struct {
 
     /// Draws one of the pages either side of the one shown that isn't drawn, the next
     /// first: false once none is left, or one couldn't be drawn, which is then drawn as
-    /// it's turned to, saying why.
+    /// it's turned to, saying why. One page a step, so a touch waits for one page at
+    /// most: the steps yield between pages, to the refresh's end (`epd.Ahead`) and to
+    /// the input between ticks. A page isn't cut into smaller steps, as its drawing
+    /// can't be left and taken up again (a PDF's content is walked once, start to end);
+    /// a PDF page's is bounded instead by the renderer's bound on a page's work
+    /// (render/raster.zig), past which the rest of it is passed over.
     fn draw_near(s: *Session) bool {
         const index = s.current;
         assert(index < s.paging.pages.len);

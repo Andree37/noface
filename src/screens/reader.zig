@@ -234,9 +234,12 @@ const PageTap = union(enum) {
     turn: i32, // 1 on, -1 back
 };
 
-/// A book's page turns, as input.zig `take_turn` takes them.
+/// A book's page turns, as input.zig `take_turn` takes them: what can fail is laying
+/// out the pages a turn reaches, on a first open.
 const Turns = struct {
-    fn of(r: *Reader) input_mod.Turns(anyerror) {
+    const Error = sess.Session.LayoutError;
+
+    fn of(r: *Reader) input_mod.Turns(Error) {
         return .{ .context = r, .turn_of = turn_of, .last_page = last_page };
     }
 
@@ -260,7 +263,7 @@ const Turns = struct {
 
     /// The book's last page, laid out as far as `page` first on a first open, whose
     /// pages ahead may not be laid out yet.
-    fn last_page(context: *anyopaque, page: u32) anyerror!u32 {
+    fn last_page(context: *anyopaque, page: u32) Error!u32 {
         const r: *Reader = @ptrCast(@alignCast(context));
         const s = r.s;
         if (page > s.current) try s.layout_until(page + 1);
@@ -295,7 +298,8 @@ pub const Reader = struct {
     place_saved: bool = true,
     /// What's left to do once the book has closed, for the library (`Leaving`).
     leaving: Leaving = .{},
-    failed: ?anyerror = null, // The first page couldn't be shown
+    /// The first page couldn't be shown: why, by the error's name, said as it closes.
+    failed: ?[:0]const u8 = null,
     view: View = .page,
     since_save: u32 = 0,
     last_place: u32 = 0,
@@ -347,7 +351,7 @@ pub const Reader = struct {
         assert(part == .all); // Its views draw themselves as they change
         assert(!r.reading_started);
         r.show_first() catch |err| {
-            r.failed = err;
+            r.failed = @errorName(err);
         };
     }
 
@@ -367,12 +371,14 @@ pub const Reader = struct {
     }
 
     pub fn on_open(r: *Reader) !screen.Step(Outcome) {
-        if (r.failed) |err| return r.fail(err);
+        if (r.failed) |why| return r.fail(why);
         assert(r.reading_started);
         assert(r.view == .page);
         if (r.outside.offer == null) return r.ready();
         // Read further on another device: asked over the first page, as stock asks
-        const c = r.outside.open_offer(r.a, r.alloc, r.s) catch |err| return r.fail(err);
+        const c = r.outside.open_offer(r.a, r.alloc, r.s) catch |err| {
+            return r.fail(@errorName(err));
+        };
         r.open_child(.{ .offer = .{ .screen = c } });
         return r.after();
     }
@@ -400,19 +406,19 @@ pub const Reader = struct {
     pub fn on_tap(r: *Reader, t: screen.Tap) !screen.Step(Outcome) {
         assert(r.over == .none); // In front, nothing over it
         assert(r.opening == null);
-        return r.on_act(.{ .tap = t }) catch |err| r.fail(err);
+        return r.on_act(.{ .tap = t }) catch |err| r.fail(@errorName(err));
     }
 
     pub fn on_tick(r: *Reader) !screen.Step(Outcome) {
         assert(r.over == .none); // In front, nothing over it
         assert(r.opening == null);
-        return r.on_act(.tick) catch |err| r.fail(err);
+        return r.on_act(.tick) catch |err| r.fail(@errorName(err));
     }
 
     pub fn on_action(r: *Reader, action: input_mod.Action) !screen.Step(Outcome) {
         assert(r.over == .none); // In front, nothing over it
         assert(r.opening == null);
-        return r.on_act(action) catch |err| r.fail(err);
+        return r.on_act(action) catch |err| r.fail(@errorName(err));
     }
 
     /// Back in front, the screen over it ended.
@@ -421,7 +427,7 @@ pub const Reader = struct {
         assert(r.reading_started);
         const over = r.over;
         r.over = .none;
-        return r.resumed(over) catch |err| r.fail(err);
+        return r.resumed(over) catch |err| r.fail(@errorName(err));
     }
 
     /// What follows the screen `over` that has just ended.
@@ -569,16 +575,19 @@ pub const Reader = struct {
         return .stay;
     }
 
-    /// Something went wrong reading the book: it closes, and the library says so.
-    fn fail(r: *Reader, err: anyerror) screen.Step(Outcome) {
+    /// Something went wrong reading the book, `why` by the error's name: it closes, and
+    /// the library says so. Only the name is kept: what went wrong is said, never acted
+    /// on, so no error of every kind is passed around.
+    fn fail(r: *Reader, why: [:0]const u8) screen.Step(Outcome) {
+        assert(why.len > 0);
         // Opened and read a while, or never shown: told apart in the log and the notice
         const outcome: Outcome = if (r.reading_started) .stopped else .failed;
         const what = if (outcome == .stopped) "book stopped" else "could not open book";
-        std.debug.print("{s}: {s}\n", .{ what, @errorName(err) });
+        std.debug.print("{s}: {s}\n", .{ what, why });
         // Still open: its file mapped and pages found, until `finish` lets go of them
         assert(r.data.len > 0);
         assert(r.s.paging.pages.len > 0);
-        r.failed = err;
+        r.failed = why;
         // Whatever a handler meant to open, it won't now
         r.opening = null;
         r.over = .none;
@@ -967,7 +976,7 @@ pub const Reader = struct {
         assert(r.view == .page);
         assert(direction == 1 or direction == -1);
         const s = r.s;
-        const taken = try r.a.input.take_turn(anyerror, Turns.of(r), direction, s.current);
+        const taken = try r.a.input.take_turn(Turns.Error, Turns.of(r), direction, s.current);
         const target = taken orelse return;
         try s.show(target, .turn, touched, false);
         r.since_save += 1;

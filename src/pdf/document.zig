@@ -314,17 +314,23 @@ pub const Document = struct {
     }
 
     /// The pages in order: the page tree walked depth first with an explicit stack, each
-    /// page given what it inherits.
+    /// page given what it inherits. A node met again (a tree whose kids lead back up it,
+    /// or share a node) is refused, as no page list ends or is meant by it.
     fn list_pages(doc: *Document) Error![]const Page {
         const root_ref = doc.table.trailer.get("Root");
         const catalog = try doc.dict_of(root_ref) orelse return error.Malformed;
-        const root = try doc.dict_of(catalog.get("Pages")) orelse return error.Malformed;
+        const root_object = catalog.get("Pages") orelse return error.Malformed;
+        const root = try doc.dict_of(root_object) orelse return error.Malformed;
+        var entered = try std.DynamicBitSetUnmanaged.initEmpty(doc.alloc, doc.cache.len);
+        if (root_object == .ref) entered.set(root_object.ref.num); // As it read, in range
         var pages: std.ArrayList(Page) = .empty;
         var stack: [tree_depth_max]Node = undefined;
         stack[0] = .{ .kids = try doc.kids(root), .inherited = inherit(.{}, root) };
         var depth: u32 = 1;
-        // Each turn visits one kid; a tree has no more kids than objects
-        for (0..doc.cache.len + 1) |_| {
+        // Each turn visits a kid or leaves a node. Each node is entered once, so the turns
+        // are at most the kids the tree's arrays hold and its nodes: fewer than a file's
+        // bytes could ever give
+        for (0..lexer.file_size_max) |_| {
             if (depth == 0) break;
             const top = &stack[depth - 1];
             assert(top.next <= top.kids.len);
@@ -332,20 +338,23 @@ pub const Document = struct {
                 depth -= 1;
                 continue;
             }
-            const kid = try doc.dict_of(top.kids[top.next]) orelse return error.Malformed;
+            const kid_object = top.kids[top.next];
+            const kid = try doc.dict_of(kid_object) orelse return error.Malformed;
             top.next += 1;
             const inherited = inherit(top.inherited, kid);
             if (is_page(kid)) {
                 try pages.append(doc.alloc, try doc.page(kid, inherited));
             } else {
                 if (depth == tree_depth_max) return error.Malformed;
+                if (kid_object == .ref) {
+                    // A dictionary read through it: a number the table has
+                    if (entered.isSet(kid_object.ref.num)) return error.Malformed;
+                    entered.set(kid_object.ref.num);
+                }
                 stack[depth] = .{ .kids = try doc.kids(kid), .inherited = inherited };
                 depth += 1;
             }
-        }
-        // Still inside the tree once every object could have been visited: its kids lead
-        // back to a node above, a loop no page list ends
-        if (depth != 0) return error.Malformed;
+        } else return error.Malformed;
         if (pages.items.len == 0) return error.Malformed; // A document with no page
         assert(depth == 0); // Each node's kids all visited, the root's last
         return pages.items;
@@ -568,6 +577,34 @@ test "pages come in order, each with what it inherits" {
     try std.testing.expectEqual(@as(u16, 270), doc.pages[2].rotate);
     try std.testing.expectEqual(@as(f32, 200), doc.pages[2].crop.height());
     try std.testing.expect((try doc.value(.{ .num = 99, .gen = 0 })) == .null);
+}
+
+test "a page tree of many nodes is read whole; one that loops back is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // A chain of nodes, each with one page and the next node: more turns than objects,
+    // which once was the most the walk took, so a tree like this was refused
+    const nodes = 40;
+    var bodies: std.ArrayList([]const u8) = .empty;
+    try bodies.append(alloc, "<< /Type /Catalog /Pages 2 0 R >>");
+    for (0..nodes) |i| {
+        const node_num = 2 + 2 * i;
+        const next = if (i + 1 < nodes)
+            try std.fmt.allocPrint(alloc, " {d} 0 R", .{node_num + 2})
+        else
+            "";
+        const node_format = "<< /Type /Pages /Kids [{d} 0 R{s}] >>";
+        const node = try std.fmt.allocPrint(alloc, node_format, .{ node_num + 1, next });
+        try bodies.append(alloc, node);
+        try bodies.append(alloc, "<< /Type /Page >>");
+    }
+    const chain = try test_pdf(alloc, bodies.items);
+    try std.testing.expectEqual(nodes, (try Document.open(alloc, chain, "")).pages.len);
+    // The same tree, its last node's kids leading back to the first
+    bodies.items[bodies.items.len - 2] = "<< /Type /Pages /Kids [3 0 R 2 0 R] >>";
+    const looped = try test_pdf(alloc, bodies.items);
+    try std.testing.expectError(error.Malformed, Document.open(alloc, looped, ""));
 }
 
 test "a file whose table is wrong is found by scanning, a damaged one refused" {

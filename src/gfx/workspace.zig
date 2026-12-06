@@ -7,11 +7,20 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
 
-/// The most one picture's decoding may hold, besides its scaled result: enough for
-/// every picture the decoders read whole before (a 48 MP progressive gray JPEG, whose
-/// coefficients take two bytes a pixel), leaving a quarter of the decoders' region to
-/// the glyphs drawn meanwhile.
+/// The most one picture's decoding may hold, besides its scaled result: enough for a
+/// progressive gray JPEG of `progressive_whole_pixels` decoded whole, leaving a quarter
+/// of the decoders' region to the glyphs drawn meanwhile. A larger one is decoded
+/// smaller (see `image.zig`).
 pub const bytes_max: u64 = 96 << 20;
+
+/// The most pixels of a progressive gray JPEG decoded whole within `bytes_max`: its
+/// coefficients take two bytes a pixel, and each block's mask a bit a coefficient,
+/// which leaves room for its tables and a few rows of samples.
+pub const progressive_whole_pixels: u64 = 44_000_000;
+const progressive_bits_per_pixel = 2 * 8 + 1;
+/// What that picture's decoding holds besides its coefficients and masks: tables, rows
+/// of samples, the scaler's sums. Far more than they come to, at its widest.
+const progressive_besides_bytes: u64 = 4 << 20;
 
 /// The most blocks a picture's decoding takes: tables, a few rows or planes per
 /// component, and the scaler's sums. A decoder that took more would be a bug.
@@ -20,6 +29,8 @@ const blocks_max = 32;
 comptime {
     assert(bytes_max <= std.math.maxInt(u32));
     assert(blocks_max >= 16);
+    const coefficients_bytes = progressive_whole_pixels * progressive_bits_per_pixel / 8;
+    assert(coefficients_bytes + progressive_besides_bytes <= bytes_max);
 }
 
 pub const Workspace = struct {
@@ -27,6 +38,10 @@ pub const Workspace = struct {
     limit: u64,
     used: u64 = 0,
     peak: u64 = 0,
+    /// Whether a block was refused since the last `rewind` for the workspace's own
+    /// limit, not for want of the parent's memory: a decoding past its limit never fits
+    /// however long it waits, where the parent may have room later.
+    limit_reached: bool = false,
     blocks: [blocks_max]Block = undefined,
     count: u32 = 0,
 
@@ -72,6 +87,7 @@ pub const Workspace = struct {
             w.parent.rawFree(block.memory, block.alignment, @returnAddress());
         }
         w.used = at.used;
+        w.limit_reached = false;
         assert(w.count == at.count);
     }
 
@@ -88,7 +104,10 @@ pub const Workspace = struct {
         assert(w.used <= w.limit);
         // Every block a decoder takes is counted: one more is a bug
         assert(w.count < blocks_max);
-        if (len > w.limit - w.used) return null;
+        if (len > w.limit - w.used) {
+            w.limit_reached = true;
+            return null;
+        }
         // The parent counts it too: a picture shows in the decoders' budget
         const pointer = w.parent.rawAlloc(len, alignment, return_address) orelse return null;
         w.blocks[w.count] = .{ .memory = pointer[0..len], .alignment = alignment };
@@ -121,9 +140,12 @@ test "a workspace hands its blocks back at once, and keeps to its limit" {
     const first = try alloc.alloc(u8, 400);
     const kept = w.mark();
     _ = try alloc.alloc(u32, 100);
+    try std.testing.expect(!w.limit_reached);
     try std.testing.expectError(error.OutOfMemory, alloc.alloc(u8, 300));
+    try std.testing.expect(w.limit_reached);
     try std.testing.expectEqual(@as(u64, 800), w.used);
     w.rewind(kept);
+    try std.testing.expect(!w.limit_reached);
     try std.testing.expectEqual(@as(u64, 400), w.used);
     const last = try alloc.alloc(u8, 600);
     alloc.free(first); // Not the last: waits for the reset
@@ -132,4 +154,15 @@ test "a workspace hands its blocks back at once, and keeps to its limit" {
     try std.testing.expectEqual(@as(u64, 1000), w.peak);
     w.reset();
     try std.testing.expectEqual(@as(u32, 0), w.count);
+}
+
+test "a workspace tells its own limit from the parent's memory running out" {
+    var parent = std.heap.FixedBufferAllocator.init(&.{});
+    var w = Workspace.init(parent.allocator(), 1000);
+    // Within the limit, but the parent has nothing: it may have room later
+    try std.testing.expectError(error.OutOfMemory, w.allocator().alloc(u8, 10));
+    try std.testing.expect(!w.limit_reached);
+    try std.testing.expectError(error.OutOfMemory, w.allocator().alloc(u8, 1001));
+    try std.testing.expect(w.limit_reached);
+    w.reset();
 }

@@ -3,7 +3,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("../base/memory.zig");
-const builtin = @import("builtin");
 const check = @import("../base/check.zig");
 const file = @import("../sys/file.zig");
 const inflate = @import("../base/inflate.zig");
@@ -14,6 +13,9 @@ const jpeg_decoder = @import("jpeg.zig");
 const png_decoder = @import("png.zig");
 const scaler = @import("rows.zig");
 const workspace = @import("workspace.zig");
+
+/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+const log = std.log.scoped(.image);
 
 /// The panel shows this many grays, black to white, evenly apart: steps of this.
 const panel_grays = 16;
@@ -311,7 +313,7 @@ fn decoded_into(
     var work = workspace.Workspace.init(parent, workspace.bytes_max);
     defer work.reset();
     var encoded = source.bytes;
-    if (source.inflate_to) |size| encoded = try inflated(work.allocator(), source.bytes, size);
+    if (source.inflate_to) |size| encoded = try inflated(&work, source.bytes, size);
     inline for (formats) |Format| {
         if (Format.sniff(encoded)) return decoded_as(Format, out, encoded, target, &work);
     }
@@ -324,7 +326,9 @@ const Attempt = struct { size: Size, scale: Scale };
 /// Decodes a picture of `Format` as `target` asks, at the first scale it needs
 /// (`Target.scale_first`), or smaller when that needs more than the workspace has or its
 /// result more than `out` has, as far as a smaller try makes a difference: a smaller
-/// decoding or a smaller result.
+/// decoding or a smaller result. When none fits, out of memory if the last try was
+/// short of memory now, which may come back, and undecodable if it was past a limit,
+/// which no wait mends.
 fn decoded_as(
     comptime Format: type,
     out: std.mem.Allocator,
@@ -337,6 +341,7 @@ fn decoded_as(
     const first = target.scale_first(whole, Format.least);
     const kept = work.mark();
     var tried: ?Attempt = null;
+    var past_limit = false;
     for (@backingInt(first)..std.enums.values(Scale).len) |index| {
         const scale: Scale = @fromBackingInt(@intCast(index));
         const attempt = Attempt{
@@ -347,47 +352,72 @@ fn decoded_as(
             if (std.meta.eql(before, attempt)) break; // Nothing smaller would differ
         }
         tried = attempt;
-        if (@as(u64, attempt.size.width) * attempt.size.height > target.pixels_max()) continue;
+        if (@as(u64, attempt.size.width) * attempt.size.height > target.pixels_max()) {
+            past_limit = true;
+            continue;
+        }
         work.rewind(kept);
-        var sink = scaler.Sink{ .size = attempt.size, .out = out };
-        Format.decode(work.allocator(), encoded, &sink, attempt.scale) catch |err| {
-            // Each decoder gives the sink back as it was, on an error
-            assert(sink.mode == .waiting);
-            if (err == error.OutOfMemory) continue;
-            return error.Undecodable;
-        };
-        if (scale != first) log_shrunk(scale, whole);
-        const size = attempt.size;
-        const gray = Gray{ .pixels = sink.finish(), .width = size.width, .height = size.height };
-        gray.invariants();
-        return gray;
+        if (decoded_at(Format, out, encoded, attempt, work)) |gray| {
+            if (scale != first) {
+                log.info("picture of {d}x{d} decoded at 1/{d}: too large at its own", .{
+                    whole.width,
+                    whole.height,
+                    scale.divisor(),
+                });
+            }
+            return gray;
+        } else |err| switch (err) {
+            error.Undecodable => return error.Undecodable,
+            error.OutOfMemory => past_limit = work.limit_reached,
+        }
     }
-    return error.OutOfMemory;
+    return if (past_limit) error.Undecodable else error.OutOfMemory;
 }
 
-fn log_shrunk(scale: Scale, whole: Size) void {
-    assert(scale != .whole);
-    assert(whole.width > 0);
-    if (builtin.is_test) return;
-    std.debug.print("picture decoded at 1/{d} for want of memory: {d}x{d} from it\n", .{
-        scale.divisor(),
-        whole.width,
-        whole.height,
-    });
+/// One try at decoding a picture of `Format`, at `attempt`'s scale and size: its
+/// working memory from `work`, its pixels from `out`.
+fn decoded_at(
+    comptime Format: type,
+    out: std.mem.Allocator,
+    encoded: []const u8,
+    attempt: Attempt,
+    work: *workspace.Workspace,
+) Error!Gray {
+    assert(attempt.size.width > 0);
+    assert(attempt.size.height > 0);
+    var sink = scaler.Sink{ .size = attempt.size, .out = out };
+    Format.decode(work.allocator(), encoded, &sink, attempt.scale) catch |err| {
+        // Each decoder gives the sink back as it was, on an error
+        assert(sink.mode == .waiting);
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return error.Undecodable;
+    };
+    const size = attempt.size;
+    const gray = Gray{ .pixels = sink.finish(), .width = size.width, .height = size.height };
+    gray.invariants();
+    return gray;
 }
 
-/// A deflated picture's `bytes`, inflated into `alloc`: undecodable when they don't
-/// inflate to exactly `size`, the size the book gave.
-fn inflated(alloc: std.mem.Allocator, bytes: []const u8, size: u32) Error![]u8 {
+/// A deflated picture's `bytes`, inflated into `work`: undecodable when they don't
+/// inflate to exactly `size`, the size the book gave, or to more than the workspace
+/// ever holds.
+fn inflated(work: *workspace.Workspace, bytes: []const u8, size: u32) Error![]u8 {
     assert(bytes.len <= std.math.maxInt(u32));
-    const out = try alloc.alloc(u8, size);
+    assert(work.used == 0);
+    const alloc = work.allocator();
+    const out = alloc.alloc(u8, size) catch return memory_error(work);
     errdefer alloc.free(out);
     inflate.exact(alloc, bytes, out) catch |err| switch (err) {
         error.Corrupt => return error.Undecodable,
-        error.OutOfMemory => return error.OutOfMemory,
+        error.OutOfMemory => return memory_error(work),
     };
     assert(out.len == size);
     return out;
+}
+
+/// What a workspace's refusal means for its picture: past its limit, it never decodes.
+fn memory_error(work: *const workspace.Workspace) Error {
+    return if (work.limit_reached) error.Undecodable else error.OutOfMemory;
 }
 
 /// The gray of a picture's place when it can't be drawn: one of the panel's own, light.
@@ -1025,9 +1055,10 @@ test "a picture too large for the workspace is decoded smaller, not dropped" {
 test "a PNG drawn at a size memory won't hold isn't tried again at the same size" {
     const alloc = std.testing.allocator;
     const data = test_picture("rgb16.png"); // 37 x 23
-    // Its own size, and memory for none of it: a smaller result is tried, a PNG's
-    // decoding smaller by the sink alone, down to an eighth
-    try std.testing.expectError(error.OutOfMemory, test_decode_at(alloc, data, .whole, 1));
+    // Its own size, and a workspace too small for any of it: a smaller result is tried,
+    // a PNG's decoding smaller by the sink alone, down to an eighth, and then it's past
+    // the workspace's limit, which no wait mends
+    try std.testing.expectError(error.Undecodable, test_decode_at(alloc, data, .whole, 1));
     const own = try decoded_into(alloc, .{ .bytes = data }, .{ .own = 37 * 23 - 1 }, alloc);
     defer alloc.free(own.pixels);
     try std.testing.expectEqual(@as(u32, 19), own.width);
@@ -1036,7 +1067,21 @@ test "a PNG drawn at a size memory won't hold isn't tried again at the same size
     const target = Target{ .size = .{ .width = 10, .height = 10 } };
     var work = workspace.Workspace.init(alloc, 1);
     defer work.reset();
-    try std.testing.expectError(error.OutOfMemory, decoded_as(Png, alloc, data, target, &work));
+    try std.testing.expectError(error.Undecodable, decoded_as(Png, alloc, data, target, &work));
+}
+
+test "a picture past the workspace's limit is undecodable, one short of memory now isn't" {
+    const alloc = std.testing.allocator;
+    const data = test_picture("progressive_restarts.jpg");
+    const target = Target{ .own = decoded.pixels_max };
+    // The workspace's memory gone now: it may come back, so the picture is tried later
+    const none = std.testing.failing_allocator;
+    const later = decoded_into(alloc, .{ .bytes = data }, target, none);
+    try std.testing.expectError(error.OutOfMemory, later);
+    // A deflated picture inflating to more than any workspace holds never will
+    const stored = [_]u8{ 1, 0, 0, 0xff, 0xff };
+    const huge = Encoded{ .bytes = &stored, .inflate_to = workspace.bytes_max + 1 };
+    try std.testing.expectError(error.Undecodable, decoded_into(alloc, huge, target, alloc));
 }
 
 /// A picture decoded as `decoded_into` decodes it, at its own size, starting at `scale`
@@ -1054,13 +1099,8 @@ fn test_decode_at(
         if (Format.sniff(encoded)) {
             const whole = Format.header_size(encoded) orelse return error.Undecodable;
             if (scale == .whole) return decoded_as(Format, alloc, encoded, target, &work);
-            var sink = scaler.Sink{ .size = target.size_at(whole, scale), .out = alloc };
-            Format.decode(work.allocator(), encoded, &sink, scale) catch |err| {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
-                return error.Undecodable;
-            };
-            const size = sink.size;
-            return .{ .pixels = sink.finish(), .width = size.width, .height = size.height };
+            const attempt = Attempt{ .size = target.size_at(whole, scale), .scale = scale };
+            return decoded_at(Format, alloc, encoded, attempt, &work);
         }
     }
     return error.Undecodable;

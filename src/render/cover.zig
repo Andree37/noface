@@ -17,10 +17,9 @@ const png = @import("../gfx/png.zig");
 
 /// The JPEG or PNG in `picture` as a PNG file as large as fits `width` by `height` in
 /// its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
-/// decodes, by its header: never one to try again. `OutOfMemory` for one that couldn't
-/// be decoded now, out of memory, or (as the decoder doesn't tell the two apart) whose
-/// header reads but whose pixels don't: tried again later, which costs a damaged
-/// picture a little time once in a while, never a good one its cover.
+/// decodes, damaged, or past what the decoders ever hold: never one to try again.
+/// `OutOfMemory` for one that couldn't be decoded now, for want of memory the decoders
+/// may have later: tried again then.
 pub fn of_picture(
     alloc: std.mem.Allocator,
     picture: []const u8,

@@ -36,7 +36,9 @@ pub const Scale = decoded.Scale;
 const fast_bits = 9;
 const fast_size = 1 << fast_bits;
 const fast_none = 255;
-const block_length = 64;
+/// A block is 8 samples a side, and as many coefficients.
+const block_side = 8;
+const block_length = block_side * block_side;
 /// A block's last coefficient, by its place in the zigzag order.
 const block_last = block_length - 1;
 /// The bit reader's buffer, and the word it reads the file in.
@@ -45,25 +47,26 @@ const Word = u32;
 const buffer_bits = @bitSizeOf(Buffer);
 const word_bits = @bitSizeOf(Word);
 const word_bytes = @sizeOf(Word);
-/// The fewest bits `grow_buffer` leaves, short of a marker: stb_image's, a byte more
-/// than the longest code.
+/// The fewest bits `grow_buffer` leaves, short of a marker: more than three bytes, the
+/// longest code with a byte to spare.
 const grown_bits_least = 25;
 const components_max = 4;
 const tables_max = 4;
-/// The most samples a picture may have: stb_image refused more than fit a C int.
+/// The most samples a picture may have: as many as a signed 32-bit count holds, which
+/// every size worked out from them stays inside.
 const samples_max = std.math.maxInt(i32);
 /// Huffman codes are 1 to 16 bits long (C.2), and a table has at most 256 values.
 const code_length_max = 16;
 const huffman_values_max = 256;
-/// The most bits a successive approximation shifts by: stb_image's limit, as far as a
-/// 16-bit coefficient goes.
+/// The most bits a successive approximation shifts by: as far as a 16-bit coefficient
+/// goes.
 const approximation_max = 13;
 /// The largest run of zero coefficients a code skips, and the code that skips 16.
 const run_max = 15;
 
 comptime {
     assert(fast_size == 512);
-    assert(block_length == 8 * 8);
+    assert(block_length == 64);
     // Room for a word whenever the buffer is grown, short of the fewest it's grown to
     assert(buffer_bits - word_bits >= grown_bits_least - 1);
     assert(dezigzag.len == block_length + run_max);
@@ -72,8 +75,8 @@ comptime {
 }
 
 /// Where each coefficient in a block's zigzag order lies in the 8 x 8 block, with room
-/// for a damaged file's run to go up to 15 past the end, held at the last, as stb_image
-/// held it: a coefficient's count is looked up as it is, never checked first.
+/// for a damaged file's run to go up to 15 past the end, held at the last: a
+/// coefficient's count is looked up as it is, never checked first.
 const dezigzag = [_]u8{
     0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,
     12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6,  7,  14, 21, 28,
@@ -84,10 +87,10 @@ const dezigzag = [_]u8{
 
 /// A coefficient's zigzag place from a count a damaged file can run up to 15 past the
 /// end: held at the last, as `dezigzag`'s room past the end holds it.
-fn zigzag_place(k: u8) u8 {
-    assert(k < dezigzag.len);
-    assert(dezigzag[@min(k, block_last)] == dezigzag[k]);
-    return @min(k, block_last);
+fn zigzag_place(zigzag: u8) u8 {
+    assert(zigzag < dezigzag.len);
+    assert(dezigzag[@min(zigzag, block_last)] == dezigzag[zigzag]);
+    return @min(zigzag, block_last);
 }
 
 /// (-1 << n) + 1: what turns n bits into a negative number.
@@ -153,7 +156,7 @@ const sample_bits = 8;
 comptime {
     assert(@backingInt(Marker.restart_last) - @backingInt(Marker.restart_first) == 7);
     assert(@backingInt(Marker.application_last) - @backingInt(Marker.application_first) == 15);
-    // The smallest frame header, a single component's, is stb_image's 11 bytes in all
+    // The smallest frame header, a single component's, is 11 bytes in all (B.2.2)
     assert(length_bytes + frame_head_bytes + frame_component_bytes == 11);
     // And a scan header of n components 6 + 2n
     assert(length_bytes + scan_head_bytes + scan_tail_bytes == 6);
@@ -189,6 +192,10 @@ pub fn is_jpeg(data: []const u8) bool {
     return false;
 }
 
+/// A byte of a segment holding two 4-bit numbers, the high one first (B.2): sampling
+/// factors, a table's class and number, a scan's approximation.
+const Nibbles = packed struct(u8) { low: u4, high: u4 };
+
 /// A segment as `Segments.read` finds it: its marker and body (after the length). A
 /// scan's coded data comes after its body, as far as the next marker that isn't a
 /// restart (`Walk.scan_coded`).
@@ -200,35 +207,35 @@ const Segments = struct {
     data: []const u8,
     at: u32 = 0,
 
-    /// Null for a file that doesn't start with the start-of-image marker.
+    /// Null for a file that isn't a JPEG (`is_jpeg`).
     fn init(data: []const u8) ?Segments {
         assert(data.len <= std.math.maxInt(u32));
+        if (!is_jpeg(data)) return null;
         var segments = Segments{ .data = data };
-        if (segments.next_marker() != .start) return null;
+        const first = segments.next_marker();
+        assert(first == .start);
         assert(segments.at >= 2);
         return segments;
     }
 
-    fn at_end(segments: *const Segments) bool {
-        assert(segments.at <= segments.data.len);
-        return segments.at == segments.data.len;
-    }
-
-    /// The next marker, past the fill bytes before it. Null where the next byte doesn't
-    /// start one, which is passed over, or the file ends.
+    /// The next marker. Bytes before its 0xff that start none are passed over, wherever
+    /// they are, as some files pad between segments, then its fill bytes. Null where the
+    /// file ends first.
     fn next_marker(segments: *Segments) ?Marker {
         const data = segments.data;
         assert(segments.at <= data.len);
-        if (segments.at == data.len) return null;
-        const first = data[segments.at];
-        segments.at += 1;
-        if (first != marker_prefix) return null;
-        // Fill bytes: bounded by the file
-        while (segments.at < data.len and data[segments.at] == marker_prefix) segments.at += 1;
-        if (segments.at == data.len) return null;
-        const code = data[segments.at];
-        segments.at += 1;
-        return @fromBackingInt(code);
+        const prefix_at = next_prefix(data, segments.at) orelse {
+            segments.at = @intCast(data.len);
+            return null;
+        };
+        const code_at = past_fill(data, prefix_at + 1);
+        if (code_at == data.len) {
+            segments.at = code_at;
+            return null;
+        }
+        segments.at = code_at + 1;
+        assert(segments.at <= data.len);
+        return @fromBackingInt(data[code_at]);
     }
 
     /// The segment of the marker just read: null when its length is shorter than its
@@ -247,6 +254,17 @@ const Segments = struct {
     }
 };
 
+/// Where the bytes from `start` stop being 0xff: past a marker's fill bytes, at its
+/// code, or the end of the file.
+fn past_fill(data: []const u8, start: u32) u32 {
+    assert(start <= data.len);
+    assert(data.len <= std.math.maxInt(u32));
+    var at = start;
+    // Bounded by the file
+    while (at < data.len and data[at] == marker_prefix) at += 1;
+    return at;
+}
+
 /// Where a scan's coded data from `start` ends: at the first marker that isn't a
 /// restart (an 0xff, its fill bytes, then a code neither a stuffed zero nor a restart's),
 /// or the end of the file.
@@ -256,12 +274,11 @@ fn coded_end(data: []const u8, start: u32) u32 {
     var at = start;
     // Each turn moves past an 0xff at least
     while (next_prefix(data, at)) |found| {
-        var next = found + 1;
-        while (next < data.len and data[next] == marker_prefix) next += 1;
-        if (next == data.len) return next;
-        const code = data[next];
+        const code_at = past_fill(data, found + 1);
+        if (code_at == data.len) return code_at;
+        const code = data[code_at];
         if (code != stuffed_zero and !is_restart(@fromBackingInt(code))) return found;
-        at = next + 1;
+        at = code_at + 1;
     }
     return @intCast(data.len);
 }
@@ -342,6 +359,10 @@ const Bytes = struct {
         return high << 8 | low;
     }
 
+    fn nibbles(bytes: *Bytes) error{Unreadable}!Nibbles {
+        return @bitCast(try bytes.byte());
+    }
+
     fn done(bytes: *const Bytes) bool {
         assert(bytes.at <= bytes.body.len);
         return bytes.at == bytes.body.len;
@@ -354,7 +375,9 @@ const Bytes = struct {
 /// segments in the same state.
 const Walk = struct {
     segments: Segments,
-    tables: *Tables,
+    /// Where its tables are read into: none for a walk to the frame for its size alone,
+    /// which passes them over.
+    tables: ?*Tables,
     frame: Frame = undefined,
     restart_interval: ?u16 = null,
     colour: Colour = .{},
@@ -364,20 +387,17 @@ const Walk = struct {
 
     const Step = union(enum) { scan: Segment, end };
 
-    /// Reads the file up to and through its frame header, into `tables`.
-    fn init(data: []const u8, tables: *Tables) Error!Walk {
+    /// Reads the file up to and through its frame header, its tables into `tables`.
+    fn init(data: []const u8, tables: ?*Tables) Error!Walk {
         assert(data.len <= std.math.maxInt(u32));
         const segments = Segments.init(data) orelse return error.BadJpeg;
         var walk = Walk{ .segments = segments, .tables = tables };
-        // Each turn reads at least a byte of the file
+        // Each turn reads a marker's two bytes at least
         for (0..data.len) |_| {
-            const marker = walk.segments.next_marker() orelse {
-                if (walk.segments.at_end()) return error.BadJpeg;
-                continue; // Some files pad between segments
-            };
+            const marker = walk.segments.next_marker() orelse return error.BadJpeg;
             const segment = walk.segments.read(marker) orelse return error.BadJpeg;
             if (is_frame(marker)) {
-                walk.frame = try read_frame(marker, segment.body);
+                walk.frame = read_frame(segment) catch return error.BadJpeg;
                 assert(walk.frame.count >= 1);
                 return walk;
             }
@@ -410,7 +430,7 @@ const Walk = struct {
                 },
             }
         }
-        assert(walk.segments.at_end());
+        assert(walk.segments.at == walk.segments.data.len);
         return walk.stopped();
     }
 
@@ -437,8 +457,9 @@ const Walk = struct {
         walk.scan_open = false;
     }
 
-    /// At a marker it couldn't read, or the end of the file, stb_image kept what it had.
-    /// A progressive picture may be missing its finest scans then, and is turned down.
+    /// At a marker it couldn't read, or the end of the file, what was read is kept: a
+    /// baseline picture's scans so far are its picture. A progressive picture may be
+    /// missing its finest scans then, and is turned down.
     fn stopped(walk: *const Walk) Error!Step {
         assert(walk.frame.count >= 1);
         if (walk.frame.progressive) return error.BadJpeg;
@@ -453,8 +474,12 @@ const Walk = struct {
             // Before its frame, a scan can't be read
             .scan => return error.Unreadable,
             .restart_interval => walk.restart_interval = try read_restart_interval(segment.body),
-            .quantization_tables => try read_quantization(walk.tables, segment.body),
-            .huffman_tables => try read_huffman(walk.tables, segment.body),
+            .quantization_tables => {
+                if (walk.tables) |tables| try read_quantization(tables, segment.body);
+            },
+            .huffman_tables => {
+                if (walk.tables) |tables| try read_huffman(tables, segment.body);
+            },
             .comment => {},
             else => {
                 if (!is_application(segment.marker)) return error.Unreadable;
@@ -486,9 +511,9 @@ fn read_quantization(tables: *Tables, body: []const u8) error{Unreadable}!void {
     var bytes = Bytes{ .body = body };
     // Each table takes at least 65 bytes of the body
     while (!bytes.done()) {
-        const head = try bytes.byte();
-        const precision = head >> 4;
-        const table = head & 15;
+        const head = try bytes.nibbles();
+        const precision = head.high;
+        const table = head.low;
         if (precision != 0 and precision != 1) return error.Unreadable;
         if (table >= tables_max) return error.Unreadable;
         const target = &tables.dequant[table];
@@ -503,9 +528,9 @@ fn read_huffman(tables: *Tables, body: []const u8) error{Unreadable}!void {
     var bytes = Bytes{ .body = body };
     // Each table takes at least `huffman_head_bytes` of the body
     while (!bytes.done()) {
-        const head = try bytes.byte();
-        const class = head >> 4;
-        const table = head & 15;
+        const head = try bytes.nibbles();
+        const class = head.high;
+        const table = head.low;
         if (class > 1 or table >= tables_max) return error.Unreadable;
         var counts: [code_length_max]u32 = undefined;
         var total: u32 = 0;
@@ -536,43 +561,46 @@ fn read_application(colour: *Colour, marker: Marker, body: []const u8) void {
     }
 }
 
-fn read_frame(marker: Marker, body: []const u8) Error!Frame {
-    assert(is_frame(marker));
-    if (body.len < frame_head_bytes) return error.BadJpeg;
-    if (body[0] != sample_bits) return error.BadJpeg;
+/// A frame header (B.2.2): its sample precision, size and components, each component's
+/// sampling factors whole divisors of the largest, as upsampling goes by whole factors.
+fn read_frame(segment: Segment) error{Unreadable}!Frame {
+    assert(is_frame(segment.marker));
+    var bytes = Bytes{ .body = segment.body };
+    if (try bytes.byte() != sample_bits) return error.Unreadable;
+    const height = try bytes.number();
+    const width = try bytes.number();
+    const count = try bytes.byte();
+    if (height == 0 or width == 0) return error.Unreadable;
+    if (count != 1 and count != 3 and count != 4) return error.Unreadable;
+    if (@as(u64, width) * height * count > samples_max) return error.Unreadable;
     var frame = Frame{
-        .progressive = marker == .frame_progressive,
-        .height = std.mem.readInt(u16, body[1..3], .big),
-        .width = std.mem.readInt(u16, body[3..5], .big),
-        .count = body[5],
+        .progressive = segment.marker == .frame_progressive,
+        .height = height,
+        .width = width,
+        .count = count,
         .components = undefined,
         .horizontal_max = 1,
         .vertical_max = 1,
     };
-    if (frame.height == 0 or frame.width == 0) return error.BadJpeg;
-    if (frame.count != 1 and frame.count != 3 and frame.count != 4) return error.BadJpeg;
-    if (body.len != frame_head_bytes + frame_component_bytes * @as(u32, frame.count)) {
-        return error.BadJpeg;
-    }
-    for (frame.components[0..frame.count], 0..) |*component, index| {
-        const bytes = body[frame_head_bytes + frame_component_bytes * index ..][0..3];
+    for (frame.components[0..count]) |*component| {
+        const id = try bytes.byte();
+        const sampling = try bytes.nibbles();
         component.* = .{
-            .id = bytes[0],
-            .horizontal = bytes[1] >> 4,
-            .vertical = bytes[1] & 15,
-            .quantization = bytes[2],
+            .id = id,
+            .horizontal = sampling.high,
+            .vertical = sampling.low,
+            .quantization = try bytes.byte(),
         };
-        if (component.horizontal == 0 or component.horizontal > 4) return error.BadJpeg;
-        if (component.vertical == 0 or component.vertical > 4) return error.BadJpeg;
-        if (component.quantization >= tables_max) return error.BadJpeg;
+        if (component.horizontal == 0 or component.horizontal > 4) return error.Unreadable;
+        if (component.vertical == 0 or component.vertical > 4) return error.Unreadable;
+        if (component.quantization >= tables_max) return error.Unreadable;
         frame.horizontal_max = @max(frame.horizontal_max, component.horizontal);
         frame.vertical_max = @max(frame.vertical_max, component.vertical);
     }
-    if (@as(u64, frame.width) * frame.height * frame.count > samples_max) return error.BadJpeg;
-    // Upsampling only goes by whole factors
-    for (frame.components[0..frame.count]) |component| {
-        if (frame.horizontal_max % component.horizontal != 0) return error.BadJpeg;
-        if (frame.vertical_max % component.vertical != 0) return error.BadJpeg;
+    if (!bytes.done()) return error.Unreadable;
+    for (frame.components[0..count]) |component| {
+        if (frame.horizontal_max % component.horizontal != 0) return error.Unreadable;
+        if (frame.vertical_max % component.vertical != 0) return error.Unreadable;
     }
     assert(frame.horizontal_max <= 4);
     assert(frame.vertical_max <= 4);
@@ -605,27 +633,36 @@ const Scan = struct {
 
 fn read_scan_header(frame: *const Frame, body: []const u8) Error!Scan {
     assert(frame.count >= 1);
-    if (body.len < scan_head_bytes) return error.BadJpeg;
+    var bytes = Bytes{ .body = body };
+    const scan = read_scan_fields(frame, &bytes) catch return error.BadJpeg;
+    if (!bytes.done()) return error.BadJpeg;
+    assert(scan.count >= 1);
+    return scan;
+}
+
+/// A scan header's fields (B.2.3): its components, each by its id in the frame, with
+/// its tables, then its band and approximation.
+fn read_scan_fields(frame: *const Frame, bytes: *Bytes) error{Unreadable}!Scan {
+    assert(frame.count >= 1);
     var scan: Scan = undefined;
-    scan.count = body[0];
-    if (scan.count < 1 or scan.count > frame.count) return error.BadJpeg;
-    const components_bytes = scan_component_bytes * @as(u32, scan.count);
-    if (body.len != scan_head_bytes + components_bytes + scan_tail_bytes) return error.BadJpeg;
-    for (scan.order[0..scan.count], 0..) |*place, at| {
-        const bytes = body[scan_head_bytes + scan_component_bytes * at ..][0..2];
+    scan.count = try bytes.byte();
+    if (scan.count < 1 or scan.count > frame.count) return error.Unreadable;
+    for (scan.order[0..scan.count]) |*place| {
+        const id = try bytes.byte();
         const index = for (frame.components[0..frame.count], 0..) |component, index| {
-            if (component.id == bytes[0]) break index;
-        } else return error.BadJpeg;
-        const ids = TableIds{ .dc = bytes[1] >> 4, .ac = bytes[1] & 15 };
-        if (ids.dc >= tables_max or ids.ac >= tables_max) return error.BadJpeg;
+            if (component.id == id) break index;
+        } else return error.Unreadable;
+        const tables = try bytes.nibbles();
+        const ids = TableIds{ .dc = tables.high, .ac = tables.low };
+        if (ids.dc >= tables_max or ids.ac >= tables_max) return error.Unreadable;
         scan.tables[index] = ids;
         place.* = @intCast(index);
     }
-    const tail = body[scan_head_bytes + components_bytes ..][0..scan_tail_bytes];
-    scan.band = .{ .first = tail[0], .last = tail[1] };
-    scan.approximation_high = tail[2] >> 4;
-    scan.approximation_low = tail[2] & 15;
-    try check_scan(frame, &scan);
+    scan.band = .{ .first = try bytes.byte(), .last = try bytes.byte() };
+    const approximation = try bytes.nibbles();
+    scan.approximation_high = approximation.high;
+    scan.approximation_low = approximation.low;
+    check_scan(frame, &scan) catch return error.Unreadable;
     return scan;
 }
 
@@ -648,31 +685,16 @@ fn check_scan(frame: *const Frame, scan: *Scan) Error!void {
     assert(scan.band.last <= block_last);
 }
 
-/// A picture's size, from its frame header, its segments before that passed over
-/// unread: null for a file without one to find. It's `decode_rows`'s picture's size,
-/// for choosing what to decode it at before decoding it.
+/// A picture's size, from its frame header, as `decode_rows` reads it, the segments
+/// before it passed over unread: null for a file without one to read. For choosing what
+/// to decode it at before decoding it.
 pub fn frame_size(data: []const u8) ?scaler.Size {
     if (!is_jpeg(data)) return null;
     if (data.len > std.math.maxInt(u32)) return null;
-    var segments = Segments.init(data) orelse return null;
-    // Each turn reads at least a byte of the file, or ends the loop
-    for (0..data.len) |_| {
-        // Some files pad between segments, as `Walk.init` allows
-        const marker = segments.next_marker() orelse {
-            if (segments.at_end()) return null;
-            continue;
-        };
-        const segment = segments.read(marker) orelse return null;
-        if (is_frame(marker)) {
-            var bytes = Bytes{ .body = segment.body };
-            _ = bytes.byte() catch return null; // Sample precision
-            const height = bytes.number() catch return null;
-            const width = bytes.number() catch return null;
-            if (height == 0 or width == 0) return null;
-            return .{ .width = width, .height = height };
-        }
-    }
-    return null;
+    const walk = Walk.init(data, null) catch return null;
+    assert(walk.frame.width > 0);
+    assert(walk.frame.height > 0);
+    return .{ .width = walk.frame.width, .height = walk.frame.height };
 }
 
 // The survey, and the plan it settles.
@@ -777,17 +799,23 @@ const Huffman = struct {
     code: [huffman_values_max]u16,
     values: [huffman_values_max]u8,
     size: [huffman_values_max + 1]u8,
-    maxcode: [code_length_max + 2]u32,
+    code_end: [code_length_max + 2]u32,
     delta: [code_length_max + 1]i32,
 };
 
-/// Everything stb_image kept zeroed at the start.
+/// Every table, zeroed before a walk reads the file's into it: one the file never
+/// gives is all zeros, and decodes nothing.
 const Tables = struct {
     dc: [tables_max]Huffman,
     ac: [tables_max]Huffman,
     dequant: [tables_max][block_length]u16,
-    fast_ac: [tables_max][fast_size]i16,
+    fast_ac: [tables_max][fast_size]FastAc,
 };
+
+/// A short AC code and its value decoded in one step (`build_fast_ac`): the bits the
+/// two take together, the zero run before the value, and the value. Zero bits for a
+/// code too long, or a value too large, to be decoded so.
+const FastAc = packed struct(u16) { bits: u4, run: u4, value: i8 };
 
 const Component = struct {
     /// Its samples at its own size, then padded out to whole MCUs.
@@ -907,8 +935,8 @@ fn size_components(decoder: *Decoder) Error!void {
     const frame = decoder.frame;
     assert(frame.horizontal_max >= 1);
     assert(frame.vertical_max >= 1);
-    const mcu_width = @as(u32, frame.horizontal_max) * 8;
-    const mcu_height = @as(u32, frame.vertical_max) * 8;
+    const mcu_width = @as(u32, frame.horizontal_max) * block_side;
+    const mcu_height = @as(u32, frame.vertical_max) * block_side;
     decoder.mcu_columns = divide_up(frame.width, mcu_width);
     decoder.mcu_rows = divide_up(frame.height, mcu_height);
     const divisor = decoder.scale.divisor();
@@ -916,16 +944,18 @@ fn size_components(decoder: *Decoder) Error!void {
         .width = divide_up(frame.width, divisor),
         .height = divide_up(frame.height, divisor),
     };
-    for (decoder.components[0..frame.count], frame.components[0..frame.count]) |*c, f| {
-        c.width = divide_up(frame.width * f.horizontal, frame.horizontal_max);
-        c.height = divide_up(frame.height * f.vertical, frame.vertical_max);
-        c.padded_width = decoder.mcu_columns * f.horizontal * 8;
-        c.padded_height = decoder.mcu_rows * f.vertical * 8;
-        if (@as(u64, c.padded_width) * c.padded_height > samples_max) return error.BadJpeg;
-        c.scaled_width = divide_up(c.width, divisor);
-        c.scaled_height = divide_up(c.height, divisor);
-        c.stride = c.padded_width / divisor;
-        c.coefficients_width = c.padded_width / 8;
+    const components = decoder.components[0..frame.count];
+    for (components, frame.components[0..frame.count]) |*component, sampling| {
+        component.width = divide_up(frame.width * sampling.horizontal, frame.horizontal_max);
+        component.height = divide_up(frame.height * sampling.vertical, frame.vertical_max);
+        component.padded_width = decoder.mcu_columns * sampling.horizontal * block_side;
+        component.padded_height = decoder.mcu_rows * sampling.vertical * block_side;
+        const padded_samples = @as(u64, component.padded_width) * component.padded_height;
+        if (padded_samples > samples_max) return error.BadJpeg;
+        component.scaled_width = divide_up(component.width, divisor);
+        component.scaled_height = divide_up(component.height, divisor);
+        component.stride = component.padded_width / divisor;
+        component.coefficients_width = component.padded_width / block_side;
     }
     assert(decoder.mcu_columns > 0);
 }
@@ -986,7 +1016,8 @@ fn allocate_samples(decoder: *Decoder, component: *Component, rows: u32) Error!v
 /// decoded smaller, and its masks.
 fn allocate_coefficients(decoder: *Decoder, component: *Component) Error!void {
     assert(decoder.plan.mode == .progressive);
-    const blocks = @as(u64, component.coefficients_width) * (component.padded_height / 8);
+    const blocks_y = component.padded_height / block_side;
+    const blocks = @as(u64, component.coefficients_width) * blocks_y;
     assert(blocks * block_length <= samples_max); // `size_components` checked
     const side = decoder.scale.side();
     const per_block = @as(u64, side) * side;
@@ -1026,14 +1057,15 @@ const Reader = struct {
     /// The scan's next bits, from the top bit down: `code_bits` of them, zeros below.
     code_buffer: Buffer = 0,
     code_bits: i32 = 0,
-    /// Past a marker the reader gives zeros, as stb_image's did.
+    /// Past a marker the reader gives zeros, so it can read ahead of the last code.
     stop: Stop = .none,
-    /// Zero bits the bit reader made up past the end of the file, at the bottom of its
-    /// buffer. Reading ahead is fine; using one means the picture was cut short.
+    /// Zero bits the bit reader made up, past a marker or the end of the file, at the
+    /// bottom of its buffer. Reading ahead is fine; using one means the scan's data, or
+    /// its restart interval's, was cut short.
     made_up_bits: i32 = 0,
     cut_short: bool = false,
 
-    /// The next byte of the coded data: zero past its end, as stb_image read the file.
+    /// The next byte of the coded data: zero past its end, made up as past a marker.
     fn read_byte(reader: *Reader) u8 {
         assert(reader.at <= reader.coded.len);
         if (reader.at == reader.coded.len) return 0;
@@ -1113,22 +1145,19 @@ fn grow_buffer_bytes(reader: *Reader) void {
     assert(reader.code_bits < grown_bits_least);
     // Each turn adds 8 bits, so this runs at most eight times
     while (reader.code_bits <= buffer_bits - 8) {
-        var byte: u8 = 0;
-        if (reader.stop == .none) {
-            // Past the end of the file: zeros, as stb_image read, noted as made up
-            if (reader.at == reader.coded.len) {
-                reader.made_up_bits = @min(reader.made_up_bits, reader.code_bits) + 8;
-            }
-            byte = reader.read_byte();
-        }
+        // Past a marker or the end of the file: zeros, noted as made up
+        const made_up = reader.stop != .none or reader.at == reader.coded.len;
+        if (made_up) reader.made_up_bits = @min(reader.made_up_bits, reader.code_bits) + 8;
+        const byte: u8 = if (reader.stop == .none) reader.read_byte() else 0;
         if (byte == marker_prefix) {
             const prefix_at = reader.at - 1;
-            var next = reader.read_byte();
-            // Fill bytes: bounded by the data, past whose end `read_byte` gives 0
-            while (next == marker_prefix) next = reader.read_byte();
-            if (next != stuffed_zero) {
-                // A marker: zeros from here, as stb_image read
-                const marker: Marker = @fromBackingInt(next);
+            const code_at = past_fill(reader.coded, reader.at);
+            // Past the end, a lone 0xff is taken as stuffed
+            const code = if (code_at < reader.coded.len) reader.coded[code_at] else stuffed_zero;
+            reader.at = @min(code_at + 1, @as(u32, @intCast(reader.coded.len)));
+            if (code != stuffed_zero) {
+                // A marker: zeros from here
+                const marker: Marker = @fromBackingInt(code);
                 reader.stop = if (is_restart(marker)) .restart else .{ .scan_end = prefix_at };
                 return;
             }
@@ -1138,19 +1167,19 @@ fn grow_buffer_bytes(reader: *Reader) void {
     }
 }
 
-/// The buffer's top `n` bits, not taken.
-fn peek_bits(reader: *const Reader, n: u8) u32 {
-    assert(n >= 1);
-    assert(n <= code_length_max);
-    return @intCast(reader.code_buffer >> @intCast(buffer_bits - @as(u32, n)));
+/// The buffer's top `count` bits, not taken.
+fn peek_bits(reader: *const Reader, count: u8) u32 {
+    assert(count >= 1);
+    assert(count <= code_length_max);
+    return @intCast(reader.code_buffer >> @intCast(buffer_bits - @as(u32, count)));
 }
 
-/// Takes `n` bits off the top of the buffer.
-fn drop_bits(reader: *Reader, n: u8) void {
-    assert(n <= reader.code_bits);
-    assert(n <= code_length_max);
-    reader.code_buffer <<= @intCast(n);
-    reader.code_bits -= n;
+/// Takes `count` bits off the top of the buffer.
+fn drop_bits(reader: *Reader, count: u8) void {
+    assert(count <= reader.code_bits);
+    assert(count <= code_length_max);
+    reader.code_buffer <<= @intCast(count);
+    reader.code_bits -= count;
 }
 
 /// Decodes one Huffman symbol: an error for a code the table doesn't have.
@@ -1167,7 +1196,7 @@ fn huffman_decode(reader: *Reader, huffman: *const Huffman) Error!u8 {
     // Longer codes: compare against each length's largest code, preshifted to 16 bits
     const top = peek_bits(reader, code_length_max);
     var length: u5 = fast_bits + 1;
-    while (length <= code_length_max and top >= huffman.maxcode[length]) length += 1;
+    while (length <= code_length_max and top >= huffman.code_end[length]) length += 1;
     assert(length <= code_length_max + 1);
     if (length > code_length_max) return error.BadJpeg;
     if (length > reader.code_bits) return error.BadJpeg;
@@ -1177,25 +1206,25 @@ fn huffman_decode(reader: *Reader, huffman: *const Huffman) Error!u8 {
     return huffman.values[@intCast(index)];
 }
 
-/// Reads `n` bits as a signed value, the JPEG way. Zero if the data ran out.
-fn extend_receive(reader: *Reader, n: u8) i32 {
-    assert(n >= 1);
-    assert(n <= 15);
-    if (reader.code_bits < n) grow_buffer(reader);
-    if (reader.code_bits < n) return 0;
+/// Reads `count` bits as a signed value, the JPEG way. Zero if the data ran out.
+fn extend_receive(reader: *Reader, count: u8) i32 {
+    assert(count >= 1);
+    assert(count <= 15);
+    if (reader.code_bits < count) grow_buffer(reader);
+    if (reader.code_bits < count) return 0;
     const negative = reader.code_buffer >> (buffer_bits - 1) == 0;
-    const magnitude: i32 = @intCast(peek_bits(reader, n));
-    drop_bits(reader, n);
-    return if (negative) magnitude + extend_bias[n] else magnitude;
+    const magnitude: i32 = @intCast(peek_bits(reader, count));
+    drop_bits(reader, count);
+    return if (negative) magnitude + extend_bias[count] else magnitude;
 }
 
-fn read_bits(reader: *Reader, n: u8) u32 {
-    assert(n >= 1);
-    assert(n <= code_length_max);
-    if (reader.code_bits < n) grow_buffer(reader);
-    if (reader.code_bits < n) return 0;
-    const bits = peek_bits(reader, n);
-    drop_bits(reader, n);
+fn read_bits(reader: *Reader, count: u8) u32 {
+    assert(count >= 1);
+    assert(count <= code_length_max);
+    if (reader.code_bits < count) grow_buffer(reader);
+    if (reader.code_bits < count) return 0;
+    const bits = peek_bits(reader, count);
+    drop_bits(reader, count);
     return bits;
 }
 
@@ -1209,36 +1238,36 @@ fn read_bit(reader: *Reader) bool {
 }
 
 fn build_huffman(huffman: *Huffman, counts: *const [code_length_max]u32) bool {
-    var k: u32 = 0;
+    var symbol: u32 = 0;
     for (counts, 0..) |count, index| {
         for (0..count) |_| {
-            huffman.size[k] = @intCast(index + 1);
-            k += 1;
-            if (k > huffman_values_max) return false;
+            huffman.size[symbol] = @intCast(index + 1);
+            symbol += 1;
+            if (symbol > huffman_values_max) return false;
         }
     }
-    huffman.size[k] = 0;
+    huffman.size[symbol] = 0;
     var code: u32 = 0;
-    k = 0;
+    symbol = 0;
     for (1..code_length_max + 1) |length| {
-        huffman.delta[length] = @as(i32, @intCast(k)) - @as(i32, @intCast(code));
-        if (huffman.size[k] == length) {
+        huffman.delta[length] = @as(i32, @intCast(symbol)) - @as(i32, @intCast(code));
+        if (huffman.size[symbol] == length) {
             // Bounded by the 256 symbols counted above
-            while (huffman.size[k] == length) {
-                huffman.code[k] = @truncate(code);
-                k += 1;
+            while (huffman.size[symbol] == length) {
+                huffman.code[symbol] = @truncate(code);
+                symbol += 1;
                 code += 1;
             }
             if (code - 1 >= @as(u32, 1) << @intCast(length)) return false;
         }
-        huffman.maxcode[length] = code << @intCast(code_length_max - length);
+        huffman.code_end[length] = code << @intCast(code_length_max - length);
         code <<= 1;
     }
-    huffman.maxcode[code_length_max + 1] = std.math.maxInt(u32);
+    huffman.code_end[code_length_max + 1] = std.math.maxInt(u32);
     // Every symbol counted has its code: the walk reached the end of the sizes
-    assert(huffman.size[k] == 0);
-    assert(k <= huffman_values_max);
-    build_fast(huffman, k);
+    assert(huffman.size[symbol] == 0);
+    assert(symbol <= huffman_values_max);
+    build_fast(huffman, symbol);
     return true;
 }
 
@@ -1255,17 +1284,17 @@ fn build_fast(huffman: *Huffman, symbols: u32) void {
     }
 }
 
-/// A table that decodes a short AC code and its value in one step: the value times
-/// 256, the zero run times 16, and the bits taken.
-fn build_fast_ac(fast_ac: *[fast_size]i16, huffman: *const Huffman) void {
-    assert(huffman.maxcode[code_length_max + 1] == std.math.maxInt(u32));
+/// A table that decodes a short AC code and its value in one step.
+fn build_fast_ac(fast_ac: *[fast_size]FastAc, huffman: *const Huffman) void {
+    assert(huffman.code_end[code_length_max + 1] == std.math.maxInt(u32));
+    comptime assert(fast_bits <= std.math.maxInt(u4)); // A code and value's bits fit
     for (fast_ac, 0..) |*entry, index| {
-        entry.* = 0;
+        entry.* = .{ .bits = 0, .run = 0, .value = 0 };
         const symbol = huffman.fast[index];
         if (symbol == fast_none) continue;
         const run_size = huffman.values[symbol];
-        const run: i32 = (run_size >> 4) & 15;
-        const magnitude_bits: u32 = run_size & 15;
+        const run_magnitude: Nibbles = @bitCast(run_size);
+        const magnitude_bits: u32 = run_magnitude.low;
         const length: u32 = huffman.size[symbol];
         if (magnitude_bits == 0 or length + magnitude_bits > fast_bits) continue;
         const shifted = (@as(u32, @intCast(index)) << @intCast(length)) & (fast_size - 1);
@@ -1274,8 +1303,11 @@ fn build_fast_ac(fast_ac: *[fast_size]i16, huffman: *const Huffman) void {
         if (value < half) value += extend_bias[magnitude_bits];
         assert(length >= 1);
         if (value >= std.math.minInt(i8) and value <= std.math.maxInt(i8)) {
-            const bits: i32 = @intCast(length + magnitude_bits);
-            entry.* = @intCast(value * 256 + run * 16 + bits);
+            entry.* = .{
+                .bits = @intCast(length + magnitude_bits),
+                .run = run_magnitude.high,
+                .value = @intCast(value),
+            };
         }
     }
 }
@@ -1298,14 +1330,13 @@ fn decode_scan(decoder: *Decoder, scan: Scan, coded: []const u8) Error!void {
 }
 
 /// After each MCU: at the end of a restart interval, expects a restart marker. Only
-/// the last MCU of a scan may go without one (stb_image stopped the scan there, and
-/// left the rest of the picture blank).
+/// the last MCU of a scan may go without one: the scan ends there anyway.
 fn next_restart(decoder: *Decoder, last: bool) Error!void {
     const left = decoder.restart_left orelse return; // No restart markers in this picture
     assert(left > 0);
     decoder.restart_left = left - 1;
     if (left > 1) return;
-    if (decoder.reader.code_bits < 24) grow_buffer(&decoder.reader);
+    if (decoder.reader.code_bits < grown_bits_least) grow_buffer(&decoder.reader);
     if (decoder.reader.stop != .restart) {
         if (last) return;
         return error.BadJpeg;
@@ -1319,10 +1350,10 @@ fn decode_scan_single(decoder: *Decoder) Error!void {
     const index = decoder.scan.order[0];
     assert(decoder.kept(index)); // Else passed over
     const component = &decoder.components[index];
-    const blocks_x = divide_up(component.width, 8);
-    const blocks_y = divide_up(component.height, 8);
+    const blocks_x = divide_up(component.width, block_side);
+    const blocks_y = divide_up(component.height, block_side);
     assert(blocks_x <= component.coefficients_width);
-    assert(blocks_y <= component.padded_height / 8);
+    assert(blocks_y <= component.padded_height / block_side);
     const side = decoder.scale.side();
     for (0..blocks_y) |block_y| {
         for (0..blocks_x) |block_x| {
@@ -1381,7 +1412,7 @@ fn stream_band(decoder: *Decoder, mcu_y: u32) void {
 fn decode_block_at(decoder: *Decoder, index: u8, block_x: u32, block_y: u32) Error!void {
     const component = &decoder.components[index];
     assert(block_x < component.coefficients_width);
-    assert(block_y < component.padded_height / 8);
+    assert(block_y < component.padded_height / block_side);
     if (!decoder.kept(index)) return decode_block_discarded(decoder, index);
     const tables = decoder.tables;
     const ids = decoder.scan.tables[index];
@@ -1514,7 +1545,7 @@ fn decode_block_ac_first(
     comptime Block: type,
     block: Block,
     ac: *const Huffman,
-    fast_ac: *const [fast_size]i16,
+    fast_ac: *const [fast_size]FastAc,
 ) Error!void {
     assert(decoder.scan.approximation_high == 0);
     assert(decoder.scan.band.first >= 1);
@@ -1544,10 +1575,10 @@ const Dequantized = struct {
         return block.dequant[0];
     }
 
-    /// Coefficient `k`, by its count in the zigzag order (`dezigzag`), as the file
+    /// Coefficient `zigzag`, by its count in the zigzag order (`dezigzag`), as the file
     /// gives it.
-    inline fn put(block: Dequantized, k: u8, value: i32) void {
-        const place = dezigzag[k];
+    inline fn put(block: Dequantized, zigzag: u8, value: i32) void {
+        const place = dezigzag[zigzag];
         block.values[place] = @truncate(value *% block.dequant[place]);
     }
 };
@@ -1568,8 +1599,8 @@ const Discarded = struct {
     inline fn put(_: Discarded, _: u8, _: i32) void {}
 
     /// A DC refinement's bit is read past.
-    fn slot(block: Discarded, k: u8) ?*i16 {
-        assert(k == 0);
+    fn slot(block: Discarded, zigzag: u8) ?*i16 {
+        assert(zigzag == 0);
         assert(block.factor >= 0);
         return null;
     }
@@ -1577,7 +1608,7 @@ const Discarded = struct {
 
 /// A progressive block whose every coefficient is kept, each shifted by the scan's
 /// approximation as it's first read. Coefficients are named by their place in the
-/// zigzag order, `k`, as the scans name them.
+/// zigzag order (`zigzag`), as the scans give them.
 const Whole = struct {
     mask: *u64,
     values: *[block_length]i16,
@@ -1592,17 +1623,17 @@ const Whole = struct {
         return @as(i32, 1) << block.shift;
     }
 
-    inline fn put(block: Whole, k: u8, value: i32) void {
-        block.set(zigzag_place(k), @truncate(value *% (@as(i32, 1) << block.shift)));
+    inline fn put(block: Whole, zigzag: u8, value: i32) void {
+        block.set(zigzag_place(zigzag), @truncate(value *% (@as(i32, 1) << block.shift)));
     }
 
-    inline fn set(block: Whole, k: u8, value: i16) void {
-        mark(block.mask, k, value);
-        block.values[dezigzag[k]] = value;
+    inline fn set(block: Whole, zigzag: u8, value: i16) void {
+        mark(block.mask, zigzag, value);
+        block.values[dezigzag[zigzag]] = value;
     }
 
-    inline fn slot(block: Whole, k: u8) ?*i16 {
-        return &block.values[dezigzag[k]];
+    inline fn slot(block: Whole, zigzag: u8) ?*i16 {
+        return &block.values[dezigzag[zigzag]];
     }
 };
 
@@ -1616,11 +1647,11 @@ const Sparse = struct {
     side: u8,
     shift: u4,
 
-    fn kept(block: Sparse, k: u8) ?u32 {
-        assert(k < block_length);
+    fn kept(block: Sparse, zigzag: u8) ?u32 {
+        assert(zigzag < block_length);
         assert(block.values.len == @as(u32, block.side) * block.side);
-        const row = dezigzag[k] / 8;
-        const column = dezigzag[k] % 8;
+        const row = dezigzag[zigzag] / block_side;
+        const column = dezigzag[zigzag] % block_side;
         if (row >= block.side or column >= block.side) return null;
         return @as(u32, row) * block.side + column;
     }
@@ -1634,17 +1665,17 @@ const Sparse = struct {
         return @as(i32, 1) << block.shift;
     }
 
-    fn put(block: Sparse, k: u8, value: i32) void {
-        block.set(zigzag_place(k), @truncate(value *% (@as(i32, 1) << block.shift)));
+    fn put(block: Sparse, zigzag: u8, value: i32) void {
+        block.set(zigzag_place(zigzag), @truncate(value *% (@as(i32, 1) << block.shift)));
     }
 
-    fn set(block: Sparse, k: u8, value: i16) void {
-        mark(block.mask, k, value);
-        if (block.kept(k)) |index| block.values[index] = value;
+    fn set(block: Sparse, zigzag: u8, value: i16) void {
+        mark(block.mask, zigzag, value);
+        if (block.kept(zigzag)) |index| block.values[index] = value;
     }
 
-    fn slot(block: Sparse, k: u8) ?*i16 {
-        const index = block.kept(k) orelse return null;
+    fn slot(block: Sparse, zigzag: u8) ?*i16 {
+        const index = block.kept(zigzag) orelse return null;
         return &block.values[index];
     }
 };
@@ -1653,15 +1684,15 @@ const Sparse = struct {
 /// saying whether it isn't zero: what a refinement scan reads, and runs through the
 /// bits of instead of every coefficient. The DC coefficient's bit isn't kept up after
 /// its first scan: a DC refinement reads a bit whatever the DC is.
-fn mark(mask: *u64, k: u8, value: i16) void {
-    assert(k < block_length);
-    const bit = @as(u64, 1) << @intCast(k);
+fn mark(mask: *u64, zigzag: u8, value: i16) void {
+    assert(zigzag < block_length);
+    const bit = @as(u64, 1) << @intCast(zigzag);
     if (value != 0) mask.* |= bit else mask.* &= ~bit;
 }
 
-fn nonzero(mask: u64, k: u8) bool {
-    assert(k < block_length);
-    return mask & (@as(u64, 1) << @intCast(k)) != 0;
+fn nonzero(mask: u64, zigzag: u8) bool {
+    assert(zigzag < block_length);
+    return mask & (@as(u64, 1) << @intCast(zigzag)) != 0;
 }
 
 /// The mask bits of zigzag places `first` to `last`.
@@ -1715,47 +1746,46 @@ fn decode_ac_first(
     block: Block,
     band: Band,
     ac: *const Huffman,
-    fast_ac: *const [fast_size]i16,
+    fast_ac: *const [fast_size]FastAc,
 ) Error!?u4 {
     assert(band.first >= 1);
     assert(band.last <= block_last);
-    var k: u32 = band.first;
+    var zigzag: u32 = band.first;
     // Each turn moves at least one coefficient on
-    while (k <= band.last) {
+    while (zigzag <= band.last) {
         if (reader.code_bits < code_length_max) grow_buffer(reader);
         const fast = fast_ac[peek_bits(reader, fast_bits)];
-        if (fast != 0) {
-            k += @intCast((fast >> 4) & 15);
-            const size: u8 = @intCast(fast & 15);
-            if (size > reader.code_bits) return error.BadJpeg;
-            drop_bits(reader, size);
-            block.put(@intCast(k), fast >> 8);
-            k += 1;
+        if (fast.bits != 0) {
+            zigzag += fast.run;
+            if (fast.bits > reader.code_bits) return error.BadJpeg;
+            drop_bits(reader, fast.bits);
+            block.put(@intCast(zigzag), fast.value);
+            zigzag += 1;
             continue;
         }
-        const run_size = try huffman_decode(reader, ac);
-        const magnitude_bits: u8 = run_size & 15;
-        const run: u4 = @intCast(run_size >> 4);
+        const run_magnitude: Nibbles = @bitCast(try huffman_decode(reader, ac));
+        const magnitude_bits: u8 = run_magnitude.low;
+        const run: u4 = run_magnitude.high;
         if (magnitude_bits == 0) {
             if (run < run_max) return run; // The end of the band
-            k += run_max + 1;
+            zigzag += run_max + 1;
         } else {
-            k += run;
-            block.put(@intCast(k), extend_receive(reader, magnitude_bits));
-            k += 1;
+            zigzag += run;
+            block.put(@intCast(zigzag), extend_receive(reader, magnitude_bits));
+            zigzag += 1;
         }
     }
     return null;
 }
 
 /// One correction bit for a coefficient already known not to be zero.
-fn refine(reader: *Reader, comptime Block: type, block: Block, k: u8, bit: i16) void {
+fn refine(reader: *Reader, comptime Block: type, block: Block, zigzag: u8, bit: i16) void {
     assert(bit > 0);
     assert(bit <= 1 << approximation_max);
-    assert(nonzero(block.mask.*, k));
+    assert(nonzero(block.mask.*, zigzag));
     if (!read_bit(reader)) return;
     // A coefficient not kept: the bit is read past, and it stays not zero
-    const coefficient = block.slot(k) orelse return;
+    const coefficient = block.slot(zigzag) orelse return;
     if (coefficient.* & bit != 0) return;
     if (coefficient.* > 0) {
         coefficient.* +%= bit;
@@ -1776,12 +1806,12 @@ fn decode_block_ac_refine(
     const reader = &decoder.reader;
     const band = decoder.scan.band;
     const bits = band_bits(band.first, band.last);
-    var k: u32 = band.first;
+    var zigzag: u32 = band.first;
     // Each turn moves at least one coefficient on, or ends the band
-    while (k <= band.last) {
-        const run_size = try huffman_decode(reader, ac);
-        const magnitude_bits = run_size & 15;
-        const run: u8 = run_size >> 4;
+    while (zigzag <= band.last) {
+        const run_magnitude: Nibbles = @bitCast(try huffman_decode(reader, ac));
+        const magnitude_bits = run_magnitude.low;
+        const run: u8 = run_magnitude.high;
         var value: i16 = 0;
         var to_end = false;
         if (magnitude_bits == 0) {
@@ -1796,15 +1826,15 @@ fn decode_block_ac_refine(
         }
         // Past `run` coefficients still zero, to the next zero one, which the value goes
         // in: those not zero on the way take a correction bit each
-        const ahead = bits & (@as(u64, std.math.maxInt(u64)) << @intCast(k));
+        const ahead = bits & (@as(u64, std.math.maxInt(u64)) << @intCast(zigzag));
         const place = if (to_end) null else zero_place(block.mask.*, ahead, run);
         const passed = if (place) |at| ahead & ((@as(u64, 1) << @intCast(at)) - 1) else ahead;
         refine_all(reader, Block, block, block.mask.* & passed, bit);
         const at = place orelse break;
         block.set(at, value);
-        k = @as(u32, at) + 1;
+        zigzag = @as(u32, at) + 1;
     }
-    assert(k >= band.first);
+    assert(zigzag >= band.first);
 }
 
 /// The place of the zero coefficient `skipped` zero ones on from the start of `ahead`,
@@ -1826,9 +1856,9 @@ fn refine_all(reader: *Reader, comptime Block: type, block: Block, places: u64, 
     var left = places;
     // Each turn refines one coefficient and clears its bit
     while (left != 0) {
-        const k: u8 = @ctz(left);
+        const zigzag: u8 = @ctz(left);
         left &= left - 1;
-        refine(reader, Block, block, k, bit);
+        refine(reader, Block, block, zigzag, bit);
     }
 }
 
@@ -1856,8 +1886,8 @@ fn transform_band(decoder: *Decoder, index: u8, mcu_y: u32) void {
     assert(component.coefficients.len > 0);
     const quantization = decoder.frame.components[index].quantization;
     const dequant = &decoder.tables.dequant[quantization];
-    const blocks_x = divide_up(component.width, 8);
-    const blocks_y = divide_up(component.height, 8);
+    const blocks_x = divide_up(component.width, block_side);
+    const blocks_y = divide_up(component.height, block_side);
     const vertical = decoder.frame.components[index].vertical;
     const first = mcu_y * vertical;
     for (first..@min(first + vertical, blocks_y)) |block_y| {
@@ -1881,7 +1911,9 @@ fn coefficients_of(scale: Scale, component: *const Component, at: u32) [block_le
             const side = scale.side();
             const per_block = @as(u32, side) * side;
             const kept = component.coefficients[at * per_block ..][0..per_block];
-            for (0..side) |row| @memcpy(block[row * 8 ..][0..side], kept[row * side ..][0..side]);
+            for (0..side) |row| {
+                @memcpy(block[row * block_side ..][0..side], kept[row * side ..][0..side]);
+            }
         },
     }
     return block;
@@ -1898,14 +1930,33 @@ fn finish_planes(decoder: *Decoder) Error!void {
     assert(decoder.rows_out == decoder.scaled.height);
 }
 
-// The inverse DCT: stb_image's integer one, from the IJG's jidctint.
+// The inverse DCT: the IJG's integer one (jidctint), as the decoder ported from wrote
+// it, its order of operations and its wrapping kept, so its samples are the same.
 
-/// A factor in 12-bit fixed point, rounded as stb_image did (toward zero, after adding
-/// a half, so negative ones come out a step smaller than the IJG's).
+/// The whole transform's factors are in fixed point with this many bits of fraction,
+/// and the values between its two passes keep this many more than a sample's.
+const idct_fraction_bits = 12;
+const idct_kept_bits = 2;
+/// What the columns' pass shifts its sums down by, keeping `idct_kept_bits`, and what
+/// the rows' pass shifts by: those kept, the fraction, and the two passes' scale, the
+/// DC coefficient's 8 (`dc_shift`).
+const idct_column_shift = idct_fraction_bits - idct_kept_bits;
+const idct_row_shift = idct_fraction_bits + idct_kept_bits + dc_shift;
+
+comptime {
+    // The jidctint's own: CONST_BITS 13 less the one the decoder ported from took out
+    // of its factors, and PASS1_BITS 2
+    assert(idct_column_shift == 10);
+    assert(idct_row_shift == 17);
+}
+
+/// A factor in fixed point (`idct_fraction_bits`), rounded toward zero after adding a
+/// half, so negative ones come out a step smaller than the IJG's, as the samples it
+/// was checked against were made.
 fn fixed(comptime x: f32) i32 {
     comptime assert(x > -4);
     comptime assert(x < 4);
-    return @intFromFloat(@as(f64, x * 4096) + 0.5);
+    return @intFromFloat(@as(f64, x * (1 << idct_fraction_bits)) + 0.5);
 }
 
 comptime {
@@ -1923,47 +1974,40 @@ comptime {
     assert(fixed(-0.390180644) == -1597);
 }
 
-/// One pass's results, in the IJG's names: the even part's sums (`x`) and the odd
-/// part's (`t`), which the outputs add and subtract in pairs.
-const Idct = struct { t0: i32, t1: i32, t2: i32, t3: i32, x0: i32, x1: i32, x2: i32, x3: i32 };
+/// One pass's sums for a line of 8: output `i` is `even[i] + odd[i]`, and output
+/// `7 - i` is `even[i] - odd[i]`, for `i` below 4.
+const Idct = struct { even: [4]i32, odd: [4]i32 };
 
-/// One 8-point inverse DCT, in stb_image's order of operations and its wrapping.
+/// One 8-point inverse DCT: the even part from inputs 0, 2, 4 and 6, the odd part from
+/// 1, 3, 5 and 7, each a rotation shared between pairs of outputs.
 inline fn idct_1d(input: [8]i32) Idct {
-    var p2 = input[2];
-    var p3 = input[6];
-    var p1 = (p2 +% p3) *% fixed(0.5411961);
-    var t2 = p1 +% p3 *% fixed(-1.847759065);
-    var t3 = p1 +% p2 *% fixed(0.765366865);
-    p2 = input[0];
-    p3 = input[4];
-    var t0 = (p2 +% p3) *% 4096;
-    var t1 = (p2 -% p3) *% 4096;
-    const x0 = t0 +% t3;
-    const x3 = t0 -% t3;
-    const x1 = t1 +% t2;
-    const x2 = t1 -% t2;
-    t0 = input[7];
-    t1 = input[5];
-    t2 = input[3];
-    t3 = input[1];
-    p3 = t0 +% t2;
-    var p4 = t1 +% t3;
-    p1 = t0 +% t3;
-    p2 = t1 +% t2;
-    const p5 = (p3 +% p4) *% fixed(1.175875602);
-    t0 = t0 *% fixed(0.298631336);
-    t1 = t1 *% fixed(2.053119869);
-    t2 = t2 *% fixed(3.072711026);
-    t3 = t3 *% fixed(1.501321110);
-    p1 = p5 +% p1 *% fixed(-0.899976223);
-    p2 = p5 +% p2 *% fixed(-2.562915447);
-    p3 = p3 *% fixed(-1.961570560);
-    p4 = p4 *% fixed(-0.390180644);
-    t3 +%= p1 +% p4;
-    t2 +%= p2 +% p3;
-    t1 +%= p2 +% p4;
-    t0 +%= p1 +% p3;
-    return .{ .t0 = t0, .t1 = t1, .t2 = t2, .t3 = t3, .x0 = x0, .x1 = x1, .x2 = x2, .x3 = x3 };
+    const one = 1 << idct_fraction_bits;
+    const rotation = (input[2] +% input[6]) *% fixed(0.5411961);
+    const even_inner = rotation +% input[6] *% fixed(-1.847759065);
+    const even_outer = rotation +% input[2] *% fixed(0.765366865);
+    const sum_04 = (input[0] +% input[4]) *% one;
+    const difference_04 = (input[0] -% input[4]) *% one;
+    const sum_73 = input[7] +% input[3];
+    const sum_51 = input[5] +% input[1];
+    const shared = (sum_73 +% sum_51) *% fixed(1.175875602);
+    const turned_71 = shared +% (input[7] +% input[1]) *% fixed(-0.899976223);
+    const turned_53 = shared +% (input[5] +% input[3]) *% fixed(-2.562915447);
+    const turned_73 = sum_73 *% fixed(-1.961570560);
+    const turned_51 = sum_51 *% fixed(-0.390180644);
+    return .{
+        .even = .{
+            sum_04 +% even_outer,
+            difference_04 +% even_inner,
+            difference_04 -% even_inner,
+            sum_04 -% even_outer,
+        },
+        .odd = .{
+            input[1] *% fixed(1.501321110) +% (turned_71 +% turned_51),
+            input[3] *% fixed(3.072711026) +% (turned_53 +% turned_73),
+            input[5] *% fixed(2.053119869) +% (turned_53 +% turned_51),
+            input[7] *% fixed(0.298631336) +% (turned_71 +% turned_73),
+        },
+    };
 }
 
 fn clamp_sample(x: i32) u8 {
@@ -1972,42 +2016,34 @@ fn clamp_sample(x: i32) u8 {
 
 /// Transforms a block of coefficients into 8 x 8 samples, rows `stride` apart.
 fn idct_block(target: []u8, stride: u32, block: *const [block_length]i16) void {
-    assert(stride >= 8);
-    assert(target.len >= 7 * stride + 8);
+    assert(stride >= block_side);
+    assert(target.len >= (block_side - 1) * stride + block_side);
     if (only_dc(block)) {
         // Every sample the same, as the passes make them: a flat block, common in a
         // picture's even parts, for a fraction of the work
         const sample = clamp_sample(rounded_shift(block[0], dc_shift) + level_shift);
-        for (0..8) |row| @memset(target[row * stride ..][0..8], sample);
+        for (0..block_side) |row| @memset(target[row * stride ..][0..block_side], sample);
         return;
     }
     idct_block_passes(target, stride, block);
 }
 
-/// `idct_block` by its two passes, stb_image's.
+/// `idct_block` by its two passes: the columns', then the rows'.
 fn idct_block_passes(target: []u8, stride: u32, block: *const [block_length]i16) void {
-    assert(stride >= 8);
-    assert(target.len >= 7 * stride + 8);
+    assert(stride >= block_side);
+    assert(target.len >= (block_side - 1) * stride + block_side);
     var values: [block_length]i32 = undefined;
-    for (0..8) |column| idct_column(block, &values, @intCast(column));
-    for (0..8) |row| {
-        const v = values[row * 8 ..][0..8];
-        var sums = idct_1d(v.*);
-        // Undoes the scaling (1 << 17 in all, rounded) and moves -128..127 to 0..255
-        const bias: i32 = 65536 + (128 << 17);
-        sums.x0 +%= bias;
-        sums.x1 +%= bias;
-        sums.x2 +%= bias;
-        sums.x3 +%= bias;
-        const out = target[row * stride ..][0..8];
-        out[0] = clamp_sample((sums.x0 +% sums.t3) >> 17);
-        out[7] = clamp_sample((sums.x0 -% sums.t3) >> 17);
-        out[1] = clamp_sample((sums.x1 +% sums.t2) >> 17);
-        out[6] = clamp_sample((sums.x1 -% sums.t2) >> 17);
-        out[2] = clamp_sample((sums.x2 +% sums.t1) >> 17);
-        out[5] = clamp_sample((sums.x2 -% sums.t1) >> 17);
-        out[3] = clamp_sample((sums.x3 +% sums.t0) >> 17);
-        out[4] = clamp_sample((sums.x3 -% sums.t0) >> 17);
+    for (0..block_side) |column| idct_column(block, &values, @intCast(column));
+    // Rounds to the nearest as it shifts, and moves -128..127 to 0..255
+    const bias: i32 = (1 << (idct_row_shift - 1)) + (level_shift << idct_row_shift);
+    for (0..block_side) |row| {
+        const sums = idct_1d(values[row * block_side ..][0..block_side].*);
+        const out = target[row * stride ..][0..block_side];
+        inline for (0..4) |i| {
+            const even = sums.even[i] +% bias;
+            out[i] = clamp_sample((even +% sums.odd[i]) >> idct_row_shift);
+            out[block_side - 1 - i] = clamp_sample((even -% sums.odd[i]) >> idct_row_shift);
+        }
     }
 }
 
@@ -2019,33 +2055,30 @@ fn only_dc(block: *const [block_length]i16) bool {
 }
 
 fn idct_column(block: *const [block_length]i16, values: *[block_length]i32, column: u8) void {
-    assert(column < 8);
+    assert(column < block_side);
     const from = block[column..];
-    var samples: [8]i32 = undefined;
-    for (&samples, 0..) |*value, row| value.* = from[row * 8];
+    var samples: [block_side]i32 = undefined;
+    for (&samples, 0..) |*value, row| value.* = from[row * block_side];
     var all_zero = true;
     for (samples[1..]) |value| {
         if (value != 0) all_zero = false;
     }
     if (all_zero) {
-        // Only the DC term: the whole column is that
-        for (0..8) |row| values[row * 8 + column] = samples[0] *% 4;
+        // Only the DC term: the whole column is that, with the bits kept for the rows
+        for (0..block_side) |row| {
+            values[row * block_side + column] = samples[0] *% (1 << idct_kept_bits);
+        }
         return;
     }
-    var sums = idct_1d(samples);
-    // Back down from 1 << 12, keeping two bits more than needed
-    sums.x0 +%= 512;
-    sums.x1 +%= 512;
-    sums.x2 +%= 512;
-    sums.x3 +%= 512;
-    values[0 + column] = (sums.x0 +% sums.t3) >> 10;
-    values[56 + column] = (sums.x0 -% sums.t3) >> 10;
-    values[8 + column] = (sums.x1 +% sums.t2) >> 10;
-    values[48 + column] = (sums.x1 -% sums.t2) >> 10;
-    values[16 + column] = (sums.x2 +% sums.t1) >> 10;
-    values[40 + column] = (sums.x2 -% sums.t1) >> 10;
-    values[24 + column] = (sums.x3 +% sums.t0) >> 10;
-    values[32 + column] = (sums.x3 -% sums.t0) >> 10;
+    const sums = idct_1d(samples);
+    // Back down from the fraction, rounded to the nearest, keeping `idct_kept_bits`
+    const half = 1 << (idct_column_shift - 1);
+    inline for (0..4) |i| {
+        const even = sums.even[i] +% half;
+        const last = block_side - 1 - i;
+        values[i * block_side + column] = (even +% sums.odd[i]) >> idct_column_shift;
+        values[last * block_side + column] = (even -% sums.odd[i]) >> idct_column_shift;
+    }
 }
 
 // The reduced inverse DCTs, for a picture decoded smaller: written from the transform's
@@ -2122,7 +2155,7 @@ fn idct_reduced(
         inline for (0..side) |i| {
             var sum: i32 = 0;
             inline for (0..side) |v| {
-                const coefficient: i32 = if (u == 0 and v == 0) 0 else block[v * 8 + u];
+                const coefficient: i32 = if (u == 0 and v == 0) 0 else block[v * block_side + u];
                 sum +%= coefficient *% factors[i][v];
             }
             columns[i][u] = rounded_shift(sum, reduced_fraction_bits - reduced_kept_bits);
@@ -2309,35 +2342,33 @@ fn resample_vertical(out: []u8, near: []const u8, far: []const u8, width: u32) [
     return out;
 }
 
+/// Each sample becomes two, each three parts it and one part its neighbour on that
+/// side. At the edges, the outer sample is the edge's own, and the inner one of the last
+/// pair weighs the sample before it three parts, as the decoder ported from did. A
+/// neighbour past the edge is the sample itself, so a row one sample wide needs nothing
+/// of its own: both its pairs are the sample.
 fn resample_horizontal(out: []u8, input: []const u8, width: u32) []const u8 {
     assert(input.len >= width);
     assert(out.len >= width * 2);
-    if (width == 1) {
-        out[0] = input[0];
-        out[1] = input[0];
-        return out;
-    }
+    const last = width - 1;
     out[0] = input[0];
-    out[1] = quarter(@as(u32, input[0]) * 3 + input[1] + 2);
-    for (1..width - 1) |i| {
+    out[1] = quarter(@as(u32, input[0]) * 3 + input[@min(1, last)] + 2);
+    for (1..@max(1, last)) |i| {
         const near = 3 * @as(u32, input[i]) + 2;
         out[i * 2] = quarter(near + input[i - 1]);
         out[i * 2 + 1] = quarter(near + input[i + 1]);
     }
-    const last = width - 1;
-    out[last * 2] = quarter(@as(u32, input[width - 2]) * 3 + input[width - 1] + 2);
-    out[last * 2 + 1] = input[width - 1];
+    out[last * 2] = quarter(@as(u32, input[last -| 1]) * 3 + input[last] + 2);
+    out[last * 2 + 1] = input[last];
     return out;
 }
 
+/// Each sample becomes two, mixed three to one with the row nearer, then three to one
+/// with its neighbour on that side; the edges' outer samples are mixed with the row
+/// nearer alone, which for a row one sample wide is both.
 fn resample_both(out: []u8, near: []const u8, far: []const u8, width: u32) []const u8 {
     assert(near.len >= width);
     assert(out.len >= width * 2);
-    if (width == 1) {
-        out[0] = quarter(3 * @as(u32, near[0]) + far[0] + 2);
-        out[1] = out[0];
-        return out;
-    }
     var after = 3 * @as(u32, near[0]) + far[0];
     out[0] = quarter(after + 2);
     for (1..width) |i| {
@@ -2536,7 +2567,7 @@ test "Huffman codes read through the lookahead and the word buffer are the slow 
 }
 
 /// A baseline block the slow way (F.2.2.1, F.2.2.2), as `decode_baseline_block` makes
-/// it: a run past the end held at the last coefficient, as stb_image held it.
+/// it: a run past the end held at the last coefficient, as `zigzag_place` holds it.
 fn test_block(
     bits: *TestBits,
     tables: [2]*const TestTable,
@@ -2551,21 +2582,21 @@ fn test_block(
     prediction.* += if (size_class == 0) 0 else bits.receive(size_class) orelse return null;
     if (!fits_i16(prediction.*, dequant[0])) return null;
     block[0] = @intCast(prediction.* * dequant[0]);
-    var k: u32 = 1;
+    var zigzag: u32 = 1;
     // Each turn moves at least one coefficient on
-    while (k < block_length) {
+    while (zigzag < block_length) {
         const run_size = bits.decode(tables[1]) orelse return null;
         const size: u8 = run_size & 15;
         if (size == 0) {
             if (run_size != 0xf0) break;
-            k += 16;
+            zigzag += 16;
             continue;
         }
-        k += run_size >> 4;
+        zigzag += run_size >> 4;
         const value = bits.receive(size) orelse return null;
-        const place = dezigzag[k];
+        const place = dezigzag[zigzag];
         block[place] = @truncate(value *% @as(i32, dequant[place]));
-        k += 1;
+        zigzag += 1;
     }
     return block;
 }
@@ -2825,7 +2856,92 @@ test "a file cut short in a scan the gray needs is turned down, and only there" 
     try std.testing.expectError(error.BadJpeg, test_decode_whole(data[0..y_middle]));
     const whole = try test_decode_whole(data);
     defer std.testing.allocator.free(whole.pixels);
-    const cut = try test_decode_whole(data[0..test_middle(data, scans[1])]);
+    const colour_middle = test_middle(data, scans[1]);
+    const cut = try test_decode_whole(data[0..colour_middle]);
     defer std.testing.allocator.free(cut.pixels);
     try std.testing.expectEqualSlices(u8, whole.pixels, cut.pixels);
+    // The same, cut short by the end marker rather than by the end of the file: the
+    // zeros read past a marker are made up as those past the end are
+    const alloc = std.testing.allocator;
+    const end_marker = [_]u8{ marker_prefix, @backingInt(Marker.end) };
+    const y_ended = try std.mem.concat(alloc, u8, &.{ data[0..y_middle], &end_marker });
+    defer alloc.free(y_ended);
+    try std.testing.expectError(error.BadJpeg, test_decode_whole(y_ended));
+    const colour_ended = try std.mem.concat(alloc, u8, &.{ data[0..colour_middle], &end_marker });
+    defer alloc.free(colour_ended);
+    const ended = try test_decode_whole(colour_ended);
+    defer alloc.free(ended.pixels);
+    try std.testing.expectEqualSlices(u8, whole.pixels, ended.pixels);
+}
+
+test "bytes between segments are passed over alike before the frame and after it" {
+    const alloc = std.testing.allocator;
+    const data = test_picture("sequential444.jpg");
+    const whole = try test_decode_whole(data);
+    defer alloc.free(whole.pixels);
+    // Junk, no 0xff in it, after the start marker and before the second scan
+    var segments = Segments.init(data).?;
+    var second_scan: u32 = 0;
+    var scans: u32 = 0;
+    for (0..data.len) |_| {
+        const marker_at = segments.at;
+        const marker = segments.next_marker() orelse break;
+        if (marker == .end) break;
+        _ = segments.read(marker).?;
+        if (marker != .scan) continue;
+        scans += 1;
+        if (scans == 2) second_scan = marker_at;
+        segments.at = coded_end(data, segments.at);
+    }
+    try std.testing.expect(second_scan > 0);
+    const junk = "junk";
+    const padded = try std.mem.concat(alloc, u8, &.{
+        data[0..2], junk,                data[2..second_scan],
+        junk,       data[second_scan..],
+    });
+    defer alloc.free(padded);
+    try std.testing.expectEqual(frame_size(data), frame_size(padded));
+    const read = try test_decode_whole(padded);
+    defer alloc.free(read.pixels);
+    try std.testing.expectEqualSlices(u8, whole.pixels, read.pixels);
+}
+
+test "a picture's size is read from its frame as decoding reads it, or not at all" {
+    const alloc = std.testing.allocator;
+    const data = test_picture("sequential444.jpg");
+    var segments = Segments.init(data).?;
+    const frame_body = for (0..data.len) |_| {
+        const marker = segments.next_marker().?;
+        const segment = segments.read(marker).?;
+        if (is_frame(marker)) break segment.body;
+    } else unreachable;
+    const at: u32 = @intCast(@intFromPtr(frame_body.ptr) - @intFromPtr(data.ptr));
+    const broken = try alloc.dupe(u8, data);
+    defer alloc.free(broken);
+    // The first component sampled 3 across: no whole divisor of the largest, 4
+    broken[at + frame_head_bytes + 1] = 0x31;
+    broken[at + frame_head_bytes + frame_component_bytes + 1] = 0x41;
+    try std.testing.expect(frame_size(data) != null);
+    try std.testing.expectEqual(@as(?scaler.Size, null), frame_size(broken));
+    var work = Workspace.init(alloc, 1 << 20);
+    defer work.reset();
+    var sink = scaler.Sink{ .size = frame_size(data).?, .out = alloc };
+    const decoding = decode_rows(work.allocator(), broken, &sink, .whole);
+    try std.testing.expectError(error.BadJpeg, decoding);
+}
+
+test "upsampling a row one sample wide makes every sample of it the sample" {
+    var out: [8]u8 = undefined;
+    const sample = [_]u8{ 200, 0 };
+    const other = [_]u8{ 40, 0 };
+    const across = resample_horizontal(&out, &sample, 1)[0..2];
+    try std.testing.expectEqualSlices(u8, &.{ 200, 200 }, across);
+    const mixed = quarter(3 * 200 + 40 + 2);
+    const both = resample_both(&out, &sample, &other, 1)[0..2];
+    try std.testing.expectEqualSlices(u8, &.{ mixed, mixed }, both);
+    // Two wide: each sample's outer neighbour is its own, its inner one the other's
+    const two = [_]u8{ 0, 100 };
+    const pair = resample_horizontal(&out, &two, 2)[0..4];
+    const inner = quarter(100 + 2);
+    try std.testing.expectEqualSlices(u8, &.{ 0, inner, inner, 100 }, pair);
 }

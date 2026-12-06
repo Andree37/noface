@@ -75,9 +75,14 @@ pub const Key = union(enum) {
 pub const Handler = struct {
     key: Key,
     revision: u8,
+    version: u8,
+    /// How strings, and streams that name no crypt filter of their own, are undone.
     strings: Method,
     streams: Method,
     encrypt_metadata: bool,
+    /// The `/Encrypt` dictionary, the document's: its crypt filters (`/CF`) by name,
+    /// which a stream's own `/Crypt` filter names.
+    dict: Dict,
 
     /// The handler for the `/Encrypt` dictionary `e`, the document's first ID `id`, opened
     /// with `password`, the owner's or the user's. `NeedsPassword` when it is neither.
@@ -101,9 +106,11 @@ pub const Handler = struct {
         var h: Handler = .{
             .key = key,
             .revision = @intCast(r),
+            .version = @intCast(v),
             .strings = strings,
             .streams = streams,
             .encrypt_metadata = encrypts_metadata(e),
+            .dict = e,
         };
         const found = if (r >= 5) h.open_aes_256(e, password) else h.open_md5(e, id, password);
         if (!try found) return error.NeedsPassword;
@@ -112,18 +119,29 @@ pub const Handler = struct {
         return h;
     }
 
-    /// `data`, of object `num` `gen`, undone into `alloc`; a string when `string`, else a
-    /// stream's data.
+    /// How a stream is undone: by the crypt filter its own `/Crypt` filter names
+    /// (`name`), `Identity` leaving it as it is, else as the document's streams are
+    /// (7.4.10, 7.6.5).
+    pub fn stream_method(h: *const Handler, name: ?[]const u8) Error!Method {
+        assert(h.key.fits(h.streams));
+        const named = name orelse return h.streams;
+        const m = try method_named(h.dict, h.version, named);
+        if (!h.key.fits(m)) return error.Malformed;
+        assert(h.key.fits(m));
+        return m;
+    }
+
+    /// `data`, of object `num` `gen`, undone into `alloc` by method `m`: `strings` for
+    /// a string, `stream_method`'s for a stream.
     pub fn decrypt(
         h: *const Handler,
         alloc: std.mem.Allocator,
         data: []const u8,
         num: u32,
         gen: u16,
-        string: bool,
+        m: Method,
     ) Error![]const u8 {
-        const m = if (string) h.strings else h.streams;
-        assert(h.key.fits(m)); // As `of` checked
+        assert(h.key.fits(m)); // As `of` and `stream_method` checked
         return switch (m) {
             .none => data,
             .rc4 => {
@@ -317,8 +335,20 @@ fn method(e: Dict, v: i64, which: []const u8) Error!Method {
     assert(which.len == 4); // StrF or StmF
     if (v < 4) return .rc4;
     const name = (e.get(which) orelse return .none).as_name() orelse return error.Malformed;
+    return method_named(e, v, name);
+}
+
+/// How the crypt filter `name` undoes what it's named for: RC4 below V4, else as its
+/// dictionary in `/CF` says; `Identity` leaves it as it is.
+fn method_named(e: Dict, v: i64, name: []const u8) Error!Method {
+    assert(v >= 0);
     if (std.mem.eql(u8, name, "Identity")) return .none;
-    const f = filter_named(e, which) orelse return error.Malformed;
+    if (v < 4) return .rc4;
+    const filters = e.get("CF") orelse return error.Malformed;
+    if (filters != .dict) return error.Malformed;
+    const named = filters.dict.get(name) orelse return error.Malformed;
+    if (named != .dict) return error.Malformed;
+    const f = named.dict;
     const cfm = (f.get("CFM") orelse return .none).as_name() orelse return error.Malformed;
     if (std.mem.eql(u8, cfm, "V2")) return .rc4;
     if (std.mem.eql(u8, cfm, "AESV2")) return .aes_128;

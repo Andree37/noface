@@ -262,13 +262,15 @@ pub const Document = struct {
     ) Error!Decoded {
         assert(size_max > 0);
         assert(doc.data.len <= lexer.file_size_max);
+        const chain = try doc.filter_chain(s.dict);
         var bytes: []const u8 = s.data;
         if (doc.crypt) |*h| {
             if (encrypted_stream(s.dict, h.encrypt_metadata)) {
-                bytes = try h.decrypt(alloc, bytes, s.num, s.gen, false);
+                const m = try h.stream_method(chain.crypt_filter);
+                bytes = try h.decrypt(alloc, bytes, s.num, s.gen, m);
             }
         }
-        return doc.unfiltered_in(alloc, s.dict, bytes, size_max);
+        return doc.unfiltered_by(alloc, chain, bytes, size_max);
     }
 
     /// `bytes` with the filters `dict` names undone, as `decoded` does after decrypting:
@@ -285,7 +287,20 @@ pub const Document = struct {
         size_max: u32,
     ) Error!Decoded {
         assert(size_max > 0);
-        const chain = try doc.filter_chain(dict);
+        return doc.unfiltered_by(alloc, try doc.filter_chain(dict), data, size_max);
+    }
+
+    /// `data` through each of `chain`'s filters in turn, up to a picture codec's, which
+    /// is left undone.
+    fn unfiltered_by(
+        doc: *Document,
+        alloc: std.mem.Allocator,
+        chain: Chain,
+        data: []const u8,
+        size_max: u32,
+    ) Error!Decoded {
+        assert(size_max > 0);
+        assert(chain.count <= chain_max);
         var bytes: []const u8 = data;
         for (chain.filters[0..chain.count], 0..) |f, i| {
             if (f.is_picture()) {
@@ -297,7 +312,8 @@ pub const Document = struct {
         return .{ .bytes = bytes, .undecoded = null, .params = .{} };
     }
 
-    /// The stream's `/Filter`, one name or an array, each with its `/DecodeParms`.
+    /// The stream's `/Filter`, one name or an array, each with its `/DecodeParms`, and
+    /// the crypt filter a `/Crypt` one names (`/Identity` when it names none).
     fn filter_chain(doc: *Document, d: Dict) Error!Chain {
         var chain: Chain = .{};
         assert(chain.count == 0);
@@ -318,6 +334,7 @@ pub const Document = struct {
                 else => null,
             };
             chain.params[i] = xref.params_of(one);
+            if (chain.filters[i] == .crypt) chain.crypt_filter = crypt_filter_of(one);
         }
         chain.count = @intCast(names.len);
         assert(chain.count <= chain_max);
@@ -492,7 +509,18 @@ const Chain = struct {
     filters: [chain_max]filters.Filter = undefined,
     params: [chain_max]filters.Params = undefined,
     count: u32 = 0,
+    /// The crypt filter a `/Crypt` filter names: the stream's own encryption.
+    crypt_filter: ?[]const u8 = null,
 };
+
+/// The crypt filter a `/Crypt` filter's parameters name, `/Identity` when they name
+/// none (7.4.10).
+fn crypt_filter_of(params: ?Object) []const u8 {
+    const p = params orelse return "Identity";
+    if (p != .dict) return "Identity";
+    const name = p.dict.get("Name") orelse return "Identity";
+    return name.as_name() orelse "Identity";
+}
 
 /// An object stream's unpacked bytes and where its objects start in them.
 const Unpacked = struct {
@@ -530,7 +558,7 @@ fn decrypt_strings(
         depth -= 1;
         const o = stack[depth];
         switch (o.*) {
-            .string => |s| o.* = .{ .string = try h.decrypt(alloc, s, num, gen, true) },
+            .string => |s| o.* = .{ .string = try h.decrypt(alloc, s, num, gen, h.strings) },
             .array => |a| for (@constCast(a)) |*item| {
                 if (!contains_string(item.*)) continue;
                 if (depth == stack.len) return error.Malformed;
@@ -803,6 +831,37 @@ test "a damaged file is scanned by its objects' heads alone" {
     try std.testing.expectEqual(2, doc.pages.len);
     // Inflating's window, the table and the pages' few objects: far less than the array
     try std.testing.expect(fixed.end_index - before < 256 << 10);
+}
+
+test "an encrypted document's stream that names the Identity crypt filter is read as it is" {
+    // Once every stream but the table's and the metadata was decrypted, whatever its own
+    // `/Crypt` filter said: this one's five bytes undone by AES came out as none
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const file = @embedFile("testdata/aes_128_owner.pdf");
+    // An update adding object 8, a stream of its own crypt filter, after the file
+    const table_at = std.mem.lastIndexOf(u8, file, "startxref\n").? + "startxref\n".len;
+    const previous = std.mem.trimEnd(u8, file[table_at..], "\n%EOF");
+    const trailer_at = std.mem.lastIndexOf(u8, file, "trailer").?;
+    const trailer_end = std.mem.lastIndexOf(u8, file, ">>").? + ">>".len;
+    const trailer = file[trailer_at..trailer_end];
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(alloc, file);
+    const stream_at = out.items.len;
+    try out.appendSlice(alloc, "8 0 obj\n<< /Length 5 /Filter /Crypt /DecodeParms " ++
+        "<< /Type /CryptFilterDecodeParms /Name /Identity >> >>\nstream\nhello\n" ++
+        "endstream\nendobj\n");
+    const update_at = out.items.len;
+    const with_prev = try std.mem.replaceOwned(u8, alloc, trailer, "/Size 8", "/Size 9 /Prev ");
+    try out.print(alloc, "xref\n8 1\n{d:0>10} 00000 n \n", .{stream_at});
+    const prev_at = std.mem.indexOf(u8, with_prev, "/Prev ").? + "/Prev ".len;
+    try out.print(alloc, "{s}{s}{s}\nstartxref\n{d}\n%%EOF\n", .{
+        with_prev[0..prev_at], previous, with_prev[prev_at..], update_at,
+    });
+    var doc = try Document.open(alloc, out.items, "");
+    const s = (try doc.stream(.{ .num = 8, .gen = 0 })).?;
+    try std.testing.expectEqualStrings("hello", (try doc.decoded(s, 64)).bytes);
 }
 
 test "an encrypted document opens with either password, or none when only the owner's is set" {

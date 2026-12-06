@@ -5,6 +5,7 @@
 //! a charger, a computer), and is one turn of the event loop's wait. How touches become
 //! actions is in gestures.zig, and the kernel's event format in sys/evdev.zig.
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
@@ -395,9 +396,12 @@ pub const Touch = struct {
     pub fn drop_stashed_touch(in: *Touch) void {
         const action = in.stashed orelse return;
         if (!action.by_finger()) return;
-        std.debug.print("input: {s} touched on the page turned from, dropped\n", .{
-            @tagName(action),
-        });
+        // Said on the device, never in a test, where it would read as a failure
+        if (!builtin.is_test) {
+            std.debug.print("input: {s} touched on the page turned from, dropped\n", .{
+                @tagName(action),
+            });
+        }
         in.stashed = null;
         in.invariants();
     }

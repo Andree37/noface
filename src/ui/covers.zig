@@ -30,23 +30,24 @@ const grid_cover_bytes: u32 = style.cover.width * style.cover.height;
 const hero_cover_bytes: u32 = style.cover.hero_width * style.cover.hero_height;
 
 // A cover set in type, for a book with no picture: its title from the top down, a short
-// rule under it, and the author along the bottom.
+// rule under it, and the author along the bottom, over the foot the library's badges take.
 const type_title_top = style.space.wider; // From the cover's top to the title's first baseline
 const type_title_step = style.line_step(style.text.sample); // The cover type's lines
 const type_rule_height = style.space.hair;
 const type_rule_width = style.space.wide;
 const type_inset = style.space.medium; // The title and author in from the cover's sides
 const type_edge = style.stroke; // Its outline
-const type_author_above = style.space.roomy; // From the cover's bottom up to the author's baseline
-/// How high the author's letters reach above their baseline, at most: the size of the
-/// caption font it's set in (setup.zig), which none of its letters outgrows.
+/// The band at the cover's foot the library draws its badges in, the author kept above
+/// it, so a badge is never drawn over the author (ui/library.zig `cover_foot`).
+const type_foot = library.cover_foot;
+const type_author_gap = style.space.hair; // Between the author's lowest letters and the foot
+/// How far the author's letters reach, from the lowest under their baseline to the
+/// highest over it: the size of the caption font it's set in (setup.zig), which a font
+/// is scaled to (gfx/font.zig `Font.init`).
 const type_author_reach = style.text.caption;
 const type_rule_gap = style.space.tiny; // At least this between the rule and the author's letters
-/// Where a cover set in type has its author: its baseline this far over the cover's
-/// bottom, its letters reaching `author_reach` over that. What's drawn over a cover's
-/// foot to hide it lies there (ui/library.zig `downloading_badge`).
-pub const author_above = type_author_above;
-pub const author_reach = type_author_reach;
+/// From the cover's bottom up to the top of its author's letters.
+const type_author_top = type_foot + type_author_gap + type_author_reach;
 
 comptime {
     // The page shown and both sides fit, with room to spare; what the pool takes is
@@ -59,7 +60,7 @@ comptime {
         const lines = type_title_lines(h);
         assert(lines >= 3);
         const rule_bottom = type_title_top + lines * type_title_step + type_rule_height;
-        assert(rule_bottom + type_rule_gap <= h - type_author_above - type_author_reach);
+        assert(rule_bottom + type_rule_gap <= h - type_author_top);
     }
     for ([_]u32{ style.cover.width, style.cover.hero_width }) |w| assert(w > 2 * type_inset);
 }
@@ -73,7 +74,8 @@ pub const Source = struct {
     author: []const u8,
 
     pub fn of(e: *const catalog.Entry) Source {
-        const source: Source = .{ .picture = e.thumbnail, .title = e.title, .author = e.author };
+        const picture = e.cover_picture();
+        const source: Source = .{ .picture = picture, .title = e.title, .author = e.author };
         if (source.picture) |p| assert(p.len > 0); // The index keeps none empty
         return source;
     }
@@ -281,14 +283,18 @@ fn set_in_type(fonts: Fonts, page: Page, source: Source) !void {
     assert(used <= lines);
     const rule_y = type_title_top + used * type_title_step;
     page.fill_rect(type_inset, rule_y, type_rule_width, type_rule_height, style.black);
-    const author_y: i32 = @intCast(h - type_author_above);
+    // Its lowest letters just over the foot: its highest, then, under `type_author_top`
+    const descent = fonts.caption.descent;
+    assert(descent >= 0);
+    assert(descent < type_author_reach);
+    const author_y: i32 = @as(i32, @intCast(h - type_foot - type_author_gap)) - descent;
     try draw.clipped(fonts.caption, page, left, author_y, source.author, avail);
 }
 
 /// The most lines a cover `h` tall set in type has room for its title in, above its
 /// rule and the author.
 fn type_title_lines(h: u32) u32 {
-    const below = type_rule_height + type_rule_gap + type_author_reach + type_author_above;
+    const below = type_rule_height + type_rule_gap + type_author_top;
     assert(h > type_title_top + below);
     const lines = (h - type_title_top - below) / type_title_step;
     assert(lines > 0);

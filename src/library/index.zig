@@ -76,6 +76,9 @@ pub const Record = extern struct {
     pub const words_known: u8 = 8;
     /// Copied onto the device rather than bought or sent (`catalog.Entry.sideloaded`).
     pub const sideloaded: u8 = 16;
+    /// Its cover isn't made yet (`catalog.Entry.cover_unmade`): clear in an index of an
+    /// older noface, which made every cover as it built.
+    pub const cover_unmade: u8 = 32;
 
     /// The book's own speed, or that it isn't learned yet.
     pub fn set_wpm(r: *Record, wpm: ?u32) void {
@@ -144,8 +147,8 @@ pub const file_head_bytes: u32 = @sizeOf(FileHead);
 /// again. 8: no book in the cloud without its store key (the device's catalog). 9: each
 /// book's own reading speed. 10: a PDF's cover, drawn from its first page. 11: a title
 /// written as a shared library names its files, its title alone. 12: an EPUB's cover
-/// saved at the library's size, so each EPUB is read again once and its cover, saved
-/// whole before, made again over it (library/builder.zig `cover_saved`).
+/// saved at the library's size, so each EPUB is read again once, and its cover, saved
+/// whole before, made again over it as the library first shows it (`Record.cover_unmade`).
 pub const header_magic = "NFLIB012".*;
 
 pub const Header = extern struct {
@@ -292,6 +295,9 @@ pub const Index = struct {
         if (r.text_offset + r.text_len > ix.text_file.len) return error.Damaged;
         var texts: [8][:0]const u8 = undefined;
         if (!split_blob(ix.blob(&r), &texts)) return error.Damaged;
+        // A cover to make is made where its picture is to be kept
+        const unmade = r.flags & Record.cover_unmade != 0;
+        if (unmade and texts[@backingInt(Field.thumbnail)].len == 0) return error.Damaged;
     }
 
     fn record_unchecked(ix: *const Index, id: u32) Record {
@@ -470,6 +476,7 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
             texts[@backingInt(Field.thumbnail)]
         else
             null,
+        .cover_unmade = r.flags & Record.cover_unmade != 0,
         .added = r.added,
         .availability = @fromBackingInt(@intCast(r.availability)),
         .key = texts[@backingInt(Field.key)],
@@ -587,7 +594,8 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
         .availability = @backingInt(e.availability),
         .flags = (if (e.finished) Record.finished else 0) |
             (if (e.origin == .walked) Record.walked else 0) |
-            (if (e.sideloaded) Record.sideloaded else 0),
+            (if (e.sideloaded) Record.sideloaded else 0) |
+            (if (e.cover_unmade) Record.cover_unmade else 0),
     };
     r.set_words_left(e.words_left);
     r.set_wpm(e.wpm);

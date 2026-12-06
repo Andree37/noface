@@ -74,7 +74,7 @@ pub const Places = struct {
     heartbeat: ?[*:0]const u8,
     /// The size covers are shown at, at most, in pixels: a PDF's first page is drawn at
     /// it as its cover. The screen's to say.
-    cover: struct { width: u32, height: u32 },
+    cover: CoverSize,
 };
 
 /// What an index built now would be built from: the device's list's and the series file's
@@ -567,7 +567,9 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     else |_|
         named;
     const cover = if (about.has_cover) cover_path else null;
-    const e = walked_entry(path, title, &about, cover, reading);
+    // Added when its file was put here: its change time, none before 1970
+    const added: u64 = @intCast(@max(facts.modified_s, 0));
+    const e = walked_entry(path, title, &about, cover, reading, added);
     // A cover that couldn't be saved (a full drive) is tried again by the next build
     b.add(&e, if (about.cover_unsaved) null else facts);
 }
@@ -577,9 +579,13 @@ const About = struct {
     title: []const u8,
     author: []const u8,
     series: ?catalog.Series,
-    has_cover: bool, // Its cover was saved beside its state once
+    /// Its cover is saved beside its state, or (`cover_unmade`) is to be.
+    has_cover: bool,
     /// The book has a cover, but saving it failed: none is shown for now.
     cover_unsaved: bool = false,
+    /// An EPUB's cover isn't saved at the library's size yet: made as it's first shown
+    /// (`make_cover`), so a build never decodes a picture of one.
+    cover_unmade: bool = false,
 };
 
 /// What a book noface found says of itself, read from the file by its format.
@@ -628,8 +634,9 @@ fn save_pdf_cover(b: *Build, data: []const u8, cover_path: [:0]const u8) bool {
     return false;
 }
 
-/// What an EPUB says of itself, read from the book, its cover saved the first time, or
-/// again over one not saved at the library's size.
+/// What an EPUB says of itself, read from the book without its cover's picture: a
+/// cover not yet saved at the library's size is made as the library first shows it
+/// (`make_cover`), so a build of thousands never decodes thousands of pictures.
 fn read_epub(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
     assert(path.len > 0);
     const data = file.map(path) catch |err| {
@@ -642,47 +649,56 @@ fn read_epub(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
         return null;
     };
     defer file.unmap(data);
-    const have_cover = cover_saved(cover_path, b.places.cover);
-    const about = read_about(b.scratch, data, !have_cover) orelse return null;
-    if (about.cover != null) assert(!have_cover); // Read only for a book without one
-    const saved: Saved = if (about.cover) |own| save_epub_cover(b, own, cover_path) else .none;
+    const about = read_about(b.scratch, data, false) orelse return null;
+    assert(about.cover == null); // Not read: made later, if it's a picture at all
     return .{
         .title = about.title,
         .author = about.author,
         .series = about.series,
-        // Whether one is there now: a cover whose write failed (a full drive) is none,
-        // or the one saved before, for now
-        .has_cover = file.exists(cover_path),
-        .cover_unsaved = saved == .not_written,
+        .has_cover = about.names_cover,
+        .cover_unmade = about.names_cover and !cover_saved(cover_path, b.places.cover),
     };
 }
 
-/// What became of a book's own cover picture: saved for the library, not a picture
-/// noface decodes (the book has a cover of type), or not written, to try again.
-const Saved = enum { none, saved, not_a_picture, not_written };
+/// What became of a book's own cover picture: saved for the library, none in the book,
+/// not a picture noface decodes (the book has a cover of type), or not made this time
+/// (the book or the drive couldn't be read or written), to try again.
+pub const Saved = enum { none, saved, not_a_picture, not_written };
 
-/// Saves the EPUB's cover `picture` at `cover_path` at the library's size (`of_picture`),
-/// over any saved before; what became of it. Its decoding let go of after.
-fn save_epub_cover(b: *Build, picture: []const u8, cover_path: [:0]const u8) Saved {
-    assert(picture.len > 0);
+/// Makes the library's cover of the EPUB at `book`: its picture saved at `cover_path` at
+/// `size` (`of_picture`), over any saved before, made in `scratch` and let go of after.
+/// For a book whose cover is made as it's first shown (`About.cover_unmade`).
+pub fn make_cover(
+    scratch: *memory.Budget,
+    book: [:0]const u8,
+    cover_path: [:0]const u8,
+    size: CoverSize,
+) Saved {
+    assert(book.len > 0);
     assert(cover_path.len > 0);
-    const at = b.scratch.mark();
-    defer b.scratch.rewind(at);
-    const size = b.places.cover;
-    const alloc = b.scratch.allocator();
-    const png = pdf_cover.of_picture(alloc, picture, size.width, size.height) orelse
+    const at = scratch.mark();
+    defer scratch.rewind(at);
+    const data = file.map(book) catch return .not_written;
+    defer file.unmap(data);
+    const about = read_about(scratch, data, true) orelse return .not_written;
+    const picture = about.cover orelse return .none;
+    assert(picture.len > 0);
+    const png = pdf_cover.of_picture(scratch.allocator(), picture, size.width, size.height) orelse
         return .not_a_picture;
     if (file.write_small(cover_path, png)) return .saved;
     log("library: a cover not saved\n", .{});
     return .not_written;
 }
 
+/// The size covers are saved at (`Places.cover`).
+pub const CoverSize = struct { width: u32, height: u32 };
+
 /// Whether the cover saved at `path` is the library's own: as large as fits `size`, in
-/// its shape, as `save_pdf_cover` and `save_epub_cover` make them. Any other is made
-/// again over it as its book is next read: an EPUB's picture saved as the book has it,
-/// by an older noface (`index.header_magic`'s version reads every book again once), or
-/// a cover made for another screen's size.
-fn cover_saved(path: [:0]const u8, size: @FieldType(Places, "cover")) bool {
+/// its shape, as `save_pdf_cover` and `make_cover` make them. Any other is made again
+/// over it: an EPUB's picture saved as the book has it, by an older noface
+/// (`index.header_magic`'s version reads every book again once), or a cover made for
+/// another screen's size.
+fn cover_saved(path: [:0]const u8, size: CoverSize) bool {
     assert(size.width > 0);
     assert(size.height > 0);
     const data = file.map(path) catch return false;
@@ -730,13 +746,14 @@ fn kept_reading(e: *catalog.Entry, last: Kept) void {
 /// device's own date then, to tell whose that was.
 const Kept = struct { progress: catalog.Progress, device_last: u64 };
 
-/// A found book's entry: its own title and series, else its file name's.
+/// A found book's entry: its own title and series, else its file name's, `added` then.
 fn walked_entry(
     path: [:0]const u8,
     title: []const u8,
     about: *const About,
     cover: ?[:0]const u8,
     reading: catalog.Progress,
+    added: u64,
 ) catalog.Entry {
     assert(path.len > 0);
     assert(reading.percent <= 100);
@@ -751,6 +768,8 @@ fn walked_entry(
         .words_left = reading.words_left,
         .wpm = reading.wpm,
         .thumbnail = cover,
+        .cover_unmade = about.cover_unmade,
+        .added = added,
         .kind = if (std.ascii.endsWithIgnoreCase(path, ".pdf")) "PDF" else "EPUB",
         .series = about.series orelse catalog.series_from_file_name(path),
         .origin = .walked,
@@ -809,6 +828,7 @@ const LastBuild = struct {
             .author = e.author,
             .series = e.series,
             .has_cover = e.thumbnail != null,
+            .cover_unmade = e.cover_unmade, // Made since, if it's been shown
         };
     }
 

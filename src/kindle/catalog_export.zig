@@ -34,13 +34,13 @@ const sqlite_places = [_][*:0]const u8{
 pub const time_max_ms = 60_000;
 
 /// One line per book: its file, title, author, progress, last opened, read state,
-/// cover, modified, whether it's on the Kindle (0), in the cloud (1) or downloading
-/// (2), its ids for the store, whether it was copied onto the Kindle (1) rather than
-/// bought or sent (0), and Amazon's latest place for it from any device, its position
-/// and when, in ms (both empty when there's none). src/kindle/catalog.zig reads it.
-/// Each copy the export could make of the stock library's record and of Amazon's
-/// places is attached first, in the same sqlite3; without one, its columns are filled
-/// as a book that has none.
+/// cover, when it was added (`added_date`), whether it's on the Kindle (0), in the
+/// cloud (1) or downloading (2), its ids for the store, whether it was copied onto the
+/// Kindle (1) rather than bought or sent (0), and Amazon's latest place for it from any
+/// device, its position and when, in ms (both empty when there's none).
+/// src/kindle/catalog.zig reads it. Each copy the export could make of the stock
+/// library's record and of Amazon's places is attached first, in the same sqlite3;
+/// without one, its columns are filled as a book that has none.
 pub fn query(comptime with: Attached) [:0]const u8 {
     const attach_assets = "attach '" ++ paths.assets_copy ++ "' as assets; ";
     const attach_notes = "attach '" ++ paths.annotations_copy ++ "' as notes; ";
@@ -83,12 +83,18 @@ const columns = "select " ++
     "coalesce(p_percentFinished, 0), coalesce(p_lastAccess, 0), " ++
     "coalesce(p_readState, 0), " ++
     one_line("coalesce(p_thumbnail, '')") ++ ", " ++
-    "coalesce(p_modificationTime, 0), " ++
+    added_date ++ ", " ++
     "case when p_isDownloading = 1 then 2 " ++
     "when coalesce(p_location, '') = '' then 1 else 0 end, " ++
     one_line("coalesce(p_cdeKey, '')") ++ ", " ++
     one_line("coalesce(p_cdeType, '')") ++ ", " ++
     one_line("coalesce(p_guid, '')");
+
+/// When a book was added: to the account, by the store's own date, which a book keeps in
+/// the cloud, coming down and here; else, for a book the account never had (one copied
+/// on), when the device first listed it. The device's date of change is set as a book
+/// downloads, and would move it to the top of the newest when the reader only asked for it.
+const added_date = "coalesce(p_purchaseDate, p_modificationTime, 0)";
 
 /// A text column with its tabs, line feeds and carriage returns made spaces: sqlite3
 /// writes values as they are, so a title with a tab would shift every column after it,
@@ -296,7 +302,38 @@ test "every query lists the fourteen columns the library reads, the last two in 
 }
 
 test "a title with a tab or a line break stays one line of fifteen columns" {
-    // Run by the sqlite3 there is, as on the Kindle: none on this computer, nothing to run
+    var out: [1024]u8 = undefined;
+    const rows = try test_export(&out, "insert into Entries (p_location, p_titles_0_nominal) " ++
+        "values ('/mnt/us/documents/a.kfx', 'One' || char(9) || 'Two' || char(10) || 'Three');");
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, rows, "\n")); // One book
+    try std.testing.expectEqual(@as(usize, 14), std.mem.count(u8, rows, "\t")); // Fifteen columns
+    try std.testing.expect(std.mem.indexOf(u8, rows, "One Two Three") != null);
+}
+
+test "a book is added when the account had it, not when it came down" {
+    var out: [1024]u8 = undefined;
+    // In the cloud, then coming down, which the device dates; and one copied on
+    const rows = try test_export(&out, "insert into Entries (p_location, " ++
+        "p_modificationTime, p_purchaseDate, p_isDownloading, p_isArchived, " ++
+        "p_isVisibleInHome, p_type) values " ++
+        "(null, null, 100, 0, 1, 1, 'Entry:Item'), " ++
+        "('/mnt/us/documents/b.kfx', 900, 100, 1, 0, 1, 'Entry:Item'), " ++
+        "('/mnt/us/documents/c.kfx', 50, null, 0, 0, 1, 'Entry:Item');");
+    const added_column = 7;
+    const expected = [_][]const u8{ "100", "100", "50" };
+    var lines = std.mem.splitScalar(u8, rows, '\n');
+    for (expected) |added| {
+        var fields = std.mem.splitScalar(u8, lines.next().?, '\t');
+        for (0..added_column) |_| _ = fields.next().?;
+        try std.testing.expectEqualStrings(added, fields.next().?);
+    }
+    try std.testing.expectEqual(null, lines.next());
+}
+
+/// The export's rows, without the last line break, from a catalog of Amazon's columns
+/// the library reads, its books made by `insert`: run by the sqlite3 there is, as on the
+/// Kindle, into `out`. None on this computer: nothing to run, and the test is skipped.
+fn test_export(out: []u8, comptime insert: []const u8) ![]const u8 {
     const sqlite = for (sqlite_places) |place| {
         if (file.exists(place)) break place;
     } else return error.SkipZigTest;
@@ -306,17 +343,13 @@ test "a title with a tab or a line break stays one line of fifteen columns" {
     defer _ = calls.unlink(db); // Ignored: only /tmp is left fuller
     const schema = "create table Entries (p_location, p_titles_0_nominal, j_credits, " ++
         "p_percentFinished, p_lastAccess, p_readState, p_thumbnail, p_modificationTime, " ++
-        "p_isDownloading, p_cdeKey, p_cdeType, p_guid, p_isArchived, p_isVisibleInHome, p_type);" ++
-        "insert into Entries (p_location, p_titles_0_nominal) values " ++
-        "('/mnt/us/documents/a.kfx', 'One' || char(9) || 'Two' || char(10) || 'Three');";
-    var out: [1024]u8 = undefined;
+        "p_purchaseDate, p_isDownloading, p_cdeKey, p_cdeType, p_guid, p_isArchived, " ++
+        "p_isVisibleInHome, p_type);" ++ insert;
     const made = [_:null]?[*:0]const u8{ sqlite, db, schema };
-    _ = process.run(&made, &out) orelse return error.CantMake;
+    _ = process.run(&made, out) orelse return error.CantMake;
     const sql = query(.{ .assets = false, .notes = false });
     const asked = [_:null]?[*:0]const u8{ sqlite, "-separator", "\t", db, sql };
-    const length = process.run(&asked, &out) orelse return error.CantQuery;
-    const rows = std.mem.trimEnd(u8, out[0..length], "\n");
-    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, rows, "\n")); // One book
-    try std.testing.expectEqual(@as(usize, 14), std.mem.count(u8, rows, "\t")); // Fifteen columns
-    try std.testing.expect(std.mem.indexOf(u8, rows, "One Two Three") != null);
+    const length = process.run(&asked, out) orelse return error.CantQuery;
+    assert(length <= out.len);
+    return std.mem.trimEnd(u8, out[0..length], "\n");
 }

@@ -259,7 +259,7 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
     assert(target.len == a.display.screen.pixels.len);
     assert(a.display.screen.stride >= a.display.screen.width);
     var thumbnail: ?[]const u8 = null;
-    if (e.thumbnail) |t| thumbnail = file.map(t) catch null;
+    if (e.cover_picture()) |t| thumbnail = file.map(t) catch null;
     defer if (thumbnail) |t| file.unmap(t);
     const width = a.display.screen.width;
     const height = a.display.screen.height;

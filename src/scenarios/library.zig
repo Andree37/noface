@@ -49,15 +49,27 @@ const cloud: World.Device = .{ .catalog = .{ .books = &.{.{
     .guid = "g",
 }} } };
 
-/// A device whose catalog lists a book coming down beside the one in the cloud.
+/// A device whose catalog lists a book coming down beside one in the cloud and two being
+/// read, the later the hero: in the grid a badge at each cover's foot, the percent read,
+/// the cloud and Downloading, each beside an author long enough to cross its cover.
 const coming: World.Device = .{
     .catalog = .{
         .books = &.{
-            cloud.catalog.books[0],
+            .{
+                .path = "",
+                .title = "Away Book",
+                .author = long_author,
+                .percent = 0,
+                .last = 0,
+                .availability = .cloud,
+                .key = "KEYAWAY",
+                .kind = "PDOC",
+                .guid = "g",
+            },
             .{
                 .path = "/mnt/us/documents/Coming Book.kfx", // Not there yet: still coming
                 .title = "Coming Book",
-                .author = "Some Author",
+                .author = long_author,
                 .percent = 0,
                 .last = 0,
                 .availability = .downloading,
@@ -65,9 +77,32 @@ const coming: World.Device = .{
                 .kind = "PDOC",
                 .guid = "h",
             },
+            .{
+                .path = "/mnt/us/documents/Started Book.kfx",
+                .title = "Started Book",
+                .author = long_author,
+                .percent = 30,
+                .last = 5,
+                .key = "KEYSTARTED",
+                .kind = "PDOC",
+                .guid = "i",
+            },
+            .{
+                .path = "/mnt/us/documents/Going Book.kfx",
+                .title = "Going Book",
+                .author = long_author,
+                .percent = 60,
+                .last = 9,
+                .key = "KEYGOING",
+                .kind = "PDOC",
+                .guid = "j",
+            },
         },
     },
 };
+
+/// An author's name wider than a cover, which a cover set in type cuts at its side.
+const long_author = "Someone With A Rather Long Name";
 
 /// The hero, a first page of the library full under it, a second full, and one over.
 const paged_books = names: {
@@ -109,7 +144,8 @@ pub const all = [_]Scenario{
                 };
                 const r = try play_on(shown, &.{
                     wait(2_000),
-                    tap_in(library_ui.book_rect(1, 0)), // The grid's second: coming down
+                    // The grid's third: after the book read, then by title, the cloud's
+                    tap_in(library_ui.book_rect(2, 0)),
                     wait(2_000),
                 });
                 try expect(r.looks_right, "a book coming down looks different");

@@ -17,6 +17,9 @@ pub const Info = struct {
     title: []const u8,
     author: []const u8,
     cover: ?[]const u8 = null,
+    /// It names an item as its cover, read (`cover`) or not: whether that's a picture
+    /// is found only as it's read.
+    names_cover: bool = false,
     series: ?catalog.Series = null,
 };
 
@@ -323,7 +326,15 @@ pub fn info(alloc: std.mem.Allocator, data: []const u8, with_cover: bool) !Info 
         .{ .name = try alloc.dupe(u8, p.series_name), .index = p.series_index }
     else
         null;
-    return .{ .title = p.title, .author = p.author, .cover = cover, .series = series };
+    const names_cover = cover_item(&p) != null;
+    if (cover != null) assert(names_cover); // Read from the item it names
+    return .{
+        .title = p.title,
+        .author = p.author,
+        .cover = cover,
+        .names_cover = names_cover,
+        .series = series,
+    };
 }
 
 /// The cover's bytes alone, as `info` reads them, made in `alloc` with what's read to
@@ -341,17 +352,23 @@ pub fn cover_of(alloc: std.mem.Allocator, data: []const u8) !?[]const u8 {
 /// metadata names. Null when there's none, or it won't read.
 fn info_cover(alloc: std.mem.Allocator, files: []const zip.Entry, p: *const Package) !?[]const u8 {
     assert(p.spine.len > 0);
+    const i = cover_item(p) orelse return null;
+    const path = try resolve(alloc, p.dir, i.href);
+    // A cover that won't read means no picture, not no book; one without the room is
+    // the caller's to retry without it
+    return read_file(alloc, files, path) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return null;
+    };
+}
+
+/// The item EPUB 3 marks as the cover image, or the one EPUB 2's metadata names.
+fn cover_item(p: *const Package) ?Package.Item {
+    assert(p.spine.len > 0);
     for (p.items) |i| {
         const marked = std.mem.indexOf(u8, i.properties, "cover-image") != null;
         const named = if (p.cover_id) |id| std.mem.eql(u8, i.id, id) else false;
-        if (!marked and !named) continue;
-        const path = try resolve(alloc, p.dir, i.href);
-        // A cover that won't read means no picture, not no book; one without the room
-        // is the caller's to retry without it
-        return read_file(alloc, files, path) catch |err| {
-            if (err == error.OutOfMemory) return err;
-            return null;
-        };
+        if (marked or named) return i;
     }
     return null;
 }

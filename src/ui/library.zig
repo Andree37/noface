@@ -33,13 +33,12 @@ const cell_step = style.cover.width + gutter;
 const row_height = style.cover.height + style.space.wide + cell_title_below;
 const cell_title_below = style.space.roomy; // From the bar under a cover to its title's baseline
 /// A grid cell's parts: the bar's gap under its cover and its drop and thickness, the
-/// title's line step, and the corner icons' middles in from the cover's corners.
+/// title's line step, and the tick's middle in from the cover's corner.
 const cell = struct {
     const bar_gap = style.space.tiny;
     const bar_drop = style.stroke;
     const bar_thick = style.space.tiny;
     const title_step = style.space.roomy;
-    const cloud_inset = style.space.small + style.space.medium;
     const tick_inset = style.space.roomy;
 };
 pub const status_height = style.status_height;
@@ -415,22 +414,19 @@ fn progress_bar(page: Page, x: u32, y: u32, w: u32, percent: u32, thick: f32) vo
     page.pill(left + r, left + @max(filled - r, r), cy, r, style.black);
 }
 
-/// "32%" in a small white pill over a cover's bottom left corner.
+/// "32%" in a small white pill in the foot of the cover whose bottom is at `y`, at its
+/// left corner.
 fn percent_badge(font: *Font, page: Page, x: u32, y: u32, percent: u32) !void {
     assert(x >= margin);
     assert(y >= plain_grid_top + style.cover.height);
     var label: [8]u8 = undefined;
     const s = std.fmt.bufPrint(&label, "{d}%", .{@min(percent, whole_percent)}) catch return;
-    const r: f32 = badge.radius;
-    const cy: f32 = @as(f32, @floatFromInt(y)) - badge.inset - r;
-    try draw_badge(font, page, x, cy, s);
+    try draw_badge(font, page, x, foot_middle(y), s);
 }
 
 /// "Downloading" in a white pill across the foot of the cover whose bottom is at `y`, as
 /// the corner badges are drawn: the catalog says a book is coming, not how much of it
-/// has. On the line a cover set in type has its author, which it hides whole, as most
-/// books in the cloud have no picture. In black and white, as the panel shows cleanly
-/// without a flash.
+/// has. In black and white, as the panel shows cleanly without a flash.
 fn downloading_badge(font: *Font, page: Page, x: u32, y: u32) !void {
     assert(x >= margin);
     assert(y >= plain_grid_top + style.cover.height);
@@ -440,12 +436,29 @@ fn downloading_badge(font: *Font, page: Page, x: u32, y: u32) !void {
     const right: f32 = @floatFromInt(x + style.cover.width - badge.inset);
     const w = try font.measure(label);
     assert(w + 2 * badge.label_pad <= right - left); // Inside its cover, clear of both sides
-    const author_baseline: i32 = @intCast(y - covers.author_above);
-    const middle = author_baseline - @divTrunc(font.cap_height, 2);
-    const cy: f32 = @floatFromInt(middle);
+    const cy = foot_middle(y);
     page.pill(left + r, right - r, cy, r, style.black);
     page.pill(left + r, right - r, cy, r - style.stroke, style.white);
-    try font.draw(page, (left + right - w) / 2, font.centred_on(middle), label);
+    try font.draw(page, (left + right - w) / 2, font.centred_on(@intFromFloat(cy)), label);
+}
+
+/// The cloud on the cover whose bottom is at `y`, for a book not on the device: in its
+/// foot, at its right corner, as tall as the pills.
+fn cloud_badge(page: Page, x: u32, y: u32) void {
+    assert(x >= margin);
+    assert(y >= plain_grid_top + style.cover.height);
+    const height: f32 = 2 * badge.radius;
+    const right: f32 = @floatFromInt(x + style.cover.width - badge.inset);
+    const middle = right - icons.cloud_width(height) / 2;
+    assert(middle > @as(f32, @floatFromInt(x + style.cover.width / 2))); // Its right half
+    icons.cloud(page, middle, foot_middle(y), height);
+}
+
+/// The middle of the foot of the cover whose bottom is at `y`: the row its badges there
+/// are centred on, a pill's radius over its inset.
+fn foot_middle(y: u32) f32 {
+    assert(y > cover_foot);
+    return @floatFromInt(y - badge.inset - badge.radius);
 }
 
 /// A corner badge's pill: its radius, in from its cover's corner, and its label's room
@@ -454,14 +467,18 @@ const badge = struct {
     const radius = style.space.snug;
     const inset = style.space.small;
     const label_pad = style.space.small;
-
-    comptime {
-        // A pill as tall as a cover's author's letters reach, so one over them hides them
-        assert(2 * radius - 2 * style.stroke >= covers.author_reach);
-        // On the cover: its foot inside the cover's bottom
-        assert(covers.author_above >= radius);
-    }
 };
+
+/// The band at a cover's foot its badges are drawn in (the percent read, Downloading,
+/// the cloud), each as tall as a pill, over the band's inset: a cover set in
+/// type keeps its author above it (ui/covers.zig), so none is ever drawn over it.
+pub const cover_foot = badge.inset + 2 * badge.radius;
+
+comptime {
+    // A band at the cover's foot, under its middle, with room for a cloud and a pill
+    assert(2 * cover_foot < style.cover.height);
+    assert(4 * (badge.inset + badge.radius) < style.cover.width);
+}
 
 /// `s` in a small white pill, its middle at `cy`, in from the cover's left at `x`.
 fn draw_badge(font: *Font, page: Page, x: u32, cy: f32, s: []const u8) !void {
@@ -682,9 +699,7 @@ fn draw_cell(
             // Where the cloud was: the book is coming, and taps on it say so
             try downloading_badge(fonts.caption, page, x, y + style.cover.height);
         } else {
-            const cloud_x: f32 = @floatFromInt(x + style.cover.width - cell.cloud_inset);
-            const cloud_y: f32 = @floatFromInt(y + style.cover.height - cell.cloud_inset);
-            icons.cloud(page, cloud_x, cloud_y);
+            cloud_badge(page, x, y + style.cover.height);
         }
         const step = cell.title_step;
         _ = try draw.wrapped(fonts.caption, page, left, title_y, step, e.title, title_width, 1);

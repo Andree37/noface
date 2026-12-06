@@ -3,6 +3,7 @@
 //! is sent, and which waveform does it, is the panel driver's (`P`, a module in
 //! src/panels/ conforming to platform/contracts.zig `Panel`); src/platform.zig picks it.
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const check = @import("../base/check.zig");
 const fb = @import("fb.zig");
@@ -209,7 +210,10 @@ fn collect_done(comptime P: type, comptime S: type, s: *S, fd: i32) void {
     assert(s.next_marker > P.marker_first + 1); // One sent before the one being sent
     if (!s.collecting) return;
     s.collecting = P.collect(fd) > 0;
-    if (!s.collecting) std.debug.print("screen: the driver keeps no updates done\n", .{});
+    // Said on the device, never in a test, where it would read as a failure
+    if (!s.collecting and !builtin.is_test) {
+        std.debug.print("screen: the driver keeps no updates done\n", .{});
+    }
 }
 
 fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError!void {

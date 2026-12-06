@@ -266,10 +266,12 @@ fn neighbours(page_index: u32, toward: i32) [2]?u32 {
 
 /// The most steps making the pages either side of one shown ready takes (`prepare_near`):
 /// for each, a step a cover (the first page's hero's too) and one to draw it, and the
-/// one that finds nothing left. Covers given back meanwhile can ask more: those pages
-/// are then drawn as they're turned to, so the work for one page shown is bounded
-/// however the pool fares.
-const near_steps_max = 2 * (library.page_books_max + hero_covers + 1) + 1;
+/// one that finds nothing left; before them, a step for each cover of the page shown
+/// and of both those whose picture is still to be saved (`books.Library.make_cover`).
+/// Covers given back meanwhile can ask more: those pages are then drawn as they're
+/// turned to, so the work for one page shown is bounded however the pool fares.
+const near_steps_max = 2 * (library.page_books_max + hero_covers + 1) + 1 + saving_steps_max;
+const saving_steps_max = 3 * (library.page_books_max + hero_covers);
 /// A page's hero covers: the first page's one, the book to continue.
 const hero_covers = 1;
 
@@ -403,6 +405,9 @@ const Browser = struct {
     /// its refresh having finished first, or a tick asking them looked at again: one a
     /// tick, at once, until they're ready or the steps run out.
     near_steps: u32 = 0,
+    /// A cover of the page shown was saved since it was drawn, in type where its picture
+    /// now is: the page is drawn again, without a flash, once all of its are saved.
+    shown_covers_saved: bool = false,
     /// Set for a download started here, or a sync asked for in the panel: the library is
     /// looked at again every few seconds until then, and once more as it runs out.
     /// Catalog flags can stay stuck, so they never drive this.
@@ -486,7 +491,8 @@ const Browser = struct {
     pub fn setting(b: *const Browser) input_modes.Scope {
         const now = now_us();
         var tick_us: u64 = idle_tick_us;
-        if (b.list_stale or b.status_stale or b.leaving != null or b.near_steps > 0) {
+        const busy = b.near_steps > 0 or b.shown_covers_saved;
+        if (b.list_stale or b.status_stale or b.leaving != null or busy) {
             tick_us = screen.after_shown_us;
         } else if (b.watching(now)) {
             tick_us = download_poll_us;
@@ -730,6 +736,7 @@ const Browser = struct {
         assert(b.index < library.page_count(b.lib.count()));
         const books_shown = b.books_of(b.lib.page(b.index));
         const view = b.view_of(b.index);
+        b.shown_covers_saved = false; // Drawn with every cover saved till now
         const want = library.drawn_as(&a.regions.covers, books_shown, view, &a.quick);
         if (b.pages.take(b.index, &want)) |i| {
             b.pages.shown = i;
@@ -767,6 +774,11 @@ const Browser = struct {
         assert(b.notice.len == 0); // Said on the page shown alone: never on those ahead
         if (b.near_steps == 0) return false;
         b.near_steps -= 1;
+        // The page shown's covers first: it's drawn again once they're saved (`on_tick`)
+        if (b.lib.make_cover(b.index)) {
+            b.shown_covers_saved = true;
+            return true;
+        }
         const pages = library.page_count(b.lib.count());
         for (neighbours(b.index, b.toward)) |near| {
             const page = near orelse continue;
@@ -1244,6 +1256,9 @@ const Browser = struct {
             try b.refresh_status(.strip); // Only its strip, if it moved on
             return .nothing;
         }
+        // Every cover of the page shown saved since it was drawn: the page alone drawn
+        // again, without a flash, their pictures where their titles were set in type
+        if (b.shown_covers_saved and !b.lib.covers_unmade(b.index)) return .page;
         if (b.near_steps > 0) {
             // One step a tick, so a touch coming meanwhile waits for one at most
             _ = b.prepare_near();

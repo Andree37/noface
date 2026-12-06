@@ -96,6 +96,10 @@ pub const Entry = struct {
     device_percent: u32 = 0,
     device_last: u64 = 0,
     thumbnail: ?[:0]const u8 = null, // Its cover's picture, if it has one
+    /// Its cover's picture is in the book, not yet saved at `thumbnail` at the library's
+    /// size: made as the library first shows it (screens/books.zig `make_cover`), its
+    /// title set in type till then, never an older picture saved there.
+    cover_unmade: bool = false,
     added: u64 = 0,
     availability: Availability = .local,
     key: []const u8 = "",
@@ -126,6 +130,12 @@ pub const Entry = struct {
     /// gives a new book, or read in noface. Only then is its last-opened date a reading.
     pub fn was_opened(e: Entry) bool {
         return e.seconds_read > 0 or e.percent > untouched_percent;
+    }
+
+    /// Its cover's picture as saved for the library, once it's made: none before.
+    pub fn cover_picture(e: Entry) ?[:0]const u8 {
+        if (e.cover_unmade) assert(e.thumbnail != null); // Made where it's to be kept
+        return if (e.cover_unmade) null else e.thumbnail;
     }
 
     /// When it was last read: its last-opened date once it was opened, else none (0).
@@ -1004,16 +1014,33 @@ test "with nothing in progress the hero is the latest opened, never one just dow
 }
 
 test "a book sorts in the same place in the cloud, coming down and here, until it's read" {
-    const read = Entry{ .path = "/r", .title = "Alpha", .author = "", .percent = 40, .last = 5 };
+    // Added in the order they're listed, newest first: its date the account's, which
+    // the device keeps as the book comes down (kindle/catalog_export.zig `added_date`)
+    const read = Entry{
+        .path = "/r",
+        .title = "Alpha",
+        .author = "",
+        .percent = 40,
+        .last = 5,
+        .added = 30,
+    };
     const before_download = Entry{
         .path = "",
         .title = "Middle",
         .author = "",
         .percent = 0,
         .last = 3,
+        .added = 20,
         .availability = .cloud,
     };
-    const unread = Entry{ .path = "/u", .title = "Zulu", .author = "", .percent = 0, .last = 1 };
+    const unread = Entry{
+        .path = "/u",
+        .title = "Zulu",
+        .author = "",
+        .percent = 0,
+        .last = 1,
+        .added = 10,
+    };
     // Coming down, then here: the device dates it each time, which isn't reading
     var coming = before_download;
     coming.availability = .downloading;
@@ -1021,7 +1048,7 @@ test "a book sorts in the same place in the cloud, coming down and here, until i
     coming.last = 9;
     var here = coming;
     here.availability = .local;
-    for ([_]Order{ .recent, .progress, .title, .author, .series }) |order| {
+    for ([_]Order{ .recent, .progress, .title, .author, .added, .series }) |order| {
         for ([_]Entry{ before_download, coming, here }) |asked| {
             var rows = [_]Entry{ unread, asked, read };
             sort(&rows, order);

@@ -513,18 +513,56 @@ pub fn bolt(page: Page, cx: f32, cy: f32, size: f32) void {
     p.poly(shape.len, shape);
 }
 
-/// Badge for a book that isn't on the device.
-pub fn cloud(page: Page, cx: f32, cy: f32) void {
+/// Badge for a book that isn't on the device: a black cloud in a white rim, which keeps
+/// it clear of the cover under it, `height` pixels tall with its rim, its middle at
+/// (`cx`, `cy`): the height of the badges beside it on a cover (ui/library.zig), whose
+/// foot it shares. Drawn whole, with no disc round it, so it reads as a cloud however
+/// small that is.
+pub fn cloud(page: Page, cx: f32, cy: f32, height: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
-    const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    // Ringed as the tick's badge is, a little larger for the cloud cut out of it
-    p.disc(0, 0, cloud_badge_radius + badge_ring, style.white);
-    p.disc(0, 0, cloud_badge_radius, style.black);
-    p.disc(-11, 3, 9, style.white);
-    p.disc(11, 3, 9, style.white);
-    p.disc(1, -4, 12, style.white);
-    p.rect(-11, 3, 22, 9, style.white);
+    assert(height > 0);
+    const scale = height / cloud_shape.height;
+    // The shape's own middle, a little over the pen's
+    const p = Pen{ .page = page, .cx = cx, .cy = cy - cloud_shape.middle * scale, .scale = scale };
+    // Its rim: the cloud grown by it in white, then the cloud in black over that
+    for ([_]f32{ badge_ring, 0 }, [_]u8{ style.white, style.black }) |grown, value| {
+        p.disc(-cloud_shape.lobe_x, cloud_shape.lobe_y, cloud_shape.lobe + grown, value);
+        p.disc(cloud_shape.lobe_x, cloud_shape.lobe_y, cloud_shape.lobe + grown, value);
+        p.disc(cloud_shape.top_x, cloud_shape.top_y, cloud_shape.top + grown, value);
+        const base_width = 2 * (cloud_shape.lobe_x + grown);
+        const base_height = cloud_shape.lobe + grown;
+        p.rect(-cloud_shape.lobe_x - grown, cloud_shape.lobe_y, base_width, base_height, value);
+    }
+}
+
+/// The cloud badge's shape, in units round the pen: a lobe either side, a larger one on
+/// top a little right of the middle, and a flat base under the side lobes' middles.
+const cloud_shape = struct {
+    const lobe = 9;
+    const lobe_x = 11;
+    const lobe_y = 3;
+    const top = 12;
+    const top_x = 1;
+    const top_y = -4;
+    /// Its height and middle with its rim: from the top lobe's rim to the base's.
+    const rim_top = top_y - top - badge_ring;
+    const rim_bottom = lobe_y + lobe + badge_ring;
+    const height: f32 = rim_bottom - rim_top;
+    const middle: f32 = (rim_top + rim_bottom) / 2.0;
+    /// Its width with its rim, for a height of one: what lays it out beside the pills.
+    pub const width_per_height: f32 = 2 * (lobe_x + lobe + badge_ring) / height;
+
+    comptime {
+        assert(top_y - top < lobe_y - lobe); // The top lobe the highest
+        assert(top_x + top < lobe_x + lobe); // Inside the side lobes' reach
+    }
+};
+
+/// The cloud badge's width, rim and all, when it's `height` tall.
+pub fn cloud_width(height: f32) f32 {
+    assert(height > 0);
+    return height * cloud_shape.width_per_height;
 }
 
 /// Highlight: a marker pen at a slant over the gray stroke it leaves.
@@ -628,14 +666,9 @@ pub fn sort_arrows(page: Page, cx: f32, cy: f32) void {
 }
 
 /// A badge's disc over a cover, and the white ring round it that keeps it clear of
-/// whatever the cover has there.
+/// whatever the cover has there (the cloud's rim too).
 const badge_radius = 22;
 const badge_ring = stroke.fine;
-const cloud_badge_radius = 27;
-
-comptime {
-    assert(cloud_badge_radius > badge_radius);
-}
 
 /// The tick badge on a finished book's cover, or a theme in use.
 pub fn check(page: Page, cx: f32, cy: f32) void {

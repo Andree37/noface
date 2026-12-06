@@ -15,7 +15,10 @@ const Sha512 = std.crypto.hash.sha2.Sha512;
 const Aes128 = std.crypto.core.aes.Aes128;
 const Aes256 = std.crypto.core.aes.Aes256;
 
-pub const Error = error{ Malformed, Unsupported, NeedsPassword, OutOfMemory };
+pub const Error = error{ Malformed, Unsupported, OutOfMemory };
+/// Opening a handler can fail as anything else can, or for a password that opens neither
+/// lock.
+pub const OpenError = Error || error{NeedsPassword};
 
 /// The 32 bytes a password is padded with (7.6.4.3.2, step a).
 const padding = [32]u8{
@@ -78,7 +81,7 @@ pub const Handler = struct {
 
     /// The handler for the `/Encrypt` dictionary `e`, the document's first ID `id`, opened
     /// with `password`, the owner's or the user's. `NeedsPassword` when it is neither.
-    pub fn of(e: Dict, id: []const u8, password: []const u8) Error!Handler {
+    pub fn of(e: Dict, id: []const u8, password: []const u8) OpenError!Handler {
         const filter = e.get("Filter") orelse return error.Malformed;
         if (!std.mem.eql(u8, filter.as_name() orelse "", "Standard")) return error.Unsupported;
         const v = int(e, "V") orelse 0;

@@ -16,6 +16,19 @@ const Dict = object.Dict;
 const Ref = object.Ref;
 
 pub const Error = xref.Error || crypt.Error;
+/// Opening a document can fail as reading it can, or for a password that opens neither
+/// of its locks.
+pub const OpenError = Error || crypt.OpenError;
+
+/// A part of a page that can't be read is passed over, the rest still read, as other
+/// readers do: unless memory ran out, which isn't the part's, and goes up to whoever gave
+/// the memory.
+pub fn pass_over(err: Error) error{OutOfMemory}!void {
+    return switch (err) {
+        error.Malformed, error.Unsupported, error.TooLarge => {},
+        error.OutOfMemory => error.OutOfMemory,
+    };
+}
 
 /// Page trees nested deeper than this are malformed: real ones are a few levels.
 const tree_depth_max = 64;
@@ -87,7 +100,11 @@ pub const Document = struct {
 
     /// Opens the PDF in `data`: its table read, an encrypted one opened with `password`
     /// (`NeedsPassword` when that opens neither of its locks), and its pages listed.
-    pub fn open(alloc: std.mem.Allocator, data: []const u8, password: []const u8) Error!Document {
+    pub fn open(
+        alloc: std.mem.Allocator,
+        data: []const u8,
+        password: []const u8,
+    ) OpenError!Document {
         if (data.len > lexer.file_size_max) return error.Malformed;
         if (!sniff(data)) return error.Malformed;
         const window = try alloc.create(filters.Window);
@@ -110,7 +127,7 @@ pub const Document = struct {
     }
 
     /// The handler for the `/Encrypt` entry `e`, read before any string is undone.
-    fn unlock(doc: *Document, e: Object, password: []const u8) Error!void {
+    fn unlock(doc: *Document, e: Object, password: []const u8) OpenError!void {
         assert(doc.crypt == null);
         if (e == .ref) doc.encrypt_num = e.ref.num;
         const dict = try doc.dict_of(e) orelse return error.Malformed;

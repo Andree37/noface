@@ -50,7 +50,7 @@ pub const Reader = struct {
                 return op;
             }
             r.l = saved;
-            const value = object.parse(alloc, &r.l) catch return null;
+            const value = object.parse(alloc, &r.l) catch |err| return damaged(err);
             if (count == operands_max) return null; // Too many to belong to one operator
             r.operands[count] = value;
             count += 1;
@@ -71,8 +71,8 @@ pub const Reader = struct {
             if (token == .keyword and std.mem.eql(u8, token.keyword, "ID")) break;
             if (token != .name) return null;
             r.l = saved;
-            const key = try object.parse(alloc, &r.l);
-            const v = object.parse(alloc, &r.l) catch return null;
+            const key = object.parse(alloc, &r.l) catch |err| return damaged(err);
+            const v = object.parse(alloc, &r.l) catch |err| return damaged(err);
             try items.append(alloc, .{ .key = key.name, .value = v });
         } else return null;
         const begin = r.l.at + 1; // One white space after ID
@@ -88,6 +88,15 @@ pub const Reader = struct {
         };
     }
 };
+
+/// The end of a stream that can't be read on, as a damaged one ends where it breaks:
+/// unless memory ran out, which isn't the stream's.
+fn damaged(err: object.Error) error{OutOfMemory}!?Op {
+    return switch (err) {
+        error.Malformed => null,
+        error.OutOfMemory => error.OutOfMemory,
+    };
+}
 
 /// Where an inline picture's bytes starting at `begin` end: at an `EI` with white space
 /// before it and white space or the stream's end after it.
@@ -133,6 +142,15 @@ test "operators come with their operands, an inline picture with its bytes" {
     try std.testing.expect(try r.next(alloc) == null);
 }
 
+test "memory running out reading an operand goes up, not taken for the stream's end" {
+    // Once, any error reading an operand ended the stream, so a page cut short by
+    // memory read as a page that ends there
+    var buffer: [16]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    var r = Reader.init("[1 2 3 4 5 6 7 8] TJ");
+    try std.testing.expectError(error.OutOfMemory, r.next(fixed.allocator()));
+}
+
 test "a damaged stream ends where it breaks, never a crash" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -140,6 +158,11 @@ test "a damaged stream ends where it breaks, never a crash" {
     var r = Reader.init("BT (unclosed Tj");
     try std.testing.expectEqualStrings("BT", (try r.next(alloc)).?.name);
     try std.testing.expect(try r.next(alloc) == null);
+    // An inline picture's key that can't be read ends the stream there: once, it was
+    // taken as an error that left the page unread
+    var bad_key = Reader.init("q BI /W#zz 1 ID \x00 EI Q");
+    try std.testing.expectEqualStrings("q", (try bad_key.next(alloc)).?.name);
+    try std.testing.expect(try bad_key.next(alloc) == null);
     var prng = std.Random.DefaultPrng.init(0x636f6e);
     var bytes: [200]u8 = undefined;
     const alphabet = "q Q cm BT ET Tj TJ [ ] ( ) < > / 1 2 . BI ID EI";

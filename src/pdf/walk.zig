@@ -96,7 +96,10 @@ pub fn page_contents(doc: *Document, page: document.Page) document.Error![]const
     for (refs) |r| {
         if (r != .ref) continue;
         const s = try doc.stream(r.ref) orelse continue;
-        const d = doc.decoded(s, content_size_max) catch continue; // A broken part: the rest
+        const d = doc.decoded(s, content_size_max) catch |err| {
+            try document.pass_over(err);
+            continue; // A broken part: the rest
+        };
         if (d.undecoded != null) continue;
         try joined.appendSlice(doc.work, d.bytes);
         try joined.append(doc.work, '\n'); // Streams join between tokens, never inside one
@@ -220,7 +223,10 @@ fn form_read(doc: *Document, ref: object.Ref) document.Error!?Form {
     const s = try doc.stream(ref) orelse return null;
     const subtype = (s.dict.get("Subtype") orelse return null).as_name() orelse return null;
     if (!eq(subtype, "Form")) return null;
-    const d = doc.decoded(s, content_size_max) catch return null;
+    const d = doc.decoded(s, content_size_max) catch |err| {
+        try document.pass_over(err);
+        return null;
+    };
     if (d.undecoded != null) return null; // A picture codec's bytes are no content
     assert(d.bytes.len <= content_size_max);
     return .{ .bytes = d.bytes, .dict = s.dict };

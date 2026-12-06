@@ -15,7 +15,7 @@ const page_ink = @import("../model/page_ink.zig");
 const Document = document.Document;
 
 /// What opening a PDF can fail with: the document's own, a password included.
-pub const ParseError = document.Error;
+pub const ParseError = document.OpenError;
 
 /// Whether `data` is a PDF: `%PDF-` in its first kilobyte, as readers allow.
 pub fn sniff(data: []const u8) bool {
@@ -90,9 +90,9 @@ const Read = struct { text: []const u8, ink: ?page_ink.Shape };
 fn read_page(alloc: std.mem.Allocator, doc: *Document, work: *memory.Budget, i: u32) !Read {
     assert(i < doc.pages.len);
     const page = doc.pages[i];
-    const chars = text.chars(doc, page) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return .{ .text = "", .ink = null }, // A damaged page: drawn as far as it goes
+    const chars = text.chars(doc, page) catch |err| {
+        try document.pass_over(err);
+        return .{ .text = "", .ink = null }; // A damaged page: drawn as far as it goes
     };
     const joined = try text.page_text(work.allocator(), chars);
     const ink = try text_ink.shape(work.allocator(), page, chars);

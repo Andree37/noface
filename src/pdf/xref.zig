@@ -42,7 +42,8 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window)
         if (t.trailer.get("Root") != null) return t;
     } else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => {}, // Damaged sections: the file is scanned for its objects instead
+        // Damaged sections: the file is scanned for its objects instead
+        error.Malformed, error.Unsupported, error.TooLarge => {},
     }
     const t = try recover(alloc, data);
     assert(t.entries.len <= objects_max);

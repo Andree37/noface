@@ -5,6 +5,29 @@ const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
 const page_ink = @import("page_ink.zig");
 
+/// What a book's bytes say it is (formats.zig `kind`, which tells them): one of the
+/// device family's own formats, a PDF (laid out by its file), or an EPUB (laid out by
+/// noface). Here, with the book, so what may not reach the device's formats (the
+/// library) can still be told it.
+pub const Kind = enum {
+    device,
+    pdf,
+    epub,
+
+    /// Whether a book of this kind is laid out by its file, its pages drawn as the file
+    /// has them, rather than flowed by noface's own layout.
+    pub fn fixed_layout(k: Kind) bool {
+        return switch (k) {
+            .pdf => true,
+            .device, .epub => false,
+        };
+    }
+};
+
+/// What tells a book's kind from its bytes (formats.zig `kind`), for whatever may not
+/// reach the device's formats itself: null for a file of no format noface opens.
+pub const KindOf = fn ([]const u8) ?Kind;
+
 /// A byte range of a paragraph that links to another paragraph.
 /// `inside`: the target is an anchor partway into its paragraph (a page marker, say),
 /// not the paragraph's start, so it can't be where a note begins.

@@ -1162,6 +1162,7 @@ test "a page is drawn from everything it shows: a change to any of it is another
         .percent = 10,
         .last = 0,
         .thumbnail = "/no/such/cover",
+        .cover = .saved,
     }};
     const books: Books = .{ .shown = &entries, .hero = null, .count = entries.len };
     const minute = std.time.s_per_min;

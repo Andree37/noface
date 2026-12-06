@@ -165,6 +165,8 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
         .device_percent = percent_whole,
         .device_last = last,
         .thumbnail = if (thumbnail.len > 0) try alloc.dupeSentinel(u8, thumbnail, 0) else null,
+        // The device's own picture, kept where it says, or none
+        .cover = if (thumbnail.len > 0) .saved else .none,
         .added = added,
         .availability = availability,
         .key = try alloc.dupe(u8, key),

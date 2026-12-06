@@ -30,9 +30,35 @@ pub const Source = struct {
     downloaded: *const fn ([:0]const u8) bool,
 };
 
-/// Where a book in the library came from: noface's own walk of the documents folder,
-/// or the device's catalog. Set by the library's build.
-pub const Origin = enum { walked, device };
+/// Where a book in the library came from: the device's catalog, or noface's own walk of
+/// the documents folder, which found it of `Format`. Set by the library's build.
+pub const Origin = union(enum) {
+    device,
+    walked: Format,
+};
+
+/// What a book noface's walk found is, by its bytes (formats.zig `kind`): an EPUB, a
+/// PDF, or a file it couldn't read to say (too large to map), listed by its name.
+pub const Format = enum { epub, pdf, unread };
+
+/// What noface has of a book's cover picture. A book of the device's catalog has the
+/// device's own (`saved`) or none; one noface's walk found has its picture made by
+/// noface, saved beside its state at the library's size (screens/books.zig
+/// `make_cover`), so it's `unmade` till the library first shows it.
+pub const CoverState = enum(u2) {
+    /// No picture: its title is set in type.
+    none,
+    /// Its picture is in the book (an EPUB's, a PDF's first page), not yet saved at
+    /// `Entry.thumbnail`: its title is set in type till it is, never an older picture
+    /// saved there shown. Made as the library first shows it; one that can't be made
+    /// for now (no memory, a full drive) stays so, tried again later.
+    unmade,
+    /// Saved at `Entry.thumbnail`, and shown.
+    saved,
+    /// Its picture can't be made (one noface doesn't decode, a PDF whose first page
+    /// won't draw): set in type, and not tried again until its file changes.
+    failed,
+};
 
 /// How far the reader is in a book: what reading or marking it changes, kept by the
 /// open book as it's read and saved into the library's record as it closes.
@@ -95,11 +121,10 @@ pub const Entry = struct {
     wpm: ?u32 = null,
     device_percent: u32 = 0,
     device_last: u64 = 0,
-    thumbnail: ?[:0]const u8 = null, // Its cover's picture, if it has one
-    /// Its cover's picture is in the book, not yet saved at `thumbnail` at the library's
-    /// size: made as the library first shows it (screens/books.zig `make_cover`), its
-    /// title set in type till then, never an older picture saved there.
-    cover_unmade: bool = false,
+    /// Where its cover's picture is kept, or is to be (`cover`): null for a book with
+    /// none to keep.
+    thumbnail: ?[:0]const u8 = null,
+    cover: CoverState = .none,
     added: u64 = 0,
     availability: Availability = .local,
     key: []const u8 = "",
@@ -132,10 +157,21 @@ pub const Entry = struct {
         return e.seconds_read > 0 or e.percent > untouched_percent;
     }
 
-    /// Its cover's picture as saved for the library, once it's made: none before.
+    /// Its cover's picture as saved for the library: none till it's made, and none for
+    /// one that can't be.
     pub fn cover_picture(e: Entry) ?[:0]const u8 {
-        if (e.cover_unmade) assert(e.thumbnail != null); // Made where it's to be kept
-        return if (e.cover_unmade) null else e.thumbnail;
+        e.cover_invariants();
+        return switch (e.cover) {
+            .saved => e.thumbnail.?,
+            .none, .unmade, .failed => null,
+        };
+    }
+
+    /// What holds of a book's cover: a picture has a place to be kept, and only noface's
+    /// own books have one it makes.
+    pub fn cover_invariants(e: Entry) void {
+        if (e.cover != .none) assert(e.thumbnail != null);
+        if (e.origin == .device) assert(e.cover == .none or e.cover == .saved);
     }
 
     /// When it was last read: its last-opened date once it was opened, else none (0).
@@ -159,11 +195,6 @@ pub const Entry = struct {
         if (words == 0) return .none; // At its end: nothing left to say
         const minutes = stats.minutes_left(e.wpm, words) orelse return .learning;
         return .{ .minutes = minutes };
-    }
-
-    /// An EPUB copied over the cable, which noface reads itself.
-    pub fn is_epub(e: Entry) bool {
-        return std.ascii.endsWithIgnoreCase(e.path, ".epub");
     }
 
     /// Known to the device's store by a key, so the store can remove its download or
@@ -376,63 +407,78 @@ fn by_title(a: Entry, b: Entry) bool {
 /// series, at most `series_last_max`.
 pub const Series = struct { name: []const u8, index: f32, last: u64 = 0 };
 
-/// A title as a shared library writes it, its file's name and its own title alike
-/// ("Paper Boats _ A Field Guide -- Jo Writer -- 2019 -- ..."): the title alone,
-/// before its first " -- ", the colon a file's name can't
-/// hold, written " _ ", put back. Written into `buf`, at least as long as `title`; a
-/// title written any other way comes back as it is.
-pub fn shared_title(buf: []u8, title: []const u8) []const u8 {
-    assert(buf.len >= title.len);
-    const end = std.mem.indexOf(u8, title, " -- ") orelse return title;
-    if (end == 0) return title; // Nothing before it: not a title written so
-    const cut = title[0..end];
-    var len: u32 = 0;
-    var i: u32 = 0;
-    while (i < cut.len) {
-        if (std.mem.startsWith(u8, cut[i..], " _ ")) {
-            @memcpy(buf[len..][0..2], ": ");
-            len += 2;
-            i += 3;
-        } else {
-            buf[len] = cut[i];
-            len += 1;
-            i += 1;
+/// What a book's file name says of it: its title, and its series and place in it. A
+/// name written as shared libraries write theirs, three fields or more apart by " -- "
+/// ("Paper Boats _ A Field Guide -- Jo Writer -- Saga #2, 2019 -- Some Press -- 1a2b"),
+/// gives its first field as the title (`title_into` puts back the colon such a name
+/// can't hold, written " _ ") and its series from the third; any other name is the
+/// title as it is. A series in brackets ahead of the title ("[Saga 01] Paper Boats") is
+/// read either way. The library takes the title from here only for a book that gives
+/// none of its own: a title a book gives is never cut or tidied.
+pub const FileName = struct {
+    /// The name without its folder or extension, or its first field when it's written
+    /// as a shared library writes it (`shared`).
+    title: []const u8,
+    shared: bool,
+    series: ?Series,
+
+    /// The title written into `buf`, at least as long as it: a shared library's " _ "
+    /// put back as the colon it stands for.
+    pub fn title_into(name: FileName, buf: []u8) []const u8 {
+        assert(buf.len >= name.title.len);
+        if (!name.shared) return name.title;
+        var len: u32 = 0;
+        var i: u32 = 0;
+        while (i < name.title.len) {
+            if (std.mem.startsWith(u8, name.title[i..], " _ ")) {
+                @memcpy(buf[len..][0..2], ": ");
+                len += 2;
+                i += 3;
+            } else {
+                buf[len] = name.title[i];
+                len += 1;
+                i += 1;
+            }
         }
+        assert(len <= name.title.len);
+        return buf[0..len];
     }
-    assert(len <= cut.len);
-    return buf[0..len];
-}
+};
 
-test "a title written as a shared library names its files is its title alone" {
-    var buf: [256]u8 = undefined;
-    const long = "Paper Boats _ A Field Guide -- Jo Writer -- " ++
-        "1st, First Edition, PS, 2019 -- Some Press Co_ LLC";
-    const want = "Paper Boats: A Field Guide";
-    try std.testing.expectEqualStrings(want, shared_title(&buf, long));
-    try std.testing.expectEqualStrings("Dune", shared_title(&buf, "Dune"));
-    try std.testing.expectEqualStrings("A", shared_title(&buf, "A -- B"));
-    try std.testing.expectEqualStrings(" -- x", shared_title(&buf, " -- x"));
-}
-
-/// A series and a book's place in it, from a file name. The third part names it,
-/// written as "The Hitchhiker's Guide #2, 1980", "Three-Body, 3, 2016" or "The
-/// hitchhiker's guide to the galaxy, bk_ 3"; or the title starts "[Hitchhiker's Guide
-/// to the Galaxy 01] • ...".
-pub fn series_from_file_name(path: []const u8) ?Series {
-    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return null;
-    assert(slash < path.len);
-    const name_ext = path[slash + 1 ..];
-    // Without its extension, so a series named last ("... -- Saga #1.epub") reads as 1
-    const dot = std.mem.lastIndexOfScalar(u8, name_ext, '.') orelse name_ext.len;
-    assert(dot <= name_ext.len);
-    const ext_has_letters = for (name_ext[@min(dot + 1, name_ext.len)..]) |c| {
+/// What the file at `path` says of its book by its name (`FileName`).
+pub fn file_name(path: []const u8) FileName {
+    const base = std.fs.path.basename(path);
+    // Without its extension, so a series named last ("... -- Saga #1.epub") reads as 1;
+    // a dot followed by no letter ("Saga #1.5") is no extension
+    const dot = std.mem.lastIndexOfScalar(u8, base, '.') orelse base.len;
+    assert(dot <= base.len);
+    const extension_has_letters = for (base[@min(dot + 1, base.len)..]) |c| {
         if (std.ascii.isAlphabetic(c)) break true;
     } else false;
-    const base = if (ext_has_letters) name_ext[0..dot] else name_ext;
-    var parts = std.mem.splitSequence(u8, base, " -- ");
-    const first = parts.next() orelse return null;
-    _ = parts.next();
-    const third = parts.next() orelse "";
+    const stem = if (extension_has_letters) base[0..dot] else base;
+    var fields = std.mem.splitSequence(u8, stem, " -- ");
+    const first = fields.first();
+    _ = fields.next();
+    const third = fields.next();
+    // Three fields at least, the first a title: as a shared library writes its names
+    const shared = third != null and first.len > 0;
+    const name: FileName = .{
+        .title = if (shared) first else stem,
+        .shared = shared,
+        .series = series_of_fields(first, third orelse ""),
+    };
+    assert(name.title.len <= stem.len);
+    return name;
+}
+
+/// A series and a book's place in it, from a shared library's name's first and third
+/// fields. The third names it, written as "The Hitchhiker's Guide #2, 1980",
+/// "Three-Body, 3, 2016" or "The hitchhiker's guide to the galaxy, bk_ 3"; or the
+/// title starts "[Hitchhiker's Guide to the Galaxy 01] • ...".
+fn series_of_fields(first: []const u8, third: []const u8) ?Series {
+    // One field each, as a name splits them
+    assert(std.mem.indexOf(u8, first, " -- ") == null);
+    assert(std.mem.indexOf(u8, third, " -- ") == null);
     // "Name #2, 1980": said outright, so taken as it is (any name, any number)
     if (std.mem.lastIndexOf(u8, third, " #")) |hash| {
         var number = third[hash + 2 ..];
@@ -442,12 +488,36 @@ pub fn series_from_file_name(path: []const u8) ?Series {
     if (bracketed(first)) |found| return found;
     // "Name, 3, 2016" or "Name, bk_ 3, ...": a guess, so held to more
     var fields = std.mem.splitSequence(u8, third, ", ");
-    const name = fields.next() orelse return null;
+    const name = fields.first();
     var number = fields.next() orelse return null;
     for ([_][]const u8{ "bk_", "bk.", "book", "Book", "vol.", "Vol." }) |word| {
         if (std.mem.startsWith(u8, number, word)) number = number[word.len..];
     }
     return named(name, number, .guessed);
+}
+
+test "a file's name gives its title: as shared libraries write theirs, its first field" {
+    var buf: [256]u8 = undefined;
+    const long = "/d/Paper Boats _ A Field Guide -- Jo Writer -- " ++
+        "1st, First Edition, PS, 2019 -- Some Press Co_ LLC.epub";
+    const boats = file_name(long).title_into(&buf);
+    try std.testing.expectEqualStrings("Paper Boats: A Field Guide", boats);
+    try std.testing.expectEqualStrings("Dune", file_name("/d/Dune.epub").title_into(&buf));
+    // Fewer than three fields is no shared library's name: kept whole, its " _ " too
+    try std.testing.expectEqualStrings("A -- B", file_name("/d/A -- B.pdf").title_into(&buf));
+    try std.testing.expectEqualStrings("A _ B", file_name("/d/A _ B.pdf").title_into(&buf));
+    // No first field: not a title written so
+    try std.testing.expectEqualStrings(" -- x -- y", file_name("/d/ -- x -- y.pdf").title);
+    // Several fields: the first, whatever follows
+    const many = "/d/T -- A -- S #1 -- P -- 2020 -- f00d -- Shared.epub";
+    const name = file_name(many);
+    try std.testing.expectEqualStrings("T", name.title_into(&buf));
+    try std.testing.expectEqualStrings("S", name.series.?.name);
+}
+
+/// A series and a book's place in it, from a file name (`file_name`).
+pub fn series_from_file_name(path: []const u8) ?Series {
+    return file_name(path).series;
 }
 
 /// "[Hitchhiker's Guide to the Galaxy 01] • The Hitchhiker's...": the series and number

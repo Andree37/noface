@@ -87,15 +87,19 @@ pub const TestBook = enum {
     /// for an EPUB copied over the cable, which noface's walk finds instead.
     fn names(b: TestBook) Names {
         const n: Names = switch (b) {
-            .scenario, .notes => .{ .key = "", .kind = "EPUB", .guid = "", .origin = .walked },
-            .pdf, .locked_pdf => .{ .key = "", .kind = "PDF", .guid = "", .origin = .walked },
+            .scenario, .notes => .{ .key = "", .kind = "", .guid = "", .origin = epub_found },
+            .pdf, .locked_pdf => .{ .key = "", .kind = "", .guid = "", .origin = pdf_found },
             .sent => .{ .key = "SENTBOOK0001", .kind = "PDOC", .guid = "noface-tests" },
         };
-        // Only the device's own books have a key; the ones noface finds have none
+        // Only the device's own books have a key and a kind of the store's; the ones
+        // noface finds have neither
         assert((n.key.len > 0) == (n.origin == .device));
-        assert(n.kind.len > 0);
+        assert((n.kind.len > 0) == (n.origin == .device));
         return n;
     }
+
+    const epub_found: catalog.Origin = .{ .walked = .epub };
+    const pdf_found: catalog.Origin = .{ .walked = .pdf };
 
     const Names = struct {
         key: []const u8,

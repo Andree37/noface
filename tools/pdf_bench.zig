@@ -713,7 +713,8 @@ fn time_cover(results: *Results, data: []const u8) void {
     const t0 = core.os.now_us();
     const png = pdf.cover.first_page(arena.allocator(), data, width, height);
     results.cover_us = core.os.now_us() - t0;
-    results.cover_bytes = if (png) |file| file.len else 0;
+    // A cover not drawn is a size of 0, timed all the same
+    results.cover_bytes = if (png) |file| file.len else |_| 0;
     assert(results.cover_us < std.math.maxInt(u64));
 }
 

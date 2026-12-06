@@ -24,14 +24,16 @@ const epub = @import("../epub/epub.zig");
 const epub_picture = @import("../epub/picture.zig");
 const pdf_info = @import("../pdf/info.zig");
 const pdf_cover = @import("../render/cover.zig");
+const book_model = @import("../model/book.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const index = @import("index.zig");
 
 const Item = index.Item;
 
-/// What noface's own walk of the documents folder finds: the books it reads itself.
-/// The files noface's walk of the documents folder reads itself: EPUBs and PDFs.
+/// The files noface's walk of the documents folder lists: those named as EPUBs and
+/// PDFs, the books it reads itself. Only their listing goes by name: each is read by
+/// what its bytes say it is (formats.zig `kind`).
 const walked_extensions = [_][]const u8{ ".epub", ".pdf" };
 
 /// The buffers a build writes and reads its files through: taken once, at startup, and
@@ -75,11 +77,19 @@ pub const Places = struct {
     /// The size covers are shown at, at most, in pixels: a PDF's first page is drawn at
     /// it as its cover. The screen's to say.
     cover: CoverSize,
+    /// What tells a book's kind from its bytes (formats.zig `kind`), which the library
+    /// may not reach itself, as it knows the device's own formats.
+    kind_of: *const book_model.KindOf,
 };
 
 /// What an index built now would be built from: the device's list's and the series file's
-/// size and change time, and the EPUBs found (by their paths: one listing of the
-/// folders, no file opened).
+/// size and change time, and the books noface's walk finds, by their paths: one listing
+/// of the folders, no file opened or looked at. Their files' sizes and times are left
+/// out on purpose: looking at each on the user drive's FUSE file system, at every load,
+/// would cost a library of thousands a second or more each time. So a book copied over
+/// one of the same name is read again at the next build that happens for any other
+/// reason (`LastBuild.about_if` sees its file changed); the reader opens it by its new
+/// bytes either way.
 pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     assert(places.dir.len > 0);
     assert(scratch.region.?.kind == .bump); // Its listing goes, rewound, as it ends
@@ -98,9 +108,9 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
         file.facts_of(p)
     else |_|
         null;
-    var hash: EpubHash = .{};
+    var hash: WalkedHash = .{};
     const documents = places.documents;
-    const add = EpubHash.add;
+    const add = WalkedHash.add;
     const walked = dir.walk(scratch.allocator(), documents, &walked_extensions, &hash, add) catch
         dir.Walked{ .cut_short = true };
     // A folder not wholly listed never matches, so the next build tries again
@@ -112,17 +122,18 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
         .overrides_modified = if (series_facts) |f| f.modified_s else 0,
         .hidden_size = if (hidden_facts) |f| f.size else 0,
         .hidden_modified = if (hidden_facts) |f| f.modified_s else 0,
-        .epubs = hash.sum,
+        .walked = hash.sum,
         .places = places_hash(places),
     };
     return sources;
 }
 
-/// The EPUBs found, as one number however they're listed: a sum of their paths' hashes.
-const EpubHash = struct {
+/// The books noface's walk found, as one number however they're listed: a sum of their
+/// paths' hashes.
+const WalkedHash = struct {
     sum: u64 = 0,
 
-    fn add(h: *EpubHash, path: [:0]const u8) void {
+    fn add(h: *WalkedHash, path: [:0]const u8) void {
         assert(path.len > 0);
         const before = h.sum;
         h.sum +%= std.hash.Wyhash.hash(0x65, path);
@@ -130,11 +141,11 @@ const EpubHash = struct {
     }
 };
 
-/// Where the books are, and the index's format: a different folder, or a noface that
-/// writes the index differently, builds it again.
+/// Where the books are: a different folder builds the index again. How the index is
+/// written is its version's to say (index.zig `format`), never this.
 fn places_hash(places: Places) u64 {
     assert(places.documents.len > 0);
-    var hasher = std.hash.Wyhash.init(@sizeOf(index.Record) + @sizeOf(index.Header));
+    var hasher = std.hash.Wyhash.init(0);
     assert(places.source.path[0] == '/'); // Never relative to where noface runs
     hasher.update(places.source.path);
     hasher.update("\x00");
@@ -162,10 +173,9 @@ const Build = struct {
     /// index is kept, but built again at the next load (`build`).
     incomplete: bool = false,
 
-    /// Adds book `e` to the index, as the next id. An EPUB read whole comes with its
-    /// file's `facts`, so the next build reads it only if its file changed; without
-    /// them (a book of the device's list; an EPUB whose cover couldn't be saved), the
-    /// next build reads it again.
+    /// Adds book `e` to the index, as the next id. A book noface's walk found comes with
+    /// its file's `facts`, so the next build reads it only if its file changed; a book
+    /// of the device's list has none, its catalog describing it.
     fn add(b: *Build, e: *const catalog.Entry, facts: ?calls.Facts) void {
         assert(b.count <= index.books_max);
         if (b.count == index.books_max) {
@@ -178,6 +188,7 @@ const Build = struct {
             return;
         }
         var r = index.record_of(e, b.text.size, len);
+        assert((facts != null) == (e.origin != .device));
         if (facts) |f| {
             r.file_size = f.size;
             r.file_modified = f.modified_s;
@@ -261,7 +272,7 @@ pub fn build(
 /// builds again, as `sources_now` does for a folder not wholly listed.
 fn never_matching(sources: index.Sources) index.Sources {
     var changed = sources;
-    changed.epubs +%= os.now_us() | 1; // Never 0: always another sum
+    changed.walked +%= os.now_us() | 1; // Never 0: always another sum
     assert(!std.meta.eql(changed, sources));
     return changed;
 }
@@ -531,11 +542,14 @@ fn add_walked_books(b: *Build) void {
     assert(b.count <= index.books_max);
 }
 
+/// Adds the book at `path`, found by the walk: listed whatever can be read of it, and
+/// left out only when its bytes say it's no book noface reads (`read_walked`), or when
+/// it's gone or unreadable for now, which the next load tries again.
 fn add_walked(b: *Build, path: [:0]const u8) void {
     assert(b.count <= index.books_max);
     assert(path.len > 0);
     if (b.given.has(path)) return; // The device's, listed already
-    // Each EPUB, read or not: thousands, or a few slow to read, outlast the watchdog
+    // Each book, read or not: thousands, or a few slow to read, outlast the watchdog
     if (b.places.heartbeat) |beat_path| heartbeat.beat_when_due(beat_path, &b.beat_us);
     // Listed, then not there to look at: gone meanwhile, or the drive failed
     const facts = file.facts_of(path) orelse {
@@ -544,8 +558,13 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     };
     var state_buffer: [files.path_bytes_max]u8 = undefined;
     var cover_buffer: [files.path_bytes_max]u8 = undefined;
-    const state_path = state.path_for(&state_buffer, b.places.state_dir, path) catch return;
-    const cover_path = state.sibling(&cover_buffer, state_path, .cover) catch return;
+    // A data folder whose path leaves no room for a book's file names: none can be kept
+    const state_dir = b.places.state_dir;
+    const cover_path = cover_path_for(&state_buffer, &cover_buffer, state_dir, path) catch {
+        log("library: no room for a book's files in {s}\n", .{b.places.state_dir});
+        b.incomplete = true;
+        return;
+    };
     const each = b.scratch.mark();
     defer b.scratch.rewind(each);
     // The last build's record of it: what the book says of itself, if its file is as it
@@ -559,19 +578,25 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
             reading = last.reading(id).progress;
         }
     }
-    const about = known orelse read_walked(b, path, cover_path) orelse return;
-    const named = if (about.title.len > 0) about.title else std.fs.path.stem(path);
-    // No room to tidy the title in: the book is still listed, by the title as it is
-    const title = if (b.scratch.allocator().alloc(u8, named.len)) |title_buffer|
-        catalog.shared_title(title_buffer, named)
-    else |_|
-        named;
-    const cover = if (about.has_cover) cover_path else null;
+    var title_buffer: [files.path_bytes_max]u8 = undefined;
+    const about = known orelse read_walked(b, path, cover_path, &title_buffer) orelse return;
     // Added when its file was put here: its change time, none before 1970
     const added: u64 = @intCast(@max(facts.modified_s, 0));
-    const e = walked_entry(path, title, &about, cover, reading, added);
-    // A cover that couldn't be saved (a full drive) is tried again by the next build
-    b.add(&e, if (about.cover_unsaved) null else facts);
+    const e = walked_entry(path, &about, cover_path, reading, added);
+    b.add(&e, facts);
+}
+
+/// Where the cover of the book at `path` is kept, beside its state in `state_dir`.
+fn cover_path_for(
+    state_buffer: []u8,
+    cover_buffer: []u8,
+    state_dir: []const u8,
+    path: []const u8,
+) ![:0]const u8 {
+    assert(state_dir.len > 0);
+    assert(path.len > 0);
+    const state_path = try state.path_for(state_buffer, state_dir, path);
+    return state.sibling(cover_buffer, state_path, .cover);
 }
 
 /// What the library keeps of a book noface found, read from the book or the last build.
@@ -579,125 +604,169 @@ const About = struct {
     title: []const u8,
     author: []const u8,
     series: ?catalog.Series,
-    /// Its cover is saved beside its state, or (`cover_unmade`) is to be.
-    has_cover: bool,
-    /// The book has a cover, but saving it failed: none is shown for now.
-    cover_unsaved: bool = false,
-    /// An EPUB's cover isn't saved at the library's size yet: made as it's first shown
-    /// (`make_cover`), so a build never decodes a picture of one.
-    cover_unmade: bool = false,
+    format: catalog.Format,
+    cover: catalog.CoverState,
 };
 
-/// What a book noface found says of itself, read from the file by its format.
-fn read_walked(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
+/// What the book at `path` says of itself, read by what its bytes say it is, its title
+/// and series from its file's name (`catalog.file_name`, its title into `title_buffer`)
+/// where it gives none. Null for a file whose bytes say it's no book noface reads, or
+/// one gone or unreadable for now (the build is then marked as missing some).
+fn read_walked(
+    b: *Build,
+    path: [:0]const u8,
+    cover_path: [:0]const u8,
+    title_buffer: *[files.path_bytes_max]u8,
+) ?About {
     assert(path.len > 0);
-    if (std.ascii.endsWithIgnoreCase(path, ".pdf")) return read_pdf(b, path, cover_path);
-    return read_epub(b, path, cover_path);
+    assert(cover_path.len > 0);
+    const own = read_own(b, path, cover_path) orelse return null;
+    const name = catalog.file_name(path);
+    var about = own;
+    if (own.title.len == 0) about.title = name.title_into(title_buffer);
+    if (own.series == null) about.series = name.series;
+    return about;
 }
 
-/// A PDF's title and author, from its own information, and its first page drawn as its
-/// cover the first time.
-fn read_pdf(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
+/// What the book at `path` says of itself, by its format: its title empty where it
+/// gives none.
+fn read_own(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
     assert(path.len > 0);
-    const data = file.map(path) catch |err| {
-        switch (err) {
-            error.NotFound, error.OpenFailed, error.SeekFailed => b.incomplete = true,
-            error.EmptyFile, error.MmapFailed => {},
-        }
-        return null;
+    const data = file.map(path) catch |err| switch (err) {
+        // Not read this time (gone since listed, or the drive failed): read at the next
+        // load, which this one marks as built from less than is there
+        error.NotFound, error.OpenFailed, error.SeekFailed => {
+            b.incomplete = true;
+            return null;
+        },
+        error.EmptyFile => return null, // No bytes: no book of any format
+        // Too large to map: listed by its name, and opening it says why it won't
+        error.MmapFailed => return unread_about(.unread, .none),
     };
     defer file.unmap(data);
-    const about = pdf_info.about(b.scratch.allocator(), data) orelse return null;
-    assert(about.title.len <= pdf_info.text_bytes_max * 4);
-    const drawn = cover_saved(cover_path, b.places.cover) or save_pdf_cover(b, data, cover_path);
+    const kind = b.places.kind_of(data) orelse return null; // Its bytes say it's no book
+    return switch (kind) {
+        // One of the device's own: its catalog lists those, not noface's walk
+        .device => null,
+        .pdf => read_pdf(b, data, cover_path),
+        .epub => read_epub(b, data, cover_path),
+    };
+}
+
+/// A book listed by its name alone: of `format`, nothing read of it.
+fn unread_about(format: catalog.Format, cover: catalog.CoverState) About {
+    if (format == .unread) assert(cover == .none); // Never mapped: no cover to make
+    return .{ .title = "", .author = "", .series = null, .format = format, .cover = cover };
+}
+
+/// A PDF's title and author, from its own information; its cover, its first page, is
+/// drawn as the library first shows it (`make_cover`), as an EPUB's picture is made.
+/// One locked, damaged past reading, or too large to read in the build's memory is
+/// listed by its file name, its cover found as it's first shown.
+fn read_pdf(b: *Build, data: []const u8, cover_path: [:0]const u8) About {
+    assert(data.len > 0);
+    const cover = cover_state(cover_path, b.places.cover);
+    const about = pdf_info.about(b.scratch.allocator(), data) orelse
+        return unread_about(.pdf, cover);
     return .{
         .title = about.title,
         .author = about.author,
         .series = null,
-        .has_cover = drawn,
-        .cover_unsaved = !drawn,
+        .format = .pdf,
+        .cover = cover,
     };
-}
-
-/// Draws the PDF in `data`'s first page as its cover, saved at `cover_path`: whether it
-/// was. Its drawing let go of after, the title and author read before it kept.
-fn save_pdf_cover(b: *Build, data: []const u8, cover_path: [:0]const u8) bool {
-    assert(cover_path.len > 0);
-    const at = b.scratch.mark();
-    defer b.scratch.rewind(at);
-    const size = b.places.cover;
-    const png = pdf_cover.first_page(b.scratch.allocator(), data, size.width, size.height) orelse
-        return false;
-    assert(png.len > 0);
-    if (file.write_small(cover_path, png)) return true;
-    log("library: a cover not saved\n", .{});
-    return false;
 }
 
 /// What an EPUB says of itself, read from the book without its cover's picture: a
 /// cover not yet saved at the library's size is made as the library first shows it
-/// (`make_cover`), so a build of thousands never decodes thousands of pictures.
-fn read_epub(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
-    assert(path.len > 0);
-    const data = file.map(path) catch |err| {
-        // Not read this time (gone since listed, or the drive failed): read at the next
-        // load. An empty file or one too big to map stays so, and is passed for good
-        switch (err) {
-            error.NotFound, error.OpenFailed, error.SeekFailed => b.incomplete = true,
-            error.EmptyFile, error.MmapFailed => {},
-        }
-        return null;
+/// (`make_cover`), so a build of thousands never decodes thousands of pictures. Null for
+/// a zip that isn't an EPUB; one too large to read in the build's memory is listed by
+/// its file name, its cover found as it's first shown.
+fn read_epub(b: *Build, data: []const u8, cover_path: [:0]const u8) ?About {
+    assert(data.len > 0);
+    assert(b.scratch.region.?.kind == .bump);
+    const about = epub.info(b.scratch.allocator(), data, false) catch |err| switch (err) {
+        error.OutOfMemory => return unread_about(.epub, cover_state(cover_path, b.places.cover)),
+        else => return null, // Its bytes say it's no EPUB
     };
-    defer file.unmap(data);
-    const about = read_about(b.scratch, data, false) orelse return null;
     assert(about.cover == null); // Not read: made later, if it's a picture at all
     return .{
         .title = about.title,
         .author = about.author,
         .series = about.series,
-        .has_cover = about.names_cover,
-        .cover_unmade = about.names_cover and !cover_saved(cover_path, b.places.cover),
+        .format = .epub,
+        .cover = if (about.names_cover) cover_state(cover_path, b.places.cover) else .none,
     };
 }
 
-/// What became of a book's own cover picture: saved for the library, none in the book,
-/// not a picture noface decodes (the book has a cover of type), or not made this time
-/// (the book or the drive couldn't be read or written), to try again.
-pub const Saved = enum { none, saved, not_a_picture, not_written };
+/// A walked book's cover as the build finds it: saved, when the picture at `path` is
+/// the library's own at `size` (`cover_saved`), else to be made as it's first shown.
+fn cover_state(path: [:0]const u8, size: CoverSize) catalog.CoverState {
+    assert(path.len > 0);
+    return if (cover_saved(path, size)) .saved else .unmade;
+}
 
-/// Makes the library's cover of the EPUB at `book`: its picture saved at `cover_path` at
-/// `size` (`of_picture`), over any saved before, made in `scratch` and let go of after.
-/// For a book whose cover is made as it's first shown (`About.cover_unmade`).
+/// What became of making a book's cover (`make_cover`): saved, the book has none after
+/// all, it can't be made (`catalog.CoverState.failed`), or it couldn't be made now (no
+/// memory, the book or the drive unreadable or full), to try again later.
+pub const Made = enum { saved, none, failed, later };
+
+/// Makes the library's cover of the book at `book`, by what its bytes say it is: an
+/// EPUB's picture, or a PDF's first page, saved at `cover_path` at `size`, over any
+/// saved before, made in `scratch` and let go of after. For a book whose cover is made
+/// as it's first shown (`catalog.CoverState.unmade`).
 pub fn make_cover(
     scratch: *memory.Budget,
     book: [:0]const u8,
     cover_path: [:0]const u8,
     size: CoverSize,
-) Saved {
+    kind_of: *const book_model.KindOf,
+) Made {
     assert(book.len > 0);
     assert(cover_path.len > 0);
+    assert(scratch.region.?.kind == .bump);
     const at = scratch.mark();
     defer scratch.rewind(at);
-    const data = file.map(book) catch return .not_written;
+    const data = file.map(book) catch return .later;
     defer file.unmap(data);
-    const about = read_about(scratch, data, true) orelse return .not_written;
-    const picture = about.cover orelse return .none;
-    assert(picture.len > 0);
-    const png = pdf_cover.of_picture(scratch.allocator(), picture, size.width, size.height) orelse
-        return .not_a_picture;
+    const kind = kind_of(data) orelse return .failed; // Not a book any more
+    const alloc = scratch.allocator();
+    const png = switch (kind) {
+        .epub => epub_cover(alloc, data, size),
+        .pdf => pdf_cover.first_page(alloc, data, size.width, size.height),
+        .device => return .failed, // The device's own: its catalog gives its cover
+    } catch |err| return switch (err) {
+        error.OutOfMemory => .later,
+        error.NotAPicture, error.NotDrawn => .failed,
+        error.NoCover => .none,
+    };
+    assert(png.len > 0);
     if (file.write_small(cover_path, png)) return .saved;
     log("library: a cover not saved\n", .{});
-    return .not_written;
+    return .later;
+}
+
+/// The EPUB in `data`'s cover picture made a PNG at `size`, in `alloc`.
+fn epub_cover(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    size: CoverSize,
+) error{ OutOfMemory, NotAPicture, NoCover }![]const u8 {
+    assert(size.width > 0);
+    const picture = epub.cover_of(alloc, data) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.NoCover, // Damaged past finding it: none to show
+    } orelse return error.NoCover;
+    assert(picture.len > 0);
+    return pdf_cover.of_picture(alloc, picture, size.width, size.height);
 }
 
 /// The size covers are saved at (`Places.cover`).
 pub const CoverSize = struct { width: u32, height: u32 };
 
 /// Whether the cover saved at `path` is the library's own: as large as fits `size`, in
-/// its shape, as `save_pdf_cover` and `make_cover` make them. Any other is made again
-/// over it: an EPUB's picture saved as the book has it, by an older noface
-/// (`index.header_magic`'s version reads every book again once), or a cover made for
-/// another screen's size.
+/// its shape, as `make_cover` makes them. Any other is made again over it: a cover
+/// saved by an older noface at another size, or made for another screen's size.
 fn cover_saved(path: [:0]const u8, size: CoverSize) bool {
     assert(size.width > 0);
     assert(size.height > 0);
@@ -706,22 +775,6 @@ fn cover_saved(path: [:0]const u8, size: CoverSize) bool {
     const saved = epub_picture.size(data) orelse return false;
     const within = saved.width <= size.width and saved.height <= size.height;
     return within and (saved.width == size.width or saved.height == size.height);
-}
-
-/// What the library shows of an EPUB, read in `scratch`. With no room there for the
-/// cover's bytes, read again without them: the book is listed with a cover of type.
-fn read_about(scratch: *memory.Budget, data: []const u8, with_cover: bool) ?epub.Info {
-    assert(scratch.region.?.kind == .bump);
-    const start = scratch.mark();
-    if (epub.info(scratch.allocator(), data, with_cover)) |about| {
-        return about;
-    } else |err| {
-        if (err != error.OutOfMemory or !with_cover) return null;
-    }
-    scratch.rewind(start);
-    const about = epub.info(scratch.allocator(), data, false) catch return null;
-    assert(about.cover == null);
-    return about;
 }
 
 /// A device book's row with how far noface had it, as the last build kept it: its time
@@ -746,12 +799,11 @@ fn kept_reading(e: *catalog.Entry, last: Kept) void {
 /// device's own date then, to tell whose that was.
 const Kept = struct { progress: catalog.Progress, device_last: u64 };
 
-/// A found book's entry: its own title and series, else its file name's, `added` then.
+/// A found book's entry, as `about` says it, `added` then.
 fn walked_entry(
     path: [:0]const u8,
-    title: []const u8,
     about: *const About,
-    cover: ?[:0]const u8,
+    cover_path: [:0]const u8,
     reading: catalog.Progress,
     added: u64,
 ) catalog.Entry {
@@ -759,7 +811,7 @@ fn walked_entry(
     assert(reading.percent <= 100);
     const e: catalog.Entry = .{
         .path = path,
-        .title = title,
+        .title = about.title,
         .author = about.author,
         .percent = reading.percent,
         .last = reading.last,
@@ -767,14 +819,15 @@ fn walked_entry(
         .seconds_read = reading.seconds_read,
         .words_left = reading.words_left,
         .wpm = reading.wpm,
-        .thumbnail = cover,
-        .cover_unmade = about.cover_unmade,
+        // Where its picture is kept or to be, whatever its state: made there later
+        .thumbnail = cover_path,
+        .cover = about.cover,
         .added = added,
-        .kind = if (std.ascii.endsWithIgnoreCase(path, ".pdf")) "PDF" else "EPUB",
-        .series = about.series orelse catalog.series_from_file_name(path),
-        .origin = .walked,
+        .series = about.series,
+        .origin = .{ .walked = about.format },
     };
     assert(e.origin == .walked);
+    e.cover_invariants();
     return e;
 }
 
@@ -814,21 +867,22 @@ const LastBuild = struct {
         return null;
     }
 
-    /// What record `id` read of its EPUB, if the file is as it was then, and its series
-    /// is the book's own, not one set by hand.
+    /// What record `id` read of its book, if the file is as it was then, and its series
+    /// is the book's own, not one set by hand: its cover as made since, if it was.
     fn about_if(read: *const LastBuild, id: u32, facts: calls.Facts) ?About {
         assert(id < read.ix.header.count);
         const r = read.ix.record(id);
-        if (r.flags & index.Record.walked == 0) return null; // Not walked to then
+        if (r.flags.origin == .device) return null; // Not walked to then
         if (r.file_size != facts.size or r.file_modified != facts.modified_s) return null;
-        if (r.flags & index.Record.series_by_hand != 0) return null;
+        if (r.flags.series_by_hand) return null;
         const e = read.ix.entry(id);
+        assert(e.origin == .walked);
         return .{
             .title = e.title,
             .author = e.author,
             .series = e.series,
-            .has_cover = e.thumbnail != null,
-            .cover_unmade = e.cover_unmade, // Made since, if it's been shown
+            .format = e.origin.walked,
+            .cover = e.cover,
         };
     }
 
@@ -953,7 +1007,7 @@ fn set_series(
         r.text_offset = offset;
         r.text_len = len;
         r.series_index = if (o.series) |s| s.index else 0;
-        r.flags |= index.Record.series_by_hand;
+        r.flags.series_by_hand = true;
         try ix.write_record(item.id, &r);
         // Reads back as set: in a series, or not
         assert((ix.entry(item.id).series == null) == (o.series == null));
@@ -1224,10 +1278,10 @@ fn merged(r: *index.Record, saved: state.State) void {
     r.seconds_read = saved.seconds;
     r.set_words_left(saved.words_left);
     r.set_wpm(book_wpm(saved)); // The book's own, whoever's the place is
-    if (r.flags & index.Record.walked != 0) {
+    if (r.flags.origin != .device) {
         r.percent = @intCast(@min(saved.percent orelse 0, 100));
         r.last = saved.opened;
-        if (saved.finished) r.flags |= index.Record.finished else r.flags &= ~index.Record.finished;
+        r.flags.finished = saved.finished;
         return;
     }
     r.percent = r.device_percent;
@@ -1255,7 +1309,7 @@ fn book_wpm(saved: state.State) ?u32 {
 /// How far in the device's latest place from any device is, when it's later than the
 /// stock reader's own and noface saved where the book ends in the device's numbering.
 fn outside_percent(r: *const index.Record, saved: state.State) ?u8 {
-    assert(r.flags & index.Record.walked == 0); // A device book's
+    assert(r.flags.origin == .device); // A device book's
     if (r.outside_last <= r.device_last) return null; // The stock reader's is as new
     const end = saved.outside_end orelse return null;
     if (end == 0) return null; // A book of one place: nothing to say how far
@@ -1291,19 +1345,19 @@ test "a saved place's words left are kept, unless the stock reader read the book
     var r = index.record_of(&book, 0, 0);
     merged(&r, saved);
     try std.testing.expectEqual(@as(u8, 10), r.percent);
-    try std.testing.expect(r.flags & index.Record.words_known == 0);
+    try std.testing.expect(!r.flags.words_known);
     // Read in noface last: noface's place, and the words left from it
     var newer = saved;
     newer.opened = 1_900_000_000;
     r = index.record_of(&book, 0, 0);
     merged(&r, newer);
     try std.testing.expectEqual(@as(u8, 40), r.percent);
-    try std.testing.expect(r.flags & index.Record.words_known != 0);
+    try std.testing.expect(r.flags.words_known);
     try std.testing.expectEqual(@as(u64, 9000), r.words_left);
     // An EPUB's place is always noface's
     var an_epub = book;
     an_epub.path = "/mnt/us/documents/Dune.epub";
-    an_epub.origin = .walked;
+    an_epub.origin = .{ .walked = .epub };
     r = index.record_of(&an_epub, 0, 0);
     merged(&r, saved);
     try std.testing.expectEqual(@as(u64, 9000), r.words_left);
@@ -1332,7 +1386,7 @@ test "a place read on another device since shows how far in it is, by the book's
     merged(&r, saved);
     try std.testing.expectEqual(@as(u8, 60), r.percent);
     try std.testing.expectEqual(@as(u64, 1_900_000_000), r.last);
-    try std.testing.expect(r.flags & index.Record.words_known == 0);
+    try std.testing.expect(!r.flags.words_known);
     // Without the book's end there's no saying how far: the stock reader's or noface's
     var no_end = saved;
     no_end.outside_end = null;
@@ -1345,5 +1399,5 @@ test "a place read on another device since shows how far in it is, by the book's
     r = index.record_of(&kept, 0, 0);
     merged(&r, saved);
     try std.testing.expectEqual(@as(u8, 40), r.percent);
-    try std.testing.expect(r.flags & index.Record.words_known != 0);
+    try std.testing.expect(r.flags.words_known);
 }

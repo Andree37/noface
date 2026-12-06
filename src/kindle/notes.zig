@@ -152,7 +152,7 @@ test "a book Amazon names keeps its notes in the database, copied; one noface fo
     try std.testing.expect(book.named_safely and book.owned);
     var found = entry;
     found.path = "/mnt/us/documents/a.pdf";
-    found.origin = .walked; // An EPUB or a PDF copied over the cable
+    found.origin = .{ .walked = .pdf }; // An EPUB or a PDF copied over the cable
     try std.testing.expect(name(&found) == null);
 }
 

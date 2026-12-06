@@ -49,8 +49,9 @@ pub const Record = extern struct {
     /// a learned speed is never under `stats.min_wpm`.
     wpm: u32,
     text_offset: u64, // Where its texts start in the text file
-    /// An EPUB's file as it was read, so the next build needn't open it again; 0 for a
-    /// book of the device's, which its catalog describes.
+    /// A walked book's file as it was read, so the next build needn't open it again
+    /// unless it changed (`builder.LastBuild.about_if`); 0 for a book of the device's,
+    /// which its catalog describes.
     file_size: u64,
     file_modified: i64,
     text_len: u32,
@@ -62,23 +63,53 @@ pub const Record = extern struct {
     percent: u8,
     device_percent: u8,
     availability: u8, // A `catalog.Availability`
-    flags: u8,
+    flags: Flags,
     /// Of every byte before it: a record torn by a crash while written in place
     /// doesn't read as whole, and the index is built again.
     checksum: u32 = 0,
 
-    pub const finished: u8 = 1;
-    /// Found by noface's own walk, not listed by the device's catalog (`catalog.Origin`).
-    pub const walked: u8 = 2;
-    /// Its series was set by hand: what the book itself says is no longer kept.
-    pub const series_by_hand: u8 = 4;
-    /// `words_left` is known.
-    pub const words_known: u8 = 8;
-    /// Copied onto the device rather than bought or sent (`catalog.Entry.sideloaded`).
-    pub const sideloaded: u8 = 16;
-    /// Its cover isn't made yet (`catalog.Entry.cover_unmade`): clear in an index of an
-    /// older noface, which made every cover as it built.
-    pub const cover_unmade: u8 = 32;
+    /// What a record says of its book in a bit or two each, in the one byte they have.
+    pub const Flags = packed struct(u8) {
+        finished: bool = false,
+        /// `words_left` is known.
+        words_known: bool = false,
+        /// Its series was set by hand: what the book itself says is no longer kept.
+        series_by_hand: bool = false,
+        /// Copied onto the device rather than bought or sent (`catalog.Entry.sideloaded`).
+        sideloaded: bool = false,
+        /// Listed by the device's catalog or found by noface's walk (`catalog.Origin`).
+        origin: Found = .device,
+        cover: catalog.CoverState = .none,
+    };
+
+    /// `catalog.Origin` in two bits: the device's, or found by noface's walk and of
+    /// which `catalog.Format`.
+    pub const Found = enum(u2) {
+        device,
+        epub,
+        pdf,
+        unread,
+
+        pub fn of(book_origin: catalog.Origin) Found {
+            return switch (book_origin) {
+                .device => .device,
+                .walked => |format| switch (format) {
+                    .epub => .epub,
+                    .pdf => .pdf,
+                    .unread => .unread,
+                },
+            };
+        }
+
+        pub fn origin(found: Found) catalog.Origin {
+            return switch (found) {
+                .device => .device,
+                .epub => .{ .walked = .epub },
+                .pdf => .{ .walked = .pdf },
+                .unread => .{ .walked = .unread },
+            };
+        }
+    };
 
     /// The book's own speed, or that it isn't learned yet.
     pub fn set_wpm(r: *Record, wpm: ?u32) void {
@@ -94,8 +125,8 @@ pub const Record = extern struct {
     /// The words left from the book's place, or that they aren't known.
     pub fn set_words_left(r: *Record, words: ?u64) void {
         r.words_left = @intCast(@min(words orelse 0, std.math.maxInt(u32)));
-        if (words != null) r.flags |= words_known else r.flags &= ~words_known;
-        assert((r.flags & words_known != 0) == (words != null));
+        r.flags.words_known = words != null;
+        if (!r.flags.words_known) assert(r.words_left == 0);
     }
 
     /// Sets the checksum, as the record is now: last, before it's written.
@@ -120,6 +151,8 @@ pub const Record = extern struct {
         assert(r.percent <= 100);
         assert(r.availability <= @backingInt(catalog.Availability.downloading));
         assert(r.text_len <= blob_bytes_max);
+        // Only noface's own books have a cover it makes
+        if (r.flags.origin == .device) assert(r.flags.cover == .none or r.flags.cover == .saved);
     }
 };
 
@@ -129,6 +162,7 @@ comptime {
     assert(@offsetOf(Record, "device_last") == 16);
     assert(@offsetOf(Record, "device_percent") == 81);
     assert(@offsetOf(Record, "flags") == 83);
+    assert(@sizeOf(Record.Flags) == 1);
     // Words left and the speed share what was once words left alone
     assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
     assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= 1400 << 20);
@@ -148,8 +182,11 @@ pub const file_head_bytes: u32 = @sizeOf(FileHead);
 /// book's own reading speed. 10: a PDF's cover, drawn from its first page. 11: a title
 /// written as a shared library names its files, its title alone. 12: an EPUB's cover
 /// saved at the library's size, so each EPUB is read again once, and its cover, saved
-/// whole before, made again over it as the library first shows it (`Record.cover_unmade`).
-pub const header_magic = "NFLIB012".*;
+/// whole before, made again over it as the library first shows it. 13: a book's cover
+/// in one state (`catalog.CoverState`), a PDF's made as it's first shown as an EPUB's
+/// is, and what noface's walk found by its bytes (`Record.Found`), its flags a packed
+/// byte; every book read again once, a cover saved before kept.
+pub const header_magic = "NFLIB013".*;
 
 pub const Header = extern struct {
     magic: [8]u8 = header_magic,
@@ -220,7 +257,8 @@ pub const Sources = extern struct {
     overrides_modified: i64 = 0,
     hidden_size: u64 = 0, // The books hidden (model/hidden.zig)
     hidden_modified: i64 = 0,
-    epubs: u64 = 0, // The EPUBs found, by path
+    /// The books noface's walk found, by their paths alone (`builder.sources_now`).
+    walked: u64 = 0,
     places: u64 = 0, // Where the books are, and this format
 };
 
@@ -295,9 +333,13 @@ pub const Index = struct {
         if (r.text_offset + r.text_len > ix.text_file.len) return error.Damaged;
         var texts: [8][:0]const u8 = undefined;
         if (!split_blob(ix.blob(&r), &texts)) return error.Damaged;
-        // A cover to make is made where its picture is to be kept
-        const unmade = r.flags & Record.cover_unmade != 0;
-        if (unmade and texts[@backingInt(Field.thumbnail)].len == 0) return error.Damaged;
+        // A cover's picture has a place to be kept, and only noface's own books have one
+        // it makes (`catalog.Entry.cover_invariants`)
+        const cover = r.flags.cover;
+        if (cover != .none and texts[@backingInt(Field.thumbnail)].len == 0) return error.Damaged;
+        if (r.flags.origin == .device and (cover == .unmade or cover == .failed)) {
+            return error.Damaged;
+        }
     }
 
     fn record_unchecked(ix: *const Index, id: u32) Record {
@@ -465,9 +507,9 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
         .author = texts[@backingInt(Field.author)],
         .percent = r.percent,
         .last = r.last,
-        .finished = r.flags & Record.finished != 0,
+        .finished = r.flags.finished,
         .seconds_read = r.seconds_read,
-        .words_left = if (r.flags & Record.words_known != 0) r.words_left else null,
+        .words_left = if (r.flags.words_known) r.words_left else null,
         .wpm = r.wpm_known(),
         .device_percent = r.device_percent,
         .device_last = r.device_last,
@@ -476,14 +518,14 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
             texts[@backingInt(Field.thumbnail)]
         else
             null,
-        .cover_unmade = r.flags & Record.cover_unmade != 0,
+        .cover = r.flags.cover,
         .added = r.added,
         .availability = @fromBackingInt(@intCast(r.availability)),
         .key = texts[@backingInt(Field.key)],
         .kind = texts[@backingInt(Field.kind)],
         .guid = texts[@backingInt(Field.guid)],
-        .sideloaded = r.flags & Record.sideloaded != 0,
-        .origin = if (r.flags & Record.walked != 0) .walked else .device,
+        .sideloaded = r.flags.sideloaded,
+        .origin = r.flags.origin.origin(),
         .outside = if (r.outside_last > 0)
             .{ .short = r.outside_short, .last = r.outside_last }
         else
@@ -495,6 +537,7 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
             null,
     };
     assert(e.percent <= 100);
+    e.cover_invariants();
     return e;
 }
 
@@ -572,6 +615,7 @@ pub fn clip(text: []const u8) []const u8 {
 /// The record of entry `e`, its texts at `text_offset` (`text_len` long).
 pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Record {
     assert(text_len <= blob_bytes_max);
+    e.cover_invariants();
     const series_index = if (e.series) |s| s.index else 0;
     // A number to keep, or NaN, a place none was given (kept so); infinity is none of them
     const storable = std.math.isFinite(series_index) or std.math.isNan(series_index);
@@ -592,10 +636,12 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
         .percent = @intCast(@min(e.percent, 100)),
         .device_percent = @intCast(@min(e.device_percent, 100)),
         .availability = @backingInt(e.availability),
-        .flags = (if (e.finished) Record.finished else 0) |
-            (if (e.origin == .walked) Record.walked else 0) |
-            (if (e.sideloaded) Record.sideloaded else 0) |
-            (if (e.cover_unmade) Record.cover_unmade else 0),
+        .flags = .{
+            .finished = e.finished,
+            .sideloaded = e.sideloaded,
+            .origin = .of(e.origin),
+            .cover = e.cover,
+        },
     };
     r.set_words_left(e.words_left);
     r.set_wpm(e.wpm);
@@ -658,6 +704,49 @@ test "a book's record and texts read back as the entry they were made from" {
     try std.testing.expectEqual(@as(?u64, 0), entry_from(&r_none, &texts).words_left);
 }
 
+test "every flag a record keeps reads back both ways, with each cover and origin" {
+    // Read back through the record's bytes, as the index's file holds them
+    const base: catalog.Entry = .{
+        .path = "/mnt/us/documents/a.epub",
+        .title = "A",
+        .author = "",
+        .percent = 0,
+        .last = 0,
+        .thumbnail = "/d/cover-0000000000000001",
+    };
+    var bytes: [blob_bytes_max]u8 = undefined;
+    var texts: [8][:0]const u8 = undefined;
+    for ([_]bool{ false, true }) |on| {
+        for (std.enums.values(Record.Found)) |found| {
+            for (std.enums.values(catalog.CoverState)) |cover| {
+                // A device book's cover is the device's own, or none
+                if (found == .device and (cover == .unmade or cover == .failed)) continue;
+                var e = base;
+                e.finished = on;
+                e.sideloaded = on;
+                e.words_left = if (on) 7 else null;
+                e.origin = found.origin();
+                e.cover = cover;
+                const len = write_blob(&bytes, &e);
+                var r = record_of(&e, 0, len);
+                r.flags.series_by_hand = on; // Set by the build, after the record is made
+                r.seal();
+                const back_bytes = std.mem.asBytes(&r).*;
+                const back_record = std.mem.bytesToValue(Record, &back_bytes);
+                try std.testing.expect(back_record.sound());
+                try std.testing.expect(split_blob(bytes[0..len], &texts));
+                const back = entry_from(&back_record, &texts);
+                try std.testing.expectEqual(on, back.finished);
+                try std.testing.expectEqual(on, back.sideloaded);
+                try std.testing.expectEqual(e.words_left, back.words_left);
+                try std.testing.expectEqual(on, back_record.flags.series_by_hand);
+                try std.testing.expectEqual(e.origin, back.origin);
+                try std.testing.expectEqual(cover, back.cover);
+            }
+        }
+    }
+}
+
 test "a header that changed after it was sealed doesn't read as whole" {
     var h: Header = .{
         .generation = 7,
@@ -700,7 +789,7 @@ fn test_check_path(path_len: u16) !void {
         .percent = 0,
         .device_percent = 0,
         .availability = 0,
-        .flags = 0,
+        .flags = .{},
     };
     r.seal();
     var records: [file_head_bytes + @sizeOf(Record)]u8 = undefined;

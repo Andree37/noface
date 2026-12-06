@@ -23,22 +23,8 @@ pub const ParseError = error{UnknownFormat} || epub_format.ParseError ||
     break :natives_errors all;
 };
 
-/// What a book's bytes say it is: one of the device family's own formats, a PDF (laid
-/// out by its file), or an EPUB (laid out by noface).
-pub const Kind = enum {
-    device,
-    pdf,
-    epub,
-
-    /// Whether a book of this kind is laid out by its file, its pages drawn as the file
-    /// has them, rather than flowed by noface's own layout.
-    pub fn fixed_layout(k: Kind) bool {
-        return switch (k) {
-            .pdf => true,
-            .device, .epub => false,
-        };
-    }
-};
+/// What a book's bytes say it is (model/book.zig `Kind`).
+pub const Kind = book.Kind;
 
 /// The kind of book in `data`, by its bytes: the device's own first, each known by a
 /// magic its file starts with, then PDF, then EPUB, a zip, known from its end (a zip

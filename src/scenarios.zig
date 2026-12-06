@@ -195,8 +195,8 @@ fn selftest_epubs(alloc: std.mem.Allocator) ![]const RealBook {
                 .author = "",
                 .percent = 0,
                 .last = 0,
-                .kind = "EPUB",
-                .origin = .walked, // Found in the documents folder, as noface's walk finds it
+                // Found in the documents folder, as noface's walk finds it
+                .origin = .{ .walked = .epub },
             },
         };
     }

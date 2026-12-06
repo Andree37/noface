@@ -14,53 +14,68 @@ const memory = @import("../base/memory.zig");
 const fit = @import("fit.zig");
 const render = @import("page.zig");
 const png = @import("../gfx/png.zig");
+const jpeg = @import("../gfx/jpeg.zig");
 
 /// The JPEG or PNG in `picture` as a PNG file as large as fits `width` by `height` in
-/// its shape, made in `alloc`; null for one that doesn't decode, or out of memory.
+/// its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
+/// decodes, by its header: never one to try again. `OutOfMemory` for one that couldn't
+/// be decoded now, out of memory, or (as the decoder doesn't tell the two apart) whose
+/// header reads but whose pixels don't: tried again later, which costs a damaged
+/// picture a little time once in a while, never a good one its cover.
 pub fn of_picture(
     alloc: std.mem.Allocator,
     picture: []const u8,
     width: u32,
     height: u32,
-) ?[]const u8 {
+) error{ OutOfMemory, NotAPicture }![]const u8 {
     assert(width > 0);
     assert(height > 0);
+    if (!png.is_png(picture) and !jpeg.is_jpeg(picture)) return error.NotAPicture;
     const gray = image.decode_fitted(alloc, .{ .bytes = picture }, width, height) orelse
-        return null;
+        return error.OutOfMemory;
     const page: Page = .{
         .buf = gray.pixels,
         .width = gray.width,
         .height = gray.height,
         .stride = gray.width,
     };
-    const file = png_write.gray(alloc, page) catch return null;
+    const file = try png_write.gray(alloc, page);
     assert(png.is_png(file));
     return file;
 }
 
 /// The PDF in `data`'s first page as a PNG file at most `width` by `height`, made in
-/// `alloc`; null for one locked with a password, damaged past opening, or out of
-/// memory. A font it doesn't carry is left out: there's no reader's font here.
-pub fn first_page(alloc: std.mem.Allocator, data: []const u8, width: u32, height: u32) ?[]const u8 {
+/// `alloc`. `NotDrawn` for one locked with a password, damaged past opening, or without
+/// pages: never one to try again. `OutOfMemory` for one that couldn't be drawn now. A
+/// font it doesn't carry is left out: there's no reader's font here.
+pub fn first_page(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    width: u32,
+    height: u32,
+) error{ OutOfMemory, NotDrawn }![]const u8 {
     assert(width > 0);
     assert(height > 0);
-    var doc = pdf_document.Document.open(alloc, data, "") catch return null;
+    var doc = pdf_document.Document.open(alloc, data, "") catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.NotDrawn,
+    };
     doc.work = alloc;
-    if (doc.pages.len == 0) return null;
+    if (doc.pages.len == 0) return error.NotDrawn;
     const first = doc.pages[0];
     const size = fit.size(first, width, height);
-    const pixels = alloc.alloc(u8, size.w * size.h) catch return null; // A cover's, in 32 bits
+    const pixels = try alloc.alloc(u8, size.w * size.h); // A cover's, in 32 bits
     const page: Page = .{ .buf = pixels, .width = size.w, .height = size.h, .stride = size.w };
     // Its own raster and fonts: a cover is drawn once, at a size no view shares, and
     // its fonts let go of with `alloc`
-    var r = render.Raster.init(alloc, size.w, size.h) catch return null;
-    var fonts = render.Fonts.init(alloc, null) catch return null;
+    var r = try render.Raster.init(alloc, size.w, size.h);
+    var fonts = try render.Fonts.init(alloc, null);
     const device = fit.into(first, size.w, size.h);
     render.draw(&doc, alloc, 0, page, device, &fonts, &r, null) catch |err| {
         // Drawn as far as it got: still the page, and better than no cover
-        if (err == error.OutOfMemory) return null;
+        if (err == error.OutOfMemory) return error.OutOfMemory;
     };
-    const file = png_write.gray(alloc, page) catch return null;
+    const file = try png_write.gray(alloc, page);
     assert(file.len > 0);
     return file;
 }
@@ -68,11 +83,12 @@ pub fn first_page(alloc: std.mem.Allocator, data: []const u8, width: u32, height
 test "a PDF's cover is its first page, the page's shape, within the size asked" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const file = first_page(arena.allocator(), @embedFile("../pdf/testdata/plain.pdf"), 120, 160);
-    try std.testing.expect(file != null);
-    try std.testing.expect(png.is_png(file.?));
+    const plain = @embedFile("../pdf/testdata/plain.pdf");
+    const file = try first_page(arena.allocator(), plain, 120, 160);
+    try std.testing.expect(png.is_png(file));
+    // Locked: never drawn, and never to try again
     const locked = @embedFile("../pdf/testdata/aes_256_user.pdf");
-    try std.testing.expect(first_page(arena.allocator(), locked, 120, 160) == null);
+    try std.testing.expectError(error.NotDrawn, first_page(arena.allocator(), locked, 120, 160));
 }
 
 test "a book's picture is saved as a PNG as large as fits the size asked, in its shape" {
@@ -87,9 +103,10 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
     for (&pixels, 0..) |*p, i| p.* = @intCast(i % 251);
     const tall: Page = .{ .buf = &pixels, .width = 300, .height = 600, .stride = 300 };
     const picture = try png_write.gray(alloc, tall);
-    const file = of_picture(alloc, picture, 120, 160).?;
+    const file = try of_picture(alloc, picture, 120, 160);
     const saved = image.decode_gray(alloc, file).?;
     try std.testing.expectEqual(@as(u32, 80), saved.width);
     try std.testing.expectEqual(@as(u32, 160), saved.height);
-    try std.testing.expect(of_picture(alloc, "not a picture", 120, 160) == null);
+    const not_one = of_picture(alloc, "not a picture", 120, 160);
+    try std.testing.expectError(error.NotAPicture, not_one);
 }

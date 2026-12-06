@@ -228,8 +228,8 @@ test "options follow where the book is" {
     // An EPUB copied over the cable: no store to remove it, so it's never offered
     var copied = entry(.local, 0);
     copied.key = "";
-    copied.kind = "EPUB";
-    copied.origin = .walked;
+    copied.kind = "";
+    copied.origin = .{ .walked = .epub };
     const copied_options = options(&copied, null, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series }, copied_options);
     var hidden = entry(.cloud, 0);

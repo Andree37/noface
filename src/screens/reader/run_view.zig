@@ -95,7 +95,8 @@ pub fn show_whole(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     try draw_phrases(run, a, s);
     const dial_x = try draw_footer(run, a, s);
     try draw_map(a, s, run.phrase);
-    try a.display.screen.wait_complete(try a.display.screen.show(.flash));
+    try a.display.screen.show(.flash);
+    try a.display.screen.settle();
     return dial_x;
 }
 
@@ -110,8 +111,8 @@ pub fn show_moved(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     try draw_map(a, s, run.phrase);
     const height = a.display.screen.height - map_top;
     const screen = a.display.screen;
-    const marker = try screen.show_region(0, map_top, screen.width, height, .page);
-    try a.display.screen.wait_complete(marker);
+    try screen.show_region(0, map_top, screen.width, height, .page);
+    try screen.settle();
     return dial_x;
 }
 
@@ -153,8 +154,8 @@ pub fn show_footer(run: *const Run, a: *app.App, s: *sess.Session) !i32 {
     const dial_x = try draw_footer(run, a, s);
     const top = a.display.screen.height - footer_height_px;
     const screen = a.display.screen;
-    const marker = try screen.show_region(0, top, screen.width, footer_height_px, .page);
-    try a.display.screen.wait_complete(marker);
+    try screen.show_region(0, top, screen.width, footer_height_px, .page);
+    try screen.settle();
     return dial_x;
 }
 
@@ -389,8 +390,8 @@ pub fn show_dial(a: *app.App, cx: i32, step: u32, arrow: ?Run.Pace) !void {
     const r = dial_radius_px;
     const side: u32 = 2 * r + 1;
     const screen = a.display.screen;
-    const marker = try screen.show_region(@intCast(cx - r), @intCast(cy - r), side, side, .page);
-    try a.display.screen.wait_complete(marker);
+    try screen.show_region(@intCast(cx - r), @intCast(cy - r), side, side, .page);
+    try screen.settle();
 }
 
 fn icons_y(a: *const app.App) i32 {

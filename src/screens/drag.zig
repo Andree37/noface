@@ -9,7 +9,8 @@ const input_mod = @import("../input/action.zig");
 const screen = @import("screen.zig");
 
 /// Follows the dragged finger until it lifts, as a screen over the one the drag began
-/// on (`screen.open`), made with the update that drew where it began (`marker`).
+/// on (`screen.open`), made with the update that drew where it began perhaps still in
+/// flight: the screen alone keeps it (epd/screen.zig), and each move waits for it.
 /// `follow.moved(stage, x, y)` draws a new position into `stage`, a copy of the screen
 /// (the display's overlay, the drag's while it's open), and returns what it changed,
 /// or null when nothing did. Drawn while the last update still runs, then copied onto
@@ -28,13 +29,11 @@ pub fn Drag(comptime Follow: type) type {
         pub const Result = void;
         a: *app.App,
         follow: Follow,
-        marker: ?u32,
 
         /// The finger of the touch that opened it is the one followed from now on, drawn
         /// on a copy of the screen as it is.
         pub fn on_open(d: *D) !screen.Step(void) {
             d.a.input.begin_drag();
-            if (d.marker) |m| assert(m < d.a.display.screen.next_marker);
             const display = &d.a.display;
             assert(display.overlay.len == display.screen.pixels.len);
             @memcpy(display.overlay, display.screen.pixels);
@@ -44,12 +43,11 @@ pub fn Drag(comptime Follow: type) type {
         /// Where it began is drawn as it begins.
         pub fn draw(d: *D, part: screen.Part) !void {
             assert(part == .all);
-            if (d.marker) |m| assert(m < d.a.display.screen.next_marker);
+            assert(d.a.display.overlay.len == d.a.display.screen.pixels.len);
         }
 
         /// A tap while a finger is followed: nothing to do.
         pub fn on_tap(d: *D, _: screen.Tap) !screen.Step(void) {
-            if (d.marker) |m| assert(m < d.a.display.screen.next_marker);
             assert(d.a.input.panel.tick_us == null); // It never ticks
             return .stay;
         }
@@ -62,8 +60,8 @@ pub fn Drag(comptime Follow: type) type {
                     const at = d.a.input.latest_drag() orelse first;
                     const stage = display.compose_whole(); // The screen, as `on_open` copied it
                     const changed = try d.follow.moved(stage, at.x, at.y) orelse return .stay;
-                    if (d.marker) |m| try display.screen.wait_complete(m);
-                    d.marker = try show(d.a, stage, changed, Follow.refresh);
+                    try display.screen.settle(); // The last move's, or where it began
+                    try show(d.a, stage, changed, Follow.refresh);
                     return .stay;
                 },
                 .drag_end => return .{ .done = {} },
@@ -77,8 +75,9 @@ pub fn Drag(comptime Follow: type) type {
     };
 }
 
-/// What a follower drew in `stage` within `area`, onto the screen and shown: the update.
-fn show(a: *app.App, stage: Page, area: style.Rect, refresh: Refresh) !u32 {
+/// What a follower drew in `stage` within `area`, onto the screen and shown: in flight
+/// until the next move, or the drag's end, waits for it.
+fn show(a: *app.App, stage: Page, area: style.Rect, refresh: Refresh) !void {
     const panel = a.display.screen;
     assert(area.w > 0);
     assert(area.h > 0);
@@ -89,19 +88,16 @@ fn show(a: *app.App, stage: Page, area: style.Rect, refresh: Refresh) !u32 {
         const row = y * panel.stride + area.x;
         @memcpy(panel.pixels[row..][0..area.w], stage.buf[row..][0..area.w]);
     }
-    const marker = try panel.show_region(area.x, area.y, area.w, area.h, refresh);
-    assert(marker < panel.next_marker);
-    return marker;
+    assert(panel.in_flight == null); // The last move's waited for
+    try panel.show_region(area.x, area.y, area.w, area.h, refresh);
 }
 
-/// A drag that has ended: its last update waited for. True when the finger lifted,
-/// false when the drag was cut short (the device locking, say).
+/// A drag that has ended: its last update waited for, if the screen still has one in
+/// flight. True when the finger lifted, false when the drag was cut short (the device
+/// locking, say).
 pub fn ended(d: anytype, ending: screen.Ending(void)) !bool {
-    if (d.marker) |m| {
-        assert(m < d.a.display.screen.next_marker);
-        try d.a.display.screen.wait_complete(m);
-    }
-    d.marker = null;
+    try d.a.display.screen.settle();
+    assert(d.a.display.screen.in_flight == null);
     // A drag ends when the finger lifts, or the device locks or noface leaves
     assert(ending != .closed);
     return ending == .done;

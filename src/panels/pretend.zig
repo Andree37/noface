@@ -29,10 +29,15 @@ pub fn send(fd: i32, area: epd.Area, r: epd.Refresh, marker: u32) bool {
 }
 
 /// Nothing to wait for: every refresh is taken at once.
-pub fn wait(fd: i32, marker: u32) bool {
+pub fn wait(fd: i32, marker: u32) epd.Waited {
     assert(fd >= 0);
     assert(marker >= marker_first);
-    return true;
+    return .done;
+}
+
+/// Nothing refreshing to wait for: every refresh is taken at once.
+pub fn wait_idle(fd: i32) void {
+    assert(fd >= 0);
 }
 
 /// The most a collect takes: there's never any to take, but a collect takes one at least.

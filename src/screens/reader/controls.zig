@@ -81,7 +81,8 @@ pub fn close_toolbar(a: *app.App, s: *sess.Session) !void {
 /// the driver. Where nothing changed between them, the panel leaves it be.
 fn show_bars(a: *app.App, s: *const sess.Session) !void {
     assert(toolbar.bottom_top < a.display.screen.height);
-    try a.display.screen.wait_complete(try s.show_band(0, a.display.screen.height));
+    try s.show_band(0, a.display.screen.height);
+    try a.display.screen.settle();
 }
 
 /// What the toolbar's controls opened over the book, kept while it's open: the page
@@ -148,8 +149,9 @@ const ScrubFollow = struct {
     }
 };
 
-/// Shows the scrubber's band, following a finger, and returns the update.
-fn show_scrub(a: *app.App) !u32 {
+/// Starts showing the scrubber's band, following a finger: in flight as the drag
+/// opens, its first move waiting for it (`drag.Drag`).
+fn show_scrub(a: *app.App) !void {
     assert(toolbar.scrub_top < a.display.screen.height);
     const band = a.display.screen.height - toolbar.scrub_top;
     const width = a.display.screen.width;
@@ -173,14 +175,14 @@ pub fn drag_scrub(p: *Pending, a: *app.App, s: *sess.Session, first_x: i32) !scr
     assert(scrub.target < page_count);
     const at: toolbar.Position = .{ .index = scrub.target, .total = page_count };
     try toolbar.draw_scrub(a.ui, a.display.on_screen(), at, true);
-    const first = try show_scrub(a);
+    try show_scrub(a);
     const follow: ScrubFollow = .{
         .a = a,
         .page_count = page_count,
         .target = &scrub.target,
         .updates = &scrub.updates,
     };
-    scrub.drag = .{ .a = a, .follow = follow, .marker = first };
+    scrub.drag = .{ .a = a, .follow = follow };
     return screen.open(&scrub.drag, &scrub.ending);
 }
 
@@ -239,9 +241,9 @@ fn drag_setting(p: *Pending, a: *app.App, row: aa.Row, first_x: i32) !screen.Fra
     try aa.draw_row(a.ui, a.display.on_screen(), row, setting.value, true);
     const eink = a.display.screen;
     // In pure black and white first, as the scrubber's (`show_scrub`)
-    const first = try eink.show_region(0, row.top, eink.width, aa.row_height, .quick);
+    try eink.show_region(0, row.top, eink.width, aa.row_height, .quick);
     const follow = SettingFollow{ .a = a, .row = row, .value = &setting.value };
-    setting.drag = .{ .a = a, .follow = follow, .marker = first };
+    setting.drag = .{ .a = a, .follow = follow };
     return screen.open(&setting.drag, &setting.ending);
 }
 

@@ -5,7 +5,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
-const failed = @import("../sys/os.zig").failed;
+const os = @import("../sys/os.zig");
+const failed = os.failed;
 const epd = @import("../epd/screen.zig");
 const fb = @import("../epd/fb.zig");
 
@@ -148,12 +149,60 @@ pub fn send(fd: i32, area: Area, r: Refresh, marker: u32) bool {
     return !failed(linux.ioctl(fd, send_update, @intFromPtr(&data)));
 }
 
-/// Waits for update `marker` on `fd` to finish.
-pub fn wait(fd: i32, marker: u32) bool {
+/// Waits for update `marker` on `fd` to finish. A signal cuts the wait short with the
+/// refresh perhaps still running: said apart from a failure, for the wait to be made
+/// again (epd/screen.zig `wait_driver`).
+pub fn wait(fd: i32, marker: u32) epd.Waited {
     assert(fd >= 0);
     assert(marker >= marker_first);
     var data = MarkerData{ .marker = marker };
-    return !failed(linux.ioctl(fd, ioctl_wait_complete, @intFromPtr(&data)));
+    const rc = linux.ioctl(fd, ioctl_wait_complete, @intFromPtr(&data));
+    if (!failed(rc)) return .done;
+    return if (os.interrupted(rc)) .interrupted else .failed;
+}
+
+/// The driver's queue of markers of updates done: its KFIFO's size.
+const done_queue_max: u32 = 512;
+
+/// The most collects that empty a full queue, `done_kept_max` at a time.
+const collects_to_empty = done_queue_max / done_kept_max;
+
+/// Waits, a bounded time, for the update the driver is refreshing now, whoever sent it.
+/// The driver can't be asked whether it's busy, nor which update it runs, so its queue
+/// of markers of updates done is emptied, and one more collect waits for the next to
+/// finish: the update running, if any, else none for the driver's time (two seconds),
+/// which bounds it. A driver keeping no markers (`keeps_done`) has nothing to wait on.
+pub fn wait_idle(fd: i32) void {
+    assert(fd >= 0);
+    if (!keeps_done(fd)) return;
+    var emptied = false;
+    for (0..collects_to_empty) |_| {
+        // None queued in the driver's time: nothing finished, so nothing was running
+        const count = collect_waited(fd) orelse return;
+        if (count == 0) return;
+        if (count < done_kept_max) {
+            emptied = true;
+            break;
+        }
+    }
+    // The update finishing next is queued alone now: the one running, if any. Ignored
+    // when none finished in the driver's time: nothing was running
+    if (emptied) _ = collect_waited(fd);
+}
+
+/// A collect, made again each time a signal cuts it short (`epd.interrupts_max`): how
+/// many it took, or null when none was queued in the driver's time or it failed.
+fn collect_waited(fd: i32) ?u32 {
+    assert(fd >= 0);
+    for (0..epd.interrupts_max) |_| {
+        const count = collect(fd) catch |err| switch (err) {
+            error.Interrupted => continue,
+            error.CollectFailed => return null,
+        };
+        assert(count <= done_kept_max);
+        return count;
+    }
+    return null;
 }
 
 /// Whether the driver keeps the markers of updates done now: not in its night mode
@@ -171,19 +220,27 @@ pub fn keeps_done(fd: i32) bool {
     return flags & update_flags_fast == 0;
 }
 
-pub const CollectError = error{CollectFailed};
+/// A collect failed (none queued in the driver's time among them), or a signal cut it
+/// short, to be made again.
+pub const CollectError = error{ CollectFailed, Interrupted };
+
+comptime {
+    assert(done_queue_max % done_kept_max == 0); // Whole collects empty it
+    assert(collects_to_empty > 0);
+}
 
 /// Collects the markers of updates done that the driver keeps (`keeps_done`), and
 /// returns how many. It queues each update's as it finishes, before its waiters wake,
 /// unless the update had nothing to change, for the stock window manager to read;
 /// that's paused while noface runs (kindle/home.zig), and unread, the queue fills
-/// (512), the driver warning in the kernel's log at every update past half. Waits
-/// until one is queued, two seconds at most. A failure (a signal, say) is an error,
-/// never taken for none queued.
+/// (`done_queue_max`), the driver warning in the kernel's log at every update past
+/// half. Waits until one is queued, two seconds at most. A failure is an error, never
+/// taken for none queued, and a signal cutting it short one of its own.
 pub fn collect(fd: i32) CollectError!u32 {
     assert(fd >= 0);
     var done: [done_kept_max]u32 = @splat(0);
     const rc = linux.ioctl(fd, ioctl_collect_done, @intFromPtr(&done));
+    if (os.interrupted(rc)) return error.Interrupted;
     if (failed(rc)) return error.CollectFailed;
     const count: u32 = @intCast(rc / @sizeOf(u32)); // The bytes written
     assert(count <= done_kept_max);

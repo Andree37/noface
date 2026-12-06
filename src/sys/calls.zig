@@ -83,6 +83,17 @@ pub const ioctl = chosen.ioctl;
 pub const Sigaction = chosen.Sigaction;
 pub const sigaction = chosen.sigaction;
 
+/// Blocks every signal on the calling thread alone, for a thread that must never be cut
+/// short: a signal then goes to a thread that takes it (the main one, which handles it),
+/// never to this one.
+pub const block_signals = if (is_linux) block_signals_linux else portable.block_signals;
+
+fn block_signals_linux() void {
+    const all = linux.sigfillset();
+    const rc = linux.sigprocmask(linux.SIG.BLOCK, &all, null);
+    assert(!failed(rc)); // A full set, of the kernel's own size: never refused
+}
+
 /// Sleeps while `word` holds `expected`, until a `futex_wake` on it: the caller looks
 /// again, as a wake may come for nothing. Linux's futex; elsewhere the C library's own.
 pub const futex_wait = if (is_linux) futex_wait_linux else portable.futex_wait;

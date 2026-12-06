@@ -103,6 +103,12 @@ pub const Lock = struct {
         // Only when stock painted over it, and only the pixels it changed.
         if (!std.mem.eql(u8, a.display.screen.pixels, a.lock_kept.cover)) {
             std.debug.print("lock cover repainted\n", .{});
+            // Stock's own refresh of what it painted may still be running: sent over
+            // it, the two collide in the driver, which can wedge until a restart
+            a.display.screen.settle_driver() catch |err| {
+                std.debug.print("lock cover not repainted: {s}\n", .{@errorName(err)});
+                return;
+            };
             a.display.present(a.lock_kept.cover, .screen) catch |err| {
                 std.debug.print("lock cover not repainted: {s}\n", .{@errorName(err)});
             };
@@ -126,11 +132,11 @@ pub const Lock = struct {
             const screen_now = l.a.display.screen;
             @memcpy(screen_now.pixels, l.a.lock_kept.saved);
             if (l.options.page_clock) l.a.stamp_clock();
-            const shown = screen_now.show(.flash) catch |err| {
+            screen_now.show(.flash) catch |err| {
                 std.debug.print("screen not put back: {s}\n", .{@errorName(err)});
                 return;
             };
-            screen_now.wait_complete(shown) catch |err| {
+            screen_now.settle() catch |err| {
                 std.debug.print("screen not put back: {s}\n", .{@errorName(err)});
             };
         }

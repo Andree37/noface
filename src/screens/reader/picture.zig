@@ -135,10 +135,10 @@ const View = struct {
     }
 };
 
-/// Draws the view and starts the update, returning it to wait on. Settled, the
+/// Draws the view and starts the update, in flight until settled. Settled, the
 /// picture gets its 16 grays; while a finger moves it's made pure black and white
 /// for the fast update, which leaves grays alone.
-fn draw_view(a: *app.App, v: *const View, settled: bool) !u32 {
+fn draw_view(a: *app.App, v: *const View, settled: bool) !void {
     assert(v.step < steps.len);
     // Drawn in ordinary memory, then copied: the screen's own memory is slow to read
     // back, and dithering reads every pixel it writes
@@ -166,7 +166,7 @@ fn draw_view(a: *app.App, v: *const View, settled: bool) !u32 {
     if (v.step == 0 and settled) try draw_view_hint(a, page);
     a.display.put_composed();
     std.debug.print("picture drawn in {d} ms\n", .{(os.now_us() - t0) / std.time.us_per_ms});
-    return a.display.screen.show(if (settled) .screen else .quick);
+    try a.display.screen.show(if (settled) .screen else .quick);
 }
 
 /// The close button: a white disc with a ring and a cross.
@@ -197,7 +197,8 @@ fn draw_view_hint(a: *app.App, page: Page) !void {
 fn render(a: *app.App, v: *const View) !void {
     assert(v.picture.width > 0);
     assert(v.picture.height > 0);
-    try a.display.screen.wait_complete(try draw_view(a, v, true));
+    try draw_view(a, v, true);
+    try a.display.screen.settle();
 }
 
 /// Follows one finger from touching to lifting: past the slop it pans a zoomed view.
@@ -210,17 +211,20 @@ const Follow = struct {
     start_center_y: f32,
     panned: bool = false, // Moved past the slop: a drag, not a tap
 
-    fn moved(f: *Follow, x: i32, y: i32) !?u32 {
+    /// The view panned to follow the finger to (`x`, `y`) and its refresh sent, left in
+    /// flight: the screen alone keeps it, the next move or the lift waiting for it.
+    fn moved(f: *Follow, x: i32, y: i32) !void {
         assert(f.v.step < steps.len);
-        if (!f.panned and !touch_zones.moved_off(f.start_x, f.start_y, x, y)) return null;
+        assert(f.a.display.screen.in_flight == null); // The last move's waited for
+        if (!f.panned and !touch_zones.moved_off(f.start_x, f.start_y, x, y)) return;
         f.panned = true;
-        if (f.v.step == 0) return null; // The whole picture shows: nowhere to go
+        if (f.v.step == 0) return; // The whole picture shows: nowhere to go
         // Zoomed in, the picture is larger than the screen, so there's somewhere to go
         assert(f.v.zoom() > f.v.fit);
         f.v.center_x = f.start_center_x - @as(f32, @floatFromInt(x - f.start_x)) / f.v.zoom();
         f.v.center_y = f.start_center_y - @as(f32, @floatFromInt(y - f.start_y)) / f.v.zoom();
         f.v.clamp();
-        return try draw_view(f.a, f.v, false);
+        try draw_view(f.a, f.v, false);
     }
 };
 
@@ -307,13 +311,14 @@ pub const Viewer = struct {
     phase: Phase = .idle,
     ending: ?screen.Ending(void) = null,
 
-    /// Waiting for a finger; following one (with the last update made following it);
-    /// waiting the double tap's moment for a second tap; following the second tap's
-    /// finger to its lift (with whether it's stayed put). Each but the first with the
-    /// tap a second one may make a double tap of.
+    /// Waiting for a finger; following one (the last update made following it in
+    /// flight, which the screen alone keeps); waiting the double tap's moment for a
+    /// second tap; following the second tap's finger to its lift (with whether it's
+    /// stayed put). Each but the first with the tap a second one may make a double tap
+    /// of.
     const Phase = union(enum) {
         idle,
-        following: struct { first: input_mod.Tap, follow: Follow, marker: ?u32 = null },
+        following: struct { first: input_mod.Tap, follow: Follow },
         waiting: input_mod.Tap,
         second: struct { first: input_mod.Tap, still: bool = true },
     };
@@ -364,9 +369,9 @@ pub const Viewer = struct {
             .following => |*f| switch (action) {
                 .drag => |dragged| {
                     const a = viewer.a;
-                    if (f.marker) |m| try a.display.screen.wait_complete(m);
+                    try a.display.screen.settle(); // The last move's
                     const at = a.input.latest_drag() orelse dragged;
-                    f.marker = try f.follow.moved(at.x, at.y);
+                    try f.follow.moved(at.x, at.y);
                     return .stay;
                 },
                 .drag_end => return viewer.lifted(),
@@ -421,7 +426,7 @@ pub const Viewer = struct {
         const f = viewer.phase.following;
         assert(f.follow.v == &viewer.v); // It moves this viewer's picture
         const a = viewer.a;
-        if (f.marker) |m| try a.display.screen.wait_complete(m);
+        try a.display.screen.settle(); // The last move's
         viewer.phase = .idle;
         // Its grays back
         if (f.follow.panned) return if (viewer.v.step > 0) .{ .redraw = .all } else .stay;

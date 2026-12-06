@@ -979,8 +979,8 @@ const Browser = struct {
         @memcpy(a.display.screen.pixels[0..band], buf[0..band]);
         const eink = a.display.screen;
         const strip = library.status_height;
-        const marker = try eink.show_region(0, 0, eink.width, strip, .clock);
-        try a.display.screen.wait_complete(marker);
+        try eink.show_region(0, 0, eink.width, strip, .clock);
+        try eink.settle();
     }
 
     /// The library read again from the device's catalog (after `export`, which has the

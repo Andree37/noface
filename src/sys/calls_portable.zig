@@ -335,6 +335,14 @@ pub fn futex_wake(word: *const std.atomic.Value(u32)) void {
 pub const Sigaction = struct {
     handler: struct { handler: ?*const fn (i32) callconv(.c) void = null } = .{},
 };
+/// Blocks every signal on the calling thread alone (calls.zig `block_signals`).
+pub fn block_signals() void {
+    const all: c.sigset_t = std.math.maxInt(c.sigset_t);
+    var before: c.sigset_t = 0;
+    const rc = c.pthread_sigmask(c.SIG.BLOCK, &all, &before);
+    assert(rc == 0); // A full set: never refused
+}
+
 // usize: Linux's syscall ABI
 pub fn sigaction(signal: SIG, action: *const Sigaction, old: ?*Sigaction) usize {
     assert(old == null); // The handler it replaces is never asked for

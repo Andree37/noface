@@ -275,14 +275,9 @@ pub const App = struct {
         a.stamp_clock();
         const left = (a.display.screen.width - clock_width_px) / 2;
         assert(left + clock_width_px <= a.display.screen.width);
-        const marker = try a.display.screen.show_region(
-            left,
-            clock_top_px,
-            clock_width_px,
-            clock_height_px,
-            .clock,
-        );
-        try a.display.screen.wait_complete(marker);
+        const eink = a.display.screen;
+        try eink.show_region(left, clock_top_px, clock_width_px, clock_height_px, .clock);
+        try eink.settle();
     }
 
     /// Where a book's reading position is kept.

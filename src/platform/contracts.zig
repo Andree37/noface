@@ -515,7 +515,8 @@ pub fn Panel(comptime M: type) type {
         pub const marker_first = u32;
         pub const accepts = fn ([]const u8) bool;
         pub const send = fn (i32, epd.Area, epd.Refresh, u32) bool;
-        pub const wait = fn (i32, u32) bool;
+        pub const wait = fn (i32, u32) epd.Waited;
+        pub const wait_idle = fn (i32) void;
         pub const done_kept_max = u32;
         pub const CollectError = type;
         pub const keeps_done = fn (i32) bool;

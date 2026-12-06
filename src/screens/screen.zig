@@ -605,6 +605,12 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
     }
     var ending: ?Ending(R) = null;
     var stack = Stack{ .input = a.input };
+    // However the loop ends, the last refresh is waited for, after every screen has
+    // ended (deferred first, so run last): one left running as noface exits would be
+    // under the launcher's flash, and two at once can wedge the panel's driver
+    defer a.display.screen.settle() catch |err| {
+        log.err("screen: the last refresh not finished: {s}", .{@errorName(err)});
+    };
     errdefer stack.end_all();
     try stack.settle(.{ .push = open(root, &ending) });
     stack.mark_shown();
@@ -690,6 +696,12 @@ const ExampleRoot = struct {
 
 /// The screen the tests' fake input reports, and a tap in its middle.
 const test_screen = device.screen(device.target);
+
+/// A screen in memory for the tests' App, which waits for what's in flight as it ends.
+fn test_eink() !platform.Screen {
+    const allocator = std.testing.allocator;
+    return platform.Screen.fake(allocator, test_screen.width_px, test_screen.height_px);
+}
 const test_middle: input_mod.Tap = .{
     .x = @intCast(test_screen.width_px / 2),
     .y = @intCast(test_screen.height_px / 2),
@@ -714,6 +726,9 @@ test "a screen draws whole, takes taps until done, and gives back its result" {
     });
     var a: app.App = undefined;
     a.input = &input;
+    var eink = try test_eink();
+    defer std.testing.allocator.free(eink.map);
+    a.display.screen = &eink;
     const before = input.modes();
     var root = ExampleRoot{};
     const ended = (try run_root(&a, &root)).done.?;
@@ -816,6 +831,9 @@ test "a root that ends as it opens ends the loop, with no touch waited for" {
     });
     var a: app.App = undefined;
     a.input = &input;
+    var eink = try test_eink();
+    defer std.testing.allocator.free(eink.map);
+    a.display.screen = &eink;
     var root = EndsAtOnce{};
     try std.testing.expectEqual(@as(u32, 7), (try run_root(&a, &root)).done);
 }
@@ -833,8 +851,14 @@ test "an error out of the loop still ends every screen, as leaving does" {
     });
     var a: app.App = undefined;
     a.input = &input;
+    var eink = try test_eink();
+    defer std.testing.allocator.free(eink.map);
+    a.display.screen = &eink;
     var root = FailingRoot{};
+    try eink.show(.page); // Left in flight, as one is when a screen fails mid-refresh
     try std.testing.expectError(error.OutOfMemory, run_root(&a, &root));
+    // Waited for on the way out, so nothing of noface's runs under the launcher's flash
+    try std.testing.expectEqual(@as(?u32, null), eink.in_flight);
     // The screen that failed ended first, then the root took the stop and let go
     try std.testing.expect(root.child_ending.? == .interrupted);
     try std.testing.expect(root.released);

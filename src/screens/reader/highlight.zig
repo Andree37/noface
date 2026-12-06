@@ -71,7 +71,8 @@ pub fn show_page(a: *app.App, s: *sess.Session, active: ?[]const u8) !?u32 {
             if (a.logs_placed) placed.note(.delete, delete_place(a, delete_top.?));
         }
     }
-    try a.display.screen.wait_complete(try a.display.screen.show(.page));
+    try a.display.screen.show(.page);
+    try a.display.screen.settle();
     if (delete_top) |top| assert(top < a.display.screen.height);
     return delete_top;
 }
@@ -256,7 +257,8 @@ fn drag_selection(
     const page = a.display.on_screen();
     sel.previous = paint_selection(page, sel.clean, words, fixed, sel.head, none);
     const first = covered(page, none, sel.previous);
-    const shown = try a.display.screen.show_region(first.x, first.y, first.w, first.h, .quick);
+    // In flight as the drag opens: its first move waits for it (`drag.Drag`)
+    try a.display.screen.show_region(first.x, first.y, first.w, first.h, .quick);
     const follow = SelectionFollow{
         .a = a,
         .clean = sel.clean,
@@ -265,7 +267,7 @@ fn drag_selection(
         .head = &sel.head,
         .previous = &sel.previous,
     };
-    sel.drag = .{ .a = a, .follow = follow, .marker = shown };
+    sel.drag = .{ .a = a, .follow = follow };
     return screen.open(&sel.drag, &sel.ending);
 }
 

@@ -146,7 +146,8 @@ pub const Display = struct {
         assert(buf.len == d.screen.pixels.len); // A whole screen, drawn elsewhere
         assert(buf.ptr != d.screen.pixels.ptr); // Not the screen itself
         @memcpy(d.screen.pixels, buf);
-        try d.screen.wait_complete(try d.screen.show(refresh));
+        try d.screen.show(refresh);
+        try d.screen.settle();
     }
 
     /// Outlines a book at once, using the fastest waveform, and waits so it can't
@@ -163,8 +164,8 @@ pub const Display = struct {
         target.fill_rect(r.x, r.y + r.h - t, r.w, t, 0x00);
         target.fill_rect(r.x, r.y, t, r.h, 0x00);
         target.fill_rect(r.x + r.w - t, r.y, t, r.h, 0x00);
-        const marker = d.screen.show_region(r.x, r.y, r.w, r.h, .quick) catch return;
-        d.screen.wait_complete(marker) catch {}; // Ignored: the outline is shown either way.
+        d.screen.show_region(r.x, r.y, r.w, r.h, .quick) catch return;
+        d.screen.settle() catch {}; // Ignored: the outline is shown either way.
     }
 
     /// Refreshes part of the screen with the page waveform, and waits for it.
@@ -174,7 +175,8 @@ pub const Display = struct {
         assert(height > 0);
         assert(left + width <= d.screen.width);
         assert(top + height <= d.screen.height);
-        try d.screen.wait_complete(try d.screen.show_region(left, top, width, height, .page));
+        try d.screen.show_region(left, top, width, height, .page);
+        try d.screen.settle();
     }
 
     /// Refreshes a full-width band of the screen, and waits for it.
@@ -198,8 +200,8 @@ pub const Display = struct {
         assert(height > 0);
         assert(left + width <= d.screen.width);
         assert(top + height <= d.screen.height);
-        const marker = try d.screen.show_region(left, top, width, height, .clean);
-        try d.screen.wait_complete(marker);
+        try d.screen.show_region(left, top, width, height, .clean);
+        try d.screen.settle();
     }
 
     /// The cached page buffer holding `page`, if any.

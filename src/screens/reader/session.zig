@@ -382,8 +382,8 @@ pub const Session = struct {
     }
 
     /// Starts showing a full-width band of the screen where the page on screen is put
-    /// back or covered (the toolbar's bars, a note's panel), and returns the update.
-    pub fn show_band(s: *const Session, top: u32, height: u32) !u32 {
+    /// back or covered (the toolbar's bars, a note's panel): in flight until settled.
+    pub fn show_band(s: *const Session, top: u32, height: u32) !void {
         const a = s.app;
         assert(height > 0);
         assert(top + height <= a.display.screen.height);

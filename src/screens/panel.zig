@@ -156,8 +156,9 @@ fn drag_row(a: *app.App, sd: *SliderDrag, row: menu.Row, first_x: i32) !screen.F
     try menu.draw_slider(a.ui, page, row, row_value(a, row), true);
     _ = try follow.moved(page, first_x, 0);
     const top = menu.band_top(row);
-    const first = try a.display.screen.show_region(0, top, page.width, menu.band_height, .quick);
-    sd.drag = .{ .a = a, .follow = follow, .marker = first };
+    // In flight as the drag opens: its first move waits for it (`drag.Drag`)
+    try a.display.screen.show_region(0, top, page.width, menu.band_height, .quick);
+    sd.drag = .{ .a = a, .follow = follow };
     assert(sd.path[0] <= sd.path[1]);
     return screen.open(&sd.drag, &sd.ending);
 }
@@ -221,7 +222,8 @@ fn panel_control_shortcut(a: *app.App, choice: menu.Hit) !void {
     const box = menu.shortcut_box(offers, choice).?;
     assert(box.y + box.h <= menu.height);
     try menu.draw_shortcut(offers, a.ui, a.display.on_screen(), choice, &a.quick);
-    const marker = try a.display.screen.show_region(box.x, box.y, box.w, box.h, .page);
+    // The device told while the tile's refresh runs, which then is waited for
+    try a.display.screen.show_region(box.x, box.y, box.w, box.h, .page);
     switch (choice) {
         .airplane, .wifi => {
             // The reader's choice now: noface neither undoes nor redoes it
@@ -248,7 +250,7 @@ fn panel_control_shortcut(a: *app.App, choice: menu.Hit) !void {
         .home,
         => unreachable, // Not a shortcut: `panel_control` runs those
     }
-    try a.display.screen.wait_complete(marker);
+    try a.display.screen.settle();
     // Airplane mode and Wi-Fi are one switch shown on two tiles: the other follows
     if (choice == .airplane) try redraw_tile(a, .wifi);
     if (choice == .wifi) try redraw_tile(a, .airplane);

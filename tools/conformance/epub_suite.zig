@@ -333,6 +333,23 @@ const Shown = struct {
     words: u32 = 0,
 };
 
+/// The book in `data` opened by what its bytes say it is, as the reader opens one: an
+/// error for a file of no format noface opens, or one laid out by its file, which an
+/// EPUB test never is.
+fn open_flowing(
+    alloc: std.mem.Allocator,
+    scratch: *core.memory.Region,
+    data: []const u8,
+) !core.book.Book {
+    assert(scratch.kind == .bump);
+    const kind = core.formats.kind(data) orelse return error.UnknownFormat;
+    const opened = try core.formats.open(alloc, scratch, data, kind, "");
+    return switch (opened) {
+        .flowing => |book| book,
+        .fixed => error.LaidOutByItsFile,
+    };
+}
+
 /// In the child: opens test `id`'s EPUB `file`, lays it out and draws its pages,
 /// keeps its first pages in `out`, and prints whether it passed.
 pub fn child(ctx: *const common.Context, id: []const u8, file: []const u8, out: []const u8) !void {
@@ -346,7 +363,7 @@ pub fn child(ctx: *const common.Context, id: []const u8, file: []const u8, out: 
     var book_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     const alloc = book_memory.allocator();
     var scratch = try core.memory.Region.reserve("scratch", .bump, core.setup.region_bytes.scratch);
-    const book = core.formats.parse(alloc, &scratch, data, "") catch |err| {
+    const book = open_flowing(alloc, &scratch, data) catch |err| {
         if (check != null and check.? == .refused) {
             return common.print_result(.pass, "", try said(ctx, "refused: {t}", .{err}));
         }

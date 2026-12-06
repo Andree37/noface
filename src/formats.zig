@@ -1,7 +1,8 @@
 //! The book formats noface opens, the covers it finds inside books, and the pictures it
 //! decodes beyond its own JPEG and PNG: each of the device family's own (platform.zig
 //! `books`), walked as tables, then PDF and EPUB, on every device. Nothing here names a format
-//! of one device's: a book is opened by what its bytes say it is.
+//! of one device's: a book is opened by what its bytes say it is (`kind`), worked out
+//! once and passed to whatever asks again (`open`, `print`, `cover`).
 const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("base/memory.zig");
@@ -22,74 +23,108 @@ pub const ParseError = error{UnknownFormat} || epub_format.ParseError ||
     break :natives_errors all;
 };
 
-/// The book in `data`, read by the format its bytes say it is: the device's own first,
-/// each known by a magic its file starts with, then EPUB, a zip, known from its end
-/// (a zip may start with anything, so it's asked last).
-// Assertions: `data` is a file's bytes, outside data, which each format checks itself
-/// `password` opens a locked PDF; every other format has none and passes it over.
-pub fn parse(
-    alloc: std.mem.Allocator,
-    scratch: *memory.Region,
-    data: []const u8,
-    password: []const u8,
-) ParseError!book.Book {
-    assert(scratch.kind == .bump); // What a format reads parts through, then lets go
-    inline for (natives) |F| {
-        if (F.sniff(data)) return F.parse(alloc, scratch, data);
+/// What a book's bytes say it is: one of the device family's own formats, a PDF (laid
+/// out by its file), or an EPUB (laid out by noface).
+pub const Kind = enum {
+    device,
+    pdf,
+    epub,
+
+    /// Whether a book of this kind is laid out by its file, its pages drawn as the file
+    /// has them, rather than flowed by noface's own layout.
+    pub fn fixed_layout(k: Kind) bool {
+        return switch (k) {
+            .pdf => true,
+            .device, .epub => false,
+        };
     }
-    if (pdf_format.sniff(data)) return pdf_format.parse_locked(alloc, scratch, data, password);
-    if (epub_format.sniff(data)) return epub_format.parse(alloc, scratch, data);
-    return error.UnknownFormat;
+};
+
+/// The kind of book in `data`, by its bytes: the device's own first, each known by a
+/// magic its file starts with, then PDF, then EPUB, a zip, known from its end (a zip
+/// may start with anything, so it's asked last). Null for none noface opens.
+// Assertions: `data` is a file's bytes, outside data, which each format checks itself.
+pub fn kind(data: []const u8) ?Kind {
+    inline for (natives) |F| {
+        if (F.sniff(data)) return .device;
+    }
+    if (pdf_format.sniff(data)) return .pdf;
+    if (epub_format.sniff(data)) return .epub;
+    return null;
 }
 
-/// The book laid out by its file in `data` (a PDF), as `parse` reads it, with the
-/// document it was read through kept open in `alloc`, for drawing its pages.
-pub fn parse_fixed(
+/// A book opened: one noface lays out (`flowing`), or one laid out by its file with the
+/// document it was read through, kept open for drawing its pages (`fixed`).
+pub const Opened = union(enum) {
+    flowing: book.Book,
+    fixed: pdf_format.Opened,
+};
+
+/// The book in `data`, whose bytes say it's of kind `k` (`kind`), read in `alloc`, its
+/// parts read through `scratch` and let go of. `password` opens a locked PDF; no other
+/// format has one, and it's never given one.
+pub fn open(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,
     data: []const u8,
+    k: Kind,
     password: []const u8,
-) ParseError!pdf_format.Opened {
-    assert(fixed_layout(data)); // Asked only of what is one
-    const opened = try pdf_format.parse_open(alloc, scratch, data, password);
-    assert(opened.book.fixed_layout);
+) ParseError!Opened {
+    assert(scratch.kind == .bump); // What a format reads parts through, then lets go
+    if (!k.fixed_layout()) assert(password.len == 0);
+    const opened: Opened = switch (k) {
+        .device => .{ .flowing = try open_device(alloc, scratch, data) },
+        .pdf => .{ .fixed = try pdf_format.parse_open(alloc, scratch, data, password) },
+        .epub => .{ .flowing = try epub_format.parse(alloc, scratch, data) },
+    };
+    assert((opened == .fixed) == k.fixed_layout());
     return opened;
 }
 
-/// Whether `parse` reads the book in `data` as one laid out by its file (a PDF), by what
-/// its bytes say it is, as `parse` asks: a device's own format first.
-pub fn fixed_layout(data: []const u8) bool {
+/// The book in `data` read by whichever of the device's own formats its magic says.
+fn open_device(
+    alloc: std.mem.Allocator,
+    scratch: *memory.Region,
+    data: []const u8,
+) ParseError!book.Book {
+    assert(kind(data) == .device); // Asked only of what said it's one
     inline for (natives) |F| {
-        if (F.sniff(data)) return false;
+        if (F.sniff(data)) return F.parse(alloc, scratch, data);
     }
-    return pdf_format.sniff(data);
+    unreachable; // `kind` found one of them
 }
 
-/// What tells the book in `data` from another file of the same size, read at every
-/// open: what its saved page breaks and words are kept under (reader/page_store.zig),
-/// so another edition of it, the same size, never reads them as its own. Its size, and
+/// What tells the book in `data`, of kind `k`, from another file of the same size,
+/// read at every open: what its saved page breaks and words are kept under
+/// (reader/page_store.zig), and a PDF's pages as read (reader/fixed_store.zig), so
+/// another edition of it, the same size, never reads them as its own. Its size, and
 /// for an EPUB its central directory (epub/format.zig `print`), which prints all of its
 /// content from a few KB. Any other book, or an EPUB whose directory can't be read, by
-/// its first and last bytes, where a file changed in place almost always changes (a
-/// PDF's header and trailer), as reader/fixed_store.zig keys a PDF.
-pub fn print(data: []const u8) u64 {
+/// its first and last bytes (`ends_print`), where a file changed in place almost always
+/// changes (a PDF's header and trailer).
+pub fn print(data: []const u8, k: Kind) u64 {
     assert(data.len > 0);
-    const by_directory = if (epub(data)) epub_format.print(data) else null;
+    const by_directory = switch (k) {
+        .epub => epub_format.print(data),
+        .device, .pdf => null,
+    };
     const content = by_directory orelse ends_print(data);
     const parts = [_]u64{ data.len, content };
     assert(parts[0] == data.len);
     return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
 }
 
-/// How much of a book's start and end `ends_print` reads: enough for a header and a
-/// trailer, without reading all of it at every open.
+/// How much of a file's start and end `ends_print` reads: enough for a header and a
+/// trailer, or a font's table directory, without reading all of it at every open.
 const ends_bytes = 1024;
 
-/// The book in `data` printed by its first and last `ends_bytes`.
-fn ends_print(data: []const u8) u64 {
+/// The file in `data` printed by its first and last `ends_bytes`: what changes when a
+/// file is changed in place, almost always, for a book (formats' headers and trailers)
+/// or a font (its tables' checksums, at its start).
+pub fn ends_print(data: []const u8) u64 {
     assert(data.len > 0);
     const ends = @min(data.len, ends_bytes);
-    assert(ends <= data.len); // A book smaller than both ends is read whole, twice
+    assert(ends <= data.len); // A file smaller than both ends is read whole, twice
     const parts = [_]u64{
         std.hash.Wyhash.hash(0, data[0..ends]),
         std.hash.Wyhash.hash(0, data[data.len - ends ..]),
@@ -97,27 +132,22 @@ fn ends_print(data: []const u8) u64 {
     return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
 }
 
-/// Whether `parse` reads the book in `data` as an EPUB: no other format, asked first,
-/// takes it.
-fn epub(data: []const u8) bool {
-    inline for (natives) |F| {
-        if (F.sniff(data)) return false;
+/// The book in `data`'s own cover, of kind `k`: inside it, from the first of the
+/// device's covers that finds one, or the picture an EPUB names its cover, read in
+/// `alloc`; null for none. A PDF has none inside: its cover is its first page, drawn
+/// (render/cover.zig).
+pub fn cover(alloc: std.mem.Allocator, data: []const u8, k: Kind) ?[]const u8 {
+    switch (k) {
+        .device => inline for (platform.books.covers) |C| {
+            if (C.cover(data)) |picture| {
+                assert(picture.len > 0);
+                assert(picture.len <= data.len);
+                return picture;
+            }
+        },
+        .epub => return epub_format.cover(alloc, data),
+        .pdf => {},
     }
-    if (pdf_format.sniff(data)) return false;
-    return epub_format.sniff(data);
-}
-
-/// A book's own cover: inside `data`, from the first of the device's covers that finds
-/// one, or the picture an EPUB names its cover, read in `alloc`; null for none.
-pub fn cover(alloc: std.mem.Allocator, data: []const u8) ?[]const u8 {
-    inline for (platform.books.covers) |C| {
-        if (C.cover(data)) |picture| {
-            assert(picture.len > 0);
-            assert(picture.len <= data.len);
-            return picture;
-        }
-    }
-    if (epub(data)) return epub_format.cover(alloc, data);
     return null;
 }
 
@@ -146,32 +176,45 @@ pub fn decode_device_picture(
     return null;
 }
 
-test "a file of no format noface knows is refused as such" {
+test "a file of no format noface knows is none, and a book is known by its bytes" {
     var bytes: [16]u8 = @splat(0);
-    var region = try memory.Region.reserve("test", .bump, 1 << 20);
-    defer region.release();
-    const refused = parse(std.testing.allocator, &region, &bytes, "");
-    try std.testing.expectError(error.UnknownFormat, refused);
-    try std.testing.expect(cover(std.testing.allocator, &bytes) == null);
+    try std.testing.expectEqual(@as(?Kind, null), kind(&bytes));
     try std.testing.expect(!device_picture(&bytes));
+    try std.testing.expectEqual(@as(?Kind, .epub), kind(@embedFile("testdata/scenario.epub")));
+    try std.testing.expectEqual(@as(?Kind, .pdf), kind(@embedFile("testdata/pages.pdf")));
+}
+
+test "a PDF opens laid out by its file, an EPUB flowing" {
+    var region = try memory.Region.reserve("test", .bump, 4 << 20);
+    defer region.release();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const pdf = @embedFile("testdata/pages.pdf");
+    const fixed = try open(arena.allocator(), &region, pdf, .pdf, "");
+    try std.testing.expect(fixed == .fixed);
+    try std.testing.expect(fixed.fixed.book.fixed_layout);
+    const epub = @embedFile("testdata/scenario.epub");
+    const flowing = try open(arena.allocator(), &region, epub, .epub, "");
+    try std.testing.expect(flowing == .flowing);
+    try std.testing.expect(!flowing.flowing.fixed_layout);
 }
 
 test "a book's print tells it from another of its size: an EPUB by its directory" {
     const alloc = std.testing.allocator;
     const book_epub = @embedFile("testdata/scenario.epub");
-    const k = print(book_epub);
-    try std.testing.expectEqual(k, print(book_epub));
+    const k = print(book_epub, .epub);
+    try std.testing.expectEqual(k, print(book_epub, .epub));
     // Another edition, the same size: a file in it changed, so its CRC-32 too
     const dir = try zip.directory(book_epub);
     const crc_at = dir.start + 16; // The first file's CRC-32, in its directory header
     const edited = try alloc.dupe(u8, book_epub);
     defer alloc.free(edited);
     edited[crc_at] +%= 1;
-    try std.testing.expect(print(edited) != k);
+    try std.testing.expect(print(edited, .epub) != k);
     // Any other book by its ends: a PDF's trailer changed in place
     const pdf = @embedFile("testdata/pages.pdf");
     const trailer = try alloc.dupe(u8, pdf);
     defer alloc.free(trailer);
     trailer[trailer.len - 2] +%= 1;
-    try std.testing.expect(print(trailer) != print(pdf));
+    try std.testing.expect(print(trailer, .pdf) != print(pdf, .pdf));
 }

@@ -271,8 +271,9 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
         defer found.deinit();
         const book: ?[]const u8 = file.map(e.path) catch null;
         defer if (book) |data| file.unmap(data);
-        if (book) |data| {
-            if (formats.cover(found.allocator(), data)) |own| {
+        const kind = if (book) |data| formats.kind(data) else null;
+        if (kind) |k| {
+            if (formats.cover(found.allocator(), book.?, k)) |own| {
                 if (thumbnail == null or same_shape(own, thumbnail.?)) {
                     const drawn = cover.fill_screen(a.alloc, own, target, width, height, stride);
                     if (drawn) return true;

@@ -36,6 +36,7 @@ const pdf_format = @import("../../pdf/format.zig");
 const pdf_document = @import("../../pdf/document.zig");
 const render = @import("../../render/page.zig");
 const truetype = @import("../../gfx/truetype.zig");
+const formats = @import("../../formats.zig");
 
 const magic = "NFFX";
 
@@ -62,11 +63,6 @@ const version: u64 = 6;
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
 const made_by_print: u64 = 0x196d10088592ea31;
 
-/// How much of the book's start and end the key reads: a file changed in place almost
-/// always changes there (a PDF's header, and its cross-reference table and trailer at
-/// its end), and its size with them, without reading all of it at every open.
-const ends_bytes = 1024;
-
 /// Where a book's saved file is, the key it's saved under, the stand-in face its pages
 /// are measured in today (`face_print`), how many of its pages the file on the drive
 /// holds measured (null while there's none for this key), and whether any of those may
@@ -88,63 +84,50 @@ pub const Saved = struct {
     stand_in: bool,
 };
 
-/// The store for the book in `data`, kept as `state_path`'s, its path in `alloc`, its
-/// pages measured in `stand_in` for fonts noface can't draw: null for one opened with a
-/// password, never saved.
+/// The store for the book printed `print` (formats.zig `print`), kept as
+/// `state_path`'s, its path in `alloc`, its pages measured in `stand_in` for fonts
+/// noface can't draw: null for one opened with a password, never saved.
 pub fn store_at(
     alloc: std.mem.Allocator,
     state_path: []const u8,
-    data: []const u8,
+    print: u64,
     screen: Screen,
     stand_in: truetype.Info,
     password: []const u8,
 ) !?Store {
     assert(state_path.len > 0);
-    assert(data.len > 0);
+    assert(screen.width > 0);
     if (password.len > 0) return null;
     var buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = try state.sibling(&buffer, state_path, .fixed);
     return .{
         .path = try alloc.dupeSentinel(u8, path, 0),
-        .key = key(data, screen),
+        .key = key(print, screen),
         .face = face_print(stand_in),
     };
 }
 
-/// Which face `face` is, as one number: its file's size and its ends. A font file's
-/// start holds its table directory, each table's checksum in it, so another face, or
-/// the same one changed, almost always reads another there, without reading all of it
-/// (a face for every script runs to megabytes) at every open.
+/// Which face `face` is, as one number: its file's size, where the face starts in it,
+/// and its ends (formats.zig `ends_print`). A font file's start holds its table
+/// directory, each table's checksum in it, so another face, or the same one changed,
+/// almost always reads another there, without reading all of it (a face for every
+/// script runs to megabytes) at every open.
 pub fn face_print(face: truetype.Info) u64 {
     assert(face.data.len > 0);
     assert(face.start < face.data.len);
-    const ends = @min(face.data.len, ends_bytes);
-    const parts = [_]u64{
-        face.data.len,
-        face.start,
-        std.hash.Wyhash.hash(0, face.data[0..ends]),
-        std.hash.Wyhash.hash(0, face.data[face.data.len - ends ..]),
-    };
+    const parts = [_]u64{ face.data.len, face.start, formats.ends_print(face.data) };
     return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
 }
 
 /// The screen pages are measured for: its whole width and height in pixels.
 pub const Screen = struct { width: u32, height: u32 };
 
-/// Everything what's saved depends on: the file's size and its ends, the screen, and
-/// `version`.
-pub fn key(data: []const u8, screen: Screen) u64 {
-    assert(data.len > 0);
+/// Everything what's saved depends on but the code (`version`): the book, by its
+/// print (formats.zig `print`), as its page breaks are kept, and the screen.
+pub fn key(print: u64, screen: Screen) u64 {
     assert(screen.width > 0);
     assert(screen.height > 0);
-    const ends = @min(data.len, ends_bytes);
-    const parts = [_]u64{
-        data.len,
-        std.hash.Wyhash.hash(0, data[0..ends]),
-        std.hash.Wyhash.hash(0, data[data.len - ends ..]),
-        screen.width,
-        screen.height,
-    };
+    const parts = [_]u64{ print, screen.width, screen.height };
     return std.hash.Wyhash.hash(version, std.mem.sliceAsBytes(&parts));
 }
 
@@ -480,7 +463,7 @@ test "a saved PDF reads back as a fresh parse; another key, or a damaged file, a
     const alloc = arena.allocator();
     for (test_pdfs) |data| {
         const fresh = try read_as_reader(alloc, data);
-        const k = key(data, print_measure);
+        const k = key(formats.print(data, .pdf), print_measure);
         const bytes = try test_file(alloc, k, test_face, fresh);
         const back = decode(alloc, bytes, k, test_face).?;
         const a = fresh.book;
@@ -506,18 +489,19 @@ test "a saved PDF reads back as a fresh parse; another key, or a damaged file, a
     }
 }
 
-test "a changed file, another screen or another version is another key" {
+test "a changed file or another screen is another key" {
     const data = test_pdfs[0];
-    const k = key(data, print_measure);
+    const k = key(formats.print(data, .pdf), print_measure);
     var changed = data.*;
     changed[changed.len - 2] +%= 1; // Its trailer, at its end
-    try std.testing.expect(key(&changed, print_measure) != k);
+    try std.testing.expect(key(formats.print(&changed, .pdf), print_measure) != k);
     changed = data.*;
     changed[3] +%= 1; // Its header
-    try std.testing.expect(key(&changed, print_measure) != k);
-    try std.testing.expect(key(data[0 .. data.len - 1], print_measure) != k);
+    try std.testing.expect(key(formats.print(&changed, .pdf), print_measure) != k);
+    const shorter = data[0 .. data.len - 1];
+    try std.testing.expect(key(formats.print(shorter, .pdf), print_measure) != k);
     const wider: Screen = .{ .width = print_measure.width + 1, .height = print_measure.height };
-    try std.testing.expect(key(data, wider) != k);
+    try std.testing.expect(key(formats.print(data, .pdf), wider) != k);
 }
 
 test "saved and read back through the drive; a store saves only what it lacks" {
@@ -532,7 +516,8 @@ test "saved and read back through the drive; a store saves only what it lacks" {
     const data = test_pdfs[1];
     const fresh = try read_as_reader(alloc, data);
     const b = fresh.book;
-    var store: Store = .{ .path = path, .key = key(data, print_measure), .face = test_face };
+    const k = key(formats.print(data, .pdf), print_measure);
+    var store: Store = .{ .path = path, .key = k, .face = test_face };
     try std.testing.expect(load(&store, alloc) == null);
     // Its text first, nothing measured
     const none = try alloc.alloc(?crop.Measured, b.paragraphs.len);
@@ -562,7 +547,7 @@ test "a page whose measure ran out of memory is saved unmeasured, to be measured
     const data = test_pdfs[1];
     const fresh = try read_as_reader(alloc, data);
     const b = fresh.book;
-    const k = key(data, print_measure);
+    const k = key(formats.print(data, .pdf), print_measure);
     const measured = try alloc.dupe(?crop.Measured, fresh.measured);
     measured[0] = .failed;
     const read: Saved = .{ .book = b, .measured = measured, .stand_in = false };
@@ -584,9 +569,10 @@ test "a book opened with a password is never saved" {
     const state_path = "/d/state-0bee89b07a248e27";
     const alloc = std.testing.allocator;
     const face = truetype.init(test_fonts[0]).?;
-    const locked = try store_at(alloc, state_path, data, print_measure, face, "pw");
+    const print = formats.print(data, .pdf);
+    const locked = try store_at(alloc, state_path, print, print_measure, face, "pw");
     try std.testing.expect(locked == null);
-    const store = (try store_at(alloc, state_path, data, print_measure, face, "")).?;
+    const store = (try store_at(alloc, state_path, print, print_measure, face, "")).?;
     defer alloc.free(store.path);
     try std.testing.expectEqualStrings("/d/fixed-0bee89b07a248e27", store.path);
     try std.testing.expectEqual(face_print(face), store.face);
@@ -609,7 +595,7 @@ test "measures taken in a stand-in face read as none in another; those taken wit
     const bold = face_print(truetype.init(test_fonts[1]).?);
     try std.testing.expect(regular != bold);
     const data = test_pdfs[1];
-    const k = key(data, print_measure);
+    const k = key(formats.print(data, .pdf), print_measure);
     const fresh = try read_as_reader(alloc, data);
     // Measured without it: kept whichever face is the stand-in today
     const without = try test_file(alloc, k, regular, fresh);
@@ -637,7 +623,7 @@ test "a store saving pages measured in the stand-in says so, and keeps saying so
     const data = test_pdfs[1];
     const fresh = try read_as_reader(alloc, data);
     const b = fresh.book;
-    const k = key(data, print_measure);
+    const k = key(formats.print(data, .pdf), print_measure);
     const regular = face_print(truetype.init(test_fonts[0]).?);
     const bold = face_print(truetype.init(test_fonts[1]).?);
     // Its first page measured in the stand-in, the rest later without

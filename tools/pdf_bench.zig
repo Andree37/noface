@@ -284,7 +284,7 @@ fn time_saved(
     const on: pdf.store.Screen = .{ .width = screen.width_px, .height = screen.height_px };
     // No stand-in face is loaded, so none is drawn: its print is never read
     const no_face = 0;
-    const k = pdf.store.key(data, on);
+    const k = pdf.store.key(core.formats.print(data, .pdf), on);
     var store: pdf.store.Store = .{ .path = saved_path, .key = k, .face = no_face };
     defer _ = core.calls.unlink(saved_path); // Ignored: only the bench's folder is left fuller
     const none = try alloc.alloc(?pdf.crop.Measured, measured.len);

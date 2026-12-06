@@ -46,13 +46,16 @@ pub fn parse(
     password: []const u8,
     state_path: []const u8,
 ) !Parsed {
-    const fixed = formats.fixed_layout(data);
+    // By what its bytes say it is, whatever its name, worked out once
+    const kind = formats.kind(data) orelse return error.UnknownFormat;
+    const fixed = kind.fixed_layout();
+    const book_print = formats.print(data, kind);
     const screen: fixed_store.Screen = .{
         .width = a.display.screen.width,
         .height = a.display.screen.height,
     };
     var store = if (fixed)
-        try fixed_store.store_at(alloc, state_path, data, screen, a.body.info, password)
+        try fixed_store.store_at(alloc, state_path, book_print, screen, a.body.info, password)
     else
         null;
     var saved = if (store) |*s| fixed_store.load(s, alloc) else null;
@@ -60,18 +63,25 @@ pub fn parse(
     var document: ?pdf_document.Document = null;
     if (saved) |s| {
         const doc = try pdf_document.Document.open(alloc, data, password);
-        // The saved file's key looks at the file's size and ends, not at how its pages
-        // are found: one listing another count of pages is read again, never drawn from
+        // The saved file's key looks at the file's print, not at how its pages are
+        // found: one listing another count of pages is read again, never drawn from
         if (doc.pages.len == s.book.paragraphs.len) document = doc else saved = null;
     }
     const scratch = &a.regions.scratch;
-    // By what its first bytes say it is, whatever its name; a book laid out by its file
-    // read through the document its pages are then drawn with
-    const book = if (saved) |s| s.book else if (fixed) parsed: {
-        const opened = try formats.parse_fixed(alloc, scratch, data, password);
-        document = opened.doc;
-        break :parsed opened.book;
-    } else try formats.parse(alloc, scratch, data, password);
+    // A book laid out by its file read through the document its pages are then drawn with
+    const book = if (saved) |s| s.book else switch (try formats.open(
+        alloc,
+        scratch,
+        data,
+        kind,
+        password,
+    )) {
+        .flowing => |flowing| flowing,
+        .fixed => |opened| fixed_book: {
+            document = opened.doc;
+            break :fixed_book opened.book;
+        },
+    };
     assert(book.fixed_layout == fixed);
     if (fixed) assert(document != null) else assert(document == null);
     if (document) |doc| assert(doc.pages.len == book.paragraphs.len); // As `View.open` asks
@@ -86,7 +96,7 @@ pub fn parse(
     const measured = if (saved) |s| s.measured else &.{};
     return .{
         .book = book,
-        .print = formats.print(data),
+        .print = book_print,
         .lang = lang,
         .store = store,
         .measured = measured,

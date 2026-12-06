@@ -529,8 +529,8 @@ fn scan(doc: *Document) Features {
     var found: Features = .empty;
     if (doc.crypt != null) found.insert(.encrypted);
     const count = @min(doc.table.entries.len, objects_scanned_max);
-    for (0..count) |num| {
-        const value = doc.value(.{ .num = @intCast(num), .gen = 0 }) catch continue;
+    for (doc.table.nums[0..count], doc.table.entries[0..count]) |num, entry| {
+        const value = doc.value(.{ .num = num, .gen = entry.gen() }) catch continue;
         if (value != .dict) continue;
         note_dict(doc, value.dict, &found);
     }

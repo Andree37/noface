@@ -23,23 +23,49 @@ const tail_bytes = 2048;
 /// The most a cross-reference stream may hold once unpacked: 20 bytes an object at most.
 const stream_size_max = objects_max * 20;
 
+/// Where an object in use is: at an offset in the file, with its generation, or in an
+/// object stream (7.5.7), whose objects are all of generation 0.
 pub const Entry = union(enum) {
-    free,
-    at: u32, // The object's offset in the file
-    in_stream: struct { stream: u32, index: u32 }, // In an object stream (7.5.7)
+    at: struct { offset: u32, gen: u16 },
+    in_stream: struct { stream: u32, index: u32 },
+
+    /// The generation a reference to it must give.
+    pub fn gen(e: Entry) u16 {
+        return switch (e) {
+            .at => |at| at.gen,
+            .in_stream => 0,
+        };
+    }
 };
 
+/// The objects in use, by number: only those the file gives, however high their numbers,
+/// so a table is as large as the file's entries, never as its highest number.
 pub const Table = struct {
-    entries: []const Entry,
+    nums: []const u32, // Ascending, each once
+    entries: []const Entry, // Each number's
     trailer: Dict, // The newest trailer's, with `/Root`, `/Info`, `/Encrypt`, `/ID`
+
+    /// Where object `num` is in `nums` and `entries`; null for one not in use.
+    pub fn find(t: *const Table, num: u32) ?u32 {
+        assert(t.nums.len == t.entries.len);
+        const i = std.sort.binarySearch(u32, t.nums, num, order_num) orelse return null;
+        assert(t.nums[i] == num);
+        return @intCast(i);
+    }
 };
+
+fn order_num(num: u32, item: u32) std.math.Order {
+    return std.math.order(num, item);
+}
 
 /// The document's table, read from its sections, or found by scanning when they can't be;
-/// a stream section inflated through `window`, the document's own.
+/// a stream section inflated through `window`, the document's own. An entry whose offset
+/// holds another object is found where the file has it, as other readers rebuild a
+/// table that's wrong.
 pub fn read(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window) Error!Table {
     assert(data.len <= lexer.file_size_max);
     if (read_sections(alloc, data, window)) |t| {
-        if (t.trailer.get("Root") != null) return t;
+        if (t.trailer.get("Root") != null) return repaired(alloc, data, t);
     } else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // Damaged sections: the file is scanned for its objects instead
@@ -50,35 +76,57 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window)
     return t;
 }
 
-/// The entries as sections give them, newest first: an object's first entry is the one
-/// in force, so later (older) ones for it are passed over.
+/// The entries as they're given, each object's in force kept as `keep` says: the first
+/// given, as sections are read newest first, or the last, as a scan meets them in the
+/// file's order. A free entry (null) is kept as one too, hiding what it replaced.
 const Builder = struct {
-    entries: std.ArrayList(?Entry) = .empty,
+    keep: enum { first, last },
+    given: std.ArrayList(Given) = .empty,
 
-    fn put(b: *Builder, alloc: std.mem.Allocator, num: u32, entry: Entry) Error!void {
-        assert(b.entries.items.len <= objects_max);
+    const Given = struct { num: u32, entry: ?Entry };
+
+    fn put(b: *Builder, alloc: std.mem.Allocator, num: u32, entry: ?Entry) Error!void {
+        assert(b.given.items.len <= objects_max);
         if (num >= objects_max) return error.Malformed;
-        if (num >= b.entries.items.len) {
-            try b.entries.appendNTimes(alloc, null, num + 1 - b.entries.items.len);
-        }
-        assert(num < b.entries.items.len);
-        if (b.entries.items[num] == null) b.entries.items[num] = entry;
+        if (b.given.items.len == objects_max) return error.Malformed; // More than any file
+        try b.given.append(alloc, .{ .num = num, .entry = entry });
     }
 
-    /// The table, objects no section gave counted free.
-    fn finish(b: *Builder, alloc: std.mem.Allocator) Error![]const Entry {
-        assert(b.entries.items.len <= objects_max);
-        const out = try alloc.alloc(Entry, b.entries.items.len);
-        for (out, b.entries.items) |*o, e| o.* = e orelse .free;
-        assert(out.len == b.entries.items.len);
-        return out;
+    /// The table of the objects in use, with `trailer`.
+    fn finish(b: *Builder, alloc: std.mem.Allocator, trailer: Dict) Error!Table {
+        assert(b.given.items.len <= objects_max);
+        const given = b.given.items;
+        // Each number's entries together, in the order they were given
+        std.sort.block(Given, given, {}, struct {
+            fn less(_: void, x: Given, y: Given) bool {
+                return x.num < y.num;
+            }
+        }.less);
+        var nums: std.ArrayList(u32) = .empty;
+        var entries: std.ArrayList(Entry) = .empty;
+        var i: u32 = 0;
+        while (i < given.len) {
+            var end = i + 1;
+            while (end < given.len and given[end].num == given[i].num) end += 1;
+            const in_force = switch (b.keep) {
+                .first => given[i],
+                .last => given[end - 1],
+            };
+            if (in_force.entry) |e| {
+                try nums.append(alloc, in_force.num);
+                try entries.append(alloc, e);
+            }
+            i = end;
+        }
+        assert(nums.items.len == entries.items.len);
+        return .{ .nums = nums.items, .entries = entries.items, .trailer = trailer };
     }
 };
 
 /// The sections from `startxref` back through each `/Prev`.
 fn read_sections(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window) Error!Table {
     var at: u32 = try start(data);
-    var b: Builder = .{};
+    var b: Builder = .{ .keep = .first };
     var trailer: ?Dict = null;
     var seen: [sections_max]u32 = undefined;
     for (0..sections_max) |n| {
@@ -96,7 +144,7 @@ fn read_sections(alloc: std.mem.Allocator, data: []const u8, window: *filters.Wi
         const prev = section.get("Prev") orelse break;
         at = offset(prev) orelse return error.Malformed;
     } else return error.Malformed;
-    const t: Table = .{ .entries = try b.finish(alloc), .trailer = trailer.? };
+    const t = try b.finish(alloc, trailer.?);
     assert(t.entries.len <= objects_max);
     return t;
 }
@@ -170,18 +218,19 @@ fn read_table(alloc: std.mem.Allocator, l: *Lexer, b: *Builder) Error!void {
     return error.Malformed; // More subsections than objects
 }
 
-/// One table line: an offset, a generation, `n` in use or `f` free.
-fn table_line(l: *Lexer) Error!Entry {
+/// One table line: an offset, a generation, `n` in use or `f` free (null).
+fn table_line(l: *Lexer) Error!?Entry {
     assert(l.at <= l.data.len);
     const at_token = try l.next() orelse return error.Malformed;
     const gen = try l.next() orelse return error.Malformed;
     const kind = try l.next() orelse return error.Malformed;
     if (at_token != .integer or gen != .integer or kind != .keyword) return error.Malformed;
-    if (std.mem.eql(u8, kind.keyword, "f")) return .free;
+    if (std.mem.eql(u8, kind.keyword, "f")) return null;
     if (!std.mem.eql(u8, kind.keyword, "n")) return error.Malformed;
     const o = offset(.{ .integer = at_token.integer }) orelse return error.Malformed;
+    if (gen.integer < 0 or gen.integer > std.math.maxInt(u16)) return error.Malformed;
     assert(o <= lexer.file_size_max);
-    return .{ .at = o };
+    return .{ .at = .{ .offset = o, .gen = @intCast(gen.integer) } };
 }
 
 /// A cross-reference stream (7.5.8): `n g obj << /Type /XRef /W [..] ... >> stream`,
@@ -264,20 +313,24 @@ fn widths(d: Dict) Error![3]u32 {
     return out;
 }
 
-/// A row's entry: its first field the kind (1 when the width is 0), then two numbers.
-fn stream_row(fields: []const u8, w: [3]u32) Entry {
+/// A row's entry: its first field the kind (1 when the width is 0), then two numbers:
+/// an offset and a generation, or an object stream and an index. Null for a free one.
+fn stream_row(fields: []const u8, w: [3]u32) ?Entry {
     assert(fields.len == w[0] + w[1] + w[2]);
     const kind = if (w[0] == 0) 1 else big_endian(fields[0..w[0]]);
     const second = big_endian(fields[w[0]..][0..w[1]]);
     const third = big_endian(fields[w[0] + w[1] ..][0..w[2]]);
-    assert(kind <= std.math.maxInt(u64));
+    assert(w[0] <= 8);
     return switch (kind) {
-        1 => if (second <= lexer.file_size_max) .{ .at = @intCast(second) } else .free,
+        1 => if (second <= lexer.file_size_max and third <= std.math.maxInt(u16))
+            .{ .at = .{ .offset = @intCast(second), .gen = @intCast(third) } }
+        else
+            null,
         2 => if (second <= objects_max and third <= objects_max)
             .{ .in_stream = .{ .stream = @intCast(second), .index = @intCast(third) } }
         else
-            .free,
-        else => .free, // 0 is free; other kinds are reserved, read as nothing
+            null,
+        else => null, // 0 is free; other kinds are reserved, read as nothing
     };
 }
 
@@ -351,18 +404,12 @@ pub const Indirect = struct {
 pub fn indirect_at(alloc: std.mem.Allocator, data: []const u8, at: u32) Error!Indirect {
     if (at >= data.len) return error.Malformed;
     var l = Lexer.init(data, at);
-    const num = try l.next() orelse return error.Malformed;
-    const gen = try l.next() orelse return error.Malformed;
-    const obj = try l.next() orelse return error.Malformed;
-    if (num != .integer or gen != .integer or obj != .keyword) return error.Malformed;
-    if (!std.mem.eql(u8, obj.keyword, "obj")) return error.Malformed;
-    if (num.integer < 0 or num.integer >= objects_max) return error.Malformed;
-    if (gen.integer < 0 or gen.integer > std.math.maxInt(u16)) return error.Malformed;
+    const ref = head(&l) orelse return error.Malformed;
     const value = try object.parse(alloc, &l);
     assert(l.at > at);
     var found: Indirect = .{
-        .num = @intCast(num.integer),
-        .gen = @intCast(gen.integer),
+        .num = ref.num,
+        .gen = ref.gen,
         .value = value,
         .stream = null,
     };
@@ -412,35 +459,140 @@ fn stream_end(data: []const u8, begin: u32, length: ?Object) ?u32 {
 
 /// The table found by scanning the whole file for `num gen obj`, the last of each
 /// number kept as the newest, with the trailer the last `trailer` gives or, failing
-/// that, the catalog found among the objects.
+/// that, the catalog found among the objects. Only each object's head is read, so a
+/// damaged file's objects cost nothing to find.
 fn recover(alloc: std.mem.Allocator, data: []const u8) Error!Table {
-    var b: Builder = .{};
+    assert(data.len <= lexer.file_size_max);
     var root: ?Object = null;
+    const found = try scan(alloc, data, &root);
     var trailer: ?Dict = null;
+    if (std.mem.lastIndexOf(u8, data, "trailer")) |t| {
+        var l = Lexer.init(data, @intCast(t + "trailer".len));
+        if (object.parse(alloc, &l)) |d| {
+            if (d == .dict and d.dict.get("Root") != null) trailer = d.dict;
+        } else |err| switch (err) {
+            error.Malformed => {}, // A damaged trailer: the catalog found instead
+            error.OutOfMemory => return error.OutOfMemory,
+        }
+    }
+    const dict = trailer orelse try root_trailer(alloc, root orelse return error.Malformed);
+    assert(dict.get("Root") != null);
+    return .{ .nums = found.nums, .entries = found.entries, .trailer = dict };
+}
+
+/// Every `num gen obj` head in the file, the last of each number kept as the newest, as
+/// a table with no trailer; `root` set to the last catalog's.
+fn scan(alloc: std.mem.Allocator, data: []const u8, root: *?Object) Error!Table {
+    assert(data.len <= lexer.file_size_max);
+    var b: Builder = .{ .keep = .last }; // Scanned in file order: a later one is newer
     var at: u32 = 0;
     for (0..data.len) |_| {
         const found = std.mem.indexOfPos(u8, data, at, " obj") orelse break;
         at = @intCast(found + 4);
         const begin = line_start(data, @intCast(found));
-        const indirect = indirect_at(alloc, data, begin) catch continue;
-        assert(indirect.num < objects_max);
-        // Scanned in file order, so a later object replaces an earlier one
-        if (indirect.num < b.entries.items.len) b.entries.items[indirect.num] = null;
-        try b.put(alloc, indirect.num, .{ .at = begin });
-        if (is_catalog(indirect.value)) {
-            root = .{ .ref = .{ .num = indirect.num, .gen = indirect.gen } };
-        }
-    }
-    if (std.mem.lastIndexOf(u8, data, "trailer")) |t| {
-        var l = Lexer.init(data, @intCast(t + "trailer".len));
-        if (object.parse(alloc, &l)) |d| {
-            if (d == .dict and d.dict.get("Root") != null) trailer = d.dict;
-        } else |_| {} // Ignored: a damaged trailer, the catalog found instead
+        var l = Lexer.init(data, begin);
+        const ref = head(&l) orelse continue;
+        try b.put(alloc, ref.num, .{ .at = .{ .offset = begin, .gen = ref.gen } });
+        if (starts_catalog(&l)) root.* = .{ .ref = ref };
     }
     assert(at <= data.len);
-    const dict = trailer orelse try root_trailer(alloc, root orelse return error.Malformed);
-    return .{ .entries = try b.finish(alloc), .trailer = dict };
+    return b.finish(alloc, .{});
 }
+
+/// Table `t` with each entry whose offset doesn't hold its object's head put where a
+/// scan of the file finds that object. One the scan finds nowhere is left as the table
+/// gives it: the object's own head damaged, what's there is the best guess of it.
+fn repaired(alloc: std.mem.Allocator, data: []const u8, t: Table) Error!Table {
+    assert(t.nums.len == t.entries.len);
+    const wrong = for (t.nums, t.entries) |num, e| {
+        if (!holds(data, num, e)) break true;
+    } else false;
+    if (!wrong) return t; // As nearly every file's
+    var root: ?Object = null;
+    const scanned = try scan(alloc, data, &root);
+    const entries = try alloc.dupe(Entry, t.entries);
+    for (t.nums, entries) |num, *e| {
+        if (holds(data, num, e.*)) continue;
+        if (scanned.find(num)) |i| e.* = scanned.entries[i];
+    }
+    assert(entries.len == t.nums.len);
+    return .{ .nums = t.nums, .entries = entries, .trailer = t.trailer };
+}
+
+/// Whether entry `e` of object `num` is in an object stream, or at an offset holding
+/// that object's head, its generation the entry's.
+fn holds(data: []const u8, num: u32, e: Entry) bool {
+    assert(data.len <= lexer.file_size_max);
+    assert(num < objects_max);
+    const at = switch (e) {
+        .at => |at| at,
+        .in_stream => return true, // Its stream's own entry is checked as one
+    };
+    if (at.offset >= data.len) return false;
+    var l = Lexer.init(data, at.offset);
+    const found = head(&l) orelse return false;
+    return found.num == num and found.gen == at.gen;
+}
+
+/// `num gen obj` read from `l`: the object's number and generation; null when it isn't.
+fn head(l: *Lexer) ?object.Ref {
+    assert(l.at <= l.data.len);
+    const start_at = l.at;
+    const num = (l.next() catch return null) orelse return null;
+    const gen = (l.next() catch return null) orelse return null;
+    if (!keyword_next(l, "obj")) return null;
+    if (num != .integer or gen != .integer) return null;
+    if (num.integer < 0 or num.integer >= objects_max) return null;
+    if (gen.integer < 0 or gen.integer > std.math.maxInt(u16)) return null;
+    assert(l.at > start_at);
+    return .{ .num = @intCast(num.integer), .gen = @intCast(gen.integer) };
+}
+
+/// Whether the object after its head in `l` is a dictionary saying `/Type /Catalog`,
+/// read by its tokens alone: no more of the object than its own entries is read.
+fn starts_catalog(l: *Lexer) bool {
+    assert(l.at <= l.data.len);
+    const open = (l.next() catch return false) orelse return false;
+    if (open != .dict_open) return false;
+    var depth: u32 = 1;
+    var after_type = false; // The token before was the dictionary's own `/Type`
+    // Each turn reads a token, and a file has no more tokens than bytes
+    for (0..l.data.len) |_| {
+        const token = (l.next() catch return false) orelse return false;
+        switch (token) {
+            .dict_open, .array_open => depth += 1,
+            .dict_close, .array_close => {
+                assert(depth > 0); // Each turn left at 0 returns below
+                depth -= 1;
+            },
+            .name => |n| {
+                if (after_type) return name_is(n, "Catalog");
+                after_type = depth == 1 and name_is(n, "Type");
+                continue;
+            },
+            .integer, .real, .literal, .hex, .keyword => {},
+        }
+        if (depth == 0) return false;
+        after_type = false;
+    }
+    return false;
+}
+
+/// Whether the name `raw`, as the file spells it, is `want` once its `#xx` escapes are
+/// undone.
+fn name_is(raw: []const u8, want: []const u8) bool {
+    assert(want.len > 0);
+    var buffer: [16]u8 = undefined; // Room for the names asked about, escaped
+    assert(want.len <= buffer.len);
+    if (raw.len > buffer.len) return false;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    const n = object.name(fixed.allocator(), raw) catch return false;
+    return std.mem.eql(u8, n, want);
+}
+
+/// The most bytes before ` obj` its number and generation take: past the longest two
+/// numbers there are, with the space between, room for leading zeros.
+const head_bytes_max = 40;
 
 /// Where `num gen` starts, before the ` obj` found at `obj_at`: back over two numbers.
 fn line_start(data: []const u8, obj_at: u32) u32 {
@@ -448,7 +600,7 @@ fn line_start(data: []const u8, obj_at: u32) u32 {
     var i = obj_at;
     var numbers: u32 = 0;
     // Back over digits and the space between, two numbers' worth at most
-    for (0..40) |_| {
+    for (0..head_bytes_max) |_| {
         if (i == 0) break;
         const c = data[i - 1];
         if (std.ascii.isDigit(c)) {
@@ -468,12 +620,6 @@ fn keyword_next(l: *Lexer, word: []const u8) bool {
     const token = (l.next() catch return false) orelse return false;
     if (token != .keyword) return false;
     return std.mem.eql(u8, token.keyword, word);
-}
-
-fn is_catalog(o: Object) bool {
-    if (o != .dict) return false;
-    const t = o.dict.get("Type") orelse return false;
-    return std.mem.eql(u8, t.as_name() orelse "", "Catalog");
 }
 
 fn root_trailer(alloc: std.mem.Allocator, root: Object) Error!Dict {

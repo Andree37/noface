@@ -254,11 +254,15 @@ pub fn walk(
         };
         assert(depth <= forms_depth_max);
         if (try operate(F, &reading, frames[0..depth], op)) |next| {
-            frames[depth] = next;
+            try form_frame(F, doc, &frames[depth - 1], &frames[depth], next);
             depth += 1;
         }
     }
 }
+
+/// The form a `Do` names, read next: by its object's number, which no frame under it
+/// may be reading. Small, so each operator hands back no frame of its own.
+const Next = struct { num: u32, form: Form };
 
 /// What a walk reads its operators with, beside the frames it reads them from.
 fn Walk(comptime SinkPointer: type) type {
@@ -277,7 +281,7 @@ fn Walk(comptime SinkPointer: type) type {
 /// One operator of the top frame of `frames`, read by `w` (a `*Walk`): the state this
 /// reads, the glyphs a text-showing one places, the sink's command for what's drawn;
 /// the frame of the form a `Do` names, to be read next.
-fn operate(comptime F: type, w: anytype, frames: []F, op: content.Op) document.Error!?F {
+fn operate(comptime F: type, w: anytype, frames: []F, op: content.Op) document.Error!?Next {
     assert(frames.len > 0);
     assert(op.operands.len <= content.operands_max);
     const f = &frames[frames.len - 1];
@@ -341,7 +345,7 @@ fn set_font(comptime F: type, w: anytype, f: *F, o: []const Object) document.Err
 /// `Do`: a picture handed to the sink, or the frame of the form it names, read once a
 /// page; null for anything else, or for a form already being read in `frames`, which
 /// would draw itself without end, or one too deep.
-fn xobject(comptime F: type, w: anytype, frames: []F, op: content.Op) document.Error!?F {
+fn xobject(comptime F: type, w: anytype, frames: []F, op: content.Op) document.Error!?Next {
     assert(op.operator == .Do);
     assert(frames.len <= forms_depth_max);
     const f = &frames[frames.len - 1];
@@ -359,7 +363,7 @@ fn xobject(comptime F: type, w: anytype, frames: []F, op: content.Op) document.E
             for (frames) |reading| {
                 if (reading.form == ref.num) return null; // Inside itself
             }
-            return try form_frame(F, w.doc, f, ref.num, form);
+            return .{ .num = ref.num, .form = form };
         },
         .other => {},
     }
@@ -420,16 +424,18 @@ fn xobject_read(
     return .{ .form = .{ .bytes = d.bytes, .dict = s.dict } };
 }
 
-/// Form `form` (object `num`) as a frame drawn from the state of `f`, which draws it:
+/// Form `next` as a frame, made in `into`, drawn from the state of `f`, which draws it:
 /// with its own resources, else `f`'s, and its matrix on the transformations.
 fn form_frame(
     comptime F: type,
     doc: *Document,
     f: *const F,
-    num: u32,
-    form: Form,
-) document.Error!F {
-    assert(f.form != num); // Never inside itself, as `xobject` checks
+    into: *F,
+    next: Next,
+) document.Error!void {
+    const form = next.form;
+    assert(f.form != next.num); // Never inside itself, as `xobject` checks
+    assert(f != into);
     var gs = f.gs;
     if (form.dict.get("Matrix")) |m| {
         const v = try doc.deref(m);
@@ -441,7 +447,7 @@ fn form_frame(
     }
     const resources = try doc.dict_of(form.dict.get("Resources")) orelse f.resources;
     assert(form.bytes.len <= content_size_max);
-    return .{ .reader = .init(form.bytes), .resources = resources, .form = num, .gs = gs };
+    into.* = .{ .reader = .init(form.bytes), .resources = resources, .form = next.num, .gs = gs };
 }
 
 /// The path operators (8.5.2), their operands read: null for one with the wrong count.

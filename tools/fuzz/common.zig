@@ -130,6 +130,9 @@ pub fn drive(
         _ = arena.reset(.retain_capacity);
         var prng = std.Random.DefaultPrng.init(input_seed(run.seed, index));
         var random = prng.random();
+        // A crash in the making is this input's, though there's none yet to save
+        current.index = index;
+        current.input = "";
         const input = try format.make(arena.allocator(), &random, run.corpus);
         try check_one(run, Format, format, input, index);
         if (run.verbose and (index + 1) % progress_every == 0) {
@@ -159,6 +162,111 @@ pub fn check_one(
         save_current("slow");
         return error.TooSlow;
     }
+}
+
+/// The files a format's inputs start from: the run's corpus folder's when it named one,
+/// else the format's own, built in (src/testdata/fuzz.zig).
+pub fn starting_files(
+    corpus: []const []const u8,
+    own: []const []const u8,
+) []const []const u8 {
+    assert(own.len > 0);
+    assert(corpus.len <= std.math.maxInt(u32));
+    return if (corpus.len > 0) corpus else own;
+}
+
+/// What a format's checks take memory from, checked after every input: an allocator
+/// that knows each block still held, which must come back to what it held before the
+/// input, and the decoders' budget the app's pictures and glyphs are decoded in, whose
+/// live bytes must come back to none. A leak is a finding as a crash is.
+pub const Memory = struct {
+    debug_allocator: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init,
+    decoders: *core.memory.Budget,
+    /// What the allocator held before the input being run.
+    held_before: u64 = 0,
+
+    pub fn init(m: *Memory) !void {
+        m.* = .{ .decoders = try core.setup.decoders() };
+        core.decoder_memory.use(m.decoders);
+        assert(m.decoders.live == 0);
+    }
+
+    pub fn gpa(m: *Memory) std.mem.Allocator {
+        assert(m.decoders.limit > 0);
+        return m.debug_allocator.allocator();
+    }
+
+    /// Before an input: what's held now is what it must leave.
+    pub fn begin(m: *Memory) void {
+        assert(m.decoders.live == 0);
+        m.held_before = m.debug_allocator.total_requested_bytes;
+    }
+
+    /// After an input: everything it took given back.
+    pub fn end(m: *const Memory) void {
+        assert(m.decoders.live == 0);
+        assert(m.debug_allocator.total_requested_bytes == m.held_before);
+    }
+
+    pub fn deinit(m: *Memory) void {
+        assert(m.decoders.live == 0);
+        assert(m.debug_allocator.deinit() == .ok);
+    }
+};
+
+/// How a format's inputs came out: read as files of their kind, or refused. Either is
+/// right for a damaged file; a crash, a hang, a leak or a wrong answer is what's looked
+/// for.
+pub const Outcome = enum { read, refused };
+
+pub const Tally = struct {
+    counts: std.EnumArray(Outcome, u64) = .initFill(0),
+
+    pub fn note(tally: *Tally, outcome: Outcome) void {
+        tally.counts.getPtr(outcome).* += 1;
+        assert(tally.counts.get(outcome) > 0);
+    }
+
+    pub fn print(tally: *const Tally, format: []const u8) void {
+        assert(format.len > 0);
+        const read = tally.counts.get(.read);
+        const refused = tally.counts.get(.refused);
+        std.debug.print("fuzz {s}: read {d}, refused {d}\n", .{ format, read, refused });
+    }
+};
+
+/// A format's run as `fuzz` asks it, for a format whose `Format` is set up by `init`,
+/// counts its outcomes in `tally` and lets go of its memory by `deinit`: its regressions
+/// `kept`, then its inputs.
+pub fn fuzz_format(
+    comptime Format: type,
+    run: *const Run,
+    kept: []const []const u8,
+) Error!Tally {
+    assert(run.input_ms_max > 0);
+    var f: Format = undefined;
+    f.init() catch return error.OutOfMemory;
+    defer f.deinit();
+    try drive(run, Format, &f, kept);
+    const counted = f.tally.counts.get(.read) + f.tally.counts.get(.refused);
+    assert(counted == run.iterations + kept.len);
+    if (run.verbose) f.tally.print(run.format);
+    return f.tally;
+}
+
+/// `input` alone, as a run would check it: a saved one read again.
+pub fn replay_format(comptime Format: type, input: []const u8) Error!void {
+    var f: Format = undefined;
+    f.init() catch return error.OutOfMemory;
+    defer f.deinit();
+    f.check(input);
+    f.tally.print("replay");
+}
+
+/// A random source for the choices a check makes (a size, a scale), from the input
+/// alone, so a saved input is checked again exactly as it was.
+pub fn input_random(input: []const u8) std.Random.DefaultPrng {
+    return .init(std.hash.Wyhash.hash(0, input));
 }
 
 /// The seed input `index` of a run seeded `seed` is made from: the two mixed, so near

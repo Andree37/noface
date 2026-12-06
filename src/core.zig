@@ -90,3 +90,11 @@ pub const pdf_place = @import("screens/reader/pdf_place.zig");
 pub const formats = @import("formats.zig");
 pub const epub = @import("epub/epub.zig");
 pub const png_write = @import("gfx/png_write.zig");
+// The readers the fuzzers damage files for (tools/fuzz.zig), and the files they start from.
+pub const jpeg = @import("gfx/jpeg.zig");
+pub const png = @import("gfx/png.zig");
+pub const rows = @import("gfx/rows.zig");
+pub const workspace = @import("gfx/workspace.zig");
+pub const zip = @import("epub/zip.zig");
+pub const inflate = @import("base/inflate.zig");
+pub const fuzz_corpus = @import("testdata/fuzz.zig");

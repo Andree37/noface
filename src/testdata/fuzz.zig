@@ -1,0 +1,100 @@
+//! The files each format's fuzzing starts from (tools/fuzz.zig) unless given a corpus
+//! folder, each damaged from there: small
+//! pictures of every kind the decoders read, archives of the kinds books come in, and
+//! PDFs. A format's inputs that once broke a reader are kept with its fuzzing instead
+//! (tools/fuzz/<format>_regressions.zig), made there.
+//! The pictures in pictures/fuzz/ were made for this, of shapes and noise: named for
+//! their size, then how they're kept: b (baseline) or p (progressive) with their chroma
+//! sampling, gray, rgb, cmyk, Adobe's marker late, restarts every MCU (rst1) or in a
+//! progressive file (prst), optimized tables (optrst), several scans (seq3), custom
+//! progression (pcustom), and PNG's gray (L), palette (P), colour and colour with alpha.
+
+pub const jpegs = [_][]const u8{
+    @embedFile("pictures/adobe_first.jpg"),
+    @embedFile("pictures/adobe_late.jpg"),
+    @embedFile("pictures/baseline420.jpg"),
+    @embedFile("pictures/cmyk.jpg"),
+    @embedFile("pictures/gray.jpg"),
+    @embedFile("pictures/progressive_restarts.jpg"),
+    @embedFile("pictures/progressive444_gray.jpg"),
+    @embedFile("pictures/progressive444.jpg"),
+    @embedFile("pictures/restarts444.jpg"),
+    @embedFile("pictures/rgb_subsampled.jpg"),
+    @embedFile("pictures/sequential444.jpg"),
+    @embedFile("pictures/fuzz/s101x37_b2x2.jpg"),
+    @embedFile("pictures/fuzz/s101x37_p4x2.jpg"),
+    @embedFile("pictures/fuzz/s17x9_b1x1.jpg"),
+    @embedFile("pictures/fuzz/s17x9_b1x2.jpg"),
+    @embedFile("pictures/fuzz/s17x9_b1x4.jpg"),
+    @embedFile("pictures/fuzz/s17x9_b2x1.jpg"),
+    @embedFile("pictures/fuzz/s17x9_b2x2.jpg"),
+    @embedFile("pictures/fuzz/s17x9_b4x1.jpg"),
+    @embedFile("pictures/fuzz/s17x9_b4x2.jpg"),
+    @embedFile("pictures/fuzz/s17x9_cmyk.jpg"),
+    @embedFile("pictures/fuzz/s17x9_gray.jpg"),
+    @embedFile("pictures/fuzz/s17x9_late_app14_prog.jpg"),
+    @embedFile("pictures/fuzz/s17x9_late_app14.jpg"),
+    @embedFile("pictures/fuzz/s17x9_optrst.jpg"),
+    @embedFile("pictures/fuzz/s17x9_p1x1.jpg"),
+    @embedFile("pictures/fuzz/s17x9_p1x2.jpg"),
+    @embedFile("pictures/fuzz/s17x9_p1x4.jpg"),
+    @embedFile("pictures/fuzz/s17x9_p2x1.jpg"),
+    @embedFile("pictures/fuzz/s17x9_p2x2.jpg"),
+    @embedFile("pictures/fuzz/s17x9_p4x1.jpg"),
+    @embedFile("pictures/fuzz/s17x9_p4x2.jpg"),
+    @embedFile("pictures/fuzz/s17x9_pcmyk.jpg"),
+    @embedFile("pictures/fuzz/s17x9_pcustom.jpg"),
+    @embedFile("pictures/fuzz/s17x9_pgray.jpg"),
+    @embedFile("pictures/fuzz/s17x9_prgb.jpg"),
+    @embedFile("pictures/fuzz/s17x9_prst.jpg"),
+    @embedFile("pictures/fuzz/s17x9_q100.jpg"),
+    @embedFile("pictures/fuzz/s17x9_rgb.jpg"),
+    @embedFile("pictures/fuzz/s17x9_rst1.jpg"),
+    @embedFile("pictures/fuzz/s17x9_seq3.jpg"),
+    @embedFile("pictures/fuzz/s17x9_seqchroma.jpg"),
+    @embedFile("pictures/fuzz/s33x65_late_app14_prog.jpg"),
+    @embedFile("pictures/fuzz/s33x65_optrst.jpg"),
+    @embedFile("pictures/fuzz/s33x65_p4x2.jpg"),
+    @embedFile("pictures/fuzz/s33x65_pcustom.jpg"),
+    @embedFile("pictures/fuzz/s33x65_prst.jpg"),
+    @embedFile("pictures/fuzz/s33x65_seq3.jpg"),
+};
+
+pub const pngs = [_][]const u8{
+    @embedFile("pictures/gray_alpha16.png"),
+    @embedFile("pictures/gray2_interlaced.png"),
+    @embedFile("pictures/palette4_interlaced.png"),
+    @embedFile("pictures/palette8_transparent.png"),
+    @embedFile("pictures/rgb16.png"),
+    @embedFile("pictures/rgba8_interlaced.png"),
+    @embedFile("pictures/fuzz/s33x65_png.png"),
+    @embedFile("pictures/fuzz/s33x65_pngL.png"),
+    @embedFile("pictures/fuzz/s33x65_pngP.png"),
+    @embedFile("pictures/fuzz/s33x65_pngRGBA.png"),
+};
+
+/// Zip archives: EPUBs, a plain zip, and one as Go's archive/zip writes it (its sizes
+/// after each file's data, and each deflated file ending in an empty block).
+pub const archives = [_][]const u8{
+    @embedFile("scenario.epub"),
+    @embedFile("notes.epub"),
+    @embedFile("../epub/testdata/sample.epub"),
+    @embedFile("../epub/testdata/sample.zip"),
+    @embedFile("../epub/testdata/go_written.zip"),
+};
+
+/// An archive as Go's archive/zip writes one, which noface once turned down.
+pub const go_written = @embedFile("../epub/testdata/go_written.zip");
+
+/// PDFs: a few pages of text in a font it doesn't embed, and one locked with AES-256.
+pub const pdfs = [_][]const u8{
+    @embedFile("pages.pdf"),
+    @embedFile("locked.pdf"),
+};
+
+/// The EPUBs alone, for reading as books.
+pub const epubs = [_][]const u8{
+    @embedFile("scenario.epub"),
+    @embedFile("notes.epub"),
+    @embedFile("../epub/testdata/sample.epub"),
+};

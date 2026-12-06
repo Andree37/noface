@@ -1,0 +1,117 @@
+//! EPUBs made to break noface's EPUB reading: the starting books damaged as archives, or
+//! with one file inside damaged and the archive written again whole, so the damage
+//! reaches the markup readers. Each is read as the library reads a book (its title,
+//! author and cover) and as the reader opens one, its chapters read in the device's
+//! region for them, which each book leaves as it found it.
+const std = @import("std");
+const assert = std.debug.assert;
+const core = @import("core");
+const common = @import("common.zig");
+const mutate = @import("mutate.zig");
+const zip = @import("zip.zig");
+const Allocator = std.mem.Allocator;
+
+/// A file's own markup starts with its declarations and head: half the damage there.
+const head_bytes = 400;
+
+pub const Format = struct {
+    memory: common.Memory,
+    /// What a book's chapters are read in as it opens, as the device's region is.
+    scratch: core.memory.Region,
+    tally: common.Tally = .{},
+
+    pub fn init(f: *Format) !void {
+        const bytes = core.setup.region_bytes.scratch;
+        f.* = .{ .memory = undefined, .scratch = try .reserve("scratch", .bump, bytes) };
+        try f.memory.init();
+        assert(f.memory.decoders.live == 0);
+        assert(f.scratch.empty());
+    }
+
+    pub fn deinit(f: *Format) void {
+        assert(f.scratch.empty());
+        f.memory.deinit();
+    }
+
+    /// A starting book damaged whole, or one file inside it.
+    pub fn make(
+        f: *Format,
+        alloc: Allocator,
+        random: *std.Random,
+        corpus: []const []const u8,
+    ) error{OutOfMemory}![]const u8 {
+        assert(f.scratch.empty());
+        const files = common.starting_files(corpus, &core.fuzz_corpus.epubs);
+        const source = files[random.uintLessThan(u32, @intCast(files.len))];
+        assert(source.len <= std.math.maxInt(u32));
+        const length: u32 = @intCast(@max(source.len, 1));
+        if (random.boolean()) return mutate.damaged(alloc, random, source, length);
+        return inside_damaged(alloc, random, source);
+    }
+
+    /// `input` read as the library and the reader read a book.
+    pub fn check(f: *Format, input: []const u8) void {
+        assert(input.len <= std.math.maxInt(u32));
+        f.memory.begin();
+        defer f.memory.end();
+        var arena = std.heap.ArenaAllocator.init(f.memory.gpa());
+        defer arena.deinit();
+        const alloc = arena.allocator();
+        var read = false;
+        if (core.epub.info(alloc, input, true)) |info| {
+            assert(info.title.len <= input.len);
+            read = true;
+        } else |_| {} // Ignored: refused, which `read` says
+        // Refused or read, either is an answer
+        _ = core.epub.cover_of(alloc, input) catch null;
+        if (core.epub.parse(alloc, &f.scratch, input)) |book| {
+            for (book.chapters) |chapter| assert(chapter.para <= book.paragraphs.len);
+        } else |_| {} // Ignored: refused, as `info` was or not
+        // Its chapters' markup read and let go of, as the app's is between books
+        assert(f.scratch.empty());
+        f.tally.note(if (read) .read else .refused);
+    }
+};
+
+pub fn fuzz(run: *const common.Run) common.Error!void {
+    _ = try common.fuzz_format(Format, run, &.{});
+}
+
+pub fn replay(input: []const u8) common.Error!void {
+    return common.replay_format(Format, input);
+}
+
+/// The book with one of its files damaged, and the archive written again around it.
+fn inside_damaged(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8 {
+    const list = core.zip.entries(alloc, source) catch return source;
+    if (list.len == 0) return source;
+    const chosen = random.uintLessThan(u32, @intCast(list.len));
+    assert(chosen < list.len);
+    const copies = try alloc.alloc(zip.File, list.len);
+    for (list, copies, 0..) |*entry, *copy, index| {
+        const contents = core.zip.read(alloc, entry) catch "";
+        const deflated = core.zip.deflated(entry);
+        copy.* = .{ .name = entry.name, .contents = contents, .deflated = deflated };
+        if (index != chosen or contents.len == 0) continue;
+        copy.contents = try mutate.damaged(alloc, random, contents, head_bytes);
+    }
+    const archive = try zip.written(alloc, random.*, copies, random.boolean());
+    assert(core.zip.is_zip(archive));
+    return archive;
+}
+
+test "a short run of damaged EPUBs: none crashes, hangs or leaks" {
+    const tally = try common.fuzz_format(Format, &test_run, &.{});
+    try std.testing.expect(tally.counts.get(.read) > 0);
+    try std.testing.expect(tally.counts.get(.refused) > 0);
+}
+
+const test_run: common.Run = .{
+    .io = std.testing.io,
+    .format = "epub",
+    .iterations = 300,
+    .seed = 0x65707562,
+    .corpus = &.{},
+    .input_ms_max = 2000,
+    .verbose = false,
+};

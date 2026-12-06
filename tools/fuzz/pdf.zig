@@ -56,6 +56,9 @@ pub const Format = struct {
     screen: []u8,
     /// A page's text as `text.chars` reads it, kept while the page is drawn.
     text_arena: std.heap.ArenaAllocator,
+    /// The decoders' budget the pages' pictures and glyphs are decoded in: every input
+    /// gives back all it took, as a leak is a finding too.
+    decoders: *memory.Budget,
     outcomes: std.EnumArray(Entry, Counts) = .initFill(.{}),
     /// Whether an input that ran each entry point out of memory was saved.
     saved: std.EnumSet(Entry) = .init(.{}),
@@ -64,7 +67,8 @@ pub const Format = struct {
     /// at its region.
     pub fn init(f: *Format, gpa: std.mem.Allocator) !void {
         const bytes = core.setup.region_bytes;
-        core.decoder_memory.use(try core.setup.decoders());
+        const decoders = try core.setup.decoders();
+        core.decoder_memory.use(decoders);
         const width: u32 = core.style.screen_width;
         const height: u32 = core.style.screen_height;
         f.* = .{
@@ -78,6 +82,7 @@ pub const Format = struct {
             .raster = try .init(gpa, width, pdf.render.raster_rows),
             .screen = try gpa.alloc(u8, width * height),
             .text_arena = .init(gpa),
+            .decoders = decoders,
         };
         f.book_budget = .{ .name = "book", .region = &f.book, .limit = bytes.book };
         f.pages_budget = .{ .name = "pages", .region = &f.pages, .limit = bytes.pages };
@@ -99,7 +104,8 @@ pub const Format = struct {
     ) error{OutOfMemory}![]const u8 {
         assert(f.book.empty());
         assert(corpus.len <= std.math.maxInt(u32));
-        return pdf_make.input(alloc, random, corpus);
+        const files = common.starting_files(corpus, &core.fuzz_corpus.pdfs);
+        return pdf_make.input(alloc, random, files);
     }
 
     /// `input` through each of noface's entry points, each in its memory.
@@ -109,6 +115,7 @@ pub const Format = struct {
         f.note(.objects, objects(f, input));
         f.note(.opened, opened(f, input));
         assert(f.book.empty());
+        assert(f.decoders.live == 0);
     }
 
     /// How entry point `entry` came out: the input saved the first time it ran out of

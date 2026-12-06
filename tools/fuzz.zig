@@ -1,22 +1,31 @@
 //! Runs noface's readers of outside files on inputs made to break them, and stops at
-//! the first that crashes noface or takes longer than it may: a file of any bytes must
-//! be read or refused, never take the reader down or hang it. Each format is a module
-//! of its own in fuzz/, which makes its inputs and runs them through noface's real
-//! entry points with the device's memory (fuzz/pdf.zig); fuzz/common.zig is what they
-//! share: the run, a watchdog for hangs, and the input being run, saved to a file in
-//! the folder the run is in when it fails (`fuzz-<format>-<crash|hang|slow>.bin`).
+//! the first that crashes noface, takes longer than it may, leaks, or reads a file
+//! wrong: a file of any bytes must be read or refused, never take the reader down or
+//! hang it, and a file written another way the format allows must read the same. Each
+//! format is a module of its own in fuzz/, which makes its inputs from its starting
+//! files (src/testdata/fuzz.zig, or a corpus folder's) or whole, and runs them through
+//! noface's real entry points with the device's memory; fuzz/common.zig is what they
+//! share: the run, a watchdog for hangs, the memory checked after every input, and the
+//! input being run, saved to a file in the folder the run is in when it fails
+//! (`fuzz-<format>-<crash|hang|slow>.bin`). Plain damage is fuzz/mutate.zig's, for
+//! every format; damage of a format's own shape is its module's.
 //!
 //! Usage (`zig build fuzz -- <format> [iterations] [seed] [corpus folder] [input ms]`):
+//!   fuzz jpeg 300000 7
 //!   fuzz pdf 200000 7 ~/.cache/noface-conformance/pdfjs
 //!   fuzz pdf replay fuzz-pdf-crash.bin
 //! Each input is made from the seed and its own number alone, so a run with the same
-//! seed makes the same inputs. The corpus's files are changed as made ones are.
-//! `replay` runs one saved input alone. A short run of each format is a unit test,
-//! which `zig build test` runs.
+//! seed makes the same inputs. A format's inputs that once broke a reader
+//! (fuzz/<format>_regressions.zig) run first, every time. `replay` runs one saved input
+//! alone. A short run of each format is a unit test, which `zig build test` runs.
 const std = @import("std");
 const core = @import("core");
 const common = @import("fuzz/common.zig");
+const epub = @import("fuzz/epub.zig");
+const jpeg = @import("fuzz/jpeg.zig");
 const pdf = @import("fuzz/pdf.zig");
+const png = @import("fuzz/png.zig");
+const zip = @import("fuzz/zip.zig");
 const assert = std.debug.assert;
 
 /// A format fuzzed: the name it's asked for by, and its run.
@@ -28,7 +37,11 @@ const Format = struct {
 
 /// Every format fuzzed: one more is a module in fuzz/ and its row here.
 const formats = [_]Format{
+    .{ .name = "epub", .fuzz = epub.fuzz, .replay = epub.replay },
+    .{ .name = "jpeg", .fuzz = jpeg.fuzz, .replay = jpeg.replay },
     .{ .name = "pdf", .fuzz = pdf.fuzz, .replay = pdf.replay },
+    .{ .name = "png", .fuzz = png.fuzz, .replay = png.replay },
+    .{ .name = "zip", .fuzz = zip.fuzz, .replay = zip.replay },
 };
 
 comptime {
@@ -134,5 +147,11 @@ pub const debug = struct {
 
 test {
     _ = common;
+    _ = @import("fuzz/mutate.zig");
+    _ = @import("fuzz/deflate.zig");
+    _ = epub;
+    _ = jpeg;
     _ = pdf;
+    _ = png;
+    _ = zip;
 }

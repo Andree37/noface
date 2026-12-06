@@ -13,6 +13,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const objects = @import("pdf_objects.zig");
+const mutate = @import("mutate.zig");
 const Allocator = std.mem.Allocator;
 
 /// The most changes made to one input.
@@ -43,17 +44,9 @@ pub fn input(alloc: Allocator, random: *std.Random, corpus: []const []const u8) 
     return bytes.items;
 }
 
-/// The changes a file's own damage, or a writer's mistakes, could make.
-const Change = enum {
-    number,
-    name,
-    nesting,
-    cut,
-    repeat,
-    overwrite,
-    keyword,
-    end_cut,
-};
+/// The changes a file's own damage, or a writer's mistakes, could make: a PDF's own,
+/// or the plain damage any format's file takes (mutate.zig).
+const Change = enum { number, name, nesting, keyword, plain };
 
 /// One change to `bytes`, of a kind chosen at random.
 fn change(alloc: Allocator, random: *std.Random, bytes: *std.ArrayList(u8)) !void {
@@ -69,22 +62,9 @@ fn change(alloc: Allocator, random: *std.Random, bytes: *std.ArrayList(u8)) !voi
             const open = opens[random.uintLessThan(u32, @intCast(opens.len))];
             for (0..nesting_max) |_| try bytes.insertSlice(alloc, at, open);
         },
-        .cut => {
-            const len = @min(random.uintAtMost(u32, 64), bytes.items.len - at);
-            bytes.replaceRangeAssumeCapacity(at, len, "");
-        },
-        .repeat => {
-            const len = @min(random.uintAtMost(u32, 256), bytes.items.len - at);
-            const copy = try alloc.dupe(u8, bytes.items[at..][0..len]);
-            const to = random.uintAtMost(u32, @intCast(bytes.items.len));
-            try bytes.insertSlice(alloc, to, copy);
-        },
-        .overwrite => {
-            const len = @min(1 + random.uintLessThan(u32, 8), bytes.items.len - at);
-            random.bytes(bytes.items[at..][0..len]);
-        },
         .keyword => try bytes.insertSlice(alloc, at, objects.keyword(random)),
-        .end_cut => bytes.items.len = at,
+        // Anywhere in the file: a PDF's own parts are all through it
+        .plain => try mutate.damage(alloc, random, bytes, @intCast(bytes.items.len)),
     }
 }
 

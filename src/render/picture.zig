@@ -229,11 +229,11 @@ fn any_samples(out: []u8, info: Info, row_bytes: u64, bytes: []const u8) void {
     assert(row_bytes * info.height <= bytes.len);
     const per = info.space.components();
     const max_value: f64 = @floatFromInt((@as(u32, 1) << @intCast(@min(info.bits, 16))) - 1);
-    var comps: [4]Object = undefined;
+    var comps: [color.components_max]Object = undefined;
     for (0..info.height) |y| {
         const row = bytes[@intCast(y * row_bytes)..][0..@intCast(row_bytes)];
         for (0..info.width) |x| {
-            for (0..@min(per, 4)) |k| {
+            for (0..per) |k| {
                 const v = sample(row, (x * per + k) * info.bits, info.bits);
                 var unit = @as(f64, @floatFromInt(v)) / max_value;
                 if (info.inverted) unit = 1 - unit;
@@ -242,7 +242,7 @@ fn any_samples(out: []u8, info: Info, row_bytes: u64, bytes: []const u8) void {
             out[y * info.width + x] = if (info.mask)
                 (if (comps[0].real == 0) 0 else 255)
             else
-                color.of(info.space, comps[0..@min(per, 4)]);
+                color.of(info.space, comps[0..per]);
         }
     }
 }

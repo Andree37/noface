@@ -7,7 +7,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const object = @import("object.zig");
-const content = @import("content.zig");
 const document = @import("document.zig");
 const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
@@ -80,13 +79,8 @@ const Reading = struct {
     /// The walk has collected the glyph's characters, all that's read of it.
     pub fn glyph(_: *Reading, _: *const State, _: text_state.Placed) document.Error!void {}
 
-    /// No picture is read: a `Do` is a form's or nothing.
-    pub fn xobject(_: *Reading, _: *State, _: Dict, _: content.Op) document.Error!bool {
-        return false;
-    }
-
     /// Paths, colours and pictures are the renderer's: passed over.
-    pub fn operate(_: *Reading, _: *State, _: Dict, _: content.Op) document.Error!void {}
+    pub fn command(_: *Reading, _: *State, _: Dict, _: walk.Command) document.Error!void {}
 };
 
 /// The page's text from its characters: a space where the gap to the next character

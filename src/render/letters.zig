@@ -2,9 +2,10 @@
 //! place, kept from page to page and painted again wherever the same letter is set.
 //! A page sets a few hundred letters a thousand and more times, and a book the same
 //! ones on every page; tracing and filling each outline every time was most of a
-//! page's drawing. The coverage is kept before text's contrast (render/page.zig
-//! `text_ink`), so the contrast, the clip, the alpha and the fill colour still apply
-//! each time it's painted.
+//! page's drawing. The coverage is kept as the raster gives it, and inked through a
+//! table of text's contrast made once (painter.zig `TextSink`), so it paints to the bit
+//! as the glyph traced would; kept already inked, each byte would be rounded twice.
+//! The clip, the alpha and the fill colour apply each time it's painted.
 const std = @import("std");
 const assert = std.debug.assert;
 const raster = @import("raster.zig");

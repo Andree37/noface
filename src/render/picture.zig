@@ -12,12 +12,16 @@ const pdf_object = @import("../pdf/object.zig");
 const image = @import("../gfx/image.zig");
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
 const color = @import("color.zig");
-const page_mod = @import("page.zig");
+const painter_mod = @import("painter.zig");
+const xref = @import("../pdf/xref.zig");
 const raster = @import("raster.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
-const Matrix = page_mod.Matrix;
+const Matrix = @import("../pdf/matrix.zig").Matrix;
+const Painter = painter_mod.Painter;
+const Paint = painter_mod.Paint;
+const Error = pdf_document.Error;
 
 /// The most samples a picture may have: past a page's worth at the highest resolution
 /// a scan uses, a bound on the memory it takes.
@@ -30,39 +34,41 @@ const decoded_per_drawn = 4;
 /// The values a byte sample may take.
 const byte_values = std.math.maxInt(u8) + 1;
 
-/// Draws the image XObject `Do` names; false when it names something else (a form).
-pub fn draw_named(
-    pt: *page_mod.Painter,
-    gs: *const page_mod.State,
+/// Draws the picture `Do` named, its stream `s`, through `ctm` in `paint`'s clip;
+/// what it reads, read into the painter's work memory. One whose data can't be read
+/// is passed over.
+pub fn draw_image(
+    painter: *Painter,
+    doc: *Document,
+    ctm: Matrix,
+    paint: *const Paint,
     resources: Dict,
-    op: pdf_content.Op,
-) page_mod.Error!bool {
-    assert(op.operator == .Do);
-    if (op.operands.len != 1) return false;
-    const doc = pt.doc;
-    const xobjects = try doc.dict_of(resources.get("XObject")) orelse return false;
-    const ref = xobjects.get(op.operands[0].as_name() orelse return false) orelse return false;
-    if (ref != .ref) return false;
-    const s = try doc.stream(pt.alloc, ref.ref) orelse return false;
-    const subtype = (s.dict.get("Subtype") orelse return false).as_name() orelse return false;
-    if (!std.mem.eql(u8, subtype, "Image")) return false;
-    const info = try Info.of(doc, pt.alloc, s.dict, resources);
-    const d = doc.decoded(pt.alloc, s, samples_max) catch return true; // Unreadable: nothing drawn
-    try draw(pt, gs, info, d);
-    return true;
+    s: xref.Stream,
+) Error!void {
+    assert(s.dict.get("Subtype") != null); // An image, as the walk read it
+    const info = try Info.of(doc, painter.work, s.dict, resources);
+    const d = doc.decoded(painter.work, s, samples_max) catch |err| {
+        return pdf_document.pass_over(err);
+    };
+    assert(d.bytes.len <= @max(samples_max, s.data.len));
+    try draw(painter, ctm, paint, info, d);
 }
 
 /// Draws an inline picture, its data already decrypted with the content stream.
 // Assertions: it only reads the file's own picture; Info.of and draw check what's ours.
 pub fn draw_inline(
-    pt: *page_mod.Painter,
-    gs: *const page_mod.State,
+    painter: *Painter,
+    doc: *Document,
+    ctm: Matrix,
+    paint: *const Paint,
     resources: Dict,
     img: pdf_content.Inline,
-) page_mod.Error!void {
-    const info = try Info.of(pt.doc, pt.alloc, img.dict, resources);
-    const d = pt.doc.unfiltered(pt.alloc, img.dict, img.data, samples_max) catch return;
-    try draw(pt, gs, info, d);
+) Error!void {
+    const info = try Info.of(doc, painter.work, img.dict, resources);
+    const d = doc.unfiltered(painter.work, img.dict, img.data, samples_max) catch |err| {
+        return pdf_document.pass_over(err);
+    };
+    try draw(painter, ctm, paint, info, d);
 }
 
 /// What a picture's samples are (8.9.5 and 8.9.6.2): a stencil mask's, or colours'.
@@ -85,7 +91,7 @@ const Info = struct {
     samples: Samples,
     inverted: bool, // `/Decode [1 0]`: the samples read the other way
 
-    fn of(doc: *Document, work: std.mem.Allocator, d: Dict, resources: Dict) page_mod.Error!Info {
+    fn of(doc: *Document, work: std.mem.Allocator, d: Dict, resources: Dict) Error!Info {
         const w = (try doc.deref(entry_of(d, "Width", "W"))).number() orelse 0;
         const h = (try doc.deref(entry_of(d, "Height", "H"))).number() orelse 0;
         const mask = (try doc.deref(entry_of(d, "ImageMask", "IM")));
@@ -134,7 +140,7 @@ fn colour_of(
     work: std.mem.Allocator,
     d: Dict,
     resources: Dict,
-) page_mod.Error!Colour {
+) Error!Colour {
     const bits = (try doc.deref(entry_of(d, "BitsPerComponent", "BPC"))).number() orelse 8;
     const cs = try doc.deref(entry_of(d, "ColorSpace", "CS"));
     const space: color.Space = if (cs == .name)
@@ -164,21 +170,22 @@ fn inline_space(o: Object) Object {
 }
 
 fn draw(
-    pt: *page_mod.Painter,
-    gs: *const page_mod.State,
+    painter: *Painter,
+    ctm: Matrix,
+    paint: *const Paint,
     info: Info,
     d: pdf_document.Decoded,
-) page_mod.Error!void {
+) Error!void {
     assert(info.bits() >= 1);
     assert(info.components() >= 1);
     if (info.width == 0 or info.height == 0) return;
     if (@as(u64, info.width) * info.height > samples_max) return;
     const gray: Gray = if (d.undecoded) |codec| switch (codec) {
-        .dct => jpeg(pt.alloc, info, d.bytes, drawn_pixels(gs.ctm)) orelse return,
+        .dct => jpeg(painter.work, info, d.bytes, drawn_pixels(ctm)) orelse return,
         .jpx, .ccitt, .jbig2 => return, // Not drawn yet
-    } else try samples(pt.alloc, info, d.bytes) orelse return;
+    } else try samples(painter.work, info, d.bytes) orelse return;
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
-    try blit(pt, gs, info, gray);
+    try blit(painter, ctm, paint, info, gray);
 }
 
 /// A decoder's gray read as the dictionary says of the samples, as `any_samples`
@@ -230,7 +237,7 @@ fn jpeg(alloc: std.mem.Allocator, info: Info, bytes: []const u8, drawn: u64) ?Gr
 /// and made a gray by the picture's colour space. Byte samples of gray, an index or
 /// RGB, read as they are (no `/Decode` turning them round), are the most common by far,
 /// and are read a byte at a time through tables instead.
-fn samples(alloc: std.mem.Allocator, info: Info, bytes: []const u8) page_mod.Error!?Gray {
+fn samples(alloc: std.mem.Allocator, info: Info, bytes: []const u8) Error!?Gray {
     assert(info.width > 0);
     assert(info.height > 0);
     const per = info.components();
@@ -350,15 +357,16 @@ fn sample(row: []const u8, at: u64, bits: u32) u32 {
 /// The picture drawn through the transform: its unit square's corners bound the pixels
 /// it may touch, and each of those is sampled through the inverse.
 fn blit(
-    pt: *page_mod.Painter,
-    gs: *const page_mod.State,
+    painter: *Painter,
+    ctm: Matrix,
+    paint: *const Paint,
     info: Info,
     g: Gray,
-) page_mod.Error!void {
+) Error!void {
     assert(g.width > 0);
     assert(g.height > 0);
     assert(g.pixels.len == @as(u64, g.width) * g.height);
-    const m = gs.ctm;
+    const m = ctm;
     const det = m.a * m.d - m.b * m.c;
     if (!(@abs(det) > 1e-9)) return; // Squashed to nothing: nothing to draw
     const inv = m.inverted().?; // Not flat, as just checked
@@ -371,7 +379,7 @@ fn blit(
             @max(box[2], p[0]), @max(box[3], p[1]),
         };
     }
-    const clip = gs.paint.clip;
+    const clip = paint.clip;
     const held: raster.Box = .{
         .x0 = @max(clip.x0, edge(box[0])),
         .y0 = @max(clip.y0, edge(box[1])),
@@ -380,14 +388,14 @@ fn blit(
     };
     if (held.x0 >= held.x1 or held.y0 >= held.y1) return;
     // Inside the clip's rectangle, opaque and not a stencil: nothing to blend
-    const stored = gs.paint.fill_alpha == 1 and clip.mask == null and info.samples != .stencil;
-    if (stored and m.b == 0 and m.c == 0) return blit_upright(pt, inv, g, held);
+    const stored = paint.fill_alpha == 1 and clip.mask == null and info.samples != .stencil;
+    if (stored and m.b == 0 and m.c == 0) return blit_upright(painter, inv, g, held);
     for (held.y0..held.y1) |y| {
         for (held.x0..held.x1) |x| {
             const uv = inv.apply(centre(@intCast(x)), centre(@intCast(y)));
             const col = column_at(g, uv[0]) orelse continue;
             const row = row_at(g, uv[1]) orelse continue;
-            put(pt, gs, info, @intCast(x), @intCast(y), g.pixels[row * g.width + col]);
+            put(painter, paint, info, @intCast(x), @intCast(y), g.pixels[row * g.width + col]);
         }
     }
 }
@@ -401,15 +409,15 @@ const outside = std.math.maxInt(u32);
 /// its x's alone and its row its y's alone, the same numbers `blit` finds at each pixel:
 /// each column's found once for every row, each row's once for the whole row.
 fn blit_upright(
-    pt: *page_mod.Painter,
+    painter: *Painter,
     inv: Matrix,
     g: Gray,
     held: raster.Box,
-) page_mod.Error!void {
+) Error!void {
     assert(held.x0 < held.x1);
-    assert(held.y1 <= pt.page.height);
-    const columns = try pt.alloc.alloc(u32, held.x1 - held.x0);
-    defer pt.alloc.free(columns);
+    assert(held.y1 <= painter.page.height);
+    const columns = try painter.work.alloc(u32, held.x1 - held.x0);
+    defer painter.work.free(columns);
     const any_y = centre(held.y0); // Its share of a column is nothing, whatever it is
     for (columns, held.x0..) |*c, x| {
         c.* = column_at(g, inv.apply(centre(@intCast(x)), any_y)[0]) orelse outside;
@@ -418,7 +426,7 @@ fn blit_upright(
     for (held.y0..held.y1) |y| {
         const row = row_at(g, inv.apply(any_x, centre(@intCast(y)))[1]) orelse continue;
         const samples_row = g.pixels[row * g.width ..][0..g.width];
-        const line = pt.page.buf[y * pt.page.stride ..][held.x0..held.x1];
+        const line = painter.page.buf[y * painter.page.stride ..][held.x0..held.x1];
         for (line, columns) |*pixel, col| {
             if (col != outside) pixel.* = samples_row[col];
         }
@@ -447,19 +455,19 @@ fn row_at(g: Gray, v: f32) ?u32 {
 }
 
 /// One sample onto the page: a stencil paints the fill colour where it's 0.
-fn put(pt: *page_mod.Painter, gs: *const page_mod.State, info: Info, x: u32, y: u32, v: u8) void {
-    assert(x < pt.page.width);
-    assert(y < pt.page.height);
-    const a = gs.paint.fill_alpha * gs.paint.clip.coverage(x, y);
+fn put(painter: *Painter, paint: *const Paint, info: Info, x: u32, y: u32, v: u8) void {
+    assert(x < painter.page.width);
+    assert(y < painter.page.height);
+    const a = paint.fill_alpha * paint.clip.coverage(x, y);
     if (!(a > 0)) return;
     assert(a <= 1); // Each share at most 1, as is their product
     const stencil = info.samples == .stencil;
     if (stencil and v != 0) return;
-    const gray: f32 = @floatFromInt(if (stencil) gs.paint.fill else v);
-    const at = y * pt.page.stride + x;
-    const dst: f32 = @floatFromInt(pt.page.buf[at]);
+    const gray: f32 = @floatFromInt(if (stencil) paint.fill else v);
+    const at = y * painter.page.stride + x;
+    const dst: f32 = @floatFromInt(painter.page.buf[at]);
     // Between the two grays, so not below 0
-    pt.page.buf[at] = @intCast(raster.round_whole(dst + (gray - dst) * a));
+    painter.page.buf[at] = @intCast(raster.round_whole(dst + (gray - dst) * a));
 }
 
 /// A device coordinate as the pixel it falls in, kept on the page.
@@ -487,7 +495,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
     // A clip of the whole page as a shape: the general path, each sample blended in whole
     const whole = try alloc.alloc(u8, size * size);
     @memset(whole, 255);
-    const mask: page_mod.Mask = .{ .bytes = whole, .x0 = 0, .y0 = 0, .width = size };
+    const mask: painter_mod.Mask = .{ .bytes = whole, .x0 = 0, .y0 = 0, .width = size };
     const placements = [_]Matrix{
         .{ .a = 23.3, .d = 17.9, .e = 3.25, .f = 5.5 },
         .{ .a = -23.3, .d = 17.9, .e = 31.5, .f = 2.75 }, // Flipped left to right
@@ -496,24 +504,22 @@ test "an upright picture's samples land as the general path puts them, flipped o
     };
     for (placements) |m| {
         var drawn: [2][size * size]u8 = undefined;
-        for (&drawn, [2]?page_mod.Mask{ null, mask }) |*buf, clip_mask| {
+        for (&drawn, [2]?painter_mod.Mask{ null, mask }) |*buf, clip_mask| {
             @memset(buf, 0x80);
-            var pt: page_mod.Painter = .{
-                .doc = undefined, // Neither path reads the document
+            var painter: Painter = .{
                 .page = .{ .buf = buf, .width = size, .height = size, .stride = size },
-                .alloc = alloc,
-                .r = undefined,
-                .fonts = undefined,
+                .raster = undefined, // Neither path fills a shape
+                .work = alloc,
             };
-            const clip: page_mod.Clip = .{
+            const clip: painter_mod.Clip = .{
                 .x0 = 2,
                 .y0 = 1,
                 .x1 = size - 3,
                 .y1 = size - 2,
                 .mask = clip_mask,
             };
-            const gs: page_mod.State = .{ .ctm = m, .paint = .{ .clip = clip } };
-            try blit(&pt, &gs, info, g);
+            const paint: Paint = .{ .clip = clip };
+            try blit(&painter, m, &paint, info, g);
         }
         try std.testing.expectEqualSlices(u8, &drawn[1], &drawn[0]);
         try std.testing.expect(std.mem.indexOfNone(u8, &drawn[0], &.{0x80}) != null);

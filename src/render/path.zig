@@ -10,7 +10,7 @@ const Point = raster.Point;
 const Raster = raster.Raster;
 
 /// The most lines a curve is cut into: a page-wide circle stays round at this many.
-const curve_segments_max = 64;
+pub const curve_segments_max = 64;
 /// A curve is cut so each line spans about this many pixels.
 const curve_step_px = 3;
 /// The most dash lengths a pattern may give; a longer one is drawn solid.

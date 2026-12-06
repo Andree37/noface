@@ -44,7 +44,7 @@ const saved_file = @import("../../base/saved_file.zig");
 /// Raised by hand when reading a PDF's text or its ink (pdf/text.zig, pdf/text_ink.zig,
 /// model/page_ink.zig) or measuring its pages (render/) finds anything else, so saved
 /// files are read again; `made_by_print` says when.
-/// 1: the first. 2: pages measured with text's contrast (render/page.zig `text_ink`),
+/// 1: the first. 2: pages measured with text's contrast (render/painter.zig `text_ink`),
 /// its faint edges no longer ink; the test PDFs' print the same, their text solid.
 /// 3: letters drawn once and painted again at the nearest quarter pixel
 /// (render/letters.zig), their edges an eighth of a pixel off at most; the test PDFs'
@@ -55,7 +55,7 @@ const saved_file = @import("../../base/saved_file.zig");
 /// 5: the header says whether pages were measured in the stand-in face, and which face,
 /// so a PDF's measures in one book face aren't kept in a wider one; every PDF read and
 /// measured once again. The test PDFs' print moves with the header alone.
-/// 6: light gray text keeps its own gray (render/page.zig `text_gray`) where the
+/// 6: light gray text keeps its own gray (render/painter.zig `text_gray`) where the
 /// contrast took it to white, so pages set in it measure their text; the test PDFs'
 /// print the same, their text black.
 /// 7: the file starts with the head every saved file does, the version in it, its key

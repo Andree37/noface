@@ -59,23 +59,24 @@ pub const Font = struct {
     widths: Widths = .{},
     to_unicode: Map = .empty,
 
-    /// The font `dict` describes, its maps read from `doc`.
-    pub fn of(doc: *Document, dict: Dict) document.Error!Font {
+    /// The font `dict` describes, its maps read from `doc` into `work`, the page's
+    /// memory (`copy` keeps it past the page).
+    pub fn of(doc: *Document, work: std.mem.Allocator, dict: Dict) document.Error!Font {
         const subtype_object: Object = dict.get("Subtype") orelse .null;
         const subtype = subtype_object.as_name() orelse "";
         var f: Font = .{ .composite = std.mem.eql(u8, subtype, "Type0") };
         assert(f.to_unicode.count() == 0);
         if (f.composite) {
-            try f.widths.read_cid(doc, dict);
+            try f.widths.read_cid(doc, work, dict);
         } else {
             f.simple = try simple_encoding(doc, dict);
             try f.widths.read_simple(doc, dict, &f.simple);
         }
         if (dict.get("ToUnicode")) |t| {
             if (t == .ref) {
-                if (try doc.stream(t.ref)) |s| {
-                    const data = (try doc.decoded(s, 1 << 24)).bytes;
-                    try read_cmap(doc.work, data, &f.to_unicode);
+                if (try doc.stream(work, t.ref)) |s| {
+                    const data = (try doc.decoded(work, s, 1 << 24)).bytes;
+                    try read_cmap(work, data, &f.to_unicode);
                 }
             }
         }
@@ -180,7 +181,12 @@ const Widths = struct {
 
     /// `/W` (9.7.4.3): `c [w1 w2 ...]` gives widths from `c` on; `first last w` one
     /// width for the range.
-    fn read_cid(w: *Widths, doc: *Document, dict: Dict) document.Error!void {
+    fn read_cid(
+        w: *Widths,
+        doc: *Document,
+        work: std.mem.Allocator,
+        dict: Dict,
+    ) document.Error!void {
         assert(w.cid_ranges.len == 0); // Read once, as the font is made
         const kids = try doc.deref(dict.get("DescendantFonts") orelse return);
         if (kids != .array or kids.array.len == 0) return;
@@ -199,14 +205,14 @@ const Widths = struct {
                     const width = (try doc.deref(item)).number() orelse continue;
                     const c = cid(first + @as(f64, @floatFromInt(k))) orelse continue;
                     const one: CidWidth = .{ .first = c, .last = c, .width = @floatCast(width) };
-                    try ranges.append(doc.work, one);
+                    try ranges.append(work, one);
                 }
                 i += 2;
             } else {
                 if (i + 2 >= list.array.len) break;
                 const last = second.number() orelse return;
                 const width = (try doc.deref(list.array[i + 2])).number() orelse return;
-                try ranges.append(doc.work, .{
+                try ranges.append(work, .{
                     .first = cid(first) orelse 0,
                     .last = cid(last) orelse 0,
                     .width = @floatCast(width),
@@ -504,7 +510,7 @@ test "a simple font's encoding with differences, and its widths" {
     });
     var doc = try Document.open(alloc, pdf, "");
     const fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
-    const font = try Font.of(&doc, (try doc.dict_of(fonts.get("F1"))).?);
+    const font = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F1"))).?);
     var g = font.glyphs("AB \x80");
     const a = g.next().?;
     try std.testing.expectEqual(@as(u21, 'A'), a.chars.slice()[0]);

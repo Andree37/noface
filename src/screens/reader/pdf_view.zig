@@ -57,7 +57,6 @@ pub const View = struct {
         work: *memory.Budget,
     ) pdf_document.Error!View {
         assert(doc.data.len > 0);
-        assert(doc.work.ptr == doc.alloc.ptr); // Between pages: no page's memory held
         assert(doc.pages.len > 0);
         assert(ink.len == 0 or ink.len == doc.pages.len); // Read from the same file
         assert(saved.len == 0 or saved.len == doc.pages.len); // Saved for the same file
@@ -88,8 +87,6 @@ pub const View = struct {
         assert(v.measured.len == v.doc.pages.len);
         const budget = &a.regions.pages_budget;
         budget.reset(.keep);
-        v.doc.work = budget.allocator();
-        defer v.doc.work = v.doc.alloc; // Never left pointing at memory emptied next time
         const p = v.doc.pages[index];
         const how = shown_as(v, budget, index, area);
         const shown = how.margins.cropped(p);
@@ -202,7 +199,7 @@ fn place_words(
     assert(hits.word_count == 0);
     assert(how.drawn == null or how.held != null); // Collected only as it was drawn
     const h = how.held orelse return; // Nothing drawn: no words to hold
-    const chars = how.drawn orelse try pdf_text.chars(&v.doc, v.doc.pages[index]);
+    const chars = how.drawn orelse try pdf_text.chars(&v.doc, work, v.doc.pages[index]);
     const device = how.device;
     const found = try work.alloc(pdf_text.Word, hits.words.len);
     const count = pdf_text.words(chars, found);

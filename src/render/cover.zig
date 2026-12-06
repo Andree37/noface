@@ -61,7 +61,6 @@ pub fn first_page(
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.NotDrawn,
     };
-    doc.work = alloc;
     if (doc.pages.len == 0) return error.NotDrawn;
     const first = doc.pages[0];
     const size = fit.size(first, width, height);

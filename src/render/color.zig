@@ -47,6 +47,7 @@ pub const Space = union(enum) {
 /// `stroke` and its space in the matching `*_space`.
 pub fn set(
     doc: *Document,
+    work: std.mem.Allocator,
     fill: *u8,
     stroke: *u8,
     fill_space: *Space,
@@ -68,7 +69,7 @@ pub fn set(
         space.* = .cmyk;
     } else if (eq(n, "cs") or eq(n, "CS")) {
         if (o.len != 1) return true;
-        space.* = try named(doc, resources, o[0]);
+        space.* = try named(doc, work, resources, o[0]);
         gray.* = initial(space.*);
         return true;
     } else if (!(eq(n, "sc") or eq(n, "scn") or eq(n, "SC") or eq(n, "SCN"))) {
@@ -95,6 +96,7 @@ pub fn of(s: Space, o: []const Object) u8 {
     const first: f64 = if (o.len > 0) o[0].number() orelse 0 else 0;
     var c: [4]f64 = @splat(0);
     const given = @min(o.len, 4);
+    assert(given <= c.len);
     for (o[0..given], c[0..given]) |item, *v| v.* = std.math.clamp(item.number() orelse 0, 0, 1);
     const lum: f64 = switch (s) {
         .gray => c[0],
@@ -123,12 +125,19 @@ pub fn gray_of(lum: f64) u8 {
     return gray;
 }
 
-/// The colour space a page's `/ColorSpace` resources name, or a device space by name.
-pub fn named(doc: *Document, resources: Dict, name_object: Object) pdf_document.Error!Space {
+/// The colour space a page's `/ColorSpace` resources name, or a device space by name,
+/// what it reads read into `work`, the page's memory.
+// Assertions: it looks up the file's own names, whatever they hold.
+pub fn named(
+    doc: *Document,
+    work: std.mem.Allocator,
+    resources: Dict,
+    name_object: Object,
+) pdf_document.Error!Space {
     const name = name_object.as_name() orelse return .gray;
     if (by_name(name)) |s| return s;
     const spaces = try doc.dict_of(resources.get("ColorSpace")) orelse return .gray;
-    return space_of(doc, try doc.deref(spaces.get(name) orelse return .gray));
+    return space_of(doc, work, try doc.deref(spaces.get(name) orelse return .gray));
 }
 
 // Assertions: a lookup of names, each answer valid.
@@ -143,34 +152,34 @@ fn by_name(name: []const u8) ?Space {
 
 /// A colour space as an object: a name, or an array whose first item names its family.
 // Assertions: it only reads the file's own object, which may hold anything.
-pub fn space_of(doc: *Document, o: Object) pdf_document.Error!Space {
+pub fn space_of(doc: *Document, work: std.mem.Allocator, o: Object) pdf_document.Error!Space {
     if (o == .name) return by_name(o.name) orelse .gray;
     if (o != .array or o.array.len == 0) return .gray;
     const family = (try doc.deref(o.array[0])).as_name() orelse return .gray;
     if (by_name(family)) |s| return s;
-    if (eq(family, "ICCBased") and o.array.len >= 2) return icc(doc, o.array[1]);
+    if (eq(family, "ICCBased") and o.array.len >= 2) return icc(doc, work, o.array[1]);
     if (eq(family, "Separation")) return .{ .tint = 1 };
     if (eq(family, "DeviceN") and o.array.len >= 2) {
         const names = try doc.deref(o.array[1]);
         const count: u32 = if (names == .array) @intCast(@min(names.array.len, 32)) else 1;
         return .{ .tint = @intCast(@max(count, 1)) };
     }
-    if (eq(family, "Indexed") and o.array.len >= 4) return indexed(doc, o.array);
+    if (eq(family, "Indexed") and o.array.len >= 4) return indexed(doc, work, o.array);
     return .gray;
 }
 
 /// An ICC space by its `/N`: gray, RGB or CMYK.
-fn icc(doc: *Document, stream: Object) pdf_document.Error!Space {
+fn icc(doc: *Document, work: std.mem.Allocator, stream: Object) pdf_document.Error!Space {
     if (stream != .ref) return .rgb;
-    const s = try doc.stream(stream.ref) orelse return .rgb;
+    const s = try doc.stream(work, stream.ref) orelse return .rgb;
     const n = (s.dict.get("N") orelse return .rgb).number() orelse return .rgb;
     return if (n == 1) .gray else if (n == 4) .cmyk else .rgb;
 }
 
 /// `[/Indexed base hival lookup]`: each index's gray from its base colour in the table.
-fn indexed(doc: *Document, a: []const Object) pdf_document.Error!Space {
+fn indexed(doc: *Document, work: std.mem.Allocator, a: []const Object) pdf_document.Error!Space {
     assert(a.len >= 4);
-    const base = try space_of(doc, try doc.deref(a[1]));
+    const base = try space_of(doc, work, try doc.deref(a[1]));
     const per = base.components();
     if (per == 0 or per > 4) return .gray;
     const hival = (try doc.deref(a[2])).number() orelse return .gray;
@@ -178,9 +187,11 @@ fn indexed(doc: *Document, a: []const Object) pdf_document.Error!Space {
     var bytes: []const u8 = "";
     if (lookup == .string) bytes = lookup.string;
     if (a[3] == .ref) {
-        if (try doc.stream(a[3].ref)) |s| bytes = (try doc.decoded(s, 4 * index_max)).bytes;
+        if (try doc.stream(work, a[3].ref)) |s| {
+            bytes = (try doc.decoded(work, s, 4 * index_max)).bytes;
+        }
     }
-    const table = try doc.work.create([index_max]u8);
+    const table = try work.create([index_max]u8);
     @memset(table, 0);
     const count: u32 = @intFromFloat(std.math.clamp(hival + 1, 0, index_max));
     assert(count <= table.len);

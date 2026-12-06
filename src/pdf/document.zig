@@ -2,7 +2,8 @@
 //! when first asked for and kept, and its pages in order (7.7.3), each with what it
 //! inherits from the page tree: resources, media and crop boxes, rotation. The file is
 //! the caller's (mapped, as a book is); what's read from it lives in `alloc`, the open
-//! book's region, until the book closes.
+//! book's region, until the book closes. What one page needs (its streams unpacked) is
+//! read into the memory its caller hands each call, never kept here.
 const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
@@ -80,10 +81,6 @@ pub const Document = struct {
     /// What lasts while the document is open: its table, the objects read, object
     /// streams unpacked. The open book's memory.
     alloc: std.mem.Allocator,
-    /// What reading or drawing one page takes: its content and fonts and pictures
-    /// unpacked, emptied by the caller between pages. What `stream` and `decoded` give
-    /// lives here, so a page read leaves nothing behind in `alloc`.
-    work: std.mem.Allocator,
     data: []const u8,
     table: xref.Table,
     /// Each object in use, as the table lists it: read once, and while it's being read
@@ -131,7 +128,6 @@ pub const Document = struct {
         @memset(cache, .unread);
         var doc: Document = .{
             .alloc = alloc,
-            .work = alloc,
             .data = data,
             .table = table,
             .cache = cache,
@@ -226,13 +222,9 @@ pub const Document = struct {
         return v;
     }
 
-    /// Object `ref`'s stream, when it is one, as the file holds it, read into `work`.
-    pub fn stream(doc: *Document, ref: Ref) Error!?xref.Stream {
-        return doc.stream_in(doc.work, ref);
-    }
-
-    /// Object `ref`'s stream read into `alloc`; null for none (`locate`).
-    fn stream_in(doc: *Document, alloc: std.mem.Allocator, ref: Ref) Error!?xref.Stream {
+    /// Object `ref`'s stream, when it is one, as the file holds it, read into `alloc`:
+    /// a page's memory, as what a page reads isn't kept. Null for none (`locate`).
+    pub fn stream(doc: *Document, alloc: std.mem.Allocator, ref: Ref) Error!?xref.Stream {
         assert(doc.data.len <= lexer.file_size_max);
         const i = doc.locate(ref) orelse return null;
         const at = switch (doc.table.entries[i]) {
@@ -248,13 +240,9 @@ pub const Document = struct {
         return s;
     }
 
-    /// The stream's data with its filters undone, up to `size_max` bytes; a picture
-    /// codec's bytes are left for the picture decoders, as `undecoded` says.
-    pub fn decoded(doc: *Document, s: xref.Stream, size_max: u32) Error!Decoded {
-        return doc.decoded_in(doc.work, s, size_max);
-    }
-
-    fn decoded_in(
+    /// The stream's data with its filters undone into `alloc`, up to `size_max` bytes;
+    /// a picture codec's bytes are left for the picture decoders, as `undecoded` says.
+    pub fn decoded(
         doc: *Document,
         alloc: std.mem.Allocator,
         s: xref.Stream,
@@ -273,13 +261,10 @@ pub const Document = struct {
         return doc.unfiltered_by(alloc, chain, bytes, size_max);
     }
 
-    /// `bytes` with the filters `dict` names undone, as `decoded` does after decrypting:
-    /// for data already decrypted, an inline picture's in a content stream.
-    pub fn unfiltered(doc: *Document, dict: Dict, data: []const u8, size_max: u32) Error!Decoded {
-        return doc.unfiltered_in(doc.work, dict, data, size_max);
-    }
-
-    fn unfiltered_in(
+    /// `bytes` with the filters `dict` names undone into `alloc`, as `decoded` does
+    /// after decrypting: for data already decrypted, an inline picture's in a content
+    /// stream.
+    pub fn unfiltered(
         doc: *Document,
         alloc: std.mem.Allocator,
         dict: Dict,
@@ -363,8 +348,8 @@ pub const Document = struct {
         assert(doc.locate(ref) == i);
         // Kept while the document is open, as its objects are read from it again
         const kept = doc.alloc;
-        const s = try doc.stream_in(kept, ref) orelse return error.Malformed;
-        const bytes = (try doc.decoded_in(kept, s, object_stream_max)).bytes;
+        const s = try doc.stream(kept, ref) orelse return error.Malformed;
+        const bytes = (try doc.decoded(kept, s, object_stream_max)).bytes;
         const n = s.dict.get("N") orelse return error.Malformed;
         const first = s.dict.get("First") orelse return error.Malformed;
         if (n != .integer or first != .integer) return error.Malformed;
@@ -860,8 +845,8 @@ test "an encrypted document's stream that names the Identity crypt filter is rea
         with_prev[0..prev_at], previous, with_prev[prev_at..], update_at,
     });
     var doc = try Document.open(alloc, out.items, "");
-    const s = (try doc.stream(.{ .num = 8, .gen = 0 })).?;
-    try std.testing.expectEqualStrings("hello", (try doc.decoded(s, 64)).bytes);
+    const s = (try doc.stream(alloc, .{ .num = 8, .gen = 0 })).?;
+    try std.testing.expectEqualStrings("hello", (try doc.decoded(alloc, s, 64)).bytes);
 }
 
 test "an encrypted document opens with either password, or none when only the owner's is set" {
@@ -895,7 +880,7 @@ fn expect_readable(alloc: std.mem.Allocator, pdf: []const u8, password: []const 
     const info = (try doc.dict_of(doc.table.trailer.get("Info"))).?;
     try std.testing.expectEqualStrings("Secret Title", (try doc.deref(info.get("Title").?)).string);
     const contents = doc.pages[0].dict.get("Contents").?;
-    const s = (try doc.stream(contents.ref)).?;
-    const text = (try doc.decoded(s, 1 << 20)).bytes;
+    const s = (try doc.stream(alloc, contents.ref)).?;
+    const text = (try doc.decoded(alloc, s, 1 << 20)).bytes;
     try std.testing.expect(std.mem.indexOf(u8, text, "(Hello noface) Tj") != null);
 }

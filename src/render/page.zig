@@ -105,7 +105,7 @@ pub const Painter = struct {
 
     /// The font `named` gives, read the first time it's asked for and kept.
     pub fn font(pt: *Painter, named: Object) Error!?*text_draw.Font {
-        return pt.fonts.get(pt.doc, named);
+        return pt.fonts.get(pt.doc, pt.alloc, named);
     }
 
     /// A glyph placed, drawn in its font.
@@ -337,7 +337,7 @@ const MaskSink = struct {
 
 /// Draws page `page_index` of `doc` into `target`, the page's units turned into the
 /// target's pixels by `device` (the reader's fit, zoom and rotation), on white. Text
-/// is drawn in `fonts`, those not yet kept read into the page's memory, `doc.work`.
+/// is drawn in `fonts`, those not yet kept read into the page's memory, `alloc`.
 /// Shapes are filled in `r`, which must hold a row of the target's width, and is left
 /// empty again for the next draw. The page's characters are put in `collector`, when
 /// given, by the walk `pdf_text.chars` reads them by: all of them once it returns,
@@ -369,9 +369,9 @@ pub fn draw(
     };
     const page = doc.pages[page_index];
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = target.width, .y1 = target.height };
-    const stream = try walk.page_contents(doc, page);
+    const stream = try walk.page_contents(doc, alloc, page);
     const gs: State = .{ .ctm = device, .paint = .{ .clip = whole } };
-    try walk.walk(doc, &pt, collector, stream, page.resources, gs);
+    try walk.walk(doc, alloc, &pt, collector, stream, page.resources, gs);
 }
 
 fn set_color(
@@ -382,7 +382,17 @@ fn set_color(
     o: []const Object,
 ) Error!bool {
     const p = &gs.paint;
-    return color.set(pt.doc, &p.fill, &p.stroke, &p.fill_space, &p.stroke_space, resources, n, o);
+    return color.set(
+        pt.doc,
+        pt.alloc,
+        &p.fill,
+        &p.stroke,
+        &p.fill_space,
+        &p.stroke_space,
+        resources,
+        n,
+        o,
+    );
 }
 
 /// The path operators (8.5.2): its points through the current transform.

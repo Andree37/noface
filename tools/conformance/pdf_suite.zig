@@ -304,8 +304,6 @@ fn draw_pages(
     for (0..report.pages) |index| {
         try stage(ctx, out, "page", @intCast(index + 1));
         view.budget.reset(.keep);
-        view.doc.work = view.budget.allocator();
-        defer view.doc.work = view.doc.alloc;
         const page: Page = .{
             .buf = screen,
             .width = area.width,
@@ -372,8 +370,6 @@ fn compare_pages(
     for (0..count) |index| {
         try stage(ctx, paths.out, "compare", @intCast(index + 1));
         view.budget.reset(.keep);
-        view.doc.work = view.budget.allocator();
-        defer view.doc.work = view.doc.alloc;
         report.compared[index] = try compare_page(ctx, view, paths, @intCast(index), report);
     }
     view.budget.reset(.keep);

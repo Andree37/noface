@@ -329,10 +329,6 @@ pub fn measure(
     assert(index < doc.pages.len);
     assert(width > 0);
     assert(height > 0);
-    // The page's content and fonts read into `work` too, let go of with it
-    const kept = doc.work;
-    doc.work = work;
-    defer doc.work = kept;
     const p = doc.pages[index];
     const size = fit.size(p, width, height);
     const pixels = work.alloc(u8, size.w * size.h) catch return .failed; // Small: in 32 bits

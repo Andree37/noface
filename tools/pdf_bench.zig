@@ -320,12 +320,11 @@ fn time_pages(
     assert(region.empty());
     const limit = region.bytes.len;
     var budget: memory.Budget = .{ .name = "pdf page", .region = region, .limit = limit };
-    doc.work = budget.allocator();
     const count = @min(asked orelse results.pages, results.pages);
     for (0..count) |i| {
         budget.reset(.keep);
         const t0 = core.os.now_us();
-        const chars = pdf.text.chars(&doc, doc.pages[i]) catch &.{};
+        const chars = pdf.text.chars(&doc, budget.allocator(), doc.pages[i]) catch &.{};
         _ = try pdf.text.page_text(budget.allocator(), chars);
         results.text.add(core.os.now_us() - t0, @intCast(i));
     }
@@ -438,7 +437,7 @@ fn time_view(
     const t2 = core.os.now_us();
     results.fonts_peak = @max(results.fonts_peak, view.fonts.used());
     results.letters_peak = @max(results.letters_peak, view.fonts.letters.used());
-    const chars = drawn orelse try pdf.text.chars(doc, p);
+    const chars = drawn orelse try pdf.text.chars(doc, work, p);
     const found = try work.alloc(pdf.text.Word, words_max);
     std.mem.doNotOptimizeAway(pdf.text.words(chars, found));
     const t3 = core.os.now_us();

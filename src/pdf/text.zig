@@ -28,12 +28,18 @@ pub const Char = walk.Char;
 /// it draws the page, each through the one walk (walk.zig), so the two agree to the bit.
 pub const Collector = walk.Collector;
 
-/// The page's characters in the order the content stream draws them.
-pub fn chars(doc: *Document, page: document.Page) document.Error![]const Char {
-    var collector: Collector = .{ .alloc = doc.work };
-    var reading: Reading = .{ .doc = doc };
-    const contents = try walk.page_contents(doc, page);
-    try walk.walk(doc, &reading, &collector, contents, page.resources, Reading.start);
+/// The page's characters in the order the content stream draws them, read in `work`.
+pub fn chars(
+    doc: *Document,
+    work: std.mem.Allocator,
+    page: document.Page,
+) document.Error![]const Char {
+    assert(doc.pages.len > 0);
+    var collector: Collector = .{ .alloc = work };
+    var reading: Reading = .{ .doc = doc, .work = work };
+    const contents = try walk.page_contents(doc, work, page);
+    try walk.walk(doc, work, &reading, &collector, contents, page.resources, Reading.start);
+    assert(collector.list.items.len <= std.math.maxInt(u32));
     return collector.list.items;
 }
 
@@ -41,6 +47,8 @@ pub fn chars(doc: *Document, page: document.Page) document.Error![]const Char {
 /// characters collected by the walk itself.
 const Reading = struct {
     doc: *Document,
+    /// The page's memory, its fonts read into it.
+    work: std.mem.Allocator,
     /// Each font the page names, made once.
     fonts: std.AutoHashMapUnmanaged(u32, *Font) = .empty,
 
@@ -58,12 +66,12 @@ const Reading = struct {
             if (r.fonts.get(named.ref.num)) |f| return f;
         }
         const dict = try r.doc.dict_of(named) orelse return null;
-        const f = try r.doc.work.create(Font);
-        f.* = .{ .text = try text_font.Font.of(r.doc, dict) };
+        const f = try r.work.create(Font);
+        f.* = .{ .text = try text_font.Font.of(r.doc, r.work, dict) };
         assert(f.text.widths.simple.len == 256);
         if (named == .ref) {
             assert(!r.fonts.contains(named.ref.num)); // Made once, else found above
-            try r.fonts.put(r.doc.work, named.ref.num, f);
+            try r.fonts.put(r.work, named.ref.num, f);
         }
         return f;
     }
@@ -223,7 +231,7 @@ fn text_of(alloc: std.mem.Allocator, page_content: []const u8) ![]const u8 {
     });
     var doc = try Document.open(alloc, pdf, "");
     assert(doc.pages.len == 1);
-    return page_text(alloc, try chars(&doc, doc.pages[0]));
+    return page_text(alloc, try chars(&doc, alloc, doc.pages[0]));
 }
 
 test "a page's text comes out in words and lines, with kerning and forms" {

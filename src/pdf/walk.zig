@@ -83,8 +83,13 @@ pub fn Graphics(comptime Font: type, comptime Paint: type) type {
     };
 }
 
-/// The page's content streams, joined: `/Contents` may be one stream or an array.
-pub fn page_contents(doc: *Document, page: document.Page) document.Error![]const u8 {
+/// The page's content streams, joined in `work`: `/Contents` may be one stream or an
+/// array.
+pub fn page_contents(
+    doc: *Document,
+    work: std.mem.Allocator,
+    page: document.Page,
+) document.Error![]const u8 {
     const c = page.dict.get("Contents") orelse return "";
     const refs: []const Object = switch (c) {
         .ref => &.{c},
@@ -95,14 +100,14 @@ pub fn page_contents(doc: *Document, page: document.Page) document.Error![]const
     assert(refs.len <= std.math.maxInt(u32));
     for (refs) |r| {
         if (r != .ref) continue;
-        const s = try doc.stream(r.ref) orelse continue;
-        const d = doc.decoded(s, content_size_max) catch |err| {
+        const s = try doc.stream(work, r.ref) orelse continue;
+        const d = doc.decoded(work, s, content_size_max) catch |err| {
             try document.pass_over(err);
             continue; // A broken part: the rest
         };
         if (d.undecoded != null) continue;
-        try joined.appendSlice(doc.work, d.bytes);
-        try joined.append(doc.work, '\n'); // Streams join between tokens, never inside one
+        try joined.appendSlice(work, d.bytes);
+        try joined.append(work, '\n'); // Streams join between tokens, never inside one
         assert(joined.items[joined.items.len - 1] == '\n');
     }
     return joined.items;
@@ -138,8 +143,10 @@ const Forms = std.AutoHashMapUnmanaged(u32, Form);
 /// Walks the content `stream` with `resources` from state `gs`, forms inside it read in
 /// turn on a stack of fixed depth, through `sink`, each glyph's characters put in
 /// `collector` when given: all of them once it returns, some of them when it fails.
+/// What the walk reads, its operands and forms, lives in `work`, the page's memory.
 pub fn walk(
     doc: *Document,
+    work: std.mem.Allocator,
     sink: anytype,
     collector: ?*Collector,
     stream: []const u8,
@@ -156,7 +163,7 @@ pub fn walk(
     for (0..content_size_max) |_| {
         if (depth == 0) return;
         const f = &frames[depth - 1];
-        const op = try f.reader.next(doc.work) orelse {
+        const op = try f.reader.next(work) orelse {
             depth -= 1;
             continue;
         };
@@ -164,7 +171,7 @@ pub fn walk(
         if (eq(op.name, "Do")) {
             if (try sink.xobject(&f.gs, f.resources, op)) continue; // A picture, drawn
             if (depth == forms_depth_max) continue; // Too deep: passed over
-            if (try form(F, doc, &forms, frames[0..depth], op)) |next| {
+            if (try form(F, doc, work, &forms, frames[0..depth], op)) |next| {
                 frames[depth] = next;
                 depth += 1;
             }
@@ -180,6 +187,7 @@ pub fn walk(
 fn form(
     comptime F: type,
     doc: *Document,
+    work: std.mem.Allocator,
     forms: *Forms,
     frames: []const F,
     op: content.Op,
@@ -195,9 +203,9 @@ fn form(
     for (frames) |reading| {
         if (reading.form == ref.ref.num) return null; // Inside itself
     }
-    const found = try forms.getOrPut(doc.work, ref.ref.num);
+    const found = try forms.getOrPut(work, ref.ref.num);
     if (!found.found_existing) {
-        found.value_ptr.* = try form_read(doc, ref.ref) orelse {
+        found.value_ptr.* = try form_read(doc, work, ref.ref) orelse {
             forms.removeByPtr(found.key_ptr);
             return null;
         };
@@ -217,13 +225,13 @@ fn form(
     return .{ .reader = .init(read.bytes), .resources = resources, .form = ref.ref.num, .gs = gs };
 }
 
-/// Form `ref`'s content unpacked and its dictionary; null when it isn't a form, or its
-/// content can't be read.
-fn form_read(doc: *Document, ref: object.Ref) document.Error!?Form {
-    const s = try doc.stream(ref) orelse return null;
+/// Form `ref`'s content unpacked into `work` and its dictionary; null when it isn't a
+/// form, or its content can't be read.
+fn form_read(doc: *Document, work: std.mem.Allocator, ref: object.Ref) document.Error!?Form {
+    const s = try doc.stream(work, ref) orelse return null;
     const subtype = (s.dict.get("Subtype") orelse return null).as_name() orelse return null;
     if (!eq(subtype, "Form")) return null;
-    const d = doc.decoded(s, content_size_max) catch |err| {
+    const d = doc.decoded(work, s, content_size_max) catch |err| {
         try document.pass_over(err);
         return null;
     };
@@ -351,6 +359,7 @@ fn eq(a: []const u8, b: []const u8) bool {
 /// its origin, and how many `Do`s it was asked to draw.
 const Recorder = struct {
     doc: *Document,
+    work: std.mem.Allocator,
     ops: std.ArrayList(u8) = .empty,
     glyphs: std.ArrayList(Seen) = .empty,
     xobjects: u32 = 0,
@@ -361,15 +370,15 @@ const Recorder = struct {
 
     pub fn font(r: *Recorder, named: Object) document.Error!?*Font {
         const dict = try r.doc.dict_of(named) orelse return null;
-        const f = try r.doc.work.create(Font);
-        f.* = .{ .text = try text_font.Font.of(r.doc, dict) };
+        const f = try r.work.create(Font);
+        f.* = .{ .text = try text_font.Font.of(r.doc, r.work, dict) };
         return f;
     }
 
     pub fn glyph(r: *Recorder, gs: *const State, placed: text_state.Placed) document.Error!void {
         const cp = placed.glyph.chars.slice()[0];
         const x = gs.page_ctm.apply(placed.at.e, placed.at.f)[0];
-        try r.glyphs.append(r.doc.work, .{ .code_point = cp, .width = gs.paint.width, .x = x });
+        try r.glyphs.append(r.work, .{ .code_point = cp, .width = gs.paint.width, .x = x });
     }
 
     pub fn xobject(r: *Recorder, _: *State, _: Dict, _: content.Op) document.Error!bool {
@@ -379,8 +388,8 @@ const Recorder = struct {
 
     pub fn operate(r: *Recorder, gs: *State, _: Dict, op: content.Op) document.Error!void {
         if (eq(op.name, "w")) gs.paint.width = @floatCast(op.operands[0].number().?);
-        try r.ops.appendSlice(r.doc.work, op.name);
-        try r.ops.append(r.doc.work, ' ');
+        try r.ops.appendSlice(r.work, op.name);
+        try r.ops.append(r.work, ' ');
     }
 };
 
@@ -414,11 +423,11 @@ test "a form that draws itself is read once, not inside itself" {
         form_body,
     });
     var doc = try Document.open(alloc, pdf, "");
-    var recorder: Recorder = .{ .doc = &doc };
+    var recorder: Recorder = .{ .doc = &doc, .work = alloc };
     const page = doc.pages[0];
-    const contents = try page_contents(&doc, page);
+    const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, &recorder, null, contents, page.resources, gs);
+    try walk(&doc, alloc, &recorder, null, contents, page.resources, gs);
     // The page's thirty, and each of those reads the form's thirty, passed over inside it
     try std.testing.expectEqual(30 + 30 * 30, recorder.xobjects);
 }
@@ -444,12 +453,12 @@ test "a sink is left what the walk doesn't read, its own state saved and restore
             "/Length 26 >>\nstream\n3 w BT /F1 10 Tf (c) Tj ET\nendstream",
     });
     var doc = try Document.open(alloc, pdf, "");
-    var recorder: Recorder = .{ .doc = &doc };
+    var recorder: Recorder = .{ .doc = &doc, .work = alloc };
     var collector: Collector = .{ .alloc = alloc };
     const page = doc.pages[0];
-    const contents = try page_contents(&doc, page);
+    const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
-    try walk(&doc, &recorder, &collector, contents, page.resources, gs);
+    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
     // The walk reads `q`, `Q`, `cm`, `BT`, `Tf` and `Tj` itself: the sink sees the rest
     try std.testing.expectEqualStrings("w ET ET w ET ET ET ET ", recorder.ops.items);
     try std.testing.expectEqual(@as(u32, 1), recorder.xobjects);

@@ -43,11 +43,11 @@ pub fn draw_named(
     const xobjects = try doc.dict_of(resources.get("XObject")) orelse return false;
     const ref = xobjects.get(op.operands[0].as_name() orelse return false) orelse return false;
     if (ref != .ref) return false;
-    const s = try doc.stream(ref.ref) orelse return false;
+    const s = try doc.stream(pt.alloc, ref.ref) orelse return false;
     const subtype = (s.dict.get("Subtype") orelse return false).as_name() orelse return false;
     if (!std.mem.eql(u8, subtype, "Image")) return false;
-    const info = try Info.of(doc, s.dict, resources);
-    const d = doc.decoded(s, samples_max) catch return true; // Unreadable: nothing drawn
+    const info = try Info.of(doc, pt.alloc, s.dict, resources);
+    const d = doc.decoded(pt.alloc, s, samples_max) catch return true; // Unreadable: nothing drawn
     try draw(pt, gs, info, d);
     return true;
 }
@@ -60,8 +60,8 @@ pub fn draw_inline(
     resources: Dict,
     img: pdf_content.Inline,
 ) page_mod.Error!void {
-    const info = try Info.of(pt.doc, img.dict, resources);
-    const d = pt.doc.unfiltered(img.dict, img.data, samples_max) catch return;
+    const info = try Info.of(pt.doc, pt.alloc, img.dict, resources);
+    const d = pt.doc.unfiltered(pt.alloc, img.dict, img.data, samples_max) catch return;
     try draw(pt, gs, info, d);
 }
 
@@ -74,7 +74,7 @@ const Info = struct {
     mask: bool, // A stencil: painted in the fill colour where a sample is 0
     inverted: bool, // `/Decode [1 0]`: the samples read the other way
 
-    fn of(doc: *Document, d: Dict, resources: Dict) page_mod.Error!Info {
+    fn of(doc: *Document, work: std.mem.Allocator, d: Dict, resources: Dict) page_mod.Error!Info {
         const w = (try doc.deref(entry_of(d, "Width", "W"))).number() orelse 0;
         const h = (try doc.deref(entry_of(d, "Height", "H"))).number() orelse 0;
         const mask = (try doc.deref(entry_of(d, "ImageMask", "IM")));
@@ -82,9 +82,9 @@ const Info = struct {
         const bits = (try doc.deref(entry_of(d, "BitsPerComponent", "BPC"))).number() orelse 8;
         const cs = try doc.deref(entry_of(d, "ColorSpace", "CS"));
         const space: color.Space = if (cs == .name)
-            try color.named(doc, resources, inline_space(cs))
+            try color.named(doc, work, resources, inline_space(cs))
         else
-            try color.space_of(doc, cs);
+            try color.space_of(doc, work, cs);
         const decode = try doc.deref(entry_of(d, "Decode", "D"));
         const inverted = decode == .array and decode.array.len >= 2 and
             (decode.array[0].number() orelse 0) > (decode.array[1].number() orelse 1);

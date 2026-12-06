@@ -117,28 +117,33 @@ pub const Fonts = struct {
     }
 
     /// The font `ref` gives, as a page's resources name it (pdf/walk.zig), read the first
-    /// time it's asked for.
-    pub fn get(fonts: *Fonts, doc: *Document, ref: Object) pdf_document.Error!?*Font {
+    /// time it's asked for into `work`, the page's memory, then kept when there's room.
+    pub fn get(
+        fonts: *Fonts,
+        doc: *Document,
+        work: std.mem.Allocator,
+        ref: Object,
+    ) pdf_document.Error!?*Font {
         assert(fonts.kept.end_index >= fonts.fonts_from);
         if (ref == .ref) {
             if (fonts.map.get(ref.ref.num)) |f| return f;
         }
         const dict = try doc.dict_of(ref) orelse return null;
         // Read in the page's memory, where its program is unpacked, then kept
-        const text = try text_font.Font.of(doc, dict);
+        const text = try text_font.Font.of(doc, work, dict);
         const read: Font = .{
             .text = text,
-            .program = try glyphs.Program.of(doc, dict, &text, fonts.stand_in),
+            .program = try glyphs.Program.of(doc, work, dict, &text, fonts.stand_in),
             .kept = false,
         };
         if (read.program.stand_in) fonts.stand_in_drawn = true;
         // A font given in place, with no number to find it by, is read for each use
-        if (ref != .ref) return try made_in(doc.work, read);
+        if (ref != .ref) return try made_in(work, read);
         if (fonts.map.count() == kept_fonts_max) fonts.full = true;
         const kept: ?*Font = if (fonts.full) null else fonts.keep(read) catch null;
         // Out of kept memory: what's read since lives in the page's, let go of before the next
         if (kept == null) fonts.full = true;
-        const f = kept orelse try made_in(doc.work, read);
+        const f = kept orelse try made_in(work, read);
         // Found again on this page however it was read: one read in its memory is let
         // go of before the next, as `full` says
         const num = ref.ref.num;
@@ -232,7 +237,7 @@ const Drawer = struct {
         if (m.b == 0 and m.c == 0) {
             if (try d.letter(font, g, m)) return;
         }
-        const outline = try d.pt.fonts.outline(font, d.pt.doc.work, g);
+        const outline = try d.pt.fonts.outline(font, d.pt.alloc, g);
         if (outline.len == 0) return;
         try trace(d.pt, outline, m);
         d.pt.paint_glyph(d.gs);
@@ -255,7 +260,7 @@ const Drawer = struct {
                 return true;
             }
         }
-        const outline = try d.pt.fonts.outline(font, d.pt.doc.work, g);
+        const outline = try d.pt.fonts.outline(font, d.pt.alloc, g);
         const snapped = place.snapped(m);
         const box = box_of(outline, snapped);
         const width: u32 = @intCast(box[2] - box[0]);
@@ -534,7 +539,7 @@ test "the characters collected as a page is drawn are the page's text's, to the 
         var r = try page_mod.Raster.init(alloc, target.width, page_mod.raster_rows);
         var fonts = try Fonts.init(alloc, face);
         for (doc.pages, 0..) |p, i| {
-            const want = try pdf_text.chars(&doc, p);
+            const want = try pdf_text.chars(&doc, alloc, p);
             counted += want.len;
             for (devices) |device| {
                 var collector: pdf_text.Collector = .{ .alloc = alloc };

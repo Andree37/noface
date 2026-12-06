@@ -52,7 +52,7 @@ pub fn parse_locked(
 pub const Opened = struct { book: book.Book, doc: Document };
 
 /// `parse_locked`, the document read kept: its objects read for the text stay in its
-/// cache, in `alloc`, and its `work` is `alloc` again, the scratch let go of.
+/// cache, in `alloc`, each page's own reading in the scratch, let go of.
 pub fn parse_open(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,
@@ -65,7 +65,6 @@ pub fn parse_open(
     defer assert(scratch.end == found_end);
     var work = memory.Budget{ .name = "pdf page", .region = scratch, .limit = scratch.bytes.len };
     var doc = try Document.open(alloc, data, password);
-    doc.work = work.allocator();
     const paragraphs = try alloc.alloc(book.Paragraph, doc.pages.len);
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
     for (paragraphs, ink, 0..) |*p, *shape, i| {
@@ -76,9 +75,6 @@ pub fn parse_open(
         shape.* = read.ink;
     }
     assert(paragraphs.len == doc.pages.len);
-    // Never left pointing at this budget, gone once this returns: what's kept of the
-    // document (its table, its objects read) is in `alloc` already
-    doc.work = doc.alloc;
     return .{ .book = book.fixed(paragraphs, ink), .doc = doc };
 }
 
@@ -90,7 +86,7 @@ const Read = struct { text: []const u8, ink: ?page_ink.Shape };
 fn read_page(alloc: std.mem.Allocator, doc: *Document, work: *memory.Budget, i: u32) !Read {
     assert(i < doc.pages.len);
     const page = doc.pages[i];
-    const chars = text.chars(doc, page) catch |err| {
+    const chars = text.chars(doc, work.allocator(), page) catch |err| {
         try document.pass_over(err);
         return .{ .text = "", .ink = null }; // A damaged page: drawn as far as it goes
     };

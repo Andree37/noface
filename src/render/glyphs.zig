@@ -42,6 +42,7 @@ pub const Program = struct {
     /// drawn when the font has none noface draws.
     pub fn of(
         doc: *Document,
+        work: std.mem.Allocator,
         dict: Dict,
         tf: *const text_font.Font,
         stand_in: ?truetype.Info,
@@ -50,7 +51,7 @@ pub const Program = struct {
         const holder = descendant orelse dict;
         const descriptor = try doc.dict_of(holder.get("FontDescriptor"));
         var p: Program = .{ .outlines = .none, .em = 1000, .composite = tf.composite };
-        if (descriptor) |d| p.outlines = try embedded(doc, d);
+        if (descriptor) |d| p.outlines = try embedded(doc, work, d);
         if (p.outlines == .none) {
             const face = stand_in orelse return p;
             p.outlines = .{ .sfnt = face };
@@ -62,8 +63,8 @@ pub const Program = struct {
         };
         const symbolic = if (descriptor) |d| flags(doc, d) & flag_symbolic != 0 else false;
         if (tf.composite) {
-            p.cid_to_gid = try cid_map(doc, holder, p.outlines);
-        } else try p.simple_map(doc.work, tf, symbolic);
+            p.cid_to_gid = try cid_map(doc, work, holder, p.outlines);
+        } else try p.simple_map(work, tf, symbolic);
         assert(p.em > 0);
         assert(p.composite == tf.composite);
         assert(!p.stand_in or p.outlines == .sfnt);
@@ -185,14 +186,19 @@ fn cff_map(
 
 /// A composite font's CID to glyph: its `/CIDToGIDMap` stream for TrueType, its charset
 /// inverted for a CID-keyed CFF font, the identity otherwise.
-fn cid_map(doc: *Document, descendant: Dict, outlines: Outlines) pdf_document.Error!?[]const u16 {
+fn cid_map(
+    doc: *Document,
+    work: std.mem.Allocator,
+    descendant: Dict,
+    outlines: Outlines,
+) pdf_document.Error!?[]const u16 {
     switch (outlines) {
         .cff => |*f| {
             const font = f.cff.data;
             const i = cff_charset.info(font) orelse return null;
             if (!i.cid) return null;
-            const cids = try cff_charset.charset(doc.work, font, i);
-            const map = try doc.work.alloc(u16, cff_charset.glyphs_max);
+            const cids = try cff_charset.charset(work, font, i);
+            const map = try work.alloc(u16, cff_charset.glyphs_max);
             @memset(map, 0);
             assert(cids.len <= map.len);
             for (cids, 0..) |cid, g| map[cid] = @intCast(g);
@@ -201,9 +207,9 @@ fn cid_map(doc: *Document, descendant: Dict, outlines: Outlines) pdf_document.Er
         .sfnt => {
             const m = descendant.get("CIDToGIDMap") orelse return null;
             if (m != .ref) return null; // `/Identity`
-            const s = try doc.stream(m.ref) orelse return null;
-            const bytes = (try doc.decoded(s, 2 * cff_charset.glyphs_max)).bytes;
-            const map = try doc.work.alloc(u16, bytes.len / 2);
+            const s = try doc.stream(work, m.ref) orelse return null;
+            const bytes = (try doc.decoded(work, s, 2 * cff_charset.glyphs_max)).bytes;
+            const map = try work.alloc(u16, bytes.len / 2);
             assert(map.len * 2 <= bytes.len);
             for (map, 0..) |*g, k| g.* = std.mem.readInt(u16, bytes[k * 2 ..][0..2], .big);
             return map;
@@ -230,11 +236,11 @@ fn stand_in_glyph(p: *const Program, code: u32, tf: *const text_font.Font) u32 {
 /// The font's embedded program: `FontFile2` TrueType, `FontFile3` CFF or OpenType.
 /// `FontFile` (Type 1) is drawn later; until then the stand-in face draws it.
 // Assertions: it finds the font's program in the file, data from outside the code.
-fn embedded(doc: *Document, d: Dict) pdf_document.Error!Outlines {
-    if (try program(doc, d, "FontFile2")) |bytes| {
+fn embedded(doc: *Document, work: std.mem.Allocator, d: Dict) pdf_document.Error!Outlines {
+    if (try program(doc, work, d, "FontFile2")) |bytes| {
         if (truetype.init_embedded(bytes)) |i| return .{ .sfnt = i };
     }
-    if (try program(doc, d, "FontFile3")) |bytes| {
+    if (try program(doc, work, d, "FontFile3")) |bytes| {
         if (truetype.init_embedded(bytes)) |i| return .{ .sfnt = i }; // OpenType
         if (cff.init(bytes, 0)) |f| return .{ .cff = f };
     }
@@ -242,11 +248,16 @@ fn embedded(doc: *Document, d: Dict) pdf_document.Error!Outlines {
 }
 
 // Assertions: it reads a stream of the file, data from outside the code.
-fn program(doc: *Document, d: Dict, key: []const u8) pdf_document.Error!?[]const u8 {
+fn program(
+    doc: *Document,
+    work: std.mem.Allocator,
+    d: Dict,
+    key: []const u8,
+) pdf_document.Error!?[]const u8 {
     const ref = d.get(key) orelse return null;
     if (ref != .ref) return null;
-    const s = try doc.stream(ref.ref) orelse return null;
-    const decoded = doc.decoded(s, program_size_max) catch return null;
+    const s = try doc.stream(work, ref.ref) orelse return null;
+    const decoded = doc.decoded(work, s, program_size_max) catch return null;
     if (decoded.undecoded != null) return null;
     return decoded.bytes;
 }

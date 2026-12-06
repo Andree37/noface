@@ -238,15 +238,15 @@ pub const Sink = struct {
         switch (sink.mode) {
             .copy => @memcpy(sink.pixels[y * width ..][0..width], row[0..width]),
             .box => |*boxes| switch (boxes.*) {
-                inline else => |*box| sink.put_row_box(box, row),
+                .narrow => |*box| sink.put_row_box(u32, box, row),
+                .wide => |*box| sink.put_row_box(u64, box, row),
             },
             .waiting, .scatter, .cells, .done => unreachable, // Rows come in order
         }
     }
 
     /// Adds a row to each source column's sum, and writes out every target row it ends.
-    fn put_row_box(sink: *Sink, box: anytype, row: []const u8) void {
-        const Sum = @typeInfo(@TypeOf(box.sums)).pointer.child;
+    fn put_row_box(sink: *Sink, comptime Sum: type, box: *Box(Sum), row: []const u8) void {
         const sums = box.sums;
         const width = sink.source.width;
         assert(sink.mode == .box);
@@ -294,7 +294,8 @@ pub const Sink = struct {
                 for (values, 0..) |value, index| line[x_start + index * x_step] = value;
             },
             .cells => |sums| switch (sums) {
-                inline else => |s| sink.put_cells(s, y, x_start, x_step, values),
+                .narrow => |cells| sink.put_cells(u32, cells, y, x_start, x_step, values),
+                .wide => |cells| sink.put_cells(u64, cells, y, x_start, x_step, values),
             },
             .waiting, .copy, .box, .done => unreachable, // Passes come as passes
         }
@@ -302,7 +303,8 @@ pub const Sink = struct {
 
     fn put_cells(
         sink: *Sink,
-        sums: anytype,
+        comptime Sum: type,
+        sums: []Sum,
         y: u32,
         x_start: u32,
         x_step: u32,
@@ -332,7 +334,8 @@ pub const Sink = struct {
                 assert(sink.rows_out == sink.size.height);
             },
             .cells => |sums| switch (sums) {
-                inline else => |s| sink.finish_cells(s),
+                .narrow => |cells| sink.finish_cells(u32, cells),
+                .wide => |cells| sink.finish_cells(u64, cells),
             },
             .scatter => {},
             .waiting, .done => unreachable, // Begun, and finished once
@@ -344,8 +347,7 @@ pub const Sink = struct {
         return pixels;
     }
 
-    fn finish_cells(sink: *Sink, sums: anytype) void {
-        const Sum = @typeInfo(@TypeOf(sums)).pointer.child;
+    fn finish_cells(sink: *Sink, comptime Sum: type, sums: []const Sum) void {
         assert(sink.mode == .cells);
         assert(sums.len == sink.pixels.len);
         const width = sink.size.width;

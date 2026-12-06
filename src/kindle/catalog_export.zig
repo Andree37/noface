@@ -94,7 +94,17 @@ const columns = "select " ++
 /// the cloud, coming down and here; else, for a book the account never had (one copied
 /// on), when the device first listed it. The device's date of change is set as a book
 /// downloads, and would move it to the top of the newest when the reader only asked for it.
-const added_date = "coalesce(p_purchaseDate, p_modificationTime, 0)";
+/// Both are seconds since 1970 in the catalog, as its last-opened date is (the test
+/// "a book is added when the account had it" holds rows of a catalog's shape). A date
+/// that isn't one (0 or below, which a catalog may hold where it has none) counts as
+/// none, so the next is taken, never a book added in 1970.
+const added_date = "coalesce(" ++ positive("p_purchaseDate") ++ ", " ++
+    positive("p_modificationTime") ++ ", 0)";
+
+/// `column` when it's above 0, else null, for `coalesce` to pass over.
+fn positive(comptime column: []const u8) []const u8 {
+    return "case when " ++ column ++ " > 0 then " ++ column ++ " end";
+}
 
 /// A text column with its tabs, line feeds and carriage returns made spaces: sqlite3
 /// writes values as they are, so a title with a tab would shift every column after it,
@@ -310,17 +320,25 @@ test "a title with a tab or a line break stays one line of fifteen columns" {
     try std.testing.expect(std.mem.indexOf(u8, rows, "One Two Three") != null);
 }
 
-test "a book is added when the account had it, not when it came down" {
+test "a book is added when the account had it, not when it came down, in seconds" {
     var out: [1024]u8 = undefined;
-    // In the cloud, then coming down, which the device dates; and one copied on
+    // Rows of a catalog's shape: dates in seconds, a year or so apart, as a Kindle's are.
+    // In the cloud, then coming down, which the device dates; one copied on, which the
+    // store never sold; and two whose store date isn't one (0, and below), as a catalog
+    // may hold where it has none: added when the device listed them, never in 1970
     const rows = try test_export(&out, "insert into Entries (p_location, " ++
-        "p_modificationTime, p_purchaseDate, p_isDownloading, p_isArchived, " ++
-        "p_isVisibleInHome, p_type) values " ++
-        "(null, null, 100, 0, 1, 1, 'Entry:Item'), " ++
-        "('/mnt/us/documents/b.kfx', 900, 100, 1, 0, 1, 'Entry:Item'), " ++
-        "('/mnt/us/documents/c.kfx', 50, null, 0, 0, 1, 'Entry:Item');");
+        "p_modificationTime, p_purchaseDate, p_lastAccess, p_isDownloading, " ++
+        "p_isArchived, p_isVisibleInHome, p_type) values " ++
+        "(null, null, 1780160239, 1780760436, 0, 1, 1, 'Entry:Item'), " ++
+        "('/mnt/us/documents/b.kfx', 1796321661, 1780160239, 1796321662, 1, 0, 1, " ++
+        "'Entry:Item'), " ++
+        "('/mnt/us/documents/c.kfx', 1764614178, null, 1764614178, 0, 0, 1, 'Entry:Item'), " ++
+        "('/mnt/us/documents/d.kfx', 1764614178, 0, 1764614178, 0, 0, 1, 'Entry:Item'), " ++
+        "('/mnt/us/documents/e.kfx', 1764614178, -1, 1764614178, 0, 0, 1, 'Entry:Item');");
     const added_column = 7;
-    const expected = [_][]const u8{ "100", "100", "50" };
+    const expected = [_][]const u8{
+        "1780160239", "1780160239", "1764614178", "1764614178", "1764614178",
+    };
     var lines = std.mem.splitScalar(u8, rows, '\n');
     for (expected) |added| {
         var fields = std.mem.splitScalar(u8, lines.next().?, '\t');

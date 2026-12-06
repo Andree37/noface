@@ -1,5 +1,7 @@
 //! CFF outlines, the kind OpenType fonts (.otf) keep their glyphs in: the font's
-//! indexes and dictionaries, and the Type 2 charstrings each glyph is drawn by.
+//! indexes and dictionaries, and the Type 2 charstrings each glyph is drawn by; and
+//! what a bare CFF font, as a PDF embeds one, says of its glyphs beyond their outlines:
+//! each one's name or CID (its charset), and which glyph each code is (its encoding).
 //!
 //! A port of stb_truetype's reader, so glyphs come out exactly as it drew them,
 //! except that every read stays inside the font: a damaged font draws blank glyphs,
@@ -7,6 +9,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Vertex = @import("outline.zig").Vertex;
+const standard_strings = @import("cff_strings.zig").names;
 
 /// A stretch of the font: where a reader is in it. Reading past its end gives zeros.
 pub const Buffer = struct {
@@ -195,6 +198,9 @@ pub const Font = struct {
     charstrings: Buffer = .{},
     global_subrs: Buffer = .{},
     subrs: Buffer = .{},
+    /// The top dictionary and the strings INDEX, which name its glyphs.
+    top_dict: Buffer = .{},
+    strings: Buffer = .{},
     font_dicts: Buffer = .{},
     fd_select: Buffer = .{},
 };
@@ -210,7 +216,7 @@ pub fn init(data: []const u8, table: u32) ?Font {
     _ = get_index(&b); // Names
     const top_dict_index = get_index(&b);
     var top_dict = index_get(top_dict_index, 0);
-    _ = get_index(&b); // Strings
+    font.strings = get_index(&b);
     font.global_subrs = get_index(&b);
     var charstrings = [1]u32{0};
     var charstring_type = [1]u32{2};
@@ -221,6 +227,7 @@ pub fn init(data: []const u8, table: u32) ?Font {
     dict_get_ints(&top_dict, 0x100 | 36, &fd_array);
     dict_get_ints(&top_dict, 0x100 | 37, &fd_select);
     font.subrs = get_subrs(b, top_dict);
+    font.top_dict = top_dict;
     // Type 2 charstrings only
     if (charstring_type[0] != 2) return null;
     if (charstrings[0] == 0) return null;
@@ -235,6 +242,124 @@ pub fn init(data: []const u8, table: u32) ?Font {
     font.charstrings = get_index(&b);
     assert(font.cff.data.len > 0);
     return font;
+}
+
+/// The most glyphs a CFF font has: its glyph count is 16 bits.
+pub const glyphs_max = 1 << 16;
+/// Top dictionary operators (5176, table 9): the charset's and the encoding's offsets,
+/// and the one a CID-keyed font starts with.
+const operator_charset = 15;
+const operator_encoding = 16;
+const operator_ros = 0x100 | 30;
+/// Offsets below these name the predefined charsets and encodings (5176, 13 and 12).
+const charsets_predefined = 3;
+const encodings_predefined = 2;
+/// An encoding's format byte: its format in the low bits, the high one marking
+/// supplements, which aren't read.
+const encoding_format_mask = 0x7f;
+/// A code a simple font's encoding gives a glyph: a byte.
+const codes = 256;
+
+/// What a font says of its glyphs beyond their outlines (5176, 13 and 12).
+pub const Glyphs = struct {
+    count: u32,
+    charset_at: u32, // Below `charsets_predefined`: a predefined charset
+    encoding_at: u32, // Below `encodings_predefined`: a predefined encoding
+    cid: bool, // CID-keyed: its charset gives CIDs, not names
+};
+
+/// What `font`'s top dictionary says of its glyphs.
+pub fn glyphs_of(font: *const Font) Glyphs {
+    var top = font.top_dict;
+    var charset_at = [1]u32{0};
+    var encoding_at = [1]u32{0};
+    dict_get_ints(&top, operator_charset, &charset_at);
+    dict_get_ints(&top, operator_encoding, &encoding_at);
+    var charstrings = font.charstrings;
+    const g: Glyphs = .{
+        .count = index_count(&charstrings),
+        .charset_at = charset_at[0],
+        .encoding_at = encoding_at[0],
+        .cid = dict_get(&top, operator_ros).data.len > 0,
+    };
+    assert(g.count <= glyphs_max);
+    assert(font.cff.data.len > 0);
+    return g;
+}
+
+/// Each glyph's SID (or, CID-keyed, its CID), by glyph index; glyph 0 is `.notdef`,
+/// and a glyph the charset doesn't reach is 0.
+pub fn charset(alloc: std.mem.Allocator, font: *const Font, g: Glyphs) error{OutOfMemory}![]u16 {
+    assert(g.count <= glyphs_max);
+    const sids = try alloc.alloc(u16, g.count);
+    @memset(sids, 0);
+    if (g.charset_at < charsets_predefined) {
+        // The predefined ISOAdobe charset: glyph i is SID i (Expert ones are rare in PDFs)
+        for (sids, 0..) |*s, i| s.* = if (i < standard_strings.len) @intCast(i) else 0;
+        return sids;
+    }
+    var b = font.cff;
+    b.seek(g.charset_at);
+    const format = b.get8();
+    var glyph: u32 = 1;
+    // Each turn names a glyph or a range of them: no more turns than glyphs
+    for (0..g.count) |_| {
+        if (glyph >= g.count or b.cursor + 2 > b.data.len) break;
+        const first = b.get(2);
+        const left: u32 = switch (format) {
+            0 => 0,
+            1 => b.get8(),
+            else => b.get(2),
+        };
+        for (0..left + 1) |k| {
+            if (glyph >= g.count) break;
+            sids[glyph] = @truncate(first + k);
+            glyph += 1;
+        }
+    }
+    assert(sids.len == g.count);
+    return sids;
+}
+
+/// The glyph name a SID stands for: a standard string, or one of the font's own.
+pub fn glyph_name(font: *const Font, sid: u16) []const u8 {
+    if (sid < standard_strings.len) return standard_strings[sid];
+    const own = index_get(font.strings, sid - @as(u32, standard_strings.len));
+    assert(own.data.len <= font.cff.data.len);
+    return own.data;
+}
+
+/// A font's own encoding (5176, 12): each code's glyph, or null for a predefined one.
+pub fn encoding(font: *const Font, g: Glyphs) ?[codes]u16 {
+    if (g.encoding_at < encodings_predefined or g.encoding_at >= font.cff.data.len) return null;
+    var out: [codes]u16 = @splat(0);
+    assert(g.count <= glyphs_max);
+    var b = font.cff;
+    b.seek(g.encoding_at);
+    const format = b.get8() & encoding_format_mask;
+    if (b.cursor >= b.data.len) return out;
+    const count = b.get8();
+    var glyph: u16 = 1;
+    for (0..count) |_| {
+        if (format == 0) {
+            if (b.cursor >= b.data.len) break;
+            out[b.get8()] = glyph;
+            glyph += 1;
+            continue;
+        }
+        if (b.cursor + 2 > b.data.len) break;
+        const first = b.get8();
+        const left = b.get8();
+        for (0..@as(u32, left) + 1) |k| {
+            const code = @as(u32, first) + @as(u32, @intCast(k));
+            if (code >= codes) break;
+            out[code] = glyph;
+            glyph += 1;
+        }
+    }
+    // Each code read names one glyph past `.notdef`: no more than a byte's codes a turn
+    assert(glyph <= 1 + @as(u32, count) * codes);
+    return out;
 }
 
 /// A subroutine by its biased number.
@@ -641,4 +766,47 @@ fn flex_operator(c: *Context, m: *Machine) Step {
     }
     assert(c.vertex_count > 0);
     return .clear;
+}
+
+test "random data is refused or read for its glyphs without a crash" {
+    var prng = std.Random.DefaultPrng.init(0x636666);
+    var bytes: [256]u8 = undefined;
+    for (0..3000) |_| {
+        prng.random().bytes(&bytes);
+        bytes[0] = 1;
+        bytes[2] = 4;
+        const font = init(&bytes, 0) orelse continue;
+        const g = glyphs_of(&font);
+        const sids = try charset(std.testing.allocator, &font, g);
+        defer std.testing.allocator.free(sids);
+        for (sids) |s| _ = glyph_name(&font, s);
+        _ = encoding(&font, g);
+    }
+}
+
+/// The bare CFF table of an OpenType font, as a PDF embeds one.
+// Assertions: it reads a test font's table directory, data from outside the code.
+fn cff_table(otf: []const u8) []const u8 {
+    const tables = std.mem.readInt(u16, otf[4..6], .big);
+    for (0..tables) |t| {
+        const record = otf[12 + t * 16 ..][0..16];
+        if (!std.mem.eql(u8, record[0..4], "CFF ")) continue;
+        const at = std.mem.readInt(u32, record[8..12], .big);
+        const len = std.mem.readInt(u32, record[12..16], .big);
+        return otf[at..][0..len];
+    }
+    return "";
+}
+
+test "a font's charset names its glyphs, by standard strings and its own" {
+    const font = init(cff_table(@embedFile("../testdata/fonts/GoCubic.otf")), 0).?;
+    const g = glyphs_of(&font);
+    try std.testing.expectEqual(@as(u32, 13), g.count);
+    try std.testing.expect(!g.cid);
+    const sids = try charset(std.testing.allocator, &font, g);
+    defer std.testing.allocator.free(sids);
+    try std.testing.expectEqualStrings(".notdef", glyph_name(&font, sids[0]));
+    try std.testing.expectEqualStrings("comma", glyph_name(&font, sids[1]));
+    try std.testing.expectEqualStrings("A", glyph_name(&font, sids[3]));
+    try std.testing.expect(encoding(&font, g) == null); // The standard one
 }

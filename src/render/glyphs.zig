@@ -10,7 +10,6 @@ const text_font = @import("../pdf/text_font.zig");
 const truetype = @import("../gfx/truetype.zig");
 const cff = @import("../gfx/cff.zig");
 const Vertex = @import("../gfx/outline.zig").Vertex;
-const cff_charset = @import("cff_charset.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
@@ -170,21 +169,20 @@ fn cff_map(
     tf: *const text_font.Font.Simple,
 ) error{OutOfMemory}!void {
     assert(!p.composite);
-    const font = f.cff.data;
-    const i = cff_charset.info(font) orelse return;
-    if (cff_charset.encoding(font, i)) |own| {
+    const i = cff.glyphs_of(f);
+    if (cff.encoding(f, i)) |own| {
         for (&p.by_code, own) |*g, o| g.* = o;
         return;
     }
-    const sids = try cff_charset.charset(alloc, font, i);
+    const sids = try cff.charset(alloc, f, i);
     for (sids, 0..) |sid, g| {
-        const char = text_font.from_glyph_name(cff_charset.name(font, i, sid));
+        const char = text_font.from_glyph_name(cff.glyph_name(f, sid));
         if (char == 0) continue;
         for (&p.by_code, tf.chars) |*slot, wanted| {
             if (wanted == char and slot.* == 0) slot.* = @intCast(g);
         }
     }
-    assert(sids.len == i.glyphs);
+    assert(sids.len == i.count);
 }
 
 /// A composite font's CID to glyph: its `/CIDToGIDMap` stream for TrueType, its charset
@@ -197,11 +195,10 @@ fn cid_map(
 ) pdf_document.Error!?[]const u16 {
     switch (outlines) {
         .cff => |*f| {
-            const font = f.cff.data;
-            const i = cff_charset.info(font) orelse return null;
+            const i = cff.glyphs_of(f);
             if (!i.cid) return null;
-            const cids = try cff_charset.charset(work, font, i);
-            const map = try work.alloc(u16, cff_charset.glyphs_max);
+            const cids = try cff.charset(work, f, i);
+            const map = try work.alloc(u16, cff.glyphs_max);
             @memset(map, 0);
             assert(cids.len <= map.len);
             for (cids, 0..) |cid, g| map[cid] = @intCast(g);
@@ -211,7 +208,7 @@ fn cid_map(
             const m = descendant.get("CIDToGIDMap") orelse return null;
             if (m != .ref) return null; // `/Identity`
             const s = try doc.stream(work, m.ref) orelse return null;
-            const bytes = (try doc.decoded(work, s, 2 * cff_charset.glyphs_max)).bytes;
+            const bytes = (try doc.decoded(work, s, 2 * cff.glyphs_max)).bytes;
             const map = try work.alloc(u16, bytes.len / 2);
             assert(map.len * 2 <= bytes.len);
             for (map, 0..) |*g, k| g.* = std.mem.readInt(u16, bytes[k * 2 ..][0..2], .big);

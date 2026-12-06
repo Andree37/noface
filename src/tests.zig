@@ -36,7 +36,6 @@ test {
     _ = @import("pdf/text_state.zig");
     _ = @import("pdf/utf16.zig");
     _ = @import("pdf/xref.zig");
-    _ = @import("render/cff_charset.zig");
     _ = @import("render/color.zig");
     _ = @import("render/glyphs.zig");
     _ = @import("render/page.zig");
@@ -95,6 +94,7 @@ test {
     _ = @import("typefaces.zig");
     _ = @import("font_files.zig");
     _ = @import("gfx/truetype.zig");
+    _ = @import("gfx/cff.zig");
     _ = @import("model/book.zig");
     _ = @import("model/notes.zig");
     _ = @import("model/quick.zig");

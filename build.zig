@@ -158,6 +158,8 @@ pub fn build(b: *std.Build) void {
     const check = build_checks(b);
     const tools = build_tools(b, target);
     tools.dependOn(build_pdf_bench(b, target));
+    // Opt-in, never a gate: it downloads the suites and runs for minutes
+    build_conformance(b);
     const host_tools = build_host_tools(b, &host);
     build_package(b, &host);
     const scenarios = build_scenarios(b, target);
@@ -653,6 +655,51 @@ fn build_pdf_bench(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.S
     }
     assert(step.dependencies.items.len == builds.len);
     return step;
+}
+
+/// `zig build conformance -- <command>`: tools/conformance.zig, which runs public test
+/// suites (the W3C's EPUB tests, pdf.js's PDFs, PngSuite) against noface's own code on
+/// this computer, given the face text is drawn in, and reports what passes
+/// (docs/DEVELOPING.md). Built with the app's own safety checks, so a broken file shows
+/// as a crash with its place, not as wrong output. Not one of the gates: it downloads
+/// the suites (`fetch`) and runs for minutes (`run`); `zig build conformance-test` runs
+/// the tool's own unit tests.
+fn build_conformance(b: *std.Build) void {
+    const step = b.step("conformance", "Run the EPUB, PDF and PNG conformance suites (opt-in)");
+    // Debug keeps every frame of a crash's trace, where ReleaseSafe's inlining folds
+    // them: slower, for reading where one crash happened
+    const optimize = b.option(
+        std.builtin.OptimizeMode,
+        "conformance-optimize",
+        "How the conformance tool is built (ReleaseSafe unless asked)",
+    ) orelse std.builtin.OptimizeMode.ReleaseSafe;
+    const core = b.createModule(.{
+        .root_source_file = b.path("src/core.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    src_imports(b, core, layout_model);
+    const exe = b.addExecutable(.{
+        .name = "conformance",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/conformance.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "core", .module = core }},
+        }),
+    });
+    const run = b.addRunArtifact(exe);
+    run.addArg("--font");
+    run.addFileArg(b.path("src/testdata/fonts/Go-Regular.ttf"));
+    // What follows `--` on the command line: the command, and options before it
+    run.addPassthruArgs();
+    step.dependOn(&run.step);
+    // Its own unit tests (reading results and traces, matching text), opt-in with it
+    const tests = b.step("conformance-test", "Run the conformance tool's own unit tests");
+    tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module })).step);
+    assert(step.dependencies.items.len == 1);
 }
 
 /// Scenario tests: the real app played by script on a screen in memory.

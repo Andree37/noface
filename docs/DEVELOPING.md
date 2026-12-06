@@ -31,6 +31,9 @@ Needs [Zig](https://ziglang.org) 0.17.
   asked), and starts only on that one's screen.
 - `zig build gates`: all of the above at once, as every change passes before it's
   committed. Its exit status is the answer: read that, not what scrolls past.
+- `zig build conformance -- fetch`, then `-- run`: public EPUB, PDF and PNG test
+  suites run against noface's code on a Mac, opt-in and not a gate (see
+  [Conformance suites](#conformance-suites)).
 - `zig build clean`: empties the build cache (`.zig-cache`). Zig keeps every version
   it has built and never removes one, so it grows by gigabytes as the code changes;
   everything is rebuilt as it's next needed.
@@ -624,6 +627,42 @@ for f in snaps/*.pgm; do
   zig-out/bin/pgm2png "$f" src/testdata/recorded/<model>/$(basename "$f" .pgm).png
 done
 ```
+
+### Conformance suites
+
+`zig build conformance` runs public test suites against noface's own code on a Mac:
+the W3C's EPUB 3 reading system tests (github.com/w3c/epub-tests), the pdf.js test
+corpus (github.com/mozilla/pdf.js, `test/pdfs`) and PngSuite (schaik.com/pngsuite). It
+isn't one of the gates: it downloads the suites and runs for minutes.
+
+```sh
+zig build conformance -- fetch   # download into ~/.cache/noface-conformance, build the EPUBs
+zig build conformance -- run     # or: run epub, run pdf, run png
+```
+
+Each test file is opened in a child process of `tools/conformance.zig`, with a time
+limit, through the way the reader opens a book: an EPUB is parsed, laid out at the
+default settings on the build's screen (`-Dlayout`) and its pages drawn; a PDF is
+opened, every page's text read, and every page measured, drawn and its words found; a
+PNG is decoded as a book's picture. A test ends as passed, failed, out of scope (with
+the reason), needing an eye, crashed or hung, and the report, `report.txt` in the
+cache, sums them by suite and by group: an EPUB test's category, the features a PDF
+uses that noface doesn't draw, a PngSuite file's kind.
+
+Pictures are compared with what macOS's CoreGraphics draws and decodes, through a
+small Swift program the tool builds into the cache with `swiftc` the first time. A PDF
+page that differs much is kept beside its reference as PNGs in `out/pdf/` in the cache,
+and an EPUB test left for an eye keeps its first pages in `out/epub/`. A crash's trace
+in ReleaseSafe can fold frames; `-Dconformance-optimize=debug` builds the tool with every
+frame, to read where one crash happened, by running that file alone:
+`zig build conformance -Dconformance-optimize=debug -- one pdf <file.pdf> <out dir>
+~/.cache/noface-conformance/bin/coregraphics`.
+
+`--jobs <n>` sets how many files run at once, `--links <n>` how many of the PDFs pdf.js
+only links to `fetch` downloads, `--timeout-scale <n>` multiplies the time limits, and
+`--cache <dir>` puts it all elsewhere. The test files and the report stay in the
+cache, never in the repository. `zig build conformance-test` runs the tool's own unit
+tests.
 
 ## Where common changes go
 

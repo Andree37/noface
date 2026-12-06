@@ -142,7 +142,7 @@ const WalkedHash = struct {
 };
 
 /// Where the books are: a different folder builds the index again. How the index is
-/// written is its version's to say (index.zig `format`), never this.
+/// written is its version's to say (index.zig `file_format`), never this.
 fn places_hash(places: Places) u64 {
     assert(places.documents.len > 0);
     var hasher = std.hash.Wyhash.init(0);
@@ -247,16 +247,17 @@ pub fn build(
         const new = try std.fmt.bufPrintSentinel(&from, "{s}/{s}.new", .{ places.dir, name }, 0);
         try files.replace(new, try files.path_in(&to, places.dir, name));
     }
-    var ix = try index.Index.open_as(places.dir, .{
-        .generation = generation,
+    const built: index.Header.Built = .{
         .count = listed,
         .local = b.local,
         .downloading = b.downloading,
         .hidden = b.count - listed,
-        // Built from less than is there: never matches, so the next load builds again
-        .sources = if (b.incomplete) never_matching(sources) else sources,
         .text_size = b.text.size,
-    });
+    };
+    // Built from less than is there: never matches, so the next load builds again
+    const built_from = if (b.incomplete) never_matching(sources) else sources;
+    const header: index.Header = .of_build(generation, built, built_from);
+    var ix = try index.Index.open_as(places.dir, header);
     errdefer ix.close();
     // A series that can't be set leaves the book as it is: the rest of the index stands,
     // marked built from less than is there, so the next load builds and tries again
@@ -294,7 +295,7 @@ fn create_data(folder: []const u8, name: []const u8, generation: u64, buffer: []
     assert(generation != 0);
     var path_buffer: [files.path_bytes_max]u8 = undefined;
     var w = try files.Writer.create(try files.path_in(&path_buffer, folder, name), buffer);
-    const head: index.FileHead = .{ .generation = generation };
+    const head = index.file_format.head(generation);
     w.write(std.mem.asBytes(&head));
     assert(w.size == index.file_head_bytes);
     return w;
@@ -653,7 +654,7 @@ fn read_own(b: *Build, path: [:0]const u8, cover_path: [:0]const u8) ?About {
     };
 }
 
-/// A book listed by its name alone: of `format`, nothing read of it.
+/// A book listed by its name alone: of `file_format`, nothing read of it.
 fn unread_about(format: catalog.Format, cover: catalog.CoverState) About {
     if (format == .unread) assert(cover == .none); // Never mapped: no cover to make
     return .{ .title = "", .author = "", .series = null, .format = format, .cover = cover };

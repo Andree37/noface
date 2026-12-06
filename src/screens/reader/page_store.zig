@@ -4,12 +4,14 @@
 //! Breaks depend on the book, the reader's settings, the screen, and the code that
 //! sets text. All of that goes into a key. A book's file keeps a few sets of breaks,
 //! each under its key, so going back to settings used before finds their breaks; the
-//! set used longest ago makes room for a new one. The code's part of the key is
-//! `layout_version`, raised by hand when the layout breaks pages differently. A
-//! scenario ("the layout breaks pages where …") lays out the test book and compares
+//! set used longest ago makes room for a new one. The code's part is the file's version
+//! (`layout_version`, in the head every saved file starts with: base/saved_file.zig),
+//! raised by hand when the layout breaks pages differently or the file is written
+//! otherwise. A scenario ("the layout breaks pages where …") lays out the test book and compares
 //! where its pages break with those recorded, so a change that moves breaks fails
 //! until the version is raised, and one that doesn't (a comment, a test, drawing
-//! alone) leaves every reader's saved breaks in place.
+//! alone) leaves every reader's saved breaks in place; and a test ("a pages file is
+//! written as its version's recorded print") fails when the file is written otherwise.
 const std = @import("std");
 const assert = std.debug.assert;
 const settings_model = @import("../../model/settings.zig");
@@ -20,8 +22,7 @@ const app = @import("../../app.zig");
 const paginate = @import("paginate.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const Words = @import("words.zig").Words;
-
-const magic = "NFPG";
+const saved_file = @import("../../base/saved_file.zig");
 
 /// Raised by hand when the layout breaks pages differently, so saved breaks are laid
 /// out again; the scenario that checks the recorded page breaks says when
@@ -47,7 +48,16 @@ const magic = "NFPG";
 /// size, no longer its size alone, so another edition of the same size, read back the
 /// same, isn't given this one's breaks and words; every book laid out and its words
 /// counted once again.
-const layout_version: u64 = 12;
+/// 13: the file starts with the head every saved file does, the version in it; every
+/// book laid out and its words counted once again, its breaks where they were.
+const layout_version: u32 = 13;
+
+/// A pages file's kind and version, keyed by the book (`book_key`).
+const file_format: saved_file.Format = .{ .magic = "NFPG".*, .version = layout_version };
+
+/// The print of what the test "a pages file is written as its version's recorded
+/// print" writes, recorded with `layout_version` and raised with it.
+const made_by_print: u64 = 0x50f770f876c86d1d;
 
 /// The sets of breaks a book's file keeps. A reader trying a size or typeface and
 /// going back, or switching between two they like, finds both; a few more cover a
@@ -55,21 +65,21 @@ const layout_version: u64 = 12;
 /// once with them, and the file is rewritten whole on each save, so few is plenty.
 pub const sets_max = 4;
 
-/// What the words saved in a book's file depend on: the book, by its print
-/// (formats.zig `print`) as the breaks' key has it, and how words are counted. A file
-/// for any other is replaced whole, sets and all.
+/// What the words saved in a book's file depend on, but the file's version: the book,
+/// by its print (formats.zig `print`) as the breaks' key has it, and how words are
+/// counted. A file for any other is replaced whole, sets and all.
 pub fn book_key(book_print: u64) u64 {
     assert(Words.count_version > 0);
-    const parts = [_]u64{ layout_version, Words.count_version, book_print };
+    const parts = [_]u64{ Words.count_version, book_print };
     return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
 }
 
-/// Everything the breaks depend on: the screen, the settings, and the book's text as
-/// it's laid out, its hyphenation's language too.
+/// Everything the breaks depend on, but the file's version: the screen, the settings,
+/// and the book's text as it's laid out, its hyphenation's language too.
 pub fn key(a: *const app.App, book_print: u64, book_text: paginate.Text) u64 {
     assert(a.display.screen.width > 0);
     assert(a.display.screen.height > 0);
-    var h = std.hash.Wyhash.init(layout_version);
+    var h = std.hash.Wyhash.init(0);
     const s = a.user.settings;
     const l = a.layout;
     const parts = [_]u64{
@@ -128,11 +138,11 @@ pub fn path_for(buf: []u8, state_path: []const u8) ![:0]u8 {
     return path;
 }
 
-/// A file is the magic, the book's key (`book_key`) and its count of sets; then each
-/// set, most recently used first: its key, its page count and each page's break, 8
-/// bytes each; then the words before each paragraph and the whole book's
+/// A file is its head (`file_format`'s, keyed by `book_key`) and its count of sets; then
+/// each set, most recently used first: its key, its page count and each page's break,
+/// 8 bytes each; then the words before each paragraph and the whole book's
 /// (`Words.before`), 8 bytes each; and last a hash of everything before it.
-const file_header_len = magic.len + 8 + 4;
+const file_header_len = saved_file.head_bytes + 4;
 const set_header_len = 8 + 4;
 /// The file's header and its first set's: what `breaks_len` reads.
 pub const header_len = file_header_len + set_header_len;
@@ -142,8 +152,8 @@ const hash_len = 8;
 
 comptime {
     // The headers' offsets below are written out by hand
-    assert(magic.len == 4);
-    assert(file_header_len == 16);
+    assert(saved_file.head_bytes == 16);
+    assert(file_header_len == 20);
     assert(set_header_len == 12);
     assert(page_len == 2 * @sizeOf(u32));
     assert(word_len == @sizeOf(u64)); // `Words.before`'s
@@ -288,9 +298,9 @@ pub fn encode(alloc: std.mem.Allocator, book: u64, sets: []const Set, words: Wor
     // A book's pages and paragraphs fit a u32 each (`Pos`), and their bytes in memory
     if (size > std.math.maxInt(u32)) return error.OutOfMemory;
     const out = try alloc.alloc(u8, @intCast(size));
-    @memcpy(out[0..magic.len], magic);
-    std.mem.writeInt(u64, out[4..12], book, .little);
-    std.mem.writeInt(u32, out[12..16], @intCast(sets.len), .little);
+    const head = file_format.head(book);
+    @memcpy(out[0..saved_file.head_bytes], std.mem.asBytes(&head));
+    std.mem.writeInt(u32, out[16..20], @intCast(sets.len), .little);
     var at: u32 = file_header_len;
     for (sets, 0..) |set, index| {
         // Each key once: the first found is the one read
@@ -323,9 +333,9 @@ pub fn encode(alloc: std.mem.Allocator, book: u64, sets: []const Set, words: Wor
 /// The bytes of breaks of the set used last, after the header `header`, as many as its
 /// page count says, or null for a header that isn't a pages file's.
 pub fn breaks_len(header: *const [header_len]u8) ?u64 {
-    if (!std.mem.eql(u8, header[0..magic.len], magic)) return null;
-    if (std.mem.readInt(u32, header[12..16], .little) == 0) return null;
-    const count = std.mem.readInt(u32, header[24..28], .little);
+    if (file_format.key_of(header) == null) return null;
+    if (std.mem.readInt(u32, header[16..20], .little) == 0) return null;
+    const count = std.mem.readInt(u32, header[28..32], .little);
     return @as(u64, count) * page_len;
 }
 
@@ -335,12 +345,11 @@ pub fn breaks_len(header: *const [header_len]u8) ?u64 {
 fn read_sets(data: []const u8, book: u64) ?Sets {
     if (data.len < file_header_len + hash_len) return null;
     if (data.len > std.math.maxInt(u32)) return null; // Never written so long (`encode`)
-    if (!std.mem.eql(u8, data[0..magic.len], magic)) return null;
-    if (std.mem.readInt(u64, data[4..12], .little) != book) return null;
+    if (!file_format.holds(data, book)) return null;
     const hashed_end: u32 = @intCast(data.len - hash_len);
     const hash = std.mem.readInt(u64, data[hashed_end..][0..hash_len], .little);
     if (std.hash.Wyhash.hash(0, data[0..hashed_end]) != hash) return null;
-    var sets: Sets = .{ .count = std.mem.readInt(u32, data[12..16], .little) };
+    var sets: Sets = .{ .count = std.mem.readInt(u32, data[16..20], .little) };
     if (sets.count == 0 or sets.count > sets_max) return null;
     var at: u32 = file_header_len;
     for (sets.list[0..sets.count]) |*set| {
@@ -470,6 +479,17 @@ fn test_breaks_back(bytes: []const u8, k: u64) bool {
     const loaded = decode(alloc, bytes, test_book_key, k, &test_book) orelse return false;
     defer test_free(alloc, loaded);
     return loaded.pages != null;
+}
+
+test "a pages file is written as its version's recorded print" {
+    // A change to how a pages file is written changes this: raise `layout_version`, so
+    // every reader's books are laid out again, and record the new print in
+    // `made_by_print`. Where the layout breaks pages is a scenario's to check
+    const alloc = std.testing.allocator;
+    const pages = [_]book_model.Pos{ .{}, .{ .para = 3, .byte = 40 }, .{ .para = 9, .byte = 0 } };
+    const bytes = try test_encode(alloc, 42, &pages);
+    defer alloc.free(bytes);
+    try saved_file.expect_print("page_store", made_by_print, saved_file.print(bytes));
 }
 
 test "saved breaks come back only for the same key, the words for the same book" {

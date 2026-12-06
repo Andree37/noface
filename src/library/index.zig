@@ -4,7 +4,8 @@
 //! series set by hand (builder.zig), and built again whenever they change or any of its
 //! files doesn't read as whole.
 //!
-//! Files, each starting with a head naming the build it belongs to:
+//! Files, each starting with the head every saved file starts with (base/saved_file.zig),
+//! its version `file_format`'s and its key the build it belongs to:
 //!   records   one `Record` per book, by id (the order the builder found them in): the
 //!             books listed, then those hidden (model/hidden.zig), which only the
 //!             library's list of hidden books looks through
@@ -22,6 +23,7 @@ const catalog = @import("../model/catalog.zig");
 const calls = @import("../sys/calls.zig");
 const file = @import("../sys/file.zig");
 const files = @import("files.zig");
+const saved_file = @import("../base/saved_file.zig");
 
 /// The most books the library takes: past what a device holds, not a limit on the
 /// reader. Its catalog is a database on a 500 MB partition, and a row takes more than
@@ -91,23 +93,27 @@ pub const Record = extern struct {
         unread,
 
         pub fn of(book_origin: catalog.Origin) Found {
-            return switch (book_origin) {
+            const found: Found = switch (book_origin) {
                 .device => .device,
-                .walked => |format| switch (format) {
+                .walked => |walked_as| switch (walked_as) {
                     .epub => .epub,
                     .pdf => .pdf,
                     .unread => .unread,
                 },
             };
+            assert((found == .device) == (book_origin == .device));
+            return found;
         }
 
         pub fn origin(found: Found) catalog.Origin {
-            return switch (found) {
+            const book_origin: catalog.Origin = switch (found) {
                 .device => .device,
                 .epub => .{ .walked = .epub },
                 .pdf => .{ .walked = .pdf },
                 .unread => .{ .walked = .unread },
             };
+            assert((found == .device) == (book_origin == .device));
+            return book_origin;
         }
     };
 
@@ -157,13 +163,13 @@ pub const Record = extern struct {
 };
 
 comptime {
+    // A record's layout, as `file_format`'s version has it: moving a field is a new
+    // version (the recorded print fails till it's raised), and these say so sooner
     assert(@sizeOf(Record) == 88);
-    // Where the device's own reading lies in a record, as indexes on the drive have it
     assert(@offsetOf(Record, "device_last") == 16);
     assert(@offsetOf(Record, "device_percent") == 81);
     assert(@offsetOf(Record, "flags") == 83);
     assert(@sizeOf(Record.Flags) == 1);
-    // Words left and the speed share what was once words left alone
     assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
     assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= 1400 << 20);
     assert(blob_bytes_max < std.math.maxInt(u16) * 8);
@@ -172,25 +178,32 @@ comptime {
 /// The texts of a book, as kept in its blob, in this order.
 const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid };
 
-pub const file_magic = "NFLIBDAT".*;
-/// What starts every file but the header: which build it's part of.
-pub const FileHead = extern struct { magic: [8]u8 = file_magic, generation: u64 };
-pub const file_head_bytes: u32 = @sizeOf(FileHead);
-
-/// Its version: an index written by a noface that wrote records differently is built
-/// again. 8: no book in the cloud without its store key (the device's catalog). 9: each
+/// The index's files, each starting with a head (base/saved_file.zig) of its version,
+/// keyed by the build it's part of (`Header.generation`): an index written by a noface
+/// that wrote it differently is built again. Its version is raised whenever a record,
+/// a blob or the header is written differently, or what's in them is worked out
+/// otherwise (the test "an index is written as its version's recorded print" says
+/// when). 8: no book in the cloud without its store key (the device's catalog). 9: each
 /// book's own reading speed. 10: a PDF's cover, drawn from its first page. 11: a title
 /// written as a shared library names its files, its title alone. 12: an EPUB's cover
 /// saved at the library's size, so each EPUB is read again once, and its cover, saved
 /// whole before, made again over it as the library first shows it. 13: a book's cover
 /// in one state (`catalog.CoverState`), a PDF's made as it's first shown as an EPUB's
 /// is, and what noface's walk found by its bytes (`Record.Found`), its flags a packed
-/// byte; every book read again once, a cover saved before kept.
-pub const header_magic = "NFLIB013".*;
+/// byte; every book read again once, a cover saved before kept. 14: every file starts
+/// with the head every saved file does, its version in it, where a magic named it.
+pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 14 };
+
+/// The print of what the test "an index is written as its version's recorded print"
+/// writes, recorded with `file_format`'s version and raised with it.
+const made_by_print: u64 = 0x5ef8e81d224e64a6;
+
+pub const file_head_bytes: u32 = saved_file.head_bytes;
 
 pub const Header = extern struct {
-    magic: [8]u8 = header_magic,
-    generation: u64,
+    /// Its version, and the build it describes as its key: the data files' heads name
+    /// the same build.
+    head: saved_file.Head,
     count: u32, // Books listed: ids from 0
     local: u32,
     downloading: u32,
@@ -198,6 +211,37 @@ pub const Header = extern struct {
     sources: Sources,
     text_size: u64,
     checksum: u64 = 0, // Of every byte before it
+
+    /// The header of build `generation`, built from `sources` into `built`.
+    pub fn of_build(build: u64, built: Built, sources: Sources) Header {
+        assert(build != 0);
+        assert(built.local <= built.count);
+        return .{
+            .head = file_format.head(build),
+            .count = built.count,
+            .local = built.local,
+            .downloading = built.downloading,
+            .hidden = built.hidden,
+            .sources = sources,
+            .text_size = built.text_size,
+        };
+    }
+
+    /// What a build made: its books, counted as `Header`'s fields of the same names, and
+    /// its text file's size.
+    pub const Built = struct {
+        count: u32,
+        local: u32,
+        downloading: u32,
+        hidden: u32 = 0,
+        text_size: u64,
+    };
+
+    /// The build the header describes, which its data files' heads name too.
+    pub fn generation(h: *const Header) u64 {
+        assert(h.head.key != 0);
+        return h.head.key;
+    }
 
     /// Every book's record, listed and hidden alike.
     pub fn records(h: *const Header) u32 {
@@ -227,7 +271,8 @@ pub const Header = extern struct {
     /// Whether the header reads as whole and of this format: a damaged one, or one from
     /// another version of noface, means building again.
     pub fn valid(h: *const Header) bool {
-        if (!std.mem.eql(u8, &h.magic, &header_magic)) return false;
+        const key = file_format.key_of(std.mem.asBytes(&h.head)) orelse return false;
+        if (key == 0) return false; // No build is 0
         if (h.checksum != checksum_of(h)) return false;
         if (h.count > books_max or h.text_size > text_file_bytes_max) return false;
         if (@as(u64, h.count) + h.hidden > books_max) return false;
@@ -295,9 +340,9 @@ pub const Index = struct {
     /// written.
     pub fn open_as(dir: []const u8, header: Header) !Index {
         assert(header.records() <= books_max);
-        const records_file = try map_data(dir, "records", header.generation);
+        const records_file = try map_data(dir, "records", header.generation());
         errdefer file.unmap(records_file);
-        const text_file = try map_data(dir, "text", header.generation);
+        const text_file = try map_data(dir, "text", header.generation());
         errdefer file.unmap(text_file);
         const ix: Index = .{
             .dir = dir,
@@ -435,7 +480,7 @@ pub const Index = struct {
     /// build, before its header is written.
     pub fn grow_text(ix: *Index, size: u64) !void {
         assert(size >= ix.text_file.len);
-        const text_file = try map_data(ix.dir, "text", ix.header.generation);
+        const text_file = try map_data(ix.dir, "text", ix.header.generation());
         // Checked before the old mapping is let go of: on an error the index is left as
         // it was, its mapping and size alike, so it still closes as whole
         errdefer file.unmap(text_file);
@@ -490,10 +535,8 @@ fn map_data(dir: []const u8, name: []const u8, generation: u64) ![]const u8 {
     var path_buffer: [files.path_bytes_max]u8 = undefined;
     const data = try file.map(try files.path_in(&path_buffer, dir, name));
     errdefer file.unmap(data);
-    if (data.len < file_head_bytes) return error.Damaged;
-    const head = std.mem.bytesToValue(FileHead, data[0..file_head_bytes]);
-    if (!std.mem.eql(u8, &head.magic, &file_magic)) return error.Damaged;
-    if (head.generation != generation) return error.Damaged; // Another build's
+    // Another version's, or another build's
+    if (!file_format.holds(data, generation)) return error.Damaged;
     assert(data.len >= file_head_bytes);
     return data;
 }
@@ -747,15 +790,51 @@ test "every flag a record keeps reads back both ways, with each cover and origin
     }
 }
 
-test "a header that changed after it was sealed doesn't read as whole" {
-    var h: Header = .{
-        .generation = 7,
-        .count = 3,
-        .local = 2,
-        .downloading = 0,
-        .sources = .{},
-        .text_size = 100,
+test "an index is written as its version's recorded print" {
+    // A change to how a record, a blob or the header is written, or to what goes into
+    // them, changes this: raise `file_format`'s version, so every reader's index is built
+    // again, and record the new print in `made_by_print`
+    const e: catalog.Entry = .{
+        .path = "/mnt/us/documents/Book.epub",
+        .title = "Book",
+        .author = "Writer, A",
+        .percent = 40,
+        .last = 1_780_000_000,
+        .seconds_read = 600,
+        .words_left = 12000,
+        .wpm = 240,
+        .thumbnail = "/mnt/us/noface-data/cover-0000000000000001",
+        .cover = .unmade,
+        .added = 1_770_000_000,
+        .series = .{ .name = "Saga", .index = 2 },
+        .origin = .{ .walked = .epub },
     };
+    var blob: [blob_bytes_max]u8 = undefined;
+    const len = write_blob(&blob, &e);
+    const r = record_of(&e, file_head_bytes, len);
+    const generation = 7;
+    var h: Header = .of_build(generation, .{
+        .count = 1,
+        .local = 1,
+        .downloading = 0,
+        .text_size = file_head_bytes + len,
+    }, .{ .catalog_size = 1, .catalog_modified = 2, .walked = 3, .places = 4 });
+    h.seal();
+    const head = file_format.head(generation);
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(std.testing.allocator);
+    const parts = [_][]const u8{
+        std.mem.asBytes(&head), std.mem.asBytes(&r), // The records file
+        std.mem.asBytes(&head), blob[0..len], // The text file
+        std.mem.asBytes(&h), // The header
+    };
+    for (parts) |part| try bytes.appendSlice(std.testing.allocator, part);
+    try saved_file.expect_print("index", made_by_print, saved_file.print(bytes.items));
+}
+
+test "a header that changed after it was sealed doesn't read as whole" {
+    const built: Header.Built = .{ .count = 3, .local = 2, .downloading = 0, .text_size = 100 };
+    var h: Header = .of_build(7, built, .{});
     h.seal();
     try std.testing.expect(h.valid());
     h.count = 4;
@@ -796,14 +875,12 @@ fn test_check_path(path_len: u16) !void {
     @memcpy(records[file_head_bytes..], std.mem.asBytes(&r));
     const ix: Index = .{
         .dir = "/tmp",
-        .header = .{
-            .generation = 1,
+        .header = .of_build(1, .{
             .count = 1,
             .local = 0,
             .downloading = 0,
-            .sources = .{},
             .text_size = file_head_bytes + blob_len,
-        },
+        }, .{}),
         .records_file = &records,
         .text_file = text[0 .. file_head_bytes + blob_len],
     };
@@ -832,19 +909,18 @@ test "a text file that didn't grow as written leaves the index as it was, and it
         path.* = try files.path_in(buffer, dir, name);
         var head_buffer: [file_head_bytes]u8 = undefined;
         var w = try files.Writer.create(path.*, &head_buffer);
-        w.write(std.mem.asBytes(&FileHead{ .generation = generation }));
+        w.write(std.mem.asBytes(&file_format.head(generation)));
         _ = try w.finish();
     }
     defer for (paths) |path| files.remove(path);
     const text_path = paths[1];
-    var ix = try Index.open_as(dir, .{
-        .generation = generation,
+    const built: Header.Built = .{
         .count = 0,
         .local = 0,
         .downloading = 0,
-        .sources = .{},
         .text_size = file_head_bytes,
-    });
+    };
+    var ix = try Index.open_as(dir, .of_build(generation, built, .{}));
     defer ix.close();
     // Told it grew by 5 bytes that were never written: the file mapped again is shorter
     try std.testing.expectError(error.Damaged, ix.grow_text(file_head_bytes + 5));

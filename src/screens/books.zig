@@ -220,7 +220,7 @@ pub const Library = struct {
         assert(header.local <= header.count);
         assert(header.downloading <= header.count);
         return .{
-            .generation = header.generation,
+            .generation = header.generation(),
             .local = header.local,
             .downloading = header.downloading,
         };

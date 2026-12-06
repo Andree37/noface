@@ -4,9 +4,11 @@
 //! found from), and each page as measured for its crop, once it has been.
 //!
 //! All of it depends on the file, on the screen (pages are measured at a quarter of
-//! it) and on the code that reads and measures pages. That goes into a key; a saved
-//! file with another key is never read, and is written over. The code's part is
-//! `version`, raised by hand when reading or measuring finds anything else: the test
+//! it) and on the code that reads and measures pages. The file starts with the head
+//! every saved file does (base/saved_file.zig): its version, the code's part, and its
+//! key, the file's print and the screen's size; a saved file of another version or key
+//! is never read, and is written over. `version` is raised by hand when reading or
+//! measuring finds anything else, or the file is written otherwise: the test
 //! "what the test PDFs are read to hold is what saved files were made by" fails until
 //! it is. The file is read with read(), never mapped: one renamed over on the user drive
 //! while mapped faults the program on its next read of the mapping.
@@ -37,8 +39,7 @@ const pdf_document = @import("../../pdf/document.zig");
 const render = @import("../../render/page.zig");
 const truetype = @import("../../gfx/truetype.zig");
 const formats = @import("../../formats.zig");
-
-const magic = "NFFX";
+const saved_file = @import("../../base/saved_file.zig");
 
 /// Raised by hand when reading a PDF's text or its ink (pdf/text.zig, pdf/text_ink.zig,
 /// model/page_ink.zig) or measuring its pages (render/) finds anything else, so saved
@@ -57,11 +58,17 @@ const magic = "NFFX";
 /// 6: light gray text keeps its own gray (render/page.zig `text_gray`) where the
 /// contrast took it to white, so pages set in it measure their text; the test PDFs'
 /// print the same, their text black.
-const version: u64 = 6;
+/// 7: the file starts with the head every saved file does, the version in it, its key
+/// the book's print (formats.zig `print`) and the screen; every PDF read and measured
+/// once again. The test PDFs' print moves with the header alone.
+const version: u32 = 7;
+
+/// A saved file's kind and version, keyed by `key`.
+const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0x196d10088592ea31;
+const made_by_print: u64 = 0xaa3af892ad0c0d8d;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in face its pages
 /// are measured in today (`face_print`), how many of its pages the file on the drive
@@ -128,7 +135,7 @@ pub fn key(print: u64, screen: Screen) u64 {
     assert(screen.width > 0);
     assert(screen.height > 0);
     const parts = [_]u64{ print, screen.width, screen.height };
-    return std.hash.Wyhash.hash(version, std.mem.sliceAsBytes(&parts));
+    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
 }
 
 /// What's saved under `s`'s key, read whole into `alloc`, which keeps it: the pages'
@@ -190,10 +197,10 @@ fn measured_count(measured: []const ?crop.Measured) u32 {
     return count;
 }
 
-/// The magic, the key, the page count, the text's bytes, whether the stand-in face was
-/// used and its print; each page's record follows, then every page's text, one after
-/// another.
-const header_len = magic.len + 8 + 4 + 4 + 1 + 8;
+/// The head (`file_format`'s, keyed by `key`), the page count, the text's bytes, whether the
+/// stand-in face was used and its print; each page's record follows, then every page's
+/// text, one after another.
+const header_len = saved_file.head_bytes + 4 + 4 + 1 + 8;
 /// A page's record: its text's length, its ink as its text lays it out, its measure.
 const record_len = measure_at + slot_len;
 /// Where a record's ink slot and measure slot start, past its text's length (a u32).
@@ -217,8 +224,8 @@ const foot_bit: u8 = 1 << 1;
 
 comptime {
     // The offsets below are written out from these
-    assert(magic.len == 4);
-    assert(header_len == 29);
+    assert(saved_file.head_bytes == 16);
+    assert(header_len == 33);
     assert(record_len == 136);
 }
 
@@ -239,12 +246,12 @@ fn encode_head(
     for (paragraphs) |p| text_bytes += p.text.len;
     // Lengths are u32: a book's text fits its memory budget, far below that
     assert(text_bytes <= std.math.maxInt(u32));
-    @memcpy(out[0..magic.len], magic);
-    std.mem.writeInt(u64, out[4..12], k, .little);
-    std.mem.writeInt(u32, out[12..16], @intCast(paragraphs.len), .little);
-    std.mem.writeInt(u32, out[16..20], @intCast(text_bytes), .little);
-    out[20] = @intFromBool(face.used);
-    std.mem.writeInt(u64, out[21..29], face.print, .little);
+    const head = file_format.head(k);
+    @memcpy(out[0..saved_file.head_bytes], std.mem.asBytes(&head));
+    std.mem.writeInt(u32, out[16..20], @intCast(paragraphs.len), .little);
+    std.mem.writeInt(u32, out[20..24], @intCast(text_bytes), .little);
+    out[24] = @intFromBool(face.used);
+    std.mem.writeInt(u64, out[25..33], face.print, .little);
     for (paragraphs, ink, measured, 0..) |p, shape, m, i| {
         const record = out[header_len + i * record_len ..][0..record_len];
         std.mem.writeInt(u32, record[0..4], @intCast(p.text.len), .little);
@@ -292,14 +299,13 @@ fn put_slot(slot: *[slot_len]u8, held: Held, shape: ?page_ink.Shape) void {
 // Assertions: it reads a file from the drive, outside data.
 pub fn decode(alloc: std.mem.Allocator, data: []const u8, want: u64, face: u64) ?Saved {
     if (data.len < header_len) return null;
-    if (!std.mem.eql(u8, data[0..magic.len], magic)) return null;
-    if (std.mem.readInt(u64, data[4..12], .little) != want) return null;
-    const count = std.mem.readInt(u32, data[12..16], .little);
-    const text_bytes = std.mem.readInt(u32, data[16..20], .little);
+    if (!file_format.holds(data, want)) return null;
+    const count = std.mem.readInt(u32, data[16..20], .little);
+    const text_bytes = std.mem.readInt(u32, data[20..24], .little);
     if (count == 0) return null;
-    if (data[20] > 1) return null; // Used or not, nothing else
-    const stand_in = data[20] == 1;
-    if (stand_in and std.mem.readInt(u64, data[21..29], .little) != face) return null;
+    if (data[24] > 1) return null; // Used or not, nothing else
+    const stand_in = data[24] == 1;
+    if (stand_in and std.mem.readInt(u64, data[25..33], .little) != face) return null;
     if (data.len != header_len + @as(u64, count) * record_len + text_bytes) return null;
     const paragraphs = alloc.alloc(book_model.Paragraph, count) catch return null;
     const ink = alloc.alloc(?page_ink.Shape, count) catch {
@@ -439,8 +445,7 @@ test "what the test PDFs are read to hold is what saved files were made by" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const print = try print_of(arena.allocator());
-    if (print != made_by_print) std.debug.print("print now 0x{x:0>16}\n", .{print});
-    try std.testing.expectEqual(made_by_print, print);
+    try saved_file.expect_print("fixed_store", made_by_print, print);
 }
 
 /// A saved file's bytes, as `save` writes them, its pages measured in the stand-in
@@ -607,7 +612,7 @@ test "measures taken in a stand-in face read as none in another; those taken wit
     try std.testing.expect(decode(alloc, with, k, bold) == null);
     // Neither used nor not: damaged
     const spoilt = try alloc.dupe(u8, with);
-    spoilt[20] = 2;
+    spoilt[24] = 2;
     try std.testing.expect(decode(alloc, spoilt, k, regular) == null);
 }
 

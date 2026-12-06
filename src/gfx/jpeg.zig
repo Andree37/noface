@@ -815,7 +815,35 @@ const Tables = struct {
 /// A short AC code and its value decoded in one step (`build_fast_ac`): the bits the
 /// two take together, the zero run before the value, and the value. Zero bits for a
 /// code too long, or a value too large, to be decoded so.
-const FastAc = packed struct(u16) { bits: u4, run: u4, value: i8 };
+const FastAc = packed struct(u16) {
+    bits: u4,
+    run: u4,
+    value: i8,
+
+    const none: FastAc = .{ .bits = 0, .run = 0, .value = 0 };
+
+    /// What the hot loop reads of an entry not `none`: its fields taken out of the
+    /// 16-bit number it's kept as, each by its place in it. Read field by field, the
+    /// loop ran a few percent slower on a Kindle.
+    const Unpacked = struct { bits: u8, run: u8, value: i16 };
+
+    inline fn unpacked(entry: FastAc) Unpacked {
+        const Entry = @Int(.signed, @bitSizeOf(FastAc));
+        const word: Entry = @bitCast(entry);
+        const bits_mask = (1 << @bitSizeOf(@FieldType(FastAc, "bits"))) - 1;
+        const run_mask = (1 << @bitSizeOf(@FieldType(FastAc, "run"))) - 1;
+        return .{
+            .bits = @intCast(word & bits_mask),
+            .run = @intCast((word >> @bitOffsetOf(FastAc, "run")) & run_mask),
+            .value = word >> @bitOffsetOf(FastAc, "value"),
+        };
+    }
+};
+
+comptime {
+    // The value takes the entry's top bits, so shifting it down keeps its sign
+    assert(@bitOffsetOf(FastAc, "value") + @bitSizeOf(i8) == @bitSizeOf(FastAc));
+}
 
 const Component = struct {
     /// Its samples at its own size, then padded out to whole MCUs.
@@ -1289,7 +1317,7 @@ fn build_fast_ac(fast_ac: *[fast_size]FastAc, huffman: *const Huffman) void {
     assert(huffman.code_end[code_length_max + 1] == std.math.maxInt(u32));
     comptime assert(fast_bits <= std.math.maxInt(u4)); // A code and value's bits fit
     for (fast_ac, 0..) |*entry, index| {
-        entry.* = .{ .bits = 0, .run = 0, .value = 0 };
+        entry.* = .none;
         const symbol = huffman.fast[index];
         if (symbol == fast_none) continue;
         const run_size = huffman.values[symbol];
@@ -1754,8 +1782,9 @@ fn decode_ac_first(
     // Each turn moves at least one coefficient on
     while (zigzag <= band.last) {
         if (reader.code_bits < code_length_max) grow_buffer(reader);
-        const fast = fast_ac[peek_bits(reader, fast_bits)];
-        if (fast.bits != 0) {
+        const entry = fast_ac[peek_bits(reader, fast_bits)];
+        if (entry != FastAc.none) {
+            const fast = entry.unpacked();
             zigzag += fast.run;
             if (fast.bits > reader.code_bits) return error.BadJpeg;
             drop_bits(reader, fast.bits);

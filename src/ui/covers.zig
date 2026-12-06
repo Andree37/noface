@@ -262,7 +262,7 @@ fn make(fonts: Fonts, out: []u8, width: u32, height: u32, source: Source) !void 
     assert(width > 0);
     assert(out.len == @as(u64, width) * height);
     if (source.picture) |path| {
-        if (image.load_into(out, path, width, height)) return;
+        if (image.load_into(out, path, .{ .width = width, .height = height })) return;
     }
     const own: Page = .{ .buf = out, .width = width, .height = height, .stride = width };
     try set_in_type(fonts, own, source);

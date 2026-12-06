@@ -6,6 +6,7 @@
 //! error, never a crash. Rows are inflated, unfiltered and handed on one at a time, so
 //! a picture of any size takes a few rows' memory.
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const flate = std.compress.flate;
 const decoded = @import("decoded.zig");
@@ -14,10 +15,10 @@ const scaler = @import("rows.zig");
 pub const Error = error{ BadPng, OutOfMemory };
 
 const signature = "\x89PNG\r\n\x1a\n";
-/// A chunk: its length and type, its data, then a checksum.
-const chunk_header_size = 8;
+/// A chunk: its length and type (`ChunkHeader`), its data, then a checksum.
+const chunk_header_size = @sizeOf(ChunkHeader);
 const chunk_checksum_size = 4;
-const header_chunk_size = 13;
+const header_chunk_size = @sizeOf(HeaderChunk);
 /// Limits stb_image had, kept so that the same files open.
 const idat_size_max = 1 << 30;
 const pixel_bytes_max = 1 << 30;
@@ -29,8 +30,46 @@ const pass_y_start = [pass_count]u8{ 0, 0, 4, 0, 2, 0, 1 };
 const pass_x_step = [pass_count]u8{ 8, 8, 4, 4, 2, 2, 1 };
 const pass_y_step = [pass_count]u8{ 8, 8, 8, 4, 4, 2, 2 };
 
+/// What starts every chunk (5.3): its data's length, then its type.
+const ChunkHeader = extern struct { length: u32 align(1), kind: u32 align(1) };
+
+/// The IHDR chunk's data (11.2.2), the picture's size and how its pixels are kept.
+const HeaderChunk = extern struct {
+    width: u32 align(1),
+    height: u32 align(1),
+    depth: u8,
+    colour: ColourType,
+    compression: u8,
+    filter: u8,
+    interlace: u8,
+};
+
+/// IHDR's colour type (11.2.2): whether a palette is used, colour, and an alpha
+/// channel. Types 0, 2, 3, 4 and 6 are the format's: a palette only with colour and
+/// without alpha, and nothing in the bits above.
+const ColourType = packed struct(u8) { palette: bool, colour: bool, alpha: bool, above: u5 };
+const gray_type: ColourType = .{ .palette = false, .colour = false, .alpha = false, .above = 0 };
+
+/// The only compression and filter methods (10.1, 9.1), and interlacing, none or Adam7.
+const method_only = 0;
+const interlace_none = 0;
+const interlace_adam7 = 1;
+
+/// The zlib header's two bytes (RFC 1950, 2.2): the method in the first's low bits,
+/// deflate's, then a flag for a preset dictionary in the second, the two together a
+/// multiple of 31.
+const zlib_method_bits = 0x0f;
+const zlib_method_deflate = 8;
+const zlib_flag_dictionary = 0x20;
+const zlib_check_divisor = 31;
+
+/// The inflater takes at least this many bytes of its input at once.
+const inflater_input_least = 10;
+
 comptime {
     assert(signature.len == 8);
+    assert(chunk_header_size == 8);
+    assert(header_chunk_size == 13);
     assert(pixel_bytes_max <= decoded.pixels_max);
     assert(palette_entries_max * 3 == 768);
     for (0..pass_count) |pass| assert(pass_x_start[pass] < pass_x_step[pass]);
@@ -40,18 +79,26 @@ fn chunk_type(comptime name: *const [4]u8) u32 {
     return std.mem.readInt(u32, name, .big);
 }
 
+/// A record of the file's, its numbers big-endian, at the start of `bytes`.
+fn read_record(comptime Record: type, bytes: []const u8) Record {
+    assert(bytes.len >= @sizeOf(Record));
+    var record = std.mem.bytesToValue(Record, bytes[0..@sizeOf(Record)]);
+    if (comptime builtin.cpu.arch.endian() == .little) std.mem.byteSwapAllFields(Record, &record);
+    return record;
+}
+
 /// What the IHDR chunk says the picture is.
 const Ihdr = struct {
     width: u32,
     height: u32,
     depth: u8,
-    color: u8,
+    colour: ColourType,
     interlaced: bool,
     /// Samples a pixel has in the file: a palette's pixels have one, the index.
     channels: u8,
 
     fn paletted(ihdr: *const Ihdr) bool {
-        return ihdr.color == 3;
+        return ihdr.colour.palette;
     }
 };
 
@@ -83,8 +130,9 @@ pub fn header_size(data: []const u8) ?scaler.Size {
     var at: u32 = signature.len;
     // Every chunk takes at least its header, so the loop ends
     while (at + chunk_header_size <= data.len) {
-        const length = std.mem.readInt(u32, data[at..][0..4], .big);
-        const kind = std.mem.readInt(u32, data[at + 4 ..][0..4], .big);
+        const chunk = read_record(ChunkHeader, data[at..]);
+        const length = chunk.length;
+        const kind = chunk.kind;
         const start = at + chunk_header_size;
         if (length > data.len - start) return null;
         if (kind == chunk_type("IHDR")) {
@@ -108,8 +156,9 @@ fn read_chunks(data: []const u8, header: *Header) Error!Ihdr {
     var at: u32 = signature.len;
     // Every chunk takes at least its header, so the loop ends.
     while (at + chunk_header_size <= data.len) {
-        const length = std.mem.readInt(u32, data[at..][0..4], .big);
-        const kind = std.mem.readInt(u32, data[at + 4 ..][0..4], .big);
+        const chunk = read_record(ChunkHeader, data[at..]);
+        const length = chunk.length;
+        const kind = chunk.kind;
         const start = at + chunk_header_size;
         if (kind == chunk_type("IEND")) {
             const ihdr = header.ihdr orelse return error.BadPng;
@@ -172,16 +221,17 @@ fn read_chunk(header: *Header, kind: u32, body: []const u8) Error!void {
 fn read_header(header: *Header, body: []const u8) Error!void {
     if (header.ihdr != null) return error.BadPng;
     if (body.len != header_chunk_size) return error.BadPng;
-    const color = body[9];
-    const color_channels: u8 = if (color & 2 != 0) 3 else 1;
-    const alpha_channels: u8 = if (color & 4 != 0) 1 else 0;
+    const chunk = read_record(HeaderChunk, body);
+    const colour = chunk.colour;
+    const colour_channels: u8 = if (colour.colour) 3 else 1;
+    const alpha_channels: u8 = if (colour.alpha) 1 else 0;
     const ihdr: Ihdr = .{
-        .width = std.mem.readInt(u32, body[0..4], .big),
-        .height = std.mem.readInt(u32, body[4..8], .big),
-        .depth = body[8],
-        .color = color,
-        .interlaced = body[12] == 1,
-        .channels = if (color == 3) 1 else color_channels + alpha_channels,
+        .width = chunk.width,
+        .height = chunk.height,
+        .depth = chunk.depth,
+        .colour = colour,
+        .interlaced = chunk.interlace == interlace_adam7,
+        .channels = if (colour.palette) 1 else colour_channels + alpha_channels,
     };
     if (ihdr.width > decoded.side_max or ihdr.height > decoded.side_max) {
         return error.BadPng;
@@ -190,13 +240,14 @@ fn read_header(header: *Header, body: []const u8) Error!void {
         1, 2, 4, 8, 16 => {},
         else => return error.BadPng,
     }
-    if (ihdr.color > 6) return error.BadPng;
+    if (colour.above != 0) return error.BadPng;
+    if (colour.palette and !(colour.colour and !colour.alpha)) return error.BadPng;
     if (ihdr.paletted() and ihdr.depth == 16) return error.BadPng;
-    if (!ihdr.paletted() and ihdr.color & 1 != 0) return error.BadPng;
-    // Compression and filter method 0 are the only ones; interlacing is none or Adam7
-    if (body[10] != 0 or body[11] != 0 or body[12] > 1) return error.BadPng;
+    if (chunk.compression != method_only or chunk.filter != method_only) return error.BadPng;
+    if (chunk.interlace != interlace_none and !ihdr.interlaced) return error.BadPng;
     if (ihdr.width == 0 or ihdr.height == 0) return error.BadPng;
-    // A palette's pixels become four bytes each in stb_image, which it counted
+    // A palette's pixels become four bytes each in the decoder ported from, which it
+    // counted against its limit
     const counted: u32 = if (ihdr.paletted()) 4 else ihdr.channels;
     if (pixel_bytes_max / ihdr.width / counted < ihdr.height) return error.BadPng;
     assert(ihdr.channels >= 1);
@@ -280,8 +331,7 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
 const input_buffer_size = 4096;
 
 comptime {
-    // The inflater needs at least 10 bytes of its input at once
-    assert(input_buffer_size >= 10);
+    assert(input_buffer_size >= inflater_input_least);
 }
 
 /// The compressed picture data as one stream, read out of its IDAT chunks in turn: no
@@ -295,7 +345,7 @@ const Idat = struct {
 
     fn init(data: []const u8, buffer: []u8) Idat {
         assert(data.len <= std.math.maxInt(u32));
-        assert(buffer.len >= 10);
+        assert(buffer.len >= inflater_input_least);
         return .{
             .data = data,
             .reader = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 },
@@ -309,8 +359,9 @@ const Idat = struct {
         assert(idat.at <= idat.data.len);
         // Every chunk takes at least its header, so the loop ends
         while (idat.at + chunk_header_size <= idat.data.len) {
-            const length = std.mem.readInt(u32, idat.data[idat.at..][0..4], .big);
-            const kind = std.mem.readInt(u32, idat.data[idat.at + 4 ..][0..4], .big);
+            const chunk = read_record(ChunkHeader, idat.data[idat.at..]);
+            const length = chunk.length;
+            const kind = chunk.kind;
             if (kind == chunk_type("IEND")) return false;
             const body = idat.data[idat.at + chunk_header_size ..][0..length];
             idat.at += chunk_header_size + length + chunk_checksum_size;
@@ -345,9 +396,10 @@ fn read_zlib_header(input: *std.Io.Reader) Error!void {
     assert(input.buffer.len >= 2);
     const method = input.takeByte() catch return error.BadPng;
     const flags = input.takeByte() catch return error.BadPng;
-    if ((@as(u32, method) * 256 + flags) % 31 != 0) return error.BadPng;
-    if (flags & 32 != 0) return error.BadPng;
-    if (method & 15 != 8) return error.BadPng;
+    const together = std.mem.readInt(u16, &.{ method, flags }, .big);
+    if (together % zlib_check_divisor != 0) return error.BadPng;
+    if (flags & zlib_flag_dictionary != 0) return error.BadPng;
+    if (method & zlib_method_bits != zlib_method_deflate) return error.BadPng;
 }
 
 /// Bytes a row of `width` pixels takes in the file, without its filter byte.
@@ -456,33 +508,34 @@ fn unfilter_row(filter: Filter, raw: []const u8, current: []u8, prior: []const u
     assert(raw.len == current.len);
     assert(prior.len == current.len);
     assert(step >= 1);
-    const n = current.len;
-    const first = @min(step, n);
+    const length = current.len;
+    const first = @min(step, length);
     switch (filter) {
         .none => @memcpy(current, raw),
         .sub => {
             @memcpy(current[0..first], raw[0..first]);
-            for (first..n) |k| current[k] = raw[k] +% current[k - step];
+            for (first..length) |index| current[index] = raw[index] +% current[index - step];
         },
-        .up => for (0..n) |k| {
-            current[k] = raw[k] +% prior[k];
+        .up => for (0..length) |index| {
+            current[index] = raw[index] +% prior[index];
         },
         .average => {
-            for (0..first) |k| current[k] = raw[k] +% (prior[k] >> 1);
-            for (first..n) |k| {
-                const sum = @as(u32, prior[k]) + current[k - step];
-                current[k] = raw[k] +% @as(u8, @intCast(sum >> 1));
+            for (0..first) |index| current[index] = raw[index] +% (prior[index] >> 1);
+            for (first..length) |index| {
+                const sum = @as(u32, prior[index]) + current[index - step];
+                current[index] = raw[index] +% @as(u8, @intCast(sum >> 1));
             }
         },
         .paeth => {
-            for (0..first) |k| current[k] = raw[k] +% prior[k];
-            for (first..n) |k| {
-                current[k] = raw[k] +% paeth(current[k - step], prior[k], prior[k - step]);
+            for (0..first) |index| current[index] = raw[index] +% prior[index];
+            for (first..length) |index| {
+                const predicted = paeth(current[index - step], prior[index], prior[index - step]);
+                current[index] = raw[index] +% predicted;
             }
         },
         .average_first => {
             @memcpy(current[0..first], raw[0..first]);
-            for (first..n) |k| current[k] = raw[k] +% (current[k - step] >> 1);
+            for (first..length) |index| current[index] = raw[index] +% (current[index - step] >> 1);
         },
     }
 }
@@ -521,7 +574,7 @@ fn row_to_gray(
     var bytes = row;
     if (ihdr.depth < 8) {
         // Gray is scaled up to the full range; palette indexes and colour aren't
-        const scale: u8 = if (ihdr.color == 0) depth_scale[ihdr.depth] else 1;
+        const scale: u8 = if (ihdr.colour == gray_type) depth_scale[ihdr.depth] else 1;
         const used = samples[0 .. count * channels];
         unpack(row, ihdr.depth, scale, used);
         bytes = used;

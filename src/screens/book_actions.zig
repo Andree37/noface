@@ -402,7 +402,8 @@ pub fn up_next(a: *app.App, next: *const catalog.Entry, offer: *UpNext) ?screen.
     const cover_height = style.cover.height / 2;
     offer.small = null;
     if (next.cover_picture()) |t| {
-        offer.small = cover_image.load(a.alloc, t, cover_width, cover_height);
+        const size = cover_image.Size{ .width = cover_width, .height = cover_height };
+        offer.small = cover_image.load(a.alloc, t, size);
     }
     var book_cover: ?card.Cover = null;
     if (offer.small) |pixels| {

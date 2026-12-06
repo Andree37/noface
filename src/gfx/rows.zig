@@ -450,6 +450,16 @@ fn emit_row(comptime Sum: type, line: []u8, box: *const Sink.Box(Sum), rows: u32
     }
 }
 
+/// The source pixels target pixel `target` covers along a side `source_length` long in
+/// the source and `target_length` in the target: at least one.
+fn test_covered(target: u32, source_length: u32, target_length: u32) Span {
+    assert(target < target_length);
+    assert(source_length > 0);
+    const from: u32 = @intCast(@as(u64, target) * source_length / target_length);
+    const to: u32 = @intCast(@as(u64, target + 1) * source_length / target_length);
+    return .{ .from = from, .to = @max(to, from + 1) };
+}
+
 /// The box filter over a whole picture, written out plainly: each output pixel the
 /// average of the source pixels it covers. What the sink's grays must be, for the tests.
 pub fn test_scale(source: []const u8, source_size: Size, target: []u8, target_size: Size) void {
@@ -457,23 +467,19 @@ pub fn test_scale(source: []const u8, source_size: Size, target: []u8, target_si
     assert(source_size.height > 0);
     assert(source.len >= @as(u64, source_size.width) * source_size.height);
     assert(target.len >= @as(u64, target_size.width) * target_size.height);
-    const sw = source_size.width;
-    const sh = source_size.height;
-    const dw = target_size.width;
-    const dh = target_size.height;
     // In 64 bits: a picture can be millions of pixels along one side, and a box of
     // millions of white pixels sums past 32 bits
-    for (0..dh) |y| {
-        const y0: u32 = @intCast(@as(u64, y) * sh / dh);
-        const y1 = @max(@as(u32, @intCast(@as(u64, y + 1) * sh / dh)), y0 + 1);
-        for (0..dw) |x| {
-            const x0: u32 = @intCast(@as(u64, x) * sw / dw);
-            const x1 = @max(@as(u32, @intCast(@as(u64, x + 1) * sw / dw)), x0 + 1);
+    for (0..target_size.height) |y| {
+        const rows = test_covered(@intCast(y), source_size.height, target_size.height);
+        for (0..target_size.width) |x| {
+            const columns = test_covered(@intCast(x), source_size.width, target_size.width);
             var sum: u64 = 0;
-            for (y0..y1) |sy| {
-                for (x0..x1) |sx| sum += source[sy * sw + sx];
+            for (rows.from..rows.to) |source_y| {
+                const at = source_y * source_size.width;
+                for (columns.from..columns.to) |source_x| sum += source[at + source_x];
             }
-            target[y * dw + x] = @intCast(sum / ((y1 - y0) * (x1 - x0)));
+            const count = (rows.to - rows.from) * (columns.to - columns.from);
+            target[y * target_size.width + x] = @intCast(sum / count);
         }
     }
 }

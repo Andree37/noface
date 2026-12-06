@@ -1103,7 +1103,13 @@ test "a heading's text after a picture and a line break stays a heading" {
     defer arena.deinit();
     // The picture there, stored, so it's added between the heading's tag and its text
     const jpeg = &picture.test_jpeg;
-    const files = [_]zip.Entry{.{ .name = "x.jpg", .method = 0, .data = jpeg, .size = jpeg.len }};
+    const jpeg_entry = zip.Entry{
+        .name = "x.jpg",
+        .method = .store,
+        .data = jpeg,
+        .size = jpeg.len,
+    };
+    const files = [_]zip.Entry{jpeg_entry};
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
@@ -1150,7 +1156,13 @@ fn test_page_starts(xhtml: []const u8, out: []bool) !u32 {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const jpeg = &picture.test_jpeg;
-    const files = [_]zip.Entry{.{ .name = "x.jpg", .method = 0, .data = jpeg, .size = jpeg.len }};
+    const jpeg_entry = zip.Entry{
+        .name = "x.jpg",
+        .method = .store,
+        .data = jpeg,
+        .size = jpeg.len,
+    };
+    const files = [_]zip.Entry{jpeg_entry};
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
@@ -1409,7 +1421,7 @@ test "a package with an empty author or title still lists its chapters" {
         \\</manifest>
         \\<spine><itemref idref="c1"/></spine></package>
     ;
-    const stored = 0;
+    const stored: zip.Method = .store;
     const container_entry: zip.Entry = .{
         .name = "META-INF/container.xml",
         .method = stored,
@@ -1460,7 +1472,7 @@ test "what 0.2.0 couldn't find is told: links with entities or from the root it 
     const alloc = arena.allocator();
     const entry = struct {
         fn named(name: []const u8) zip.Entry {
-            return .{ .name = name, .method = 0, .data = "", .size = 0 };
+            return .{ .name = name, .method = .store, .data = "", .size = 0 };
         }
     }.named;
     const files = [_]zip.Entry{ entry("OEBPS/ch1.xhtml"), entry("OEBPS/Q&A.xhtml") };
@@ -1523,7 +1535,7 @@ test "broken markup is read or refused, never crashes, in each of the book's rea
         var b = Builder{ .alloc = alloc, .scratch = &test_scratch.budget, .files = &.{} };
         b.chapter("c.xhtml", broken) catch {}; // Ignored: refused is as good as read
         // The package, from a container that points at it
-        const stored = 0;
+        const stored: zip.Method = .store;
         const package_size: u32 = @intCast(broken.len);
         const files = [_]zip.Entry{
             .{

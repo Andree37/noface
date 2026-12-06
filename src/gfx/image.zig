@@ -50,7 +50,7 @@ const carry_max = half_step;
 const Rounding = struct {
     const len = std.math.maxInt(u8) + 1 + 2 * carry_max;
     gray: [len]u8,
-    err: [len]i8,
+    off_by: [len]i8,
     right: [len]i8,
 };
 
@@ -62,7 +62,7 @@ const rounding = rounded: {
         const gray = @divTrunc(want + half_step, panel_gray_step) * panel_gray_step;
         assert(@abs(want - gray) <= half_step);
         table.gray[index] = gray;
-        table.err[index] = want - gray;
+        table.off_by[index] = want - gray;
         table.right[index] = (want - gray) * 7;
     }
     break :rounded table;
@@ -71,40 +71,40 @@ const rounding = rounded: {
 /// Rounds to the 16 grays the panel shows, spreading each pixel's rounding error
 /// onto its neighbours (Floyd-Steinberg). Without it the panel rounds by itself,
 /// and dark areas flatten into one murky gray.
-pub fn dither(alloc: std.mem.Allocator, pixels: []u8, w: u32) !void {
-    if (w == 0) return;
+pub fn dither(alloc: std.mem.Allocator, pixels: []u8, width: u32) !void {
+    if (width == 0) return;
     // Whole rows only
-    assert(pixels.len % w == 0);
+    assert(pixels.len % width == 0);
     // One row of errors, each pixel's from the row above at its index + 1. A pixel's
     // error to its right and the two partial sums of the row below are carried in
     // registers, and a slot is overwritten with the row below's error only once the
     // pixel to its right has read it: one array, no second row to clear, the same sums.
-    const errors = try alloc.alloc(i32, w + 1);
+    const errors = try alloc.alloc(i32, width + 1);
     defer alloc.free(errors);
     @memset(errors, 0);
-    const h = pixels.len / w;
-    for (0..h) |y| {
-        const row = pixels[y * w ..][0..w];
+    const height = pixels.len / width;
+    for (0..height) |y| {
+        const row = pixels[y * width ..][0..width];
         // As each pixel starts: its share of the pixel before's error, and what the
         // row below has so far under the pixel before and under this one
         var right: i32 = 0;
         var below: i32 = 0;
         var below_right: i32 = 0;
-        for (row, errors[1..], errors[0..w]) |*p, above, *below_left| {
+        for (row, errors[1..], errors[0..width]) |*pixel, above, *below_left| {
             // Wrapping math: values stay well inside i32, so the checks are just cost.
             // Each pixel waits on the one before's error, so its steps are the time
             // taken: one look-up gives its gray, its error and the share to its right
-            const want = @as(i32, p.*) +% @divTrunc(above +% right, 16);
+            const want = @as(i32, pixel.*) +% @divTrunc(above +% right, 16);
             // Checked: inside the table is inside `carry_max` of black and white
             const at: u32 = @intCast(want +% carry_max);
-            p.* = rounding.gray[at];
-            const e: i32 = rounding.err[at];
+            pixel.* = rounding.gray[at];
+            const off_by: i32 = rounding.off_by[at];
             right = rounding.right[at];
-            below_left.* = below +% e *% 3;
-            below = below_right +% e *% 5;
-            below_right = e;
+            below_left.* = below +% off_by *% 3;
+            below = below_right +% off_by *% 5;
+            below_right = off_by;
         }
-        errors[w] = below; // Under the last pixel: no pixel to its right overwrites it
+        errors[width] = below; // Under the last pixel: no pixel to its right overwrites it
     }
 }
 
@@ -427,50 +427,55 @@ comptime {
     assert(placeholder_gray % panel_gray_step == 0);
 }
 
+/// Where a picture goes on a page: its top left corner, and its size.
+pub const Box = struct { x: u32, y: u32, size: Size };
+
 /// What stands where a picture can't be drawn: a light rounded box filling the
 /// picture's own box, so the page around it is laid out as with the picture, its
 /// corners rounded as the interface's shapes are, by up to `corner_max` pixels.
-pub fn placeholder(page: Page, x: u32, y: u32, w: u32, h: u32, corner_max: u32) void {
+pub fn placeholder(page: Page, box: Box, corner_max: u32) void {
     assert(page.holds_rows());
-    assert(w > 0);
-    if (h == 0 or x + w > page.width or y + h > page.height) return;
-    const corner: f32 = @floatFromInt(@min(corner_max, @min(w, h) / 2));
-    page.round_rect(x, y, w, h, corner, placeholder_gray);
+    assert(box.size.width > 0);
+    const width = box.size.width;
+    const height = box.size.height;
+    if (height == 0 or box.x + width > page.width or box.y + height > page.height) return;
+    const corner: f32 = @floatFromInt(@min(corner_max, @min(width, height) / 2));
+    page.round_rect(box.x, box.y, width, height, corner, placeholder_gray);
 }
 
 /// Copies a prepared picture into a box on a page.
-pub fn blit(page: Page, ready: []const u8, x: u32, y: u32, w: u32, h: u32) void {
+pub fn blit(page: Page, ready: []const u8, box: Box) void {
     check.thatf(
-        ready.len == @as(u64, w) * h,
+        ready.len == @as(u64, box.size.width) * box.size.height,
         "picture of {d} bytes fills a {d}x{d} box",
-        .{ ready.len, w, h },
+        .{ ready.len, box.size.width, box.size.height },
     );
     assert(page.holds_rows());
-    page.copy_image(x, y, ready, w, h);
+    page.copy_image(box.x, box.y, ready, box.size.width, box.size.height);
 }
 
-/// Returns a grayscale cover at `width` x `height`, or null if it can't be read or
-/// decoded: its callers set the title in type either way.
-pub fn load(alloc: std.mem.Allocator, path: [*:0]const u8, width: u32, height: u32) ?[]u8 {
-    assert(width > 0);
-    assert(height > 0);
+/// Returns a grayscale cover at `size`, or null if it can't be read or decoded: its
+/// callers set the title in type either way.
+pub fn load(alloc: std.mem.Allocator, path: [*:0]const u8, size: Size) ?[]u8 {
+    assert(size.width > 0);
+    assert(size.height > 0);
     const data = file.map(path) catch return null;
     defer file.unmap(data);
-    const target = Target{ .size = .{ .width = width, .height = height } };
     const memory_in = decoder_memory.allocator();
+    const target = Target{ .size = size };
     const gray = decoded_into(alloc, .{ .bytes = data }, target, memory_in) catch return null;
     return gray.pixels;
 }
 
-/// Decodes the picture at `path` scaled into `out`, `width` x `height`, as `load` does
-/// but into memory the caller keeps: its rows are scaled as they come, straight into
-/// `out`. False when it isn't a picture or can't be read.
-pub fn load_into(out: []u8, path: [*:0]const u8, width: u32, height: u32) bool {
-    assert(width > 0);
-    assert(out.len == @as(u64, width) * height);
+/// Decodes the picture at `path` scaled into `out`, at `size`, as `load` does but into
+/// memory the caller keeps: its rows are scaled as they come, straight into `out`.
+/// False when it isn't a picture or can't be read.
+pub fn load_into(out: []u8, path: [*:0]const u8, size: Size) bool {
+    assert(size.width > 0);
+    assert(out.len == @as(u64, size.width) * size.height);
     // The scaled picture is all the sink keeps, and it's exactly `out`'s size
     var into = std.heap.FixedBufferAllocator.init(out);
-    const ready = load(into.allocator(), path, width, height) orelse return false;
+    const ready = load(into.allocator(), path, size) orelse return false;
     assert(ready.ptr == out.ptr);
     return true;
 }
@@ -503,138 +508,159 @@ pub fn zoomed(picture: Gray, page: Page, view: View) void {
     picture.invariants();
     if (view.smooth and view.zoom > 1) return blended(picture, page, view);
     if (view.smooth and view.zoom < 1) return averaged(picture, page, view);
-    const cx = view.centre_x;
-    const cy = view.centre_y;
-    const zoom = view.zoom;
-    const half_w: f32 = @as(f32, @floatFromInt(view.size.width)) / 2;
-    const half_h: f32 = @as(f32, @floatFromInt(view.size.height)) / 2;
-    const sw: f32 = @floatFromInt(picture.width);
-    const sh: f32 = @floatFromInt(picture.height);
-    // The picture column for each screen column, worked out once
+    const half_width: f32 = @as(f32, @floatFromInt(view.size.width)) / 2;
+    const half_height: f32 = @as(f32, @floatFromInt(view.size.height)) / 2;
+    const picture_width: f32 = @floatFromInt(picture.width);
+    const picture_height: f32 = @floatFromInt(picture.height);
+    // The picture column for each screen column, worked out once: -1 past the edge
     var columns: [view_width_max]i32 = undefined;
-    const cols = view.size.width;
-    for (0..cols) |x| {
-        const sx = cx + (@as(f32, @floatFromInt(x)) + 0.5 - half_w) / zoom;
-        columns[x] = if (sx < 0 or sx >= sw) -1 else @intFromFloat(sx);
+    const columns_count = view.size.width;
+    for (0..columns_count) |x| {
+        const across = (@as(f32, @floatFromInt(x)) + 0.5 - half_width) / view.zoom;
+        const picture_x = view.centre_x + across;
+        const outside = picture_x < 0 or picture_x >= picture_width;
+        columns[x] = if (outside) -1 else @intFromFloat(picture_x);
     }
     for (0..view.size.height) |y| {
-        const row = page.buf[y * page.stride ..][0..cols];
-        const sy = cy + (@as(f32, @floatFromInt(y)) + 0.5 - half_h) / zoom;
-        if (sy < 0 or sy >= sh) {
+        const row = page.buf[y * page.stride ..][0..columns_count];
+        const down = (@as(f32, @floatFromInt(y)) + 0.5 - half_height) / view.zoom;
+        const picture_y = view.centre_y + down;
+        if (picture_y < 0 or picture_y >= picture_height) {
             @memset(row, 0xff);
             continue;
         }
-        const at = @as(u32, @intFromFloat(sy)) * picture.width;
-        const src_row = picture.pixels[at..][0..picture.width];
-        for (row, columns[0..cols]) |*d, sx| d.* = if (sx < 0) 0xff else src_row[@intCast(sx)];
+        const at = @as(u32, @intFromFloat(picture_y)) * picture.width;
+        const picture_row = picture.pixels[at..][0..picture.width];
+        for (row, columns[0..columns_count]) |*pixel, column| {
+            pixel.* = if (column < 0) 0xff else picture_row[@intCast(column)];
+        }
     }
+}
+
+/// The picture's pixels one screen pixel covers along one side: those from where it
+/// starts to where it ends, `screen` pixels from the view's start, for a view centred on
+/// `centre`, `half` its length, at `zoom`, of a picture `length` pixels long. Empty past
+/// the picture's edge.
+fn covered(screen: u32, centre: f32, half: f32, zoom: f32, length: u32) scaler.Span {
+    assert(zoom > 0);
+    assert(length > 0);
+    const start = centre + (@as(f32, @floatFromInt(screen)) - half) / zoom;
+    const end = centre + (@as(f32, @floatFromInt(screen + 1)) - half) / zoom;
+    const edge: f32 = @floatFromInt(length);
+    if (end <= 0 or start >= edge) return .{ .from = 0, .to = 0 };
+    const from: u32 = @intFromFloat(@max(start, 0));
+    const to: u32 = @intFromFloat(@min(@ceil(end), edge));
+    const span = scaler.Span{ .from = from, .to = @max(to, from + 1) };
+    assert(span.to > span.from);
+    return span;
 }
 
 /// Shrinking: each screen pixel averages every picture pixel it covers, as the sink's
 /// box filter does, with each column's span worked out once.
-fn averaged(src: Gray, page: Page, view: View) void {
-    const cx = view.centre_x;
-    const cy = view.centre_y;
-    const zoom = view.zoom;
-    const dw = view.size.width;
-    const dh = view.size.height;
-    assert(zoom > 0);
-    assert(zoom < 1);
-    const Span = scaler.Span; // As the scaler's; equal ends here: past the edge
-    var cols: [view_width_max]Span = undefined;
-    const n = @min(dw, cols.len);
-    const half_w: f32 = @as(f32, @floatFromInt(dw)) / 2;
-    const half_h: f32 = @as(f32, @floatFromInt(dh)) / 2;
-    const span = struct {
-        fn of(screen: u32, centre: f32, half: f32, z: f32, size: u32) Span {
-            assert(z > 0);
-            const a = centre + (@as(f32, @floatFromInt(screen)) - half) / z;
-            const b = centre + (@as(f32, @floatFromInt(screen + 1)) - half) / z;
-            const lo: f32 = @floatFromInt(size);
-            if (b <= 0 or a >= lo) return .{ .from = 0, .to = 0 };
-            const from: u32 = @intFromFloat(@max(a, 0));
-            const to: u32 = @intFromFloat(@min(@ceil(b), lo));
-            const result = Span{ .from = from, .to = @max(to, from + 1) };
-            assert(result.to > result.from);
-            return result;
-        }
-    }.of;
-    for (cols[0..n], 0..) |*c, x| c.* = span(@intCast(x), cx, half_w, zoom, src.width);
-    for (0..dh) |y| {
-        const row = page.buf[y * page.stride ..][0..n];
-        const rows = span(@intCast(y), cy, half_h, zoom, src.height);
+fn averaged(picture: Gray, page: Page, view: View) void {
+    assert(view.zoom > 0);
+    assert(view.zoom < 1);
+    var columns: [view_width_max]scaler.Span = undefined;
+    const columns_count = @min(view.size.width, columns.len);
+    const half_width: f32 = @as(f32, @floatFromInt(view.size.width)) / 2;
+    const half_height: f32 = @as(f32, @floatFromInt(view.size.height)) / 2;
+    for (columns[0..columns_count], 0..) |*column, x| {
+        column.* = covered(@intCast(x), view.centre_x, half_width, view.zoom, picture.width);
+    }
+    for (0..view.size.height) |y| {
+        const row = page.buf[y * page.stride ..][0..columns_count];
+        const height = picture.height;
+        const rows = covered(@intCast(y), view.centre_y, half_height, view.zoom, height);
         if (rows.to == rows.from) {
             @memset(row, 0xff);
             continue;
         }
-        for (row, cols[0..n]) |*d, c| {
-            if (c.to == c.from) {
-                d.* = 0xff;
+        for (row, columns[0..columns_count]) |*pixel, column| {
+            if (column.to == column.from) {
+                pixel.* = 0xff;
                 continue;
             }
             var sum: u32 = 0;
-            for (rows.from..rows.to) |sy| {
-                for (src.pixels[sy * src.width + c.from .. sy * src.width + c.to]) |v| sum += v;
+            for (rows.from..rows.to) |picture_y| {
+                const at = picture_y * picture.width;
+                for (picture.pixels[at + column.from .. at + column.to]) |value| sum += value;
             }
-            d.* = @intCast(sum / ((rows.to - rows.from) * (c.to - c.from)));
+            pixel.* = @intCast(sum / ((rows.to - rows.from) * (column.to - column.from)));
         }
     }
 }
 
+/// A screen column's share of the smooth view: the two picture columns it mixes, the
+/// right one's weight out of `weight_whole`, and whether it's on the picture at all.
+const Blend = struct { left: u32, right: u32, weight_right: u32, inside: bool };
+
 /// The smooth view: each screen pixel mixes the four picture pixels around it, in
 /// whole numbers (weights out of `weight_whole`), with each column's sums worked out once.
-fn blended(src: Gray, page: Page, view: View) void {
-    const cx = view.centre_x;
-    const cy = view.centre_y;
-    const zoom = view.zoom;
-    const dw = view.size.width;
-    const dh = view.size.height;
-    assert(zoom > 1);
+fn blended(picture: Gray, page: Page, view: View) void {
+    assert(view.zoom > 1);
     // The last row and column are the edge every mix is clamped to
-    assert(src.width > 0);
-    assert(src.height > 0);
-    const Col = struct { x0: u32, x1: u32, fx: u32, inside: bool };
-    var cols: [view_width_max]Col = undefined;
-    const n = @min(dw, cols.len);
-    const half_w: f32 = @as(f32, @floatFromInt(dw)) / 2;
-    const half_h: f32 = @as(f32, @floatFromInt(dh)) / 2;
-    const max_x: f32 = @floatFromInt(src.width - 1);
-    const max_y: f32 = @floatFromInt(src.height - 1);
-    for (cols[0..n], 0..) |*c, x| {
-        const sx = cx + (@as(f32, @floatFromInt(x)) + 0.5 - half_w) / zoom - 0.5;
-        const xc = std.math.clamp(sx, 0, max_x);
-        const x0: u32 = @intFromFloat(@floor(xc));
-        c.* = .{
-            .x0 = x0,
-            .x1 = @min(x0 + 1, src.width - 1),
-            .fx = @intFromFloat((xc - @floor(xc)) * weight_whole),
-            .inside = sx >= -0.5 and sx <= max_x + 0.5,
+    assert(picture.width > 0);
+    assert(picture.height > 0);
+    var columns: [view_width_max]Blend = undefined;
+    const columns_count = @min(view.size.width, columns.len);
+    const half_width: f32 = @as(f32, @floatFromInt(view.size.width)) / 2;
+    const half_height: f32 = @as(f32, @floatFromInt(view.size.height)) / 2;
+    const last_x: f32 = @floatFromInt(picture.width - 1);
+    const last_y: f32 = @floatFromInt(picture.height - 1);
+    for (columns[0..columns_count], 0..) |*column, x| {
+        const across = (@as(f32, @floatFromInt(x)) + 0.5 - half_width) / view.zoom;
+        const picture_x = view.centre_x + across - 0.5;
+        const clamped = std.math.clamp(picture_x, 0, last_x);
+        const left: u32 = @intFromFloat(@floor(clamped));
+        column.* = .{
+            .left = left,
+            .right = @min(left + 1, picture.width - 1),
+            .weight_right = @intFromFloat((clamped - @floor(clamped)) * weight_whole),
+            .inside = picture_x >= -0.5 and picture_x <= last_x + 0.5,
         };
     }
-    for (0..dh) |y| {
-        const row = page.buf[y * page.stride ..][0..n];
-        const sy = cy + (@as(f32, @floatFromInt(y)) + 0.5 - half_h) / zoom - 0.5;
-        if (sy < -0.5 or sy > max_y + 0.5) {
+    for (0..view.size.height) |y| {
+        const row = page.buf[y * page.stride ..][0..columns_count];
+        const down = (@as(f32, @floatFromInt(y)) + 0.5 - half_height) / view.zoom;
+        const picture_y = view.centre_y + down - 0.5;
+        if (picture_y < -0.5 or picture_y > last_y + 0.5) {
             @memset(row, 0xff);
             continue;
         }
-        const yc = std.math.clamp(sy, 0, max_y);
-        const y0: u32 = @intFromFloat(@floor(yc));
-        const y1 = @min(y0 + 1, src.height - 1);
-        const fy: u32 = @intFromFloat((yc - @floor(yc)) * weight_whole);
-        const r0 = src.pixels[y0 * src.width ..][0..src.width];
-        const r1 = src.pixels[y1 * src.width ..][0..src.width];
-        for (row, cols[0..n]) |*d, c| {
-            if (!c.inside) {
-                d.* = 0xff;
-                continue;
-            }
-            const top = @as(u32, r0[c.x0]) * (weight_whole - c.fx) + @as(u32, r0[c.x1]) * c.fx;
-            const bottom = @as(u32, r1[c.x0]) * (weight_whole - c.fx) + @as(u32, r1[c.x1]) * c.fx;
-            // Two weights multiplied: rounded to the nearest, then back to a gray
-            const mixed = top * (weight_whole - fy) + bottom * fy + weight_squared / 2;
-            d.* = @intCast(mixed >> 2 * weight_bits);
+        const clamped = std.math.clamp(picture_y, 0, last_y);
+        const top: u32 = @intFromFloat(@floor(clamped));
+        const bottom = @min(top + 1, picture.height - 1);
+        const weight_below: u32 = @intFromFloat((clamped - @floor(clamped)) * weight_whole);
+        const above_row = picture.pixels[top * picture.width ..][0..picture.width];
+        const below_row = picture.pixels[bottom * picture.width ..][0..picture.width];
+        blend_row(row, columns[0..columns_count], above_row, below_row, weight_below);
+    }
+}
+
+/// One row of the smooth view, from the picture's rows above and below it.
+fn blend_row(
+    row: []u8,
+    columns: []const Blend,
+    above_row: []const u8,
+    below_row: []const u8,
+    weight_below: u32,
+) void {
+    assert(row.len == columns.len);
+    assert(weight_below <= weight_whole);
+    for (row, columns) |*pixel, column| {
+        if (!column.inside) {
+            pixel.* = 0xff;
+            continue;
         }
+        const weight_left = weight_whole - column.weight_right;
+        const above = @as(u32, above_row[column.left]) * weight_left +
+            @as(u32, above_row[column.right]) * column.weight_right;
+        const below = @as(u32, below_row[column.left]) * weight_left +
+            @as(u32, below_row[column.right]) * column.weight_right;
+        // Two weights multiplied: rounded to the nearest, then back to a gray
+        const mixed = above * (weight_whole - weight_below) + below * weight_below +
+            weight_squared / 2;
+        pixel.* = @intCast(mixed >> 2 * weight_bits);
     }
 }
 

@@ -1,55 +1,61 @@
 //! Reading files out of a zip archive held in memory, as an EPUB is.
 //! Only what EPUBs use: stored and deflated files, no encryption, no zip64.
 const std = @import("std");
+const builtin = @import("builtin");
 const inflate = @import("../base/inflate.zig");
-
-/// A zip entry's general-purpose flag bit 0: the entry is encrypted, unreadable here.
-const flag_encrypted = 1;
 const assert = std.debug.assert;
 
 pub const Entry = struct {
     name: []const u8,
-    method: u16, // 0 stored, 8 deflated
+    method: Method,
     data: []const u8, // The file's bytes as stored in the archive
     size: u32, // Its size once read
 };
 
-const method_stored = 0;
-const method_deflated = 8;
+/// How a file is kept: stored or deflated are the ones read.
+pub const Method = std.zip.CompressionMethod;
 /// An entry's size is 32 bits in a zip without zip64: the only limit on a file in a book.
 pub const size_max = std.math.maxInt(u32);
 /// Offsets in a zip without zip64 are 32 bits: an archive past them isn't one noface reads.
 const archive_size_max = std.math.maxInt(u32);
 
-const end_record_size = 22;
+/// The archive's records, as the format lays them out (APPNOTE 4.3): the end record,
+/// the central directory's header for each file, and the local header before its data.
+const EndRecord = std.zip.EndRecord;
+const CentralHeader = std.zip.CentralDirectoryFileHeader;
+const LocalHeader = std.zip.LocalFileHeader;
 const end_comment_size_max = std.math.maxInt(u16);
-const central_header_size = 46;
-const local_header_size = 30;
 
 comptime {
     assert(size_max <= std.math.maxInt(u32)); // An entry's size is a u32
-    assert(std.zip.end_record_sig.len == 4);
-    assert(std.zip.central_file_header_sig.len == 4);
-    assert(std.zip.local_file_header_sig.len == 4);
-    // Each record holds its signature and every field read from it
-    assert(end_record_size >= 20);
-    assert(central_header_size >= 46);
-    assert(local_header_size >= 30);
+    assert(@sizeOf(EndRecord) == 22);
+    assert(@sizeOf(CentralHeader) == 46);
+    assert(@sizeOf(LocalHeader) == 30);
 }
 
-/// The end-of-archive record: 22 bytes, maybe followed by a comment of up to 64 KB,
-/// so it's searched for from the end. (Zig 0.17's own std.zip.findBuffer doesn't compile.)
-fn end_record(data: []const u8) ?*const [end_record_size]u8 {
-    if (data.len < end_record_size) return null;
-    const highest = data.len - end_record_size;
-    const lowest = data.len -| (end_record_size + end_comment_size_max);
+/// A record of the archive's, its numbers little-endian, at the start of `bytes`.
+fn read_record(comptime Record: type, bytes: []const u8) Record {
+    assert(bytes.len >= @sizeOf(Record));
+    var record = std.mem.bytesToValue(Record, bytes[0..@sizeOf(Record)]);
+    if (comptime builtin.cpu.arch.endian() == .big) std.mem.byteSwapAllFields(Record, &record);
+    return record;
+}
+
+/// The end-of-archive record: maybe followed by a comment of up to 64 KB, so it's
+/// searched for from the end, and only one whose comment runs to the end of the archive
+/// is its record, not its signature's bytes in a comment. (Zig 0.17's own
+/// std.zip.findBuffer doesn't compile.)
+fn end_record(data: []const u8) ?EndRecord {
+    if (data.len < @sizeOf(EndRecord)) return null;
+    const highest = data.len - @sizeOf(EndRecord);
+    const lowest = data.len -| (@sizeOf(EndRecord) + end_comment_size_max);
     assert(lowest <= highest);
     for (0..highest - lowest + 1) |back| {
         const at = highest - back;
         assert(at >= lowest);
-        if (std.mem.eql(u8, data[at..][0..4], &std.zip.end_record_sig)) {
-            return data[at..][0..end_record_size];
-        }
+        if (!std.mem.eql(u8, data[at..][0..4], &std.zip.end_record_sig)) continue;
+        const record = read_record(EndRecord, data[at..]);
+        if (at + @sizeOf(EndRecord) + record.comment_len == data.len) return record;
     }
     return null;
 }
@@ -69,9 +75,9 @@ pub const Directory = struct { start: u32, bytes: []const u8, count: u16 };
 pub fn directory(data: []const u8) error{ NotZip, Truncated }!Directory {
     if (data.len > archive_size_max) return error.NotZip;
     const end = end_record(data) orelse return error.NotZip;
-    const count = std.mem.readInt(u16, end[10..12], .little);
-    const size = std.mem.readInt(u32, end[12..16], .little);
-    const start = std.mem.readInt(u32, end[16..20], .little);
+    const count = end.record_count_total;
+    const size = end.central_directory_size;
+    const start = end.central_directory_offset;
     if (start > data.len) return error.Truncated;
     if (size > data.len - start) return error.Truncated;
     const bytes = data[start..][0..size];
@@ -88,29 +94,26 @@ pub fn entries(alloc: std.mem.Allocator, data: []const u8) ![]Entry {
     errdefer out.deinit(alloc);
     var rest = dir.bytes;
     for (0..dir.count) |_| {
-        if (rest.len < central_header_size) return error.Truncated;
-        const header = rest[0..central_header_size];
-        if (!std.mem.eql(u8, header[0..4], &std.zip.central_file_header_sig)) {
+        if (rest.len < @sizeOf(CentralHeader)) return error.Truncated;
+        const header = read_record(CentralHeader, rest);
+        if (!std.mem.eql(u8, &header.signature, &std.zip.central_file_header_sig)) {
             return error.Truncated;
         }
-        const name_length = std.mem.readInt(u16, header[28..30], .little);
-        const extra_length = std.mem.readInt(u16, header[30..32], .little);
-        const comment_length = std.mem.readInt(u16, header[32..34], .little);
-        const record_size = @as(u32, central_header_size) + name_length + extra_length +
-            comment_length;
+        const record_size = @as(u32, @sizeOf(CentralHeader)) + header.filename_len +
+            header.extra_len + header.comment_len;
         if (record_size > rest.len) return error.Truncated;
-        const name = rest[central_header_size..][0..name_length];
+        const name = rest[@sizeOf(CentralHeader)..][0..header.filename_len];
         rest = rest[record_size..];
-        const flags = std.mem.readInt(u16, header[8..10], .little);
-        if (flags & flag_encrypted != 0) continue;
-        const compressed = std.mem.readInt(u32, header[20..24], .little);
-        const local = std.mem.readInt(u32, header[42..46], .little);
+        // An encrypted file is unreadable here
+        if (header.flags.encrypted) continue;
+        const compressed = header.compressed_size;
+        const local = header.local_file_header_offset;
         const stored = entries_stored(data, local, compressed) orelse continue;
         try out.append(alloc, .{
             .name = name,
-            .method = std.mem.readInt(u16, header[10..12], .little),
+            .method = header.compression_method,
             .data = stored,
-            .size = std.mem.readInt(u32, header[24..28], .little),
+            .size = header.uncompressed_size,
         });
     }
     // Every header the end record counted, and nothing else: a count that disagrees
@@ -126,12 +129,11 @@ fn entries_stored(data: []const u8, local: u32, compressed: u32) ?[]const u8 {
     assert(data.len <= archive_size_max);
     // In 64 bits: `local` comes from the file, and on a 32-bit device an offset
     // near 4 GB plus the header would overflow
-    if (@as(u64, local) + local_header_size > data.len) return null;
-    const header = data[local..];
-    if (!std.mem.eql(u8, header[0..4], &std.zip.local_file_header_sig)) return null;
-    const name_length = std.mem.readInt(u16, header[26..28], .little);
-    const extra_length = std.mem.readInt(u16, header[28..30], .little);
-    const start = @as(u64, local) + local_header_size + name_length + extra_length;
+    if (@as(u64, local) + @sizeOf(LocalHeader) > data.len) return null;
+    const header = read_record(LocalHeader, data[local..]);
+    if (!std.mem.eql(u8, &header.signature, &std.zip.local_file_header_sig)) return null;
+    const start = @as(u64, local) + @sizeOf(LocalHeader) + header.filename_len +
+        header.extra_len;
     if (start > data.len) return null;
     if (compressed > data.len - start) return null;
     const stored = data[@intCast(start)..][0..compressed];
@@ -151,7 +153,7 @@ pub fn find(list: []const Entry, name: []const u8) ?Entry {
 pub fn deflated(e: *const Entry) bool {
     assert(e.size <= size_max);
     assert(e.data.len <= archive_size_max);
-    return e.method == method_deflated;
+    return e.method == .deflate;
 }
 
 /// A stored file's bytes, in the archive itself: nothing is copied. Null for a file
@@ -159,7 +161,7 @@ pub fn deflated(e: *const Entry) bool {
 pub fn stored_bytes(e: *const Entry) ?[]const u8 {
     assert(e.size <= size_max);
     assert(e.data.len <= archive_size_max);
-    if (e.method != method_stored) return null;
+    if (e.method != .store) return null;
     if (e.data.len != e.size) return null;
     return e.data;
 }
@@ -169,16 +171,16 @@ pub fn stored_bytes(e: *const Entry) ?[]const u8 {
 pub fn read(alloc: std.mem.Allocator, e: *const Entry) ![]const u8 {
     assert(e.size <= size_max);
     const contents = switch (e.method) {
-        method_stored => stored_bytes(e) orelse return error.Corrupt,
-        method_deflated => try read_deflated(alloc, e),
-        else => return error.Unsupported,
+        .store => stored_bytes(e) orelse return error.Corrupt,
+        .deflate => try read_deflated(alloc, e),
+        _ => return error.Unsupported,
     };
     assert(contents.len == e.size);
     return contents;
 }
 
 fn read_deflated(alloc: std.mem.Allocator, e: *const Entry) ![]u8 {
-    assert(e.method == method_deflated);
+    assert(e.method == .deflate);
     assert(e.size <= size_max);
     const out = try alloc.alloc(u8, e.size);
     errdefer alloc.free(out);
@@ -202,6 +204,26 @@ test "stored and deflated files come out whole" {
     try std.testing.expect(std.mem.startsWith(u8, text, "hello hello"));
     try std.testing.expectEqual(@as(usize, 35 * 3), text.len);
     try std.testing.expect(find(list, "nothing") == null);
+}
+
+test "the end record is the one whose comment runs to the archive's end" {
+    const alloc = std.testing.allocator;
+    // A comment holding an end record's signature and fields of its own, pointing
+    // nowhere: the archive's own record, before it, is still the one read
+    var fake: [@sizeOf(EndRecord)]u8 = @splat(0);
+    @memcpy(fake[0..4], &std.zip.end_record_sig);
+    @memset(fake[10..], 0xff);
+    var copy: [sample.len + fake.len]u8 = undefined;
+    @memcpy(copy[0..sample.len], sample);
+    @memcpy(copy[sample.len..], &fake);
+    const comment_length_at = sample.len - 2; // The sample's record ends with it
+    std.mem.writeInt(u16, copy[comment_length_at..][0..2], fake.len, .little);
+    const list = try entries(alloc, &copy);
+    alloc.free(list);
+    // A record whose comment runs short of the end, or past it, isn't one
+    std.mem.writeInt(u16, copy[comment_length_at..][0..2], fake.len - 1, .little);
+    try std.testing.expectError(error.NotZip, entries(alloc, &copy));
+    try std.testing.expectError(error.NotZip, entries(alloc, copy[0 .. copy.len - 2]));
 }
 
 /// An archive as Go's archive/zip writes one: each deflated file ends with an empty

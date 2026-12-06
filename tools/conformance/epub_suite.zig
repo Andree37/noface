@@ -318,11 +318,12 @@ const Pictures = struct {
         const size = core.cover.Size{ .width = w, .height = h };
         const ready = core.cover.prepare_from(p.alloc, encoded, size) catch {
             p.failed += 1;
-            core.cover.placeholder(page, x, y, w, h, core.style.button_corner);
+            const box = core.cover.Box{ .x = x, .y = y, .size = size };
+            core.cover.placeholder(page, box, core.style.button_corner);
             return;
         };
         p.drawn += 1;
-        core.cover.blit(page, ready, x, y, w, h);
+        core.cover.blit(page, ready, .{ .x = x, .y = y, .size = size });
         assert(p.drawn > 0);
     }
 };

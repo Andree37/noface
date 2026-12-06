@@ -59,12 +59,26 @@ fn tag_at(data: []const u8, at: i64, tag: *const [4]u8) bool {
 /// A glyph's number in its font: below the font's count of glyphs, which its maxp table
 /// keeps in 16 bits, so every glyph a font has is one.
 pub const Glyph = u16;
+/// As many glyphs as a font can have: every number a `Glyph` holds, 65535 among them.
+const glyphs_max: u32 = std.math.maxInt(Glyph) + 1;
+/// Where the maxp table keeps its count of glyphs, after its version.
+const maxp_glyph_count_at = 4;
+
+/// A font's count of glyphs: its maxp table's, or as many as a font can have without
+/// one.
+fn glyph_count_of(data: []const u8, maxp: ?u32) u32 {
+    const table = maxp orelse return glyphs_max;
+    const count: u32 = ushort(data, @as(i64, table) + maxp_glyph_count_at);
+    assert(count < glyphs_max);
+    return count;
+}
 
 /// A font, as stb_truetype's `stbtt_fontinfo` held it: where its tables are.
 pub const Info = struct {
     data: []const u8,
     start: u32,
-    /// Its glyphs, 0 up to this: the maxp table's count, else as many as can be.
+    /// Its glyphs, 0 up to this: the maxp table's count, else as many as can be
+    /// (`glyph_count_of`).
     glyph_count: u32,
     head: u32,
     hhea: u32,
@@ -174,7 +188,7 @@ pub fn init(data: []const u8) ?Info {
     const info: Info = .{
         .data = data,
         .start = start,
-        .glyph_count = if (maxp) |table| ushort(data, @as(i64, table) + 4) else 0xffff,
+        .glyph_count = glyph_count_of(data, maxp),
         .head = head,
         .hhea = find_table(data, start, "hhea") orelse return null,
         .hmtx = find_table(data, start, "hmtx") orelse return null,
@@ -218,7 +232,7 @@ pub fn init_embedded(data: []const u8) ?Info {
     return .{
         .data = data,
         .start = start,
-        .glyph_count = if (maxp) |table| ushort(data, @as(i64, table) + 4) else 0xffff,
+        .glyph_count = glyph_count_of(data, maxp),
         .head = head,
         .hhea = find_table(data, start, "hhea") orelse 0,
         .hmtx = find_table(data, start, "hmtx") orelse 0,
@@ -294,7 +308,7 @@ pub fn glyph_index(info: *const Info, code_point: u32) Glyph {
 /// font's last, as only a damaged font's does, names none.
 pub fn glyph_index_in(info: *const Info, map_at: u32, code_point: u32) Glyph {
     assert(map_at != 0);
-    assert(info.glyph_count <= std.math.maxInt(Glyph) + 1);
+    assert(info.glyph_count <= glyphs_max);
     const glyph = mapped_glyph(info, map_at, code_point);
     if (glyph >= info.glyph_count) return 0;
     return @intCast(glyph);
@@ -1307,4 +1321,20 @@ test "a map naming a glyph past the font's last names none" {
     try std.testing.expectEqual(@as(Glyph, 0), glyph_index_in(&info, map_at, 'C'));
     info.glyph_count = 501;
     try std.testing.expectEqual(@as(Glyph, 500), glyph_index_in(&info, map_at, 'B'));
+}
+
+test "a font without a maxp table may have every glyph a Glyph names, the last too" {
+    const count = glyph_count_of("", null);
+    try std.testing.expectEqual(@as(u32, std.math.maxInt(Glyph)) + 1, count);
+    const map_at = 4;
+    const map = [_]u16{ 6, 14, 0, 'A', 1, std.math.maxInt(Glyph) };
+    var data: [map_at + map.len * 2]u8 = @splat(0);
+    for (map, 0..) |value, index| {
+        std.mem.writeInt(u16, data[map_at + 2 * index ..][0..2], value, .big);
+    }
+    var info: Info = undefined;
+    info.data = &data;
+    info.glyph_count = count;
+    const last = glyph_index_in(&info, map_at, 'A');
+    try std.testing.expectEqual(@as(Glyph, std.math.maxInt(Glyph)), last);
 }

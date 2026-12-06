@@ -426,7 +426,7 @@ fn breaks_lowered(core: []const u8, lower: *[word_length_max]u8) bool {
 const detect_paragraphs_max = 300;
 /// How many common words of a language make a book clearly in it.
 const detect_words_min = 20;
-/// How many, leading the other language's twice over, settle it before the paragraphs
+/// How many, leading the other language's (`leading`), settle it before the paragraphs
 /// run out: a PDF's paragraph is a whole page, and reading 300 of them took a sixth of
 /// opening one again.
 const detect_words_settled = 10 * detect_words_min;
@@ -455,19 +455,24 @@ pub fn detect(paragraphs: []const book_model.Paragraph) ?Lang {
         }
         seen += 1;
         if (seen >= detect_paragraphs_max) break;
-        if (@max(en, pt) >= detect_words_settled and clear_lead(en, pt)) break;
+        if (@max(en, pt) >= detect_words_settled and leading(en, pt) != null) break;
     }
     assert(seen <= detect_paragraphs_max);
     if (en < detect_words_min and pt < detect_words_min) return null;
-    if (en > 2 * pt) return .english;
-    if (pt > 2 * en) return .portuguese;
-    return null;
+    return leading(en, pt);
 }
 
-/// Whether one language's count leads the other's twice over, as `detect` decides.
-fn clear_lead(en: u32, pt: u32) bool {
-    assert(en > 0 or pt > 0);
-    return en > 2 * pt or pt > 2 * en;
+/// How many times the other language's count one's must be past to be the book's.
+const detect_lead_factor = 2;
+
+/// The language whose common words outnumber the other's `detect_lead_factor` times
+/// over, as `detect` decides: null when neither does.
+fn leading(en: u32, pt: u32) ?Lang {
+    assert(en <= std.math.maxInt(u32) / detect_lead_factor);
+    assert(pt <= std.math.maxInt(u32) / detect_lead_factor);
+    if (en > detect_lead_factor * pt) return .english;
+    if (pt > detect_lead_factor * en) return .portuguese;
+    return null;
 }
 
 /// `word` with its breaks marked, '-' for a hyphen and '|' for none: for the tests.

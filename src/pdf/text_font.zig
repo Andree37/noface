@@ -324,6 +324,8 @@ fn starts_by(cid: u32, r: CidWidths.Run) bool {
 
 /// The highest CID there is (9.7.4.1).
 const cid_max = 0xffff;
+/// The highest Unicode character.
+const code_point_max = 0x10ffff;
 
 /// The standard font a base font name is, its subset tag (`ABCDEF+`) left off.
 fn standard(base_font: []const u8) ?*const standard_widths.Font {
@@ -428,7 +430,7 @@ fn order_name(name: []const u8, e: glyph_list.Entry) std.math.Order {
 
 fn hex_code(digits: []const u8) u21 {
     const v = hex.value(digits) orelse return 0;
-    if (v > 0x10ffff or (v >= 0xd800 and v <= 0xdfff)) return 0;
+    if (v > code_point_max or utf16.is_surrogate(@intCast(v))) return 0;
     return @intCast(v);
 }
 
@@ -509,7 +511,7 @@ fn range(alloc: std.mem.Allocator, map: *Map, t: [3]lexer.Token) !void {
         assert(lo + i <= hi);
         try map.put(alloc, lo + @as(u32, @intCast(i)), chars);
         const last = &chars.code_points[chars.len - 1];
-        if (last.* < 0x10ffff) last.* += 1;
+        if (last.* < code_point_max) last.* += 1;
     }
 }
 

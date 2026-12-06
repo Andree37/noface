@@ -39,6 +39,9 @@ const tree_depth_max = 64;
 const ref_chain_max = 8;
 /// The most an object stream may hold once unpacked.
 const object_stream_max = 64 << 20;
+/// How far into a file `%PDF-` may be: its first kilobyte, as readers allow junk
+/// before it (annex H).
+const sniff_bytes = 1024;
 /// The fewest bytes an object stream's number and offset pair takes: `0 0 `.
 const object_stream_pair_min = 4;
 
@@ -490,10 +493,11 @@ pub const Document = struct {
         return pages.items;
     }
 
+    /// A page tree node's `/Kids`: none for a node without, `Malformed` for one that
+    /// isn't an array.
     fn kids(doc: *Document, node: Dict) Error![]const Object {
         const k = try doc.deref(node.get("Kids") orelse return &.{});
         if (k != .array) return error.Malformed;
-        assert(k.array.len <= std.math.maxInt(u32));
         return k.array;
     }
 
@@ -673,7 +677,7 @@ fn is_page(d: Dict) bool {
 
 /// Whether `data` starts as a PDF does, `%PDF-` within its first KB (7.5.2).
 pub fn sniff(data: []const u8) bool {
-    const head = data[0..@min(data.len, 1024)];
+    const head = data[0..@min(data.len, sniff_bytes)];
     return std.mem.indexOf(u8, head, "%PDF-") != null;
 }
 

@@ -134,7 +134,7 @@ fn inflate(
     window: *Window,
 ) Error![]u8 {
     assert(size_max > 0);
-    assert(window.len == flate.max_window_len);
+    assert(data.len <= std.math.maxInt(u32));
     var in: std.Io.Reader = .fixed(data);
     var d: flate.Decompress = .init(&in, .zlib, window);
     var out: std.ArrayList(u8) = .empty;

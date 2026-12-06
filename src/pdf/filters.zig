@@ -48,14 +48,22 @@ pub const Filter = enum {
         return null;
     }
 
-    /// A picture codec's: its bytes go to a picture decoder as they are.
-    pub fn is_picture(f: Filter) bool {
+    /// The picture codec it is, whose bytes go to a picture decoder as they are; null
+    /// for a filter undone here.
+    pub fn codec(f: Filter) ?Codec {
         return switch (f) {
-            .dct, .jpx, .ccitt, .jbig2 => true,
-            .flate, .lzw, .ascii_hex, .ascii85, .run_length, .crypt => false,
+            .dct => .dct,
+            .jpx => .jpx,
+            .ccitt => .ccitt,
+            .jbig2 => .jbig2,
+            .flate, .lzw, .ascii_hex, .ascii85, .run_length, .crypt => null,
         };
     }
 };
+
+/// A picture codec (8.9.5): a filter whose bytes are left as they are, for a picture
+/// decoder, so a stream's data is undone up to one at most.
+pub const Codec = enum { dct, jpx, ccitt, jbig2 };
 
 /// A Flate or LZW stream's predictor and the rows it works on (7.4.4.4).
 pub const Params = struct {
@@ -111,7 +119,7 @@ pub fn decode(
     window: *Window,
 ) Error![]u8 {
     assert(size_max > 0);
-    assert(!filter.is_picture()); // Taken as they are, never here
+    assert(filter.codec() == null); // Taken as they are, never here
     const out = switch (filter) {
         .flate => try predicted(alloc, try inflate(alloc, data, size_max, window), params),
         .lzw => try predicted(alloc, try lzw(alloc, data, params, size_max), params),

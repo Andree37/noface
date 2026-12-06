@@ -357,8 +357,8 @@ pub const Document = struct {
         assert(chain.count <= chain_max);
         var bytes: []const u8 = data;
         for (chain.filters[0..chain.count], 0..) |f, i| {
-            if (f.is_picture()) {
-                return .{ .bytes = bytes, .undecoded = f, .params = chain.params[i] };
+            if (f.codec()) |codec| {
+                return .{ .bytes = bytes, .undecoded = codec, .params = chain.params[i] };
             }
             bytes = try filters.decode(alloc, bytes, f, chain.params[i], size_max, doc.window);
         }
@@ -556,7 +556,7 @@ const Slot = union(enum) {
 /// undo, with its parameters.
 pub const Decoded = struct {
     bytes: []const u8,
-    undecoded: ?filters.Filter,
+    undecoded: ?filters.Codec,
     params: filters.Params,
 };
 

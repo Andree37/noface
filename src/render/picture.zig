@@ -65,45 +65,90 @@ pub fn draw_inline(
     try draw(pt, gs, info, d);
 }
 
+/// What a picture's samples are (8.9.5 and 8.9.6.2): a stencil mask's, or colours'.
+const Samples = union(enum) {
+    /// A stencil mask: a bit a sample, painted in the fill colour where it's 0.
+    stencil,
+    colour: Colour,
+};
+
+/// Colour samples: each pixel's components in `space`, `bits` deep each.
+const Colour = struct { space: color.Space, bits: u32 };
+
+/// The most bits a sample may have (8.9.5.1).
+const bits_max = 16;
+
 /// What the dictionary says of the samples, full keys or an inline picture's short ones.
 const Info = struct {
     width: u32,
     height: u32,
-    bits: u32,
-    space: color.Space,
-    mask: bool, // A stencil: painted in the fill colour where a sample is 0
+    samples: Samples,
     inverted: bool, // `/Decode [1 0]`: the samples read the other way
 
     fn of(doc: *Document, work: std.mem.Allocator, d: Dict, resources: Dict) page_mod.Error!Info {
         const w = (try doc.deref(entry_of(d, "Width", "W"))).number() orelse 0;
         const h = (try doc.deref(entry_of(d, "Height", "H"))).number() orelse 0;
         const mask = (try doc.deref(entry_of(d, "ImageMask", "IM")));
-        const is_mask = mask == .boolean and mask.boolean;
-        const bits = (try doc.deref(entry_of(d, "BitsPerComponent", "BPC"))).number() orelse 8;
-        const cs = try doc.deref(entry_of(d, "ColorSpace", "CS"));
-        const space: color.Space = if (cs == .name)
-            try color.named(doc, work, resources, inline_space(cs))
-        else
-            try color.space_of(doc, work, cs);
         const decode = try doc.deref(entry_of(d, "Decode", "D"));
         const inverted = decode == .array and decode.array.len >= 2 and
             (decode.array[0].number() orelse 0) > (decode.array[1].number() orelse 1);
+        const stencil = mask == .boolean and mask.boolean;
+        const read: Samples = if (stencil)
+            .stencil
+        else
+            .{ .colour = try colour_of(doc, work, d, resources) };
         const info: Info = .{
             .width = if (w >= 1 and w <= samples_max) @intFromFloat(w) else 0,
             .height = if (h >= 1 and h <= samples_max) @intFromFloat(h) else 0,
-            .bits = if (is_mask) 1 else if (bits >= 1 and bits <= 16) @intFromFloat(bits) else 8,
-            .space = if (is_mask) .gray else space,
-            .mask = is_mask,
+            .samples = read,
             .inverted = inverted,
         };
-        assert(info.bits >= 1);
-        assert(info.bits <= 16);
         assert(info.width <= samples_max);
         assert(info.height <= samples_max);
-        if (info.mask) assert(info.space == .gray);
         return info;
     }
+
+    /// Bits a component: a stencil's one.
+    fn bits(info: Info) u32 {
+        const b = switch (info.samples) {
+            .stencil => 1,
+            .colour => |c| c.bits,
+        };
+        assert(b >= 1);
+        assert(b <= bits_max);
+        return b;
+    }
+
+    /// Components a pixel: a stencil's one.
+    fn components(info: Info) u32 {
+        return switch (info.samples) {
+            .stencil => 1,
+            .colour => |c| c.space.components(),
+        };
+    }
 };
+
+/// A colour picture's space and depth, as its dictionary gives them.
+fn colour_of(
+    doc: *Document,
+    work: std.mem.Allocator,
+    d: Dict,
+    resources: Dict,
+) page_mod.Error!Colour {
+    const bits = (try doc.deref(entry_of(d, "BitsPerComponent", "BPC"))).number() orelse 8;
+    const cs = try doc.deref(entry_of(d, "ColorSpace", "CS"));
+    const space: color.Space = if (cs == .name)
+        try color.named(doc, work, resources, inline_space(cs))
+    else
+        try color.space_of(doc, work, cs);
+    const c: Colour = .{
+        .space = space,
+        .bits = if (bits >= 1 and bits <= bits_max) @intFromFloat(bits) else 8,
+    };
+    assert(c.bits >= 1);
+    assert(c.bits <= bits_max);
+    return c;
+}
 
 fn entry_of(d: Dict, long: []const u8, short: []const u8) Object {
     return d.get(long) orelse d.get(short) orelse .null;
@@ -124,17 +169,40 @@ fn draw(
     info: Info,
     d: pdf_document.Decoded,
 ) page_mod.Error!void {
-    assert(info.bits >= 1);
-    assert(info.bits <= 16);
+    assert(info.bits() >= 1);
+    assert(info.components() >= 1);
     if (info.width == 0 or info.height == 0) return;
     if (@as(u64, info.width) * info.height > samples_max) return;
-    const gray: Gray = if (d.undecoded) |f| switch (f) {
-        .dct => jpeg(pt.alloc, d.bytes, drawn_pixels(gs.ctm)) orelse return,
-        else => return, // JPX, CCITT and JBIG2: not drawn yet
+    const gray: Gray = if (d.undecoded) |codec| switch (codec) {
+        .dct => jpeg(pt.alloc, info, d.bytes, drawn_pixels(gs.ctm)) orelse return,
+        .jpx, .ccitt, .jbig2 => return, // Not drawn yet
     } else try samples(pt.alloc, info, d.bytes) orelse return;
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     try blit(pt, gs, info, gray);
 }
+
+/// A decoder's gray read as the dictionary says of the samples, as `any_samples`
+/// reads raw ones: a stencil painted (0) where its sample is black, or white under
+/// `/Decode [1 0]`, else left (255); a colour picture's gray turned round under
+/// `/Decode [1 0]`, but for four components, whose inks the JPEG decoder reads the
+/// other way round already, as Adobe stores them and as such a `/Decode` says.
+fn read_as_samples(info: Info, pixels: []u8) void {
+    assert(pixels.len > 0);
+    assert(info.width > 0);
+    const half = byte_values / 2;
+    switch (info.samples) {
+        .stencil => for (pixels) |*p| {
+            const zero = if (info.inverted) p.* >= half else p.* < half;
+            p.* = if (zero) 0 else std.math.maxInt(u8);
+        },
+        .colour => |c| if (info.inverted and c.space.components() != cmyk_components) {
+            for (pixels) |*p| p.* = std.math.maxInt(u8) - p.*;
+        },
+    }
+}
+
+/// A CMYK colour's components.
+const cmyk_components = 4;
 
 /// The pixels a picture placed by `ctm` covers: its unit square's area on the page.
 fn drawn_pixels(ctm: Matrix) u64 {
@@ -147,12 +215,14 @@ fn drawn_pixels(ctm: Matrix) u64 {
 }
 
 /// The JPEG in `bytes`, decoded no bigger than it needs for `drawn` pixels: shrunk by
-/// its DCT when it's drawn small, as a page measured for its margins is.
-fn jpeg(alloc: std.mem.Allocator, bytes: []const u8, drawn: u64) ?Gray {
+/// its DCT when it's drawn small, as a page measured for its margins is. Its gray read
+/// as `info` says of its samples.
+fn jpeg(alloc: std.mem.Allocator, info: Info, bytes: []const u8, drawn: u64) ?Gray {
     assert(drawn > 0);
     const most = @min(image_pixels_max, drawn * decoded_per_drawn);
     const g = image.decode_gray_from(alloc, .{ .bytes = bytes }, most) orelse return null;
     assert(g.pixels.len == @as(u64, g.width) * g.height);
+    read_as_samples(info, g.pixels);
     return .{ .pixels = g.pixels, .width = g.width, .height = g.height };
 }
 
@@ -163,22 +233,32 @@ fn jpeg(alloc: std.mem.Allocator, bytes: []const u8, drawn: u64) ?Gray {
 fn samples(alloc: std.mem.Allocator, info: Info, bytes: []const u8) page_mod.Error!?Gray {
     assert(info.width > 0);
     assert(info.height > 0);
-    const per = info.space.components();
-    const row_bits = @as(u64, info.width) * per * info.bits;
+    const per = info.components();
+    const row_bits = @as(u64, info.width) * per * info.bits();
     const row_bytes: u64 = (row_bits + 7) / 8;
     if (row_bytes * info.height > bytes.len) return null; // Short data: not drawn
     const out = try alloc.alloc(u8, info.width * info.height);
     const count = out.len * per;
-    const bytewise = info.bits == 8 and !info.inverted;
+    const space = switch (info.samples) {
+        .stencil => return any_samples_gray(out, info, row_bytes, bytes),
+        .colour => |c| c.space,
+    };
+    const bytewise = info.bits() == 8 and !info.inverted;
     if (!bytewise) {
         any_samples(out, info, row_bytes, bytes);
-    } else switch (info.space) {
+    } else switch (space) {
         .gray => through_table(out, bytes[0..count], &gray_table()),
         .indexed => |t| through_table(out, bytes[0..count], t),
         .rgb => rgb_bytes(out, bytes[0..count]),
         .cmyk, .lab, .tint, .pattern => any_samples(out, info, row_bytes, bytes),
     }
     assert(out.len == @as(u64, info.width) * info.height);
+    return .{ .pixels = out, .width = info.width, .height = info.height };
+}
+
+/// `any_samples` into `out`, as the gray it makes.
+fn any_samples_gray(out: []u8, info: Info, row_bytes: u64, bytes: []const u8) Gray {
+    any_samples(out, info, row_bytes, bytes);
     return .{ .pixels = out, .width = info.width, .height = info.height };
 }
 
@@ -227,22 +307,27 @@ fn rgb_bytes(out: []u8, bytes: []const u8) void {
 fn any_samples(out: []u8, info: Info, row_bytes: u64, bytes: []const u8) void {
     assert(out.len == @as(u64, info.width) * info.height);
     assert(row_bytes * info.height <= bytes.len);
-    const per = info.space.components();
-    const max_value: f64 = @floatFromInt((@as(u32, 1) << @intCast(@min(info.bits, 16))) - 1);
+    const per = info.components();
+    const bits = info.bits();
+    const max_value: f64 = @floatFromInt((@as(u32, 1) << @intCast(bits)) - 1);
+    const indexed = switch (info.samples) {
+        .stencil => false,
+        .colour => |c| c.space == .indexed,
+    };
     var comps: [color.components_max]Object = undefined;
     for (0..info.height) |y| {
         const row = bytes[@intCast(y * row_bytes)..][0..@intCast(row_bytes)];
         for (0..info.width) |x| {
             for (0..per) |k| {
-                const v = sample(row, (x * per + k) * info.bits, info.bits);
+                const v = sample(row, (x * per + k) * bits, bits);
                 var unit = @as(f64, @floatFromInt(v)) / max_value;
                 if (info.inverted) unit = 1 - unit;
-                comps[k] = if (info.space == .indexed) .{ .integer = v } else .{ .real = unit };
+                comps[k] = if (indexed) .{ .integer = v } else .{ .real = unit };
             }
-            out[y * info.width + x] = if (info.mask)
-                (if (comps[0].real == 0) 0 else 255)
-            else
-                color.of(info.space, comps[0..per]);
+            out[y * info.width + x] = switch (info.samples) {
+                .stencil => if (comps[0].real == 0) 0 else std.math.maxInt(u8),
+                .colour => |c| color.of(c.space, comps[0..per]),
+            };
         }
     }
 }
@@ -295,7 +380,7 @@ fn blit(
     };
     if (held.x0 >= held.x1 or held.y0 >= held.y1) return;
     // Inside the clip's rectangle, opaque and not a stencil: nothing to blend
-    const stored = gs.paint.fill_alpha == 1 and clip.mask == null and !info.mask;
+    const stored = gs.paint.fill_alpha == 1 and clip.mask == null and info.samples != .stencil;
     if (stored and m.b == 0 and m.c == 0) return blit_upright(pt, inv, g, held);
     for (held.y0..held.y1) |y| {
         for (held.x0..held.x1) |x| {
@@ -368,8 +453,9 @@ fn put(pt: *page_mod.Painter, gs: *const page_mod.State, info: Info, x: u32, y: 
     const a = gs.paint.fill_alpha * gs.paint.clip.coverage(x, y);
     if (!(a > 0)) return;
     assert(a <= 1); // Each share at most 1, as is their product
-    if (info.mask and v != 0) return;
-    const gray: f32 = @floatFromInt(if (info.mask) gs.paint.fill else v);
+    const stencil = info.samples == .stencil;
+    if (stencil and v != 0) return;
+    const gray: f32 = @floatFromInt(if (stencil) gs.paint.fill else v);
     const at = y * pt.page.stride + x;
     const dst: f32 = @floatFromInt(pt.page.buf[at]);
     // Between the two grays, so not below 0
@@ -395,9 +481,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
     const info: Info = .{
         .width = 7,
         .height = 5,
-        .bits = 8,
-        .space = .gray,
-        .mask = false,
+        .samples = .{ .colour = .{ .space = .gray, .bits = 8 } },
         .inverted = false,
     };
     // A clip of the whole page as a shape: the general path, each sample blended in whole
@@ -453,9 +537,7 @@ test "byte samples of gray, an index and RGB read through tables as the general 
         const info: Info = .{
             .width = width,
             .height = height,
-            .bits = 8,
-            .space = space,
-            .mask = false,
+            .samples = .{ .colour = .{ .space = space, .bits = 8 } },
             .inverted = false,
         };
         const fast = (try samples(alloc, info, bytes)).?;
@@ -463,4 +545,33 @@ test "byte samples of gray, an index and RGB read through tables as the general 
         any_samples(general, info, width * per, bytes);
         try std.testing.expectEqualSlices(u8, general, fast.pixels);
     }
+}
+
+test "a decoder's gray is read as the dictionary says: turned round, or as a stencil" {
+    const info: Info = .{
+        .width = 3,
+        .height = 1,
+        .samples = .{ .colour = .{ .space = .gray, .bits = 8 } },
+        .inverted = true,
+    };
+    var gray = [_]u8{ 0, 100, 255 };
+    read_as_samples(info, &gray);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 155, 0 }, &gray);
+    // CMYK's inks the decoder reads turned round already, as `/Decode [1 0 ...]` says
+    var cmyk_info = info;
+    cmyk_info.samples = .{ .colour = .{ .space = .cmyk, .bits = 8 } };
+    var cmyk = [_]u8{ 0, 100, 255 };
+    read_as_samples(cmyk_info, &cmyk);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 100, 255 }, &cmyk);
+    // A stencil painted (0) where black, or where white when turned round
+    var stencil_info = info;
+    stencil_info.samples = .stencil;
+    stencil_info.inverted = false;
+    var stencil = [_]u8{ 0, 100, 200 };
+    read_as_samples(stencil_info, &stencil);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, &stencil);
+    stencil_info.inverted = true;
+    var turned = [_]u8{ 0, 100, 200 };
+    read_as_samples(stencil_info, &turned);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 255, 0 }, &turned);
 }

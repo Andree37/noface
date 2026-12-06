@@ -270,7 +270,7 @@ fn unpack(alloc: std.mem.Allocator, s: Stream, window: *filters.Window) Error![]
     const filter = s.dict.get("Filter") orelse return s.data;
     const name = filter.as_name() orelse return error.Unsupported; // A chain: not in xrefs
     const f = filters.Filter.of_name(name) orelse return error.Unsupported;
-    if (f.is_picture()) return error.Malformed;
+    if (f.codec() != null) return error.Malformed;
     const params = filters.Params.of(s.dict.get("DecodeParms"));
     const out = try filters.decode(alloc, s.data, f, params, stream_size_max, window);
     assert(out.len <= stream_size_max);

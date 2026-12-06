@@ -154,14 +154,13 @@ pub const Lexer = struct {
     }
 };
 
-/// A word as a number: an integer, or a real with one point. Null for anything else.
+/// A word as a number: an integer, or a real with one point. Null for anything else,
+/// as what a number parser also takes (an underscore, a base prefix) makes no PDF number.
 fn number(word: []const u8) ?Token {
     assert(word.len > 0);
     const c = word[0];
     if (!std.ascii.isDigit(c) and c != '+' and c != '-' and c != '.') return null;
-    if (std.fmt.parseInt(i64, word, 10)) |n| {
-        return .{ .integer = n };
-    } else |_| {} // Ignored: not an integer, maybe a real
+    if (integer(word)) |n| return .{ .integer = n };
     // Only digits, a sign first and one point make a PDF real: no exponents
     var points: u32 = 0;
     var digits: u32 = 0;
@@ -177,6 +176,26 @@ fn number(word: []const u8) ?Token {
     if (!std.math.isFinite(r)) return null;
     assert(digits > 0); // A sign or a point alone isn't read as a number
     return .{ .real = r };
+}
+
+/// A word of digits, a sign perhaps first, as an integer (7.3.3); null for anything
+/// else, or one past an i64, which is read as a real.
+fn integer(word: []const u8) ?i64 {
+    assert(word.len > 0);
+    const negative = word[0] == '-';
+    const digits = if (word[0] == '-' or word[0] == '+') word[1..] else word;
+    if (digits.len == 0) return null;
+    var n: i64 = 0;
+    for (digits) |d| {
+        if (!std.ascii.isDigit(d)) return null;
+        const times_ten = @mulWithOverflow(n, 10);
+        if (times_ten[1] != 0) return null;
+        const sum = @addWithOverflow(times_ten[0], @as(i64, d - '0'));
+        if (sum[1] != 0) return null;
+        n = sum[0];
+    }
+    assert(n >= 0);
+    return if (negative) -n else n;
 }
 
 pub fn is_space(c: u8) bool {
@@ -229,6 +248,19 @@ test "reals have one point and no exponent; anything else is a keyword" {
     try std.testing.expectEqualStrings("1.2.3", out[3].keyword);
     try std.testing.expectEqual(@as(i64, 7), out[4].integer);
     try std.testing.expectEqual(@as(f64, -0.25), out[5].real);
+}
+
+test "a number is digits and a sign alone: an underscore or a base makes a keyword" {
+    // Once, numbers were read by Zig's own parser, which takes `1_000` as 1000
+    var out: [6]Token = undefined;
+    const n = try all("1_000 0x10 -42 +7 9223372036854775808 1_0.5", &out);
+    try std.testing.expectEqual(@as(u32, 6), n);
+    try std.testing.expectEqualStrings("1_000", out[0].keyword);
+    try std.testing.expectEqualStrings("0x10", out[1].keyword);
+    try std.testing.expectEqual(@as(i64, -42), out[2].integer);
+    try std.testing.expectEqual(@as(i64, 7), out[3].integer);
+    try std.testing.expectEqual(@as(f64, 9223372036854775808), out[4].real);
+    try std.testing.expectEqualStrings("1_0.5", out[5].keyword);
 }
 
 test "unclosed and stray brackets are malformed, never a crash" {

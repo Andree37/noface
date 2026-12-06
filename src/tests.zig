@@ -23,6 +23,7 @@ test {
     _ = @import("pdf/document.zig");
     _ = @import("pdf/filters.zig");
     _ = @import("pdf/format.zig");
+    _ = @import("pdf/hex.zig");
     _ = @import("pdf/info.zig");
     _ = @import("pdf/lexer.zig");
     _ = @import("pdf/object.zig");

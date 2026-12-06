@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
+const hex_digits = @import("hex.zig");
 const Lexer = lexer.Lexer;
 
 pub const Error = lexer.Error || error{OutOfMemory};
@@ -164,21 +165,21 @@ fn keyword(k: []const u8) ?Object {
     return null; // `obj`, `R` alone and the like aren't values
 }
 
-/// A name with its `#xx` escapes undone: the file's own bytes when it has none.
+/// A name with its `#xx` escapes undone (7.3.5): the file's own bytes when it has none.
+/// Two hex digits follow a `#`, or the name is malformed.
 pub fn name(alloc: std.mem.Allocator, raw: []const u8) Error![]const u8 {
-    for (raw) |c| assert(lexer.is_regular(c)); // As the lexer stopped at any other
     if (std.mem.indexOfScalar(u8, raw, '#') == null) return raw;
     var out: std.ArrayList(u8) = try .initCapacity(alloc, raw.len);
     var i: u32 = 0;
     while (i < raw.len) : (i += 1) {
         if (raw[i] == '#' and i + 2 < raw.len) {
-            const byte = std.fmt.parseInt(u8, raw[i + 1 .. i + 3], 16) catch
-                return error.Malformed;
+            const byte = hex_digits.byte(raw[i + 1], raw[i + 2]) orelse return error.Malformed;
             out.appendAssumeCapacity(byte);
             i += 2;
         } else out.appendAssumeCapacity(raw[i]);
     }
     assert(out.items.len <= raw.len);
+    assert(out.items.len > 0 or raw.len == 0);
     return out.items;
 }
 
@@ -288,6 +289,16 @@ test "nested arrays and dictionaries, references and strings come out as values"
     try std.testing.expect(d.get("Z").? == .null);
     try std.testing.expect(d.get("B").?.boolean);
     try std.testing.expect(d.get("Nothing") == null);
+}
+
+test "a name's escape is two hex digits: a sign or an underscore is no digit" {
+    // Once read by Zig's own parser, which took `#+1` as the byte 1
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    try std.testing.expectEqualStrings("A B", try name(alloc, "A#20B"));
+    try std.testing.expectError(error.Malformed, name(alloc, "A#+1"));
+    try std.testing.expectError(error.Malformed, name(alloc, "B#_f"));
 }
 
 test "two numbers not followed by R stay numbers" {

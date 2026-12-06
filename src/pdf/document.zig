@@ -71,8 +71,9 @@ pub const Document = struct {
     work: std.mem.Allocator,
     data: []const u8,
     table: xref.Table,
-    /// Each object once read, by number; null until then.
-    cache: []?Object,
+    /// Each object by number: read once, and while it's being read marked so, so an
+    /// object its own reading needs (a stream whose `/Filter` is inside it) is refused.
+    cache: []Slot,
     /// Each object stream's unpacked bytes, by its number, once one of its objects is read.
     unpacked: std.AutoHashMapUnmanaged(u32, Unpacked) = .empty,
     pages: []const Page = &.{},
@@ -92,8 +93,8 @@ pub const Document = struct {
         const window = try alloc.create(filters.Window);
         const table = try xref.read(alloc, data, window);
         assert(table.trailer.get("Root") != null); // As xref reads a table only with one
-        const cache = try alloc.alloc(?Object, table.entries.len);
-        @memset(cache, null);
+        const cache = try alloc.alloc(Slot, table.entries.len);
+        @memset(cache, .unread);
         var doc: Document = .{
             .alloc = alloc,
             .work = alloc,
@@ -142,17 +143,25 @@ pub const Document = struct {
     }
 
     /// Object `ref`'s value, read once: `.null` for one the table doesn't have.
+    /// `Malformed` for one whose reading comes back to it, as it can't be read first.
     pub fn value(doc: *Document, ref: Ref) Error!Object {
         assert(doc.cache.len == doc.table.entries.len);
         if (ref.num >= doc.cache.len) return .null;
-        if (doc.cache[ref.num]) |v| return v;
+        const slot = &doc.cache[ref.num];
+        switch (slot.*) {
+            .read => |v| return v,
+            .reading => return error.Malformed,
+            .unread => {},
+        }
+        slot.* = .reading;
+        errdefer slot.* = .unread;
         const v: Object = switch (doc.table.entries[ref.num]) {
             .free => .null,
             .at => |at| try doc.read_at(at, ref.num),
             .in_stream => |s| try doc.in_stream(s.stream, s.index),
         };
-        doc.cache[ref.num] = v;
-        assert(doc.cache[ref.num] != null);
+        assert(slot.* == .reading); // Nothing else read this object meanwhile
+        slot.* = .{ .read = v };
         return v;
     }
 
@@ -165,7 +174,7 @@ pub const Document = struct {
         if (doc.crypt) |*h| {
             if (doc.encrypt_num != num) try decrypt_strings(doc.alloc, h, &v, found.num, found.gen);
         }
-        assert(doc.cache[num] == null); // Read once, then kept
+        assert(doc.cache[num] == .reading); // Read once, then kept
         return v;
     }
 
@@ -390,6 +399,13 @@ pub const Document = struct {
     }
 };
 
+/// An object as the document holds it: not read yet, being read, or read.
+const Slot = union(enum) {
+    unread,
+    reading,
+    read: Object,
+};
+
 /// A stream's data, its general filters undone; `undecoded` the picture codec still to
 /// undo, with its parameters.
 pub const Decoded = struct {
@@ -570,6 +586,32 @@ test "a file whose table is wrong is found by scanning, a damaged one refused" {
         for (0..8) |_| copy[prng.random().uintLessThan(usize, copy.len)] = prng.random().int(u8);
         _ = Document.open(alloc, copy, "") catch continue;
     }
+}
+
+test "an object stream whose filter is inside it is refused, never read without end" {
+    // Object 5 an object stream holding objects 6 and 1 (the catalog), its `/Filter`
+    // object 6: reading 6 unpacks 5, which reads its filter, 6. Once, it recursed until
+    // the stack ran out
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(alloc, "%PDF-1.5\n");
+    const packed_objects = "6 0 1 13 /FlateDecode << /Type /Catalog /Pages 2 0 R >>";
+    const stream_at: u8 = @intCast(out.items.len);
+    try out.print(alloc, "5 0 obj\n<< /Type /ObjStm /N 2 /First 9 /Filter 6 0 R /Length {d} >>" ++
+        "\nstream\n{s}\nendstream\nendobj\n", .{ packed_objects.len, packed_objects });
+    const table_at: u8 = @intCast(out.items.len);
+    // Rows of /W [1 1 1]: a kind, then an offset or an object stream, then an index
+    const rows = [_][3]u8{
+        .{ 0, 0, 0 }, .{ 2, 5, 1 },         .{ 0, 0, 0 }, .{ 0, 0, 0 },
+        .{ 0, 0, 0 }, .{ 1, stream_at, 0 }, .{ 2, 5, 0 }, .{ 1, table_at, 0 },
+    };
+    try out.print(alloc, "7 0 obj\n<< /Type /XRef /Size 8 /W [1 1 1] /Root 1 0 R /Length {d} >>" ++
+        "\nstream\n", .{rows.len * 3});
+    for (rows) |r| try out.appendSlice(alloc, &r);
+    try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
+    try std.testing.expectError(error.Malformed, Document.open(alloc, out.items, ""));
 }
 
 test "an encrypted document opens with either password, or none when only the owner's is set" {

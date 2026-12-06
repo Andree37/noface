@@ -208,7 +208,11 @@ pub const App = struct {
             } else {
                 const encoded: cover.Encoded =
                     .{ .bytes = image.data, .inflate_to = image.inflate_to };
-                made = cover.prepare_from(a.alloc, encoded, w, h);
+                const size = cover.Size{ .width = w, .height = h };
+                made = cover.prepare_from(a.alloc, encoded, size) catch |err| failed: {
+                    std.debug.print("picture not drawn: {s}\n", .{@errorName(err)});
+                    break :failed null;
+                };
             }
             const pixels = made orelse {
                 // Not kept, so a picture that fails for want of memory is tried again
@@ -229,8 +233,9 @@ pub const App = struct {
         defer arena.deinit();
         const gray = formats.decode_device_picture(arena.allocator(), data, w, h) orelse
             return null;
-        const pixels = cover.prepare(alloc, gray.pixels, gray.width, gray.height, w, h);
-        if (pixels) |p| assert(p.len == @as(u64, w) * h);
+        // No room to make it: drawn as a placeholder, as one that won't decode
+        const pixels = cover.prepare(alloc, gray, .{ .width = w, .height = h }) catch return null;
+        assert(pixels.len == @as(u64, w) * h);
         return pixels;
     }
 

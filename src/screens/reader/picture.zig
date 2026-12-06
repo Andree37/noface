@@ -147,7 +147,13 @@ fn draw_view(a: *app.App, v: *const View, settled: bool) !u32 {
     const zoom = v.zoom();
     const width = a.display.screen.width;
     const height = a.display.screen.height;
-    image.zoomed(v.picture, v.center_x, v.center_y, zoom, page, width, height, settled);
+    image.zoomed(v.picture, page, .{
+        .centre_x = v.center_x,
+        .centre_y = v.center_y,
+        .zoom = zoom,
+        .size = .{ .width = width, .height = height },
+        .smooth = settled,
+    });
     if (settled) {
         const stride = a.display.screen.stride;
         const pixels = page.buf[0 .. stride * a.display.screen.height];

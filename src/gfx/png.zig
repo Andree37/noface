@@ -74,6 +74,34 @@ pub fn is_png(data: []const u8) bool {
     return data.len >= signature.len and std.mem.eql(u8, data[0..signature.len], signature);
 }
 
+/// A picture's size from its IHDR chunk alone, found where `read_chunks` reads it: the
+/// first chunk, or the first after Apple's CgBI. Null for data without one to read. It's
+/// `decode_rows`'s picture's size, for choosing what to decode it at before decoding it.
+pub fn header_size(data: []const u8) ?scaler.Size {
+    if (!is_png(data)) return null;
+    if (data.len > std.math.maxInt(u32)) return null;
+    var at: u32 = signature.len;
+    // Every chunk takes at least its header, so the loop ends
+    while (at + chunk_header_size <= data.len) {
+        const length = std.mem.readInt(u32, data[at..][0..4], .big);
+        const kind = std.mem.readInt(u32, data[at + 4 ..][0..4], .big);
+        const start = at + chunk_header_size;
+        if (length > data.len - start) return null;
+        if (kind == chunk_type("IHDR")) {
+            var header: Header = .{};
+            read_header(&header, data[start..][0..length]) catch return null;
+            const ihdr = header.ihdr.?;
+            return .{ .width = ihdr.width, .height = ihdr.height };
+        }
+        // Only Apple's chunk may come before IHDR
+        if (kind != chunk_type("CgBI")) return null;
+        if (data.len - start - length < chunk_checksum_size) return null;
+        at = start + length + chunk_checksum_size;
+        assert(at <= data.len);
+    }
+    return null;
+}
+
 /// Reads every chunk up to IEND, checking them as stb_image did. Returns what IHDR said.
 fn read_chunks(data: []const u8, header: *Header) Error!Ihdr {
     assert(is_png(data));

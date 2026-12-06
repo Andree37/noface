@@ -10,13 +10,6 @@ const decoded = @import("decoded.zig");
 
 pub const Size = struct { width: u32, height: u32 };
 
-/// The size a picture leaves at.
-pub const Target = union(enum) {
-    size: Size, // This size, whatever the picture's shape
-    fit: Size, // As large as fits this box, in the picture's shape
-    divided: u8, // Its own size divided by this, rounded up: 1 keeps it as it is
-};
-
 /// How rows come: in order, top to bottom, or as an interlaced PNG's passes, each a
 /// row with pixels some columns apart.
 pub const Order = enum { rows, passes };
@@ -75,16 +68,15 @@ pub fn fitted(picture: Size, box: Size) Size {
     return fit;
 }
 
-/// Where a decoder's rows go. Set `target` and `out`, hand it to the decoder, which
+/// Where a decoder's rows go. Set `size` and `out`, hand it to the decoder, which
 /// calls `begin` once it knows the picture's size and then gives it every row; then
-/// `finish` gives the pixels, owned by `out`. `abandon` frees them if decoding failed.
+/// `finish` gives the pixels, `size` of them, owned by `out`. `abandon` frees them if
+/// decoding failed.
 pub const Sink = struct {
-    target: Target,
+    /// The size the picture leaves at, whatever its own.
+    size: Size,
     out: Allocator,
-    /// The most pixels the result may have: a larger one is out of memory.
-    pixels_max: u64 = decoded.pixels_max,
     source: Size = .{ .width = 0, .height = 0 },
-    size: Size = .{ .width = 0, .height = 0 },
     pixels: []u8 = &.{}, // Made by `begin`: none while waiting
     mode: Mode = .waiting,
     rows_in: u32 = 0,
@@ -166,36 +158,19 @@ pub const Sink = struct {
         };
     }
 
-    /// The size a picture of `source` pixels leaves at.
-    pub fn size_for(target: Target, source: Size) Size {
-        assert(source.width > 0);
-        assert(source.height > 0);
-        return switch (target) {
-            .size => |s| s,
-            .fit => |box| fitted(source, box),
-            .divided => |by| divided: {
-                assert(by > 0);
-                break :divided .{
-                    .width = @intCast(divide_up(source.width, by)),
-                    .height = @intCast(divide_up(source.height, by)),
-                };
-            },
-        };
-    }
-
     /// Makes room for a picture of `source` pixels, its rows coming in `order`: the
     /// result's in `out`, the sums in `work`.
     pub fn begin(sink: *Sink, work: Allocator, source: Size, order: Order) !void {
         assert(sink.mode == .waiting);
         assert(source.width > 0);
         assert(source.height > 0);
-        const size = size_for(sink.target, source);
+        const size = sink.size;
         assert(size.width > 0);
         assert(size.height > 0);
+        // The size is the caller's, checked against its memory before decoding
         const count = @as(u64, size.width) * size.height;
-        if (count > sink.pixels_max) return error.OutOfMemory;
+        assert(count <= decoded.pixels_max);
         sink.source = source;
-        sink.size = size;
         sink.pixels = try sink.out.alloc(u8, @intCast(count));
         errdefer sink.abandon();
         const same = size.width == source.width and size.height == source.height;
@@ -366,7 +341,7 @@ pub const Sink = struct {
     pub fn abandon(sink: *Sink) void {
         assert(sink.mode != .done);
         sink.out.free(sink.pixels); // Empty while waiting: freeing none frees nothing
-        sink.* = .{ .target = sink.target, .out = sink.out, .pixels_max = sink.pixels_max };
+        sink.* = .{ .size = sink.size, .out = sink.out };
         assert(sink.mode == .waiting);
     }
 };
@@ -506,7 +481,7 @@ pub fn test_scale(source: []const u8, source_size: Size, target: []u8, target_si
 fn test_scaled(source: []const u8, source_size: Size, size: Size, order: Order) ![]u8 {
     assert(source.len == @as(u64, source_size.width) * source_size.height);
     assert(size.width > 0);
-    var sink = Sink{ .target = .{ .size = size }, .out = std.testing.allocator };
+    var sink = Sink{ .size = size, .out = std.testing.allocator };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try sink.begin(arena.allocator(), source_size, order);
@@ -639,7 +614,7 @@ test "the largest boxes a multiply divides average each gray to itself" {
     const row = try arena.allocator().alloc(u8, reciprocal_area_max);
     for (shapes) |shape| {
         for ([_]u8{ 0, 1, 128, 254, 255 }) |gray| {
-            var sink = Sink{ .target = .{ .size = one }, .out = std.testing.allocator };
+            var sink = Sink{ .size = one, .out = std.testing.allocator };
             try sink.begin(arena.allocator(), shape, .rows);
             try std.testing.expect(sink.mode.box == .narrow);
             @memset(row, gray);
@@ -654,7 +629,7 @@ test "the largest boxes a multiply divides average each gray to itself" {
 test "a box too large for 32-bit sums is summed in 64" {
     // 5000 x 4000 white to one pixel: 20 million times 255 is past 32 bits
     const one = Size{ .width = 1, .height = 1 };
-    var sink = Sink{ .target = .{ .size = one }, .out = std.testing.allocator };
+    var sink = Sink{ .size = one, .out = std.testing.allocator };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try sink.begin(arena.allocator(), .{ .width = 5000, .height = 4000 }, .rows);
@@ -665,7 +640,7 @@ test "a box too large for 32-bit sums is summed in 64" {
     defer std.testing.allocator.free(got);
     try std.testing.expectEqual(@as(u8, 255), got[0]);
     // A box a multiply divides sums in 32 bits, one a pixel larger in 64
-    var small = Sink{ .target = .{ .size = one }, .out = std.testing.allocator };
+    var small = Sink{ .size = one, .out = std.testing.allocator };
     const most = Size{ .width = reciprocal_area_max, .height = 1 };
     try small.begin(arena.allocator(), most, .rows);
     try std.testing.expect(small.mode.box == .narrow);
@@ -674,10 +649,6 @@ test "a box too large for 32-bit sums is summed in 64" {
     try small.begin(arena.allocator(), past, .rows);
     try std.testing.expect(small.mode.box == .wide);
     small.abandon();
-    // A result past the most pixels allowed has no room
-    var many = Sink{ .target = .{ .divided = 1 }, .out = std.testing.allocator, .pixels_max = 10 };
-    const twelve = Size{ .width = 4, .height = 3 };
-    try std.testing.expectError(error.OutOfMemory, many.begin(arena.allocator(), twelve, .rows));
 }
 
 test "the whole picture's box filter averages down and repeats up" {

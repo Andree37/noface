@@ -315,7 +315,8 @@ const Pictures = struct {
             .bytes = image.data,
             .inflate_to = image.inflate_to,
         };
-        const ready = core.cover.prepare_from(p.alloc, encoded, w, h) orelse {
+        const size = core.cover.Size{ .width = w, .height = h };
+        const ready = core.cover.prepare_from(p.alloc, encoded, size) catch {
             p.failed += 1;
             core.cover.placeholder(page, x, y, w, h, core.style.button_corner);
             return;

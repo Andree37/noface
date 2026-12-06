@@ -369,15 +369,7 @@ fn render_lock(shot: *const Shot) !void {
     std.debug.print("jpeg {d} bytes\n", .{jpeg.len});
     const pixels = shot.page.buf;
     assert(pixels.len == screen_width * screen_height);
-    const filled = cover.fill_screen(
-        shot.allocator,
-        jpeg,
-        pixels,
-        screen_width,
-        screen_height,
-        screen_width,
-    );
-    if (!filled) return error.DecodeFailed;
+    cover.fill_screen(shot.allocator, jpeg, shot.page) catch return error.DecodeFailed;
     try write_image(pixels, screen_width, screen_height);
 }
 

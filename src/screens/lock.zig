@@ -193,13 +193,15 @@ fn lock_screen_draw(
     // book's cover, which mustn't be kept as if it were the picture
     var drew: ?u64 = null; // The picture drawn, by its key
     if (own_picture) |p| {
-        const w = a.display.screen.width;
-        const eink = a.display.screen;
-        if (cover.fill_screen(a.alloc, p.data, target, w, eink.height, eink.stride)) {
+        if (cover.fill_screen(a.alloc, p.data, a.display.page(target))) |_| {
             drew = p.key;
-        } else {
-            a.lock_kept.picture_bad = p.key;
-            std.debug.print("lock screen picture can't be read\n", .{});
+        } else |err| switch (err) {
+            // Kept as bad, not read again: a picture that had no room may next time
+            error.Undecodable => {
+                a.lock_kept.picture_bad = p.key;
+                std.debug.print("lock screen picture can't be read\n", .{});
+            },
+            error.OutOfMemory => std.debug.print("no room for the lock screen picture\n", .{}),
         }
     }
     const drawn = drew != null or (if (entry) |e| draw_cover(a, e, target) else false);
@@ -261,9 +263,7 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
     var thumbnail: ?[]const u8 = null;
     if (e.cover_picture()) |t| thumbnail = file.map(t) catch null;
     defer if (thumbnail) |t| file.unmap(t);
-    const width = a.display.screen.width;
-    const height = a.display.screen.height;
-    const stride = a.display.screen.stride;
+    const whole = a.display.page(target);
     if (e.is_local()) {
         // A book that can't be read has no cover of its own to give: its thumbnail's
         // is tried next. What's read to find it (an EPUB's list of files) goes with it
@@ -277,14 +277,19 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
             const book_cover = formats.cover(found.allocator(), book.?, k) catch null;
             if (book_cover) |own| {
                 if (thumbnail == null or same_shape(own, thumbnail.?)) {
-                    const drawn = cover.fill_screen(a.alloc, own, target, width, height, stride);
+                    // One that won't draw leaves its thumbnail to try
+                    const drawn = if (cover.fill_screen(a.alloc, own, whole)) |_|
+                        true
+                    else |_|
+                        false;
                     if (drawn) return true;
                 }
             }
         }
     }
     const t = thumbnail orelse return false;
-    return cover.fill_screen(a.alloc, t, target, width, height, stride);
+    cover.fill_screen(a.alloc, t, whole) catch return false;
+    return true;
 }
 
 /// Whether two pictures have the same proportions, within a few percent. Unknown

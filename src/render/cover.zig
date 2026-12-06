@@ -31,7 +31,8 @@ pub fn of_picture(
     assert(width > 0);
     assert(height > 0);
     if (!png.is_png(picture) and !jpeg.is_jpeg(picture)) return error.NotAPicture;
-    const gray = image.decode_fitted(alloc, .{ .bytes = picture }, width, height) orelse
+    const box = image.Size{ .width = width, .height = height };
+    const gray = image.decode_fitted(alloc, .{ .bytes = picture }, box) orelse
         return error.OutOfMemory;
     const page: Page = .{
         .buf = gray.pixels,

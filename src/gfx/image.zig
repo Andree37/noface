@@ -106,64 +106,49 @@ pub fn dither(alloc: std.mem.Allocator, pixels: []u8, w: u32) !void {
     }
 }
 
-/// Decodes a cover and shows all of it, as large as fits, centred on black.
-/// `stride` is bytes per row in `buf`, which can be more than the visible width.
-pub fn fill_screen(
-    alloc: std.mem.Allocator,
-    jpeg: []const u8,
-    buf: []u8,
-    width_px: u32,
-    height_px: u32,
-    stride: u32,
-) bool {
-    const screen = Page{ .buf = buf, .width = width_px, .height = height_px, .stride = stride };
+/// Decodes a cover and shows all of it on `screen`, as large as fits, centred on black.
+pub fn fill_screen(alloc: std.mem.Allocator, picture: []const u8, screen: Page) Error!void {
     assert(screen.holds_rows());
+    assert(screen.width > 0);
     const box = Size{ .width = screen.width, .height = screen.height };
-    var sink = scaler.Sink{ .target = .{ .fit = box }, .out = alloc };
-    const ready = decoded_into(&sink, .{ .bytes = jpeg }, decoder_memory.allocator()) orelse
-        return false;
-    defer alloc.free(ready);
-    const fit = sink.size;
-    dither(alloc, ready, fit.width) catch return false;
-    for (0..screen.height) |row| @memset(buf[row * stride ..][0..screen.width], 0x00);
+    const memory_in = decoder_memory.allocator();
+    const fit = try decoded_into(alloc, .{ .bytes = picture }, .{ .fit = box }, memory_in);
+    defer alloc.free(fit.pixels);
+    try dither(alloc, fit.pixels, fit.width);
+    const stride = screen.stride;
+    for (0..screen.height) |row| @memset(screen.buf[row * stride ..][0..screen.width], 0x00);
     const left = (screen.width - fit.width) / 2;
     const top = (screen.height - fit.height) / 2;
     for (0..fit.height) |row| {
-        const line = ready[row * fit.width ..][0..fit.width];
-        @memcpy(buf[(top + row) * stride + left ..][0..fit.width], line);
+        const line = fit.pixels[row * fit.width ..][0..fit.width];
+        @memcpy(screen.buf[(top + row) * stride + left ..][0..fit.width], line);
     }
-    return true;
 }
 
-/// Scales decoded grayscale pixels to `w` x `h` and dithers them for the panel,
-/// ready to copy onto pages. The caller owns the result. Row by row through a sink, as
-/// a decoder's: the box filter's grays, and a picture already at the size drawn
-/// (as the device's own decoder gives it) is copied, not averaged pixel by pixel.
-pub fn prepare(
-    alloc: std.mem.Allocator,
-    pixels: []const u8,
-    sw: u32,
-    sh: u32,
-    w: u32,
-    h: u32,
-) ?[]u8 {
-    const source_pixels = @as(u64, sw) * sh;
-    if (w == 0 or h == 0 or sw == 0 or sh == 0 or pixels.len < source_pixels) return null;
-    // The box is noface's own, a cover's or a page's: its pixels fit in memory
-    assert(@as(u64, w) * h <= std.math.maxInt(u32));
-    var sink = scaler.Sink{ .target = .{ .size = .{ .width = w, .height = h } }, .out = alloc };
+/// Scales a decoded picture to `size` and dithers it for the panel, ready to copy onto
+/// pages. The caller owns the result. Row by row through a sink, as a decoder's: the box
+/// filter's grays, and a picture already at the size drawn (as the device's own decoder
+/// gives it) is copied, not averaged pixel by pixel.
+pub fn prepare(alloc: std.mem.Allocator, picture: Gray, size: Size) error{OutOfMemory}![]u8 {
+    picture.invariants();
+    assert(picture.height > 0);
+    assert(size.width > 0);
+    assert(size.height > 0);
+    if (@as(u64, size.width) * size.height > decoded.pixels_max) return error.OutOfMemory;
+    var sink = scaler.Sink{ .size = size, .out = alloc };
     // The sink's sums, a row's worth: freed as one when the picture is done
     var work = std.heap.ArenaAllocator.init(alloc);
     defer work.deinit();
-    sink.begin(work.allocator(), .{ .width = sw, .height = sh }, .rows) catch return null;
-    for (0..sh) |y| sink.put_row(pixels[y * sw ..][0..sw]);
+    const source = Size{ .width = picture.width, .height = picture.height };
+    try sink.begin(work.allocator(), source, .rows);
+    for (0..picture.height) |y| {
+        sink.put_row(picture.pixels[y * picture.width ..][0..picture.width]);
+    }
     const out = sink.finish();
-    dither(alloc, out, w) catch {
-        alloc.free(out);
-        return null;
-    };
+    errdefer alloc.free(out);
+    try dither(alloc, out, size.width);
     // Paired with `blit`, which copies exactly this many
-    assert(out.len == @as(u64, w) * h);
+    assert(out.len == @as(u64, size.width) * size.height);
     return out;
 }
 
@@ -174,50 +159,48 @@ pub const Encoded = struct {
     inflate_to: ?u32 = null, // Null: kept as it is
 };
 
-/// Decodes a picture as its book keeps it, scaled to `w` x `h` as its rows come and
+/// What decoding a picture can fail with: data that isn't a picture noface reads, or
+/// one memory won't hold even made smaller.
+pub const Error = error{ Undecodable, OutOfMemory };
+
+/// Decodes a picture as its book keeps it, scaled to `size` as its rows come and
 /// dithered for the panel, ready to copy onto pages. The caller owns the result.
-pub fn prepare_from(alloc: std.mem.Allocator, source: Encoded, w: u32, h: u32) ?[]u8 {
-    if (w == 0 or h == 0) return null;
-    // The box is noface's own, a cover's or a page's: its pixels fit in memory
-    assert(@as(u64, w) * h <= std.math.maxInt(u32));
-    var sink = scaler.Sink{ .target = .{ .size = .{ .width = w, .height = h } }, .out = alloc };
-    const ready = decoded_into(&sink, source, decoder_memory.allocator()) orelse return null;
-    dither(alloc, ready, w) catch {
-        alloc.free(ready);
-        return null;
-    };
+pub fn prepare_from(alloc: std.mem.Allocator, source: Encoded, size: Size) Error![]u8 {
+    assert(size.width > 0);
+    assert(size.height > 0);
+    const ready = try decoded_into(alloc, source, .{ .size = size }, decoder_memory.allocator());
+    errdefer alloc.free(ready.pixels);
+    try dither(alloc, ready.pixels, size.width);
     // Paired with `blit`, which copies exactly this many
-    assert(ready.len == @as(u64, w) * h);
-    return ready;
+    assert(ready.pixels.len == @as(u64, size.width) * size.height);
+    return ready.pixels;
 }
 
-/// Decodes a picture as its book keeps it as large as fits `w` x `h` in its own shape,
-/// its grays as they are, undithered: a cover kept to be scaled again as it's shown.
-/// The caller owns the pixels.
-pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, w: u32, h: u32) ?Gray {
-    assert(w > 0);
-    assert(h > 0);
-    const box = Size{ .width = w, .height = h };
-    var sink = scaler.Sink{ .target = .{ .fit = box }, .out = alloc };
-    const pixels = decoded_into(&sink, source, decoder_memory.allocator()) orelse return null;
-    const gray = Gray{ .pixels = pixels, .width = sink.size.width, .height = sink.size.height };
-    assert(gray.width <= w);
-    assert(gray.height <= h);
-    assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
+/// Decodes a picture as its book keeps it as large as fits `box` in its own shape, its
+/// grays as they are, undithered: a cover kept to be scaled again as it's shown. The
+/// caller owns the pixels; null when it can't be decoded, which its caller shows as
+/// none either way.
+pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, box: Size) ?Gray {
+    assert(box.width > 0);
+    assert(box.height > 0);
+    const memory_in = decoder_memory.allocator();
+    const gray = decoded_into(alloc, source, .{ .fit = box }, memory_in) catch return null;
+    assert(gray.width <= box.width);
+    assert(gray.height <= box.height);
     return gray;
 }
 
 /// A picture as its book keeps it, at its own size, or at a half, a quarter or an
 /// eighth of it when it's larger than `pixels_max` pixels or than memory holds. The
-/// caller owns the pixels.
+/// caller owns the pixels; null when it can't be decoded, which its callers show as
+/// none either way.
 pub fn decode_gray_from(alloc: std.mem.Allocator, source: Encoded, pixels_max: u64) ?Gray {
     assert(pixels_max > 0);
-    var sink = scaler.Sink{ .target = .{ .divided = 1 }, .out = alloc, .pixels_max = pixels_max };
-    const pixels = decoded_into(&sink, source, decoder_memory.allocator()) orelse return null;
-    const gray = Gray{ .pixels = pixels, .width = sink.size.width, .height = sink.size.height };
+    const memory_in = decoder_memory.allocator();
+    const gray = decoded_into(alloc, source, .{ .own = pixels_max }, memory_in) catch return null;
     // Paired with `zoomed` and its helpers, which index rows by the width
-    assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
-    assert(gray.width > 0);
+    gray.invariants();
+    assert(@as(u64, gray.width) * gray.height <= pixels_max);
     return gray;
 }
 
@@ -227,94 +210,180 @@ pub fn decode_gray(alloc: std.mem.Allocator, encoded: []const u8) ?Gray {
     return decode_gray_from(alloc, .{ .bytes = encoded }, decoded.pixels_max);
 }
 
-/// How much smaller a picture is decoded when it won't fit at its size: by its DCT
-/// for a JPEG, by the sink's box for a PNG.
-const shrinks = [_]u8{ 1, 2, 4, 8 };
+/// The size a picture is decoded to.
+const Target = union(enum) {
+    /// This size, whatever the picture's shape.
+    size: Size,
+    /// As large as fits this box, in the picture's shape.
+    fit: Size,
+    /// Its own size, or a half, a quarter or an eighth of it, each side rounded up, when
+    /// it has more pixels than this or memory won't hold it.
+    own: u64,
 
-/// Decodes a picture into `sink`, in a workspace over `parent` that's emptied after,
-/// and gives the sink's result, or null for data that isn't a picture noface reads. A
-/// picture whose decoding needs more than `workspace.bytes_max`, or whose result more
-/// than `sink.out` has, is decoded smaller where that helps: a JPEG always, a PNG when
-/// the sink keeps the picture's own size. A JPEG made half its size or less either way
-/// is decoded smaller to begin with (`jpeg_shrink`). The grays only differ from a whole
-/// decode's scaled then, by little: a picture that fits, made larger than half, comes
-/// out exactly as before.
-fn decoded_into(sink: *scaler.Sink, source: Encoded, parent: std.mem.Allocator) ?[]u8 {
-    assert(sink.mode == .waiting);
+    /// The picture's size at `scale`, for a picture `whole` at its own.
+    fn size_at(target: Target, whole: Size, scale: Scale) Size {
+        assert(whole.width > 0);
+        assert(whole.height > 0);
+        return switch (target) {
+            .size => |size| size,
+            .fit => |box| fitted(whole, box),
+            .own => .{
+                .width = @intCast(scaler.divide_up(whole.width, scale.divisor())),
+                .height = @intCast(scaler.divide_up(whole.height, scale.divisor())),
+            },
+        };
+    }
+
+    /// The most pixels the result may have: a larger one is out of memory.
+    fn pixels_max(target: Target) u64 {
+        return switch (target) {
+            .size, .fit => decoded.pixels_max,
+            .own => |most| @min(most, decoded.pixels_max),
+        };
+    }
+
+    /// The smallest scale a format decoding as small as `least` decodes a picture `whole`
+    /// at, for this target: at its own size for its own size, else the smallest that
+    /// still leaves it no smaller than it's wanted, either way. A fraction of the work
+    /// of decoding it whole and scaling that down; the grays only differ from that by
+    /// little, and a picture made larger than half comes out exactly as before.
+    fn scale_first(target: Target, whole: Size, least: Scale) Scale {
+        assert(whole.width > 0);
+        assert(whole.height > 0);
+        switch (target) {
+            .own => return .whole,
+            .size, .fit => {},
+        }
+        const wanted = target.size_at(whole, .whole);
+        var first: Scale = .whole;
+        for (@backingInt(Scale.half)..@as(u8, @backingInt(least)) + 1) |index| {
+            const scale: Scale = @fromBackingInt(@intCast(index));
+            if (scaler.divide_up(whole.width, scale.divisor()) < wanted.width) break;
+            if (scaler.divide_up(whole.height, scale.divisor()) < wanted.height) break;
+            first = scale;
+        }
+        return first;
+    }
+};
+
+pub const Scale = decoded.Scale;
+
+/// The picture formats noface decodes, each the same few things: how it's known, its
+/// size from its header alone, the smallest scale it decodes at itself, and its decoder,
+/// which hands its rows to a sink at a scale. The generic decoding below asks nothing
+/// else of a format.
+const Jpeg = struct {
+    const sniff = jpeg_decoder.is_jpeg;
+    const header_size = jpeg_decoder.frame_size;
+    /// Straight from each block's coarsest coefficients.
+    const least: Scale = .eighth;
+    const decode = jpeg_decoder.decode_rows;
+};
+
+const Png = struct {
+    const sniff = png_decoder.is_png;
+    const header_size = png_decoder.header_size;
+    /// Always whole: a sink keeping a smaller size scales it as its rows come.
+    const least: Scale = .whole;
+
+    fn decode(
+        work: std.mem.Allocator,
+        data: []const u8,
+        sink: *scaler.Sink,
+        scale: Scale,
+    ) png_decoder.Error!void {
+        assert(scale == least);
+        assert(sink.mode == .waiting);
+        return png_decoder.decode_rows(work, data, sink);
+    }
+};
+
+const formats = .{ Jpeg, Png };
+
+/// Decodes a picture as `target` asks, the result in `out`, its working memory in a
+/// workspace over `parent` that's emptied after. The caller owns the pixels.
+fn decoded_into(
+    out: std.mem.Allocator,
+    source: Encoded,
+    target: Target,
+    parent: std.mem.Allocator,
+) Error!Gray {
     var work = workspace.Workspace.init(parent, workspace.bytes_max);
     defer work.reset();
     var encoded = source.bytes;
-    if (source.inflate_to) |size| {
-        encoded = inflated(work.allocator(), source.bytes, size) orelse return null;
+    if (source.inflate_to) |size| encoded = try inflated(work.allocator(), source.bytes, size);
+    inline for (formats) |Format| {
+        if (Format.sniff(encoded)) return decoded_as(Format, out, encoded, target, &work);
     }
-    const is_png = png_decoder.is_png(encoded);
-    if (!is_png and !jpeg_decoder.is_jpeg(encoded)) return null;
-    const shrink_least = if (is_png) 1 else jpeg_shrink(sink, encoded);
-    const target = sink.target;
+    return error.Undecodable;
+}
+
+/// What one try at decoding a picture makes: a size, from the decoding at a scale.
+const Attempt = struct { size: Size, scale: Scale };
+
+/// Decodes a picture of `Format` as `target` asks, at the first scale it needs
+/// (`Target.scale_first`), or smaller when that needs more than the workspace has or its
+/// result more than `out` has, as far as a smaller try makes a difference: a smaller
+/// decoding or a smaller result.
+fn decoded_as(
+    comptime Format: type,
+    out: std.mem.Allocator,
+    encoded: []const u8,
+    target: Target,
+    work: *workspace.Workspace,
+) Error!Gray {
+    assert(Format.sniff(encoded));
+    const whole = Format.header_size(encoded) orelse return error.Undecodable;
+    const first = target.scale_first(whole, Format.least);
     const kept = work.mark();
-    for (shrinks) |shrink| {
-        if (shrink < shrink_least) continue;
+    var tried: ?Attempt = null;
+    for (@backingInt(first)..std.enums.values(Scale).len) |index| {
+        const scale: Scale = @fromBackingInt(@intCast(index));
+        const attempt = Attempt{
+            .size = target.size_at(whole, scale),
+            .scale = @fromBackingInt(@min(@backingInt(scale), @backingInt(Format.least))),
+        };
+        if (tried) |before| {
+            if (std.meta.eql(before, attempt)) break; // Nothing smaller would differ
+        }
+        tried = attempt;
+        if (@as(u64, attempt.size.width) * attempt.size.height > target.pixels_max()) continue;
         work.rewind(kept);
-        if (is_png and shrink > 1 and target != .divided) return null; // No smaller help
-        if (is_png and target == .divided) sink.target = .{ .divided = target.divided * shrink };
-        const decoding = if (is_png)
-            png_decoder.decode_rows(work.allocator(), encoded, sink)
-        else
-            jpeg_decoder.decode_rows(&work, encoded, sink, shrink);
-        decoding catch |err| {
+        var sink = scaler.Sink{ .size = attempt.size, .out = out };
+        Format.decode(work.allocator(), encoded, &sink, attempt.scale) catch |err| {
             // Each decoder gives the sink back as it was, on an error
             assert(sink.mode == .waiting);
-            // A picture that can't be decoded is shown as none: nothing worse
-            if (err != error.OutOfMemory) return null;
-            continue;
+            if (err == error.OutOfMemory) continue;
+            return error.Undecodable;
         };
-        if (shrink > shrink_least) log_shrunk(sink, shrink);
-        return sink.finish();
+        if (scale != first) log_shrunk(scale, whole);
+        const size = attempt.size;
+        const gray = Gray{ .pixels = sink.finish(), .width = size.width, .height = size.height };
+        gray.invariants();
+        return gray;
     }
-    assert(sink.mode == .waiting);
-    return null;
+    return error.OutOfMemory;
 }
 
-/// The most a JPEG can be shrunk by its DCT and still leave no smaller than `sink`
-/// makes it, either way: a fraction of the work of decoding it whole and scaling that
-/// down. A sink fitting the picture into a box is given the size the whole picture
-/// fits at, which a smaller one's rounding could make a pixel less. A sink keeping the
-/// picture's own size, divided, has it decoded whole, unless memory says otherwise.
-fn jpeg_shrink(sink: *scaler.Sink, encoded: []const u8) u8 {
-    assert(sink.mode == .waiting);
-    assert(shrinks[0] == 1);
-    if (sink.target == .divided) return 1;
-    const whole = jpeg_decoder.frame_size(encoded) orelse return 1;
-    const wanted = scaler.Sink.size_for(sink.target, whole);
-    if (sink.target == .fit) sink.target = .{ .size = wanted };
-    var most: u8 = 1;
-    for (shrinks) |shrink| {
-        if (scaler.divide_up(whole.width, shrink) < wanted.width) break;
-        if (scaler.divide_up(whole.height, shrink) < wanted.height) break;
-        most = shrink;
-    }
-    return most;
-}
-
-fn log_shrunk(sink: *const scaler.Sink, shrink: u8) void {
-    assert(shrink > 1);
-    assert(sink.source.width > 0);
+fn log_shrunk(scale: Scale, whole: Size) void {
+    assert(scale != .whole);
+    assert(whole.width > 0);
     if (builtin.is_test) return;
     std.debug.print("picture decoded at 1/{d} for want of memory: {d}x{d} from it\n", .{
-        shrink,
-        sink.source.width,
-        sink.source.height,
+        scale.divisor(),
+        whole.width,
+        whole.height,
     });
 }
 
-/// A deflated picture's `bytes`, inflated into `alloc`, or null for data that doesn't
+/// A deflated picture's `bytes`, inflated into `alloc`: undecodable when they don't
 /// inflate to exactly `size`, the size the book gave.
-fn inflated(alloc: std.mem.Allocator, bytes: []const u8, size: u32) ?[]u8 {
+fn inflated(alloc: std.mem.Allocator, bytes: []const u8, size: u32) Error![]u8 {
     assert(bytes.len <= std.math.maxInt(u32));
-    const out = alloc.alloc(u8, size) catch return null;
+    const out = try alloc.alloc(u8, size);
     inflate.exact(bytes, out) catch {
         alloc.free(out);
-        return null;
+        return error.Undecodable;
     };
     assert(out.len == size);
     return out;
@@ -349,25 +418,28 @@ pub fn blit(page: Page, ready: []const u8, x: u32, y: u32, w: u32, h: u32) void 
     page.copy_image(x, y, ready, w, h);
 }
 
-/// Returns a grayscale cover at the given size, or null if it can't be read.
-pub fn load(alloc: std.mem.Allocator, path: [*:0]const u8, dw: u32, dh: u32) ?[]u8 {
-    assert(dw > 0);
-    assert(dh > 0);
+/// Returns a grayscale cover at `width` x `height`, or null if it can't be read or
+/// decoded: its callers set the title in type either way.
+pub fn load(alloc: std.mem.Allocator, path: [*:0]const u8, width: u32, height: u32) ?[]u8 {
+    assert(width > 0);
+    assert(height > 0);
     const data = file.map(path) catch return null;
     defer file.unmap(data);
-    var sink = scaler.Sink{ .target = .{ .size = .{ .width = dw, .height = dh } }, .out = alloc };
-    return decoded_into(&sink, .{ .bytes = data }, decoder_memory.allocator());
+    const target = Target{ .size = .{ .width = width, .height = height } };
+    const memory_in = decoder_memory.allocator();
+    const gray = decoded_into(alloc, .{ .bytes = data }, target, memory_in) catch return null;
+    return gray.pixels;
 }
 
-/// Decodes the picture at `path` scaled into `out`, `dw` x `dh`, as `load` does but into
-/// memory the caller keeps: its rows are scaled as they come, straight into `out`.
-/// False when it isn't a picture or can't be read.
-pub fn load_into(out: []u8, path: [*:0]const u8, dw: u32, dh: u32) bool {
-    assert(dw > 0);
-    assert(out.len == @as(u64, dw) * dh);
+/// Decodes the picture at `path` scaled into `out`, `width` x `height`, as `load` does
+/// but into memory the caller keeps: its rows are scaled as they come, straight into
+/// `out`. False when it isn't a picture or can't be read.
+pub fn load_into(out: []u8, path: [*:0]const u8, width: u32, height: u32) bool {
+    assert(width > 0);
+    assert(out.len == @as(u64, width) * height);
     // The scaled picture is all the sink keeps, and it's exactly `out`'s size
     var into = std.heap.FixedBufferAllocator.init(out);
-    const ready = load(into.allocator(), path, dw, dh) orelse return false;
+    const ready = load(into.allocator(), path, width, height) orelse return false;
     assert(ready.ptr == out.ptr);
     return true;
 }
@@ -376,57 +448,65 @@ pub fn load_into(out: []u8, path: [*:0]const u8, dw: u32, dh: u32) bool {
 pub const Gray = decoded.Gray;
 
 /// A view into a picture for zooming: `zoom` screen pixels per picture pixel, with
-/// picture point (`cx`, `cy`) at the middle of a `dw` x `dh` box, white past the
-/// picture's edge. `smooth` blends the four nearest picture pixels when blowing a
-/// picture up, so it isn't blocks, and averages all it covers when shrinking, so
-/// thin lines aren't skipped; without it, each screen pixel takes the nearest one,
-/// quick enough to follow a finger.
-pub fn zoomed(
-    src: Gray,
-    cx: f32,
-    cy: f32,
+/// picture point (`centre_x`, `centre_y`) at the middle of a box `size` at the page's
+/// top left, white past the picture's edge. `smooth` blends the four nearest picture
+/// pixels when blowing a picture up, so it isn't blocks, and averages all it covers
+/// when shrinking, so thin lines aren't skipped; without it, each screen pixel takes
+/// the nearest one, quick enough to follow a finger.
+pub const View = struct {
+    centre_x: f32,
+    centre_y: f32,
     zoom: f32,
-    page: Page,
-    dw: u32,
-    dh: u32,
+    size: Size,
     smooth: bool,
-) void {
-    assert(zoom > 0);
+};
+
+pub fn zoomed(picture: Gray, page: Page, view: View) void {
+    assert(view.zoom > 0);
     // Checked once, not per pixel, before any way of drawing it: the view's rows lie
     // in the page, and its columns fit the tables
     assert(page.holds_rows());
-    assert(dh <= page.height);
-    assert(dw <= page.width);
-    assert(dw <= view_width_max);
-    assert(src.pixels.len >= src.width * src.height);
-    if (smooth and zoom > 1) return blended(src, cx, cy, zoom, page, dw, dh);
-    if (smooth and zoom < 1) return averaged(src, cx, cy, zoom, page, dw, dh);
-    const half_w: f32 = @as(f32, @floatFromInt(dw)) / 2;
-    const half_h: f32 = @as(f32, @floatFromInt(dh)) / 2;
-    const sw: f32 = @floatFromInt(src.width);
-    const sh: f32 = @floatFromInt(src.height);
+    assert(view.size.height <= page.height);
+    assert(view.size.width <= page.width);
+    assert(view.size.width <= view_width_max);
+    picture.invariants();
+    if (view.smooth and view.zoom > 1) return blended(picture, page, view);
+    if (view.smooth and view.zoom < 1) return averaged(picture, page, view);
+    const cx = view.centre_x;
+    const cy = view.centre_y;
+    const zoom = view.zoom;
+    const half_w: f32 = @as(f32, @floatFromInt(view.size.width)) / 2;
+    const half_h: f32 = @as(f32, @floatFromInt(view.size.height)) / 2;
+    const sw: f32 = @floatFromInt(picture.width);
+    const sh: f32 = @floatFromInt(picture.height);
     // The picture column for each screen column, worked out once
     var columns: [view_width_max]i32 = undefined;
-    const cols = dw;
+    const cols = view.size.width;
     for (0..cols) |x| {
         const sx = cx + (@as(f32, @floatFromInt(x)) + 0.5 - half_w) / zoom;
         columns[x] = if (sx < 0 or sx >= sw) -1 else @intFromFloat(sx);
     }
-    for (0..dh) |y| {
+    for (0..view.size.height) |y| {
         const row = page.buf[y * page.stride ..][0..cols];
         const sy = cy + (@as(f32, @floatFromInt(y)) + 0.5 - half_h) / zoom;
         if (sy < 0 or sy >= sh) {
             @memset(row, 0xff);
             continue;
         }
-        const src_row = src.pixels[@as(u32, @intFromFloat(sy)) * src.width ..][0..src.width];
+        const at = @as(u32, @intFromFloat(sy)) * picture.width;
+        const src_row = picture.pixels[at..][0..picture.width];
         for (row, columns[0..cols]) |*d, sx| d.* = if (sx < 0) 0xff else src_row[@intCast(sx)];
     }
 }
 
 /// Shrinking: each screen pixel averages every picture pixel it covers, as the sink's
 /// box filter does, with each column's span worked out once.
-fn averaged(src: Gray, cx: f32, cy: f32, zoom: f32, page: Page, dw: u32, dh: u32) void {
+fn averaged(src: Gray, page: Page, view: View) void {
+    const cx = view.centre_x;
+    const cy = view.centre_y;
+    const zoom = view.zoom;
+    const dw = view.size.width;
+    const dh = view.size.height;
     assert(zoom > 0);
     assert(zoom < 1);
     const Span = scaler.Span; // As the scaler's; equal ends here: past the edge
@@ -472,7 +552,12 @@ fn averaged(src: Gray, cx: f32, cy: f32, zoom: f32, page: Page, dw: u32, dh: u32
 
 /// The smooth view: each screen pixel mixes the four picture pixels around it, in
 /// whole numbers (weights out of `weight_whole`), with each column's sums worked out once.
-fn blended(src: Gray, cx: f32, cy: f32, zoom: f32, page: Page, dw: u32, dh: u32) void {
+fn blended(src: Gray, page: Page, view: View) void {
+    const cx = view.centre_x;
+    const cy = view.centre_y;
+    const zoom = view.zoom;
+    const dw = view.size.width;
+    const dh = view.size.height;
     assert(zoom > 1);
     // The last row and column are the edge every mix is clamped to
     assert(src.width > 0);
@@ -609,7 +694,8 @@ test "a picture prepared is the whole picture scaled, then dithered" {
         const source_size = Size{ .width = sw, .height = sh };
         scaler.test_scale(pixels, source_size, expected, .{ .width = w, .height = h });
         try test_dither_two_rows(expected, w);
-        const got = prepare(std.testing.allocator, pixels, sw, sh, w, h).?;
+        const picture = Gray{ .pixels = pixels, .width = sw, .height = sh };
+        const got = try prepare(std.testing.allocator, picture, .{ .width = w, .height = h });
         defer std.testing.allocator.free(got);
         try std.testing.expectEqualSlices(u8, expected, got);
     }
@@ -674,13 +760,25 @@ test "zoomed views sample the nearest pixel, white outside" {
     const src = Gray{ .pixels = &src_px, .width = 2, .height = 2 };
     var buf: [16]u8 = undefined;
     const page = Page{ .buf = &buf, .width = 4, .height = 4, .stride = 4 };
-    zoomed(src, 1, 1, 2, page, 4, 4, false); // Each picture pixel becomes 2 x 2
+    const four = Size{ .width = 4, .height = 4 };
+    const doubled_view = View{
+        .centre_x = 1,
+        .centre_y = 1,
+        .zoom = 2,
+        .size = four,
+        .smooth = false,
+    };
+    zoomed(src, page, doubled_view); // Each picture pixel becomes 2 x 2
     const doubled = [_]u8{ 10, 10, 20, 20, 10, 10, 20, 20, 30, 30, 40, 40, 30, 30, 40, 40 };
     try std.testing.expectEqualSlices(u8, &doubled, &buf);
-    zoomed(src, 1, 1, 1, page, 4, 4, false); // Half the view is past the edge
+    var view = doubled_view;
+    view.zoom = 1;
+    zoomed(src, page, view); // Half the view is past the edge
     try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
     try std.testing.expectEqual(@as(u8, 10), buf[5]);
-    zoomed(src, 1, 1, 2, page, 4, 4, true); // Blended: in between, corners kept
+    view = doubled_view;
+    view.smooth = true;
+    zoomed(src, page, view); // Blended: in between, corners kept
     try std.testing.expectEqual(@as(u8, 10), buf[0]);
     try std.testing.expectEqual(@as(u8, 40), buf[15]);
     try std.testing.expect(buf[1] > 10 and buf[1] < 20);
@@ -693,7 +791,8 @@ test "shrunk views keep thin lines" {
     const src = Gray{ .pixels = &src_px, .width = 8, .height = 8 };
     var buf: [16]u8 = undefined;
     const page = Page{ .buf = &buf, .width = 4, .height = 4, .stride = 4 };
-    zoomed(src, 4, 4, 0.5, page, 4, 4, true);
+    const four = Size{ .width = 4, .height = 4 };
+    zoomed(src, page, .{ .centre_x = 4, .centre_y = 4, .zoom = 0.5, .size = four, .smooth = true });
     // The line is averaged into its column, not skipped
     for (0..4) |y| try std.testing.expect(buf[y * 4 + 1] < 0xc0);
     try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
@@ -769,6 +868,11 @@ test "damaged pictures decode or are turned down, never crash" {
     }
 }
 
+/// The decoders' working memory, as the app gives them theirs, for a test.
+fn test_decoder_memory(alloc: std.mem.Allocator) memory.Budget {
+    return .{ .name = "decoders", .child = alloc, .limit = 64 << 20 };
+}
+
 test "a deflated picture draws as the same picture kept as it is" {
     const alloc = std.testing.allocator;
     const data = test_picture("baseline420.jpg");
@@ -779,18 +883,14 @@ test "a deflated picture draws as the same picture kept as it is" {
     const l: [2]u8 = @bitCast(std.mem.nativeToLittle(u16, length));
     @memcpy(deflated[0..5], &[_]u8{ 1, l[0], l[1], ~l[0], ~l[1] });
     @memcpy(deflated[5..], data);
-    // The decoders' working memory, as the app gives them theirs
-    var decoders = memory.Budget{
-        .name = "decoders",
-        .child = alloc,
-        .limit = 64 << 20,
-    };
+    var decoders = test_decoder_memory(alloc);
     decoder_memory.use(&decoders);
     defer decoder_memory.stop_using(&decoders);
-    const plain = prepare_from(alloc, .{ .bytes = data }, 20, 14).?;
+    const drawn = Size{ .width = 20, .height = 14 };
+    const plain = try prepare_from(alloc, .{ .bytes = data }, drawn);
     defer alloc.free(plain);
     const source = Encoded{ .bytes = deflated, .inflate_to = length };
-    const from = prepare_from(alloc, source, 20, 14).?;
+    const from = try prepare_from(alloc, source, drawn);
     defer alloc.free(from);
     try std.testing.expectEqualSlices(u8, plain, from);
     const gray = decode_gray_from(alloc, source, 41 * 29).?;
@@ -803,14 +903,29 @@ test "a deflated picture draws as the same picture kept as it is" {
     try std.testing.expectEqual(@as(u32, 15), half.height);
     try std.testing.expect(decode_gray_from(alloc, source, 2) == null);
     const short = Encoded{ .bytes = deflated, .inflate_to = length + 1 };
-    try std.testing.expect(prepare_from(alloc, short, 20, 14) == null);
+    try std.testing.expectError(error.Undecodable, prepare_from(alloc, short, drawn));
     // Inflating to more than the book said is as damaged as to fewer: its start isn't
     // kept, though a JPEG without its last byte would still draw
     const long = Encoded{ .bytes = deflated, .inflate_to = length - 1 };
-    try std.testing.expect(prepare_from(alloc, long, 20, 14) == null);
+    try std.testing.expectError(error.Undecodable, prepare_from(alloc, long, drawn));
     const cut = Encoded{ .bytes = data[0 .. data.len - 1] };
-    const drawn = prepare_from(alloc, cut, 20, 14).?;
-    alloc.free(drawn);
+    alloc.free(try prepare_from(alloc, cut, drawn));
+}
+
+test "a picture that won't fit memory is told from one that won't decode" {
+    const alloc = std.testing.allocator;
+    var decoders = test_decoder_memory(alloc);
+    decoder_memory.use(&decoders);
+    defer decoder_memory.stop_using(&decoders);
+    const drawn = Size{ .width = 20, .height = 14 };
+    const data = test_picture("baseline420.jpg");
+    const no_room = std.testing.failing_allocator;
+    const source = Encoded{ .bytes = data };
+    try std.testing.expectError(error.OutOfMemory, prepare_from(no_room, source, drawn));
+    const nothing = Encoded{ .bytes = "not a picture" };
+    try std.testing.expectError(error.Undecodable, prepare_from(alloc, nothing, drawn));
+    const picture = Gray{ .pixels = @constCast(&[_]u8{ 1, 2, 3, 4 }), .width = 2, .height = 2 };
+    try std.testing.expectError(error.OutOfMemory, prepare(no_room, picture, drawn));
 }
 
 test "a JPEG decoded smaller looks like the whole picture scaled down" {
@@ -820,41 +935,38 @@ test "a JPEG decoded smaller looks like the whole picture scaled down" {
         if (comptime std.mem.endsWith(u8, case[0], ".jpg")) {
             const whole = test_decode(alloc, data).?;
             defer alloc.free(whole.pixels);
-            for ([_]u8{ 2, 4, 8 }) |shrink| {
-                var work = workspace.Workspace.init(alloc, workspace.bytes_max);
-                defer work.reset();
-                var sink = scaler.Sink{ .target = .{ .divided = 1 }, .out = alloc };
-                try jpeg_decoder.decode_rows(&work, data, &sink, shrink);
-                const small = sink.finish();
-                defer alloc.free(small);
-                const size = sink.size;
-                try std.testing.expectEqual(scaler.divide_up(case[1], shrink), size.width);
-                try std.testing.expectEqual(scaler.divide_up(case[2], shrink), size.height);
+            for ([_]Scale{ .half, .quarter, .eighth }) |scale| {
+                const small = try test_decode_at(alloc, data, scale, workspace.bytes_max);
+                defer alloc.free(small.pixels);
+                const divisor = scale.divisor();
+                try std.testing.expectEqual(scaler.divide_up(case[1], divisor), small.width);
+                try std.testing.expectEqual(scaler.divide_up(case[2], divisor), small.height);
                 var difference: u64 = 0;
-                for (0..size.height) |y| {
-                    for (0..size.width) |x| {
-                        const wanted = test_block_average(whole, @intCast(x), @intCast(y), shrink);
-                        difference += @abs(@as(i32, small[y * size.width + x]) - wanted);
+                for (0..small.height) |y| {
+                    for (0..small.width) |x| {
+                        const wanted = test_block_average(whole, @intCast(x), @intCast(y), divisor);
+                        const got = small.pixels[y * small.width + x];
+                        difference += @abs(@as(i32, got) - wanted);
                     }
                 }
                 // Within a few grays on average: a progressive picture keeps only its
                 // blocks' coarsest coefficients, colour is upsampled from fewer samples,
                 // and in pictures this small most pixels are near an edge
-                try std.testing.expect(difference <= small.len * 4 * shrink);
+                try std.testing.expect(difference <= small.pixels.len * 4 * divisor);
             }
         }
     }
 }
 
-/// The average of the `shrink` x `shrink` square of a picture's pixels at (x, y) of the
-/// picture shrunk, rounded, as a JPEG decoded smaller averages a block's.
-fn test_block_average(picture: decoded.Gray, x: u32, y: u32, shrink: u8) u8 {
-    assert(shrink > 1);
+/// The average of the `divisor` x `divisor` square of a picture's pixels at (x, y) of
+/// the picture made smaller, rounded, as a JPEG decoded smaller averages a block's.
+fn test_block_average(picture: decoded.Gray, x: u32, y: u32, divisor: u8) u8 {
+    assert(divisor > 1);
     assert(picture.width > 0);
     var sum: u32 = 0;
     var count: u32 = 0;
-    for (y * shrink..@min((y + 1) * shrink, picture.height)) |row| {
-        for (x * shrink..@min((x + 1) * shrink, picture.width)) |column| {
+    for (y * divisor..@min((y + 1) * divisor, picture.height)) |row| {
+        for (x * divisor..@min((x + 1) * divisor, picture.width)) |column| {
             sum += picture.pixels[row * picture.width + column];
             count += 1;
         }
@@ -862,64 +974,102 @@ fn test_block_average(picture: decoded.Gray, x: u32, y: u32, shrink: u8) u8 {
     return @intCast((sum + count / 2) / count);
 }
 
-test "a JPEG made half its size or less is decoded smaller, never below what's drawn" {
-    const data = test_picture("baseline420.jpg"); // 41 x 29
-    const cases = [_]struct { scaler.Target, u8 }{
-        .{ .{ .size = .{ .width = 41, .height = 29 } }, 1 },
-        .{ .{ .size = .{ .width = 22, .height = 15 } }, 1 }, // 21 wide at a half: too few
-        .{ .{ .size = .{ .width = 21, .height = 15 } }, 2 },
-        .{ .{ .size = .{ .width = 11, .height = 4 } }, 4 },
-        .{ .{ .size = .{ .width = 6, .height = 4 } }, 8 },
-        .{ .{ .size = .{ .width = 1, .height = 1 } }, 8 },
-        .{ .{ .size = .{ .width = 80, .height = 1 } }, 1 },
-        .{ .{ .fit = .{ .width = 20, .height = 100 } }, 2 },
-        .{ .{ .divided = 1 }, 1 },
+test "a picture made half its size or less is decoded smaller, never below what's drawn" {
+    const whole = Size{ .width = 41, .height = 29 };
+    const cases = [_]struct { Target, Scale }{
+        .{ .{ .size = .{ .width = 41, .height = 29 } }, .whole },
+        .{ .{ .size = .{ .width = 22, .height = 15 } }, .whole }, // 21 wide at a half: too few
+        .{ .{ .size = .{ .width = 21, .height = 15 } }, .half },
+        .{ .{ .size = .{ .width = 11, .height = 4 } }, .quarter },
+        .{ .{ .size = .{ .width = 6, .height = 4 } }, .eighth },
+        .{ .{ .size = .{ .width = 1, .height = 1 } }, .eighth },
+        .{ .{ .size = .{ .width = 80, .height = 1 } }, .whole },
+        .{ .{ .fit = .{ .width = 20, .height = 100 } }, .half },
+        .{ .{ .own = 10 }, .whole },
     };
     for (cases) |case| {
-        var sink = scaler.Sink{ .target = case[0], .out = std.testing.allocator };
-        try std.testing.expectEqual(case[1], jpeg_shrink(&sink, data));
+        try std.testing.expectEqual(case[1], case[0].scale_first(whole, Jpeg.least));
+        // A PNG is decoded whole, whatever it's drawn at
+        try std.testing.expectEqual(Scale.whole, case[0].scale_first(whole, Png.least));
     }
     // Fitted, it leaves at the size the whole picture fits at, whatever it's decoded at
-    const box = scaler.Target{ .fit = .{ .width = 20, .height = 100 } };
-    var sink = scaler.Sink{ .target = box, .out = std.testing.allocator };
-    _ = jpeg_shrink(&sink, data);
-    const fitted_size = scaler.Target{ .size = .{ .width = 20, .height = 14 } };
-    try std.testing.expectEqual(fitted_size, sink.target);
-    try std.testing.expectEqual(@as(u8, 1), jpeg_shrink(&sink, "not a picture"));
+    const box = Target{ .fit = .{ .width = 20, .height = 100 } };
+    const fitted_size = Size{ .width = 20, .height = 14 };
+    for (std.enums.values(Scale)) |scale| {
+        try std.testing.expectEqual(fitted_size, box.size_at(whole, scale));
+    }
 }
 
 test "a picture too large for the workspace is decoded smaller, not dropped" {
     const alloc = std.testing.allocator;
     const data = test_picture("progressive_restarts.jpg");
     var peaks: [2]u64 = undefined;
-    for (&peaks, [_]u8{ 1, 2 }) |*peak, shrink| {
+    for (&peaks, [_]Scale{ .whole, .half }) |*peak, scale| {
         var work = workspace.Workspace.init(alloc, workspace.bytes_max);
         defer work.reset();
-        var sink = scaler.Sink{ .target = .{ .divided = 1 }, .out = alloc };
-        try jpeg_decoder.decode_rows(&work, data, &sink, shrink);
+        const own = Target{ .own = decoded.pixels_max };
+        const size = own.size_at(.{ .width = 41, .height = 29 }, scale);
+        var sink = scaler.Sink{ .size = size, .out = alloc };
+        try jpeg_decoder.decode_rows(work.allocator(), data, &sink, scale);
         alloc.free(sink.finish());
         peak.* = work.peak;
     }
     try std.testing.expect(peaks[1] < peaks[0]);
     // Room for the picture decoded at half its size, not at its own
-    var work = workspace.Workspace.init(alloc, peaks[1]);
+    const small = try test_decode_at(alloc, data, .whole, peaks[1]);
+    defer alloc.free(small.pixels);
+    try std.testing.expectEqual(@as(u32, 21), small.width);
+}
+
+test "a PNG drawn at a size memory won't hold isn't tried again at the same size" {
+    const alloc = std.testing.allocator;
+    const data = test_picture("rgb16.png"); // 37 x 23
+    // Its own size, and memory for none of it: a smaller result is tried, a PNG's
+    // decoding smaller by the sink alone, down to an eighth
+    try std.testing.expectError(error.OutOfMemory, test_decode_at(alloc, data, .whole, 1));
+    const own = try decoded_into(alloc, .{ .bytes = data }, .{ .own = 37 * 23 - 1 }, alloc);
+    defer alloc.free(own.pixels);
+    try std.testing.expectEqual(@as(u32, 19), own.width);
+    try std.testing.expectEqual(@as(u32, 12), own.height);
+    // Drawn at a size, a smaller try would be the same size from the same decoding
+    const target = Target{ .size = .{ .width = 10, .height = 10 } };
+    var work = workspace.Workspace.init(alloc, 1);
     defer work.reset();
-    var sink = scaler.Sink{ .target = .{ .divided = 1 }, .out = alloc };
-    try std.testing.expectError(error.OutOfMemory, jpeg_decoder.decode_rows(&work, data, &sink, 1));
-    try std.testing.expectEqual(scaler.Sink.Mode.waiting, sink.mode);
-    work.reset();
-    try jpeg_decoder.decode_rows(&work, data, &sink, 2);
-    const small = sink.finish();
-    defer alloc.free(small);
-    try std.testing.expectEqual(@as(u32, 21), sink.size.width);
+    try std.testing.expectError(error.OutOfMemory, decoded_as(Png, alloc, data, target, &work));
+}
+
+/// A picture decoded as `decoded_into` decodes it, at its own size, starting at `scale`
+/// and in a workspace of `bytes_max`, all its memory from `alloc`.
+fn test_decode_at(
+    alloc: std.mem.Allocator,
+    encoded: []const u8,
+    scale: Scale,
+    bytes_max: u64,
+) Error!Gray {
+    var work = workspace.Workspace.init(alloc, bytes_max);
+    defer work.reset();
+    const target = Target{ .own = decoded.pixels_max };
+    inline for (formats) |Format| {
+        if (Format.sniff(encoded)) {
+            const whole = Format.header_size(encoded) orelse return error.Undecodable;
+            if (scale == .whole) return decoded_as(Format, alloc, encoded, target, &work);
+            var sink = scaler.Sink{ .size = target.size_at(whole, scale), .out = alloc };
+            Format.decode(work.allocator(), encoded, &sink, scale) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                return error.Undecodable;
+            };
+            const size = sink.size;
+            return .{ .pixels = sink.finish(), .width = size.width, .height = size.height };
+        }
+    }
+    return error.Undecodable;
 }
 
 /// A picture decoded at its own size, all its memory from `alloc`, for the tests that
 /// compare grays.
 fn test_decode(alloc: std.mem.Allocator, encoded: []const u8) ?Gray {
-    var sink = scaler.Sink{ .target = .{ .divided = 1 }, .out = alloc };
-    const pixels = decoded_into(&sink, .{ .bytes = encoded }, alloc) orelse return null;
-    const picture = Gray{ .pixels = pixels, .width = sink.size.width, .height = sink.size.height };
-    assert(picture.pixels.len == @as(u64, picture.width) * picture.height);
+    const target = Target{ .own = decoded.pixels_max };
+    const picture = decoded_into(alloc, .{ .bytes = encoded }, target, alloc) catch return null;
+    picture.invariants();
     return picture;
 }

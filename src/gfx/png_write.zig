@@ -82,8 +82,9 @@ test "a gray picture written comes back the same through the PNG decoder" {
     const page: Page = .{ .buf = &pixels, .width = 5, .height = 3, .stride = 5 };
     const file = try gray(alloc, page);
     try std.testing.expect(png.is_png(file));
-    var sink: rows.Sink = .{ .target = .{ .divided = 1 }, .out = alloc };
+    const size = png.header_size(file).?;
+    try std.testing.expectEqual(rows.Size{ .width = 5, .height = 3 }, size);
+    var sink: rows.Sink = .{ .size = size, .out = alloc };
     try png.decode_rows(alloc, file, &sink);
-    try std.testing.expectEqual(@as(u32, 5), sink.size.width);
     try std.testing.expectEqualSlices(u8, &pixels, sink.finish());
 }

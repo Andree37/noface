@@ -3,7 +3,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../../text/line.zig").of;
 const page_store = @import("page_store.zig");
-const pdf_view = @import("pdf_view.zig");
 const pdf_place = @import("pdf_place.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const paginate = @import("paginate.zig");
@@ -12,7 +11,8 @@ const Page = @import("../../gfx/page.zig").Page;
 const book_model = @import("../../model/book.zig");
 const stats = @import("../../model/stats.zig");
 const settings_model = @import("../../model/settings.zig");
-const Words = @import("words.zig").Words;
+const pagination = @import("pagination.zig");
+const pace_mod = @import("pace.zig");
 const bookmarks = @import("../../model/bookmarks.zig");
 const icons = @import("../../ui/icons.zig");
 const catalog = @import("../../model/catalog.zig");
@@ -30,7 +30,6 @@ const Zone = @import("../../input/action.zig").Zone;
 const Touch = @import("../../input/action.zig").Touch;
 const back_button = @import("back_button.zig");
 const placed = @import("../placed.zig");
-const reading_clock = @import("reading_clock.zig");
 const book_notes = @import("book_notes.zig");
 const epd = @import("../../epd/screen.zig");
 const touch_zones = @import("../../input/touch.zig");
@@ -59,65 +58,30 @@ pub const Move = back_button.Move;
 /// for each of those the page cache keeps besides it, and the one that finds none left.
 const near_steps_max = display.slots_count;
 
-/// Page breaks laid out or used and not yet saved: the key they're saved under, the
-/// settings' they were laid out with, and the breaks, in the memory they were laid
-/// out in, or null for breaks read from the file, used again (page_store.zig `save`).
-pub const Unsaved = struct {
-    key: u64,
-    pages: ?[]const book_model.Pos,
-};
-
+/// An open book: its text, its pages and where the reader is in them, its pace, and
+/// what's kept with it (its place, highlights and bookmarks, the Back button). Its
+/// pages, and what's derived of them still to save, are `paging`'s; its words, the
+/// reading clock and the speed `pace`'s; this composes them as the reader reads.
 pub const Session = struct {
     app: *app.App,
     paragraphs: []const book_model.Paragraph,
     /// The hyphenation of the book's language, or none: the book's, never the App's.
     hyphenator: ?*const hyphen.Hyphenator,
-    pages: []const book_model.Pos,
+    /// The book's pages, by its kind (pagination.zig).
+    paging: pagination.Pagination,
     current: u32,
-    /// Whether a page read forward teaches the reader's speed: not while running mode
-    /// moves on at its own pace (reader/run.zig).
-    learns_speed: bool = true,
     /// What the reader is at. Settings changes keep to this, not the page edge.
     anchor: book_model.Pos,
     /// Highlights and bookmarks, and where they are kept.
     notes: book_notes.BookNotes = .{},
-    pages_path: [:0]const u8 = "", // Where this book's page breaks are saved
     /// The book's place file, as read when it opened: never saved over if unreadable.
     place: file.Kept,
     /// The place as read when the book opened, then as last saved: each save changes
     /// it, so anything else kept with the place is kept too, and it's never read again.
     saved: state.State,
-    book_print: u64 = 0, // The book's file as formats.zig `print` tells it: the breaks' key
-    /// Page breaks laid out while the book is open and not yet saved, kept until the
-    /// reader stops (`save_pages`), so the write and its fsync never come between taps.
-    unsaved: ?Unsaved = null,
-    // A first open still being laid out: pages count from the reader's place until done
-    progress: ?*paginate.Progressive = null,
     chapters: []const book_model.Chapter = &.{},
-    /// A book laid out by its file (a PDF): its pages drawn by the page renderer, a
-    /// paragraph each, never laid out by noface.
-    fixed: ?*pdf_view.View = null,
-    /// Counted as the book is first opened or read back with its saved pages, for time
-    /// left and the speed.
-    words: Words = .{},
-    /// The book's own reading speed, as saved with its place (book_open.zig
-    /// `read_notes`), and learned as it's read.
-    book_speed: stats.BookSpeed = .{},
-    /// The book's words read already, in this sitting and before, as saved with its
-    /// place: a page reaching into them is being read again, so it teaches no speed.
-    read: stats.ReadSpans = .{},
-    /// Whether the page on screen is being read for the first time from its top: it
-    /// was arrived at, while learning, with none of it read before. Only such a page,
-    /// read through to the next, teaches the speed. Not for one the book opened at
-    /// partway down, nor once running or a new layout moved what's on screen.
-    fresh: bool = false,
-    /// The book's own words a minute this sitting's time left goes by, taken as the
-    /// book opens or the device wakes (`begin_sitting`): pages learned in the sitting
-    /// move the book's speed, not the minutes shown, so they only ever fall while
-    /// reading on. Null while the book is still learning it, which the footer says; the
-    /// speed is taken the moment it's learned.
-    pace: ?u32 = null,
-    clock: reading_clock.Clock = .{},
+    /// Its words, the reading clock and its speed (pace.zig).
+    pace: pace_mod.Pace,
     /// Where the reader was before jumping elsewhere, for the Back button.
     back: back_button.Back = .{},
     turns: u32 = 0, // Pages shown, for the clean refresh (`settings_model.clean_every_pages`)
@@ -127,16 +91,16 @@ pub const Session = struct {
 
     /// How many pages there are so far: a page per break, which a book's paragraphs bound.
     pub fn page_count(s: *const Session) u32 {
-        assert(s.pages.len > 0);
-        assert(s.pages.len <= std.math.maxInt(u32));
-        return @intCast(s.pages.len);
+        assert(s.paging.pages.len > 0);
+        assert(s.paging.pages.len <= std.math.maxInt(u32));
+        return @intCast(s.paging.pages.len);
     }
 
     pub fn layout_pending(s: *const Session) bool {
         // A book has a page from the moment it opens, and the reader is on one
-        assert(s.pages.len > 0);
-        assert(s.current < s.pages.len);
-        return s.progress != null;
+        assert(s.paging.pages.len > 0);
+        assert(s.current < s.paging.pages.len);
+        return s.paging.progress() != null;
     }
 
     /// One step of a layout running in the background, for an idle moment. Once the
@@ -146,52 +110,45 @@ pub const Session = struct {
     /// far, so the one on screen is drawn again at once: whatever is over it (a
     /// highlight's handles, a tap on a link) hit-tests its words.
     pub fn layout_step(s: *Session) !bool {
-        assert(s.current < s.pages.len);
-        const p = s.progress orelse return false;
+        assert(s.current < s.paging.pages.len);
+        const p = s.paging.progress() orelse return false;
+        const flowing = s.paging.flowing();
         try p.step(s.app);
-        s.pages = p.pages();
+        s.paging.pages = p.pages();
         if (!p.done()) return false;
         const whole = try p.joined();
-        s.pages = whole.pages;
+        s.paging.pages = whole.pages;
         s.current += whole.before;
-        s.progress = null;
-        assert(s.current < s.pages.len);
-        const pages_key = page_store.key(s.app, s.book_print, s.book_text());
+        flowing.progress = null;
+        assert(s.current < s.paging.pages.len);
+        const pages_key = page_store.key(s.app, flowing.book_print, s.book_text());
         // Saved as the book falls, without the break forced at the place for this open,
         // once the reader stops; a settings change saved those before it
-        assert(s.unsaved == null);
+        assert(flowing.unsaved == null);
         const saved = try p.unforced(s.app, whole.pages, whole.before);
-        s.unsaved = .{ .key = pages_key, .pages = saved };
+        flowing.unsaved = .{ .key = pages_key, .breaks = .{ .laid_out = saved } };
         std.debug.print(
             "laid out in the background: {d} pages, {d} before the reader's place\n",
-            .{ s.pages.len, whole.before },
+            .{ s.paging.pages.len, whole.before },
         );
         s.app.display.forget_pages(); // Indexes moved, so pages drawn so far are stale
         _ = try s.ensure(s.current, s.current);
         return true;
     }
 
-    /// Saves the page breaks laid out since the book opened or last saved them, if
-    /// any, encoded in `alloc`. Called where the reader stops (locking, closing) and
-    /// before the memory they're in is emptied (a settings change). Lost to a crash
-    /// before that, the book is only laid out again in the background when next opened.
-    pub fn save_pages(s: *Session, alloc: std.mem.Allocator) void {
-        const unsaved = s.unsaved orelse return;
-        if (unsaved.pages) |pages| {
-            assert(pages.len > 0);
-            assert(std.meta.eql(pages[0], book_model.Pos{})); // From the book's start
-        }
+    /// Saves what's derived of the book and not saved yet (pagination.zig `save`),
+    /// encoded in `alloc`: where the reader stops (locking, closing), never between taps.
+    pub fn save_derived(s: *Session, alloc: std.mem.Allocator) void {
+        assert(s.current < s.paging.pages.len);
         // Counted as the book opened, whichever pages are saved
-        assert(s.words.before.len == s.paragraphs.len + 1);
-        const book = page_store.book_key(s.book_print);
-        page_store.save(alloc, s.pages_path, book, unsaved.key, unsaved.pages, s.words);
-        s.unsaved = null;
+        assert(s.pace.words.before.len == s.paragraphs.len + 1);
+        s.paging.save(alloc, s.paragraphs, s.pace.words);
     }
 
     /// Puts the page number on the page on screen once it's known: only the footer
     /// changes, so only it repaints.
     pub fn show_footer(s: *Session) !void {
-        assert(s.current < s.pages.len);
+        assert(s.current < s.paging.pages.len);
         @memcpy(s.app.display.screen.pixels, try s.ensure(s.current, s.current));
         const footer_top = s.app.display.screen.height - footer_height_px;
         assert(footer_top < s.app.display.screen.height);
@@ -200,11 +157,11 @@ pub const Session = struct {
 
     /// Lays out until page `index` exists, or the book ends, for turning on.
     pub fn layout_until(s: *Session, index: u32) !void {
-        assert(s.current < s.pages.len);
+        assert(s.current < s.paging.pages.len);
         // Only turning on waits for pages: the ones before are there
         assert(index > s.current);
-        while (s.progress) |p| {
-            if (index < s.pages.len) return;
+        while (s.paging.progress()) |p| {
+            if (index < s.paging.pages.len) return;
             if (p.forward_done()) return;
             _ = try s.layout_step();
         }
@@ -212,55 +169,34 @@ pub const Session = struct {
 
     /// Finishes a first open's layout now, before anything that needs every page.
     pub fn finish_layout(s: *Session) !void {
-        while (s.progress != null) _ = try s.layout_step();
-        assert(s.progress == null);
-        assert(s.current < s.pages.len);
+        while (s.layout_pending()) _ = try s.layout_step();
+        assert(s.paging.progress() == null);
+        assert(s.current < s.paging.pages.len);
     }
 
-    /// Words from the start of the book to a position.
-    fn words_on_page(s: *const Session, index: u32) u64 {
-        assert(index < s.pages.len);
-        const end = if (s.page_end(index)) |e| s.words.at(s.paragraphs, e) else s.words.total();
-        return end -| s.words.at(s.paragraphs, s.pages[index]);
+    /// The book's text and pages as its pace counts through them.
+    fn paced(s: *const Session) pace_mod.Book {
+        assert(s.paging.pages.len > 0);
+        return .{ .paragraphs = s.paragraphs, .paging = &s.paging };
     }
 
     /// Minutes left in the chapter and in the book from a page, once speed is known.
-    pub fn time_left(s: *const Session, index: u32) struct { chapter: ?u64, book: ?u64 } {
-        assert(index < s.pages.len);
-        const here = s.words.at(s.paragraphs, s.pages[index]);
-        const book_minutes = stats.minutes_left(s.pace, s.words.total() -| here);
-        // Past the last chapter's start, the chapter runs to the book's end
-        const chapter_minutes: ?u64 = if (s.chapters.len == 0)
-            null
-        else
-            stats.minutes_left(s.pace, s.words.chapter_left(s.chapters, here));
-        return .{ .chapter = chapter_minutes, .book = book_minutes };
+    pub fn time_left(s: *const Session, index: u32) pace_mod.TimeLeft {
+        assert(index < s.paging.pages.len);
+        return s.pace.time_left(s.paced(), s.chapters, index);
     }
 
     /// The words from `at` to its chapter's end, for running's minutes left
     /// (reader/run.zig). A book without chapters is one.
     pub fn chapter_words_left(s: *const Session, at: book_model.Pos) u64 {
-        return s.words.chapter_left(s.chapters, s.words.at(s.paragraphs, at));
+        assert(at.para < s.paragraphs.len);
+        return s.pace.words.chapter_left(s.chapters, s.pace.words.at(s.paragraphs, at));
     }
 
     /// The words from `at` to the book's end, saved with the place for the library's
     /// time left.
     pub fn book_words_left(s: *const Session, at: book_model.Pos) u64 {
-        const here = s.words.at(s.paragraphs, at);
-        assert(here <= s.words.total());
-        return s.words.total() - here;
-    }
-
-    /// How far in a place `words_left` words from the end is, by the words before it,
-    /// for when the pages can't say: null for a book without words (pictures only).
-    pub fn words_percent(s: *const Session, words_left: u64) ?u32 {
-        const total = s.words.total();
-        assert(words_left <= total);
-        if (total == 0) return null;
-        const before = total - words_left;
-        const in_percent: u32 = @intCast(before * 100 / total);
-        assert(in_percent <= 100);
-        return in_percent;
+        return s.pace.book_words_left(s.paragraphs, at);
     }
 
     /// The page being left for page `to`: its time goes to the book and the day's
@@ -268,10 +204,10 @@ pub const Session = struct {
     /// book's speed and the reader's, and a page on screen long enough to be read is
     /// read, however it was left.
     fn leave_page(s: *Session, to: u32) void {
-        assert(to < s.pages.len);
-        assert(s.current < s.pages.len);
+        assert(to < s.paging.pages.len);
+        assert(s.current < s.paging.pages.len);
         assert(to != s.current); // Staying on the page isn't leaving it (`set_page`)
-        const left_page = s.clock.leave_page(now_us());
+        const left_page = s.pace.clock.leave_page(now_us());
         const us = left_page.us;
         const counted = left_page.counted_seconds;
         // The day's journal: the time, and the page when it was read on to the next
@@ -279,12 +215,12 @@ pub const Session = struct {
         const journal_seconds: u32 = @intCast(@min(counted, std.math.maxInt(u32)));
         s.app.user.journal.add(s.app.today(), journal_seconds, if (read_on) 1 else 0);
         const left = s.current;
-        const words = s.words_on_page(left);
-        const start = s.words.at(s.paragraphs, s.pages[left]);
+        const words = s.pace.words_on_page(s.paced(), left);
+        const start = s.pace.words.at(s.paragraphs, s.paging.pages[left]);
         // Read through to the next page, from its top, the first time; time on a
         // picture isn't reading speed
         if (to == left + 1) {
-            if (!s.fresh) {
+            if (!s.pace.fresh) {
                 std.debug.print("speed: page {d} not taught, read before\n", .{left + 1});
             } else if (s.page_has_picture(left)) {
                 std.debug.print("speed: page {d} not taught, a picture\n", .{left + 1});
@@ -292,44 +228,32 @@ pub const Session = struct {
                 s.learn(left, words, us);
             }
         }
-        if (words > 0 and stats.seen(us)) s.read.add(start, start + words);
-        s.fresh = s.arrives_fresh(to);
-    }
-
-    /// Whether page `index`, arrived at now, is read for the first time from its top:
-    /// none of it read before, while the reader's speed is being learned. Pages gone
-    /// past by running mode take its pace's time, which says nothing of the reader's
-    /// speed in the hand.
-    fn arrives_fresh(s: *const Session, index: u32) bool {
-        assert(index < s.pages.len);
-        if (!s.learns_speed) return false;
-        const start = s.words.at(s.paragraphs, s.pages[index]);
-        const words = s.words_on_page(index);
-        if (words == 0) return false;
-        return !s.read.overlaps(start, start + words);
+        if (words > 0 and stats.seen(us)) s.pace.read.add(start, start + words);
+        s.pace.fresh = s.pace.arrives_fresh(s.paced(), to);
     }
 
     /// Page `index`, of `words`, read for the first time in `us`, teaches the book's
     /// speed and the reader's. The sitting's pace stays (`pace`), unless this gave the
     /// first speed known: pages drawn ahead then show time left, so they're drawn again.
     fn learn(s: *Session, index: u32, words: u64, us: u64) void {
-        assert(s.learns_speed);
-        assert(index < s.pages.len);
+        assert(s.pace.learns_speed);
+        assert(index < s.paging.pages.len);
         const speed = &s.app.user.speed;
-        const book_wpm_was = s.book_speed.wpm();
-        const book_pages_was = s.book_speed.pages;
-        s.book_speed.record(words, us);
+        const book_wpm_was = s.pace.book_speed.wpm();
+        const book_pages_was = s.pace.book_speed.pages;
+        s.pace.book_speed.record(words, us);
         speed.record(words, us);
         // Said, so the on-device tests can follow it (tools/e2e/speed.e2e)
-        const taught = s.book_speed.pages != book_pages_was;
+        const taught = s.pace.book_speed.pages != book_pages_was;
         const said = if (taught) "taught" else "not taught, doesn't look like reading";
         std.debug.print("speed: page {d} {s}\n", .{ index + 1, said });
         if (book_wpm_was == null) {
-            if (s.book_speed.wpm()) |w| std.debug.print("speed: book learned, {d} wpm\n", .{w});
+            const learned = s.pace.book_speed.wpm();
+            if (learned) |w| std.debug.print("speed: book learned, {d} wpm\n", .{w});
         }
-        if (s.pace == null) s.begin_sitting();
+        if (s.pace.wpm == null) s.begin_sitting();
         // Said, so the scenarios can tell the minutes shown only fall (scenarios/reading.zig)
-        assert(index + 1 < s.pages.len); // Learned on reading on to the next page
+        assert(index + 1 < s.paging.pages.len); // Learned on reading on to the next page
         if (s.time_left(index + 1).book) |m| std.debug.print("speed: {d} min left\n", .{m});
     }
 
@@ -337,30 +261,29 @@ pub const Session = struct {
     /// the book's own speed as learned now. Pages drawn ahead are drawn again when that
     /// changes the minutes they'd show.
     pub fn begin_sitting(s: *Session) void {
-        const was = s.pace;
-        s.pace = s.book_speed.wpm();
-        if (s.pace) |p| assert(p > 0);
-        if (!std.meta.eql(was, s.pace)) s.app.display.forget_pages();
+        assert(s.current < s.paging.pages.len);
+        if (s.pace.begin_sitting()) s.app.display.forget_pages();
     }
 
     /// The book opened at `index`, from its top when `at_top`: whether it's read for
     /// the first time there. Pages before it were read before only if saved so.
     pub fn opened_at(s: *Session, index: u32, at_top: bool) void {
         assert(index == s.current);
-        s.fresh = at_top and s.arrives_fresh(index);
+        s.pace.fresh = at_top and s.pace.arrives_fresh(s.paced(), index);
     }
 
     /// Running took over from the reader, or a new layout changed what's on screen:
     /// the page now shown isn't read from its top, so it teaches no speed.
     pub fn not_fresh(s: *Session) void {
-        s.fresh = false;
-        assert(!s.fresh);
+        s.pace.fresh = false;
+        assert(!s.pace.fresh);
     }
 
     fn page_has_picture(s: *const Session, index: u32) bool {
-        assert(index < s.pages.len);
-        const first = s.pages[index].para;
-        const last = last_para_on(s.pages[index], s.page_end(index), @intCast(s.paragraphs.len));
+        assert(index < s.paging.pages.len);
+        const first = s.paging.pages[index].para;
+        const end = s.paging.page_end(index);
+        const last = last_para_on(s.paging.pages[index], end, @intCast(s.paragraphs.len));
         assert(first <= last);
         for (s.paragraphs[first .. last + 1]) |p| {
             if (p.image != null) return true;
@@ -370,20 +293,20 @@ pub const Session = struct {
 
     /// Reading time so far, with the page in front of the reader.
     pub fn seconds_read_total(s: *Session) u64 {
-        assert(s.current < s.pages.len);
-        return s.clock.seconds_total(now_us());
+        assert(s.current < s.paging.pages.len);
+        return s.pace.clock.seconds_total(now_us());
     }
 
     /// Stops the reading clock while something covers the page, or the device sleeps.
     pub fn pause_clock(s: *Session) void {
-        assert(s.current < s.pages.len);
-        s.clock.stop(now_us());
+        assert(s.current < s.paging.pages.len);
+        s.pace.clock.stop(now_us());
     }
 
     /// Starts the clock again when the page is back in front of the reader.
     pub fn resume_clock(s: *Session) void {
-        assert(s.current < s.pages.len);
-        s.clock.start(now_us());
+        assert(s.current < s.paging.pages.len);
+        s.pace.clock.start(now_us());
     }
 
     /// The book marked finished, or not (`state.mark`), saved with its place: kept only
@@ -405,26 +328,23 @@ pub const Session = struct {
     /// How far into the book the reader's page is, in percent, or null while a first
     /// open is still laid out and the page count isn't known.
     pub fn percent(s: *const Session) ?u32 {
-        assert(s.current < s.pages.len);
-        if (s.progress != null) return null;
-        const through: u32 = @intCast((@as(u64, s.current) + 1) * 100 / s.pages.len);
+        assert(s.current < s.paging.pages.len);
+        if (s.layout_pending()) return null;
+        const through: u32 = @intCast((@as(u64, s.current) + 1) * 100 / s.paging.pages.len);
         assert(through <= 100);
         return through;
     }
 
     /// Where a page ends: the next page's start, or null on the last page.
     pub fn page_end(s: *const Session, index: u32) ?book_model.Pos {
-        assert(index < s.pages.len);
-        if (index + 1 >= s.pages.len) return null;
-        const end = s.pages[index + 1];
-        assert(s.pages[index].is_before(end));
-        return end;
+        assert(index < s.paging.pages.len);
+        return s.paging.page_end(index);
     }
 
     /// The words of the current page as it was drawn, where each is on the screen:
     /// none while it isn't drawn.
     pub fn page_words(s: *const Session) []const book_model.Word {
-        assert(s.current < s.pages.len);
+        assert(s.current < s.paging.pages.len);
         const slot = s.app.display.slot_for(s.current) orelse return &.{};
         assert(slot.hits.word_count <= slot.hits.words.len);
         return slot.hits.words[0..slot.hits.word_count];
@@ -440,23 +360,25 @@ pub const Session = struct {
         if (s.layout_pending()) try s.layout_until(s.current + 2);
         var forward: u32 = 0;
         // Each turn moves a page: bounded by the pages
-        for (0..s.pages.len) |_| {
-            if (s.current + 1 < s.pages.len and !at.is_before(s.pages[s.current + 1])) {
+        for (0..s.paging.pages.len) |_| {
+            const pages = s.paging.pages;
+            if (s.current + 1 < pages.len and !at.is_before(pages[s.current + 1])) {
                 s.set_page(s.current + 1, .turn);
                 forward += 1;
-            } else if (s.current > 0 and at.is_before(s.pages[s.current])) {
+            } else if (s.current > 0 and at.is_before(s.paging.pages[s.current])) {
                 s.set_page(s.current - 1, .turn);
             } else break;
         }
-        assert(!at.is_before(s.pages[s.current]) or s.current == 0);
+        assert(!at.is_before(s.paging.pages[s.current]) or s.current == 0);
         s.anchor = at;
         return forward;
     }
 
     pub fn is_bookmarked(s: *const Session, index: u32) bool {
-        assert(index < s.pages.len);
-        assert(s.pages.len > 0);
-        return bookmarks.any_on_page(s.notes.bookmarks.items, s.pages[index], s.page_end(index));
+        assert(index < s.paging.pages.len);
+        assert(s.paging.pages.len > 0);
+        const marks = s.notes.bookmarks.items;
+        return bookmarks.any_on_page(marks, s.paging.pages[index], s.page_end(index));
     }
 
     /// Starts showing a full-width band of the screen where the page on screen is put
@@ -472,14 +394,14 @@ pub const Session = struct {
     /// move to the page on screen (running stopped on it, a refresh, Go To's row for
     /// it) is none: its time on screen goes on.
     pub fn set_page(s: *Session, index: u32, move: Move) void {
-        check.thatf(index < s.pages.len, "page {d} of {d}", .{ index, s.pages.len });
-        const settled = s.progress == null;
+        check.thatf(index < s.paging.pages.len, "page {d} of {d}", .{ index, s.paging.pages.len });
+        const settled = !s.layout_pending();
         // Pages are kept drawn with the button on or off: draw them again
-        const back_changed = s.back.note_move(s.pages, s.current, index, move, settled);
+        const back_changed = s.back.note_move(s.paging.pages, s.current, index, move, settled);
         if (back_changed) s.app.display.forget_pages();
         if (index != s.current) s.leave_page(index);
         s.current = index;
-        s.anchor = s.pages[index];
+        s.anchor = s.paging.pages[index];
         assert(s.current == index);
     }
 
@@ -496,7 +418,7 @@ pub const Session = struct {
     }
 
     pub fn reference_at(s: *Session, x: i32, y: i32) ?u32 {
-        assert(s.current < s.pages.len);
+        assert(s.current < s.paging.pages.len);
         const slot = s.app.display.slot_for(s.current) orelse return null;
         assert(slot.page.? == s.current); // Found by its page
         return slot.hits.find(x, y, style.reading.mark_reach);
@@ -504,24 +426,24 @@ pub const Session = struct {
 
     /// Where touches count as the Back button although the thumb filter is on there.
     pub fn back_zone(s: *const Session) ?Zone {
-        assert(s.current < s.pages.len);
+        assert(s.current < s.paging.pages.len);
         return s.back.zone(s.app.display.screen.height);
     }
 
     pub fn on_back(s: *const Session, x: i32, y: i32) bool {
-        assert(s.current < s.pages.len);
+        assert(s.current < s.paging.pages.len);
         return s.back.hit(s.app.display.screen.height, x, y);
     }
 
     /// The page the Back button returns to.
     pub fn back_page(s: *const Session) ?u32 {
-        assert(s.current < s.pages.len);
-        return s.back.page(s.pages);
+        assert(s.current < s.paging.pages.len);
+        return s.back.page(s.paging.pages);
     }
 
     /// "12 min left in chapter" on the left of the footer, the book's on the right.
     fn draw_time_left(s: *const Session, page: Page, index: u32) !void {
-        assert(index < s.pages.len);
+        assert(index < s.paging.pages.len);
         assert(s.app.user.settings.time_left); // Only drawn when asked for
         const a = s.app;
         const left = s.time_left(index);
@@ -547,8 +469,9 @@ pub const Session = struct {
 
     /// Get a rendered page, reusing a cached one when possible.
     pub fn ensure(s: *Session, index: u32, center: u32) ![]const u8 {
-        check.thatf(index < s.pages.len, "page {d} of {d}", .{ index, s.pages.len });
-        check.thatf(center < s.pages.len, "page {d} of {d}", .{ center, s.pages.len });
+        check.thatf(index < s.paging.pages.len, "page {d} of {d}", .{ index, s.paging.pages.len });
+        const count = s.paging.pages.len;
+        check.thatf(center < count, "page {d} of {d}", .{ center, count });
         const a = s.app;
         if (a.display.slot_for(index)) |slot| return slot.buf;
         const slot = a.display.begin_draw(index, center);
@@ -565,20 +488,24 @@ pub const Session = struct {
         layout.marks = s.notes.marks.items;
         layout.hyphenator = s.hyphenator;
         layout.stop = s.page_end(index);
-        if (s.fixed) |v| {
-            const area = pdf_place.Area.of_screen(page.width, a.display.screen.height);
-            const para = s.pages[index].para;
-            try v.draw(a, para, page, area, hits, layout.marks, layout.underline);
-        } else {
-            _ = try text.render_page(a.body, page, s.paragraphs, s.pages[index], &layout, hits);
+        switch (s.paging.kind) {
+            .fixed => |f| {
+                const area = pdf_place.Area.of_screen(page.width, a.display.screen.height);
+                const para = s.paging.pages[index].para;
+                try f.view.draw(a, para, page, area, hits, layout.marks, layout.underline);
+            },
+            .flowing => {
+                const at = s.paging.pages[index];
+                _ = try text.render_page(a.body, page, s.paragraphs, at, &layout, hits);
+            },
         }
 
-        const pages: u32 = @intCast(s.pages.len); // A book's pages fit a u32, as indexes
+        const pages: u32 = @intCast(s.paging.pages.len); // A book's pages fit a u32, as indexes
         const most = std.math.maxInt(u32);
         var label: [std.fmt.count("{d} / {d}", .{ most, most })]u8 = undefined;
         // Left out until the whole book is laid out, rather than a wrong number
         var counter: []const u8 = "";
-        if (s.progress == null) {
+        if (!s.layout_pending()) {
             counter = line_of(&label, "{d} / {d}", .{ index + 1, pages });
         }
         const x = @as(f32, @floatFromInt(a.display.screen.width / 2 - counter_left_of_middle_px));
@@ -587,7 +514,7 @@ pub const Session = struct {
         if (s.is_bookmarked(index)) icons.ribbon(page, a.display.screen.width);
         if (a.user.settings.time_left) try s.draw_time_left(page, index);
         if (s.back.place != null) {
-            try s.back.draw_on(page, a.ui.small, s.pages, s.progress == null);
+            try s.back.draw_on(page, a.ui.small, s.paging.pages, !s.layout_pending());
         }
 
         a.display.end_draw(slot, index);
@@ -674,8 +601,8 @@ pub const Session = struct {
     /// it's turned to, saying why.
     fn draw_near(s: *Session) bool {
         const index = s.current;
-        assert(index < s.pages.len);
-        const after: ?u32 = if (index + 1 < s.pages.len) index + 1 else null;
+        assert(index < s.paging.pages.len);
+        const after: ?u32 = if (index + 1 < s.paging.pages.len) index + 1 else null;
         const before: ?u32 = if (index > 0) index - 1 else null;
         for ([_]?u32{ after, before }) |near| {
             const page = near orelse continue;
@@ -801,7 +728,7 @@ fn middle_of(h: text.Hit) style.Point {
 /// Only on locking and closing, not with every place: each is a write on the user
 /// drive, and a page turn would wait for it.
 pub fn save_learned(s: *const Session) void {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     s.app.user.save_speed();
     s.app.user.save_journal();
 }
@@ -813,14 +740,14 @@ pub fn save_learned(s: *const Session) void {
 /// place was saved: not when it was unreadable as the book opened, nor when the drive
 /// didn't take it.
 pub fn save_progress(progress: *catalog.Progress, s: *Session, percent_read: ?u32) bool {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     assert(s.anchor.para < s.paragraphs.len);
     s.pause_clock(); // The reader's loop starts it again
     const seconds = s.seconds_read_total();
     const pos = s.anchor;
     if (percent_read) |p| assert(p <= 100);
     const words_left = s.book_words_left(pos);
-    const percent = percent_read orelse s.words_percent(words_left) orelse progress.percent;
+    const percent = percent_read orelse s.pace.words_percent(words_left) orelse progress.percent;
     const now = unix_time();
     var saved = s.saved;
     saved.para = book_model.text_index(s.paragraphs, pos.para);
@@ -836,13 +763,7 @@ pub fn save_progress(progress: *catalog.Progress, s: *Session, percent_read: ?u3
     saved.back_turns = s.back.turns_since_jump;
     saved.numbering = state.numbering_now; // The places above are numbered as now
     saved.outside_end = platform.reading_place.end(s.paragraphs);
-    saved.speed_pages = s.book_speed.pages;
-    saved.speed_words = s.book_speed.words;
-    saved.speed_ms = s.book_speed.ms;
-    saved.speed_spread_pages = s.book_speed.spread.pages;
-    saved.speed_spread_sum = s.book_speed.spread.sum;
-    saved.speed_spread_squares = s.book_speed.spread.squares;
-    saved.read_spans = s.read.to_saved();
+    s.pace.write_saved(&saved);
     const place_saved = state.save(&s.place, saved);
     s.saved = saved; // What the next save changes, whether this one landed or not
     // The library shows what's saved: a place unreadable as the book opened isn't, nor
@@ -852,7 +773,7 @@ pub fn save_progress(progress: *catalog.Progress, s: *Session, percent_read: ?u3
     progress.last = now;
     progress.seconds_read = seconds;
     progress.words_left = words_left;
-    progress.wpm = s.book_speed.wpm();
+    progress.wpm = s.pace.book_speed.wpm();
     return true;
 }
 
@@ -888,7 +809,7 @@ const pages_fallback = [_]book_model.Pos{.{}};
 /// again and again takes no more memory. The caller saves the settings once the page
 /// is drawn: a save on the user drive can take a while, and the drawing never waits.
 pub fn relayout(a: *app.App, s: *Session) !void {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     assert(a.regions.pages_budget.region.?.kind == .bump);
     a.apply_settings() catch |err| {
         std.debug.print("settings failed: {s}\n", .{@errorName(err)});
@@ -899,45 +820,55 @@ pub fn relayout(a: *app.App, s: *Session) !void {
         return;
     };
     a.display.forget_pages();
-    // Laid out by its file: no setting of noface's moves its pages
-    if (s.fixed != null) return;
+    switch (s.paging.kind) {
+        // Laid out by its file: no setting of noface's moves its pages, and nothing of
+        // it is in the memory a layout empties
+        .fixed => return,
+        .flowing => try relayout_flowing(a, s),
+    }
+}
+
+/// A book noface lays out laid out again for the settings now, as `relayout` says.
+fn relayout_flowing(a: *app.App, s: *Session) !void {
+    const flowing = s.paging.flowing();
     const t0 = now_us();
-    const pages_key = page_store.key(a, s.book_print, s.book_text());
-    s.progress = null; // A layout still running was for the old settings
-    s.pages = &pages_fallback;
+    const pages_key = page_store.key(a, flowing.book_print, s.book_text());
+    // Breaks laid out for the settings before may be in the pages region: saved first,
+    // while the pages they were laid out as are still the session's
+    s.save_derived(a.regions.pages_budget.allocator());
+    flowing.progress = null; // A layout still running was for the old settings
+    s.paging.pages = &pages_fallback;
     s.current = 0;
     s.not_fresh(); // The page now shown starts where the old one did, partway read
-    // Breaks laid out for the settings before may be in the pages region: saved first
-    s.save_pages(a.regions.pages_budget.allocator());
     a.regions.pages_budget.reset(.keep);
     const alloc = a.regions.pages_budget.allocator();
-    const book = page_store.book_key(s.book_print);
-    const stored = page_store.load(alloc, s.pages_path, book, pages_key, s.paragraphs);
+    const book = page_store.book_key(flowing.book_print);
+    const stored = page_store.load(alloc, flowing.pages_path, book, pages_key, s.paragraphs);
     const saved_pages = if (stored) |saved| saved.pages else null;
     if (saved_pages) |pages| {
-        s.pages = pages; // Its words the same as those counted as the book opened
-        s.current = book_model.page_containing(s.pages, s.anchor.para, s.anchor.byte);
+        s.paging.pages = pages; // Its words the same as those counted as the book opened
+        s.current = book_model.page_containing(s.paging.pages, s.anchor.para, s.anchor.byte);
         // Used now: kept over those used longer ago when the reader next stops
-        if (!stored.?.latest) s.unsaved = .{ .key = pages_key, .pages = null };
+        if (!stored.?.latest) flowing.unsaved = .{ .key = pages_key, .breaks = .reused };
     } else {
         // The reader's page at once, laid out from its first word with the new
         // settings; the rest follows in idle moments, as on a first open
         const p = try alloc.create(paginate.Progressive);
         // The anchor starts the page that was on screen, so a page is laid out from it
         p.* = (try paginate.Progressive.start(a, alloc, s.book_text(), s.anchor)).?;
-        s.progress = p;
-        s.pages = p.pages();
+        flowing.progress = p;
+        s.paging.pages = p.pages();
         s.current = 0;
     }
-    assert(s.pages.len > 0);
-    assert(s.current < s.pages.len);
+    assert(s.paging.pages.len > 0);
+    assert(s.current < s.paging.pages.len);
     std.debug.print("relayout {s} in {d} ms\n", .{
         if (saved_pages != null) "from saved pages" else "first pages",
         (now_us() - t0) / std.time.us_per_ms,
     });
     std.debug.print("relayout: page {d} of {d}, anchor {d}:{d}\n", .{
         s.current + 1,
-        s.pages.len,
+        s.paging.pages.len,
         s.anchor.para,
         s.anchor.byte,
     });

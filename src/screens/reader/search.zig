@@ -39,8 +39,8 @@ pub fn make(
     last: *search.Query,
     alloc: std.mem.Allocator,
 ) Search {
-    assert(s.pages.len > 0);
-    assert(s.current < s.pages.len);
+    assert(s.paging.pages.len > 0);
+    assert(s.current < s.paging.pages.len);
     return .{ .a = a, .s = s, .last = last, .typed = last.*, .alloc = alloc };
 }
 
@@ -110,7 +110,7 @@ pub const Search = struct {
     }
 
     pub fn on_tap(se: *Search, t: screen.Tap) !screen.Step(u32) {
-        assert(se.s.current < se.s.pages.len);
+        assert(se.s.current < se.s.paging.pages.len);
         if (t.y < sheet_top) return .close; // Above the sheet
         if (search_sheet.bar_hit(sheet_top, t.x, t.y)) |h| {
             if (h == .cancel) return .close;
@@ -164,11 +164,11 @@ pub const Search = struct {
         pages: *goto.Pages,
     ) screen.Step(u32) {
         assert(rows.len <= results_max);
-        assert(se.s.pages.len > 0);
+        assert(se.s.paging.pages.len > 0);
         return switch (pages.tap(t.x, t.y, @intCast(rows.len))) {
             .row => |i| row: {
                 assert(i < rows.len);
-                assert(rows[i].page < se.s.pages.len); // A page of the book
+                assert(rows[i].page < se.s.paging.pages.len); // A page of the book
                 break :row .{ .done = rows[i].page };
             },
             .turned => .{ .redraw = .all },
@@ -185,7 +185,7 @@ fn find(alloc: std.mem.Allocator, s: *const sess.Session, query: []const u8) ![]
     const rows = try alloc.alloc(goto.Row, matches.len);
     for (matches, rows) |m, *r| r.* = .{
         .label = search.snippet(s.paragraphs[m.para].text, m.byte, snippet_bytes),
-        .page = book_model.page_containing(s.pages, m.para, m.byte),
+        .page = book_model.page_containing(s.paging.pages, m.para, m.byte),
     };
     return rows;
 }

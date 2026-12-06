@@ -360,6 +360,9 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 ## a PDF opens at its first page, drawn, and its pages turn, the place kept
 -- run
 -- run
+## a PDF's pages read and measured are saved as the device locks, never as its first page shows, which no tap then waits on
+-- run
+-- run
 ## a word held on a PDF's page is looked up, and highlighted by its button
 -- run
 -- run

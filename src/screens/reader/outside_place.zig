@@ -112,7 +112,7 @@ pub const OutsidePlace = struct {
         if (o.under.len == 0) o.under = try alloc.alloc(u8, pixels);
         assert(o.under.len == pixels);
         @memcpy(o.under, a.display.screen.pixels);
-        const percent = s.words_percent(s.book_words_left(offer.at)) orelse 0;
+        const percent = s.pace.words_percent(s.book_words_left(offer.at)) orelse 0;
         const title = line_of(&o.title, "Go to {d}%?", .{percent});
         const device = switch (offer.from) {
             .elsewhere => |*name| name.text(),

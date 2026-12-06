@@ -20,9 +20,9 @@ pub fn make(
     alloc: std.mem.Allocator,
     chapters: []const book_model.Chapter,
 ) !GoTo {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     assert(chapters.len <= std.math.maxInt(u32));
-    const reading = goto.current(chapters, s.pages[s.current].para);
+    const reading = goto.current(chapters, s.paging.pages[s.current].para);
     if (reading) |r| assert(r < chapters.len);
     return .{
         .a = a,
@@ -106,11 +106,11 @@ fn contents_rows(
     s: *const sess.Session,
     chapters: []const book_model.Chapter,
 ) ![]goto.Row {
-    assert(s.pages.len > 0);
+    assert(s.paging.pages.len > 0);
     const out = try alloc.alloc(goto.Row, chapters.len);
     for (chapters, out) |c, *r| {
-        const page = book_model.page_containing(s.pages, c.para, 0);
-        assert(page < s.pages.len);
+        const page = book_model.page_containing(s.paging.pages, c.para, 0);
+        assert(page < s.paging.pages.len);
         r.* = .{ .label = c.title, .page = page, .depth = c.depth };
     }
     return out;
@@ -125,11 +125,11 @@ fn before(_: void, x: Placed, y: Placed) bool {
 
 /// Bookmarks and highlights in reading order, each with the text where it starts.
 fn notes_rows(alloc: std.mem.Allocator, s: *const sess.Session) ![]goto.Row {
-    assert(s.pages.len > 0);
+    assert(s.paging.pages.len > 0);
     var placed: std.ArrayList(Placed) = .empty;
     for (s.notes.bookmarks.items) |b| {
         const words = highlights.excerpt(s.paragraphs[b.para].text[b.byte..], excerpt_bytes);
-        const page = book_model.page_containing(s.pages, b.para, b.byte);
+        const page = book_model.page_containing(s.paging.pages, b.para, b.byte);
         try placed.append(alloc, .{
             .para = b.para,
             .byte = b.byte,
@@ -146,7 +146,7 @@ fn notes_rows(alloc: std.mem.Allocator, s: *const sess.Session) ![]goto.Row {
         const start = @min(span.first_byte, end); // A damaged record can end before it starts
         assert(start <= end);
         const words = highlights.excerpt(para[start..end], excerpt_bytes);
-        const page = book_model.page_containing(s.pages, span.first_para, span.first_byte);
+        const page = book_model.page_containing(s.paging.pages, span.first_para, span.first_byte);
         try placed.append(alloc, .{
             .para = span.first_para,
             .byte = span.first_byte,

@@ -34,9 +34,9 @@ pub fn page_index(typed: []const u8, page_count: u32) ?u32 {
 /// The page number entry, to open over the page (`screen.open`): done with the index
 /// of the page typed.
 pub fn make(a: *app.App, s: *const sess.Session) PageEntry {
-    assert(s.pages.len > 0);
-    assert(s.pages.len <= std.math.maxInt(u32));
-    return .{ .a = a, .page_count = @intCast(s.pages.len) };
+    assert(s.paging.pages.len > 0);
+    assert(s.paging.pages.len <= std.math.maxInt(u32));
+    return .{ .a = a, .page_count = @intCast(s.paging.pages.len) };
 }
 
 /// A page number typed on the keyboard, under the toolbar.

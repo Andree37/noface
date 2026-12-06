@@ -36,11 +36,6 @@ const lock = @import("lock.zig");
 const screen = @import("screen.zig");
 const sess = @import("reader/session.zig");
 const book_open = @import("reader/book_open.zig");
-const pdf_view = @import("reader/pdf_view.zig");
-const fixed_store_mod = @import("reader/fixed_store.zig");
-const page_ink_model = @import("../model/page_ink.zig");
-const crop = @import("../render/crop.zig");
-const pdf_document = @import("../pdf/document.zig");
 const outside_model = @import("../model/place.zig");
 const outside_place = @import("reader/outside_place.zig");
 const note_store = @import("reader/note_store.zig");
@@ -144,7 +139,7 @@ pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []co
     const pixels: u32 = @intCast(a.display.screen.pixels.len);
     r.selecting.clean = try r.book_budget.untouched(u8, pixels);
     try open_book(r, password);
-    assert(r.start < r.s.pages.len);
+    assert(r.start < r.s.paging.pages.len);
 }
 
 /// What opening a book found, and how long parsing it and finding its pages took.
@@ -159,32 +154,11 @@ fn log_open(
     std.debug.print("outside place: {s}{s}\n", .{ @tagName(outside), offered });
     std.debug.print("open {s}: {d} pages, parsed in {d} ms, {s} in {d} ms\n", .{
         entry.title,
-        opened.pages.len,
+        opened.paging.pages.len,
         parse_us / std.time.us_per_ms,
         @tagName(opened.source),
         pages_us / std.time.us_per_ms,
     });
-}
-
-/// A book laid out by its file opened for drawing in the book's memory, its pages'
-/// ink `ink` as their text lays it out and its pages as saved measured, `measured`,
-/// through `document`, the document its pages were found in as it opened (book_open.zig).
-fn open_view(
-    r: *Reader,
-    document: ?pdf_document.Document,
-    ink: []const ?page_ink_model.Shape,
-    measured: []const ?crop.Measured,
-) !*pdf_view.View {
-    assert(r.data.len > 0);
-    assert(measured.len == 0 or measured.len == ink.len);
-    // A book laid out by its file opens with its document (book_open.zig `parse`)
-    const doc = document orelse unreachable;
-    const a = r.a;
-    const view = try r.alloc.create(pdf_view.View);
-    const pages = &a.regions.pages_budget;
-    const info = a.body.info;
-    view.* = try pdf_view.View.open(r.alloc, doc, info, ink, measured, pages);
-    return view;
 }
 
 /// Opens the book in its memory, with `password` if it's locked: parses it, finds its
@@ -197,8 +171,6 @@ fn open_book(r: *Reader, password: []const u8) !void {
     const state_path = try a.state_path(&r.path_buffer, entry.path);
     const parsed = try book_open.parse(a, r.alloc, r.data, password, state_path);
     const book = parsed.book;
-    r.fixed_store = parsed.store;
-    r.page_ink = book.page_ink;
     // Laid out with the book's language's hyphenation, made once for the App and kept
     // for the next book of that language, but the open book's to lay out with
     const book_text: paginate.Text = .{
@@ -214,38 +186,29 @@ fn open_book(r: *Reader, password: []const u8) !void {
     r.progress = null;
     // Asked once, before the place to open at is chosen
     const outside = outside_place.look(entry, book_text.paragraphs);
-    const opened = try book_open.find_pages(a, r.alloc, entry, book_text, .{
+    const opened = try book_open.find_pages(a, r.alloc, entry, book_text, parsed.kind, .{
         .book_print = parsed.print,
         .state_path = state_path,
         .adopted = adopted,
         .progress = &r.progress,
         .outside = outside.answer,
-        .fixed = book.fixed_layout,
     });
     r.outside = .{ .book = outside.book, .offer = opened.offer };
     log_open(entry, outside.answer, &opened, t1 - t0, now_us() - t1);
-    assert(opened.start < opened.pages.len);
+    assert(opened.start < opened.paging.pages.len);
     r.session = .{
         .app = a,
         .paragraphs = book.paragraphs,
         .hyphenator = book_text.hyphenator,
-        .pages = opened.pages,
-        .words = opened.words,
+        .paging = opened.paging,
+        .pace = .{ .words = opened.words, .clock = .{ .seconds_read = opened.seconds_read } },
         .current = opened.start,
-        .anchor = opened.pages[opened.start],
+        .anchor = opened.paging.pages[opened.start],
         .chapters = book.chapters,
-        .clock = .{ .seconds_read = opened.seconds_read },
-        .pages_path = opened.pages_path,
-        .book_print = parsed.print,
         .back = .{ .place = opened.back, .turns_since_jump = opened.back_turns },
         .place = opened.place,
         .saved = opened.saved,
-        .unsaved = opened.unsaved,
     };
-    if (r.progress) |*p| r.session.progress = p;
-    if (book.fixed_layout) {
-        r.session.fixed = try open_view(r, parsed.document, book.page_ink, parsed.measured);
-    }
     r.s = &r.session;
     const own_files: note_store.Files = .{
         .state_path = state_path,
@@ -301,8 +264,8 @@ const Turns = struct {
         const r: *Reader = @ptrCast(@alignCast(context));
         const s = r.s;
         if (page > s.current) try s.layout_until(page + 1);
-        assert(s.pages.len > 0);
-        return @intCast(s.pages.len - 1);
+        assert(s.paging.pages.len > 0);
+        return @intCast(s.paging.pages.len - 1);
     }
 };
 
@@ -321,12 +284,6 @@ pub const Reader = struct {
     alloc: std.mem.Allocator = undefined, // The book's, kept while it's open
     scratch: std.mem.Allocator = undefined, // One action's, emptied after it
     data: []const u8 = &.{}, // The book's file, mapped
-    /// Where what a book laid out by its file was read to hold is saved, and how much
-    /// of it is (reader/fixed_store.zig): null for any other book, or one never saved.
-    fixed_store: ?fixed_store_mod.Store = null,
-    /// A book laid out by its file: its pages' ink as their text lays it out, in the
-    /// book's memory, saved with its text. None for any other book.
-    page_ink: []const ?page_ink_model.Shape = &.{},
     path_buffer: [file.own_path_bytes_max]u8 = undefined,
     progress: ?paginate.Progressive = null, // A first open's layout, laid out in idle moments
     session: sess.Session = undefined,
@@ -395,12 +352,11 @@ pub const Reader = struct {
     }
 
     fn show_first(r: *Reader) !void {
-        assert(r.start < r.s.pages.len);
+        assert(r.start < r.s.paging.pages.len);
         try r.s.show(r.start, .jump, null, true);
         r.place_saved = sess.save_progress(&r.read_so_far, r.s, r.s.percent());
-        // A first open's reading saved once the page is up, so it's never waited for;
-        // pages measured later are saved as the book closes
-        if (r.fixed_store) |store| if (store.measured == null) r.save_fixed();
+        // What's derived of the book (its pages measured, its breaks) is saved where
+        // the reader stops, never as a page shows, so no tap waits on the drive
         // Said as it opens, not only as it closes: read on, the reading isn't kept
         if (!r.place_saved) {
             app.show_notice(r.a, "This book's place can't be saved now.");
@@ -522,7 +478,7 @@ pub const Reader = struct {
         assert(r.view == .toolbar); // Search and Go To open from the toolbar
         switch (ending) {
             .done => |target| {
-                assert(target < r.s.pages.len);
+                assert(target < r.s.paging.pages.len);
                 try r.to_page(target);
             },
             .closed, .interrupted => try r.draw_toolbar(),
@@ -581,7 +537,7 @@ pub const Reader = struct {
     /// An action: what's the same in every view (locking, the clock's tick, leaving)
     /// here, and touches by the view they land on, each in a handler of its own.
     fn on_act(r: *Reader, action: input_mod.Action) !screen.Step(Outcome) {
-        assert(r.s.current < r.s.pages.len);
+        assert(r.s.current < r.s.paging.pages.len);
         assert(r.reading_started);
         if (r.s.layout_pending() and view_rules.needs_all_pages(action, r.view, r.sheet(), r.s)) {
             try r.s.finish_layout();
@@ -607,7 +563,7 @@ pub const Reader = struct {
     /// page alone is up.
     fn ready(r: *Reader) screen.Step(Outcome) {
         r.scratch_budget.reset(.keep);
-        assert(r.s.current < r.s.pages.len);
+        assert(r.s.current < r.s.paging.pages.len);
         r.save_after_jump();
         if (r.reading()) r.s.resume_clock() else r.s.pause_clock();
         return .stay;
@@ -621,7 +577,7 @@ pub const Reader = struct {
         std.debug.print("{s}: {s}\n", .{ what, @errorName(err) });
         // Still open: its file mapped and pages found, until `finish` lets go of them
         assert(r.data.len > 0);
-        assert(r.s.pages.len > 0);
+        assert(r.s.paging.pages.len > 0);
         r.failed = err;
         // Whatever a handler meant to open, it won't now
         r.opening = null;
@@ -643,7 +599,6 @@ pub const Reader = struct {
             };
             r.place_saved = sess.save_progress(&r.read_so_far, r.s, percent);
             sess.save_learned(r.s);
-            r.save_fixed(); // The pages measured since it opened
             // The rest once the library is back (`Leaving`): made now, from the text
             r.leaving = .{
                 .place = if (r.place_saved) r.outside.to_keep(r.s) else null,
@@ -651,23 +606,12 @@ pub const Reader = struct {
                 .sends = r.outside.book != null,
             };
         }
-        // Its pages, before the memory they're in is let go of
-        r.s.save_pages(r.scratch);
+        // What's derived of it still to save (its breaks, a PDF's pages measured), before
+        // the memory it's in is let go of
+        r.s.save_derived(r.scratch);
         r.release();
         assert(r.a.regions.book.empty());
         return .{ .done = outcome };
-    }
-
-    /// Saves what a book laid out by its file was read to hold, its pages' text, ink
-    /// and measures, when the saved file holds less: none yet, or fewer pages measured.
-    fn save_fixed(r: *Reader) void {
-        const store = if (r.fixed_store) |*s| s else return;
-        const view = r.s.fixed orelse return;
-        assert(r.page_ink.len == r.s.paragraphs.len);
-        assert(view.measured.len == r.s.paragraphs.len);
-        const stand_in = view.fonts.stand_in_drawn;
-        const paragraphs = r.s.paragraphs;
-        fixed_store_mod.save(store, r.scratch, paragraphs, r.page_ink, view.measured, stand_in);
     }
 
     /// Lets go of what the book holds: its file, its pictures and its memory.
@@ -695,7 +639,7 @@ pub const Reader = struct {
     /// up one of its pages, from its file, still mapped.
     fn invariants(r: *const Reader) void {
         assert(r.reading_started);
-        assert(r.s.current < r.s.pages.len);
+        assert(r.s.current < r.s.paging.pages.len);
         assert(r.data.len > 0);
     }
 
@@ -712,7 +656,7 @@ pub const Reader = struct {
     /// A jump (Go To, search, a chapter, the slider) is saved at once: turning page by
     /// page saves every few turns, but a jump may cross half the book.
     fn save_after_jump(r: *Reader) void {
-        assert(r.s.current < r.s.pages.len);
+        assert(r.s.current < r.s.paging.pages.len);
         const now: u32 = @intCast(r.s.current);
         const moved = if (now > r.last_place) now - r.last_place else r.last_place - now;
         if (moved > 1 and !r.s.layout_pending()) r.save();
@@ -721,10 +665,10 @@ pub const Reader = struct {
     }
 
     fn save(r: *Reader) void {
-        assert(r.s.current < r.s.pages.len);
+        assert(r.s.current < r.s.paging.pages.len);
         r.place_saved = sess.save_progress(&r.read_so_far, r.s, r.s.percent());
         r.since_save = 0;
-        assert(r.s.clock.stopped()); // Saving stops the reading clock; the loop starts it
+        assert(r.s.pace.clock.stopped()); // Saving stops the reading clock; the loop starts it
     }
 
     fn on_touch(r: *Reader, action: input_mod.Action) !?Outcome {
@@ -777,8 +721,8 @@ pub const Reader = struct {
     /// After the whole book is laid out: the page count, where it shows.
     fn show_page_count(r: *Reader) !void {
         // Called once the layout is done, with the count known
-        assert(r.s.progress == null);
-        assert(r.s.current < r.s.pages.len);
+        assert(!r.s.layout_pending());
+        assert(r.s.current < r.s.paging.pages.len);
         switch (r.view) {
             // Running shows phrases, not the page and its footer
             .page => if (r.run == null) try r.s.show_footer(),
@@ -794,7 +738,7 @@ pub const Reader = struct {
 
     fn draw_toolbar(r: *Reader) !void {
         assert(r.view == .toolbar);
-        assert(r.s.current < r.s.pages.len);
+        assert(r.s.current < r.s.paging.pages.len);
         try controls.draw_toolbar(r.a, r.s, r.toolbar_book(), r.sheet() != null);
     }
 
@@ -802,13 +746,14 @@ pub const Reader = struct {
     fn to_place(r: *Reader, at: book_model.Pos) !void {
         assert(at.para < r.s.paragraphs.len);
         try r.s.finish_layout();
-        const target: u32 = @intCast(book_model.page_containing(r.s.pages, at.para, at.byte));
+        const pages = r.s.paging.pages;
+        const target: u32 = @intCast(book_model.page_containing(pages, at.para, at.byte));
         try r.to_page(target); // Saved as the jump it is, in `ready`
     }
 
     /// Back to the page alone, at `target`, from whatever was over it.
     fn to_page(r: *Reader, target: u32) !void {
-        assert(target < r.s.pages.len);
+        assert(target < r.s.paging.pages.len);
         r.view = .page;
         try r.s.show(target, .jump, null, true);
         assert(r.s.current == target);
@@ -828,7 +773,9 @@ pub const Reader = struct {
         }
         r.save(); // A lock is a natural stop, and anything after it may end noface
         sess.save_learned(r.s);
-        r.s.save_pages(r.scratch); // Before the device may sleep or be switched off
+        // What's derived of the book (breaks, a PDF's pages measured), before the
+        // device may sleep or be switched off
+        r.s.save_derived(r.scratch);
         assert(r.since_save == 0);
         if (r.place_saved) r.outside.keep(r.s);
         // The page's clock is drawn afresh as it's put back, in the same refresh
@@ -1009,7 +956,7 @@ pub const Reader = struct {
 
     fn highlight_at(r: *Reader, x: i32, y: i32) ?[]const u8 {
         assert(r.view == .page);
-        assert(r.s.current < r.s.pages.len);
+        assert(r.s.current < r.s.paging.pages.len);
         const word = selection.word_under(r.s.page_words(), x, y) orelse return null;
         return highlights.at_word(r.s.notes.highlights.items, word);
     }
@@ -1057,7 +1004,7 @@ pub const Reader = struct {
     fn leave_running(r: *Reader) void {
         r.run.?.end(r.a, r.s);
         r.run = null;
-        assert(r.s.learns_speed);
+        assert(r.s.pace.learns_speed);
     }
 
     /// The phrase's timer: the next phrase when it's up, the reader's place following.
@@ -1197,8 +1144,8 @@ pub const Reader = struct {
                 try r.draw_toolbar();
             },
             .chapter_prev, .chapter_next => |direction| {
-                const sections = try r.scratch.alloc(u32, s.pages.len);
-                for (s.pages, sections) |p, *out| out.* = s.paragraphs[p.para].section;
+                const sections = try r.scratch.alloc(u32, s.paging.pages.len);
+                for (s.paging.pages, sections) |p, *out| out.* = s.paragraphs[p.para].section;
                 const forward = direction == .chapter_next;
                 s.set_page(toolbar.chapter_target(sections, s.current, forward), .jump);
                 try r.draw_toolbar();

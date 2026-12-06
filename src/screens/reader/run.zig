@@ -90,10 +90,10 @@ pub const Run = struct {
     /// reader's speed, and the session no longer learning the reader's speed from page
     /// turns, as running isn't reading.
     pub fn begin(a: *app.App, s: *sess.Session, now: u64) Run {
-        assert(s.learns_speed); // Only running stops it
+        assert(s.pace.learns_speed); // Only running stops it
         const user = &a.user;
         if (user.running_pace == null) user.running_pace = running_model.first_pace(user.speed);
-        s.learns_speed = false;
+        s.pace.learns_speed = false;
         s.not_fresh(); // The page on screen is read at running's pace from here
         std.debug.print("running: on, {d:.0} words a minute\n", .{user.running_pace.?});
         assert(user.running_pace != null);
@@ -103,9 +103,9 @@ pub const Run = struct {
     /// Running off: the device free to sleep, the session learning the reader's speed
     /// again, and the pace saved.
     pub fn end(run: *Run, a: *app.App, s: *sess.Session) void {
-        assert(!s.learns_speed); // Stopped as running began
+        assert(!s.pace.learns_speed); // Stopped as running began
         run.release_awake();
-        s.learns_speed = true;
+        s.pace.learns_speed = true;
         std.debug.print("running: off\n", .{});
         a.user.save_speed();
         assert(!run.awake);

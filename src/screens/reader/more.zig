@@ -72,8 +72,8 @@ pub fn begin(
     entry: *const catalog.Entry,
     progress: *catalog.Progress,
 ) !void {
-    assert(s.pages.len > 0);
-    assert(s.current < s.pages.len);
+    assert(s.paging.pages.len > 0);
+    assert(s.current < s.paging.pages.len);
     m.* = .{
         .a = a,
         .s = s,
@@ -169,7 +169,7 @@ pub const More = struct {
                     .done => |index| index,
                     .closed, .interrupted => return .{ .done = .stay },
                 };
-                assert(index < m.s.pages.len);
+                assert(index < m.s.paging.pages.len);
                 return .{ .done = .{ .page = index } };
             },
             .details => {
@@ -214,15 +214,15 @@ pub const More = struct {
     /// A sheet of facts about the book. Any tap closes it.
     fn details(m: *More) void {
         const s = m.s;
-        assert(s.pages.len > 0);
-        assert(s.current < s.pages.len);
+        assert(s.paging.pages.len > 0);
+        assert(s.current < s.paging.pages.len);
         // Opened over the whole book laid out (`needs_all_pages`), so the pages say
         const percent = s.percent().?;
         assert(percent <= 100);
         const progress = line_of(
             &m.progress_buffer,
             "Page {d} of {d}, {d}%",
-            .{ s.current + 1, s.pages.len, percent },
+            .{ s.current + 1, s.paging.pages.len, percent },
         );
         var time_read_buffer: stats.Minutes = undefined;
         var read: []const u8 = "Not read here yet";

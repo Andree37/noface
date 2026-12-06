@@ -19,6 +19,7 @@ const highlight_button = taps.highlight_button;
 const away_from_word = taps.away_from_word;
 const wait = taps.wait;
 const settle = taps.settle;
+const lock_it = taps.lock_it;
 
 /// The test PDF, as the scenarios name its file.
 const pdf_books = [_][]const u8{"pages.pdf"};
@@ -55,6 +56,19 @@ pub const all = [_]Scenario{
                 try expect(turned.saved.para == 2, "two turns didn't reach its third page");
                 const changed = turned.screen_hash != opened.screen_hash;
                 try expect(changed, "the page drawn didn't change");
+            }
+        }.run,
+    },
+    .{
+        .name = "a PDF's pages read and measured are saved as the device locks, never as " ++
+            "its first page shows, which no tap then waits on",
+        .run = struct {
+            fn run() !void {
+                const opened = try play_on(pdf_world, &.{ wait(500), forward, settle });
+                const early = opened.fixed_saved_at_end;
+                try expect(!early, "the PDF's reading was saved while it was read");
+                const locked = try play_on(pdf_world, &.{ wait(500), forward, lock_it, settle });
+                try expect(locked.fixed_saved_at_end, "the PDF's reading wasn't saved at the lock");
             }
         }.run,
     },

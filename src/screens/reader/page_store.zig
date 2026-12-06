@@ -187,25 +187,32 @@ pub fn load(
     return loaded;
 }
 
-/// Saves the breaks under `k` as the set used last, `pages` null when they're saved
-/// already and only now used, with the book's words; the file's other sets stay
-/// behind it, but the one used longest ago when there are `sets_max`. Encoded in
-/// `alloc`. Not saving only costs laying the book out again next time.
+/// Breaks saved as the set used last: laid out now, or already in the file, only now
+/// used again.
+pub const Use = union(enum) { laid_out: []const book_model.Pos, reused };
+
+/// Saves the breaks under `k` as the set used last, as `use` says, with the book's
+/// words; the file's other sets stay behind it, but the one used longest ago when there
+/// are `sets_max`. Encoded in `alloc`. Not saving only costs laying the book out again
+/// next time.
 pub fn save(
     alloc: std.mem.Allocator,
     path: [*:0]const u8,
     book: u64,
     k: u64,
-    pages: ?[]const book_model.Pos,
+    use: Use,
     words: Words,
 ) void {
     assert(std.mem.len(path) > 0);
-    if (pages) |p| {
-        assert(p.len > 0);
-        // Forward as they're saved, as `decode` insists when they're read back
-        for (p[1..], p[0 .. p.len - 1]) |page, previous| assert(previous.is_before(page));
+    switch (use) {
+        .laid_out => |p| {
+            assert(p.len > 0);
+            // Forward as they're saved, as `decode` insists when they're read back
+            for (p[1..], p[0 .. p.len - 1]) |page, previous| assert(previous.is_before(page));
+        },
+        .reused => {},
     }
-    const bytes = encoded_over(alloc, path, book, k, pages, words) orelse return;
+    const bytes = encoded_over(alloc, path, book, k, use, words) orelse return;
     defer alloc.free(bytes);
     _ = file.write_small(path, bytes); // Unwritten, it's laid out again, as above
 }
@@ -218,7 +225,7 @@ fn encoded_over(
     path: [*:0]const u8,
     book: u64,
     k: u64,
-    pages: ?[]const book_model.Pos,
+    use: Use,
     words: Words,
 ) ?[]u8 {
     assert(std.mem.len(path) > 0);
@@ -226,22 +233,25 @@ fn encoded_over(
     const old = file.map(path) catch &.{}; // None there yet, or unreadable: none kept
     defer if (old.len > 0) file.unmap(old);
     const kept = read_sets(old, book) orelse Sets{};
-    const sets = used(&kept, k, pages) orelse return null;
+    const sets = used(&kept, k, use) orelse return null;
     // Copied out of the old file here, before it's unmapped
     return encode(alloc, book, sets.list[0..sets.count], words) catch null;
 }
 
-/// The sets once those under `k` are used: first, `pages` if laid out now, else as
-/// kept; then the others as they were, but the one used longest ago when there's no
-/// room. Null when there's nothing new to save: they're first already, or `pages` is
-/// null and they're gone (the file changed since it was read).
-fn used(kept: *const Sets, k: u64, pages: ?[]const book_model.Pos) ?Sets {
+/// The sets once those under `k` are used as `use` says: first, the breaks laid out
+/// now, or those kept; then the others as they were, but the one used longest ago when
+/// there's no room. Null when there's nothing new to save: those reused are first
+/// already, or gone (the file changed since it was read).
+fn used(kept: *const Sets, k: u64, use: Use) ?Sets {
     assert(kept.count <= sets_max);
     var sets: Sets = .{ .count = 1 };
-    sets.list[0] = if (pages) |p| .{ .key = k, .breaks = .{ .pages = p } } else first: {
-        const at = kept.find(k) orelse return null;
-        if (at == 0) return null;
-        break :first kept.list[at];
+    sets.list[0] = switch (use) {
+        .laid_out => |p| .{ .key = k, .breaks = .{ .pages = p } },
+        .reused => reused: {
+            const at = kept.find(k) orelse return null;
+            if (at == 0) return null;
+            break :reused kept.list[at];
+        },
     };
     for (kept.list[0..kept.count]) |set| {
         if (sets.count == sets_max) break; // The rest were used longer ago
@@ -574,7 +584,7 @@ test "a file keeps the sets used last, and lets go of the one used longest ago" 
     // Laid out with each of more settings than a file keeps, one after another
     for (0..sets_max + 1) |i| {
         const kept = read_sets(bytes, test_book_key) orelse Sets{};
-        const sets = used(&kept, @intCast(i), &pages[i]).?;
+        const sets = used(&kept, @intCast(i), .{ .laid_out = &pages[i] }).?;
         const next = try encode(alloc, test_book_key, sets.list[0..sets.count], test_words);
         alloc.free(bytes);
         bytes = next;
@@ -584,7 +594,7 @@ test "a file keeps the sets used last, and lets go of the one used longest ago" 
     // The second used now: first, its breaks as saved, and nothing new to save for it again
     const kept = read_sets(bytes, test_book_key).?;
     try std.testing.expectEqual(@as(?u32, sets_max - 1), kept.find(1));
-    const sets = used(&kept, 1, null).?;
+    const sets = used(&kept, 1, .reused).?;
     const next = try encode(alloc, test_book_key, sets.list[0..sets.count], test_words);
     alloc.free(bytes);
     bytes = next;
@@ -592,10 +602,10 @@ test "a file keeps the sets used last, and lets go of the one used longest ago" 
     defer test_free(alloc, back);
     try std.testing.expect(back.latest);
     try std.testing.expectEqualSlices(book_model.Pos, &pages[1], back.pages.?);
-    try std.testing.expect(used(&read_sets(bytes, test_book_key).?, 1, null) == null);
+    try std.testing.expect(used(&read_sets(bytes, test_book_key).?, 1, .reused) == null);
     // A new set lets go of the one used longest ago now, not the one just used
     const kept_now = read_sets(bytes, test_book_key).?;
-    const added = used(&kept_now, sets_max + 1, &pages[sets_max + 1]).?;
+    const added = used(&kept_now, sets_max + 1, .{ .laid_out = &pages[sets_max + 1] }).?;
     try std.testing.expectEqual(@as(u32, sets_max), added.count);
     try std.testing.expect(added.find(1) != null);
     try std.testing.expect(added.find(2) == null);

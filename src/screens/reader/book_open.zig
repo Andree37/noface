@@ -17,23 +17,35 @@ const crop = @import("../../render/crop.zig");
 const note_store = @import("note_store.zig");
 const paginate = @import("paginate.zig");
 const sess = @import("session.zig");
+const pagination = @import("pagination.zig");
+const pdf_view = @import("pdf_view.zig");
+const page_ink = @import("../../model/page_ink.zig");
 const Words = @import("words.zig").Words;
 const hl = @import("highlight.zig");
 const outside_model = @import("../../model/place.zig");
 const pdf_document = @import("../../pdf/document.zig");
 
-/// A book's text and contents and its language, as far as its text tells; for a book
-/// laid out by its file, where it's saved (null when it never is), its pages as saved
-/// measured, none when nothing is, and the document its text was just read through,
-/// kept open for drawing its pages (null when its text was read as saved); and its file
-/// as formats.zig `print` tells it apart, what its saved breaks and words are kept under.
+/// A book's text and contents and its language, as far as its text tells; its file as
+/// formats.zig `print` tells it apart, what its saved breaks and words are kept under;
+/// and what only a book of its kind has as it's parsed.
 pub const Parsed = struct {
     book: book_model.Book,
     print: u64,
     lang: ?hyphen.Lang,
-    store: ?fixed_store.Store,
-    measured: []const ?crop.Measured,
-    document: ?pdf_document.Document,
+    kind: Kind,
+
+    pub const Kind = union(enum) { flowing, fixed: Fixed };
+
+    /// A book laid out by its file: where what it was read to hold is saved (null for
+    /// one opened with a password, never saved), its pages as saved measured (none when
+    /// nothing is), the document its pages are drawn through, read just now or opened
+    /// for its saved text, and its pages' ink as their text lays it out.
+    pub const Fixed = struct {
+        store: ?fixed_store.Store,
+        measured: []const ?crop.Measured,
+        document: pdf_document.Document,
+        ink: []const ?page_ink.Shape,
+    };
 };
 
 /// The book's text and contents, from its file, or for a book laid out by its file
@@ -48,43 +60,19 @@ pub fn parse(
 ) !Parsed {
     // By what its bytes say it is, whatever its name, worked out once
     const kind = formats.kind(data) orelse return error.UnknownFormat;
-    const fixed = kind.fixed_layout();
     const book_print = formats.print(data, kind);
-    const screen: fixed_store.Screen = .{
-        .width = a.display.screen.width,
-        .height = a.display.screen.height,
-    };
-    var store = if (fixed)
-        try fixed_store.store_at(alloc, state_path, book_print, screen, a.body.info, password)
+    const saved_at: Saved = .{ .state_path = state_path, .print = book_print };
+    const read = if (kind.fixed_layout())
+        try read_fixed(a, alloc, data, kind, password, saved_at)
     else
-        null;
-    var saved = if (store) |*s| fixed_store.load(s, alloc) else null;
-    // A book laid out by its file is drawn through its document, opened here once
-    var document: ?pdf_document.Document = null;
-    if (saved) |s| {
-        const doc = try pdf_document.Document.open(alloc, data, password);
-        // The saved file's key looks at the file's print, not at how its pages are
-        // found: one listing another count of pages is read again, never drawn from
-        if (doc.pages.len == s.book.paragraphs.len) document = doc else saved = null;
+        try read_flowing(a, alloc, data, kind);
+    const book = read.book;
+    assert(book.fixed_layout == kind.fixed_layout());
+    switch (read.kind) {
+        .flowing => assert(!book.fixed_layout),
+        // As `View.open` asks
+        .fixed => |fixed| assert(fixed.document.pages.len == book.paragraphs.len),
     }
-    const scratch = &a.regions.scratch;
-    // A book laid out by its file read through the document its pages are then drawn with
-    const book = if (saved) |s| s.book else switch (try formats.open(
-        alloc,
-        scratch,
-        data,
-        kind,
-        password,
-    )) {
-        .flowing => |flowing| flowing,
-        .fixed => |opened| fixed_book: {
-            document = opened.doc;
-            break :fixed_book opened.book;
-        },
-    };
-    assert(book.fixed_layout == fixed);
-    if (fixed) assert(document != null) else assert(document == null);
-    if (document) |doc| assert(doc.pages.len == book.paragraphs.len); // As `View.open` asks
     // Positions are u32: a book's paragraphs fit its memory budget, far below that
     assert(book.paragraphs.len <= std.math.maxInt(u32));
     // Both parsers point the contents inside the book, as Go To relies on
@@ -92,26 +80,81 @@ pub fn parse(
     book_model.plain_body(book.paragraphs);
     const lang = hyphen.detect(book.paragraphs);
     std.debug.print("language {s}\n", .{if (lang) |l| @tagName(l) else "unknown"});
-    if (saved != null) std.debug.print("open: pages read as saved\n", .{});
-    const measured = if (saved) |s| s.measured else &.{};
-    return .{
-        .book = book,
-        .print = book_print,
-        .lang = lang,
-        .store = store,
-        .measured = measured,
-        .document = document,
+    return .{ .book = book, .print = book_print, .lang = lang, .kind = read.kind };
+}
+
+/// Where a book's reading is saved: beside its state, under its file's print.
+const Saved = struct { state_path: []const u8, print: u64 };
+
+/// A book as read from its file or as saved, and what only its kind has.
+const Read = struct { book: book_model.Book, kind: Parsed.Kind };
+
+/// A book noface lays out, read from its file.
+fn read_flowing(a: *app.App, alloc: std.mem.Allocator, data: []const u8, kind: formats.Kind) !Read {
+    assert(!kind.fixed_layout());
+    assert(data.len > 0);
+    return switch (try formats.open(alloc, &a.regions.scratch, data, kind, "")) {
+        .flowing => |book| .{ .book = book, .kind = .flowing },
+        .fixed => unreachable, // A kind not laid out by its file opens flowing
     };
 }
 
-/// Where a book's pages came from as it opened.
-pub const PagesSource = enum { @"saved pages", @"first pages", @"laid out" };
+/// A book laid out by its file, with `password` if it's locked: as saved beside its
+/// state when that's of this file and screen, else read from its file, through the
+/// document its pages are then drawn with.
+fn read_fixed(
+    a: *app.App,
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    kind: formats.Kind,
+    password: []const u8,
+    book: Saved,
+) !Read {
+    assert(kind.fixed_layout());
+    const screen: fixed_store.Screen = .{
+        .width = a.display.screen.width,
+        .height = a.display.screen.height,
+    };
+    const info = a.body.info;
+    const state_path = book.state_path;
+    var store = try fixed_store.store_at(alloc, state_path, book.print, screen, info, password);
+    if (store) |*saved_at| {
+        const unread = saved_at.*; // As it is before reading what's saved there
+        if (fixed_store.load(saved_at, alloc)) |saved| {
+            const doc = try pdf_document.Document.open(alloc, data, password);
+            // The saved file's key looks at the file's print, not at how its pages are
+            // found: one listing another count of pages is read again, never drawn from
+            if (doc.pages.len == saved.book.paragraphs.len) {
+                std.debug.print("open: pages read as saved\n", .{});
+                return .{ .book = saved.book, .kind = .{ .fixed = .{
+                    .store = store,
+                    .measured = saved.measured,
+                    .document = doc,
+                    .ink = saved.book.page_ink,
+                } } };
+            }
+            saved_at.* = unread; // Nothing saved for this book after all
+        }
+    }
+    return switch (try formats.open(alloc, &a.regions.scratch, data, kind, password)) {
+        .flowing => unreachable, // A kind laid out by its file opens laid out
+        .fixed => |opened| .{ .book = opened.book, .kind = .{ .fixed = .{
+            .store = store,
+            .measured = &.{},
+            .document = opened.doc,
+            .ink = opened.book.page_ink,
+        } } },
+    };
+}
+
+/// Where a book's pages came from as it opened: a book laid out by its file has its
+/// file's own.
+pub const PagesSource = enum { @"saved pages", @"first pages", @"laid out", @"its own pages" };
 
 /// A book's pages and words as it opens, and the page to open it at.
 pub const Opened = struct {
-    pages: []const book_model.Pos,
+    paging: pagination.Pagination,
     words: Words, // Read back with saved pages, else counted
-    pages_path: [:0]const u8,
     start: u32,
     seconds_read: u64,
     source: PagesSource,
@@ -125,81 +168,42 @@ pub const Opened = struct {
     at_top: bool,
     /// A later place another device read the book to, asked about as it opens.
     offer: ?outside_model.Outside,
-    /// The pages, when laid out whole as it opened: saved once the reader stops.
-    unsaved: ?sess.Unsaved,
 };
 
-/// The pages: saved ones, or a first few laid out from the reader's place (the rest
-/// follow in idle moments), or all of them at once. The words: saved with the pages,
-/// else counted.
+/// The pages, by the book's `kind`: for a book noface lays out, saved ones, or a first
+/// few laid out from the reader's place (the rest follow in idle moments), or all of
+/// them at once; for a book laid out by its file, its file's own. The words: saved
+/// with the pages, else counted.
 pub fn find_pages(
     a: *app.App,
     alloc: std.mem.Allocator,
     entry: *const catalog.Entry,
     book_text: paginate.Text,
-    options: struct {
-        book_print: u64, // The book's file as formats.zig `print` tells it apart
-        state_path: [:0]const u8,
-        adopted: state.Adopted, // Which of 0.2.0's files are settled: the place's or not
-        progress: *?paginate.Progressive,
-        /// What the device keeps of the book's place outside noface.
-        outside: outside_model.Answer,
-        /// Laid out by its file (a PDF): a page a paragraph, never laid out by noface.
-        fixed: bool = false,
-    },
+    kind: Parsed.Kind,
+    options: Options,
 ) !Opened {
     assert(options.progress.* == null);
     const paragraphs = book_text.paragraphs;
     assert(paragraphs.len > 0); // Parsing refuses a book without any
-    var pages_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const pages_name = try page_store.path_for(&pages_buffer, options.state_path);
-    const pages_path = try alloc.dupeSentinel(u8, pages_name, 0);
-    const pages_key = page_store.key(a, options.book_print, book_text);
-    const book = page_store.book_key(options.book_print);
-    const stored = page_store.load(alloc, pages_path, book, pages_key, paragraphs);
-    const stored_pages = if (stored) |s| s.pages else null;
-    const words = if (stored) |s| s.words else try Words.count(alloc, paragraphs);
-    assert(words.before.len == paragraphs.len + 1);
     // The place's file, its path in the book's memory, as long as the book is open; read
     // once, here: whether it can be saved over is decided as the book opens
     const own = state.open_own(try alloc.dupeSentinel(u8, options.state_path, 0), options.adopted);
-    const place = own.kept;
     const saved = renumbered(own.saved, paragraphs);
     const went = outside_place(saved, paragraphs, options.outside);
     // The catalog's percent is a page's width at best: only when the device kept no
     // exact place for the book
     const exact = options.outside == .found;
     const from_device = !exact and state.prefer_outside(saved, entry.device_last);
-    // Without saved breaks, lay out a little from the reader's place and show it at
-    // once; the rest follows in idle moments. Stock's place is a percent of the
-    // pages, so that one needs them all first.
-    if (stored_pages == null and !from_device and !options.fixed) {
-        options.progress.* = try progressive(a, alloc, book_text, went.open_at);
-    }
-    var pages: []const book_model.Pos = &.{};
-    var source: PagesSource = .@"laid out";
-    if (options.fixed) {
-        pages = try fixed_pages(alloc, paragraphs.len);
-    } else if (options.progress.*) |*p| {
-        pages = p.pages();
-        source = .@"first pages";
-    } else if (stored_pages) |saved_pages| {
-        pages = saved_pages;
-        source = .@"saved pages";
-    } else {
-        pages = try paginate.book(a, alloc, book_text);
-    }
-    // Saved pages are never none, and a book with paragraphs lays out a page at least
-    assert(pages.len > 0);
-    const laid_out = source == .@"laid out" and !options.fixed;
-    // Saved breaks used again are kept over those used longer ago, unless they're the
-    // ones used last already
-    const used = source == .@"saved pages" and !stored.?.latest;
-    var unsaved: ?sess.Unsaved = null;
-    if (laid_out) unsaved = .{ .key = pages_key, .pages = pages };
-    if (used) unsaved = .{ .key = pages_key, .pages = null };
+    const found = switch (kind) {
+        .flowing => try flowing_pages(a, alloc, book_text, options, .{
+            .open_at = went.open_at,
+            .from_device = from_device,
+        }),
+        .fixed => |fixed| try fixed_pages(a, alloc, paragraphs, fixed),
+    };
+    const pages = found.paging.pages;
     // A first open is laid out only from the reader's own place, never stock's
-    const from: StartFrom = if (source == .@"first pages")
+    const from: StartFrom = if (found.source == .@"first pages")
         .first_laid_out
     else if (from_device) .device_percent else .saved_place;
     const start = start_page(pages, paragraphs, entry, &went.open_at, from);
@@ -210,19 +214,113 @@ pub fn find_pages(
         if (!from_device and !went.moved) back = place_in(paragraphs, para, saved.back_byte);
     }
     return .{
-        .pages = pages,
-        .words = words,
-        .pages_path = pages_path,
+        .paging = found.paging,
+        .words = found.words,
         .start = start,
         .seconds_read = saved.seconds,
-        .source = source,
+        .source = found.source,
         .back = back,
         .back_turns = saved.back_turns,
-        .place = place,
+        .place = own.kept,
         .saved = saved,
         .at_top = start == 0 or opens_at_top(pages[start], paragraphs, &went.open_at, from),
         .offer = went.offer,
-        .unsaved = unsaved,
+    };
+}
+
+/// What opening a book needs to find its pages and place.
+pub const Options = struct {
+    book_print: u64, // The book's file as formats.zig `print` tells it apart
+    state_path: [:0]const u8,
+    adopted: state.Adopted, // Which of 0.2.0's files are settled: the place's or not
+    /// Where a first open's layout is kept while it runs, the reader's.
+    progress: *?paginate.Progressive,
+    /// What the device keeps of the book's place outside noface.
+    outside: outside_model.Answer,
+};
+
+/// A book's pages as found, its words, and where they came from.
+const Found = struct { paging: pagination.Pagination, words: Words, source: PagesSource };
+
+/// A book noface lays out: its saved pages, a first few laid out from `place.open_at`,
+/// the reader's place, or all of them at once, as `find_pages` says.
+fn flowing_pages(
+    a: *app.App,
+    alloc: std.mem.Allocator,
+    book_text: paginate.Text,
+    options: Options,
+    place: struct { open_at: state.State, from_device: bool },
+) !Found {
+    const paragraphs = book_text.paragraphs;
+    assert(paragraphs.len > 0);
+    var pages_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const pages_name = try page_store.path_for(&pages_buffer, options.state_path);
+    const pages_path = try alloc.dupeSentinel(u8, pages_name, 0);
+    const pages_key = page_store.key(a, options.book_print, book_text);
+    const book = page_store.book_key(options.book_print);
+    const stored = page_store.load(alloc, pages_path, book, pages_key, paragraphs);
+    const stored_pages = if (stored) |s| s.pages else null;
+    const words = if (stored) |s| s.words else try Words.count(alloc, paragraphs);
+    assert(words.before.len == paragraphs.len + 1);
+    // Without saved breaks, lay out a little from the reader's place and show it at
+    // once; the rest follows in idle moments. Stock's place is a percent of the
+    // pages, so that one needs them all first.
+    if (stored_pages == null and !place.from_device) {
+        options.progress.* = try progressive(a, alloc, book_text, place.open_at);
+    }
+    const print = options.book_print;
+    var flowing: pagination.Flowing = .{ .pages_path = pages_path, .book_print = print };
+    var pages: []const book_model.Pos = &.{};
+    var source: PagesSource = .@"laid out";
+    if (options.progress.*) |*p| {
+        pages = p.pages();
+        source = .@"first pages";
+        flowing.progress = p;
+    } else if (stored_pages) |saved_pages| {
+        pages = saved_pages;
+        source = .@"saved pages";
+        // Used again: kept over those used longer ago, unless they're the latest already
+        if (!stored.?.latest) flowing.unsaved = .{ .key = pages_key, .breaks = .reused };
+    } else {
+        pages = try paginate.book(a, alloc, book_text);
+        // Laid out whole as it opened: saved once the reader stops
+        flowing.unsaved = .{ .key = pages_key, .breaks = .{ .laid_out = pages } };
+    }
+    // Saved pages are never none, and a book with paragraphs lays out a page at least
+    assert(pages.len > 0);
+    return .{
+        .paging = .{ .pages = pages, .kind = .{ .flowing = flowing } },
+        .words = words,
+        .source = source,
+    };
+}
+
+/// A book laid out by its file: a page for each paragraph, each its PDF page, drawn
+/// through a view of its document opened in the book's memory; its words counted.
+fn fixed_pages(
+    a: *app.App,
+    alloc: std.mem.Allocator,
+    paragraphs: []const book_model.Paragraph,
+    fixed: Parsed.Fixed,
+) !Found {
+    assert(paragraphs.len > 0); // Parsing refuses a book without any
+    assert(fixed.document.pages.len == paragraphs.len);
+    if (fixed.measured.len > 0) assert(fixed.measured.len == paragraphs.len);
+    const pages = try alloc.alloc(book_model.Pos, paragraphs.len);
+    for (pages, 0..) |*page, i| page.* = .{ .para = @intCast(i), .byte = 0 };
+    const view = try alloc.create(pdf_view.View);
+    const budget = &a.regions.pages_budget;
+    const info = a.body.info;
+    view.* = try pdf_view.View.open(alloc, fixed.document, info, fixed.ink, fixed.measured, budget);
+    const paging: pagination.Pagination = .{ .pages = pages, .kind = .{ .fixed = .{
+        .view = view,
+        .store = fixed.store,
+        .ink = fixed.ink,
+    } } };
+    return .{
+        .paging = paging,
+        .words = try Words.count(alloc, paragraphs),
+        .source = .@"its own pages",
     };
 }
 
@@ -388,12 +486,8 @@ pub fn read_notes(
 ) !void {
     const paragraphs = session.paragraphs;
     assert(paragraphs.len > 0); // Parsing refuses a book without any
-    assert(session.words.before.len == paragraphs.len + 1);
-    const saved = session.saved;
-    session.book_speed = .of(saved.speed_pages, saved.speed_words, saved.speed_ms);
-    const spread = saved.speed_spread_pages;
-    session.book_speed.spread = .of(spread, saved.speed_spread_sum, saved.speed_spread_squares);
-    session.read = .of(saved.read_spans);
+    assert(session.pace.words.before.len == paragraphs.len + 1);
+    session.pace.read_saved(&session.saved);
     try session.notes.load(alloc, entry, files, paragraphs);
     try hl.refresh_marks(a, session, alloc);
 }
@@ -434,13 +528,4 @@ test "noface's own place stays when it's as late, or the device couldn't say" {
     // A file from before places had times only gives way when it holds no place
     const old: state.State = .{ .para = 0, .byte = 4, .opened = 0 };
     try std.testing.expect(!outside_place(old, &paragraphs, .{ .found = same }).moved);
-}
-
-/// A book laid out by its file: a page for each paragraph, each its PDF page.
-fn fixed_pages(alloc: std.mem.Allocator, count: usize) ![]const book_model.Pos { // usize: a length
-    assert(count > 0); // Parsing refuses a book without any
-    const pages = try alloc.alloc(book_model.Pos, count);
-    for (pages, 0..) |*p, i| p.* = .{ .para = @intCast(i), .byte = 0 };
-    assert(pages.len == count);
-    return pages;
 }

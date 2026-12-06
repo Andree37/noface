@@ -39,7 +39,7 @@ pub const Book = struct { title: []const u8, running: bool };
 /// page is shown again or only the bars.
 /// Draws the toolbar over the current page, with the Aa sheet if it's open.
 pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, sheet_open: bool) !void {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     const page = a.display.compose(try s.lend_current());
     // No page count until the pages are known
     const at: ?toolbar.Position =
@@ -55,7 +55,7 @@ pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, sheet_open: bool)
         .at = at,
         .running = book.running,
         .bookmarked = s.is_bookmarked(s.current),
-        .fixed = s.fixed != null,
+        .fixed = s.paging.kind == .fixed,
     };
     const sheet = if (sheet_open) a.aa_kept.tab else null;
     try toolbar.render(offers, fonts, page, shown, &a.quick, sheet, a.user.settings);
@@ -64,7 +64,7 @@ pub fn draw_toolbar(a: *app.App, s: *sess.Session, book: Book, sheet_open: bool)
 }
 
 pub fn close_toolbar(a: *app.App, s: *sess.Session) !void {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
     // The page's clock, as it is now, shown with the top bar's band it sits in: one
     // refresh, where a second for the clock alone blinked it
@@ -161,7 +161,7 @@ fn show_scrub(a: *app.App) !u32 {
 /// Follows a finger along the page scrubber, then jumps there: the screen to open
 /// over the book.
 pub fn drag_scrub(p: *Pending, a: *app.App, s: *sess.Session, first_x: i32) !screen.Frame {
-    assert(s.pages.len > 0);
+    assert(s.paging.pages.len > 0);
     assert(p.* == .none);
     const page_count = s.page_count();
     p.* = .{ .scrub = .{
@@ -258,9 +258,9 @@ pub fn tap_sheet(
     x: i32,
     y: i32,
 ) !SheetTap {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     const grid: aa.Grid = .{ .families = a.families(), .first = a.aa_kept.family_first };
-    switch (aa.hit(offers, a.aa_kept.tab, grid, x, y, s.fixed != null)) {
+    switch (aa.hit(offers, a.aa_kept.tab, grid, x, y, s.paging.kind == .fixed)) {
         .none => return .done,
         .tab => |tab| {
             a.aa_kept.tab = tab;
@@ -340,7 +340,7 @@ fn ask_first(
     guard: aa.Guard,
     index: u32,
 ) !?screen.Frame {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     assert(index < aa.switches.len);
     assert(p.* == .none);
     const ask: *Pending.Ask = switch (guard) {
@@ -396,7 +396,7 @@ pub fn resumed(
             const ms = (now_us() - scrub.began_us) / std.time.us_per_ms;
             std.debug.print("scrub: {d} updates in {d} ms\n", .{ scrub.updates, ms });
             if (lifted) s.set_page(scrub.target, .jump);
-            assert(scrub.target < s.pages.len); // The pages it was dragged over, unchanged
+            assert(scrub.target < s.paging.pages.len); // The pages it was dragged over, unchanged
             try draw_toolbar(a, s, book, sheet_open);
             // What locks or leaves covers the toolbar at once: a clean flash is for nothing
             if (lifted) {

@@ -13,9 +13,9 @@ pub fn toggle(
     s: *sess.Session,
     alloc: std.mem.Allocator,
 ) !void {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     defer a.display.forget_pages(); // The ribbon is drawn into the page
-    const from = s.pages[s.current];
+    const from = s.paging.pages[s.current];
     const to = s.page_end(s.current);
     if (s.is_bookmarked(s.current)) {
         var index: u32 = 0;
@@ -59,8 +59,8 @@ pub fn toggle(
 /// The first place on a page that the book numbers. Pages can open on a heading
 /// or image it doesn't, so look further down the page, but never onto the next one.
 fn first_position(s: *const sess.Session, page_index: u32) ?struct { para: u32, byte: u32 } {
-    assert(page_index < s.pages.len);
-    const from = s.pages[page_index];
+    assert(page_index < s.paging.pages.len);
+    const from = s.paging.pages[page_index];
     const to = s.page_end(page_index);
     var para = from.para;
     while (para < s.paragraphs.len) : (para += 1) {

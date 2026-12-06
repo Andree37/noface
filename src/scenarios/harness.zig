@@ -141,6 +141,9 @@ pub const Outcome = struct {
     shown: [3]?Shown, // As `World.pages_into` asks: the pages buffered at the end
     running_pace: ?f64, // Running's pace, once it has one
     awake_at_end: bool, // The device held awake as the steps ran out, before noface stopped
+    /// What a book laid out by its file was read to hold had been saved as the steps ran
+    /// out, before noface was told to stop and closed the book (reader/fixed_store.zig).
+    fixed_saved_at_end: bool,
     speed_pages: u32, // Pages the reader's speed in the hand has counted
     /// Where the app last placed what moves with the page, by `placed.What`: a note's
     /// mark, a picture, a highlight's Delete bubble.
@@ -622,7 +625,14 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
     defer fake.release();
     defer calls_keep(&fake);
 
-    const devices = try play_on_devices(harness, steps, &fake);
+    // The first book's saved reading, if it's laid out by its file, looked for as the
+    // steps run out
+    var state_buf: [file.own_path_bytes_max]u8 = undefined;
+    const state_path = try state.path_for(&state_buf, dir, book_paths[0]);
+    var fixed_buf: [file.own_path_bytes_max]u8 = undefined;
+    const fixed_name = try state.sibling(&fixed_buf, state_path, .fixed);
+    const fixed_path = try harness.dupeSentinel(u8, fixed_name, 0);
+    const devices = try play_on_devices(harness, steps, &fake, fixed_path);
 
     // Before any font: the decoders allocate through it, in the region the device has,
     // so a picture with no room there has none here
@@ -688,6 +698,7 @@ pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
             .fake = stage.fake,
             .last_screen = stage.devices.last_screen,
             .awake_at_end = stage.devices.keep.awake,
+            .fixed_saved_at_end = stage.devices.keep.watched_existed,
             .ms = run.ms,
             .book_last = run.book_last,
             .dir = stage.dir,
@@ -768,7 +779,9 @@ pub fn play_on_devices(
     alloc: std.mem.Allocator,
     steps: []const Step,
     fake: *const Fake,
+    watched: [:0]const u8,
 ) !Devices {
+    assert(watched.len > 0);
     const screen = try alloc.create(platform.Screen);
     screen.* = try platform.Screen.fake(alloc, width, height);
     const script = try alloc.create(input_mod.Script);
@@ -777,7 +790,7 @@ pub fn play_on_devices(
     const last_screen = try alloc.alloc(u8, width * height);
     @memset(last_screen, 0xff);
     const keep = try alloc.create(Keep);
-    keep.* = .{ .screen = screen, .into = last_screen, .fake = fake };
+    keep.* = .{ .screen = screen, .into = last_screen, .fake = fake, .watched = watched };
     script.at_end = .{ .ctx = keep, .call = Keep.call };
     const input = try alloc.create(platform.Input);
     input.* = platform.Input.scripted(.{
@@ -853,6 +866,9 @@ pub const Keep = struct {
     /// Whether the device was held awake as the steps ran out, before noface was told
     /// to stop, which lets it sleep whatever was before
     awake: bool = false,
+    /// A file looked for as the steps ran out, and whether it was there then.
+    watched: [:0]const u8,
+    watched_existed: bool = false,
 
     fn call(ctx: *anyopaque) void {
         const k: *@This() = @ptrCast(@alignCast(ctx));
@@ -860,6 +876,7 @@ pub const Keep = struct {
         assert(k.into.len == width * height); // The whole of the pretend screen
         @memcpy(k.into, k.screen.pixels[0..k.into.len]);
         k.awake = k.fake.held_awake();
+        k.watched_existed = file.exists(k.watched);
     }
 };
 
@@ -1048,6 +1065,7 @@ pub const Ran = struct {
     fake: *const Fake,
     last_screen: []const u8,
     awake_at_end: bool, // As `Keep` found it when the steps ran out
+    fixed_saved_at_end: bool, // As `Keep` found it when the steps ran out
     ms: u64,
     book_last: u64,
     dir: []const u8, // The scenario's folder
@@ -1241,6 +1259,7 @@ pub fn play_on_outcome(
         .updates = a.display.screen.updates,
         .running_pace = a.user.running_pace,
         .awake_at_end = ran.awake_at_end,
+        .fixed_saved_at_end = ran.fixed_saved_at_end,
         .speed_pages = a.user.speed.pages,
         .settings = a.user.settings,
         .saved_settings = a.user.saved_settings(),

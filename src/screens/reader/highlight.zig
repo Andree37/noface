@@ -54,7 +54,7 @@ pub fn refresh_marks(a: *app.App, s: *sess.Session, alloc: std.mem.Allocator) !v
 
 /// Shows the page, with handles on a highlight when one is active.
 pub fn show_page(a: *app.App, s: *sess.Session, active: ?[]const u8) !?u32 {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
     a.stamp_clock();
     var delete_top: ?u32 = null;
@@ -78,7 +78,7 @@ pub fn show_page(a: *app.App, s: *sess.Session, active: ?[]const u8) !?u32 {
 
 /// Takes a failed selection back off the page and says so.
 pub fn highlight_not_saved(a: *app.App, s: *sess.Session) !void {
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     _ = try show_page(a, s, null);
     app.show_notice(a, "This highlight couldn't be saved.");
     _ = try show_page(a, s, null);

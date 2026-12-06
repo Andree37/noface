@@ -51,7 +51,7 @@ pub const Footnote = struct {
     /// Puts the page back where the panel was.
     pub fn close(f: *Footnote, a: *app.App, s: *sess.Session) !void {
         assert(f.top <= a.display.screen.height);
-        assert(s.current < s.pages.len);
+        assert(s.current < s.paging.pages.len);
         std.debug.print("note closed\n", .{});
         @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
         try a.display.screen.wait_complete(try s.show_band(f.top, a.display.screen.height - f.top));

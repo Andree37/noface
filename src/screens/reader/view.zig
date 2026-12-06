@@ -11,6 +11,7 @@ const input_mod = @import("../../input/action.zig");
 const input_modes = @import("../../input/modes.zig");
 const paginate = @import("paginate.zig");
 const sess = @import("session.zig");
+const pagination = @import("pagination.zig");
 
 /// What the reader shows: the page alone, or something over it, with what that one
 /// holds: the toolbar whether its Aa sheet is open below it, the highlight view which
@@ -64,7 +65,7 @@ pub fn needs_all_pages(
     s: *const sess.Session,
 ) bool {
     assert(s.layout_pending());
-    assert(s.current < s.pages.len);
+    assert(s.current < s.paging.pages.len);
     return switch (action) {
         .tick, .drag, .drag_end => false,
         .tap => |t| switch (view) {
@@ -92,13 +93,18 @@ test "the charger, the quick panel, and taps on a note or a highlight never wait
     // A first open still being laid out: none of these reads the session's app or layout
     var progress: paginate.Progressive = undefined;
     const pages = [_]book_model.Pos{.{}};
+    const flowing: pagination.Flowing = .{
+        .pages_path = "",
+        .book_print = 0,
+        .progress = &progress,
+    };
     const s = sess.Session{
         .app = undefined,
         .paragraphs = &.{},
-        .pages = &pages,
+        .paging = .{ .pages = &pages, .kind = .{ .flowing = flowing } },
+        .pace = .{ .words = .{} },
         .current = 0,
         .anchor = .{},
-        .progress = &progress,
         .place = undefined, // Never saved: only taps are asked of it
         .hyphenator = null,
         .saved = .{},

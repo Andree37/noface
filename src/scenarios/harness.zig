@@ -1084,8 +1084,14 @@ pub fn time_left_rose(dir: []const u8) !bool {
 
 /// The library's page turns, as the log the app wrote says: those copied from a page
 /// drawn ahead and those drawn, and the copies checked against a fresh drawing
-/// (`App.checks_copies`) that weren't the same.
-pub const LibraryTurns = struct { copied: u32 = 0, drawn: u32 = 0, copies_unlike: u32 = 0 };
+/// (`App.checks_copies`): the same, not, or not checked at all.
+pub const LibraryTurns = struct {
+    copied: u32 = 0,
+    drawn: u32 = 0,
+    copies_same: u32 = 0,
+    copies_unlike: u32 = 0,
+    copies_unchecked: u32 = 0,
+};
 
 /// The library's page turns, as the log the app wrote in the scenario's folder `dir`
 /// says them (screens/library.zig `log_turn`, `check_copy`).
@@ -1102,9 +1108,12 @@ pub fn library_turns_logged(dir: []const u8) !LibraryTurns {
     defer file.unmap(text);
     assert(text.len > 0);
     var lines = std.mem.splitScalar(u8, text, '\n');
+    const copy_log = library_screen.copy_log;
     while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "library copy isn't")) turns.copies_unlike += 1;
-        if (!std.mem.startsWith(u8, line, "library turn to ")) continue;
+        if (std.mem.startsWith(u8, line, copy_log.same)) turns.copies_same += 1;
+        if (std.mem.startsWith(u8, line, copy_log.unlike)) turns.copies_unlike += 1;
+        if (std.mem.startsWith(u8, line, copy_log.unchecked)) turns.copies_unchecked += 1;
+        if (!std.mem.startsWith(u8, line, library_screen.turn_log)) continue;
         if (std.mem.indexOf(u8, line, " (copy): ") != null) turns.copied += 1;
         if (std.mem.indexOf(u8, line, " (draw): ") != null) turns.drawn += 1;
     }

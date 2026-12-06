@@ -83,6 +83,13 @@ pub fn wait(ms: u64) Step {
     assert(ms <= 3_600_000); // A scenario spans minutes, not hours
     return .{ .wait_ms = ms };
 }
+
+/// How long a scenario waits after a touch for what it set going to end: a full
+/// refresh (under half a second on any panel), the screen's work after it's shown
+/// (screens/screen.zig `after_shown_us`) and the pages either side drawn ahead, with
+/// room to spare, so a check never reads a screen still on its way.
+pub const settle_ms = 2_000;
+pub const settle = wait(settle_ms);
 pub const lock_it: Step = .{ .act = .lock };
 
 /// Taps on the keyboard typing `word`: its letters' keys, and the space bar for a space.

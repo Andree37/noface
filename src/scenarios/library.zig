@@ -29,6 +29,12 @@ const typed = taps.typed;
 const hold = taps.hold;
 const keyboard = @import("../ui/keyboard.zig");
 const wait = taps.wait;
+const library_screen = @import("../screens/library.zig");
+
+/// A wait past the library's idle tick, its clock's, by `taps.settle_ms`: the pages
+/// either side are drawn again on it.
+const minute_on_ms = library_screen.idle_tick_us / std.time.us_per_ms + taps.settle_ms;
+const settle = taps.settle;
 const width = taps.width;
 const queued = taps.queued;
 const swipe = taps.swipe;
@@ -138,9 +144,9 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const r = try play_on(.{ .library = true, .device = cloud }, &.{
-                    wait(2_000),
+                    settle,
                     tap_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
-                    wait(2_000),
+                    settle,
                 });
                 try expect(r.seen.store.downloads_asked == 1, "the tap didn't ask for the book");
                 try expect(!r.opened[0], "a book not here was opened");
@@ -159,10 +165,10 @@ pub const all = [_]Scenario{
                     .snapshot = .downloading,
                 };
                 const r = try play_on(shown, &.{
-                    wait(2_000),
+                    settle,
                     // The grid's third: after the book read, then by title, the one coming
                     tap_in(library_ui.book_rect(2, 0)),
-                    wait(2_000),
+                    settle,
                 });
                 try expect(r.looks_right, "a book coming down looks different");
                 try expect(r.seen.store.downloads_asked == 0, "a book coming was asked for again");
@@ -177,12 +183,12 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const asked_steps = [_]Step{
-                    wait(2_000),
+                    settle,
                     hold_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
                     lift,
-                    wait(2_000),
+                    settle,
                     card_row(3, 2), // Hide from this library
-                    wait(2_000),
+                    settle,
                 };
                 const asking: World = .{ .library = true, .device = cloud, .snapshot = .hide };
                 const asked = try play_on(asking, &asked_steps);
@@ -191,7 +197,7 @@ pub const all = [_]Scenario{
                 const hiding: World = .{ .library = true, .device = cloud };
                 const hidden = try play_on(hiding, &(asked_steps ++ [_]Step{
                     card_row(2, 0), // Hide it
-                    wait(2_000),
+                    settle,
                 }));
                 try expect(hidden.hidden == 1, "the book wasn't hidden");
             }
@@ -204,16 +210,16 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const hide_steps = [_]Step{
-                    wait(2_000),
+                    settle,
                     hold_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
                     lift,
-                    wait(2_000),
+                    settle,
                     card_row(3, 2), // Hide from this library
-                    wait(2_000),
+                    settle,
                     card_row(2, 0), // Hide it
-                    wait(2_000),
+                    settle,
                     tap_on(library_ui.place(.search)),
-                    wait(2_000),
+                    settle,
                 };
                 const offering: World = .{
                     .library = true,
@@ -224,7 +230,7 @@ pub const all = [_]Scenario{
                 try expect(offered.looks_right, "the hidden books' row looks different");
                 const list_steps = hide_steps ++ [_]Step{
                     tap_on(search_sheet.place_hidden()),
-                    wait(2_000),
+                    settle,
                 };
                 const listing: World = .{
                     .library = true,
@@ -238,9 +244,9 @@ pub const all = [_]Scenario{
                     [_]Step{
                         hold_in(library_ui.book_rect(0, 0)), // The hidden book, alone
                         lift,
-                        wait(2_000),
+                        settle,
                         card_row(2, 1), // Show in this library
-                        wait(2_000),
+                        settle,
                     }));
                 try expect(shown.hidden == 0, "the book wasn't shown again");
             }
@@ -264,13 +270,13 @@ pub const all = [_]Scenario{
                 const search_books = tap_on(library_ui.place(.search));
                 const first_found = tap_on(search_sheet.place_row(0));
                 const r = try play_on(.{ .library = true }, &(.{search_books} ++
-                    typed("scenario") ++ .{ first_found, wait(2_000) }));
+                    typed("scenario") ++ .{ first_found, settle }));
                 try expect(r.opened[0], "the book found wasn't opened");
                 // Two words, the space bar between, and a slip taken back with backspace:
                 // a key that failed leaves words no title has, and nothing to open
                 const slipped = typed("scenarix") ++ .{backspace} ++ typed("o book");
                 const fixed = try play_on(.{ .library = true }, &(.{search_books} ++
-                    slipped ++ .{ first_found, wait(2_000) }));
+                    slipped ++ .{ first_found, settle }));
                 try expect(fixed.opened[0], "the book typed with a slip wasn't opened");
             }
         }.run,
@@ -289,7 +295,7 @@ pub const all = [_]Scenario{
                 // "Scenário": S with shift, á held on a
                 const steps = .{ search_books, tap_on(keyboard.place(.shift)) } ++
                     typed("scen") ++ .{ hold(a.x, a.y), acute } ++
-                    typed("rio") ++ .{ first_found, wait(2_000) };
+                    typed("rio") ++ .{ first_found, settle };
                 const r = try play_on(.{ .library = true }, &steps);
                 try expect(r.opened[0], "the book typed with a capital and an accent wasn't found");
             }
@@ -309,7 +315,7 @@ pub const all = [_]Scenario{
                     list_back_to_library,
                     wait(1_000),
                     hero,
-                    wait(2_000),
+                    settle,
                 });
                 try expect(r.opened[0], "the tap after the series list was dropped");
             }
@@ -322,7 +328,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const r = try play_on(.{ .library = true }, &.{
                     tap_in(library_ui.book_rect(0, 0)),
-                    wait(2_000),
+                    settle,
                     top,
                     tool(.home),
                 });
@@ -336,10 +342,10 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const hero = tap_in(library_ui.hero_rect(width));
-                const home = [_]Step{ wait(2_000), top, tool(.home) };
+                const home = [_]Step{ settle, top, tool(.home) };
                 const opened = try play_on(.{ .library = true }, &(.{hero} ++ home));
                 const at_start = opened.saved.words_left orelse return error.WordsNotSaved;
-                const further = [_]Step{ hero, wait(2_000), forward, forward } ++ home;
+                const further = [_]Step{ hero, settle, forward, forward } ++ home;
                 const read_on = try play_on(.{ .library = true }, &further);
                 const words_left = read_on.saved.words_left orelse return error.WordsNotSaved;
                 try expect(words_left < at_start, "the words left didn't go down");
@@ -372,12 +378,12 @@ pub const all = [_]Scenario{
                 // The second tap touched as the first closed them, before the library
                 // was back: meant for the stats, it opens nothing
                 const twice = try play_on(world, &.{
-                    stats_button, page_middle, .{ .act_queued = hero.act }, wait(2_000),
+                    stats_button, page_middle, .{ .act_queued = hero.act }, settle,
                 });
                 try expect(!twice.opened[0], "a tap meant for the stats opened the book");
                 // Once the library is back, the same tap opens the book
                 const after = try play_on(world, &.{
-                    stats_button, page_middle, hero, wait(2_000),
+                    stats_button, page_middle, hero, settle,
                 });
                 try expect(after.opened[0], "the book didn't open from the library");
             }
@@ -395,14 +401,14 @@ pub const all = [_]Scenario{
                 const r = try play_on(.{ .library = true, .books = &unread_books }, &.{
                     // Each once the screen before it is drawn, as taps are dropped till then
                     tap_on(library_ui.place(.{ .tab = .unread })),
-                    wait(2_000),
+                    settle,
                     tap_on(library_ui.place(.next)),
-                    wait(2_000),
+                    settle,
                     hold_in(library_ui.book_rect(last, 1)),
                     lift,
-                    wait(2_000),
+                    settle,
                     card_row(3, 1), // Mark as read
-                    wait(2_000),
+                    settle,
                 });
                 try expect(r.updates > 0, "the library wasn't drawn again");
             }
@@ -426,12 +432,12 @@ pub const all = [_]Scenario{
                 const world: World = .{ .library = true, .books = &paged_books };
                 const next = tap_on(library_ui.place(.next));
                 const prev = tap_on(library_ui.place(.prev));
-                const shown = try play_on(world, &.{wait(2_000)});
+                const shown = try play_on(world, &.{settle});
                 // One at a time, each once the page before is drawn
-                const apart = try play_on(world, &.{ next, wait(2_000), next, wait(2_000) });
+                const apart = try play_on(world, &.{ next, settle, next, settle });
                 // Touched while the first was being answered: three on and one back
                 const burst = try play_on(world, &.{
-                    next, queued(swipe(1)), queued(prev), queued(next), wait(2_000),
+                    next, queued(swipe(1)), queued(prev), queued(next), settle,
                 });
                 try expect(apart.updates == shown.updates + 2, "a turn wasn't drawn");
                 try expect(burst.updates == shown.updates + 1, "the burst drew each turn");
@@ -456,11 +462,11 @@ pub const all = [_]Scenario{
                 // Where the second page's first cover is, touched as the first showed
                 const second_first = library_ui.grid_size(true);
                 const cover = tap_in(library_ui.book_rect(second_first, 1));
-                const turned = try play_on(world, &.{ next, wait(2_000) });
-                const burst = try play_on(world, &.{ next, queued(cover), wait(2_000) });
+                const turned = try play_on(world, &.{ next, settle });
+                const burst = try play_on(world, &.{ next, queued(cover), settle });
                 try expect(burst.screen_hash == turned.screen_hash, "the tap was played after");
                 // Touched once the page it's on shows, the same tap opens its book
-                const after = try play_on(world, &.{ next, wait(2_000), cover, wait(2_000) });
+                const after = try play_on(world, &.{ next, settle, cover, settle });
                 try expect(after.screen_hash != turned.screen_hash, "the cover opened nothing");
             }
         }.run,
@@ -478,14 +484,14 @@ pub const all = [_]Scenario{
                 const last_first = library_ui.grid_size(true) +
                     (last_page - 1) * library_ui.grid_size(false);
                 const cover = tap_in(library_ui.book_rect(last_first, last_page));
-                const at_last = try play_on(world, &.{ next, wait(2_000), next, wait(2_000) });
+                const at_last = try play_on(world, &.{ next, settle, next, settle });
                 const opened = try play_on(world, &.{
-                    next, wait(2_000), next, wait(2_000), cover, wait(2_000),
+                    next, settle, next, settle, cover, settle,
                 });
                 try expect(opened.screen_hash != at_last.screen_hash, "the cover opened nothing");
                 // A swipe on past the last page, the cover touched as it was answered
                 const burst = try play_on(world, &.{
-                    next, wait(2_000), next, wait(2_000), swipe(1), queued(cover), wait(2_000),
+                    next, settle, next, settle, swipe(1), queued(cover), settle,
                 });
                 try expect(burst.screen_hash == opened.screen_hash, "the tap was dropped");
             }
@@ -500,14 +506,17 @@ pub const all = [_]Scenario{
                 const next = tap_on(library_ui.place(.next));
                 const prev = tap_on(library_ui.place(.prev));
                 const r = try play_on(world, &.{
-                    wait(2_000),  next, wait(2_000), next, wait(2_000),
+                    settle,             next, settle, next, settle,
                     // A minute on: the pages either side are drawn again on the ticks
-                    wait(61_000), prev, wait(2_000), prev, wait(2_000),
+                    wait(minute_on_ms), prev, settle, prev, settle,
                 });
                 const turns = r.library_turns;
                 try expect(turns.copied == 4, "a page turned to wasn't a copy");
                 try expect(turns.drawn == 0, "a page turned to was drawn as it was turned to");
                 try expect(turns.copies_unlike == 0, "a page copied isn't as a fresh drawing");
+                // Each copy checked: none passes for want of a comparison
+                try expect(turns.copies_same == turns.copied, "a page copied wasn't checked");
+                try expect(turns.copies_unchecked == 0, "a page copied couldn't be checked");
             }
         }.run,
     },
@@ -523,11 +532,11 @@ pub const all = [_]Scenario{
                     },
                     .read_before = .{},
                 }, &.{
-                    tap_in(library_ui.hero_rect(width)), wait(2_000), // Continue the first
+                    tap_in(library_ui.hero_rect(width)), settle, // Continue the first
                     top, tool(.more), tap_on(more.place(.finished)), // ⋮, Mark as finished
                     tool(.home), // Home, on the toolbar left open, where the next one is offered
                     card_row(1, 0), // Up next: Read it now
-                    wait(2_000), top, tool(.home), // Home
+                    settle, top, tool(.home), // Home
                 });
                 try expect(r.finished[0], "the first wasn't marked finished");
                 try expect(r.opened[1], "the next one didn't open");

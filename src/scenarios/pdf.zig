@@ -18,6 +18,7 @@ const lift = taps.lift;
 const highlight_button = taps.highlight_button;
 const away_from_word = taps.away_from_word;
 const wait = taps.wait;
+const settle = taps.settle;
 
 /// The test PDF, as the scenarios name its file.
 const pdf_books = [_][]const u8{"pages.pdf"};
@@ -36,7 +37,7 @@ pub const all = [_]Scenario{
                 const hero = tap_in(library_ui.hero_rect(taps.width));
                 const asked = [_]taps.Step{ hero, wait(1_000) };
                 const wrong = typed("nope") ++ .{ enter, wait(1_000) };
-                const right = typed("user") ++ .{ enter, wait(2_000) };
+                const right = typed("user") ++ .{ enter, settle };
                 const refused = try play_on(locked_world, &(asked ++ wrong));
                 try expect(!refused.opened[0], "a wrong password opened the book");
                 const opened = try play_on(locked_world, &(asked ++ wrong ++ right));
@@ -82,7 +83,7 @@ pub const all = [_]Scenario{
                 const search_books = tap_on(library_ui.place(.search));
                 const first_found = tap_on(search_sheet.place_row(0));
                 const r = try play_on(world, &(.{search_books} ++
-                    typed("three pages") ++ .{ first_found, wait(2_000) }));
+                    typed("three pages") ++ .{ first_found, settle }));
                 try expect(r.opened[0], "the PDF found by its title wasn't opened");
             }
         }.run,

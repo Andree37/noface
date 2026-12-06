@@ -38,6 +38,7 @@ const text_settings_button = taps.text_settings_button;
 const tool = taps.tool;
 const top = taps.top;
 const wait = taps.wait;
+const settle = taps.settle;
 const wake = taps.wake;
 const width = taps.width;
 
@@ -69,17 +70,17 @@ pub const all = [_]Scenario{
                 };
                 const before: ReadBefore = .{ .para = 6, .byte = 120 };
                 const kept_on = try play_on(.{ .library = true, .read_before = before }, &.{
-                    hero, wait(2_000), top, home,
+                    hero, settle, top, home,
                 });
                 // No room for even the first of the new pages: the book closes, failed
                 const failed = try play_on(.{
                     .library = true,
                     .read_before = before,
                     .pages_bytes = 1,
-                }, &([_]Step{ hero, wait(2_000) } ++ bigger));
+                }, &([_]Step{ hero, settle } ++ bigger));
                 try expect(same_place(kept_on.saved, failed.saved), "the place was lost");
                 // Its pages gone, how far in it is goes by the words before the place
-                const from_start = [_]Step{ hero, wait(2_000), top, home };
+                const from_start = [_]Step{ hero, settle, top, home };
                 const at_start = try play_on(.{ .library = true }, &from_start);
                 const total = at_start.saved.words_left orelse return error.WordsNotSaved;
                 const left = failed.saved.words_left orelse return error.WordsNotSaved;

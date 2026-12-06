@@ -40,7 +40,7 @@ const download_poll_us = 5 * std.time.us_per_s;
 const status_watch_us = 40 * std.time.us_per_s;
 const status_poll_us = 10 * std.time.us_per_s;
 /// The library's tick while nothing else is going on: its clock and battery.
-const idle_tick_us = 60 * std.time.us_per_s;
+pub const idle_tick_us = 60 * std.time.us_per_s;
 const download_watch_us = 3 * std.time.us_per_min;
 
 comptime {
@@ -273,6 +273,18 @@ const hero_covers = 1;
 /// How a page turned to was made ready: copied from one drawn ahead, or drawn then.
 const Made = enum { copy, draw };
 
+/// How the log starts a turn's line (`log_turn`): what the scenarios count turns by.
+pub const turn_log = "library turn to ";
+
+/// What the log says of a page copied from one drawn ahead, on a test run that checks
+/// it against a fresh drawing (`Browser.check_copy`): the same, not, or not checked.
+/// The scenarios count each, and need every copy checked and the same.
+pub const copy_log = struct {
+    pub const same = "library copy is a fresh drawing";
+    pub const unlike = "library copy isn't a fresh drawing";
+    pub const unchecked = "library copy not checked";
+};
+
 /// Logs a turn to library page `page_index` (counted from 0) from the touch that asked
 /// for it, as a book's turn is logged (reader/session.zig `log_turn`), with its parts:
 /// the page made ready (`made`: copied from one drawn ahead, or drawn) from
@@ -292,7 +304,7 @@ fn log_turn(
     assert(ready_us <= shown.copied_us);
     const refresh = shown.refresh;
     const took = touched.took(refresh.queued_us, refresh.done_us);
-    const format = "library turn to {d} ({s}): {f}";
+    const format = turn_log ++ "{d} ({s}): {f}";
     const parts = ", {s} {d} us, copy {d} us, send {d} us, ahead {d} ms, refresh {d} ms\n";
     const ready = @tagName(made);
     std.debug.print(format ++ parts, .{
@@ -747,11 +759,11 @@ const Browser = struct {
         assert(b.pages.holding(view.index).? == b.pages.shown);
         const fresh = a.display.compose_whole();
         library.render(&a.regions.covers, a.ui, fresh, books_shown, view, &a.quick) catch |err| {
-            std.debug.print("library copy not checked: {s}\n", .{@errorName(err)});
+            std.debug.print(copy_log.unchecked ++ ": {s}\n", .{@errorName(err)});
             return;
         };
         const same = std.mem.eql(u8, fresh.buf, b.pages.shown_buf());
-        std.debug.print("library copy {s} a fresh drawing\n", .{if (same) "is" else "isn't"});
+        std.debug.print("{s}\n", .{if (same) copy_log.same else copy_log.unlike});
     }
 
     /// Making the pages either side of the one shown ready, as work ahead of the reader

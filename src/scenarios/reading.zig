@@ -36,6 +36,7 @@ const tap_on = taps.tap_on;
 const tool = taps.tool;
 const top = taps.top;
 const wait = taps.wait;
+const settle = taps.settle;
 const wake = taps.wake;
 const width = taps.width;
 
@@ -91,7 +92,7 @@ pub const all = [_]Scenario{
                 const three_on = try play(&.{ forward, forward, forward });
                 // The toolbar's edge touched as the first page showed: played after the
                 // turn, it would open the toolbar, which the turns after it would close
-                const burst = try play(&.{ forward, queued(top), wait(2_000), forward, forward });
+                const burst = try play(&.{ forward, queued(top), settle, forward, forward });
                 try expect(same_place(three_on.saved, burst.saved), "the tap was played after");
             }
         }.run,
@@ -101,11 +102,11 @@ pub const all = [_]Scenario{
             "played on the page it was aimed at",
         .run = struct {
             fn run() !void {
-                const opened = try play(&.{ top, wait(2_000) });
-                const start = try play(&.{wait(2_000)});
+                const opened = try play(&.{ top, settle });
+                const start = try play(&.{settle});
                 try expect(opened.screen_hash != start.screen_hash, "the toolbar didn't open");
                 // Back at the first page, the toolbar's edge touched as it was answered
-                const burst = try play(&.{ back, queued(top), wait(2_000) });
+                const burst = try play(&.{ back, queued(top), settle });
                 try expect(burst.screen_hash == opened.screen_hash, "the tap was dropped");
             }
         }.run,
@@ -291,11 +292,11 @@ pub const all = [_]Scenario{
                 const hero = tap_in(library_ui.hero_rect(width));
                 const library: World = .{ .library = true, .read_before = .{} };
                 const kept_on = try play_on(library, &.{
-                    hero, wait(2_000), forward, forward, forward, top, home,
+                    hero, settle, forward, forward, forward, top, home,
                 });
                 const reopened = try play_on(library, &.{
-                    hero, wait(2_000), forward, forward,     forward,     top, menu, beginning,
-                    top,  home,        hero,    wait(2_000), back_button,
+                    hero, settle, forward, forward, forward,     top, menu, beginning,
+                    top,  home,   hero,    settle,  back_button,
                 });
                 try expect(
                     same_place(kept_on.saved, reopened.saved),

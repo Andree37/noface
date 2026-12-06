@@ -105,7 +105,10 @@ pub const Program = struct {
         // A stand-in face is a TrueType one, as `of` takes it
         assert(!p.stand_in or p.outlines == .sfnt);
         return switch (p.outlines) {
-            .sfnt => |*i| if (g < i.glyph_count) truetype.glyph_shape(i, alloc, g) else &.{},
+            .sfnt => |*i| if (g < i.glyph_count)
+                truetype.glyph_shape(i, alloc, @intCast(g))
+            else
+                &.{},
             .cff => |*f| cff_shape(f, alloc, g),
             .none => &.{},
         };

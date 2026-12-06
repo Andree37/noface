@@ -51,28 +51,76 @@ comptime {
 pub const Config = struct {
     entries: u32,
     segments: u32,
-    /// Letter pairs whose kerning is kept: a page sets 2000-3000 of them, and looking
-    /// one up in its font (GPOS lookups, coverage, classes) cost most of laying a page
-    /// out. A book's text uses far fewer distinct pairs than this.
-    kern_pairs: u32 = 8192,
+    /// Letter pairs whose kerning is kept, a power of two: one place per pair's hash.
+    kern_pairs: u32,
 
     /// What noface keeps: 16384 glyphs, and 16 MB of bitmaps: a CJK book's characters
     /// at the middle sizes (2 KB each at 46 px), or 3000 at the largest.
-    pub const default: Config = .{ .entries = 16384, .segments = 256 };
+    pub const default: Config = .{
+        .entries = 16384,
+        .segments = 256,
+        .kern_pairs = kern_pairs_kept,
+    };
 
-    /// The bytes a cache of this size takes from its region, alignment included.
-    pub fn bytes(config: Config) u32 {
+    /// The arrays a cache of this size takes from its region, in the order `init`
+    /// takes them: what `bytes` counts, and `init` checks it took.
+    fn arrays(config: Config) [array_count]Array {
         assert(config.entries % ways == 0);
         // One being filled, a spare, and one to empty
         assert(config.segments >= 3);
-        var total: u32 = config.entries * (@sizeOf(u64) + @sizeOf(Entry));
-        total += config.entries / ways; // A hand per set
-        total += config.segments * (segment_bytes + @sizeOf(u32));
-        total += config.kern_pairs * (@sizeOf(u64) + @sizeOf(i32));
-        // Each of the seven blocks may start up to 8 bytes on, for its alignment
-        return total + 7 * 8;
+        return .{
+            .of(u64, config.entries), // keys
+            .of(Entry, config.entries), // entries
+            .of(u8, config.entries / ways), // hands, one per set
+            .of(u8, config.segments * segment_bytes), // log
+            .of(u32, config.segments), // used
+            .of(u64, config.kern_pairs), // kern_keys
+            .of(i32, config.kern_pairs), // kern_units
+        };
+    }
+
+    /// The bytes a cache of this size takes from its region, alignment included.
+    pub fn bytes(config: Config) u32 {
+        var total: u32 = 0;
+        for (config.arrays()) |array| total += array.bytes() + array.alignment - 1;
+        assert(total >= config.segments * segment_bytes);
+        return total;
+    }
+
+    /// The bytes the arrays themselves take, without what aligning them skips.
+    fn bytes_unaligned(config: Config) u32 {
+        var total: u32 = 0;
+        for (config.arrays()) |array| total += array.bytes();
+        assert(total <= config.bytes());
+        return total;
     }
 };
+
+/// One of a cache's arrays: its element's size and alignment, and how many it has.
+const Array = struct {
+    size: u32,
+    alignment: u32,
+    count: u32,
+
+    fn of(comptime T: type, count: u32) Array {
+        return .{ .size = @sizeOf(T), .alignment = @alignOf(T), .count = count };
+    }
+
+    fn bytes(array: Array) u32 {
+        return array.size * array.count;
+    }
+};
+
+/// A cache's arrays: its table's keys, entries and hands, its log and each segment's
+/// use, and its kerning's keys and units.
+const array_count = 7;
+
+/// Letter pairs whose kerning is kept: a page sets 2000-3000 of them, and looking one
+/// up in its font (GPOS lookups, coverage, classes) cost most of laying a page out. A
+/// book's text uses far fewer distinct pairs than this: twice a page's most, the next
+/// power of two up, for few pairs sharing a place.
+const kern_pairs_page_most = 3000;
+const kern_pairs_kept = std.math.ceilPowerOfTwoAssert(u32, 2 * kern_pairs_page_most);
 
 comptime {
     assert(Config.default.bytes() < 20 << 20);
@@ -80,6 +128,7 @@ comptime {
     assert(Config.default.entries / ways > 0);
     assert(std.math.isPowerOfTwo(Config.default.entries / ways));
     assert(std.math.isPowerOfTwo(Config.default.kern_pairs));
+    assert(kern_pairs_kept == 8192);
 }
 
 /// What a glyph's bitmap is, as far as the cache knows.
@@ -99,7 +148,7 @@ const State = union(enum) {
 pub const Face = enum { own, fallback };
 
 const Entry = struct {
-    index: u32,
+    index: truetype.Glyph,
     face: Face = .own,
     advance: f32,
     width: i32 = 0,
@@ -123,12 +172,12 @@ const Drawing = struct { info: *const truetype.Info, scale: f32 };
 
 /// What measuring a character needs: its glyph, and how far it moves the pen.
 /// Kerning pairs only glyphs of one face: `index` is a glyph of the face `face` names.
-pub const Metrics = struct { index: u32, face: Face, advance: f32 };
+pub const Metrics = struct { index: truetype.Glyph, face: Face, advance: f32 };
 
 /// A glyph ready to draw: `pixels` (null for none) are good until the cache is next
 /// used, so a caller draws them straight away.
 pub const Drawn = struct {
-    index: u32,
+    index: truetype.Glyph,
     face: Face,
     advance: f32,
     width: i32,
@@ -171,6 +220,7 @@ pub const Cache = struct {
         assert(config.segments >= 3);
         assert(scratch.region.?.kind == .bump);
         const store = store_budget.allocator();
+        const live_before = store_budget.live;
         cache.* = .{
             .keys = try store.alloc(u64, config.entries),
             .entries = try store.alloc(Entry, config.entries),
@@ -182,6 +232,8 @@ pub const Cache = struct {
             .kern_units = try store.alloc(i32, config.kern_pairs),
         };
         assert(std.math.isPowerOfTwo(config.kern_pairs));
+        // Took exactly the arrays `bytes` counts
+        assert(store_budget.live - live_before == config.bytes_unaligned());
         @memset(cache.kern_keys, 0);
         @memset(cache.keys, 0);
         @memset(cache.hands, 0);
@@ -204,13 +256,10 @@ pub const Cache = struct {
 
     /// The kerning between two of a font's own glyphs, in its units: kept from the
     /// first time the pair is set. Kerning depends on the font's file alone, so the key
-    /// is the font's id with the two glyphs, each of which a font numbers below 2^16.
-    pub fn kern(cache: *Cache, font: FontRef, first: u32, second: u32) i32 {
+    /// is the font's id with the two glyphs, each of which a font numbers in 16 bits.
+    pub fn kern(cache: *Cache, font: FontRef, first: truetype.Glyph, second: truetype.Glyph) i32 {
         assert(font.id > 0); // So no key is 0, an empty place's
-        const glyphs_max = std.math.maxInt(u16);
-        if (first > glyphs_max or second > glyphs_max) {
-            return truetype.kern_advance(font.info, first, second);
-        }
+        comptime assert(@bitSizeOf(truetype.Glyph) * 2 <= 32); // Both below the font's id
         const key = @as(u64, font.id) << 32 | @as(u64, first) << 16 | second;
         assert(key != 0);
         const mask: u64 = cache.kern_keys.len - 1;
@@ -639,7 +688,7 @@ fn test_expect_drawn(cache: *Cache, font: FontRef, code_point: u32) !void {
 
 test "a cache far smaller than the glyphs drawn gives up the least used, drawing all right" {
     var reserved: Reserved = undefined;
-    try test_reserve(&reserved, .{ .entries = 64, .segments = 3 }, scratch_bytes);
+    try test_reserve(&reserved, .{ .entries = 64, .segments = 3, .kern_pairs = 16 }, scratch_bytes);
     defer test_release(&reserved);
     const cache = &reserved.cache;
     const store_used = reserved.regions[0].end;
@@ -713,7 +762,7 @@ test "thousands of characters at the largest size stay within the cache's fixed 
 
 test "a glyph too large to keep is drawn each time; one too large to draw draws nothing" {
     var reserved: Reserved = undefined;
-    try test_reserve(&reserved, .{ .entries = 64, .segments = 3 }, scratch_bytes);
+    try test_reserve(&reserved, .{ .entries = 64, .segments = 3, .kern_pairs = 16 }, scratch_bytes);
     defer test_release(&reserved);
     const cache = &reserved.cache;
     const info = truetype.init(@embedFile("../testdata/fonts/Go-Regular.ttf")).?;

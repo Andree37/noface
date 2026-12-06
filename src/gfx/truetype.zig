@@ -56,10 +56,15 @@ fn tag_at(data: []const u8, at: i64, tag: *const [4]u8) bool {
     return ulong(data, at) == std.mem.readInt(u32, tag, .big);
 }
 
+/// A glyph's number in its font: below the font's count of glyphs, which its maxp table
+/// keeps in 16 bits, so every glyph a font has is one.
+pub const Glyph = u16;
+
 /// A font, as stb_truetype's `stbtt_fontinfo` held it: where its tables are.
 pub const Info = struct {
     data: []const u8,
     start: u32,
+    /// Its glyphs, 0 up to this: the maxp table's count, else as many as can be.
     glyph_count: u32,
     head: u32,
     hhea: u32,
@@ -264,15 +269,25 @@ fn find_index_map(data: []const u8, cmap: u32) u32 {
 }
 
 /// The glyph for a character, 0 for none.
-pub fn glyph_index(info: *const Info, code_point: u32) u32 {
+pub fn glyph_index(info: *const Info, code_point: u32) Glyph {
     assert(code_point <= unicode.code_point_max);
     assert(info.index_map != 0);
     return glyph_index_in(info, info.index_map, code_point);
 }
 
 /// The glyph for `code_point` in the map at `map_at` (`find_map`, or the font's own),
-/// 0 for none: a code, for a map that isn't Unicode's.
-pub fn glyph_index_in(info: *const Info, map_at: u32, code_point: u32) u32 {
+/// 0 for none: a code, for a map that isn't Unicode's. A map naming a glyph past the
+/// font's last, as only a damaged font's does, names none.
+pub fn glyph_index_in(info: *const Info, map_at: u32, code_point: u32) Glyph {
+    assert(map_at != 0);
+    assert(info.glyph_count <= std.math.maxInt(Glyph) + 1);
+    const glyph = mapped_glyph(info, map_at, code_point);
+    if (glyph >= info.glyph_count) return 0;
+    return @intCast(glyph);
+}
+
+/// What the map at `map_at` says `code_point`'s glyph is, as the font gives it.
+fn mapped_glyph(info: *const Info, map_at: u32, code_point: u32) u32 {
     assert(map_at != 0);
     if (code_point > unicode.code_point_max) return 0;
     const data = info.data;
@@ -385,7 +400,7 @@ pub fn scale_for_pixel_height(info: *const Info, height: f32) f32 {
 /// A glyph's advance (unsigned, as `hmtx` keeps it: never back) and left side bearing.
 pub const HorizontalMetrics = struct { advance: u16, left_side_bearing: i32 };
 
-pub fn horizontal_metrics(info: *const Info, glyph: u32) HorizontalMetrics {
+pub fn horizontal_metrics(info: *const Info, glyph: Glyph) HorizontalMetrics {
     assert(info.hmtx != 0);
     const long_metrics: i64 = ushort(info.data, @as(i64, info.hhea) + 34);
     const hmtx: i64 = info.hmtx;
@@ -406,7 +421,7 @@ pub fn horizontal_metrics(info: *const Info, glyph: u32) HorizontalMetrics {
 
 /// How much closer (negative) or further apart two glyphs sit than their advances
 /// say: from the GPOS table if the font has one, else from its kern table.
-pub fn kern_advance(info: *const Info, first: u32, second: u32) i32 {
+pub fn kern_advance(info: *const Info, first: Glyph, second: Glyph) i32 {
     assert(info.data.len > 0);
     if (info.gpos) |gpos| return gpos_advance(info.data, gpos, first, second);
     if (info.kern) |kern| return kern_table_advance(info.data, kern, first, second);
@@ -646,7 +661,7 @@ fn glyph_box(info: *const Info, glyph: u32) GlyphBox {
 
 /// A glyph's outline, allocated from `alloc` (the caller frees it). Empty for a glyph
 /// with none, or a damaged one.
-pub fn glyph_shape(info: *const Info, alloc: std.mem.Allocator, glyph: u32) Error![]Vertex {
+pub fn glyph_shape(info: *const Info, alloc: std.mem.Allocator, glyph: Glyph) Error![]Vertex {
     switch (info.outlines) {
         .cff => |*font| {
             var counting: cff.Context = .{ .out = .{ .bounds = null } };
@@ -1045,7 +1060,7 @@ pub fn glyph_bitmap(
     info: *const Info,
     alloc: std.mem.Allocator,
     scale: f32,
-    glyph: u32,
+    glyph: Glyph,
 ) Error!Bitmap {
     assert(scale > 0);
     var bitmap = glyph_bitmap_box(info, scale, glyph);
@@ -1077,7 +1092,7 @@ pub fn glyph_bitmap(
 /// `bitmap_side_max` pixels from the pen, or wider or taller than that, is a damaged
 /// glyph's (a CFF outline can wander far past the 16-bit points it's drawn with): it
 /// has no pixels and sits at the pen, so placing it can't overflow a page's numbers.
-pub fn glyph_bitmap_box(info: *const Info, scale: f32, glyph: u32) Bitmap {
+pub fn glyph_bitmap_box(info: *const Info, scale: f32, glyph: Glyph) Bitmap {
     assert(scale > 0);
     assert(std.math.isFinite(scale));
     const empty: Bitmap = .{
@@ -1209,7 +1224,7 @@ test "composites that nest or repeat past the font's size draw nothing, never cr
     });
     // Itself, twice, as deep as a composite may nest
     const looping = try test_font(alloc, &.{ "", &triangle, try test_composite(alloc, 2, 2) });
-    for ([_][]const u8{ nested, looping }, [_]u32{ 4, 2 }) |data, glyph| {
+    for ([_][]const u8{ nested, looping }, [_]Glyph{ 4, 2 }) |data, glyph| {
         const info = init(data) orelse return error.TestUnexpectedResult;
         // The triangle itself draws
         const simple = try glyph_shape(&info, alloc, 1);
@@ -1252,7 +1267,7 @@ test "a glyph box wider than any glyph or far from the pen is empty, at the pen"
     try std.testing.expectEqual(@as(i32, 100), drawn.width);
     try std.testing.expectEqual(@as(i32, 100), drawn.height);
     try std.testing.expect(drawn.pixels != null);
-    for ([_]u32{ 2, 3 }) |glyph| {
+    for ([_]Glyph{ 2, 3 }) |glyph| {
         const bitmap = try glyph_bitmap(&info, alloc, scale, glyph);
         try std.testing.expect(bitmap.pixels == null);
         try std.testing.expectEqual(@as(i32, 0), bitmap.width);
@@ -1260,4 +1275,22 @@ test "a glyph box wider than any glyph or far from the pen is empty, at the pen"
         try std.testing.expectEqual(@as(i32, 0), bitmap.x_offset);
         try std.testing.expectEqual(@as(i32, 0), bitmap.y_offset);
     }
+}
+
+test "a map naming a glyph past the font's last names none" {
+    // A format 6 map from 'A': 'A' to glyph 5, 'B' to glyph 500, of a font of 10
+    const map_at = 4;
+    const map = [_]u16{ 6, 14, 0, 'A', 2, 5, 500 };
+    var data: [map_at + map.len * 2]u8 = @splat(0);
+    for (map, 0..) |value, index| {
+        std.mem.writeInt(u16, data[map_at + 2 * index ..][0..2], value, .big);
+    }
+    var info: Info = undefined;
+    info.data = &data;
+    info.glyph_count = 10;
+    try std.testing.expectEqual(@as(Glyph, 5), glyph_index_in(&info, map_at, 'A'));
+    try std.testing.expectEqual(@as(Glyph, 0), glyph_index_in(&info, map_at, 'B'));
+    try std.testing.expectEqual(@as(Glyph, 0), glyph_index_in(&info, map_at, 'C'));
+    info.glyph_count = 501;
+    try std.testing.expectEqual(@as(Glyph, 500), glyph_index_in(&info, map_at, 'B'));
 }

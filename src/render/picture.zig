@@ -10,6 +10,7 @@ const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const image = @import("../gfx/image.zig");
+const Page = @import("../gfx/page.zig").Page;
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
 const color = @import("color.zig");
 const painter_mod = @import("painter.zig");
@@ -368,7 +369,7 @@ fn blit(
     assert(g.pixels.len == @as(u64, g.width) * g.height);
     const m = ctm;
     const det = m.a * m.d - m.b * m.c;
-    if (!(@abs(det) > 1e-9)) return; // Squashed to nothing: nothing to draw
+    if (!(@abs(det) > squashed_area)) return; // Squashed to nothing: nothing to draw
     const inv = m.inverted().?; // Not flat, as just checked
     const inf = std.math.inf(f32);
     var box = [4]f32{ inf, inf, -inf, -inf };
@@ -380,11 +381,13 @@ fn blit(
         };
     }
     const clip = paint.clip;
+    const width = painter.page.width;
+    const height = painter.page.height;
     const held: raster.Box = .{
-        .x0 = @max(clip.x0, edge(box[0])),
-        .y0 = @max(clip.y0, edge(box[1])),
-        .x1 = @min(clip.x1, edge(box[2]) + 1),
-        .y1 = @min(clip.y1, edge(box[3]) + 1),
+        .x0 = @max(clip.x0, raster.whole_pixel(box[0], width, .down)),
+        .y0 = @max(clip.y0, raster.whole_pixel(box[1], height, .down)),
+        .x1 = @min(clip.x1, raster.whole_pixel(box[2], width, .down) + 1),
+        .y1 = @min(clip.y1, raster.whole_pixel(box[3], height, .down) + 1),
     };
     if (held.x0 >= held.x1 or held.y0 >= held.y1) return;
     // Inside the clip's rectangle, opaque and not a stencil: nothing to blend
@@ -399,6 +402,11 @@ fn blit(
         }
     }
 }
+
+/// The area in square pixels a picture's unit square may be squashed to and still be
+/// drawn: below it, its transform's inverse is too large for an f32 to place a sample
+/// by, and a picture so thin shows nothing anyway.
+const squashed_area = 1e-9;
 
 /// A column of the screen that no column of the picture falls in.
 const outside = std.math.maxInt(u32);
@@ -470,13 +478,6 @@ fn put(painter: *Painter, paint: *const Paint, info: Info, x: u32, y: u32, v: u8
     painter.page.buf[at] = @intCast(raster.round_whole(dst + (gray - dst) * a));
 }
 
-/// A device coordinate as the pixel it falls in, kept on the page.
-fn edge(v: f32) u32 {
-    if (!(v > 0)) return 0;
-    if (v > 1 << 20) return 1 << 20;
-    return @intFromFloat(@floor(v));
-}
-
 test "an upright picture's samples land as the general path puts them, flipped or not" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -506,11 +507,9 @@ test "an upright picture's samples land as the general path puts them, flipped o
         var drawn: [2][size * size]u8 = undefined;
         for (&drawn, [2]?painter_mod.Mask{ null, mask }) |*buf, clip_mask| {
             @memset(buf, 0x80);
-            var painter: Painter = .{
-                .page = .{ .buf = buf, .width = size, .height = size, .stride = size },
-                .raster = undefined, // Neither path fills a shape
-                .work = alloc,
-            };
+            const page: Page = .{ .buf = buf, .width = size, .height = size, .stride = size };
+            // Neither path fills a shape: no raster
+            var painter: Painter = .init(page, undefined, alloc);
             const clip: painter_mod.Clip = .{
                 .x0 = 2,
                 .y0 = 1,

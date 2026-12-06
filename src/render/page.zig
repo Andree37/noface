@@ -67,10 +67,10 @@ pub fn draw(
     for (0..target.height) |y| @memset(target.buf[y * target.stride ..][0..target.width], 255);
     r.resize(target.width, target.height);
     // Every shape drawn whole, as `Raster.draw` draws them: empty for the next draw
-    defer assert(r.top == r.height);
+    defer assert(r.between_shapes());
     var drawing: Drawing = .{
         .doc = doc,
-        .painter = .{ .page = target, .raster = r, .work = work },
+        .painter = .init(target, r, work),
         .fonts = fonts,
     };
     const page = doc.pages[page_index];
@@ -111,7 +111,7 @@ const Drawing = struct {
     pub fn command(d: *Drawing, gs: *State, resources: Dict, c: walk.Command) Error!void {
         const p = &d.painter;
         const state = &gs.paint;
-        assert(p.raster.top == p.raster.height); // The raster is left empty after each shape
+        assert(p.raster.between_shapes()); // The raster is left empty after each shape
         switch (c) {
             .move_to => |at| try p.path.move_to(p.work, in_device(gs.ctm, at)),
             .line_to => |at| try p.path.line_to(p.work, in_device(gs.ctm, at)),
@@ -119,7 +119,7 @@ const Drawing = struct {
             .rectangle => |rect| try rectangle(p, gs.ctm, rect),
             .close => p.path.close(),
             .clip => |rule| p.pending_clip = rule_of(rule),
-            .painting => |painting| paint(p, state, gs.ctm, painting),
+            .painting => |painting| try paint(p, state, gs.ctm, painting),
             .line_width => |width| state.line_width = width,
             .line_cap => |cap| state.cap = cap_of(cap),
             .line_join => |join| state.join = join_of(join),
@@ -131,7 +131,7 @@ const Drawing = struct {
             .image => |s| try picture.draw_image(p, d.doc, gs.ctm, state, resources, s),
             .inline_image => |i| try picture.draw_inline(p, d.doc, gs.ctm, state, resources, i),
         }
-        assert(p.raster.top == p.raster.height);
+        assert(p.raster.between_shapes());
     }
 };
 
@@ -159,34 +159,37 @@ fn curve_to(p: *Painter, ctm: Matrix, curve: walk.Curve) error{OutOfMemory}!void
     try p.path.curve_to(p.work, first, second, to);
 }
 
-/// `re`: a closed subpath of the rectangle's corners in turn, through the transform.
+/// `re`: a closed subpath of the rectangle's corners in turn, through the transform,
+/// kept as a rectangle by the path.
 fn rectangle(p: *Painter, ctm: Matrix, r: walk.Rectangle) error{OutOfMemory}!void {
-    try p.path.move_to(p.work, in_device(ctm, .{ .x = r.x, .y = r.y }));
-    try p.path.line_to(p.work, in_device(ctm, .{ .x = r.x + r.width, .y = r.y }));
-    try p.path.line_to(p.work, in_device(ctm, .{ .x = r.x + r.width, .y = r.y + r.height }));
-    try p.path.line_to(p.work, in_device(ctm, .{ .x = r.x, .y = r.y + r.height }));
-    p.path.close();
+    const count = p.path.contours.items.len;
+    try p.path.rectangle(p.work, .{
+        in_device(ctm, .{ .x = r.x, .y = r.y }),
+        in_device(ctm, .{ .x = r.x + r.width, .y = r.y }),
+        in_device(ctm, .{ .x = r.x + r.width, .y = r.y + r.height }),
+        in_device(ctm, .{ .x = r.x, .y = r.y + r.height }),
+    });
     assert(p.path.current != null); // Closed back to its corner
-    assert(p.path.contours.items.len > 0);
+    assert(p.path.contours.items.len == count + 1);
 }
 
 /// The painting operators (8.5.3): fill, stroke, both, or neither; then any clip the
 /// path asked for, and the path is done.
-fn paint(p: *Painter, state: *Paint, ctm: Matrix, painting: walk.Painting) void {
+fn paint(p: *Painter, state: *Paint, ctm: Matrix, painting: walk.Painting) error{OutOfMemory}!void {
     if (painting.close) p.path.close();
     if (painting.fill) |rule| {
-        p.fill(p.path.filled(), rule_of(rule), state.fill, state.fill_alpha, state.clip);
+        try p.fill(rule_of(rule), state.fill, state.fill_alpha, state.clip);
     }
     if (painting.stroke) {
         var dashes: [path_mod.dash_max]f32 = undefined;
-        const stroked = p.path.stroked(stroke_of(state, ctm, &dashes));
-        p.fill(stroked, .nonzero, state.stroke, state.stroke_alpha, state.clip);
+        const style = stroke_of(state, ctm, &dashes);
+        try p.stroke(style, state.stroke, state.stroke_alpha, state.clip);
     }
-    if (p.pending_clip) |rule| state.clip = p.clip_to(state.clip, rule);
+    if (p.pending_clip) |rule| state.clip = try p.clip_to(state.clip, rule);
     p.pending_clip = null;
     p.path.clear();
     assert(p.path.contours.items.len == 0);
-    assert(p.raster.top == p.raster.height);
+    assert(p.raster.between_shapes());
 }
 
 /// The stroke's style in pixels: the line width through the transform's scale, a
@@ -369,6 +372,34 @@ test "a page filling in an indexed space built on itself draws, refused, not rea
     try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 5, 35)); // As gray, black
 }
 
+test "a bowtie clips to its two triangles, never to the box its corners sit on" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Once, any four points on a box's corners were taken for the box: the bowtie
+    // clipped nothing away
+    const content = "0 0 m 10 10 l 10 0 l 0 10 l h W n 0 g 0 0 10 10 re f";
+    const pixels = try test_draw(arena.allocator(), content, 40);
+    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 1, 34)); // Its left triangle
+    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 5, 38)); // Between the two
+}
+
+test "a page of thousands of lines dashed a thousandth of a unit draws in bounded time" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Once, each line was cut into up to 4096 dashes for each band of the page, a draw
+    // taking seconds, and past those the pattern went wrong. Its dashes now stop at the
+    // page's budget, the rest passed over, in milliseconds
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "[0.001 0.001] 0 d 0.1 w ");
+    const lines = 3000;
+    for (0..lines) |i| try content.print(alloc, "0 {d} m 40 {d} l ", .{ i % 40, i * 7 % 40 });
+    try content.appendSlice(alloc, "S 0 g 0 0 10 10 re f");
+    const pixels = try test_draw(alloc, content.items, 40);
+    // Past the budget the square after the lines is passed over too
+    try std.testing.expect(std.mem.allEqual(u8, pixels, 255));
+}
+
 test "random content draws safely" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -437,7 +468,7 @@ fn drawn_with(alloc: std.mem.Allocator, pdf: []const u8, fonts: *Fonts) ![]u8 {
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
     var r = try Raster.init(alloc, target.width, target.height);
     try draw(&doc, alloc, 0, target, .{ .d = -1, .f = 60 }, fonts, &r, null);
-    assert(r.top == r.height); // Left empty, as the next draw needs it
+    assert(r.between_shapes()); // Left empty, as the next draw needs it
     return pixels;
 }
 

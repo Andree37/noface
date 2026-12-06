@@ -245,7 +245,7 @@ pub fn draw(
     const outline = try fonts.outline(font, painter.work, g);
     if (outline.len == 0) return;
     try trace(&painter.glyph_path, painter.work, outline, m);
-    painter.paint_glyph(set.paint);
+    try painter.paint_glyph(set.paint);
 }
 
 /// Glyph `g` set by `m` painted from its letter, drawn the first time it's set at its
@@ -281,21 +281,21 @@ fn letter(
     if (@as(u64, width) * height > letters_mod.letter_bytes_max) return false;
     if (width > r.width or height > r.height) return false; // A page smaller than it
     // Drawn with its top left corner at the raster's, where its whole box fits.
-    // Traced before it's kept: tracing may run out of memory, and a letter kept
-    // must be drawn at once, or it's painted blank on every page after
+    // Traced and its edges made before it's kept: either may run out of memory, and a
+    // letter kept must be drawn at once, or it's painted blank on every page after
     const moved: Matrix = .{
         .e = -@as(f32, @floatFromInt(box[0])),
         .f = -@as(f32, @floatFromInt(box[1])),
     };
     try trace(&painter.glyph_path, painter.work, outline, snapped.then(moved));
+    const shape = try painter.glyph_shape();
     const bytes = if (font.kept)
         letters.keep(key, width, height, box[0], box[1])
     else
         letters.scratch[0 .. width * height];
     @memset(bytes, 0);
     var capture: letters_mod.Capture = .{ .bytes = bytes, .width = width };
-    r.draw(painter.glyph_path.filled(), .nonzero, &capture);
-    painter.glyph_path.clear();
+    r.draw(shape, .nonzero, &capture);
     const c: letters_mod.Coverage = .{
         .bytes = bytes,
         .width = width,

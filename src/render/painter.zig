@@ -202,7 +202,8 @@ pub const TextSink = struct {
 };
 
 /// Everything one page's painting shares: the target, the raster, the page's memory,
-/// the path being built and the clip it asks for.
+/// the shape each fill and stroke is flattened into, the path being built and the clip
+/// it asks for.
 pub const Painter = struct {
     page: Page,
     /// The raster lent by whoever draws: every cell nothing between shapes.
@@ -210,35 +211,70 @@ pub const Painter = struct {
     /// The page's own memory, emptied when the page is drawn: one allocator for all
     /// that lives as long as the page.
     work: std.mem.Allocator,
+    /// The edges of the shape being drawn, and the page's budget of them.
+    shape: raster.Shape,
     path: path_mod.Path = .{},
     /// A clip asked for (`W`, `W*`) by the path being built, applied when it's painted.
     pending_clip: ?raster.Rule = null,
     /// The path a glyph is traced into, apart from the page's.
     glyph_path: path_mod.Path = .{},
 
-    /// Paints `shape`'s coverage by `rule` in `gray`, `alpha` of it, inside `clip`.
+    /// Painting onto `page`, its shapes filled in `r`, set to the page's size, what
+    /// the page makes kept in `work`.
+    pub fn init(page: Page, r: *raster.Raster, work: std.mem.Allocator) Painter {
+        assert(page.width > 0);
+        assert(page.height > 0);
+        const shape: raster.Shape = .init(work, page.width, page.height);
+        return .{ .page = page, .raster = r, .work = work, .shape = shape };
+    }
+
+    /// Fills the path by `rule` in `gray`, `alpha` of it, inside `clip`.
     pub fn fill(
         p: *Painter,
-        shape: anytype,
         rule: raster.Rule,
         gray: u8,
         alpha: f32,
         clip: Clip,
-    ) void {
-        assert(p.raster.top == p.raster.height);
+    ) error{OutOfMemory}!void {
+        p.shape.begin();
+        try path_mod.fill(&p.path, &p.shape);
         var sink: Sink = .{ .page = p.page, .gray = gray, .alpha = alpha, .clip = clip };
-        p.raster.draw(shape, rule, &sink);
-        assert(p.raster.top == p.raster.height);
+        p.raster.draw(&p.shape, rule, &sink);
+        assert(p.raster.between_shapes());
+    }
+
+    /// Strokes the path in `style`, in `gray`, `alpha` of it, inside `clip`.
+    pub fn stroke(
+        p: *Painter,
+        style: path_mod.Stroke,
+        gray: u8,
+        alpha: f32,
+        clip: Clip,
+    ) error{OutOfMemory}!void {
+        p.shape.begin();
+        try path_mod.stroke(&p.path, style, &p.shape);
+        var sink: Sink = .{ .page = p.page, .gray = gray, .alpha = alpha, .clip = clip };
+        p.raster.draw(&p.shape, .nonzero, &sink);
+        assert(p.raster.between_shapes());
+    }
+
+    /// The glyph traced into `glyph_path` as the shape to draw next, the path left
+    /// empty: made before a letter is kept, as making it may run out of memory.
+    pub fn glyph_shape(p: *Painter) error{OutOfMemory}!*raster.Shape {
+        p.shape.begin();
+        try path_mod.fill(&p.glyph_path, &p.shape);
+        p.glyph_path.clear();
+        assert(p.glyph_path.points.items.len == 0);
+        return &p.shape;
     }
 
     /// Paints the glyph traced into `glyph_path` as text in `paint`'s fill, and leaves
     /// the path empty.
-    pub fn paint_glyph(p: *Painter, paint: *const Paint) void {
-        assert(p.raster.top == p.raster.height);
+    pub fn paint_glyph(p: *Painter, paint: *const Paint) error{OutOfMemory}!void {
+        const shape = try p.glyph_shape();
         var sink: TextSink = .of(p.page, paint);
-        p.raster.draw(p.glyph_path.filled(), .nonzero, &sink);
-        p.glyph_path.clear();
-        assert(p.raster.top == p.raster.height);
+        p.raster.draw(shape, .nonzero, &sink);
+        assert(p.raster.between_shapes());
     }
 
     /// Paints a kept letter's coverage as text in `paint`'s fill, its top left corner
@@ -250,65 +286,55 @@ pub const Painter = struct {
         x: i32,
         y: i32,
     ) void {
-        assert(c.width > 0 or c.height == 0 or c.bytes.len == 0);
+        assert(c.bytes.len == c.width * c.height);
         var sink: TextSink = .of(p.page, paint);
         sink.letter(c, x, y);
     }
 
-    /// The clip `within` narrowed by the path: to a rectangle when the path is one lying
-    /// square to the page, else to a mask of its coverage over the pixels it covers,
-    /// found by drawing it once to see where. Without memory for a mask, the clip stays
-    /// as it was: more is drawn, nothing is lost.
-    pub fn clip_to(p: *Painter, within: Clip, rule: raster.Rule) Clip {
-        if (axis_rect(&p.path)) |rect| {
-            var c = within;
-            c.x0 = @max(c.x0, rect[0]);
-            c.y0 = @max(c.y0, rect[1]);
-            c.x1 = @max(c.x0, @min(c.x1, rect[2]));
-            c.y1 = @max(c.y0, @min(c.y1, rect[3]));
-            assert(c.x0 <= c.x1);
-            assert(c.y0 <= c.y1);
-            return c;
+    /// The clip `within` narrowed by the path: to a rectangle of whole pixels when the
+    /// path is a rectangle `re` made lying square to the page, else to a mask of its
+    /// coverage by `rule` over the pixels its edges reach, drawn once.
+    pub fn clip_to(p: *Painter, within: Clip, rule: raster.Rule) error{OutOfMemory}!Clip {
+        if (p.path.rectangle_only()) |r| {
+            const box: raster.Box = .{
+                .x0 = raster.whole_pixel(r.x0, p.page.width, .nearest),
+                .y0 = raster.whole_pixel(r.y0, p.page.height, .nearest),
+                .x1 = raster.whole_pixel(r.x1, p.page.width, .nearest),
+                .y1 = raster.whole_pixel(r.y1, p.page.height, .nearest),
+            };
+            return narrowed(within, box);
         }
-        var covered: Covered = .{};
-        p.raster.draw(p.path.filled(), rule, &covered);
-        // Past what the shape covers its coverage is none: the clip narrowed to it, to
-        // nothing when it covers nothing
-        const reached = covered.box orelse raster.Box{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 };
-        var c = within;
-        c.x0 = @max(c.x0, reached.x0);
-        c.y0 = @max(c.y0, reached.y0);
-        c.x1 = @max(c.x0, @min(c.x1, reached.x1));
-        c.y1 = @max(c.y0, @min(c.y1, reached.y1));
+        p.shape.begin();
+        try path_mod.fill(&p.path, &p.shape);
+        // Past the pixels its edges reach its coverage is none: the clip narrowed to
+        // them, to nothing when there are none, or when the page's budget ran out
+        const none: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 };
+        const reach = if (p.shape.over) none else p.shape.reach() orelse none;
+        var c = narrowed(within, reach);
         const box: raster.Box = .{ .x0 = c.x0, .y0 = c.y0, .x1 = c.x1, .y1 = c.y1 };
-        const mask = p.work.alloc(u8, (box.x1 - box.x0) * (box.y1 - box.y0)) catch return within;
+        const mask = try p.work.alloc(u8, (box.x1 - box.x0) * (box.y1 - box.y0));
         @memset(mask, 0);
         var sink: MaskSink = .{ .mask = mask, .box = box, .within = within };
-        p.raster.draw(p.path.filled(), rule, &sink);
+        p.raster.draw(&p.shape, rule, &sink);
         c.mask = .{ .bytes = mask, .x0 = box.x0, .y0 = box.y0, .width = box.x1 - box.x0 };
-        assert(c.x0 <= c.x1);
-        assert(c.y0 <= c.y1);
+        assert(p.raster.between_shapes());
         return c;
     }
 };
 
-/// The pixels a shape covers, as the raster gives them: the box round its runs, null
-/// for none.
-const Covered = struct {
-    box: ?raster.Box = null,
-
-    pub fn run(s: *Covered, x0: u32, x1: u32, y: u32, coverage: f32) void {
-        assert(x0 < x1);
-        assert(coverage > 0);
-        const b = s.box orelse raster.Box{ .x0 = x0, .y0 = y, .x1 = x1, .y1 = y + 1 };
-        s.box = .{
-            .x0 = @min(b.x0, x0),
-            .y0 = @min(b.y0, y),
-            .x1 = @max(b.x1, x1),
-            .y1 = @max(b.y1, y + 1),
-        };
-    }
-};
+/// Clip `within` narrowed to `box`, to nothing where they don't meet.
+fn narrowed(within: Clip, box: raster.Box) Clip {
+    assert(box.x0 <= box.x1);
+    assert(box.y0 <= box.y1);
+    var c = within;
+    c.x0 = @max(c.x0, box.x0);
+    c.y0 = @max(c.y0, box.y0);
+    c.x1 = @max(c.x0, @min(c.x1, box.x1));
+    c.y1 = @max(c.y0, @min(c.y1, box.y1));
+    assert(c.x0 <= c.x1);
+    assert(c.y0 <= c.y1);
+    return c;
+}
 
 /// Writes a mask's coverage: the clip being made, over the pixels its shape covers
 /// inside the clip it narrows.
@@ -332,41 +358,6 @@ const MaskSink = struct {
         }
     }
 };
-
-/// The path as whole pixels when it's one rectangle lying square to the page: the
-/// common page and column clip, kept as a rectangle instead of a mask.
-fn axis_rect(p: *const path_mod.Path) ?[4]u32 {
-    if (p.contours.items.len != 1) return null;
-    const pts = p.points.items;
-    if (pts.len != 4 and pts.len != 5) return null;
-    var x0: f32 = pts[0].x;
-    var x1: f32 = pts[0].x;
-    var y0: f32 = pts[0].y;
-    var y1: f32 = pts[0].y;
-    for (pts) |q| {
-        x0 = @min(x0, q.x);
-        x1 = @max(x1, q.x);
-        y0 = @min(y0, q.y);
-        y1 = @max(y1, q.y);
-    }
-    for (pts) |q| {
-        const on_side_x = @abs(q.x - x0) < 0.01 or @abs(q.x - x1) < 0.01;
-        const on_side_y = @abs(q.y - y0) < 0.01 or @abs(q.y - y1) < 0.01;
-        if (!on_side_x or !on_side_y) return null; // A corner off the box: not square
-    }
-    // Every point within 0.01 of the box's sides: all finite, so the box keeps its order
-    const rect = [4]u32{ pixel(x0), pixel(y0), pixel(x1), pixel(y1) };
-    assert(rect[0] <= rect[2]);
-    assert(rect[1] <= rect[3]);
-    return rect;
-}
-
-/// A coordinate as the whole pixel it rounds to, kept on the page.
-fn pixel(v: f32) u32 {
-    if (!(v > 0)) return 0;
-    if (v > 1 << 20) return 1 << 20;
-    return @intFromFloat(@round(v));
-}
 
 test "text's contrast leaves paper and ink alone, drops faint edges and fills near-solid ones" {
     try std.testing.expectEqual(@as(f32, 0), text_ink(0));

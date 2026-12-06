@@ -4,12 +4,18 @@
 //! 8.5.3.3). The same buffer fills a page's shapes, its glyphs at any transform and its
 //! clipping masks; rows are cleared as they're read, so it's ready again after.
 //!
-//! The buffer holds a band of rows, not a page's: a shape is drawn band by band down
-//! the rows it reaches, its edges given again for each (`draw`), as a row's coverage
-//! comes from that row's cells alone. An edge is stepped down from where it starts to
-//! each band, never started again at a band's top, so each row gets the very numbers a
+//! A shape is its edges, worked out once (`Shape`, which path.zig flattens fills,
+//! strokes and dashes into) and kept in the page's memory, those above or below it
+//! left out. The buffer holds a band of rows, not a page's: a shape is drawn band by
+//! band down the rows it reaches (`Raster.draw`), as a row's coverage comes from that
+//! row's cells alone. Each edge is stepped down from where it starts, and each band
+//! carries on from where the band above left it, so each row gets the very numbers a
 //! buffer of the whole page would: the pixels are the same. Most shapes (a letter, a
 //! line of a table, a word's underline) fit in one band.
+//!
+//! A page's shapes add at most `page_edges_max` edges between them: past it, the rest
+//! of its shapes are passed over, so a page of millions of dashes is drawn in bounded
+//! time and memory.
 //!
 //! Only the rows and columns edges reached are read: a glyph costs its own size, not
 //! the page's width. Within them only the chunks of cells an edge added to are read:
@@ -53,12 +59,150 @@ const row_past: u32 = 2;
 /// 255th, so a product's own rounding can't carry it to a step.
 pub const coverage_least: f32 = 0.5 / @as(f32, std.math.maxInt(u8) + 1);
 
+/// The most edges one page's shapes add between them, the work a page may make: past
+/// it the rest of its shapes are passed over. Five times the busiest page of a 219-page
+/// book (51 thousand, its largest shape 7.7 thousand); its edges, 7 MB at most in one
+/// shape, fit a page's work memory with room. A page of 3000 lines dashed a thousandth
+/// of a unit at a time, which once took seconds a draw and still ran out early, stops
+/// here in a few milliseconds.
+pub const page_edges_max: u32 = 1 << 18;
+
 comptime {
     assert(chunk_cells > 0);
     assert(std.math.isPowerOfTwo(chunk_cells)); // A chunk's place is a shift away
     assert(word_marks == 1 << @bitSizeOf(u6)); // A mark's place in its word is a u6
     assert(coverage_least * std.math.maxInt(u8) < 0.5);
 }
+
+/// One edge of a shape as the raster steps it down the rows it crosses: where it is
+/// across at the top of the next row it adds to, how far it moves across a row, its
+/// top and bottom on the page, which way it winds, and its rows.
+pub const Edge = struct {
+    x: f32,
+    across_per_row: f32,
+    y_start: f32,
+    y_end: f32,
+    /// 1 for an edge running down, -1 for one running up.
+    winding: f32,
+    /// The next row it adds to, and one past its last.
+    row: u32,
+    last: u32,
+};
+
+/// A shape as its edges, added once (`line`) and drawn band by band (`Raster.draw`), in
+/// a page's memory, and the page's budget of edges (`page_edges_max`): made for each
+/// page, its list emptied for each shape (`begin`).
+pub const Shape = struct {
+    work: std.mem.Allocator,
+    edges: std.ArrayList(Edge) = .empty,
+    /// The size drawn in: a page's, as its raster is set to.
+    width: u32,
+    height: u32,
+    /// The rows the edges reach: from `top` to one past `bottom`, none while `top` is
+    /// at the height.
+    top: u32,
+    bottom: u32,
+    /// The least and most across any edge reaches, on the page.
+    left: f32,
+    right: f32,
+    /// Edges the page may still add.
+    edges_left: u32 = page_edges_max,
+    /// The page's budget ran out as the shape was made: drawn as nothing.
+    over: bool = false,
+
+    /// A page's shapes, `width` by `height` pixels, their edges in `work`.
+    pub fn init(work: std.mem.Allocator, width: u32, height: u32) Shape {
+        assert(width > 0);
+        assert(height > 0);
+        var s: Shape = .{
+            .work = work,
+            .width = width,
+            .height = height,
+            .top = undefined,
+            .bottom = undefined,
+            .left = undefined,
+            .right = undefined,
+        };
+        s.begin();
+        return s;
+    }
+
+    /// Emptied for the next shape, the page's budget as it's left.
+    pub fn begin(s: *Shape) void {
+        s.edges.clearRetainingCapacity();
+        s.top = s.height;
+        s.bottom = 0;
+        s.left = @floatFromInt(s.width);
+        s.right = 0;
+        s.over = false;
+        assert(s.edges_left <= page_edges_max);
+    }
+
+    /// Whether `count` more pieces of work fit the page's budget, taken from it when
+    /// they do; when they don't, the shape is over and drawn as nothing.
+    pub fn spend(s: *Shape, count: u32) bool {
+        if (s.over or count > s.edges_left) {
+            s.over = true;
+            s.edges_left = 0;
+            return false;
+        }
+        s.edges_left -= count;
+        assert(s.edges_left <= page_edges_max);
+        return true;
+    }
+
+    /// Adds the edge from `a` to `b`: none for one that sweeps no area in the page's
+    /// rows. One beside the page is kept: its winding is read across the row, and one
+    /// past the right edge carries the row's reading to that edge.
+    pub fn line(s: *Shape, a: Point, b: Point) error{OutOfMemory}!void {
+        if (!s.spend(1)) return;
+        if (!finite(a) or !finite(b)) return; // A point no number gives: nothing drawn
+        if (a.y == b.y) return; // A horizontal edge sweeps no area
+        const down = a.y < b.y;
+        const p0 = if (down) a else b;
+        const p1 = if (down) b else a;
+        const h: f32 = @floatFromInt(s.height);
+        const w: f32 = @floatFromInt(s.width);
+        if (p1.y <= 0 or p0.y >= h) return; // Above or below the page
+        const y_start = most(p0.y, 0);
+        const y_end = least(p1.y, h);
+        const across_per_row = (p1.x - p0.x) / (p1.y - p0.y);
+        // Both within the page, so not below 0: a whole conversion is their floor
+        const first: u32 = @intFromFloat(y_start);
+        const last: u32 = ceil_whole(y_end);
+        assert(first < last);
+        assert(last <= s.height);
+        s.top = @min(s.top, first);
+        s.bottom = @max(s.bottom, last);
+        s.left = least(s.left, most(least(p0.x, p1.x), 0));
+        s.right = most(s.right, least(most(p0.x, p1.x), w));
+        try s.edges.append(s.work, .{
+            .x = p0.x + (y_start - p0.y) * across_per_row,
+            .across_per_row = across_per_row,
+            .y_start = y_start,
+            .y_end = y_end,
+            .winding = if (down) 1 else -1,
+            .row = first,
+            .last = last,
+        });
+    }
+
+    /// The pixels the shape's coverage may reach: its edges' rows, and their columns
+    /// with the two cells past them an edge's share falls in. None for no edges.
+    pub fn reach(s: *const Shape) ?Box {
+        if (s.top >= s.bottom) return null;
+        assert(s.left <= s.right);
+        // Both on the page, so not below 0: a whole conversion is a floor
+        const box: Box = .{
+            .x0 = @intFromFloat(s.left),
+            .y0 = s.top,
+            .x1 = @min(s.width, ceil_whole(s.right) + row_past),
+            .y1 = s.bottom,
+        };
+        assert(box.x0 <= box.x1);
+        return box;
+    }
+};
 
 pub const Raster = struct {
     /// The size set (`resize`): what the next shapes are drawn in. Any height: the
@@ -68,19 +212,15 @@ pub const Raster = struct {
     /// The rows a band holds at the width set: as many as the cells hold.
     band_rows: u32,
     /// The band being drawn: rows `band_top` to `band_end` of the size set, their cells
-    /// from the start of `acc`. None while a shape's rows are found, and between shapes.
+    /// from the start of `cells`. None between shapes.
     band_top: u32,
     band_end: u32,
     /// Each band row's accumulation, `width + row_past` cells.
-    acc: []f32,
-    /// A bit for each `chunk_cells` of `acc`, counted along it as one run of cells
+    cells: []f32,
+    /// A bit for each `chunk_cells` of `cells`, counted along it as one run of cells
     /// whatever the width set, set when an edge adds to a cell in it: a chunk not marked
     /// holds nothing, so it's passed over unread. Cleared with the cells they mark.
     marks: []u64,
-    /// The rows any edge reached since the shape began, in the band or not: the rows
-    /// its bands cover.
-    top: u32,
-    bottom: u32,
     /// The columns any edge touched in the band: left of them every row sums to
     /// nothing, and past them (and the two cells an edge's share may reach beyond)
     /// each sum is back to what it was left of them.
@@ -98,12 +238,12 @@ pub const Raster = struct {
         assert(rows > 0);
         // A screen's or a page's size: its cells fit 32 bits, as the device's do
         assert((@as(u64, width) + row_past) * rows <= std.math.maxInt(u32));
-        const cells = (width + row_past) * rows;
-        const acc = try alloc.alloc(f32, cells);
-        errdefer alloc.free(acc);
-        @memset(acc, 0);
+        const count = (width + row_past) * rows;
+        const cells = try alloc.alloc(f32, count);
+        errdefer alloc.free(cells);
+        @memset(cells, 0);
         // A word for each whole word's cells, and one for those past them
-        const marks = try alloc.alloc(u64, cells / (chunk_cells * word_marks) + 1);
+        const marks = try alloc.alloc(u64, count / (chunk_cells * word_marks) + 1);
         @memset(marks, 0);
         var r: Raster = .{
             .width = undefined,
@@ -111,10 +251,8 @@ pub const Raster = struct {
             .band_rows = undefined,
             .band_top = 0,
             .band_end = 0,
-            .acc = acc,
+            .cells = cells,
             .marks = marks,
-            .top = undefined,
-            .bottom = undefined,
             .left = undefined,
             .right = undefined,
         };
@@ -125,17 +263,22 @@ pub const Raster = struct {
 
     /// Lets go of the cells, made in `alloc` by `init`.
     pub fn deinit(r: *Raster, alloc: std.mem.Allocator) void {
-        assert(r.acc.len > 0);
+        assert(r.cells.len > 0);
         assert(r.marks.len > 0);
         alloc.free(r.marks);
-        alloc.free(r.acc);
+        alloc.free(r.cells);
         r.* = undefined;
     }
 
     /// Whether a row `width` wide fits the cells made.
     pub fn holds(r: *const Raster, width: u32) bool {
         assert(width > 0);
-        return @as(u64, width) + row_past <= r.acc.len;
+        return @as(u64, width) + row_past <= r.cells.len;
+    }
+
+    /// Whether it's between shapes, every cell nothing, ready for the next.
+    pub fn between_shapes(r: *const Raster) bool {
+        return r.band_top == r.band_end and r.left == r.width;
     }
 
     /// Set to draw `width` by `height` from now on, between shapes: every cell is
@@ -147,15 +290,9 @@ pub const Raster = struct {
         assert(r.band_top == r.band_end); // Between shapes: no band drawn
         r.width = width;
         r.height = height;
-        r.band_rows = @intCast(r.acc.len / r.stride());
-        r.untouched_rows();
+        r.band_rows = @intCast(r.cells.len / r.stride());
         r.untouched_columns();
         assert(r.band_rows > 0);
-    }
-
-    fn untouched_rows(r: *Raster) void {
-        r.top = r.height;
-        r.bottom = 0;
     }
 
     fn untouched_columns(r: *Raster) void {
@@ -167,67 +304,46 @@ pub const Raster = struct {
         return r.width + row_past;
     }
 
-    /// Draws `shape` into `sink` by `rule`, band by band down the rows it reaches: its
-    /// edges given by `shape.edges(r)`, which calls `line` for each and must give the
-    /// same ones each time, first to find those rows, then once for each band. The
-    /// sink takes runs of pixels of one coverage (`run(x0, x1, y, coverage)`), at
-    /// least `coverage_least`, row by row down the shape: a run is a pixel and the
-    /// empty cells after it, which leave the sum, so the coverage, as it was. Every
-    /// cell is nothing again after, ready for the next shape.
-    pub fn draw(r: *Raster, shape: anytype, rule: Rule, sink: anytype) void {
-        assert(r.band_top == r.band_end); // Between shapes
-        assert(r.top == r.height);
-        // No band yet: its edges only say which rows they reach
-        shape.edges(r);
-        const top = r.top;
-        const bottom = r.bottom;
-        assert(bottom <= r.height);
-        var from = top;
+    /// Draws `shape`, made for this size, into `sink` by `rule`, band by band down the
+    /// rows it reaches, each edge carried on from the band above. The sink takes runs
+    /// of pixels of one coverage (`run(x0, x1, y, coverage)`), at least
+    /// `coverage_least`, row by row down the shape: a run is a pixel and the empty
+    /// cells after it, which leave the sum, so the coverage, as it was. Every cell is
+    /// nothing again after, ready for the next shape; the shape's edges are stepped to
+    /// their ends, so it's drawn once. One past the page's budget is drawn as nothing.
+    pub fn draw(r: *Raster, shape: *Shape, rule: Rule, sink: anytype) void {
+        assert(r.between_shapes());
+        assert(shape.width == r.width);
+        assert(shape.height == r.height);
+        if (shape.over) return;
+        var from = shape.top;
         // Each band at least a row further down: no more bands than rows
         for (0..r.height) |_| {
-            if (from >= bottom) break;
+            if (from >= shape.bottom) break;
             r.band_top = from;
-            r.band_end = from + @min(r.band_rows, bottom - from);
-            shape.edges(r);
+            r.band_end = from + @min(r.band_rows, shape.bottom - from);
+            for (shape.edges.items) |*edge| r.step(edge);
             r.read_band(rule, sink);
             from = r.band_end;
-        } else assert(from >= bottom);
+        } else assert(from >= shape.bottom);
         r.band_top = 0;
         r.band_end = 0;
-        r.untouched_rows();
-        assert(r.left == r.width);
+        assert(r.between_shapes());
     }
 
-    /// Adds the line from `a` to `b` to the shape being drawn (`draw`): its share of
-    /// the band's rows, after the rows it reaches are noted.
-    pub fn line(r: *Raster, a: Point, b: Point) void {
-        assert(r.band_end - r.band_top <= r.band_rows);
-        if (!finite(a) or !finite(b)) return; // A point no number gives: nothing drawn
-        if (a.y == b.y) return; // A horizontal edge sweeps no area
-        const dir: f32 = if (a.y < b.y) 1 else -1;
-        const p0 = if (a.y < b.y) a else b;
-        const p1 = if (a.y < b.y) b else a;
-        const h: f32 = @floatFromInt(r.height);
-        if (p1.y <= 0 or p0.y >= h) return; // Above or below the page
-        const y_start = most(p0.y, 0);
-        const y_end = least(p1.y, h);
-        // Both within the page, so not below 0: a whole conversion is their floor
-        const first: u32 = @intFromFloat(y_start);
-        const last: u32 = ceil_whole(y_end);
-        r.top = @min(r.top, first);
-        r.bottom = @max(r.bottom, last);
-        assert(r.bottom <= r.height);
-        if (first >= r.band_end or last <= r.band_top) return; // None of the band's rows
-        const dxdy = (p1.x - p0.x) / (p1.y - p0.y);
-        var x = p0.x + (y_start - p0.y) * dxdy;
-        // Down from where it starts, row by row, the rows above the band stepped over
-        // as a whole page's buffer steps them, so its rows in the band get the same x
-        for (first..@min(last, r.band_end)) |row| {
-            const y: f32 = @floatFromInt(row);
-            const dy = least(y + 1, y_end) - most(y, y_start);
-            const x_next = x + dxdy * dy;
-            if (row >= r.band_top) r.span(@intCast(row - r.band_top), x, x_next, dy * dir);
-            x = x_next;
+    /// Edge `edge`'s share of the band's rows: down from the row it reached, as a
+    /// whole page's buffer steps it, so its rows in the band get the same x.
+    fn step(r: *Raster, edge: *Edge) void {
+        assert(edge.last <= r.height);
+        if (edge.row >= edge.last or edge.row >= r.band_end) return; // Done, or below
+        assert(edge.row >= r.band_top); // Stepped through every band above
+        const stop = @min(edge.last, r.band_end);
+        while (edge.row < stop) : (edge.row += 1) {
+            const y: f32 = @floatFromInt(edge.row);
+            const dy = least(y + 1, edge.y_end) - most(y, edge.y_start);
+            const x_next = edge.x + edge.across_per_row * dy;
+            r.span(edge.row - r.band_top, edge.x, x_next, dy * edge.winding);
+            edge.x = x_next;
         }
     }
 
@@ -240,45 +356,45 @@ pub const Raster = struct {
         // conversion is its floor
         const x0 = most(0, least(least(xa, xb), w));
         const x1 = most(0, least(most(xa, xb), w));
-        const cells = r.acc[row * r.stride() ..][0..r.stride()];
-        const x0i: u32 = @intFromFloat(x0);
-        const x0_floor: f32 = @floatFromInt(x0i);
-        const x1i: u32 = ceil_whole(x1);
-        assert(x1i <= r.width);
-        r.left = @min(r.left, x0i);
-        r.right = @max(r.right, x1i + row_past); // The cells its share may reach
-        // The cells added to below: `x0i` and the one after it, or `x0i` to `x1i`
+        const cells = r.cells[row * r.stride() ..][0..r.stride()];
+        const x0_whole: u32 = @intFromFloat(x0);
+        const x0_floor: f32 = @floatFromInt(x0_whole);
+        const x1_whole: u32 = ceil_whole(x1);
+        assert(x1_whole <= r.width);
+        r.left = @min(r.left, x0_whole);
+        r.right = @max(r.right, x1_whole + row_past); // The cells its share may reach
+        // The cells added to below: `x0_whole` and the one after it, or up to `x1_whole`
         const row_at = row * r.stride();
-        r.mark(row_at + x0i, row_at + @max(x0i + 1, x1i));
-        if (x1i <= x0i + 1) {
+        r.mark(row_at + x0_whole, row_at + @max(x0_whole + 1, x1_whole));
+        if (x1_whole <= x0_whole + 1) {
             // Within one pixel: its share by where the edge crosses it on average
             const mid = 0.5 * (x0 + x1) - x0_floor;
-            cells[x0i] += d - d * mid;
-            cells[x0i + 1] += d * mid;
+            cells[x0_whole] += d - d * mid;
+            cells[x0_whole + 1] += d * mid;
             return;
         }
         const s = 1 / (x1 - x0);
-        const x0f = x0 - x0_floor;
-        const a0 = 0.5 * s * (1 - x0f) * (1 - x0f);
-        const x1f = x1 - @as(f32, @floatFromInt(x1i)) + 1;
-        const am = 0.5 * s * x1f * x1f;
-        cells[x0i] += d * a0;
-        if (x1i == x0i + 2) {
-            cells[x0i + 1] += d * (1 - a0 - am);
+        const x0_part = x0 - x0_floor;
+        const first_area = 0.5 * s * (1 - x0_part) * (1 - x0_part);
+        const x1_part = x1 - @as(f32, @floatFromInt(x1_whole)) + 1;
+        const last_area = 0.5 * s * x1_part * x1_part;
+        cells[x0_whole] += d * first_area;
+        if (x1_whole == x0_whole + 2) {
+            cells[x0_whole + 1] += d * (1 - first_area - last_area);
         } else {
-            const a1 = s * (1.5 - x0f);
-            cells[x0i + 1] += d * (a1 - a0);
-            for (x0i + 2..x1i - 1) |xi| cells[xi] += d * s;
-            const a2 = a1 + @as(f32, @floatFromInt(x1i - x0i - 3)) * s;
-            cells[x1i - 1] += d * (1 - a2 - am);
+            const second_area = s * (1.5 - x0_part);
+            cells[x0_whole + 1] += d * (second_area - first_area);
+            for (x0_whole + 2..x1_whole - 1) |x| cells[x] += d * s;
+            const before_last = second_area + @as(f32, @floatFromInt(x1_whole - x0_whole - 3)) * s;
+            cells[x1_whole - 1] += d * (1 - before_last - last_area);
         }
-        cells[x1i] += d * am;
+        cells[x1_whole] += d * last_area;
     }
 
-    /// Marks the chunks holding cells `first` to `last` of `acc`, both counted.
-    inline fn mark(r: *Raster, first: u32, last: u32) void {
+    /// Marks the chunks holding cells `first` to `last` of `cells`, both counted.
+    fn mark(r: *Raster, first: u32, last: u32) void {
         assert(first <= last);
-        assert(last < r.acc.len);
+        assert(last < r.cells.len);
         var chunk = first / chunk_cells;
         while (chunk <= last / chunk_cells) : (chunk += 1) {
             const bit: u6 = @truncate(chunk); // Its place in its word: the low bits
@@ -302,22 +418,22 @@ pub const Raster = struct {
             for (r.band_top..r.band_end) |row| {
                 const at: u32 = @intCast((row - r.band_top) * r.stride());
                 r.read_row(at, end, @intCast(row), rule, sink);
-                @memset(r.acc[at + end .. at + right], 0);
+                @memset(r.cells[at + end .. at + right], 0);
             }
             // Every mark lies in the band's cells, the rest nothing already: the words
             // holding them cleared whole
-            const cells = (r.band_end - r.band_top) * r.stride();
-            @memset(r.marks[0 .. (cells - 1) / chunk_cells / word_marks + 1], 0);
+            const count = (r.band_end - r.band_top) * r.stride();
+            @memset(r.marks[0 .. (count - 1) / chunk_cells / word_marks + 1], 0);
         }
         r.untouched_columns();
     }
 
-    /// Row `row`'s cells, from `at` in `acc`, summed from the touched columns' left to
-    /// `end` into coverage, run by run into `sink`, each cleared as it's read.
+    /// Row `row`'s cells, from `at` in `cells`, summed from the touched columns' left
+    /// to `end` into coverage, run by run into `sink`, each cleared as it's read.
     fn read_row(r: *Raster, at: u32, end: u32, row: u32, rule: Rule, sink: anytype) void {
         assert(r.left <= end);
         assert(end <= r.width);
-        const cells = r.acc[at..][0..end];
+        const cells = r.cells[at..][0..end];
         var sum: f32 = 0;
         var x = r.next_cell(cells, at, r.left);
         while (x < end) {
@@ -330,12 +446,12 @@ pub const Raster = struct {
         }
     }
 
-    /// The first of `cells`, the row from `at` in `acc`, from `from` on that isn't
-    /// nothing, their length for none: the chunks not marked passed over unread, as
-    /// nothing in them changes the sum. The marks are looked at where a chunk starts
-    /// after a whole chunk of nothing: a shorter gap, as between a letter's edges, is
-    /// read through for less than looking.
-    inline fn next_cell(r: *const Raster, cells: []const f32, at: u32, from: u32) u32 {
+    /// The first of `cells`, the row from `at`, from `from` on that isn't nothing,
+    /// their length for none: the chunks not marked passed over unread, as nothing in
+    /// them changes the sum. The marks are looked at where a chunk starts after a whole
+    /// chunk of nothing: a shorter gap, as between a letter's edges, is read through
+    /// for less than looking.
+    fn next_cell(r: *const Raster, cells: []const f32, at: u32, from: u32) u32 {
         const end: u32 = @intCast(cells.len);
         assert(from <= end);
         var x = from;
@@ -353,7 +469,7 @@ pub const Raster = struct {
     /// starts, `end` for none: the first cell from `x` that may not be nothing.
     fn marked_from(r: *const Raster, at: u32, x: u32, end: u32) u32 {
         assert(x <= end);
-        assert(at + end <= r.acc.len);
+        assert(at + end <= r.cells.len);
         if (x == end) return end;
         const chunk = (at + x) / chunk_cells;
         if (r.marked(chunk)) return x;
@@ -402,6 +518,23 @@ fn cover(sum: f32, rule: Rule) f32 {
     };
 }
 
+/// How a coordinate is made a whole pixel: to the nearest, or to the one it falls in.
+pub const Rounding = enum { nearest, down };
+
+/// A device coordinate as a whole pixel, `rounding` as asked, kept from 0 to `most`, the
+/// edge of what's drawn: past it nothing is.
+pub fn whole_pixel(v: f32, most_pixel: u32, comptime rounding: Rounding) u32 {
+    if (!(v > 0)) return 0;
+    if (!(v < @as(f32, @floatFromInt(most_pixel)))) return most_pixel;
+    // Between 0 and a page's size, so a whole conversion is its floor
+    const pixel = switch (rounding) {
+        .nearest => round_whole(v),
+        .down => @as(u32, @intFromFloat(v)),
+    };
+    assert(pixel <= most_pixel);
+    return pixel;
+}
+
 /// `@intFromFloat(@round(v))` for `v` no less than 0: a half rounded up.
 pub fn round_whole(v: f32) u32 {
     assert(v >= 0);
@@ -443,23 +576,28 @@ const TestSink = struct {
     }
 };
 
-/// Polygons as a test's shape: each closed, their edges in order.
-const Polygons = struct {
-    polygons: []const []const Point,
-
-    pub fn edges(s: Polygons, r: *Raster) void {
-        for (s.polygons) |points| {
-            for (points, 0..) |p, i| r.line(p, points[(i + 1) % points.len]);
-        }
+/// Polygons, each closed, as a test's shape for raster `r`, in `alloc`.
+fn shape_of(alloc: std.mem.Allocator, r: *const Raster, polygons: []const []const Point) !Shape {
+    var shape: Shape = .init(alloc, r.width, r.height);
+    for (polygons) |points| {
+        for (points, 0..) |p, i| try shape.line(p, points[(i + 1) % points.len]);
     }
-};
+    return shape;
+}
 
-fn draw_polygons(r: *Raster, polygons: []const []const Point, rule: Rule, sink: anytype) void {
-    r.draw(Polygons{ .polygons = polygons }, rule, sink);
+fn draw_polygons(
+    r: *Raster,
+    polygons: []const []const Point,
+    rule: Rule,
+    sink: anytype,
+) !void {
+    var shape = try shape_of(std.testing.allocator, r, polygons);
+    defer shape.edges.deinit(std.testing.allocator);
+    r.draw(&shape, rule, sink);
 }
 
 fn expect_empty(r: *const Raster) !void {
-    for (r.acc) |c| try std.testing.expectEqual(@as(f32, 0), c);
+    for (r.cells) |c| try std.testing.expectEqual(@as(f32, 0), c);
     for (r.marks) |m| try std.testing.expectEqual(@as(u64, 0), m);
 }
 
@@ -471,7 +609,7 @@ test "a square fills its pixels whole, a half-pixel edge half" {
     const square = [_]Point{
         .{ .x = 2, .y = 2 }, .{ .x = 5.5, .y = 2 }, .{ .x = 5.5, .y = 6 }, .{ .x = 2, .y = 6 },
     };
-    draw_polygons(&r, &.{&square}, .nonzero, &sink);
+    try draw_polygons(&r, &.{&square}, .nonzero, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[3 * 8 + 3]);
     try std.testing.expectEqual(@as(u8, 128), pixels[3 * 8 + 5]);
     try std.testing.expectEqual(@as(u8, 0), pixels[3 * 8 + 6]);
@@ -490,11 +628,11 @@ test "a square inside a square: a hole by even-odd, filled by nonzero" {
     };
     var pixels: [100]u8 = @splat(0);
     var sink: TestSink = .{ .pixels = &pixels, .width = 10 };
-    draw_polygons(&r, &.{ &outer, &inner }, .even_odd, &sink);
+    try draw_polygons(&r, &.{ &outer, &inner }, .even_odd, &sink);
     try std.testing.expectEqual(@as(u8, 0), pixels[5 * 10 + 5]);
     try std.testing.expectEqual(@as(u8, 255), pixels[1 * 10 + 1]);
     @memset(&pixels, 0);
-    draw_polygons(&r, &.{ &outer, &inner }, .nonzero, &sink);
+    try draw_polygons(&r, &.{ &outer, &inner }, .nonzero, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[5 * 10 + 5]);
 }
 
@@ -505,7 +643,7 @@ test "shapes past the page's edges and points no number gives are drawn safely" 
     var sink: TestSink = .{ .pixels = &pixels, .width = 4 };
     const nan = std.math.nan(f32);
     const inf = std.math.inf(f32);
-    draw_polygons(&r, &.{
+    try draw_polygons(&r, &.{
         &.{ .{ .x = -100, .y = -100 }, .{ .x = 100, .y = -50 }, .{ .x = 50, .y = 100 } },
         &.{ .{ .x = nan, .y = 0 }, .{ .x = 1, .y = 3 } },
         &.{ .{ .x = 0, .y = inf }, .{ .x = 1, .y = 3 } },
@@ -519,7 +657,7 @@ test "shapes past the page's edges and points no number gives are drawn safely" 
             .{ .x = rand.float(f32) * 40 - 20, .y = rand.float(f32) * 40 - 20 },
             .{ .x = rand.float(f32) * 40 - 20, .y = rand.float(f32) * 40 - 20 },
         };
-        draw_polygons(&r, &.{&p}, if (rand.boolean()) .nonzero else .even_odd, &sink);
+        try draw_polygons(&r, &.{&p}, if (rand.boolean()) .nonzero else .even_odd, &sink);
     }
     try expect_empty(&r);
 }
@@ -536,7 +674,7 @@ test "one raster serves widths up to the one it was made for, at any height" {
     };
     var pixels: [200]u8 = @splat(0);
     var sink: TestSink = .{ .pixels = &pixels, .width = 4 };
-    draw_polygons(&r, &.{&tall}, .nonzero, &sink);
+    try draw_polygons(&r, &.{&tall}, .nonzero, &sink);
     for (0..50) |y| {
         const inside = y >= 1 and y < 45;
         try std.testing.expectEqual(@as(u8, if (inside) 255 else 0), pixels[y * 4 + 2]);
@@ -567,7 +705,7 @@ fn runs_of_every_cell(r: *const Raster, rule: Rule, list: *RunList) void {
     if (r.left >= r.right) return;
     const end = @min(r.right, r.width);
     for (r.band_top..r.band_end) |row| {
-        const cells = r.acc[(row - r.band_top) * r.stride() ..][0..end];
+        const cells = r.cells[(row - r.band_top) * r.stride() ..][0..end];
         var sum: f32 = 0;
         var x = r.left;
         while (x < end) {
@@ -609,17 +747,17 @@ test "only the chunks edges added to are read, the runs those of every cell" {
     for (0..500) |_| {
         // A width whose rows end mid-chunk, so a chunk is marked from two rows
         const width = rand.intRangeAtMost(u32, 1, 120);
-        r.resize(width, @intCast(r.acc.len / (width + row_past)));
+        r.resize(width, @intCast(r.cells.len / (width + row_past)));
         var points: [11]Point = undefined;
         const polygons = random_shape(rand, width, r.height, &points);
-        const shape: Polygons = .{ .polygons = &polygons };
+        var shape = try shape_of(std.testing.allocator, &r, &polygons);
+        defer shape.edges.deinit(std.testing.allocator);
         const rule: Rule = if (rand.boolean()) .nonzero else .even_odd;
+        if (shape.top >= shape.bottom) continue;
         // As `draw` does it, its one band read cell by cell before it's read
-        shape.edges(&r);
-        if (r.top >= r.bottom) continue;
-        r.band_top = r.top;
-        r.band_end = r.bottom;
-        shape.edges(&r);
+        r.band_top = shape.top;
+        r.band_end = shape.bottom;
+        for (shape.edges.items) |*edge| r.step(edge);
         var want: RunList = .{};
         defer want.deinit();
         runs_of_every_cell(&r, rule, &want);
@@ -628,7 +766,6 @@ test "only the chunks edges added to are read, the runs those of every cell" {
         r.read_band(rule, &got);
         r.band_top = 0;
         r.band_end = 0;
-        r.untouched_rows();
         try std.testing.expectEqualSlices([3]u32, want.runs.items, got.runs.items);
         try std.testing.expectEqualSlices(f32, want.coverages.items, got.coverages.items);
         try expect_empty(&r);
@@ -653,14 +790,60 @@ test "a shape drawn in bands is drawn as in one: the same runs, the same coverag
         const rule: Rule = if (rand.boolean()) .nonzero else .even_odd;
         var want: RunList = .{};
         defer want.deinit();
-        draw_polygons(&whole, &polygons, rule, &want);
+        try draw_polygons(&whole, &polygons, rule, &want);
         var got: RunList = .{};
         defer got.deinit();
-        draw_polygons(&banded, &polygons, rule, &got);
+        try draw_polygons(&banded, &polygons, rule, &got);
         try std.testing.expectEqualSlices([3]u32, want.runs.items, got.runs.items);
         try std.testing.expectEqualSlices(f32, want.coverages.items, got.coverages.items);
         try expect_empty(&banded);
     }
+}
+
+test "a shape's reach holds every pixel it covers" {
+    const alloc = std.testing.allocator;
+    var r = try Raster.init(alloc, 57, 90);
+    defer r.deinit(alloc);
+    var prng = std.Random.DefaultPrng.init(0x7265616368);
+    const rand = prng.random();
+    for (0..500) |_| {
+        var points: [11]Point = undefined;
+        const polygons = random_shape(rand, r.width, r.height, &points);
+        var shape = try shape_of(alloc, &r, &polygons);
+        defer shape.edges.deinit(alloc);
+        const reach = shape.reach();
+        var got: RunList = .{};
+        defer got.deinit();
+        r.draw(&shape, .nonzero, &got);
+        for (got.runs.items) |run| {
+            const box = reach.?;
+            try std.testing.expect(run[0] >= box.x0);
+            try std.testing.expect(run[0] < box.x1); // A run's first pixel is covered
+            try std.testing.expect(run[2] >= box.y0);
+            try std.testing.expect(run[2] < box.y1);
+        }
+    }
+}
+
+test "a page's shapes past its budget are drawn as nothing" {
+    const alloc = std.testing.allocator;
+    var r = try Raster.init(alloc, 8, 8);
+    defer r.deinit(alloc);
+    var shape: Shape = .init(alloc, 8, 8);
+    defer shape.edges.deinit(alloc);
+    shape.edges_left = 3; // Room for three edges of the four a square has
+    const square = [_]Point{
+        .{ .x = 2, .y = 2 }, .{ .x = 6, .y = 2 }, .{ .x = 6, .y = 6 }, .{ .x = 2, .y = 6 },
+    };
+    for (square, 0..) |p, i| try shape.line(p, square[(i + 1) % square.len]);
+    try std.testing.expect(shape.over);
+    var pixels: [64]u8 = @splat(0);
+    var sink: TestSink = .{ .pixels = &pixels, .width = 8 };
+    r.draw(&shape, .nonzero, &sink);
+    try std.testing.expect(std.mem.allEqual(u8, &pixels, 0)); // Not drawn half closed
+    shape.begin();
+    try shape.line(square[0], square[1]);
+    try std.testing.expect(shape.over); // And none after it on the page
 }
 
 test "rounding, ceilings and least and most as the builtins give them" {
@@ -675,6 +858,8 @@ test "rounding, ceilings and least and most as the builtins give them" {
         const v = rand.float(f32) * 300;
         try std.testing.expectEqual(@as(u32, @intFromFloat(@round(v))), round_whole(v));
         try std.testing.expectEqual(@as(u32, @intFromFloat(@ceil(v))), ceil_whole(v));
+        try std.testing.expectEqual(@as(u32, @intFromFloat(@floor(v))), whole_pixel(v, 300, .down));
+        try std.testing.expectEqual(@min(300, round_whole(v)), whole_pixel(v, 300, .nearest));
         const a = @mod(v, 7);
         try std.testing.expectEqual(cover(a, .even_odd), cover_by_mod(a));
     }
@@ -684,6 +869,8 @@ test "rounding, ceilings and least and most as the builtins give them" {
     try std.testing.expectEqual(@as(f32, 3), most(nan, 3));
     try std.testing.expectEqual(@as(f32, 3), most(3, nan));
     try std.testing.expectEqual(@as(f32, 1), cover(nan, .nonzero)); // As `@min(nan, 1)`
+    try std.testing.expectEqual(@as(u32, 0), whole_pixel(nan, 300, .nearest));
+    try std.testing.expectEqual(@as(u32, 300), whole_pixel(1e30, 300, .down));
 }
 
 /// The even-odd coverage as `@mod` gives it, which `cover` matches.

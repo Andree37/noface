@@ -64,14 +64,18 @@ const saved_file = @import("../../base/saved_file.zig");
 /// by their own crypt filters and its wrong table entries found where the file has them
 /// (pdf/), so such a book's text and measures can differ: every PDF read and measured
 /// once again. The test PDFs' print moves with the header alone.
-const version: u32 = 7;
+/// 8: a closed path joined at its start, where it was left unjoined when its last point
+/// repeated its first (render/path.zig), so a stroked frame's or arrowhead's corner can
+/// ink a pixel more, and a page's ink measure with it; every PDF measured once again.
+/// The test PDFs' print moves with the header alone.
+const version: u32 = 8;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0xaa3af892ad0c0d8d;
+const made_by_print: u64 = 0xfa65e1af23677e6f;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in face its pages
 /// are measured in today (`face_print`), how many of its pages the file on the drive

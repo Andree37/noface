@@ -37,6 +37,10 @@ const content_size_max = 32 << 20;
 /// A character's box reaches this share of its font's height below the baseline, the
 /// rest above it: a descender's room.
 const below_share = 0.2;
+/// The line width and miter limit a page starts with (8.4.1, table 52), taken for an
+/// operand that isn't a number.
+const line_width_default = 1;
+const miter_limit_default = 10;
 
 /// One character placed on the page: its box in page units, y up.
 pub const Char = struct {
@@ -505,10 +509,12 @@ fn line_command(op: content.Op) ?Command {
     const Line = enum { w, J, j, M, d, gs };
     if (o.len == 0) return null;
     return switch (content.subset(Line, op.operator).?) {
-        .w => if (o.len == 1) .{ .line_width = @max(number_or(o[0], 1), 0) } else null,
+        .w => if (o.len == 1) .{
+            .line_width = @max(number_or(o[0], line_width_default), 0),
+        } else null,
         .J => if (o.len == 1) .{ .line_cap = o[0].number() orelse 0 } else null,
         .j => if (o.len == 1) .{ .line_join = o[0].number() orelse 0 } else null,
-        .M => if (o.len == 1) .{ .miter_limit = number_or(o[0], 10) } else null,
+        .M => if (o.len == 1) .{ .miter_limit = number_or(o[0], miter_limit_default) } else null,
         .d => if (o.len == 2) .{
             .dash = .{ .lengths = o[0], .phase = number_or(o[1], 0) },
         } else null,

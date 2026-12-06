@@ -37,6 +37,9 @@ const circle: [round_points]Point = points: {
     break :points points;
 };
 
+/// The miter limit a page starts with (ISO 32000-1, 8.4.1, table 52).
+pub const miter_limit_default = 10;
+
 pub const Cap = enum { butt, round, square };
 pub const Join = enum { miter, round, bevel };
 
@@ -44,7 +47,7 @@ pub const Stroke = struct {
     width: f32, // In pixels: a hairline's is 1
     cap: Cap = .butt,
     join: Join = .miter,
-    miter_limit: f32 = 10,
+    miter_limit: f32 = miter_limit_default,
     dashes: []const f32 = &.{}, // In pixels, on and off in turn
     phase: f32 = 0,
 };

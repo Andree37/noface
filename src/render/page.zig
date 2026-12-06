@@ -305,7 +305,8 @@ fn ext_state(doc: *Document, state: *Paint, resources: Dict, name: []const u8) E
     const states = try doc.dict_of(resources.get("ExtGState")) orelse return;
     const d = try doc.dict_of(states.get(name)) orelse return;
     if (d.get("LW")) |v| {
-        state.line_width = @floatCast(@max((try doc.deref(v)).number() orelse 1, 0));
+        const width = (try doc.deref(v)).number() orelse painter_mod.line_width_default;
+        state.line_width = @floatCast(@max(width, 0));
     }
     if (d.get("LC")) |v| state.cap = cap_of((try doc.deref(v)).number() orelse 0);
     if (d.get("LJ")) |v| state.join = join_of((try doc.deref(v)).number() orelse 0);

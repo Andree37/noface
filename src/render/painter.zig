@@ -55,18 +55,18 @@ pub const Paint = struct {
     stroke_alpha: f32 = 1,
     fill_space: color.Space = .gray,
     stroke_space: color.Space = .gray,
-    line_width: f32 = 1,
+    line_width: f32 = line_width_default,
     cap: path_mod.Cap = .butt,
     join: path_mod.Join = .miter,
-    miter_limit: f32 = default_miter_limit,
+    miter_limit: f32 = path_mod.miter_limit_default,
     dashes: [path_mod.dash_max]f32 = undefined,
     dash_count: u32 = 0,
     dash_phase: f32 = 0,
     clip: Clip,
 };
 
-/// The miter limit a page starts with (8.4.1, table 52).
-pub const default_miter_limit = 10;
+/// The line width a page starts with (ISO 32000-1, 8.4.1, table 52).
+pub const line_width_default = 1;
 
 /// Text is drawn with more contrast than shapes and pictures: its ink stretched so ink
 /// below `text_ink_from` goes to the paper and ink from `text_ink_full` up is solid.

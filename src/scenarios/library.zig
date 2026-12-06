@@ -316,7 +316,7 @@ pub const all = [_]Scenario{
                     lift,
                     book_series,
                     list_back_to_library,
-                    wait(1_000),
+                    settle,
                     hero,
                     settle,
                 });
@@ -577,7 +577,7 @@ pub const all = [_]Scenario{
                     .read_before = .{},
                     .dictionary = true,
                 };
-                const opened = [_]Step{ tap_in(library_ui.hero_rect(width)), wait(2_000) };
+                const opened = [_]Step{ tap_in(library_ui.hero_rect(width)), settle };
                 const a_word = try harness.word_held(saga, &opened);
                 // No room left in the app's budget: Define's copy of the page can't be
                 // made, and the first book stops, finished, its place saved
@@ -586,9 +586,9 @@ pub const all = [_]Scenario{
                 const r = try play_on(starved, &(opened ++ [_]Step{
                     top, tool(.more), tap_on(more.place(.finished)), // ⋮, Mark as finished
                     tool(.close), a_word, lift, // The book stops: said, and the next offered
-                    wait(2_000), card_row(1, 0), // Up next: Read it now
-                    wait(2_000), top, tool(.home), // Home, the next one closed as it should
-                    wait(2_000),
+                    settle, card_row(1, 0), // Up next: Read it now
+                    settle, top, tool(.home), // Home, the next one closed as it should
+                    settle,
                 }));
                 try expect(r.opened[1], "the next one didn't open");
                 const said = r.library_notices;
@@ -611,12 +611,12 @@ pub const all = [_]Scenario{
                 // Each update is checked as it's sent (epd/screen.zig `send_area`): one
                 // sent over another stops the run
                 const r = try play_on(world, &.{
-                    next,                                queued(next),      wait(2_000),
-                    swipe(-1),                           queued(swipe(-1)), wait(2_000),
-                    tap_in(library_ui.hero_rect(width)), wait(2_000),       forward,
-                    queued(forward),                     queued(top),       wait(2_000),
-                    forward,                             wait(2_000),       top,
-                    wait(2_000),                         tool(.home),       wait(2_000),
+                    next,                                queued(next),      settle,
+                    swipe(-1),                           queued(swipe(-1)), settle,
+                    tap_in(library_ui.hero_rect(width)), settle,            forward,
+                    queued(forward),                     queued(top),       settle,
+                    forward,                             settle,            top,
+                    settle,                              tool(.home),       settle,
                 });
                 try expect(r.opened[0], "the book didn't open");
                 try expect(r.updates > 6, "too few refreshes to have sent one over another");

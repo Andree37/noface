@@ -19,7 +19,9 @@ const forward = taps.forward;
 const lift = taps.lift;
 const pull_down = taps.pull_down;
 const tap_on = taps.tap_on;
-const wait = taps.wait;
+const settle = taps.settle;
+const past_wifi_pause = taps.past_wifi_pause;
+const quick_look = taps.quick_look;
 
 const offers = platform.offers;
 
@@ -49,7 +51,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
-                const sync = [_]Step{ pull_down, wait(100), on_panel(.sync) };
+                const sync = [_]Step{ pull_down, settle, on_panel(.sync) };
                 const alloc = arena.allocator();
                 const stopped: World = .{ .device = sync_stopped, .sets_into = alloc };
                 const restarted = try play_on(stopped, &sync);
@@ -77,7 +79,7 @@ pub const all = [_]Scenario{
         .name = "a couple of minutes into a book Wi-Fi goes off, and comes back on leaving",
         .run = struct {
             fn run() !void {
-                const r = try play(&.{ wait(150_000), forward });
+                const r = try play(&.{ past_wifi_pause, forward });
                 try expect(r.seen.radio.asked_off, "airplane mode wasn't turned on");
                 try expect(!r.seen.radio.off_at_end, "Wi-Fi wasn't put back");
                 try expect(!r.wifi_note_left, "the note was left behind");
@@ -89,7 +91,7 @@ pub const all = [_]Scenario{
         .name = "Wi-Fi comes back even when the Kindle was slow to say it went off",
         .run = struct {
             fn run() !void {
-                const r = try play_on(.{ .device = radio_slow }, &.{ wait(150_000), forward });
+                const r = try play_on(.{ .device = radio_slow }, &.{ past_wifi_pause, forward });
                 try expect(r.seen.radio.asked_off, "airplane mode wasn't turned on");
                 try expect(!r.seen.radio.off_at_end, "Wi-Fi was left off");
                 // The note may stay, as Wi-Fi coming back went unconfirmed too: the
@@ -100,20 +102,20 @@ pub const all = [_]Scenario{
     },
     .{ .name = "a quick look into a book leaves Wi-Fi alone", .run = struct {
         fn run() !void {
-            const r = try play(&.{ wait(60_000), forward });
+            const r = try play(&.{ quick_look, forward });
             try expect(!r.seen.radio.asked_off, "airplane mode was turned on");
         }
     }.run, .needs = needs(&.{.radio}) },
     .{ .name = "airplane mode the reader turned on stays on", .run = struct {
         fn run() !void {
-            const r = try play_on(.{ .device = radio_off }, &.{ wait(150_000), forward });
+            const r = try play_on(.{ .device = radio_off }, &.{ past_wifi_pause, forward });
             try expect(r.seen.radio.off_at_end, "noface turned the reader's airplane mode off");
             try expect(!r.wifi_note_left, "noface claimed the reader's airplane mode");
         }
     }.run, .needs = needs(&.{.radio}) },
     .{ .name = "with Bluetooth on, Wi-Fi is left alone", .run = struct {
         fn run() !void {
-            const r = try play_on(.{ .device = bluetooth_on }, &.{ wait(150_000), forward });
+            const r = try play_on(.{ .device = bluetooth_on }, &.{ past_wifi_pause, forward });
             try expect(!r.seen.radio.asked_off, "airplane mode could cut Bluetooth off");
         }
     }.run, .needs = needs(&.{ .radio, .bluetooth }) },
@@ -158,10 +160,10 @@ pub const all = [_]Scenario{
                 const kindle: World = .{ .device = radio_off, .sets_into = arena.allocator() };
                 const r = try play_on(kindle, &.{
                     pull_down,
-                    wait(100), // Seen, and its status read, before a finger reaches it
+                    settle, // Seen, and its status read, before a finger reaches it
                     on_panel(.wifi),
                     on_panel(.close),
-                    wait(150_000), // Past when noface would turn Wi-Fi off while reading
+                    past_wifi_pause, // Past when noface would turn Wi-Fi off while reading
                     forward,
                 });
                 var turned_on = false;
@@ -183,8 +185,8 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 // A couple of minutes into the book: noface has paused Wi-Fi
-                const paused = [_]Step{ wait(150_000), forward, pull_down, wait(100) };
-                const later = [_]Step{ on_panel(.close), wait(150_000), forward };
+                const paused = [_]Step{ past_wifi_pause, forward, pull_down, settle };
+                const later = [_]Step{ on_panel(.close), past_wifi_pause, forward };
                 const back_on = try play(&(paused ++ .{on_panel(.wifi)} ++ later));
                 try expect(back_on.seen.radio.asked_off, "noface didn't pause Wi-Fi to begin with");
                 const off = back_on.seen.radio.off_at_end;
@@ -232,9 +234,9 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const kindle: World = .{ .device = bluetooth_on, .sets_into = arena.allocator() };
                 const wifi = on_panel(.wifi);
-                const once = try play_on(kindle, &.{ pull_down, wait(100), wifi });
+                const once = try play_on(kindle, &.{ pull_down, settle, wifi });
                 try expect(!once.seen.radio.asked_off, "the radio went off without a warning");
-                const twice = try play_on(kindle, &.{ pull_down, wait(100), wifi, wifi });
+                const twice = try play_on(kindle, &.{ pull_down, settle, wifi, wifi });
                 try expect(twice.seen.radio.asked_off, "the second tap didn't turn the radio off");
             }
         }.run,

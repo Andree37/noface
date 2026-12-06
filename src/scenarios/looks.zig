@@ -1,6 +1,7 @@
 //! Screens compared with their reference images (src/testdata/recorded/<model>/).
 const std = @import("std");
 const assert = std.debug.assert;
+const phrases = @import("../model/phrases.zig");
 const library_ui = @import("../ui/library.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const harness = @import("harness.zig");
@@ -30,7 +31,14 @@ const tool = taps.tool;
 const top = taps.top;
 const typed = taps.typed;
 const wait = taps.wait;
+const settle = taps.settle;
+const lock_shown = taps.lock_shown;
 const width = taps.width;
+
+/// Running begun and settled, then a third of the shortest phrase on: the phrase
+/// partway, the dial swept part of the way round, as its reference image has it.
+const phrase_partway = wait(taps.settle_ms + phrase_ms_min / 3);
+const phrase_ms_min = phrases.phrase_us_min / std.time.us_per_ms;
 
 pub const all = [_]Scenario{
     .{
@@ -65,12 +73,12 @@ pub const all = [_]Scenario{
                         &(start_running ++ [_]Step{ pause_tap, pause_text_settings }),
                     },
                     // Over a page, its status read from the fake device
-                    .{ Snapshot.panel, &[_]Step{ forward, pull_down, wait(500) } },
+                    .{ Snapshot.panel, &[_]Step{ forward, pull_down, settle } },
                     .{ Snapshot.definition, &[_]Step{ forward, a_word, lift } },
                     // A book without a cover: its title on white
-                    .{ Snapshot.lock, &[_]Step{ forward, lock_it, wait(3_000) } },
+                    .{ Snapshot.lock, &[_]Step{ forward, lock_it, lock_shown } },
                     // A phrase partway, the dial swept part of the way round
-                    .{ Snapshot.running, &(start_running ++ [_]Step{wait(2_500)}) },
+                    .{ Snapshot.running, &(start_running ++ [_]Step{phrase_partway}) },
                     .{ Snapshot.search, &(.{ top, tool(.search) } ++ typed("garden") ++ .{
                         tap_on(keyboard.place(.enter)),
                     }) },

@@ -30,7 +30,7 @@ const tap = taps.tap;
 const tap_on = taps.tap_on;
 const tool = taps.tool;
 const top = taps.top;
-const wait = taps.wait;
+const settle = taps.settle;
 
 pub const all = [_]Scenario{
     .{
@@ -184,7 +184,7 @@ pub const all = [_]Scenario{
                     return expect(false, "nothing after the word on its line");
                 const handle = selection.end_handle(&.{held});
                 // The highlight tapped to select it, then the whole book laid out on ticks
-                const selected = highlighted ++ [_]Step{ tap(held_at.x, held_at.y), wait(3_000) };
+                const selected = highlighted ++ [_]Step{ tap(held_at.x, held_at.y), settle };
                 const kept = try play_on(read, &(selected ++ .{away_from_word}));
                 const dragged = try play_on(read, &(selected ++ .{
                     tap(handle.x, handle.y),

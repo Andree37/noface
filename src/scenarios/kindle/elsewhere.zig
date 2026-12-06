@@ -14,7 +14,7 @@ const expect = harness.expect;
 const play_on = harness.play_on;
 const taps = @import("../taps.zig");
 const card_row = taps.card_row;
-const wait = taps.wait;
+const settle = taps.settle;
 
 /// The sent book, as the scenarios name it.
 const sent = [_][]const u8{"book.kfx"};
@@ -56,7 +56,7 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const here = try place_row(arena.allocator(), 8, "Local");
                 const kindle = sent_with(here);
-                const r = try play_on(kindle, &.{wait(500)});
+                const r = try play_on(kindle, &.{settle});
                 const opened_there = r.saved.para == there_para;
                 try expect(opened_there, "it didn't open at the stock reader's place");
                 try expect(r.saved.byte == 0, "it didn't open at the paragraph's start");
@@ -72,11 +72,11 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const phone = try place_row(arena.allocator(), 4, "Phone");
                 const kindle = sent_with(phone);
-                const went = try play_on(kindle, &.{ wait(500), go_there });
+                const went = try play_on(kindle, &.{ settle, go_there });
                 // At the page holding the phone's place, whose start the place keeps
                 try expect(went.saved.para > 0, "Go there didn't go to the phone's place");
                 try expect(went.saved.para <= there_para, "Go there went past the phone's place");
-                const stayed = try play_on(kindle, &.{ wait(500), stay_here });
+                const stayed = try play_on(kindle, &.{ settle, stay_here });
                 try expect(stayed.saved.para == 0, "Stay here moved the place");
             }
         }.run,
@@ -90,10 +90,10 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const alloc = arena.allocator();
                 const kfx: harness.World = .{ .books = &sent, .book = .sent, .sets_into = alloc };
-                const closed = try play_on(kfx, &.{wait(500)});
+                const closed = try play_on(kfx, &.{settle});
                 try expect(closed.seen.writes > 0, "the place wasn't kept for Amazon");
                 try expect(FakeKindle.sync_asked_in(closed.seen.sets), "no sync was asked for");
-                const epub = try play_on(.{ .sets_into = alloc }, &.{wait(500)});
+                const epub = try play_on(.{ .sets_into = alloc }, &.{settle});
                 try expect(epub.seen.writes == 0, "an EPUB's place was written for Amazon");
                 const epub_synced = FakeKindle.sync_asked_in(epub.seen.sets);
                 try expect(!epub_synced, "a sync was asked for an EPUB");
@@ -112,7 +112,7 @@ pub const all = [_]Scenario{
                     .book = .sent,
                     .device = .{ .reading_place = .{ .places = phone } },
                     .snapshot = Snapshot.offer,
-                }, &.{wait(500)});
+                }, &.{settle});
                 try expect(r.looks_right, "the offer card looks different");
             }
         }.run,

@@ -19,6 +19,7 @@ const run_view = @import("../screens/reader/run_view.zig");
 const definition_ui = @import("../ui/definition.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const platform = @import("../platform.zig");
+const wifi_pause = @import("../model/wifi_pause.zig");
 
 const offers = platform.offers;
 
@@ -90,6 +91,29 @@ pub fn wait(ms: u64) Step {
 /// room to spare, so a check never reads a screen still on its way.
 pub const settle_ms = 2_000;
 pub const settle = wait(settle_ms);
+
+/// The lock screen shown and settled, and drawn again each time the device's own
+/// software paints over it as it locks (`Input.lock_repaints`).
+pub const lock_shown = wait(settle_ms + lock_repaints_ms);
+const lock_repaints_ms = platform.Input.lock_repaints.count *
+    platform.Input.lock_repaints.gap_us / std.time.us_per_ms;
+
+/// A minute: reading time counted, a page looked at that long.
+pub const a_minute = wait(std.time.ms_per_min);
+
+/// Past when noface pauses Wi-Fi in a book (`wifi_pause.after_us`), the device's answer
+/// to its ask looked at (`wifi_saver.check_us`), and the screen settled.
+pub const past_wifi_pause = wait(past_wifi_pause_ms);
+pub const past_wifi_pause_ms = wifi_pause_ms + wifi_answer_ms + settle_ms;
+/// A quick look into a book: half the time before noface pauses Wi-Fi.
+pub const quick_look = wait(wifi_pause_ms / 2);
+pub const wifi_pause_ms = wifi_pause.after_us / std.time.us_per_ms;
+const wifi_answer_ms = platform.wifi_saver.check_us / std.time.us_per_ms;
+
+comptime {
+    assert(lock_repaints_ms < std.time.ms_per_min); // A lock screen's paints are seconds
+    assert(settle_ms < wifi_pause_ms / 2); // A quick look still settles the book
+}
 pub const lock_it: Step = .{ .act = .lock };
 
 /// Taps on the keyboard typing `word`: its letters' keys, and the space bar for a space.

@@ -12,7 +12,7 @@ const taps = @import("../taps.zig");
 const away_from_word = taps.away_from_word;
 const highlight_button = taps.highlight_button;
 const lift = taps.lift;
-const wait = taps.wait;
+const settle = taps.settle;
 
 /// The sent book, as the scenarios name it.
 const sent = [_][]const u8{"book.kfx"};
@@ -28,7 +28,7 @@ pub const all = [_]Scenario{
                 var none = kept;
                 none.device.notes.absent = true;
                 // Held once the book has opened, as a sent book takes a moment longer
-                const opened = wait(500);
+                const opened = settle;
                 const a_word = try word_held(kept, &.{opened});
                 const highlight = [_]taps.Step{
                     opened, a_word, lift, highlight_button, away_from_word,

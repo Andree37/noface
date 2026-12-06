@@ -17,7 +17,6 @@ const word_held = harness.word_held;
 const lift = taps.lift;
 const highlight_button = taps.highlight_button;
 const away_from_word = taps.away_from_word;
-const wait = taps.wait;
 const settle = taps.settle;
 const lock_it = taps.lock_it;
 
@@ -36,8 +35,8 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const hero = tap_in(library_ui.hero_rect(taps.width));
-                const asked = [_]taps.Step{ hero, wait(1_000) };
-                const wrong = typed("nope") ++ .{ enter, wait(1_000) };
+                const asked = [_]taps.Step{ hero, settle };
+                const wrong = typed("nope") ++ .{ enter, settle };
                 const right = typed("user") ++ .{ enter, settle };
                 const refused = try play_on(locked_world, &(asked ++ wrong));
                 try expect(!refused.opened[0], "a wrong password opened the book");
@@ -50,9 +49,9 @@ pub const all = [_]Scenario{
         .name = "a PDF opens at its first page, drawn, and its pages turn, the place kept",
         .run = struct {
             fn run() !void {
-                const opened = try play_on(pdf_world, &.{wait(500)});
+                const opened = try play_on(pdf_world, &.{settle});
                 try expect(opened.saved.para == 0, "it didn't open at its first page");
-                const turned = try play_on(pdf_world, &.{ wait(500), forward, forward });
+                const turned = try play_on(pdf_world, &.{ settle, forward, forward });
                 try expect(turned.saved.para == 2, "two turns didn't reach its third page");
                 const changed = turned.screen_hash != opened.screen_hash;
                 try expect(changed, "the page drawn didn't change");
@@ -64,10 +63,10 @@ pub const all = [_]Scenario{
             "its first page shows, which no tap then waits on",
         .run = struct {
             fn run() !void {
-                const opened = try play_on(pdf_world, &.{ wait(500), forward, settle });
+                const opened = try play_on(pdf_world, &.{ settle, forward, settle });
                 const early = opened.fixed_saved_at_end;
                 try expect(!early, "the PDF's reading was saved while it was read");
-                const locked = try play_on(pdf_world, &.{ wait(500), forward, lock_it, settle });
+                const locked = try play_on(pdf_world, &.{ settle, forward, lock_it, settle });
                 try expect(locked.fixed_saved_at_end, "the PDF's reading wasn't saved at the lock");
             }
         }.run,
@@ -78,9 +77,9 @@ pub const all = [_]Scenario{
             fn run() !void {
                 var world = pdf_world;
                 world.dictionary = true;
-                const a_word = try word_held(world, &.{wait(500)});
+                const a_word = try word_held(world, &.{settle});
                 const r = try play_on(world, &.{
-                    wait(500), a_word, lift, highlight_button, away_from_word,
+                    settle, a_word, lift, highlight_button, away_from_word,
                 });
                 try expect(r.looked_up, "the dictionary wasn't opened");
                 try expect(r.highlights == 1, "the word wasn't highlighted");

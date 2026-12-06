@@ -37,7 +37,8 @@ const tap_on = taps.tap_on;
 const text_settings_button = taps.text_settings_button;
 const tool = taps.tool;
 const top = taps.top;
-const wait = taps.wait;
+const a_minute = taps.a_minute;
+const lock_shown = taps.lock_shown;
 const settle = taps.settle;
 const wake = taps.wake;
 const width = taps.width;
@@ -104,7 +105,7 @@ pub const all = [_]Scenario{
                 const lifted = try play(&.{ forward, top, quarter, along, lift });
                 try expect(!same_place(plain.saved, lifted.saved), "the scrubber didn't jump");
                 const locked = try play(&.{
-                    forward, top, quarter, along, lock_it, wait(3_000), wake,
+                    forward, top, quarter, along, lock_it, lock_shown, wake,
                 });
                 try expect(same_place(plain.saved, locked.saved), "the lock jumped the book");
             }
@@ -121,7 +122,7 @@ pub const all = [_]Scenario{
                 const lifted = try play(&(begin ++ [_]Step{lift}));
                 const own: settings_model.Settings = .{};
                 try expect(lifted.settings.size != own.size, "the slider didn't change the size");
-                const locked = try play(&(begin ++ [_]Step{ lock_it, wait(3_000), wake }));
+                const locked = try play(&(begin ++ [_]Step{ lock_it, lock_shown, wake }));
                 try expect(locked.settings.size == own.size, "the lock changed the size");
                 try expect(locked.saved_settings.size == own.size, "the lock saved a size");
             }
@@ -176,7 +177,7 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const r = try play_on(.{ .place_unreadable = true }, &.{
-                    wait(60_000), forward, top, tool(.home),
+                    a_minute, forward, top, tool(.home),
                 });
                 try expect(r.place_kept, "the unreadable place was written over");
                 try expect(r.saved_speed_pages > 0, "the speed learned wasn't saved");
@@ -187,7 +188,7 @@ pub const all = [_]Scenario{
         .name = "a place the drive won't take is never taken for saved",
         .run = struct {
             fn run() !void {
-                const read = [_]Step{ wait(60_000), forward };
+                const read = [_]Step{ a_minute, forward };
                 const saved = try play_on(.{}, &read);
                 const refused = try play_on(.{ .place_unwritable = true }, &read);
                 try expect(saved.saved.opened > 0, "the place wasn't saved");
@@ -203,7 +204,7 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const unreadable: World = .{ .unreadable = &.{paths.data.journal} };
-                const r = try play_on(unreadable, &.{ wait(60_000), forward });
+                const r = try play_on(unreadable, &.{ a_minute, forward });
                 try expect(r.unreadable_kept, "the journal was written over");
                 try expect(r.saved.seconds > 0, "the reading wasn't saved");
             }
@@ -267,7 +268,7 @@ pub const all = [_]Scenario{
         .name = "a book read leaves the app room for every screen and picture it makes later",
         .run = struct {
             fn run() !void {
-                const r = try play_on(.{}, &.{ wait(60_000), forward, forward });
+                const r = try play_on(.{}, &.{ a_minute, forward, forward });
                 // The screen saved as noface starts, Define's copy, and the picture
                 // cache full of pictures a screen each, on this model's screen
                 const later = (setup.app_screens_later + setup.app_pictures) *

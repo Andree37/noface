@@ -1,7 +1,9 @@
 //! Running mode: moving on by itself, its taps, its pause, and holding the device awake.
 const std = @import("std");
 const settings_model = @import("../model/settings.zig");
+const assert = std.debug.assert;
 const running_model = @import("../model/running.zig");
+const phrases = @import("../model/phrases.zig");
 const harness = @import("harness.zig");
 const World = harness.World;
 const Scenario = harness.Scenario;
@@ -26,6 +28,24 @@ const wait = taps.wait;
 const settle = taps.settle;
 const wake = taps.wake;
 
+/// Running on for `count` phrases at least, whatever the pace: each the longest a phrase
+/// stays (`phrases.phrase_us_max`).
+fn phrases_on(comptime count: u32) Step {
+    assert(count > 0);
+    return wait(count * phrase_ms_max);
+}
+const phrase_ms_max = phrases.phrase_us_max / std.time.us_per_ms;
+
+/// A tap after one that acted: past the guard against a bump (`running.touch_gap_us`),
+/// and within the shortest phrase (`phrases.phrase_us_min`), so it lands on the phrase
+/// the first moved to, or on the first since running began.
+const tap_after = wait((running_model.touch_gap_us + phrases.phrase_us_min) / 2 /
+    std.time.us_per_ms);
+
+comptime {
+    assert(running_model.touch_gap_us < phrases.phrase_us_min);
+}
+
 pub const all = [_]Scenario{
     .{
         .name = "running moves on through the book by itself, and stopping leaves the " ++
@@ -34,7 +54,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const start = try play(&.{});
                 // A few minutes on the treadmill, then stopped from the pause card
-                const steps = start_running ++ [_]Step{ wait(240_000), pause_tap, pause_stop };
+                const steps = start_running ++ [_]Step{ phrases_on(6), pause_tap, pause_stop };
                 const ran = try play(&steps);
                 try expect(!same_place(start.saved, ran.saved), "the place didn't move on");
                 try expect(!ran.awake_at_end, "the device was still held awake after Stop");
@@ -47,7 +67,7 @@ pub const all = [_]Scenario{
                 try expect(ran.speed_pages == 0, "running taught the reader's speed");
                 try expect(ran.running_pace != null, "running had no pace");
                 // Leaving the book while running ends it too
-                const left = try play(&(start_running ++ [_]Step{wait(60_000)}));
+                const left = try play(&(start_running ++ [_]Step{phrases_on(2)}));
                 const left_own = std.meta.eql(left.saved_settings, own);
                 try expect(left_own, "leaving running changed the reader's settings");
             }
@@ -64,12 +84,12 @@ pub const all = [_]Scenario{
                 const on_pace = on.running_pace orelse
                     return expect(false, "no pace after going on");
                 try expect(on_pace > first, "going on early didn't quicken the pace");
-                const went_back = try play(&(turned ++ [_]Step{ wait(1_000), back }));
+                const went_back = try play(&(turned ++ [_]Step{ tap_after, back }));
                 const back_pace = went_back.running_pace orelse
                     return expect(false, "no pace after going back");
                 try expect(back_pace < on_pace, "going back didn't slow it");
                 // Two taps a second apart, and two a moment apart, of which one counts
-                const two = try play(&(turned ++ [_]Step{ wait(1_000), forward }));
+                const two = try play(&(turned ++ [_]Step{ tap_after, forward }));
                 const bumped = try play(&(turned ++ [_]Step{forward}));
                 try expect(same_place(bumped.saved, on.saved), "a bump right after a tap acted");
                 const second = !same_place(two.saved, on.saved);
@@ -95,27 +115,27 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 // Paused long enough to have gone through many phrases: the place stays
-                const paused = [_]Step{ wait(1_000), pause_tap, wait(300_000) };
+                const paused = [_]Step{ tap_after, pause_tap, phrases_on(8) };
                 const held = try play(&(start_running ++ paused));
-                const still = try play(&(start_running ++ [_]Step{wait(1_000)}));
+                const still = try play(&(start_running ++ [_]Step{tap_after}));
                 try expect(same_place(held.saved, still.saved), "the place moved on while paused");
                 const resumed = try play(&(start_running ++ [_]Step{
-                    wait(1_000), pause_tap, pause_resume, wait(240_000),
+                    tap_after, pause_tap, pause_resume, phrases_on(6),
                 }));
                 try expect(!same_place(resumed.saved, still.saved), "Resume didn't carry on");
                 // The pause button stops the phrase where it is, and again carries on
                 const tapped = [_]Step{ settle, pause_button };
                 const just_paused = try play(&(start_running ++ tapped));
-                const stopped = tapped ++ [_]Step{wait(300_000)};
+                const stopped = tapped ++ [_]Step{phrases_on(8)};
                 const button_held = try play(&(start_running ++ stopped));
                 const held_there = same_place(button_held.saved, just_paused.saved);
                 try expect(held_there, "the place moved on when paused");
-                const going = [_]Step{ wait(1_000), pause_button, wait(240_000) };
+                const going = [_]Step{ tap_after, pause_button, phrases_on(6) };
                 const button_resumed = try play(&(start_running ++ stopped ++ going));
                 const went_on = !same_place(button_resumed.saved, button_held.saved);
                 try expect(went_on, "the pause button didn't carry on");
                 // The middle column, the screen's height, pauses as the button does
-                const middle = [_]Step{ settle, running_middle, wait(300_000) };
+                const middle = [_]Step{ settle, running_middle, phrases_on(8) };
                 const middle_held = try play(&(start_running ++ middle));
                 const tapped_middle = [_]Step{ settle, running_middle };
                 const middle_tapped = try play(&(start_running ++ tapped_middle));
@@ -136,11 +156,11 @@ pub const all = [_]Scenario{
                 try expect(!paused.awake_at_end, "the device was held awake while paused");
                 // Near the book's end: run past its last phrase, then lock and wake
                 const near_end: World = .{ .read_before = .{ .para = 120 } };
-                const to_end = start_running ++ [_]Step{wait(600_000)};
+                const to_end = start_running ++ [_]Step{phrases_on(15)};
                 const ended = try play_on(near_end, &to_end);
                 try expect(!ended.awake_at_end, "the device was held awake at the book's end");
                 const relocked = try play_on(near_end, &(to_end ++
-                    [_]Step{ lock_it, wake, wait(60_000) }));
+                    [_]Step{ lock_it, wake, phrases_on(2) }));
                 try expect(same_place(relocked.saved, ended.saved), "the end moved after a lock");
             }
         }.run,
@@ -155,7 +175,7 @@ pub const all = [_]Scenario{
                 try expect(!locked.awake_at_end, "the device was held awake under the lock");
                 // Unlocked a while later: still where the card stopped it
                 const before = try play(&card_up);
-                const unlocked = try play(&(card_up ++ [_]Step{ lock_it, wake, wait(120_000) }));
+                const unlocked = try play(&(card_up ++ [_]Step{ lock_it, wake, phrases_on(3) }));
                 const kept = same_place(unlocked.saved, before.saved);
                 try expect(kept, "running went on after the lock");
                 try expect(!unlocked.awake_at_end, "the device was held awake while paused");
@@ -183,13 +203,13 @@ pub const all = [_]Scenario{
                 const stopped = start_running ++ [_]Step{ settle, pause_button };
                 const held = try play(&stopped);
                 const resumed = try play(&(stopped ++ [_]Step{
-                    wait(1_000), pause_tap, pause_resume, wait(120_000),
+                    tap_after, pause_tap, pause_resume, phrases_on(3),
                 }));
                 try expect(!same_place(resumed.saved, held.saved), "Resume didn't carry on");
                 try expect(resumed.awake_at_end, "Resume left the device free to sleep");
                 // The first phrase since running began has none before it to go back to
                 const first = running_model.first_pace(.{});
-                const backed = try play(&(start_running ++ [_]Step{ wait(500), back }));
+                const backed = try play(&(start_running ++ [_]Step{ tap_after, back }));
                 const backed_pace = backed.running_pace orelse
                     return expect(false, "no pace after a back tap");
                 try expect(backed_pace == first, "a back tap with nothing before slowed");

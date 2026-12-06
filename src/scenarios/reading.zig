@@ -2,6 +2,7 @@
 //! locking, and a book marked read.
 const std = @import("std");
 const assert = std.debug.assert;
+const stats = @import("../model/stats.zig");
 const library_ui = @import("../ui/library.zig");
 const card = @import("../ui/card.zig");
 const toolbar = @import("../ui/toolbar.zig");
@@ -36,9 +37,41 @@ const tap_on = taps.tap_on;
 const tool = taps.tool;
 const top = taps.top;
 const wait = taps.wait;
+const a_minute = taps.a_minute;
+const lock_shown = taps.lock_shown;
+const past_wifi_pause = taps.past_wifi_pause;
 const settle = taps.settle;
 const wake = taps.wake;
 const width = taps.width;
+
+/// How long the speed scenarios' reader looks at a page: a page read through, a third of
+/// the time before Wi-Fi pauses (`wifi_pause.after_us`), so a scenario's pages, read and
+/// read again, stay clear of it, which they aren't about; then one read again, quicker,
+/// one partly read before going back from it, and a glance at one gone back to. Each is
+/// a page's time that counts, past flicking by and short of stepping away.
+const read_page = wait(read_page_ms);
+const reread_page = wait(read_page_ms / 2);
+const partly_read_page = wait(read_page_ms * 3 / 4);
+const glance_page = wait(glance_page_ms);
+const read_page_ms = taps.wifi_pause_ms / 3;
+const glance_page_ms = read_page_ms / 8;
+/// Pages read quick and slow in turn, each looking like reading whatever a page of the
+/// layout holds: 45 s and 2 min keep the largest screen's words under the fastest speed
+/// counted, and the smallest's over the slowest.
+const quick_page = wait(quick_page_ms);
+const slow_page = wait(slow_page_ms);
+const quick_page_ms = 45 * std.time.ms_per_s;
+const slow_page_ms = 2 * std.time.ms_per_min;
+
+comptime {
+    assert(glance_page_ms > stats.min_page_seconds * std.time.ms_per_s);
+    assert(slow_page_ms < stats.max_page_seconds * std.time.ms_per_s);
+    assert(quick_page_ms < slow_page_ms);
+    // A page read, one partly read and gone back from, glanced at, then read again:
+    // the longest of them, clear of the Wi-Fi pause
+    assert(read_page_ms + read_page_ms * 3 / 4 + glance_page_ms + read_page_ms / 2 <
+        taps.wifi_pause_ms);
+}
 
 pub const all = [_]Scenario{
     .{ .name = "three pages on and one back is two pages on", .run = struct {
@@ -55,10 +88,10 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 // Long enough for the whole book to be laid out in idle moments, and saved
-                const laid_out = try play(&.{wait(3000)});
+                const laid_out = try play(&.{settle});
                 try expect(laid_out.breaks != 0, "no page breaks were saved");
                 // Bold word starts lay words out at their own widths, and break there
-                const bold = try play_on(.{ .bold_starts = true }, &.{wait(3000)});
+                const bold = try play_on(.{ .bold_starts = true }, &.{settle});
                 try expect(bold.breaks != 0, "no page breaks were saved with bold word starts");
                 // Compared with those recorded for this model's screen
                 const want = harness.recorded_breaks;
@@ -123,7 +156,7 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 // A minute on the page, then a minute with the toolbar open
-                const r = try play(&.{ wait(60_000), forward, top, wait(60_000), page_middle });
+                const r = try play(&.{ a_minute, forward, top, a_minute, page_middle });
                 try expect(r.saved.seconds >= 55, "reading time too short");
                 try expect(r.saved.seconds <= 70, "reading time counted the toolbar");
             }
@@ -136,27 +169,27 @@ pub const all = [_]Scenario{
         .run = struct {
             // Waits clear of the Wi-Fi pause (`wifi_pause.after_us`), which this isn't about
             fn run() !void {
-                const once = try play(&.{ wait(40_000), forward });
+                const once = try play(&.{ read_page, forward });
                 try expect(once.speed_pages == 1, "a page read didn't teach the speed");
                 try expect(once.saved.speed_pages == 1, "the book's speed wasn't saved");
                 try expect(once.saved.read_spans[0][1] > 0, "the words read weren't saved");
                 // The first page again, quicker the second time, then on past it
                 const again = try play(&.{
-                    wait(40_000), forward, wait(20_000), back, wait(20_000), forward,
+                    read_page, forward, reread_page, back, reread_page, forward,
                 });
                 try expect(again.speed_pages == 1, "a page read again taught the speed");
                 try expect(again.saved.speed_pages == 1, "a page read again taught the book's");
                 try expect(again.saved.speed_ms == once.saved.speed_ms, "the book's time moved");
                 // Three pages flicked past and back, then two read: both teach
                 const flicked = try play(&.{
-                    forward,      forward, forward,      back,    back, back,
-                    wait(40_000), forward, wait(40_000), forward,
+                    forward,   forward, forward,   back,    back, back,
+                    read_page, forward, read_page, forward,
                 });
                 try expect(flicked.speed_pages == 2, "a page flicked past taught nothing after");
                 // The second page read, gone back from, then turned to again: read
                 const left_back = try play(&.{
-                    wait(40_000), forward, wait(30_000), back,
-                    wait(5_000),  forward, wait(20_000), forward,
+                    read_page,   forward, partly_read_page, back,
+                    glance_page, forward, reread_page,      forward,
                 });
                 try expect(left_back.speed_pages == 1, "a page gone back from taught again");
             }
@@ -170,8 +203,8 @@ pub const all = [_]Scenario{
             // the layout holds: 45 s and 2 min keep the largest screen's words under the
             // fastest speed counted, and the smallest's over the slowest
             fn run() !void {
-                const quick = [_]Step{ wait(45_000), forward };
-                const slow = [_]Step{ wait(120_000), forward };
+                const quick = [_]Step{ quick_page, forward };
+                const slow = [_]Step{ slow_page, forward };
                 const turns = quick ++ slow;
                 const uneven = turns ++ turns ++ turns ++ turns ++ turns ++ turns;
                 const r = try play(&uneven);
@@ -197,7 +230,7 @@ pub const all = [_]Scenario{
                 // The menu, closed above the card
                 const busy_steps = went ++ [_]Step{
                     top, tool(.more), tap_on(card.place_above()),
-                    wait(130_000), // Past the Wi-Fi pause
+                    past_wifi_pause, // Past the Wi-Fi pause
                 };
                 // Each step on draws more: every screen opened, none landed on another
                 var updates = plain.updates;
@@ -213,7 +246,7 @@ pub const all = [_]Scenario{
     .{ .name = "locking and waking mid-book keeps the place and the screen", .run = struct {
         fn run() !void {
             const plain = try play(&.{ forward, forward });
-            const locked = try play(&.{ forward, lock_it, wait(3_000), wake, forward });
+            const locked = try play(&.{ forward, lock_it, lock_shown, wake, forward });
             try expect(same_place(plain.saved, locked.saved), "the place moved");
             try expect(locked.updates > plain.updates, "the lock screen wasn't drawn");
         }
@@ -346,9 +379,9 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 // Long enough for the whole book to be laid out in idle moments, and saved
-                const from_start = try play(&.{wait(3000)});
+                const from_start = try play(&.{settle});
                 const mid_page = try play_on(.{ .read_before = .{ .para = 6, .byte = 120 } }, &.{
-                    wait(3000),
+                    settle,
                 });
                 try expect(mid_page.breaks != 0, "no page breaks were saved");
                 try expect(mid_page.breaks == from_start.breaks, "the forced break was saved");

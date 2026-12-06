@@ -280,8 +280,6 @@ fn measure_page(view: *View, index: u32) pdf.crop.Measured {
     assert(index < view.measured.len);
     if (view.measured[index]) |m| return m;
     view.budget.reset(.keep);
-    view.doc.work = view.budget.allocator();
-    defer view.doc.work = view.doc.alloc;
     const small = device_area().measured();
     const work = view.budget.allocator();
     const doc = view.doc;
@@ -333,7 +331,6 @@ fn draw_page(view: *View, index: u32, page: Page) !u32 {
     assert(index < view.doc.pages.len);
     assert(page.holds_rows());
     const m = measure_page(view, index);
-    view.doc.work = view.budget.allocator();
     const work = view.budget.allocator();
     const doc = view.doc;
     const area: pdf.place.Area = .{ .width = page.width, .height = page.height };

@@ -147,7 +147,7 @@ pub const Fonts = struct {
     ) pdf_document.Error!?*Font {
         assert(fonts.kept.end_index >= fonts.fonts_from);
         if (named == .ref) {
-            if (fonts.map.get(named.ref.num)) |f| return f;
+            if (fonts.map.get(named.ref.num)) |kept_font| return kept_font;
         }
         const dict = try doc.dict_of(named) orelse return null;
         // Read in the page's memory, where its program is unpacked, then kept
@@ -155,11 +155,11 @@ pub const Fonts = struct {
         const program = try glyphs.Program.of(doc, work, dict, &text, fonts.stand_in);
         if (program.outlines == .stand_in) fonts.stand_in_drawn = true;
         if (named == .ref) {
-            if (fonts.keep(named.ref.num, text, program)) |f| return f;
+            if (fonts.keep(named.ref.num, text, program)) |kept_font| return kept_font;
         }
-        const f = try Font.made(work, text, program, .page);
-        assert(f.program.em > 0);
-        return f;
+        const page_font = try Font.made(work, text, program, .page);
+        assert(page_font.program.em > 0);
+        return page_font;
     }
 
     /// The font `text` and `program` read copied into the kept memory under `num`; null
@@ -174,10 +174,11 @@ pub const Fonts = struct {
         const kept = fonts.kept.allocator();
         const copy_text = text.copy(kept) catch return fonts.filled();
         const copy_program = program.copy(kept) catch return fonts.filled();
-        const f = Font.made(kept, copy_text, copy_program, .kept) catch return fonts.filled();
-        fonts.map.putAssumeCapacityNoClobber(num, f);
+        const kept_font = Font.made(kept, copy_text, copy_program, .kept) catch
+            return fonts.filled();
+        fonts.map.putAssumeCapacityNoClobber(num, kept_font);
         assert(fonts.map.count() <= kept_fonts_max);
-        return f;
+        return kept_font;
     }
 
     /// The kept memory ran out: no more kept until all is let go of before the next
@@ -270,18 +271,18 @@ pub fn draw(
     if (glyph == 0) return; // `.notdef`, or a glyph the font hasn't: nothing drawn
     assert(font.program.em > 0); // As `glyphs.Program.of` makes it
     const em = 1 / font.program.em;
-    const m = (Matrix{ .a = em, .d = em }).then(placed.through(set.ctm).trm);
+    const matrix = (Matrix{ .a = em, .d = em }).then(placed.through(set.ctm).trm);
     // Upright, as body text is: drawn once at its size and quarter-pixel place
-    if (m.b == 0 and m.c == 0) {
-        if (try letter(painter, fonts, set, glyph, m)) return;
+    if (matrix.b == 0 and matrix.c == 0) {
+        if (try letter(painter, fonts, set, glyph, matrix)) return;
     }
     const outline = try fonts.outline(font, painter.work, glyph);
     if (outline.len == 0) return;
-    try trace(&painter.glyph_path, painter.work, outline, m);
+    try trace(&painter.glyph_path, painter.work, outline, matrix);
     try painter.paint_glyph(set.paint);
 }
 
-/// Glyph `glyph` set by `m` painted from its letter, drawn the first time it's set at
+/// Glyph `glyph` set by `matrix` painted from its letter, drawn the first time it's set at
 /// its size and quarter-pixel place: false for one too large to keep, too far off the
 /// page or of too many edges, traced and filled where it's set instead. A font read in
 /// the page's memory has its letters drawn in the letters' scratch, never kept, as its
@@ -291,14 +292,14 @@ fn letter(
     fonts: *Fonts,
     set: Setting,
     glyph: u32,
-    m: Matrix,
+    matrix: Matrix,
 ) error{OutOfMemory}!bool {
-    assert(m.b == 0);
-    assert(m.c == 0);
-    const place = letters_mod.Place.of(m) orelse return false;
+    assert(matrix.b == 0);
+    assert(matrix.c == 0);
+    const place = letters_mod.Place.of(matrix) orelse return false;
     const letters = &fonts.letters;
     const font = set.font;
-    const key = place.key(font, glyph, m);
+    const key = place.key(font, glyph, matrix);
     if (font.lifetime == .kept) {
         if (letters.get(key)) |kept| {
             // Painting it is a piece of work for each of its pixels
@@ -308,7 +309,7 @@ fn letter(
         }
     }
     const outline = try fonts.outline(font, painter.work, glyph);
-    const snapped = place.snapped(m);
+    const snapped = place.snapped(matrix);
     const box = box_of(outline, snapped);
     const width: u32 = @intCast(box[2] - box[0]);
     const height: u32 = @intCast(box[3] - box[1]);
@@ -353,26 +354,28 @@ fn letter(
     return true;
 }
 
-/// The whole pixels `outline` through `m` may touch, its control points' too, as the
+/// The whole pixels `outline` through `matrix` may touch, its control points' too, as the
 /// least and one past the most x and y; none for no outline. Bounded, as a letter
 /// placed within `letters_mod.reach` of the origin and no larger than a page is.
-fn box_of(outline: []const Vertex, m: Matrix) [4]i32 {
+fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
     if (outline.len == 0) return @splat(0);
     const inf = std.math.inf(f32);
     var box = [4]f32{ inf, inf, -inf, -inf };
-    for (outline) |v| {
+    for (outline) |vertex| {
         const points = [_]raster.Point{
-            at(m, v.x, v.y), at(m, v.cx, v.cy), at(m, v.cx1, v.cy1),
+            at(matrix, vertex.x, vertex.y),
+            at(matrix, vertex.cx, vertex.cy),
+            at(matrix, vertex.cx1, vertex.cy1),
         };
-        const used: u32 = switch (v.kind) {
+        const used: u32 = switch (vertex.kind) {
             .move, .line => 1,
             .curve => 2,
             .cubic => 3,
         };
-        for (points[0..used]) |p| {
+        for (points[0..used]) |point| {
             box = .{
-                @min(box[0], p.x), @min(box[1], p.y),
-                @max(box[2], p.x), @max(box[3], p.y),
+                @min(box[0], point.x), @min(box[1], point.y),
+                @max(box[2], point.x), @max(box[3], point.y),
             };
         }
     }
@@ -384,7 +387,7 @@ fn box_of(outline: []const Vertex, m: Matrix) [4]i32 {
         std.math.clamp(@ceil(box[3]), -limit, limit),
     };
     var whole: [4]i32 = undefined;
-    for (&whole, clamped) |*w, v| w.* = @intFromFloat(v);
+    for (&whole, clamped) |*whole_edge, edge| whole_edge.* = @intFromFloat(edge);
     whole[2] = @max(whole[2], whole[0]);
     whole[3] = @max(whole[3], whole[1]);
     assert(whole[0] <= whole[2]);
@@ -392,39 +395,52 @@ fn box_of(outline: []const Vertex, m: Matrix) [4]i32 {
     return whole;
 }
 
-/// A glyph's outline as a path through `m`, its quadratic curves made cubic, into
+/// A glyph's outline as a path through `matrix`, its quadratic curves made cubic, into
 /// `glyph_path`, which the glyph is drawn from and cleared after, in `work`.
 fn trace(
     glyph_path: *path_mod.Path,
     work: std.mem.Allocator,
     outline: []const Vertex,
-    m: Matrix,
+    matrix: Matrix,
 ) error{OutOfMemory}!void {
     assert(glyph_path.points.items.len == 0);
-    for (outline) |v| {
-        const to = at(m, v.x, v.y);
-        switch (v.kind) {
+    for (outline) |vertex| {
+        const to = at(matrix, vertex.x, vertex.y);
+        switch (vertex.kind) {
             .move => try glyph_path.move_to(work, to),
             .line => try glyph_path.line_to(work, to),
             .curve => {
-                const q = at(m, v.cx, v.cy);
+                const control = at(matrix, vertex.cx, vertex.cy);
                 const from = glyph_path.current orelse to;
-                try glyph_path.curve_to(work, two_thirds(from, q), two_thirds(to, q), to);
+                try glyph_path.curve_to(
+                    work,
+                    two_thirds(from, control),
+                    two_thirds(to, control),
+                    to,
+                );
             },
-            .cubic => try glyph_path.curve_to(work, at(m, v.cx, v.cy), at(m, v.cx1, v.cy1), to),
+            .cubic => try glyph_path.curve_to(
+                work,
+                at(matrix, vertex.cx, vertex.cy),
+                at(matrix, vertex.cx1, vertex.cy1),
+                to,
+            ),
         }
     }
     // Each vertex a point, or a curve's lines at most
     assert(glyph_path.points.items.len <= outline.len * path_mod.curve_segments_max);
 }
 
-/// Two thirds of the way from `p` to `q`: a quadratic curve's control point as one of
+/// Two thirds of the way from `start` to `end`: a quadratic curve's control point as one of
 /// the cubic's that draws the same curve.
-fn two_thirds(p: raster.Point, q: raster.Point) raster.Point {
-    return .{ .x = p.x + 2.0 / 3.0 * (q.x - p.x), .y = p.y + 2.0 / 3.0 * (q.y - p.y) };
+fn two_thirds(start: raster.Point, end: raster.Point) raster.Point {
+    return .{
+        .x = start.x + 2.0 / 3.0 * (end.x - start.x),
+        .y = start.y + 2.0 / 3.0 * (end.y - start.y),
+    };
 }
 
-fn at(m: Matrix, x: i16, y: i16) raster.Point {
-    const p = m.apply(@floatFromInt(x), @floatFromInt(y));
-    return .{ .x = p[0], .y = p[1] };
+fn at(matrix: Matrix, x: i16, y: i16) raster.Point {
+    const point = matrix.apply(@floatFromInt(x), @floatFromInt(y));
+    return .{ .x = point[0], .y = point[1] };
 }

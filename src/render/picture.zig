@@ -78,7 +78,7 @@ const decoded_per_drawn = 4;
 /// The values a byte sample may take.
 const byte_values = std.math.maxInt(u8) + 1;
 
-/// Draws the picture `Do` named, its stream `s`, through `ctm` in `paint`'s clip;
+/// Draws the picture `Do` named, its stream `stream`, through `ctm` in `paint`'s clip;
 /// what it reads, read into the painter's work memory. One whose data can't be read,
 /// or doesn't fit the page's memory or what's left of its budget once unpacked, is
 /// passed over and the rest of the page drawn, as the JPEG decoder draws a picture too

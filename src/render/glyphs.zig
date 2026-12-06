@@ -38,93 +38,108 @@ pub const Program = struct {
     cid_to_gid: ?[]const u16 = null,
     composite: bool,
 
-    /// The program for font `dict`, whose text `tf` already read; `stand_in` the face
+    /// The program for font `dict`, whose text `read_font` already read; `stand_in` the face
     /// drawn when the font has none noface draws.
     pub fn of(
         doc: *Document,
         work: std.mem.Allocator,
         dict: Dict,
-        tf: *const text_font.Font,
+        read_font: *const text_font.Font,
         stand_in: ?truetype.Info,
     ) pdf_document.Error!Program {
         const descendant = try descendant_of(doc, dict);
         const holder = descendant orelse dict;
         const descriptor = try doc.dict_of(holder.get("FontDescriptor"));
-        const composite = tf.kind == .composite;
-        var p: Program = .{ .outlines = .none, .em = 1000, .composite = composite };
-        if (descriptor) |d| p.outlines = try embedded(doc, work, d);
-        if (p.outlines == .none) {
-            const face = stand_in orelse return p;
-            p.outlines = .{ .stand_in = face };
+        const composite = read_font.kind == .composite;
+        var font_program: Program = .{ .outlines = .none, .em = 1000, .composite = composite };
+        if (descriptor) |font_descriptor| {
+            font_program.outlines = try embedded(doc, work, font_descriptor);
         }
-        p.em = switch (p.outlines) {
-            .sfnt, .stand_in => |*i| @floatFromInt(truetype.units_per_em(i)),
+        if (font_program.outlines == .none) {
+            const face = stand_in orelse return font_program;
+            font_program.outlines = .{ .stand_in = face };
+        }
+        font_program.em = switch (font_program.outlines) {
+            .sfnt, .stand_in => |*info| @floatFromInt(truetype.units_per_em(info)),
             .cff, .none => 1000,
         };
-        const symbolic = if (descriptor) |d| flags(doc, d) & flag_symbolic != 0 else false;
-        switch (tf.kind) {
-            .composite => p.cid_to_gid = try cid_map(doc, work, holder, p.outlines),
-            .simple => |*s| try p.simple_map(work, s, symbolic),
+        const symbolic = if (descriptor) |font_descriptor|
+            flags(doc, font_descriptor) & flag_symbolic != 0
+        else
+            false;
+        switch (read_font.kind) {
+            .composite => {
+                font_program.cid_to_gid = try cid_map(doc, work, holder, font_program.outlines);
+            },
+            .simple => |*simple| try font_program.simple_map(work, simple, symbolic),
         }
-        assert(p.em > 0);
-        assert(p.composite == composite);
-        return p;
+        assert(font_program.em > 0);
+        assert(font_program.composite == composite);
+        return font_program;
     }
 
     /// The program with its bytes and maps copied into `alloc`, so it outlasts the
     /// page's memory it was unpacked into, what was read of them moved onto the copy.
     /// A stand-in face is the caller's, never copied.
-    pub fn copy(p: *const Program, alloc: std.mem.Allocator) error{OutOfMemory}!Program {
-        var kept = p.*;
-        if (p.cid_to_gid) |map| kept.cid_to_gid = try alloc.dupe(u16, map);
-        switch (p.outlines) {
-            .sfnt => |i| kept.outlines = .{
-                .sfnt = truetype.moved_to(i, try alloc.dupe(u8, i.data)),
+    pub fn copy(font_program: *const Program, alloc: std.mem.Allocator) error{OutOfMemory}!Program {
+        var kept = font_program.*;
+        if (font_program.cid_to_gid) |map| kept.cid_to_gid = try alloc.dupe(u16, map);
+        switch (font_program.outlines) {
+            .sfnt => |info| kept.outlines = .{
+                .sfnt = truetype.moved_to(info, try alloc.dupe(u8, info.data)),
             },
-            .cff => |f| kept.outlines = .{
-                .cff = cff.moved_to(f, f.cff.data, try alloc.dupe(u8, f.cff.data)),
+            .cff => |font| kept.outlines = .{
+                .cff = cff.moved_to(font, font.cff.data, try alloc.dupe(u8, font.cff.data)),
             },
             .stand_in, .none => {},
         }
-        assert(std.meta.activeTag(kept.outlines) == std.meta.activeTag(p.outlines));
-        assert(kept.em == p.em);
+        assert(std.meta.activeTag(kept.outlines) == std.meta.activeTag(font_program.outlines));
+        assert(kept.em == font_program.em);
         return kept;
     }
 
-    /// The glyph for `g`: by a simple font's code, a composite font's CID; 0
+    /// The glyph for `text_glyph`: by a simple font's code, a composite font's CID; 0
     /// (`.notdef`, drawn as nothing) for none.
-    pub fn glyph(p: *const Program, g: text_font.Glyph, tf: *const text_font.Font) u32 {
-        if (p.outlines == .stand_in) return stand_in_glyph(&p.outlines.stand_in, g.code, tf);
-        if (!p.composite) return p.by_code[g.code & 0xff];
-        const map = p.cid_to_gid orelse return g.cid;
-        return if (g.cid < map.len) map[g.cid] else 0;
+    // Assertions: a lookup in the maps `of` made; `outline` bounds the glyph it gives.
+    pub fn glyph(
+        font_program: *const Program,
+        text_glyph: text_font.Glyph,
+        read_font: *const text_font.Font,
+    ) u32 {
+        if (font_program.outlines == .stand_in) {
+            return stand_in_glyph(&font_program.outlines.stand_in, text_glyph.code, read_font);
+        }
+        if (!font_program.composite) return font_program.by_code[text_glyph.code & 0xff];
+        const map = font_program.cid_to_gid orelse return text_glyph.cid;
+        return if (text_glyph.cid < map.len) map[text_glyph.cid] else 0;
     }
 
-    /// Glyph `g`'s outline in font units, allocated from `alloc`.
+    /// Glyph `glyph_index`'s outline in font units, allocated from `alloc`.
     pub fn outline(
-        p: *const Program,
+        font_program: *const Program,
         alloc: std.mem.Allocator,
-        g: u32,
+        glyph_index: u32,
     ) error{OutOfMemory}![]Vertex {
-        if (g >= p.glyph_count()) return &.{}; // A glyph the font hasn't: nothing drawn
-        assert(p.outlines != .none); // Which has none
-        assert(g < cff.glyphs_max);
-        return switch (p.outlines) {
-            .sfnt, .stand_in => |*i| truetype.glyph_shape(i, alloc, @intCast(g)),
-            .cff => |*f| cff_shape(f, alloc, g),
+        // A glyph the font hasn't: nothing drawn
+        if (glyph_index >= font_program.glyph_count()) return &.{};
+        assert(font_program.outlines != .none); // Which has none
+        assert(glyph_index < cff.glyphs_max);
+        return switch (font_program.outlines) {
+            .sfnt, .stand_in => |*info| truetype.glyph_shape(info, alloc, @intCast(glyph_index)),
+            .cff => |*font| cff_shape(font, alloc, glyph_index),
             .none => unreachable, // Of no glyphs, as just checked
         };
     }
 
     /// How many glyphs the program has: those past them have no outline.
-    pub fn glyph_count(p: *const Program) u32 {
-        const count = switch (p.outlines) {
-            .sfnt, .stand_in => |*i| i.glyph_count,
-            .cff => |*f| cff.glyphs_of(f).count,
+    pub fn glyph_count(font_program: *const Program) u32 {
+        const count = switch (font_program.outlines) {
+            .sfnt, .stand_in => |*info| info.glyph_count,
+            .cff => |*font| cff.glyphs_of(font).count,
             .none => 0,
         };
         assert(count <= cff.glyphs_max); // Counted in 16 bits by every kind
-        if (p.outlines == .none) assert(count == 0);
+        if (font_program.outlines == .none) assert(count == 0);
         return count;
     }
 
@@ -132,68 +147,68 @@ pub const Program = struct {
     /// else its Unicode map by each code's character, else its Mac map; a CFF font's
     /// own encoding, else its glyphs by name.
     fn simple_map(
-        p: *Program,
+        font_program: *Program,
         alloc: std.mem.Allocator,
-        tf: *const text_font.Font.Simple,
+        simple: *const text_font.Font.Simple,
         symbolic: bool,
     ) error{OutOfMemory}!void {
-        assert(!p.composite);
-        switch (p.outlines) {
-            .sfnt => |*i| for (&p.by_code, 0..) |*g, code| {
-                g.* = sfnt_glyph(i, @intCast(code), tf.chars[code], symbolic);
+        assert(!font_program.composite);
+        switch (font_program.outlines) {
+            .sfnt => |*info| for (&font_program.by_code, 0..) |*glyph_slot, code| {
+                glyph_slot.* = sfnt_glyph(info, @intCast(code), simple.chars[code], symbolic);
             },
-            .cff => |*f| try cff_map(p, alloc, f, tf),
+            .cff => |*font| try cff_map(font_program, alloc, font, simple),
             .stand_in, .none => {}, // Found by character, or none
         }
-        assert(p.by_code.len == 256);
+        assert(font_program.by_code.len == 256);
     }
 };
 
 // Assertions: past its code, it reads the font's own maps, data from outside the code.
-fn sfnt_glyph(i: *const truetype.Info, code: u32, char: u21, symbolic: bool) u32 {
+fn sfnt_glyph(info: *const truetype.Info, code: u32, char: u21, symbolic: bool) u32 {
     assert(code <= 0xff);
-    const symbol_map = truetype.find_map(i, 3, 0);
-    const unicode_map = truetype.find_map(i, 3, 1) orelse truetype.find_map(i, 0, 3);
-    const mac_map = truetype.find_map(i, 1, 0);
+    const symbol_map = truetype.find_map(info, 3, 0);
+    const unicode_map = truetype.find_map(info, 3, 1) orelse truetype.find_map(info, 0, 3);
+    const mac_map = truetype.find_map(info, 1, 0);
     if (!symbolic and char != 0) {
-        if (unicode_map) |m| {
-            const g = truetype.glyph_index_in(i, m, char);
-            if (g != 0) return g;
+        if (unicode_map) |map| {
+            const found_glyph = truetype.glyph_index_in(info, map, char);
+            if (found_glyph != 0) return found_glyph;
         }
     }
-    if (symbol_map) |m| {
-        const g = truetype.glyph_index_in(i, m, 0xF000 | code);
-        if (g != 0) return g;
-        const plain = truetype.glyph_index_in(i, m, code);
+    if (symbol_map) |map| {
+        const found_glyph = truetype.glyph_index_in(info, map, 0xF000 | code);
+        if (found_glyph != 0) return found_glyph;
+        const plain = truetype.glyph_index_in(info, map, code);
         if (plain != 0) return plain;
     }
-    if (mac_map) |m| return truetype.glyph_index_in(i, m, code);
-    return if (code < i.glyph_count) code else 0; // No map: codes are glyphs, as subsets have it
+    if (mac_map) |map| return truetype.glyph_index_in(info, map, code);
+    return if (code < info.glyph_count) code else 0; // No map: codes are glyphs, as subsets have it
 }
 
 /// A bare CFF font's code to glyph: its own encoding when it has one, else each glyph
 /// by the character its name stands for.
 fn cff_map(
-    p: *Program,
+    font_program: *Program,
     alloc: std.mem.Allocator,
-    f: *const cff.Font,
-    tf: *const text_font.Font.Simple,
+    font: *const cff.Font,
+    simple: *const text_font.Font.Simple,
 ) error{OutOfMemory}!void {
-    assert(!p.composite);
-    const i = cff.glyphs_of(f);
-    if (cff.encoding(f, i)) |own| {
-        for (&p.by_code, own) |*g, o| g.* = o;
+    assert(!font_program.composite);
+    const glyph_set = cff.glyphs_of(font);
+    if (cff.encoding(font, glyph_set)) |own| {
+        for (&font_program.by_code, own) |*slot, own_glyph| slot.* = own_glyph;
         return;
     }
-    const sids = try cff.charset(alloc, f, i);
-    for (sids, 0..) |sid, g| {
-        const char = text_font.from_glyph_name(cff.glyph_name(f, sid));
+    const sids = try cff.charset(alloc, font, glyph_set);
+    for (sids, 0..) |sid, glyph_index| {
+        const char = text_font.from_glyph_name(cff.glyph_name(font, sid));
         if (char == 0) continue;
-        for (&p.by_code, tf.chars) |*slot, wanted| {
-            if (wanted == char and slot.* == 0) slot.* = @intCast(g);
+        for (&font_program.by_code, simple.chars) |*slot, wanted| {
+            if (wanted == char and slot.* == 0) slot.* = @intCast(glyph_index);
         }
     }
-    assert(sids.len == i.count);
+    assert(sids.len == glyph_set.count);
 }
 
 /// A composite font's CID to glyph: its `/CIDToGIDMap` stream for TrueType, its charset
@@ -205,24 +220,26 @@ fn cid_map(
     outlines: Outlines,
 ) pdf_document.Error!?[]const u16 {
     switch (outlines) {
-        .cff => |*f| {
-            const i = cff.glyphs_of(f);
-            if (!i.cid) return null;
-            const cids = try cff.charset(work, f, i);
+        .cff => |*font| {
+            const glyph_set = cff.glyphs_of(font);
+            if (!glyph_set.cid) return null;
+            const cids = try cff.charset(work, font, glyph_set);
             const map = try work.alloc(u16, cff.glyphs_max);
             @memset(map, 0);
             assert(cids.len <= map.len);
-            for (cids, 0..) |cid, g| map[cid] = @intCast(g);
+            for (cids, 0..) |cid, glyph_index| map[cid] = @intCast(glyph_index);
             return map;
         },
         .sfnt => {
-            const m = descendant.get("CIDToGIDMap") orelse return null;
-            if (m != .ref) return null; // `/Identity`
-            const s = try doc.stream(work, m.ref) orelse return null;
-            const bytes = (try doc.decoded(work, s, 2 * cff.glyphs_max)).bytes;
+            const map_object = descendant.get("CIDToGIDMap") orelse return null;
+            if (map_object != .ref) return null; // `/Identity`
+            const map_stream = try doc.stream(work, map_object.ref) orelse return null;
+            const bytes = (try doc.decoded(work, map_stream, 2 * cff.glyphs_max)).bytes;
             const map = try work.alloc(u16, bytes.len / 2);
             assert(map.len * 2 <= bytes.len);
-            for (map, 0..) |*g, k| g.* = std.mem.readInt(u16, bytes[k * 2 ..][0..2], .big);
+            for (map, 0..) |*glyph_slot, k| {
+                glyph_slot.* = std.mem.readInt(u16, bytes[k * 2 ..][0..2], .big);
+            }
             return map;
         },
         .stand_in, .none => return null, // Found by character, or none
@@ -230,32 +247,32 @@ fn cid_map(
 }
 
 /// The stand-in face's glyph for the character `code` stands for.
-fn stand_in_glyph(i: *const truetype.Info, code: u32, tf: *const text_font.Font) u32 {
-    assert(i.data.len > 0);
-    assert(i.glyph_count > 0);
-    if (i.index_map == 0) return 0;
-    const chars = tf.to_unicode.get(code) orelse {
-        const char = switch (tf.kind) {
-            .simple => |*s| s.chars[code & 0xff],
+fn stand_in_glyph(info: *const truetype.Info, code: u32, read_font: *const text_font.Font) u32 {
+    assert(info.data.len > 0);
+    assert(info.glyph_count > 0);
+    if (info.index_map == 0) return 0;
+    const chars = read_font.to_unicode.get(code) orelse {
+        const char = switch (read_font.kind) {
+            .simple => |*simple| simple.chars[code & 0xff],
             .composite => return 0, // Its codes say nothing as text without a map
         };
         if (char == 0) return 0;
-        return truetype.glyph_index(i, char);
+        return truetype.glyph_index(info, char);
     };
     if (chars.len == 0) return 0;
-    return truetype.glyph_index(i, chars.code_points[0]);
+    return truetype.glyph_index(info, chars.code_points[0]);
 }
 
 /// The font's embedded program: `FontFile2` TrueType, `FontFile3` CFF or OpenType.
 /// `FontFile` (Type 1) is drawn later; until then the stand-in face draws it.
 // Assertions: it finds the font's program in the file, data from outside the code.
-fn embedded(doc: *Document, work: std.mem.Allocator, d: Dict) pdf_document.Error!Outlines {
-    if (try program(doc, work, d, "FontFile2")) |bytes| {
-        if (truetype.init_embedded(bytes)) |i| return .{ .sfnt = i };
+fn embedded(doc: *Document, work: std.mem.Allocator, descriptor: Dict) pdf_document.Error!Outlines {
+    if (try program(doc, work, descriptor, "FontFile2")) |bytes| {
+        if (truetype.init_embedded(bytes)) |info| return .{ .sfnt = info };
     }
-    if (try program(doc, work, d, "FontFile3")) |bytes| {
-        if (truetype.init_embedded(bytes)) |i| return .{ .sfnt = i }; // OpenType
-        if (cff.init(bytes, 0)) |f| return .{ .cff = f };
+    if (try program(doc, work, descriptor, "FontFile3")) |bytes| {
+        if (truetype.init_embedded(bytes)) |info| return .{ .sfnt = info }; // OpenType
+        if (cff.init(bytes, 0)) |font| return .{ .cff = font };
     }
     return .none;
 }
@@ -264,13 +281,13 @@ fn embedded(doc: *Document, work: std.mem.Allocator, d: Dict) pdf_document.Error
 fn program(
     doc: *Document,
     work: std.mem.Allocator,
-    d: Dict,
+    descriptor: Dict,
     key: []const u8,
 ) pdf_document.Error!?[]const u8 {
-    const ref = d.get(key) orelse return null;
+    const ref = descriptor.get(key) orelse return null;
     if (ref != .ref) return null;
-    const s = try doc.stream(work, ref.ref) orelse return null;
-    const decoded = doc.decoded(work, s, program_size_max) catch return null;
+    const font_stream = try doc.stream(work, ref.ref) orelse return null;
+    const decoded = doc.decoded(work, font_stream, program_size_max) catch return null;
     if (decoded.undecoded != null) return null;
     return decoded.bytes;
 }
@@ -281,23 +298,24 @@ fn descendant_of(doc: *Document, dict: Dict) pdf_document.Error!?Dict {
     return doc.dict_of(kids.array[0]);
 }
 
-fn flags(doc: *Document, d: Dict) u32 {
-    const v = (doc.deref(d.get("Flags") orelse return 0) catch return 0).number() orelse return 0;
-    if (!(v >= 0 and v <= std.math.maxInt(u32))) return 0;
-    return @intFromFloat(v);
+fn flags(doc: *Document, descriptor: Dict) u32 {
+    const flags_object = descriptor.get("Flags") orelse return 0;
+    const value = (doc.deref(flags_object) catch return 0).number() orelse return 0;
+    if (!(value >= 0 and value <= std.math.maxInt(u32))) return 0;
+    return @intFromFloat(value);
 }
 
 /// A CFF glyph's outline, counted then drawn, as gfx/truetype.zig reads one.
 fn cff_shape(
-    f: *const cff.Font,
+    font: *const cff.Font,
     alloc: std.mem.Allocator,
-    g: u32,
+    glyph_index: u32,
 ) error{OutOfMemory}![]Vertex {
     var counting: cff.Context = .{ .out = .{ .bounds = null } };
-    if (!cff.run(f, g, &counting)) return &.{};
+    if (!cff.run(font, glyph_index, &counting)) return &.{};
     const vertices = try alloc.alloc(Vertex, counting.vertex_count);
     var drawing: cff.Context = .{ .out = .{ .vertices = vertices } };
-    if (!cff.run(f, g, &drawing)) return &.{};
+    if (!cff.run(font, glyph_index, &drawing)) return &.{};
     assert(drawing.vertex_count <= vertices.len);
     assert(drawing.vertex_count == counting.vertex_count);
     return vertices;

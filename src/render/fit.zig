@@ -5,39 +5,45 @@ const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 
-/// The pixels page `p` takes fitted into `width` by `height`, turned as it asks: the
+/// The pixels `page` takes fitted into `width` by `height`, turned as it asks: the
 /// whole area along one side, at least a pixel along the other.
-pub fn size(p: pdf_document.Page, width: u32, height: u32) struct { w: u32, h: u32 } {
+pub fn size(page: pdf_document.Page, width: u32, height: u32) struct { w: u32, h: u32 } {
     assert(width > 0);
     assert(height > 0);
-    const shown_w, const shown_h = p.shown_size();
+    const shown_w, const shown_h = page.shown_size();
     const w_px: f32 = @floatFromInt(width);
     const h_px: f32 = @floatFromInt(height);
     assert(shown_w > 0); // As every page's box is
     assert(shown_h > 0);
-    const s = @min(w_px / shown_w, h_px / shown_h);
-    const w: u32 = @intFromFloat(std.math.clamp(@round(shown_w * s), 1, w_px));
-    const h: u32 = @intFromFloat(std.math.clamp(@round(shown_h * s), 1, h_px));
-    assert(w <= width);
-    assert(h <= height);
-    return .{ .w = w, .h = h };
+    const scale = @min(w_px / shown_w, h_px / shown_h);
+    const fitted_width: u32 = @intFromFloat(std.math.clamp(@round(shown_w * scale), 1, w_px));
+    const fitted_height: u32 = @intFromFloat(std.math.clamp(@round(shown_h * scale), 1, h_px));
+    assert(fitted_width <= width);
+    assert(fitted_height <= height);
+    return .{ .w = fitted_width, .h = fitted_height };
 }
 
 /// The matrix taking the page's units to pixels: its crop box turned as `/Rotate` asks,
 /// scaled to fit `width` by `height` whole, and centred.
-pub fn into(p: pdf_document.Page, width: u32, height: u32) Matrix {
+pub fn into(page: pdf_document.Page, width: u32, height: u32) Matrix {
     assert(width > 0);
     assert(height > 0);
-    const w = p.crop.width();
-    const h = p.crop.height();
-    const shown_w, const shown_h = p.shown_size();
+    const crop_width = page.crop.width();
+    const crop_height = page.crop.height();
+    const shown_w, const shown_h = page.shown_size();
     const w_px: f32 = @floatFromInt(width);
     const h_px: f32 = @floatFromInt(height);
-    const s = @min(w_px / shown_w, h_px / shown_h);
-    const ox = (w_px - shown_w * s) / 2;
-    const oy = (h_px - shown_h * s) / 2;
-    const turn = p.rotate.shown(.{ .scale = s, .width = w, .height = h, .x = ox, .y = oy });
-    const to_origin: Matrix = .{ .e = -p.crop.x0, .f = -p.crop.y0 };
+    const scale = @min(w_px / shown_w, h_px / shown_h);
+    const offset_x = (w_px - shown_w * scale) / 2;
+    const offset_y = (h_px - shown_h * scale) / 2;
+    const turn = page.rotate.shown(.{
+        .scale = scale,
+        .width = crop_width,
+        .height = crop_height,
+        .x = offset_x,
+        .y = offset_y,
+    });
+    const to_origin: Matrix = .{ .e = -page.crop.x0, .f = -page.crop.y0 };
     return to_origin.then(turn);
 }
 
@@ -50,16 +56,16 @@ test "a page is fitted whole and centred, turned as it asks" {
         .rotate = .none,
         .resources = .{},
     };
-    const m = into(upright, 100, 100);
+    const upright_matrix = into(upright, 100, 100);
     // Half the height fits: 50 wide, centred, its top-left corner at (25, 0)
-    const top_left = m.apply(0, 200);
+    const top_left = upright_matrix.apply(0, 200);
     try std.testing.expectApproxEqAbs(@as(f32, 25), top_left[0], 0.01);
     try std.testing.expectApproxEqAbs(@as(f32, 0), top_left[1], 0.01);
     var turned = upright;
     turned.rotate = .quarter;
-    const t = into(turned, 200, 100);
+    const turned_matrix = into(turned, 200, 100);
     // Turned: 200 wide, 100 high, filling the area; the page's bottom-left at the top-left
-    const corner = t.apply(0, 0);
+    const corner = turned_matrix.apply(0, 0);
     try std.testing.expectApproxEqAbs(@as(f32, 0), corner[0], 0.01);
     try std.testing.expectApproxEqAbs(@as(f32, 0), corner[1], 0.01);
 }

@@ -37,9 +37,9 @@ const miter_fold_least = 1e-6;
 /// drawn at every vertex, and the device's sine and cosine are calls into its C library.
 const circle: [round_points]Point = points: {
     var points: [round_points]Point = undefined;
-    for (&points, 0..) |*p, i| {
+    for (&points, 0..) |*point, i| {
         const angle = @as(f32, @floatFromInt(i)) / round_points * 2 * std.math.pi;
-        p.* = .{ .x = @cos(angle), .y = @sin(angle) };
+        point.* = .{ .x = @cos(angle), .y = @sin(angle) };
     }
     break :points points;
 };
@@ -123,17 +123,19 @@ pub const Path = struct {
         last.segments += 1;
     }
 
-    /// A cubic Bézier from the current point through `c1` and `c2` to `to`, as lines.
+    /// A cubic Bézier from the current point through `control_first` and `control_second`
+    /// to `to`, as lines.
     pub fn curve_to(
         path: *Path,
         alloc: std.mem.Allocator,
-        c1: Point,
-        c2: Point,
+        control_first: Point,
+        control_second: Point,
         to: Point,
     ) error{OutOfMemory}!void {
         const from = try path.start_of(alloc, to) orelse return;
         path.segment_counted();
-        const length = dist(from, c1) + dist(c1, c2) + dist(c2, to);
+        const length = dist(from, control_first) + dist(control_first, control_second) +
+            dist(control_second, to);
         const wanted = @ceil(length / curve_step_px);
         const pieces: u32 = if (wanted >= 1 and wanted <= curve_segments_max)
             @intFromFloat(wanted)
@@ -142,10 +144,10 @@ pub const Path = struct {
         var last = from;
         for (1..pieces + 1) |i| {
             const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(pieces));
-            const q = bezier(from, c1, c2, to, t);
-            if (same(q, last)) continue; // There already: no segment
-            try path.points.append(alloc, q);
-            last = q;
+            const on_curve = bezier(from, control_first, control_second, to, t);
+            if (same(on_curve, last)) continue; // There already: no segment
+            try path.points.append(alloc, on_curve);
+            last = on_curve;
         }
         path.current = last;
         assert(pieces >= 1);
@@ -204,10 +206,10 @@ pub const Path = struct {
     /// and down by turns, as producers draw a page's frame by lines.
     pub fn rectangle_only(path: *const Path) ?Rectangle {
         if (path.contours.items.len != 1) return null;
-        if (path.contours.items[0].rectangle) |r| {
-            assert(r.x0 <= r.x1);
-            assert(r.y0 <= r.y1);
-            return r;
+        if (path.contours.items[0].rectangle) |kept| {
+            assert(kept.x0 <= kept.x1);
+            assert(kept.y0 <= kept.y1);
+            return kept;
         }
         const points = path.contour_points(0);
         // Back at its start without closing: that point is the start again
@@ -217,10 +219,14 @@ pub const Path = struct {
         return turning_rectangle(corners[0..4].*);
     }
 
-    fn contour_points(path: *const Path, i: usize) []const Point { // usize: an index into a list
-        const start = path.contours.items[i].start;
+    // usize: an index into a list
+    fn contour_points(path: *const Path, index: usize) []const Point {
+        const start = path.contours.items[index].start;
         const contours = path.contours.items;
-        const end = if (i + 1 < contours.len) contours[i + 1].start else path.points.items.len;
+        const end = if (index + 1 < contours.len)
+            contours[index + 1].start
+        else
+            path.points.items.len;
         return path.points.items[start..end];
     }
 };
@@ -229,20 +235,21 @@ pub const Path = struct {
 /// a rectangle's do through a transform that neither turns it nor slants it but by
 /// quarter turns; null for any other, or a corner no number gives.
 fn square_to_page(corners: [4]Point) ?Rectangle {
-    for (corners, 0..) |a, i| {
-        const b = corners[(i + 1) % corners.len];
-        if (!std.math.isFinite(a.x) or !std.math.isFinite(a.y)) return null;
-        if (a.x != b.x and a.y != b.y) return null; // A side running aslant
+    for (corners, 0..) |corner, i| {
+        const next_corner = corners[(i + 1) % corners.len];
+        if (!std.math.isFinite(corner.x) or !std.math.isFinite(corner.y)) return null;
+        // A side running aslant
+        if (corner.x != next_corner.x and corner.y != next_corner.y) return null;
     }
-    const r: Rectangle = .{
+    const bounds: Rectangle = .{
         .x0 = @min(@min(corners[0].x, corners[1].x), @min(corners[2].x, corners[3].x)),
         .y0 = @min(@min(corners[0].y, corners[1].y), @min(corners[2].y, corners[3].y)),
         .x1 = @max(@max(corners[0].x, corners[1].x), @max(corners[2].x, corners[3].x)),
         .y1 = @max(@max(corners[0].y, corners[1].y), @max(corners[2].y, corners[3].y)),
     };
-    assert(r.x0 <= r.x1);
-    assert(r.y0 <= r.y1);
-    return r;
+    assert(bounds.x0 <= bounds.x1);
+    assert(bounds.y0 <= bounds.y1);
+    return bounds;
 }
 
 /// The rectangle four corners in turn make when their sides run across and down by
@@ -251,11 +258,11 @@ fn square_to_page(corners: [4]Point) ?Rectangle {
 /// and a line folded back on itself runs across twice.
 fn turning_rectangle(corners: [4]Point) ?Rectangle {
     var across: [4]bool = undefined;
-    for (corners, &across, 0..) |a, *side, i| {
-        const b = corners[(i + 1) % corners.len];
-        if (a.y == b.y and a.x != b.x) {
+    for (corners, &across, 0..) |corner, *side, i| {
+        const next_corner = corners[(i + 1) % corners.len];
+        if (corner.y == next_corner.y and corner.x != next_corner.x) {
             side.* = true;
-        } else if (a.x == b.x and a.y != b.y) {
+        } else if (corner.x == next_corner.x and corner.y != next_corner.y) {
             side.* = false;
         } else return null; // Aslant, or of no length
     }
@@ -269,10 +276,10 @@ fn turning_rectangle(corners: [4]Point) ?Rectangle {
 /// The path's inside, every contour closed as filling closes them, added to `shape`.
 pub fn fill(path: *const Path, shape: *Shape) error{OutOfMemory}!void {
     assert(path.contours.items.len <= path.points.items.len); // Each began with its point
-    for (path.contours.items, 0..) |c, i| {
+    for (path.contours.items, 0..) |contour, i| {
         const points = path.contour_points(i);
-        assert(c.start < path.points.items.len);
-        for (points, 0..) |a, k| try shape.line(a, points[(k + 1) % points.len]);
+        assert(contour.start < path.points.items.len);
+        for (points, 0..) |point, k| try shape.line(point, points[(k + 1) % points.len]);
     }
 }
 
@@ -310,11 +317,13 @@ fn stroke_polyline(
     assert(half > 0);
     const segments = if (closed) count else count - 1;
     for (0..segments) |k| {
-        const a = points[k];
-        const b = points[(k + 1) % count];
-        try band(shape, a, b, half);
-        // The join at b with the next segment, but at an open path's last point
-        if (closed or k + 1 < segments) try join(shape, a, b, points[(k + 2) % count], half, style);
+        const start = points[k];
+        const end = points[(k + 1) % count];
+        try band(shape, start, end, half);
+        // The join at `end` with the next segment, but at an open path's last point
+        if (closed or k + 1 < segments) {
+            try join(shape, start, end, points[(k + 2) % count], half, style);
+        }
     }
     if (!closed) {
         try cap(shape, points[1], points[0], half, style.cap);
@@ -390,23 +399,26 @@ fn stroke_dashed(
     const count = points.len;
     const segments = if (closed) count else count - 1;
     for (0..segments) |k| {
-        var a = points[k];
-        const b = points[(k + 1) % count];
-        const along = sub(b, a);
-        var length = dist(a, b);
+        var start = points[k];
+        const end = points[(k + 1) % count];
+        const along = sub(end, start);
+        var length = dist(start, end);
         // A segment cut into dashes; bounded by the page's budget, spent each turn
         while (length > 0) {
             if (!shape.spend(dash_step_work)) return;
             const step = @min(length, remaining);
-            const t = step / length;
-            const next: Point = .{ .x = a.x + (b.x - a.x) * t, .y = a.y + (b.y - a.y) * t };
+            const fraction = step / length;
+            const next: Point = .{
+                .x = start.x + (end.x - start.x) * fraction,
+                .y = start.y + (end.y - start.y) * fraction,
+            };
             if (on) {
-                try dash.reach(shape.work, a, along);
+                try dash.reach(shape.work, start, along);
                 try dash.reach(shape.work, next, along);
             }
             length -= step;
             remaining -= step;
-            a = next;
+            start = next;
             if (remaining <= 0) {
                 if (on and dash.points.items.len > 0) try dash.stroke(shape, style);
                 on = !on;
@@ -444,21 +456,24 @@ fn join(
         .miter, .bevel => {},
     }
     assert(half > 0);
-    const n1 = normal(a, b, half);
-    const n2 = normal(b, c, half);
+    const normal_in = normal(a, b, half);
+    const normal_out = normal(b, c, half);
     const turn = cross(sub(b, a), sub(c, b));
     const sign: f32 = if (turn > 0) -1 else 1; // The outer side of the corner
-    const p1: Point = .{ .x = b.x + n1.x * sign, .y = b.y + n1.y * sign };
-    const p2: Point = .{ .x = b.x + n2.x * sign, .y = b.y + n2.y * sign };
-    try polygon(shape, &.{ b, p1, p2 });
+    const corner_in: Point = .{ .x = b.x + normal_in.x * sign, .y = b.y + normal_in.y * sign };
+    const corner_out: Point = .{ .x = b.x + normal_out.x * sign, .y = b.y + normal_out.y * sign };
+    try polygon(shape, &.{ b, corner_in, corner_out });
     if (style.join == .bevel) return;
     assert(style.join == .miter);
-    const cos = dot(n1, n2) / (half * half);
-    const miter_ratio = 1 / @sqrt(@max((1 + cos) / 2, miter_fold_least));
+    const cosine = dot(normal_in, normal_out) / (half * half);
+    const miter_ratio = 1 / @sqrt(@max((1 + cosine) / 2, miter_fold_least));
     if (miter_ratio > style.miter_limit) return;
-    const mid = norm(.{ .x = n1.x + n2.x, .y = n1.y + n2.y }, half * miter_ratio);
-    const tip: Point = .{ .x = b.x + mid.x * sign, .y = b.y + mid.y * sign };
-    try polygon(shape, &.{ p1, tip, p2 });
+    const middle = norm(.{
+        .x = normal_in.x + normal_out.x,
+        .y = normal_in.y + normal_out.y,
+    }, half * miter_ratio);
+    const tip: Point = .{ .x = b.x + middle.x * sign, .y = b.y + middle.y * sign };
+    try polygon(shape, &.{ corner_in, tip, corner_out });
 }
 
 /// The cap at `b`, the end of a segment coming from `a`.
@@ -536,11 +551,11 @@ fn polygon(shape: *Shape, points: []const Point) error{OutOfMemory}!void {
     assert(points.len >= 3);
     assert(points.len <= round_points);
     var area: f32 = 0;
-    for (points, 0..) |a, i| area += cross(a, points[(i + 1) % points.len]);
+    for (points, 0..) |point, i| area += cross(point, points[(i + 1) % points.len]);
     for (0..points.len) |i| {
-        const a = points[i];
-        const b = points[(i + 1) % points.len];
-        if (area >= 0) try shape.line(a, b) else try shape.line(b, a);
+        const start = points[i];
+        const end = points[(i + 1) % points.len];
+        if (area >= 0) try shape.line(start, end) else try shape.line(end, start);
     }
 }
 
@@ -579,11 +594,11 @@ fn dist(a: Point, b: Point) f32 {
     return @sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
 }
 
-/// `v` made `length` long; nothing for a vector of no length.
-fn norm(v: Point, length: f32) Point {
-    const length_now = @sqrt(dot(v, v));
+/// `vector` made `length` long; nothing for a vector of no length.
+fn norm(vector: Point, length: f32) Point {
+    const length_now = @sqrt(dot(vector, vector));
     if (!(length_now > 0)) return .{ .x = 0, .y = 0 };
-    return .{ .x = v.x / length_now * length, .y = v.y / length_now * length };
+    return .{ .x = vector.x / length_now * length, .y = vector.y / length_now * length };
 }
 
 /// The segment's normal, `half` long.
@@ -595,40 +610,40 @@ const TestSink = struct {
     pixels: []u8,
     width: u32,
 
-    pub fn run(t: *TestSink, x0: u32, x1: u32, y: u32, coverage: f32) void {
-        for (x0..x1) |x| t.pixels[y * t.width + x] = @intFromFloat(@round(coverage * 255));
+    pub fn run(sink: *TestSink, x0: u32, x1: u32, y: u32, coverage: f32) void {
+        for (x0..x1) |x| sink.pixels[y * sink.width + x] = @intFromFloat(@round(coverage * 255));
     }
 };
 
-/// A test's path, stroked in style `s` into `pixels` through raster `r`.
-fn test_stroke(r: *raster.Raster, path: *const Path, style: Stroke, pixels: []u8) !void {
-    assert(pixels.len == r.width * r.height);
+/// A test's path, stroked in `style` into `pixels` through `shape_raster`.
+fn test_stroke(shape_raster: *raster.Raster, path: *const Path, style: Stroke, pixels: []u8) !void {
+    assert(pixels.len == shape_raster.width * shape_raster.height);
     assert(path.points.items.len > 0);
-    var shape: Shape = .init(std.testing.allocator, r.width, r.height, null);
+    var shape: Shape = .init(std.testing.allocator, shape_raster.width, shape_raster.height, null);
     defer shape.edges.deinit(std.testing.allocator);
     try stroke(path, style, &shape);
     @memset(pixels, 0);
-    var sink: TestSink = .{ .pixels = pixels, .width = r.width };
-    r.draw(&shape, .nonzero, .blended, &sink);
+    var sink: TestSink = .{ .pixels = pixels, .width = shape_raster.width };
+    shape_raster.draw(&shape, .nonzero, .blended, &sink);
 }
 
 test "a stroke covers its width, its caps and its dashes" {
     const alloc = std.testing.allocator;
-    var r = try raster.Raster.init(alloc, 40, 10);
-    defer r.deinit(alloc);
+    var shape_raster = try raster.Raster.init(alloc, 40, 10);
+    defer shape_raster.deinit(alloc);
     var path: Path = .{};
     defer path.points.deinit(alloc);
     defer path.contours.deinit(alloc);
     try path.move_to(alloc, .{ .x = 5, .y = 5 });
     try path.line_to(alloc, .{ .x = 35, .y = 5 });
     var pixels: [400]u8 = undefined;
-    try test_stroke(&r, &path, .{ .width = 2 }, &pixels);
+    try test_stroke(&shape_raster, &path, .{ .width = 2 }, &pixels);
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 20]);
     try std.testing.expectEqual(@as(u8, 0), pixels[2 * 40 + 20]);
     try std.testing.expectEqual(@as(u8, 0), pixels[4 * 40 + 3]); // Butt: nothing before
-    try test_stroke(&r, &path, .{ .width = 2, .cap = .square }, &pixels);
+    try test_stroke(&shape_raster, &path, .{ .width = 2, .cap = .square }, &pixels);
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 4]); // Square: a half-width on
-    try test_stroke(&r, &path, .{ .width = 2, .dashes = &.{ 5, 5 } }, &pixels);
+    try test_stroke(&shape_raster, &path, .{ .width = 2, .dashes = &.{ 5, 5 } }, &pixels);
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 7]); // On: 5 to 10
     try std.testing.expectEqual(@as(u8, 0), pixels[4 * 40 + 12]); // Off: 10 to 15
     try std.testing.expectEqual(@as(u8, 255), pixels[4 * 40 + 17]); // On again
@@ -636,8 +651,8 @@ test "a stroke covers its width, its caps and its dashes" {
 
 test "a filled curve and rectangle, and a path with no start, draw safely" {
     const alloc = std.testing.allocator;
-    var r = try raster.Raster.init(alloc, 20, 20);
-    defer r.deinit(alloc);
+    var shape_raster = try raster.Raster.init(alloc, 20, 20);
+    defer shape_raster.deinit(alloc);
     var path: Path = .{};
     defer path.points.deinit(alloc);
     defer path.contours.deinit(alloc);
@@ -651,39 +666,39 @@ test "a filled curve and rectangle, and a path with no start, draw safely" {
     try fill(&path, &shape);
     var pixels: [400]u8 = @splat(0);
     var sink: TestSink = .{ .pixels = &pixels, .width = 20 };
-    r.draw(&shape, .nonzero, .blended, &sink);
+    shape_raster.draw(&shape, .nonzero, .blended, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[8 * 20 + 10]);
     try std.testing.expectEqual(@as(u8, 0), pixels[19 * 20 + 10]);
 }
 
 test "a point where the path already is adds nothing, so every corner is joined" {
     const alloc = std.testing.allocator;
-    var r = try raster.Raster.init(alloc, 40, 40);
-    defer r.deinit(alloc);
+    var shape_raster = try raster.Raster.init(alloc, 40, 40);
+    defer shape_raster.deinit(alloc);
     var path: Path = .{};
     defer path.points.deinit(alloc);
     defer path.contours.deinit(alloc);
     // A triangle with a corner given twice, then closed at its start given again: once,
     // each repeat left a corner without its join, a notch in a thick line
-    const a: Point = .{ .x = 5, .y = 35 };
-    const b: Point = .{ .x = 20, .y = 5 };
-    const c: Point = .{ .x = 35, .y = 35 };
-    try path.move_to(alloc, a);
-    try path.line_to(alloc, b);
-    try path.line_to(alloc, b);
-    try path.line_to(alloc, c);
-    try path.line_to(alloc, a);
+    const left_corner: Point = .{ .x = 5, .y = 35 };
+    const apex: Point = .{ .x = 20, .y = 5 };
+    const right_corner: Point = .{ .x = 35, .y = 35 };
+    try path.move_to(alloc, left_corner);
+    try path.line_to(alloc, apex);
+    try path.line_to(alloc, apex);
+    try path.line_to(alloc, right_corner);
+    try path.line_to(alloc, left_corner);
     path.close();
     try std.testing.expectEqual(@as(usize, 3), path.points.items.len);
     var repeated: [1600]u8 = undefined;
-    try test_stroke(&r, &path, .{ .width = 6 }, &repeated);
+    try test_stroke(&shape_raster, &path, .{ .width = 6 }, &repeated);
     path.clear();
-    try path.move_to(alloc, a);
-    try path.line_to(alloc, b);
-    try path.line_to(alloc, c);
+    try path.move_to(alloc, left_corner);
+    try path.line_to(alloc, apex);
+    try path.line_to(alloc, right_corner);
     path.close();
     var plain: [1600]u8 = undefined;
-    try test_stroke(&r, &path, .{ .width = 6 }, &plain);
+    try test_stroke(&shape_raster, &path, .{ .width = 6 }, &plain);
     try std.testing.expectEqualSlices(u8, &plain, &repeated);
     // The miter's tip above the apex, which a corner left unjoined lost
     try std.testing.expect(plain[1 * 40 + 20] > 0);
@@ -697,8 +712,8 @@ test "a rectangle re made is kept as one, a bowtie or a slanted one never" {
     try path.rectangle(alloc, .{
         .{ .x = 2, .y = 8 }, .{ .x = 6, .y = 8 }, .{ .x = 6, .y = 3 }, .{ .x = 2, .y = 3 },
     });
-    const r = path.rectangle_only().?;
-    try std.testing.expectEqual(Rectangle{ .x0 = 2, .y0 = 3, .x1 = 6, .y1 = 8 }, r);
+    const rectangle = path.rectangle_only().?;
+    try std.testing.expectEqual(Rectangle{ .x0 = 2, .y0 = 3, .x1 = 6, .y1 = 8 }, rectangle);
     // A second contour: no longer only a rectangle
     try path.line_to(alloc, .{ .x = 9, .y = 9 });
     try std.testing.expect(path.rectangle_only() == null);

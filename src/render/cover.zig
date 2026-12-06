@@ -67,10 +67,10 @@ pub fn first_page(
     const page: Page = .{ .buf = pixels, .width = size.w, .height = size.h, .stride = size.w };
     // Its own raster and fonts: a cover is drawn once, at a size no view shares, and
     // its fonts let go of with `alloc`
-    var r = try render.Raster.init(alloc, size.w, size.h);
+    var raster = try render.Raster.init(alloc, size.w, size.h);
     var fonts = try render.Fonts.init(alloc, null);
     const device = fit.into(first, size.w, size.h);
-    render.draw(&doc, alloc, 0, page, device, &fonts, &r, null) catch |err| {
+    render.draw(&doc, alloc, 0, page, device, &fonts, &raster, null) catch |err| {
         // Drawn as far as it got: still the page, and better than no cover
         if (err == error.OutOfMemory) return error.OutOfMemory;
     };
@@ -99,7 +99,7 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
     defer decoder_memory.stop_using(&decoders);
     // A tall picture, larger than the box: it comes out the box's height, its shape kept
     var pixels: [300 * 600]u8 = undefined;
-    for (&pixels, 0..) |*p, i| p.* = @intCast(i % 251);
+    for (&pixels, 0..) |*pixel, i| pixel.* = @intCast(i % 251);
     const tall: Page = .{ .buf = &pixels, .width = 300, .height = 600, .stride = 300 };
     const picture = try png_write.gray(alloc, tall);
     const file = try of_picture(alloc, picture, 120, 160);

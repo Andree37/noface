@@ -62,7 +62,7 @@ pub const Key = struct {
     quarter_y: u8,
 };
 
-/// Where a letter set by matrix `m` is drawn: the whole pixel its origin is in, and the
+/// Where a letter set by `matrix` is drawn: the whole pixel its origin is in, and the
 /// quarter of it nearest, each way. Null when it's too far off the page to keep, or its
 /// size isn't a number.
 pub const Place = struct {
@@ -71,43 +71,43 @@ pub const Place = struct {
     quarter_x: u8,
     quarter_y: u8,
 
-    pub fn of(m: Matrix) ?Place {
-        if (!(@abs(m.e) < reach and @abs(m.f) < reach)) return null;
+    pub fn of(matrix: Matrix) ?Place {
+        if (!(@abs(matrix.e) < reach and @abs(matrix.f) < reach)) return null;
         // A size no number gives draws nothing anyone could keep
-        if (!std.math.isFinite(m.a) or !std.math.isFinite(m.d)) return null;
-        const qx: i32 = @intFromFloat(@round(m.e * quarters));
-        const qy: i32 = @intFromFloat(@round(m.f * quarters));
-        const p: Place = .{
-            .x = @divFloor(qx, quarters),
-            .y = @divFloor(qy, quarters),
-            .quarter_x = @intCast(@mod(qx, quarters)),
-            .quarter_y = @intCast(@mod(qy, quarters)),
+        if (!std.math.isFinite(matrix.a) or !std.math.isFinite(matrix.d)) return null;
+        const quarters_x: i32 = @intFromFloat(@round(matrix.e * quarters));
+        const quarters_y: i32 = @intFromFloat(@round(matrix.f * quarters));
+        const place: Place = .{
+            .x = @divFloor(quarters_x, quarters),
+            .y = @divFloor(quarters_y, quarters),
+            .quarter_x = @intCast(@mod(quarters_x, quarters)),
+            .quarter_y = @intCast(@mod(quarters_y, quarters)),
         };
-        assert(p.quarter_x < quarters);
-        assert(p.quarter_y < quarters);
-        return p;
+        assert(place.quarter_x < quarters);
+        assert(place.quarter_y < quarters);
+        return place;
     }
 
-    /// `m` moved to draw at this place's quarter within the pixel at the origin.
-    pub fn snapped(p: Place, m: Matrix) Matrix {
-        assert(p.quarter_x < quarters);
-        assert(p.quarter_y < quarters);
-        var s = m;
-        s.e = @as(f32, @floatFromInt(p.quarter_x)) / quarters;
-        s.f = @as(f32, @floatFromInt(p.quarter_y)) / quarters;
-        return s;
+    /// `matrix` moved to draw at this place's quarter within the pixel at the origin.
+    pub fn snapped(place: Place, matrix: Matrix) Matrix {
+        assert(place.quarter_x < quarters);
+        assert(place.quarter_y < quarters);
+        var moved = matrix;
+        moved.e = @as(f32, @floatFromInt(place.quarter_x)) / quarters;
+        moved.f = @as(f32, @floatFromInt(place.quarter_y)) / quarters;
+        return moved;
     }
 
-    pub fn key(p: Place, font: *const anyopaque, glyph: u32, m: Matrix) Key {
-        assert(m.b == 0); // Upright: `a` and `d` say all of its size
-        assert(m.c == 0);
+    pub fn key(place: Place, font: *const anyopaque, glyph: u32, matrix: Matrix) Key {
+        assert(matrix.b == 0); // Upright: `a` and `d` say all of its size
+        assert(matrix.c == 0);
         return .{
             .font = font,
             .glyph = glyph,
-            .a = @bitCast(m.a),
-            .d = @bitCast(m.d),
-            .quarter_x = p.quarter_x,
-            .quarter_y = p.quarter_y,
+            .a = @bitCast(matrix.a),
+            .d = @bitCast(matrix.d),
+            .quarter_x = place.quarter_x,
+            .quarter_y = place.quarter_y,
         };
     }
 };
@@ -178,11 +178,17 @@ pub const Letters = struct {
 
     /// The letter `key` names, when it's kept.
     pub fn get(letters: *const Letters, key: Key) ?Coverage {
-        const k = letters.map.get(key) orelse return null;
-        const size = k.width * k.height;
-        const bytes = letters.kept.buffer[k.at..][0..size];
+        const found = letters.map.get(key) orelse return null;
+        const size = found.width * found.height;
+        const bytes = letters.kept.buffer[found.at..][0..size];
         assert(size <= letter_bytes_max);
-        return .{ .bytes = bytes, .width = k.width, .height = k.height, .x = k.x, .y = k.y };
+        return .{
+            .bytes = bytes,
+            .width = found.width,
+            .height = found.height,
+            .x = found.x,
+            .y = found.y,
+        };
     }
 
     /// Room for letter `key`'s coverage, `width` by `height`, kept under it from now
@@ -207,8 +213,8 @@ pub const Letters = struct {
         letters.kept.end_index += size;
         assert(letters.kept.end_index <= letters_bytes);
         const bytes = letters.kept.buffer[at..][0..size];
-        const k: Kept = .{ .at = at, .width = width, .height = height, .x = x, .y = y };
-        letters.map.putAssumeCapacityNoClobber(key, k);
+        const kept_letter: Kept = .{ .at = at, .width = width, .height = height, .x = x, .y = y };
+        letters.map.putAssumeCapacityNoClobber(key, kept_letter);
         return bytes;
     }
 };
@@ -219,23 +225,23 @@ pub const Capture = struct {
     bytes: []u8,
     width: u32,
 
-    pub fn run(c: *Capture, x0: u32, x1: u32, y: u32, coverage: f32) void {
+    pub fn run(capture: *Capture, x0: u32, x1: u32, y: u32, coverage: f32) void {
         assert(x0 < x1);
         assert(coverage <= 1);
         // Past the letter's right edge only a sum's rounding is left: it covers nothing
-        const end = @min(x1, c.width);
+        const end = @min(x1, capture.width);
         if (x0 >= end) return;
         const byte: u8 = @intCast(raster.round_whole(coverage * coverage_full));
-        @memset(c.bytes[y * c.width ..][x0..end], byte);
+        @memset(capture.bytes[y * capture.width ..][x0..end], byte);
     }
 };
 
 test "a letter is placed at the nearest quarter of a pixel, below the origin too" {
-    const p = Place.of(.{ .a = 10, .d = 10, .e = 12.6, .f = -3.2 }).?;
-    try std.testing.expectEqual(@as(i32, 12), p.x);
-    try std.testing.expectEqual(@as(u8, 2), p.quarter_x); // 12.5 nearest 12.6
-    try std.testing.expectEqual(@as(i32, -4), p.y);
-    try std.testing.expectEqual(@as(u8, 3), p.quarter_y); // -3.25 nearest -3.2
+    const place = Place.of(.{ .a = 10, .d = 10, .e = 12.6, .f = -3.2 }).?;
+    try std.testing.expectEqual(@as(i32, 12), place.x);
+    try std.testing.expectEqual(@as(u8, 2), place.quarter_x); // 12.5 nearest 12.6
+    try std.testing.expectEqual(@as(i32, -4), place.y);
+    try std.testing.expectEqual(@as(u8, 3), place.quarter_y); // -3.25 nearest -3.2
     try std.testing.expect(Place.of(.{ .e = reach * 2 }) == null);
     try std.testing.expect(Place.of(.{ .e = std.math.nan(f32) }) == null);
 }
@@ -245,19 +251,19 @@ test "letters are kept until full, then let go of whole" {
     defer arena.deinit();
     var letters = try Letters.init(arena.allocator());
     const font: *const anyopaque = &letters;
-    const m: Matrix = .{ .a = 10, .d = -10 };
+    const matrix: Matrix = .{ .a = 10, .d = -10 };
     const widest: u32 = letter_bytes_max; // One row as large as a letter's may be
-    const place = Place.of(m).?;
+    const place = Place.of(matrix).?;
     var glyph: u32 = 1;
     // Letters of the largest size kept fill it within so many
     const fit = (letters_bytes - letters.coverage_from) / widest;
     while (glyph <= fit) : (glyph += 1) {
-        const bytes = letters.keep(place.key(font, glyph, m), widest, 1, 0, 0);
+        const bytes = letters.keep(place.key(font, glyph, matrix), widest, 1, 0, 0);
         @memset(bytes, @intCast(glyph));
     }
-    const first = letters.get(place.key(font, 1, m)).?;
+    const first = letters.get(place.key(font, 1, matrix)).?;
     try std.testing.expectEqual(@as(u8, 1), first.bytes[0]);
-    _ = letters.keep(place.key(font, glyph, m), widest, 1, 0, 0);
-    try std.testing.expect(letters.get(place.key(font, 1, m)) == null); // Let go of whole
-    try std.testing.expect(letters.get(place.key(font, glyph, m)) != null);
+    _ = letters.keep(place.key(font, glyph, matrix), widest, 1, 0, 0);
+    try std.testing.expect(letters.get(place.key(font, 1, matrix)) == null); // Let go of whole
+    try std.testing.expect(letters.get(place.key(font, glyph, matrix)) != null);
 }

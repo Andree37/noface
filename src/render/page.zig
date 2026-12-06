@@ -47,7 +47,7 @@ pub const State = walk.Graphics(text_draw.Font, Paint);
 /// Draws page `page_index` of `doc` into `target`, the page's units turned into the
 /// target's pixels by `device` (the reader's fit, zoom and rotation), on white. Text
 /// is drawn in `fonts`, those not yet kept read into the page's memory, `work`.
-/// Shapes are filled in `r`, which must hold a row of the target's width, and is left
+/// Shapes are filled in `shape_raster`, which must hold a row of the target's width, and is left
 /// empty again for the next draw. The page's characters are put in `collector`, when
 /// given, by the walk `pdf_text.chars` reads them by: all of them once it returns,
 /// some of them when it fails.
@@ -126,25 +126,26 @@ const Drawing = struct {
     const FontName = union(enum) { ref: u32, dict: usize }; // usize: an address
 
     /// The font `named` gives, read the first time it's asked for: kept, or this page's.
-    pub fn font(d: *Drawing, named: Object) Error!?*text_draw.Font {
+    pub fn font(drawing: *Drawing, named: Object) Error!?*text_draw.Font {
         const name: FontName = switch (named) {
-            .ref => |r| .{ .ref = r.num },
+            .ref => |reference| .{ .ref = reference.num },
             .dict => |dict| .{ .dict = @intFromPtr(dict.entries.ptr) },
             .null, .boolean, .integer, .real, .name, .string, .array => return null, // No font
         };
         assert(name != .dict or name.dict != 0);
-        if (d.page_fonts.get(name)) |f| return f;
-        const f = try d.fonts.get(d.doc, d.painter.work, named) orelse return null;
-        switch (f.lifetime) {
+        if (drawing.page_fonts.get(name)) |page_font| return page_font;
+        const read_font = try drawing.fonts.get(drawing.doc, drawing.painter.work, named) orelse
+            return null;
+        switch (read_font.lifetime) {
             .kept => {},
-            .page => try d.page_fonts.putNoClobber(d.painter.work, name, f),
+            .page => try drawing.page_fonts.putNoClobber(drawing.painter.work, name, read_font),
         }
-        assert(f.program.em > 0);
-        return f;
+        assert(read_font.program.em > 0);
+        return read_font;
     }
 
     /// A glyph placed, drawn in its font; nothing with no font set.
-    pub fn glyph(d: *Drawing, graphics: *const State, placed: text_state.Placed) Error!void {
+    pub fn glyph(drawing: *Drawing, graphics: *const State, placed: text_state.Placed) Error!void {
         const set_in = graphics.font orelse return;
         assert(graphics.text.mode <= text_state.mode_invisible_clip); // The last mode
         assert(set_in.program.em > 0); // As its program is read
@@ -154,16 +155,21 @@ const Drawing = struct {
             .ctm = graphics.ctm,
             .paint = &graphics.paint,
         };
-        try text_draw.draw(&d.painter, d.fonts, set, placed);
+        try text_draw.draw(&drawing.painter, drawing.fonts, set, placed);
     }
 
     /// What the content asks drawn or set, each command whole.
-    pub fn command(d: *Drawing, graphics: *State, resources: Dict, c: walk.Command) Error!void {
-        const painter = &d.painter;
+    pub fn command(
+        drawing: *Drawing,
+        graphics: *State,
+        resources: Dict,
+        walk_command: walk.Command,
+    ) Error!void {
+        const painter = &drawing.painter;
         const state = &graphics.paint;
         const ctm = graphics.ctm;
         assert(painter.raster.between_shapes()); // The raster is left empty after each shape
-        switch (c) {
+        switch (walk_command) {
             .move_to => |at| try painter.path.move_to(painter.work, in_device(ctm, at)),
             .line_to => |at| try painter.path.line_to(painter.work, in_device(ctm, at)),
             .curve_to => |curve| try curve_to(painter, ctm, curve),
@@ -178,15 +184,17 @@ const Drawing = struct {
             .dash => |dash| set_dash(state, dash),
             .save => painter.masks.save(),
             .restore => painter.masks.restore(),
-            .graphics_state => |name| try ext_state(d.doc, state, resources, name),
+            .graphics_state => |name| try ext_state(drawing.doc, state, resources, name),
             .color => |set| set_color(state, set),
-            .color_space => |set| try set_color_space(d, state, resources, set.target, set.name),
+            .color_space => |set| {
+                try set_color_space(drawing, state, resources, set.target, set.name);
+            },
             .image => |stream| {
-                const made = &d.pictures;
-                try picture.draw_image(painter, made, d.doc, ctm, state, resources, stream);
+                const made = &drawing.pictures;
+                try picture.draw_image(painter, made, drawing.doc, ctm, state, resources, stream);
             },
             .inline_image => |image| {
-                try picture.draw_inline(painter, d.doc, ctm, state, resources, image);
+                try picture.draw_inline(painter, drawing.doc, ctm, state, resources, image);
             },
         }
         assert(painter.raster.between_shapes());
@@ -266,8 +274,8 @@ fn stroke_of(
     dashes: *[path_mod.dash_max]f32,
 ) path_mod.Stroke {
     const scale = @sqrt(@abs(ctm.a * ctm.d - ctm.b * ctm.c));
-    for (dashes[0..state.dash_count], state.dashes[0..state.dash_count]) |*d, src| {
-        d.* = src * scale;
+    for (dashes[0..state.dash_count], state.dashes[0..state.dash_count]) |*dash, user_length| {
+        dash.* = user_length * scale;
     }
     const width = state.line_width * scale;
     assert(state.dash_count <= path_mod.dash_max);
@@ -307,13 +315,13 @@ fn set_color(state: *Paint, set: walk.Color) void {
 /// `cs` and `CS` (8.6.8): the space the resources name, or a device space by name, its
 /// initial colour with it.
 fn set_color_space(
-    d: *Drawing,
+    drawing: *Drawing,
     state: *Paint,
     resources: Dict,
     target: walk.Target,
     name: Object,
 ) Error!void {
-    const space = try color.named(d.doc, d.painter.work, resources, name);
+    const space = try color.named(drawing.doc, drawing.painter.work, resources, name);
     assert(space.components() >= 1);
     assert(space.components() <= color.components_max);
     switch (target) {
@@ -407,9 +415,9 @@ fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u
     // The page's units to pixels: y flipped, as a page's y runs up and the screen's down
     const scale: f32 = @as(f32, @floatFromInt(size)) / 40;
     const to_device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(size) };
-    var r = try Raster.init(alloc, size, size);
+    var shape_raster = try Raster.init(alloc, size, size);
     var fonts = try Fonts.init(alloc, null);
-    try draw(&doc, alloc, 0, target, to_device, &fonts, &r, null);
+    try draw(&doc, alloc, 0, target, to_device, &fonts, &shape_raster, null);
     assert(pixels.len == @as(u64, size) * size);
     return pixels;
 }
@@ -500,9 +508,9 @@ test "random content draws safely" {
 
 /// The ink in `pixels` (size square): how many pixels aren't white.
 fn ink(pixels: []const u8) u32 {
-    var n: u32 = 0;
-    for (pixels) |p| n += @intFromBool(p < 200);
-    return n;
+    var count: u32 = 0;
+    for (pixels) |pixel| count += @intFromBool(pixel < 200);
+    return count;
 }
 
 /// A one-page PDF writing "HH" at 40 units in font `font`, with `objects` after it.
@@ -541,9 +549,9 @@ fn drawn_with(alloc: std.mem.Allocator, pdf: []const u8, fonts: *Fonts) ![]u8 {
     assert(doc.pages.len == 1); // As `text_page` makes it
     const pixels = try alloc.alloc(u8, 100 * 60);
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
-    var r = try Raster.init(alloc, target.width, target.height);
-    try draw(&doc, alloc, 0, target, .{ .d = -1, .f = 60 }, fonts, &r, null);
-    assert(r.between_shapes()); // Left empty, as the next draw needs it
+    var shape_raster = try Raster.init(alloc, target.width, target.height);
+    try draw(&doc, alloc, 0, target, .{ .d = -1, .f = 60 }, fonts, &shape_raster, null);
+    assert(shape_raster.between_shapes()); // Left empty, as the next draw needs it
     return pixels;
 }
 
@@ -637,10 +645,11 @@ test "a font that can't be kept is read once a page however often the page sets 
         var fonts = try Fonts.init_in(table_only, try .init(alloc), null);
         const pixels = try alloc.alloc(u8, 100 * 60);
         const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
-        var r = try Raster.init(alloc, target.width, target.height);
+        var shape_raster = try Raster.init(alloc, target.width, target.height);
         const work_memory = try alloc.alloc(u8, 4 << 20);
         var work = std.heap.FixedBufferAllocator.init(work_memory);
-        try draw(&doc, work.allocator(), 0, target, .{ .d = -1, .f = 60 }, &fonts, &r, null);
+        const device: Matrix = .{ .d = -1, .f = 60 };
+        try draw(&doc, work.allocator(), 0, target, device, &fonts, &shape_raster, null);
         try std.testing.expect(fonts.full); // Not kept
         used.* = work.end_index;
     }
@@ -665,21 +674,21 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
     const pixels = try alloc.alloc(u8, 100 * 60);
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
     const device: Matrix = .{ .d = -1, .f = 60 };
-    var r = try Raster.init(alloc, target.width, target.height);
+    var shape_raster = try Raster.init(alloc, target.width, target.height);
     // The page's memory runs out at each of its requests in turn, its font kept and
     // its letters drawn anew each time: once, a letter was kept before it was traced,
     // and when tracing ran out it stayed kept blank, missing from every page after
     var fonts = try Fonts.init(alloc, null);
-    try draw(&doc, alloc, 0, target, device, &fonts, &r, null);
+    try draw(&doc, alloc, 0, target, device, &fonts, &shape_raster, null);
     var failures: u32 = 0;
     for (0..1 << 12) |fail_index| {
         fonts.letters.empty();
         var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = fail_index });
         const work = failing.allocator();
-        draw(&doc, work, 0, target, device, &fonts, &r, null) catch |err| {
+        draw(&doc, work, 0, target, device, &fonts, &shape_raster, null) catch |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
             failures += 1;
-            try draw(&doc, alloc, 0, target, device, &fonts, &r, null);
+            try draw(&doc, alloc, 0, target, device, &fonts, &shape_raster, null);
             try std.testing.expectEqualSlices(u8, want, pixels);
             continue;
         };
@@ -745,34 +754,39 @@ test "the characters collected as a page is drawn are the page's text's, to the 
     @memcpy(pdfs[0..test_pdfs.len], &test_pdfs);
     pdfs[test_pdfs.len] = .{ .data = state_page, .password = "" };
     var counted: u64 = 0;
-    for (pdfs) |t| {
-        var doc = try Document.open(alloc, t.data, t.password);
+    for (pdfs) |pdf| {
+        var doc = try Document.open(alloc, pdf.data, pdf.password);
         const pixels = try alloc.alloc(u8, 300 * 400);
         const target: Page = .{ .buf = pixels, .width = 300, .height = 400, .stride = 300 };
         const plain = try alloc.alloc(u8, pixels.len);
         const plain_target: Page = .{ .buf = plain, .width = 300, .height = 400, .stride = 300 };
-        var r = try Raster.init(alloc, target.width, raster_rows);
+        var shape_raster = try Raster.init(alloc, target.width, raster_rows);
         var fonts = try Fonts.init(alloc, face);
-        for (doc.pages, 0..) |p, i| {
-            const want = try pdf_text.chars(&doc, alloc, p);
+        for (doc.pages, 0..) |page, i| {
+            const want = try pdf_text.chars(&doc, alloc, page);
             counted += want.len;
             for (devices) |device| {
                 var collector: pdf_text.Collector = .{ .alloc = alloc };
-                try draw(&doc, alloc, @intCast(i), target, device, &fonts, &r, &collector);
-                // Collecting takes nothing from the drawing: the same pixels without it
                 const index: u32 = @intCast(i);
-                try draw(&doc, alloc, index, plain_target, device, &fonts, &r, null);
+                try draw(&doc, alloc, index, target, device, &fonts, &shape_raster, &collector);
+                // Collecting takes nothing from the drawing: the same pixels without it
+                try draw(&doc, alloc, index, plain_target, device, &fonts, &shape_raster, null);
                 try std.testing.expectEqualSlices(u8, pixels, plain);
                 // To the bit: the same characters, in the same order, at the same places,
                 // as both are made by the same steps on the same numbers
                 const got = collector.list.items;
                 try std.testing.expectEqual(want.len, got.len);
-                for (want, got) |w, g| {
-                    try std.testing.expectEqual(w.code_point, g.code_point);
-                    const want_box = [5]f32{ w.x0, w.y0, w.x1, w.y1, w.size };
-                    const got_box = [5]f32{ g.x0, g.y0, g.x1, g.y1, g.size };
-                    for (want_box, got_box) |a, b| {
-                        try std.testing.expectEqual(@as(u32, @bitCast(a)), @as(u32, @bitCast(b)));
+                for (want, got) |wanted, found| {
+                    try std.testing.expectEqual(wanted.code_point, found.code_point);
+                    const want_box = [5]f32{
+                        wanted.x0, wanted.y0, wanted.x1, wanted.y1, wanted.size,
+                    };
+                    const got_box = [5]f32{ found.x0, found.y0, found.x1, found.y1, found.size };
+                    for (want_box, got_box) |want_value, got_value| {
+                        try std.testing.expectEqual(
+                            @as(u32, @bitCast(want_value)),
+                            @as(u32, @bitCast(got_value)),
+                        );
                     }
                 }
             }

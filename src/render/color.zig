@@ -58,61 +58,63 @@ pub const Space = union(enum) {
     pattern,
 
     /// How many components a colour in it has.
-    pub fn components(s: Space) u32 {
-        const n: u32 = switch (s) {
+    pub fn components(space: Space) u32 {
+        const count: u32 = switch (space) {
             .gray, .indexed, .pattern => 1,
             .rgb, .lab => 3,
             .cmyk => 4,
-            .tint => |t| t,
+            .tint => |tints| tints,
         };
-        assert(n >= 1); // A DeviceN of no names is made one tint
-        assert(n <= components_max);
-        return n;
+        assert(count >= 1); // A DeviceN of no names is made one tint
+        assert(count <= components_max);
+        return count;
     }
 };
 
 /// A space's initial colour (8.6.5): black, or the first index, or no ink.
 // Assertions: a gray for each space, every value of which is valid.
-pub fn initial(s: Space) u8 {
-    return switch (s) {
+pub fn initial(space: Space) u8 {
+    return switch (space) {
         .gray, .rgb, .cmyk, .lab => 0,
         .tint => 255,
-        .indexed => |t| t[0],
+        .indexed => |table| table[0],
         .pattern => pattern_gray,
     };
 }
 
-/// A colour's gray from its components in `s`.
-pub fn of(s: Space, o: []const Object) u8 {
-    const first: f64 = if (o.len > 0) o[0].number() orelse 0 else 0;
-    var c: [4]f64 = @splat(0);
-    const given = @min(o.len, c.len);
-    for (o[0..given], c[0..given]) |item, *v| v.* = unit(item);
-    const lum: f64 = switch (s) {
-        .gray => c[0],
-        .rgb => rgb_weights[0] * c[0] + rgb_weights[1] * c[1] + rgb_weights[2] * c[2],
+/// A colour's gray from its components in `space`.
+pub fn of(space: Space, values: []const Object) u8 {
+    const first: f64 = if (values.len > 0) values[0].number() orelse 0 else 0;
+    var channels: [4]f64 = @splat(0);
+    const given = @min(values.len, channels.len);
+    for (values[0..given], channels[0..given]) |item, *channel| channel.* = unit(item);
+    const lum: f64 = switch (space) {
+        .gray => channels[0],
+        .rgb => rgb_weights[0] * channels[0] + rgb_weights[1] * channels[1] +
+            rgb_weights[2] * channels[2],
         .cmyk => cmyk: {
-            const lit = rgb_weights[0] * c[0] + rgb_weights[1] * c[1] + rgb_weights[2] * c[2];
-            break :cmyk 1 - @min(1, lit + c[3]);
+            const lit = rgb_weights[0] * channels[0] + rgb_weights[1] * channels[1] +
+                rgb_weights[2] * channels[2];
+            break :cmyk 1 - @min(1, lit + channels[3]);
         },
         .lab => std.math.clamp(first / 100, 0, 1),
         .tint => |count| tint: {
             // The darkest of its inks shows: a DeviceN has as many as its names
             var ink: f64 = 0;
-            for (o[0..@min(o.len, count)]) |item| ink = @max(ink, unit(item));
+            for (values[0..@min(values.len, count)]) |item| ink = @max(ink, unit(item));
             break :tint 1 - ink;
         },
-        .indexed => |t| return t[@intFromFloat(std.math.clamp(first, 0, index_max - 1))],
+        .indexed => |table| return table[@intFromFloat(std.math.clamp(first, 0, index_max - 1))],
         .pattern => return pattern_gray,
     };
     assert(lum >= 0 or std.math.isNan(lum));
-    assert(given <= o.len);
+    assert(given <= values.len);
     return gray_of(lum);
 }
 
 /// A component as a share of its most, from 0 to 1.
-fn unit(o: Object) f64 {
-    return std.math.clamp(o.number() orelse 0, 0, 1);
+fn unit(object: Object) f64 {
+    return std.math.clamp(object.number() orelse 0, 0, 1);
 }
 
 /// A lightness from 0 (black) to 1 (white) as the gray byte it shows as.
@@ -132,7 +134,7 @@ pub fn named(
     name_object: Object,
 ) pdf_document.Error!Space {
     const name = name_object.as_name() orelse return .gray;
-    if (by_name(name)) |s| return s;
+    if (by_name(name)) |device_space| return device_space;
     const spaces = try doc.dict_of(resources.get("ColorSpace")) orelse return .gray;
     return space_of(doc, work, try doc.deref(spaces.get(name) orelse return .gray));
 }
@@ -156,17 +158,17 @@ fn base_by_name(name: []const u8) ?Base {
 
 /// A colour space as an object: a name, or an array whose first item names its family.
 // Assertions: it only reads the file's own object, which may hold anything.
-pub fn space_of(doc: *Document, work: std.mem.Allocator, o: Object) pdf_document.Error!Space {
-    if (o == .name) return by_name(o.name) orelse .gray;
-    if (o != .array or o.array.len == 0) return .gray;
-    const family = (try doc.deref(o.array[0])).as_name() orelse return .gray;
+pub fn space_of(doc: *Document, work: std.mem.Allocator, object: Object) pdf_document.Error!Space {
+    if (object == .name) return by_name(object.name) orelse .gray;
+    if (object != .array or object.array.len == 0) return .gray;
+    const family = (try doc.deref(object.array[0])).as_name() orelse return .gray;
     if (eq(family, "Pattern")) return .pattern;
     if (eq(family, "Indexed")) {
-        if (o.array.len < 4) return .gray;
-        const base = try base_of(doc, work, try doc.deref(o.array[1])) orelse return .gray;
-        return indexed(doc, work, base, o.array);
+        if (object.array.len < 4) return .gray;
+        const base = try base_of(doc, work, try doc.deref(object.array[1])) orelse return .gray;
+        return indexed(doc, work, base, object.array);
     }
-    const base = try base_of(doc, work, o) orelse return .gray;
+    const base = try base_of(doc, work, object) orelse return .gray;
     return base.space();
 }
 
@@ -174,15 +176,17 @@ pub fn space_of(doc: *Document, work: std.mem.Allocator, o: Object) pdf_document
 /// space or a pattern among them. So an indexed space naming itself as its base, or
 /// one naming another that names it back, is never read again.
 // Assertions: it only reads the file's own object, which may hold anything.
-fn base_of(doc: *Document, work: std.mem.Allocator, o: Object) pdf_document.Error!?Base {
-    if (o == .name) return base_by_name(o.name);
-    if (o != .array or o.array.len == 0) return null;
-    const family = (try doc.deref(o.array[0])).as_name() orelse return null;
-    if (base_by_name(family)) |b| return b;
-    if (eq(family, "ICCBased") and o.array.len >= 2) return try icc(doc, work, o.array[1]);
+fn base_of(doc: *Document, work: std.mem.Allocator, object: Object) pdf_document.Error!?Base {
+    if (object == .name) return base_by_name(object.name);
+    if (object != .array or object.array.len == 0) return null;
+    const family = (try doc.deref(object.array[0])).as_name() orelse return null;
+    if (base_by_name(family)) |base| return base;
+    if (eq(family, "ICCBased") and object.array.len >= 2) {
+        return try icc(doc, work, object.array[1]);
+    }
     if (eq(family, "Separation")) return .{ .tint = 1 };
-    if (eq(family, "DeviceN") and o.array.len >= 2) {
-        const names = try doc.deref(o.array[1]);
+    if (eq(family, "DeviceN") and object.array.len >= 2) {
+        const names = try doc.deref(object.array[1]);
         if (names != .array) return .{ .tint = 1 };
         const given: u32 = @intCast(@min(names.array.len, components_max));
         return .{ .tint = @intCast(@max(given, 1)) };
@@ -193,9 +197,9 @@ fn base_of(doc: *Document, work: std.mem.Allocator, o: Object) pdf_document.Erro
 /// An ICC space by its `/N`: gray, RGB or CMYK.
 fn icc(doc: *Document, work: std.mem.Allocator, stream: Object) pdf_document.Error!Base {
     if (stream != .ref) return .rgb;
-    const s = try doc.stream(work, stream.ref) orelse return .rgb;
-    const n = (s.dict.get("N") orelse return .rgb).number() orelse return .rgb;
-    return if (n == 1) .gray else if (n == 4) .cmyk else .rgb;
+    const icc_stream = try doc.stream(work, stream.ref) orelse return .rgb;
+    const components = (icc_stream.dict.get("N") orelse return .rgb).number() orelse return .rgb;
+    return if (components == 1) .gray else if (components == 4) .cmyk else .rgb;
 }
 
 /// `[/Indexed base hival lookup]`: each index's gray from its colour in `base`, its
@@ -204,19 +208,19 @@ fn indexed(
     doc: *Document,
     work: std.mem.Allocator,
     base: Base,
-    a: []const Object,
+    array: []const Object,
 ) pdf_document.Error!Space {
-    assert(a.len >= 4);
+    assert(array.len >= 4);
     const space = base.space();
     const per = space.components();
     assert(per <= components_max);
-    const hival = (try doc.deref(a[2])).number() orelse return .gray;
-    const lookup = try doc.deref(a[3]);
+    const hival = (try doc.deref(array[2])).number() orelse return .gray;
+    const lookup = try doc.deref(array[3]);
     var bytes: []const u8 = "";
     if (lookup == .string) bytes = lookup.string;
-    if (a[3] == .ref) {
-        if (try doc.stream(work, a[3].ref)) |s| {
-            bytes = (try doc.decoded(work, s, components_max * index_max)).bytes;
+    if (array[3] == .ref) {
+        if (try doc.stream(work, array[3].ref)) |lookup_stream| {
+            bytes = (try doc.decoded(work, lookup_stream, components_max * index_max)).bytes;
         }
     }
     const table = try work.create([index_max]u8);
@@ -227,16 +231,16 @@ fn indexed(
     for (0..count) |i| {
         if ((i + 1) * per > bytes.len) break;
         var comps: [components_max]Object = undefined;
-        for (comps[0..per], bytes[i * per ..][0..per]) |*c, b| {
-            c.* = .{ .real = @as(f64, @floatFromInt(b)) / byte_most };
+        for (comps[0..per], bytes[i * per ..][0..per]) |*component, byte| {
+            component.* = .{ .real = @as(f64, @floatFromInt(byte)) / byte_most };
         }
         table[i] = of(space, comps[0..per]);
     }
     return .{ .indexed = table };
 }
 
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
+fn eq(left: []const u8, right: []const u8) bool {
+    return std.mem.eql(u8, left, right);
 }
 
 test "colours of each space come out as the gray the panel shows" {
@@ -276,8 +280,8 @@ test "an indexed space built on itself, or on another built on it, is refused, n
     });
     var doc = try Document.open_objects(alloc, pdf, "");
     for (2..6) |num| {
-        const o = try doc.deref(.{ .ref = .{ .num = @intCast(num), .gen = 0 } });
-        try std.testing.expectEqual(Space.gray, try space_of(&doc, alloc, o));
+        const object = try doc.deref(.{ .ref = .{ .num = @intCast(num), .gen = 0 } });
+        try std.testing.expectEqual(Space.gray, try space_of(&doc, alloc, object));
     }
     // One built on a base reads its table through it
     const good = try doc.deref(.{ .ref = .{ .num = 6, .gen = 0 } });

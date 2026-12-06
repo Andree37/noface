@@ -36,6 +36,37 @@ pub const scale = scaler.scale;
 /// The largest size with a picture's shape that fits inside a box.
 pub const fitted = scaler.fitted;
 
+/// Half a panel step: a gray rounds to the panel gray nearest it, no further off.
+const half_step = panel_gray_step / 2;
+/// How far past black or white `dither` can push a pixel's gray: each pixel's rounding
+/// error is at most half a step, and a pixel takes sixteenths of its neighbours'
+/// errors whose weights add up to 16, so at most that much in all.
+const carry_max = half_step;
+
+/// What `dither` makes of each gray a pixel can come to, from `carry_max` below black
+/// to as far above white: the panel gray nearest it, what that's off by, and that
+/// times 7, the sixteenths carried to the pixel on its right.
+const Rounding = struct {
+    const len = std.math.maxInt(u8) + 1 + 2 * carry_max;
+    gray: [len]u8,
+    err: [len]i8,
+    right: [len]i8,
+};
+
+const rounding = rounded: {
+    @setEvalBranchQuota(10_000);
+    var table: Rounding = undefined;
+    for (0..Rounding.len) |index| {
+        const want = std.math.clamp(@as(i32, index) - carry_max, 0, std.math.maxInt(u8));
+        const gray = @divTrunc(want + half_step, panel_gray_step) * panel_gray_step;
+        assert(@abs(want - gray) <= half_step);
+        table.gray[index] = gray;
+        table.err[index] = want - gray;
+        table.right[index] = (want - gray) * 7;
+    }
+    break :rounded table;
+};
+
 /// Rounds to the 16 grays the panel shows, spreading each pixel's rounding error
 /// onto its neighbours (Floyd-Steinberg). Without it the panel rounds by itself,
 /// and dark areas flatten into one murky gray.
@@ -43,17 +74,6 @@ pub fn dither(alloc: std.mem.Allocator, pixels: []u8, w: u32) !void {
     if (w == 0) return;
     // Whole rows only
     assert(pixels.len % w == 0);
-    // The panel gray nearest each value, -255..510 (errors can push past either end)
-    const nearest = comptime blk: {
-        @setEvalBranchQuota(10000);
-        var t: [766]u8 = undefined;
-        for (&t, 0..) |*v, i| {
-            const want = std.math.clamp(@as(i32, i) - 255, 0, 255);
-            v.* = @intCast(@divTrunc(want + 8, panel_gray_step) * panel_gray_step);
-            assert(v.* % panel_gray_step == 0);
-        }
-        break :blk t;
-    };
     // One row of errors, each pixel's from the row above at its index + 1. A pixel's
     // error to its right and the two partial sums of the row below are carried in
     // registers, and a slot is overwritten with the row below's error only once the
@@ -70,12 +90,15 @@ pub fn dither(alloc: std.mem.Allocator, pixels: []u8, w: u32) !void {
         var below: i32 = 0;
         var below_right: i32 = 0;
         for (row, errors[1..], errors[0..w]) |*p, above, *below_left| {
-            // Wrapping math: values stay well inside i32, so the checks are just cost
-            const want = std.math.clamp(@as(i32, p.*) +% @divTrunc(above +% right, 16), -255, 510);
-            const got = nearest[@intCast(want + 255)];
-            p.* = got;
-            const e = std.math.clamp(want, 0, 255) -% got;
-            right = e *% 7;
+            // Wrapping math: values stay well inside i32, so the checks are just cost.
+            // Each pixel waits on the one before's error, so its steps are the time
+            // taken: one look-up gives its gray, its error and the share to its right
+            const want = @as(i32, p.*) +% @divTrunc(above +% right, 16);
+            // Checked: inside the table is inside `carry_max` of black and white
+            const at: u32 = @intCast(want +% carry_max);
+            p.* = rounding.gray[at];
+            const e: i32 = rounding.err[at];
+            right = rounding.right[at];
             below_left.* = below +% e *% 3;
             below = below_right +% e *% 5;
             below_right = e;
@@ -114,7 +137,9 @@ pub fn fill_screen(
 }
 
 /// Scales decoded grayscale pixels to `w` x `h` and dithers them for the panel,
-/// ready to copy onto pages. The caller owns the result.
+/// ready to copy onto pages. The caller owns the result. Row by row through a sink, as
+/// a decoder's: the same grays as `scale`'s, and a picture already at the size drawn
+/// (as the device's own decoder gives it) is copied, not averaged pixel by pixel.
 pub fn prepare(
     alloc: std.mem.Allocator,
     pixels: []const u8,
@@ -127,14 +152,19 @@ pub fn prepare(
     if (w == 0 or h == 0 or sw == 0 or sh == 0 or pixels.len < source_pixels) return null;
     // The box is noface's own, a cover's or a page's: its pixels fit in memory
     assert(@as(u64, w) * h <= std.math.maxInt(u32));
-    const out = alloc.alloc(u8, w * h) catch return null;
-    const source_size = Size{ .width = sw, .height = sh };
-    const target_size = Size{ .width = w, .height = h };
-    scale(pixels[0..@intCast(source_pixels)], source_size, out, target_size);
+    var sink = scaler.Sink{ .target = .{ .size = .{ .width = w, .height = h } }, .out = alloc };
+    // The sink's sums, a row's worth: freed as one when the picture is done
+    var work = std.heap.ArenaAllocator.init(alloc);
+    defer work.deinit();
+    sink.begin(work.allocator(), .{ .width = sw, .height = sh }, .rows) catch return null;
+    for (0..sh) |y| sink.put_row(pixels[y * sw ..][0..sw]);
+    const out = sink.finish();
     dither(alloc, out, w) catch {
         alloc.free(out);
         return null;
     };
+    // Paired with `blit`, which copies exactly this many
+    assert(out.len == @as(u64, w) * h);
     return out;
 }
 
@@ -548,6 +578,58 @@ test "dithering carries each error as Floyd-Steinberg's two rows of errors do" {
         try test_dither_two_rows(want[0..picture.len], w);
         try dither(std.testing.allocator, picture, w);
         try std.testing.expectEqualSlices(u8, want[0..picture.len], picture);
+    }
+}
+
+test "dithering carries each error as the two rows do, at any size and the harshest grays" {
+    var prng = std.Random.DefaultPrng.init(0x6861727368);
+    const random = prng.random();
+    var pixels: [90 * 30]u8 = undefined;
+    var want: [90 * 30]u8 = undefined;
+    // Grays half a step from two panel grays err the most, both ways
+    const half = half_step;
+    const patterns = [_][2]u8{ .{ 0, 0 }, .{ 255, 255 }, .{ 0, 255 }, .{ half, half + 1 } };
+    for (0..200) |index| {
+        const w = 1 + random.uintLessThan(u32, 90);
+        const h = 1 + random.uintLessThan(u32, 30);
+        const picture = pixels[0 .. w * h];
+        if (index < patterns.len * 2) {
+            // Each pattern as columns, then as a checkerboard
+            const pair = patterns[index / 2];
+            for (picture, 0..) |*p, at| {
+                const across = at % w + (at / w) * (index % 2);
+                p.* = pair[across % 2];
+            }
+        } else {
+            random.bytes(picture);
+        }
+        @memcpy(want[0..picture.len], picture);
+        try test_dither_two_rows(want[0..picture.len], w);
+        try dither(std.testing.allocator, picture, w);
+        try std.testing.expectEqualSlices(u8, want[0..picture.len], picture);
+    }
+}
+
+test "a picture prepared is the whole picture scaled, then dithered" {
+    var prng = std.Random.DefaultPrng.init(0x7072657061);
+    const random = prng.random();
+    var source: [120 * 90]u8 = undefined;
+    var want: [100 * 80]u8 = undefined;
+    for (0..60) |index| {
+        const sw = 1 + random.uintLessThan(u32, 120);
+        const sh = 1 + random.uintLessThan(u32, 90);
+        // Every fourth at the picture's own size, as the device's decoder gives it
+        const kept = index % 4 == 0 and sw <= 100 and sh <= 80;
+        const w = if (kept) sw else 1 + random.uintLessThan(u32, 100);
+        const h = if (kept) sh else 1 + random.uintLessThan(u32, 80);
+        const pixels = source[0 .. sw * sh];
+        random.bytes(pixels);
+        const expected = want[0 .. w * h];
+        scale(pixels, .{ .width = sw, .height = sh }, expected, .{ .width = w, .height = h });
+        try test_dither_two_rows(expected, w);
+        const got = prepare(std.testing.allocator, pixels, sw, sh, w, h).?;
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualSlices(u8, expected, got);
     }
 }
 

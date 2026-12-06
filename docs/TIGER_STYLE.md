@@ -251,3 +251,14 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   file by its path, and only while it has one line of code; a second line counts it
   again. The startup file, `device/kindle/noface-autostart.conf`, is an upstart job
   rather than a script: its one line runs `noface-launch autostart`.
+
+  *The other exception:* the conformance tool (`tools/conformance/`), which runs
+  public test suites on a Mac and never ships, is Zig but leans on programs only the
+  Mac has. Its reference pictures come from macOS's own CoreGraphics, which only Swift
+  reaches: a small Swift program kept as a string in `tools/conformance/reference.zig`,
+  built with `swiftc` the first time it's needed. Fetching the suites runs `curl`,
+  `tar` and `zip` (`tools/conformance/fetch.zig`) rather than noface's own download
+  and archive code, which is written for the Kindle's needs, not for building test
+  books. Both are opt-in (`zig build conformance -- fetch`, `-- run`), never part of
+  the gates or of a build that ships, and no file in the repository is a script: the
+  check has nothing of theirs to count.

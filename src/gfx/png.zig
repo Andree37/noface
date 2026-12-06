@@ -90,12 +90,33 @@ fn read_chunks(data: []const u8, header: *Header) Error!Ihdr {
         }
         if (length > data.len - start) return error.BadPng;
         if (data.len - start - length < chunk_checksum_size) return error.BadPng;
+        // A chunk the picture can't be read without (its type's first letter upper case)
+        // must be as written, as libpng holds it: a damaged one isn't read as if it were.
+        // Others are passed over, damaged or not, as they always were.
+        if (critical(kind) and !checksum_holds(data[at + 4 .. start + length + 4])) {
+            return error.BadPng;
+        }
         try read_chunk(header, kind, data[start..][0..length]);
         at = start + length + chunk_checksum_size;
         assert(at <= data.len);
     }
     // The file ended before its IEND
     return error.BadPng;
+}
+
+/// Whether a chunk of type `kind` is one the picture can't be read without: bit 5 of its
+/// type's first letter clear.
+fn critical(kind: u32) bool {
+    return kind & (1 << 29) == 0;
+}
+
+/// Whether a chunk's type and data, then its checksum, `typed` (all but the length), hold
+/// together: the checksum is the CRC-32 of the type and the data (PNG spec, 5.3).
+fn checksum_holds(typed: []const u8) bool {
+    assert(typed.len >= 4 + chunk_checksum_size); // Its type and checksum at least
+    const end = typed.len - chunk_checksum_size;
+    const written = std.mem.readInt(u32, typed[end..][0..chunk_checksum_size], .big);
+    return std.hash.Crc32.hash(typed[0..end]) == written;
 }
 
 fn read_chunk(header: *Header, kind: u32, body: []const u8) Error!void {
@@ -116,8 +137,8 @@ fn read_chunk(header: *Header, kind: u32, body: []const u8) Error!void {
         header.idat_count += 1;
         return;
     }
-    // Bit 5 of a type's first letter clear: a chunk the picture can't be read without
-    if (kind & (1 << 29) == 0) return error.BadPng;
+    // A chunk the picture can't be read without, unknown to noface
+    if (critical(kind)) return error.BadPng;
 }
 
 fn read_header(header: *Header, body: []const u8) Error!void {

@@ -229,10 +229,12 @@ pub fn text_ink(coverage: f32) f32 {
     return raster.least(raster.most(stretched, 0), 1);
 }
 
-/// Text's gray with text's contrast: its darkness stretched as its ink is.
+/// Text's gray with text's contrast: its darkness stretched as its ink is. The stretch
+/// is to make text darker: a light gray, which it would take lighter (to white, faint
+/// enough), keeps its own darkness instead, so light text stays as light as it's set.
 fn text_gray(gray: u8) u8 {
     const darkness = 1 - @as(f32, @floatFromInt(gray)) / 255;
-    const inked = text_ink(darkness);
+    const inked = raster.most(text_ink(darkness), darkness);
     const shown: u8 = @intCast(raster.round_whole((1 - inked) * 255));
     assert(shown <= gray);
     return shown;
@@ -248,6 +250,8 @@ test "text's contrast leaves paper and ink alone, drops faint edges and fills ne
     try std.testing.expectEqual(@as(u8, 0), text_gray(0));
     try std.testing.expectEqual(@as(u8, 255), text_gray(255));
     try std.testing.expect(text_gray(128) < 128); // A gray text darker, not lighter
+    // Light text, a pattern's stand-in gray among it, never lighter than it's set
+    for (0..256) |g| try std.testing.expect(text_gray(@intCast(g)) <= g);
 }
 
 /// Puts coverage onto the page: each pixel moved toward the gray by how much is covered.

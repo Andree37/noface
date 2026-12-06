@@ -334,8 +334,11 @@ pub const Document = struct {
                 depth += 1;
             }
         }
+        // Still inside the tree once every object could have been visited: its kids lead
+        // back to a node above, a loop no page list ends
+        if (depth != 0) return error.Malformed;
         if (pages.items.len == 0) return error.Malformed; // A document with no page
-        assert(depth == 0);
+        assert(depth == 0); // Each node's kids all visited, the root's last
         return pages.items;
     }
 

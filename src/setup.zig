@@ -502,9 +502,13 @@ fn test_png_chunk(
     var length: [4]u8 = undefined;
     std.mem.writeInt(u32, &length, @intCast(body.len), .big);
     try out.appendSlice(alloc, &length);
+    const typed_at = out.items.len;
     try out.appendSlice(alloc, kind);
     try out.appendSlice(alloc, body);
-    try out.appendNTimes(alloc, 0, 4); // Its checksum, which stb_image never read
+    // Its checksum, over its type and data, as a reader checks a needed chunk's
+    var checksum: [4]u8 = undefined;
+    std.mem.writeInt(u32, &checksum, std.hash.Crc32.hash(out.items[typed_at..]), .big);
+    try out.appendSlice(alloc, &checksum);
 }
 
 test "the decoders' region decodes the largest pictures stb decoded in its 128 MB" {

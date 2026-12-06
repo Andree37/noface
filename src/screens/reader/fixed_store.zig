@@ -53,7 +53,10 @@ const magic = "NFFX";
 /// 5: the header says whether pages were measured in the stand-in face, and which face,
 /// so a PDF's measures in one book face aren't kept in a wider one; every PDF read and
 /// measured once again. The test PDFs' print moves with the header alone.
-const version: u64 = 5;
+/// 6: light gray text keeps its own gray (render/page.zig `text_gray`) where the
+/// contrast took it to white, so pages set in it measure their text; the test PDFs'
+/// print the same, their text black.
+const version: u64 = 6;
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.

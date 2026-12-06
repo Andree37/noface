@@ -1257,6 +1257,17 @@ test "a page is drawn from everything it shows: a change to any of it is another
     try std.testing.expect(heroed.same(&drawn_as(with_hero, first)));
 }
 
+test "a day starts at local midnight by the offset read, and moves with daylight saving" {
+    // Half past eleven at night in UTC: the same day there, the next an hour east
+    const late = 3 * std.time.s_per_day - std.time.s_per_hour / 2;
+    const utc: Day = .of(late, 0);
+    try std.testing.expectEqual(@as(u64, 2 * std.time.s_per_day), utc.start_unix);
+    const summer: Day = .of(late, std.time.s_per_hour);
+    const local_midnight = 3 * std.time.s_per_day - std.time.s_per_hour;
+    try std.testing.expectEqual(@as(u64, local_midnight), summer.start_unix);
+    try std.testing.expect(summer.start_unix > utc.start_unix);
+}
+
 test "only the first page without a heading draws the hero" {
     const today: Day = .of(std.time.s_per_day, 0);
     const first: View = .{ .index = 0, .filter = .all, .today = today };

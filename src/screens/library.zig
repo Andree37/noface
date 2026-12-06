@@ -1522,6 +1522,22 @@ fn sorted_notice(order: catalog.Order) []const u8 {
     return result;
 }
 
+test "a decision reads the clocks once: the minute and the wait to the next agree across its turn" {
+    // The last second of a minute, then the first of the next: each reading decides
+    // alone, so no wall clock read in between can make the two disagree
+    const last: Now = .{ .mono_us = 1, .unix_s = 2 * std.time.s_per_min - 1 };
+    try std.testing.expectEqual(@as(u64, 1), last.minute());
+    try std.testing.expectEqual(@as(u64, std.time.us_per_s), last.until_minute_us());
+    const next: Now = .{ .mono_us = 2, .unix_s = 2 * std.time.s_per_min };
+    try std.testing.expectEqual(@as(u64, 2), next.minute());
+    try std.testing.expectEqual(@as(u64, std.time.us_per_min), next.until_minute_us());
+    // The wall clock set back a minute, as the network can: the reading after says an
+    // earlier minute, and the wait to the next is still within one
+    const set_back: Now = .{ .mono_us = 3, .unix_s = next.unix_s - std.time.s_per_min };
+    try std.testing.expect(set_back.minute() < next.minute());
+    try std.testing.expect(set_back.until_minute_us() <= std.time.us_per_min);
+}
+
 test "a place not saved is said however the book ended, and only then" {
     const closed = Browser.Closed;
     const progress: catalog.Progress = .{

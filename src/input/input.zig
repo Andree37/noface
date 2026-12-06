@@ -19,6 +19,7 @@ pub const Step = actions.Step;
 pub const Press = actions.Press;
 pub const Point = actions.Point;
 pub const Zone = actions.Zone;
+pub const Turns = actions.Turns;
 
 const failed = os.failed;
 const now_us = os.now_us;
@@ -355,30 +356,52 @@ pub const Touch = struct {
         return latest;
     }
 
-    /// Sums the page turns already waiting behind the one being handled, so turning
-    /// faster than the panel refreshes jumps once to where the finger was going instead
-    /// of drawing every page on the way, each a refresh behind. Which actions turn, and
-    /// which way, is the screen's: `turns.turn_of(action)` gives 1 (on), -1 (back), or
-    /// null for one that isn't a turn, which ends the sum. Each is judged against the
-    /// screen as it is, which is what the finger saw: nothing is drawn until the sum is
-    /// taken.
+    /// The page a turn leads to from page `current`: the turn being handled (`first`,
+    /// 1 on or -1 back) and the turns already waiting behind it, so turning faster than
+    /// the panel refreshes jumps once to where the finger was going instead of drawing
+    /// every page on the way, each a refresh behind. They stop at the first page and at
+    /// the last (`turns.last_page`). Null when they lead nowhere new: at either end.
     ///
-    /// The one that ends it is kept for the next `poll`. If a finger made it (a tap on
-    /// Back, a highlight, a cover), it was aimed at the page on screen as it was touched,
-    /// as everything waiting was: only the caller knows whether the turns moved off that
-    /// page (they stop at either end), and if they did, it calls `drop_stashed_touch`.
+    /// Which actions turn, and which way, is the screen's (`turns.turn_of`). Each is
+    /// judged against the screen as it is, which is what the finger saw: nothing is
+    /// drawn until the sum is taken. The first that isn't a turn ends the sum, and is
+    /// kept for the next `poll`; if a finger made it (a tap on Back, a highlight, a
+    /// cover), it was aimed at the page on screen as it was touched, so once the page
+    /// moves it's dropped, played nowhere.
     ///
     /// Only the screen in front turns, and a turn never changes which screen that is:
     /// every tap taken here was touched after the action that asked, so after that
     /// screen was shown, and the rule that drops taps meant for a screen before it
     /// (screens/screen.zig `mark_shown`) has none of them to drop.
-    pub fn take_turns(in: *Touch, turns: anytype) i32 {
+    pub fn take_turn(
+        in: *Touch,
+        comptime Error: type,
+        turns: actions.Turns(Error),
+        first: i32,
+        current: u32,
+    ) Error!?u32 {
+        assert(first == 1 or first == -1);
+        const wanted: i64 = @as(i64, current) + first + in.take_turns(Error, turns);
+        // Turned back past the first page, it's the first; on past the last, the last
+        const target: u32 = if (wanted <= 0) 0 else blk: {
+            const page: u32 = @intCast(@min(wanted, std.math.maxInt(u32)));
+            break :blk @min(page, try turns.last_page(turns.context, page));
+        };
+        if (target == current) return null;
+        in.drop_stashed_touch();
+        assert(target != current);
+        return target;
+    }
+
+    /// Sums the page turns already waiting behind the one being handled, up to the
+    /// first that isn't one, kept for the next `poll` (`take_turn`).
+    fn take_turns(in: *Touch, comptime Error: type, turns: actions.Turns(Error)) i32 {
         assert(in.stashed == null); // `poll` took what was kept before asking
         var delta: i32 = 0;
         // As many as the panel holds at once: each pass takes one, or stops
         for (0..panel_reads_max) |_| {
             const action = in.queued() orelse return delta;
-            const direction = turns.turn_of(action) orelse {
+            const direction = turns.turn_of(turns.context, action) orelse {
                 in.stashed = action;
                 return delta;
             };
@@ -393,7 +416,7 @@ pub const Touch = struct {
     /// The page changed under a touch `take_turns` kept: played now, it would land on
     /// whatever the new page shows where the finger was, so it's dropped. Anything kept
     /// that no finger made (a lock, a tick) is of no page, and stays for the next `poll`.
-    pub fn drop_stashed_touch(in: *Touch) void {
+    fn drop_stashed_touch(in: *Touch) void {
         const action = in.stashed orelse return;
         if (!action.by_finger()) return;
         // Said on the device, never in a test, where it would read as a failure
@@ -567,12 +590,8 @@ pub fn Input(comptime E: type) type {
             return in.panel.latest_drag();
         }
 
-        pub fn take_turns(in: *I, turns: anytype) i32 {
-            return in.panel.take_turns(turns);
-        }
-
-        pub fn drop_stashed_touch(in: *I) void {
-            in.panel.drop_stashed_touch();
+        pub fn take_turn(in: *I, comptime T: type, turns: Turns(T), first: i32, at: u32) T!?u32 {
+            return in.panel.take_turn(T, turns, first, at);
         }
 
         /// Opens the touch panel and the device's own sources, and takes the panel from
@@ -772,18 +791,33 @@ test "a tick due is taken at once with no news in, and waits for news already in
     try std.testing.expectEqual(TestEvents.Turn.after_wait, told.points[told.count - 1]);
 }
 
-/// A screen whose taps turn by the half they land in, below the top edge, and whose
-/// swipes turn as they go: the reader's way, for the test below.
+/// A screen of `last` + 1 pages whose taps turn by the half they land in, below the top
+/// edge, and whose swipes turn as they go: the reader's way, for the test below.
 const TestPages = struct {
     width: i32,
+    last: u32,
 
-    pub fn turn_of(p: *const TestPages, action: Action) ?i32 {
+    fn turns(p: *TestPages) actions.Turns(error{}) {
+        assert(p.width > 0);
+        assert(p.last > 0); // Pages to turn between
+        return .{ .context = p, .turn_of = turn_of, .last_page = last_page };
+    }
+
+    fn turn_of(context: *anyopaque, action: Action) ?i32 {
+        const p: *TestPages = @ptrCast(@alignCast(context));
+        assert(p.width > 0);
         return switch (action) {
             .tap => |t| if (t.y < touch_zones.top_zone) null else turn_direction(t.x, p.width),
             .swipe => |s| s.direction,
             .hold, .pull, .drag, .drag_end, .tick, .charger => null,
             .lock, .unlock, .computer, .stop => null,
         };
+    }
+
+    fn last_page(context: *anyopaque, page: u32) error{}!u32 {
+        const p: *TestPages = @ptrCast(@alignCast(context));
+        assert(page > 0); // Asked only for a page past the first
+        return p.last;
     }
 };
 
@@ -812,28 +846,34 @@ test "turns waiting are summed up to the first that isn't one, kept for the call
     const saved_us = os.fake_us;
     defer os.fake_us = saved_us;
     os.fake_us = 1;
-    const pages: TestPages = .{ .width = width };
+    var pages: TestPages = .{ .width = width, .last = 9 };
+    const turns = pages.turns();
     // Taps come stamped with when they touched: told apart here by where they landed
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
-    try std.testing.expectEqual(@as(i32, 2), panel.take_turns(&pages));
-    try std.testing.expectEqual(toolbar.tap.y, panel.stashed.?.tap.y);
-    panel.drop_stashed_touch(); // The page moved: aimed at the page left, never played
+    // From page 4, the turn and the 2 waiting fold into one, to 7; the page moved, so
+    // the tap kept behind them, aimed at page 4, is dropped, never played
+    try std.testing.expectEqual(@as(?u32, 7), try panel.take_turn(error{}, turns, 1, 4));
     try std.testing.expect(panel.stashed == null);
+    // The next turn, 1 on, ended by the lock, which no finger made: kept all the same
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
-    try std.testing.expectEqual(@as(i32, 0), panel.take_turns(&pages));
-    panel.drop_stashed_touch(); // Of no page: kept, whether the page moved or not
+    try std.testing.expectEqual(@as(?u32, 8), try panel.take_turn(error{}, turns, 1, 7));
     try std.testing.expectEqual(Action.lock, panel.ready().?);
     try std.testing.expectEqual(toolbar.tap.y, panel.ready().?.tap.y);
     // The turn moved nothing (at the last page): the page touched is still the one shown,
     // so the touch is kept and played
-    const stuck = [_]Step{ .{ .act = on }, .{ .act_queued = toolbar } };
+    const stuck = [_]Step{ .{ .act = on }, .{ .act_queued = on }, .{ .act_queued = toolbar } };
     script = .{ .steps = &stuck };
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
-    try std.testing.expectEqual(@as(i32, 0), panel.take_turns(&pages));
+    try std.testing.expectEqual(@as(?u32, null), try panel.take_turn(error{}, turns, 1, 9));
     try std.testing.expectEqual(toolbar.tap.y, panel.ready().?.tap.y);
+    // Back past the first page: the first, which moved from page 1
+    const back_steps = [_]Step{ .{ .act = on }, .{ .act_queued = back }, .{ .act_queued = back } };
+    script = .{ .steps = &back_steps };
+    _ = panel.ready().?;
+    try std.testing.expectEqual(@as(?u32, 0), try panel.take_turn(error{}, turns, -1, 1));
     // A step after a wait came later: nothing was waiting for it
     const later = [_]Step{ .{ .act = on }, .{ .wait_ms = 1 }, .{ .act_queued = on } };
     script = .{ .steps = &later };
     try std.testing.expectEqual(on.tap.y, panel.ready().?.tap.y);
-    try std.testing.expectEqual(@as(i32, 0), panel.take_turns(&pages));
+    try std.testing.expectEqual(@as(?u32, 4), try panel.take_turn(error{}, turns, 1, 3));
 }

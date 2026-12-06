@@ -534,4 +534,64 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
+    .{
+        .name = "a book of a series that stops once finished says so then, never as the " ++
+            "next one, read straight on, closes",
+        .run = struct {
+            fn run() !void {
+                const saga: World = .{
+                    .library = true,
+                    .books = &.{
+                        "Scenario Book -- noface tests -- Scenario Saga #1.epub",
+                        "Scenario Book -- noface tests -- Scenario Saga #2.epub",
+                    },
+                    .read_before = .{},
+                    .dictionary = true,
+                };
+                const opened = [_]Step{ tap_in(library_ui.hero_rect(width)), wait(2_000) };
+                const a_word = try harness.word_held(saga, &opened);
+                // No room left in the app's budget: Define's copy of the page can't be
+                // made, and the first book stops, finished, its place saved
+                var starved = saga;
+                starved.app_bytes_spare = 0;
+                const r = try play_on(starved, &(opened ++ [_]Step{
+                    top, tool(.more), tap_on(more.place(.finished)), // ⋮, Mark as finished
+                    tool(.close), a_word, lift, // The book stops: said, and the next offered
+                    wait(2_000), card_row(1, 0), // Up next: Read it now
+                    wait(2_000), top, tool(.home), // Home, the next one closed as it should
+                    wait(2_000),
+                }));
+                try expect(r.opened[1], "the next one didn't open");
+                const said = r.library_notices;
+                try expect(said.at_once == 1, "the first stopping wasn't said as it closed");
+                try expect(said.drawn == 0, "the first's notice was said as the next closed");
+            }
+        }.run,
+    },
+    .{
+        .name = "no refresh is sent while another is in flight: turning in bursts, drawing " ++
+            "ahead, opening a book and its toolbar",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{
+                    .library = true,
+                    .books = &paged_books,
+                    .read_before = .{}, // The first, the hero, opened from it
+                };
+                const next = tap_on(library_ui.place(.next));
+                // Each update is checked as it's sent (epd/screen.zig `send_area`): one
+                // sent over another stops the run
+                const r = try play_on(world, &.{
+                    next,                                queued(next),      wait(2_000),
+                    swipe(-1),                           queued(swipe(-1)), wait(2_000),
+                    tap_in(library_ui.hero_rect(width)), wait(2_000),       forward,
+                    queued(forward),                     queued(top),       wait(2_000),
+                    forward,                             wait(2_000),       top,
+                    wait(2_000),                         tool(.home),       wait(2_000),
+                });
+                try expect(r.opened[0], "the book didn't open");
+                try expect(r.updates > 6, "too few refreshes to have sent one over another");
+            }
+        }.run,
+    },
 };

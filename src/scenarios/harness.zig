@@ -145,6 +145,7 @@ pub const Outcome = struct {
     time_left_rose: bool,
     /// The library's page turns as the log said them (`LibraryTurns`).
     library_turns: LibraryTurns,
+    library_notices: LibraryNotices,
     /// What the fake device saw noface do, by feature; its `sets` copied as
     /// `World.sets_into` asks, none otherwise.
     seen: World.Seen,
@@ -1106,6 +1107,32 @@ pub fn library_turns_logged(dir: []const u8) !LibraryTurns {
     return turns;
 }
 
+/// The notices the library said, as the log the app wrote says: drawn on a library
+/// page, or at once over whatever was on screen.
+pub const LibraryNotices = struct { drawn: u32 = 0, at_once: u32 = 0 };
+
+/// The notices the library said, as the log the app wrote in the scenario's folder
+/// `dir` says them (screens/library.zig `ready_shown`, `say_at_once`).
+pub fn library_notices_logged(dir: []const u8) !LibraryNotices {
+    assert(dir.len > 0);
+    var notices: LibraryNotices = .{};
+    var log_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
+    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
+        error.EmptyFile => null,
+        else => return err,
+    };
+    const text = logged orelse return notices;
+    defer file.unmap(text);
+    assert(text.len > 0);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "library notice: ")) notices.drawn += 1;
+        if (std.mem.startsWith(u8, line, "library notice at once: ")) notices.at_once += 1;
+    }
+    return notices;
+}
+
 /// Where the app last placed what moves with the page, by `placed.What`, as the log it
 /// wrote in the scenario's folder `dir` says.
 pub fn placed_logged(dir: []const u8) ![placed_kinds]?style.Point {
@@ -1172,6 +1199,7 @@ pub fn play_on_outcome(
         .placed = try placed_logged(ran.dir),
         .time_left_rose = try time_left_rose(ran.dir),
         .library_turns = try library_turns_logged(ran.dir),
+        .library_notices = try library_notices_logged(ran.dir),
         .ms = ran.ms,
         .looks_right = looks_right,
         .screen_hash = std.hash.Wyhash.hash(0, ran.last_screen),

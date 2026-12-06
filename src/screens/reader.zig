@@ -108,7 +108,7 @@ pub fn read_book(a: *app.App, entry: *const catalog.Entry) !catalog.Progress {
 /// Opens `entry` in `r`, where it stays while it's read (`screen.open`): parses it,
 /// finds its pages and the place to open at, and reads its notes. Its first page is
 /// shown as it opens; it ends when the reader leaves the book, or noface leaves.
-/// `password` opens a PDF locked with one: kept only while the book is open.
+/// `password` opens a PDF locked with one: used as it opens, never kept.
 pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []const u8) !void {
     // Only one book is open at a time, so its regions start empty
     assert(a.regions.book.empty());
@@ -122,7 +122,6 @@ pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []co
     r.* = .{
         .a = a,
         .entry = entry,
-        .password = password,
         .read_so_far = .of(entry.*),
         // The open book: parsed text, pages, highlights. An arena, as its region hands
         // out one block after another: all emptied together on close.
@@ -144,7 +143,7 @@ pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []co
     // The page under a selection: memory only once a word is first held
     const pixels: u32 = @intCast(a.display.screen.pixels.len);
     r.selecting.clean = try r.book_budget.untouched(u8, pixels);
-    try open_book(r);
+    try open_book(r, password);
     assert(r.start < r.s.pages.len);
 }
 
@@ -188,14 +187,15 @@ fn open_view(
     return view;
 }
 
-/// Opens the book in its memory: parses it, finds its pages and the place to open at.
-fn open_book(r: *Reader) !void {
+/// Opens the book in its memory, with `password` if it's locked: parses it, finds its
+/// pages and the place to open at.
+fn open_book(r: *Reader, password: []const u8) !void {
     const a = r.a;
     const entry = r.entry;
     const t0 = now_us();
     r.data = try file.map(entry.path);
     const state_path = try a.state_path(&r.path_buffer, entry.path);
-    const parsed = try book_open.parse(a, r.alloc, r.data, r.password, state_path);
+    const parsed = try book_open.parse(a, r.alloc, r.data, password, state_path);
     const book = parsed.book;
     r.fixed_store = parsed.store;
     r.page_ink = book.page_ink;
@@ -260,22 +260,49 @@ fn open_book(r: *Reader) !void {
     assert(r.s.current == r.start);
 }
 
-/// A book's page turns, as input.zig `take_turns` asks for the turns waiting.
+/// What a tap on the page alone lands on: what the page shows over it (the Back
+/// button, a highlight, a note's mark), the top edge, which opens the toolbar, or else
+/// the page, which turns it on or back by the side it's on (`Reader.classify_tap`).
+const PageTap = union(enum) {
+    back,
+    highlight: []const u8, // Its id
+    reference: u32, // The note it marks
+    toolbar,
+    turn: i32, // 1 on, -1 back
+};
+
+/// A book's page turns, as input.zig `take_turn` takes them.
 const Turns = struct {
-    r: *Reader,
+    fn of(r: *Reader) input_mod.Turns(anyerror) {
+        return .{ .context = r, .turn_of = turn_of, .last_page = last_page };
+    }
 
     /// Which way a turn waiting behind the one being made goes: a tap that turns, or a
     /// swipe, which turns as a tap does, so a burst of either, or both, jumps once.
     /// Null for anything else, handled after the jump.
-    pub fn turn_of(t: Turns, action: input_mod.Action) ?i32 {
-        assert(t.r.view == .page);
-        assert(t.r.run == null); // Running takes its taps its own way, never summed
+    fn turn_of(context: *anyopaque, action: input_mod.Action) ?i32 {
+        const r: *Reader = @ptrCast(@alignCast(context));
+        assert(r.view == .page);
+        assert(r.run == null); // Running takes its taps its own way, never summed
         return switch (action) {
-            .tap => |tap| t.r.tap_turn(tap.x, tap.y),
+            .tap => |tap| switch (r.classify_tap(tap.x, tap.y)) {
+                .turn => |direction| direction,
+                .back, .highlight, .reference, .toolbar => null,
+            },
             .swipe => |swipe| swipe.direction,
             .hold, .pull, .drag, .drag_end, .tick, .charger => null,
             .lock, .unlock, .computer, .stop => null,
         };
+    }
+
+    /// The book's last page, laid out as far as `page` first on a first open, whose
+    /// pages ahead may not be laid out yet.
+    fn last_page(context: *anyopaque, page: u32) anyerror!u32 {
+        const r: *Reader = @ptrCast(@alignCast(context));
+        const s = r.s;
+        if (page > s.current) try s.layout_until(page + 1);
+        assert(s.pages.len > 0);
+        return @intCast(s.pages.len - 1);
     }
 };
 
@@ -292,8 +319,6 @@ pub const Reader = struct {
     book_budget: memory.Budget,
     scratch_budget: memory.Budget,
     alloc: std.mem.Allocator = undefined, // The book's, kept while it's open
-    /// The password the book was opened with, for a locked PDF: none for any other.
-    password: []const u8 = "",
     scratch: std.mem.Allocator = undefined, // One action's, emptied after it
     data: []const u8 = &.{}, // The book's file, mapped
     /// Where what a book laid out by its file was read to hold is saved, and how much
@@ -882,10 +907,7 @@ pub const Reader = struct {
         switch (action) {
             .tap => |t| try r.tap_page(t.x, t.y, t.touch()),
             .hold => |h| try r.hold_page(h.x, h.y),
-            .swipe => |swipe| {
-                const waiting = r.a.input.take_turns(Turns{ .r = r });
-                try r.turn_by(swipe.direction + waiting, swipe.touch());
-            },
+            .swipe => |swipe| try r.turn_by(swipe.direction, swipe.touch()),
             .pull => {
                 const page = try r.s.lend_current();
                 r.open_child(.{ .panel = .{ .screen = panel.open(r.a, page) } });
@@ -900,32 +922,30 @@ pub const Reader = struct {
     fn tap_page(r: *Reader, x: i32, y: i32, touch: input_mod.Touch) !void {
         r.invariants();
         assert(r.view == .page);
-        const a = r.a;
-        if (r.s.on_back(x, y)) {
-            if (r.s.back_page()) |back| try r.s.show(back, .jump, touch, false);
-            return;
+        switch (r.classify_tap(x, y)) {
+            .back => if (r.s.back_page()) |back| try r.s.show(back, .jump, touch, false),
+            .highlight => |id| try r.select_highlight(id),
+            .reference => |target| {
+                r.view = .note;
+                try r.footnote.open(r.a, r.s, target);
+            },
+            .toolbar => try r.open_toolbar(),
+            .turn => |direction| try r.turn_by(direction, touch),
         }
-        if (r.highlight_at(x, y)) |id| return r.select_highlight(id);
-        if (r.s.reference_at(x, y)) |target| {
-            r.view = .note;
-            return r.footnote.open(a, r.s, target);
-        }
-        if (y < touch_zones.top_zone) return r.open_toolbar();
-        const turned = r.tap_turn(x, y).?; // On none of the above: a turn
-        try r.turn_by(turned + a.input.take_turns(Turns{ .r = r }), touch);
     }
 
-    /// Which way a tap at `x`,`y` turns the page: null for one on what the page shows
-    /// over it (Back, a highlight, a note's mark) or on the top edge, which `tap_page`
-    /// takes first.
-    fn tap_turn(r: *Reader, x: i32, y: i32) ?i32 {
+    /// What a tap at `x`,`y` on the page alone lands on, what the page shows over it
+    /// first: the one place a tap is told apart, for the tap itself and for those
+    /// waiting behind a turn (`Turns`).
+    fn classify_tap(r: *Reader, x: i32, y: i32) PageTap {
         assert(r.view == .page);
-        const on_shown = r.s.on_back(x, y) or r.highlight_at(x, y) != null or
-            r.s.reference_at(x, y) != null;
-        if (on_shown or y < touch_zones.top_zone) return null;
-        const turned = touch_zones.turn_direction(x, r.a.input.panel.width);
-        assert(turned == 1 or turned == -1);
-        return turned;
+        if (r.s.on_back(x, y)) return .back;
+        if (r.highlight_at(x, y)) |id| return .{ .highlight = id };
+        if (r.s.reference_at(x, y)) |target| return .{ .reference = target };
+        if (y < touch_zones.top_zone) return .toolbar;
+        const direction = touch_zones.turn_direction(x, r.a.input.panel.width);
+        assert(direction == 1 or direction == -1);
+        return .{ .turn = direction };
     }
 
     /// Holding a picture shows it whole; holding a highlight selects it; holding a word
@@ -994,20 +1014,15 @@ pub const Reader = struct {
         return highlights.at_word(r.s.notes.highlights.items, word);
     }
 
-    /// Turns `delta` pages, stopping at either end, and saves the place every few turns.
-    /// A touch `take_turns` kept behind the turns is played only on the page it was
-    /// aimed at: if the page moves, it's dropped.
-    fn turn_by(r: *Reader, delta: i64, touched: ?input_mod.Touch) !void {
+    /// Turns a page on (1) or back (-1), with the turns waiting behind it (input.zig
+    /// `take_turn`), stopping at either end, and saves the place every few turns.
+    fn turn_by(r: *Reader, direction: i32, touched: input_mod.Touch) !void {
         assert(r.view == .page);
+        assert(direction == 1 or direction == -1);
         const s = r.s;
-        const current: i64 = @intCast(s.current);
-        // On a first open, pages ahead may not be laid out yet
-        if (delta > 0) try s.layout_until(@intCast(current + delta + 1));
-        const last: i64 = @intCast(s.pages.len - 1);
-        const target = std.math.clamp(current + delta, 0, last);
-        if (target == current) return;
-        r.a.input.drop_stashed_touch();
-        try s.show(@intCast(target), .turn, touched, false);
+        const taken = try r.a.input.take_turn(anyerror, Turns.of(r), direction, s.current);
+        const target = taken orelse return;
+        try s.show(target, .turn, touched, false);
         r.since_save += 1;
         if (r.since_save >= save_every) r.save();
         assert(r.since_save < save_every);

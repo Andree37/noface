@@ -154,6 +154,11 @@
 -- run
 ## finishing a book of a series offers the next, and it opens
 -- run
+## a book of a series that stops once finished says so then, never as the next one, read straight on, closes
+-- run
+-- run
+## no refresh is sent while another is in flight: turning in bursts, drawing ahead, opening a book and its toolbar
+-- run
 ## the page, toolbar, text settings, a definition, a book's search, the lock screen, running, the library, its search and a series list look as they should
 -- run
 -- run

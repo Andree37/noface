@@ -697,19 +697,7 @@ fn log_turn(index: u32, touched: Touch, shown: epd.Shown, clean: bool) void {
     const page = index + 1;
     const took = touched.took(shown.queued_us, shown.done_us);
     const note = if (clean) " (clean)" else "";
-    const format = "turn to {d}: touch to queued {d} us, touch to done {d} ms";
-    const held_ms = took.held_ms orelse {
-        std.debug.print(format ++ "{s}\n", .{ page, took.to_queued_us, took.to_done_ms, note });
-        return;
-    };
-    std.debug.print(format ++ ", held {d} ms, lift to queued {d} us{s}\n", .{
-        page,
-        took.to_queued_us,
-        took.to_done_ms,
-        held_ms,
-        took.lift_to_queued_us.?, // Known with the hold
-        note,
-    });
+    std.debug.print("turn to {d}: {f}{s}\n", .{ page, took, note });
 }
 
 /// Logs where a page's words a test holds or drags across were drawn (`words_placed`).

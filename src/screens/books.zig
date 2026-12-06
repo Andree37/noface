@@ -1333,7 +1333,7 @@ test "an EPUB's own cover is read from the book, as the lock screen shows it at 
     defer arena.deinit();
     const alloc = arena.allocator();
     const book = try test_epub(alloc, "Book", 1 << 10, null);
-    const own = formats.cover(alloc, book, formats.kind(book).?).?;
+    const own = (try formats.cover(alloc, book, formats.kind(book).?)).?;
     try std.testing.expectEqualSlices(u8, try test_cover(alloc, 1 << 10), own);
     try std.testing.expect(formats.kind("not a book") == null);
 }

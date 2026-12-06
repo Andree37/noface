@@ -120,9 +120,13 @@ pub fn ends_print(data: []const u8) u64 {
 
 /// The book in `data`'s own cover, of kind `k`: inside it, from the first of the
 /// device's covers that finds one, or the picture an EPUB names its cover, read in
-/// `alloc`; null for none. A PDF has none inside: its cover is its first page, drawn
-/// (render/cover.zig).
-pub fn cover(alloc: std.mem.Allocator, data: []const u8, k: Kind) ?[]const u8 {
+/// `alloc`; null for none, and an error when there's no room to read the book for it.
+/// A PDF has none inside: its cover is its first page, drawn (render/cover.zig).
+pub fn cover(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    k: Kind,
+) error{OutOfMemory}!?[]const u8 {
     switch (k) {
         .device => inline for (platform.books.covers) |C| {
             if (C.cover(data)) |picture| {

@@ -116,23 +116,22 @@ pub const Page = struct {
             // the edge starts to blend: one fill, and only the pixels past it need a
             // square root. A pixel short of that edge, they're covered whole with room
             // to spare for rounding, so they're drawn just as the square root has them.
-            var solid_lo: i32 = 1;
-            var solid_hi: i32 = 0; // None, unless the straight part is covered whole
-            if (mid_cover >= 1) {
-                const reach = solid_reach(radius, ey);
-                solid_lo = @intFromFloat(@ceil(x0 - reach - 0.5));
-                solid_hi = @intFromFloat(@floor(x1 + reach - 0.5));
-                assert(solid_lo <= mid_lo);
-                assert(mid_hi <= solid_hi);
+            // None, unless the straight part is covered whole
+            const solid: ?Run = if (mid_cover >= 1) solid_run(x0, x1, radius, ey) else null;
+            if (solid) |run| {
+                assert(run.first <= mid_lo);
+                assert(mid_hi <= run.last);
             }
             var x: i32 = @max(left, 0);
             while (x <= right and x < p.width) : (x += 1) {
-                if (x >= solid_lo and x <= solid_hi) {
-                    const end = @min(solid_hi, @as(i32, @intCast(p.width)) - 1);
-                    const from = row + @as(u32, @intCast(x));
-                    @memset(p.buf[from .. row + @as(u32, @intCast(end)) + 1], value);
-                    x = end;
-                    continue;
+                if (solid) |run| {
+                    if (x >= run.first and x <= run.last) {
+                        const end = @min(run.last, @as(i32, @intCast(p.width)) - 1);
+                        const from = row + @as(u32, @intCast(x));
+                        @memset(p.buf[from .. row + @as(u32, @intCast(end)) + 1], value);
+                        x = end;
+                        continue;
+                    }
                 }
                 if (x >= mid_lo and x <= mid_hi) {
                     blend_at(p, row + @as(u32, @intCast(x)), v, mid_cover);
@@ -145,6 +144,23 @@ pub const Page = struct {
                 blend_at(p, row + @as(u32, @intCast(x)), v, coverage);
             }
         }
+    }
+
+    /// A row's pixels from `first` to `last`, both drawn.
+    const Run = struct { first: i32, last: i32 };
+
+    /// The pixels of a pill's row `ey` from its middle covered whole, its straight part
+    /// covered whole: the straight part, and as far into each rounded end as
+    /// `solid_reach` says.
+    fn solid_run(x0: f32, x1: f32, radius: f32, ey: f32) Run {
+        assert(x0 <= x1);
+        const reach = solid_reach(radius, ey);
+        assert(reach >= 0);
+        // Empty (`last` before `first`) for a disc's row with no pixel's centre inside
+        return .{
+            .first = @intFromFloat(@ceil(x0 - reach - 0.5)),
+            .last = @intFromFloat(@floor(x1 + reach - 0.5)),
+        };
     }
 
     /// How far past a pill's straight part, on the row `ey` from its middle, pixel

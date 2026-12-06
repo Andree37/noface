@@ -140,9 +140,8 @@ pub const Letters = struct {
     map: std.AutoHashMapUnmanaged(Key, Kept),
     /// Where the coverage starts in `kept`, past the table.
     coverage_from: u32,
-    /// Where a letter is drawn before it's kept, so only one drawn whole is, and before
-    /// it's painted when it isn't kept: one of a font read in a page's memory, whose
-    /// address may be another font's on the next page.
+    /// Where a letter that isn't kept is drawn before it's painted: one of a font read
+    /// in a page's memory, whose address may be another font's on the next page.
     scratch: []u8,
 
     /// Letters kept in `letters_bytes`, and the scratch, taken from `alloc`, which

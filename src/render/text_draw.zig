@@ -35,12 +35,18 @@ const kept_fonts_max = 256;
 pub const Font = struct {
     text: text_font.Font,
     program: glyphs.Program,
-    /// Each glyph's outline as first drawn, by glyph: a page sets its few dozen letters
-    /// thousands of times, and a book the same ones on every page; each is read once.
-    /// Kept for the glyphs drawn alone, so a font whose count of glyphs is unknown (no
-    /// maxp table, taken as 65535) takes no more than one that gives it.
-    outlines: std.AutoHashMapUnmanaged(u32, []const Vertex),
+    /// Each glyph's outline as first drawn, by glyph, null for one not read yet: a page
+    /// sets its few dozen letters thousands of times, and a book the same ones on every
+    /// page; each is read once. A slot for each glyph up to the highest drawn, grown as
+    /// it's needed, so a font whose count of glyphs is unknown (no maxp table, taken as
+    /// 65535) takes no more than one that gives it.
+    outlines: []?[]const Vertex,
+    /// The glyphs its program has, read once: past them, none is drawn.
+    glyph_count: u32,
     lifetime: Lifetime,
+
+    /// The fewest slots the outlines grow to at once.
+    const slots_least = 1 << 6;
 
     /// Font `text` and `program` in `alloc`, no outline read yet.
     fn made(
@@ -50,10 +56,30 @@ pub const Font = struct {
         lifetime: Lifetime,
     ) error{OutOfMemory}!*Font {
         const font = try alloc.create(Font);
-        font.* = .{ .text = text, .program = program, .outlines = .empty, .lifetime = lifetime };
-        assert(font.outlines.count() == 0);
+        font.* = .{
+            .text = text,
+            .program = program,
+            .outlines = &.{},
+            .glyph_count = program.glyph_count(),
+            .lifetime = lifetime,
+        };
+        assert(font.outlines.len == 0);
         assert(font.program.em > 0); // As `glyphs.Program.of` makes it
         return font;
+    }
+
+    /// The outlines' slots grown in `alloc` to hold glyph `glyph`'s: twice as many at
+    /// least, as many as the font has at most.
+    fn slots_grown(font: *Font, alloc: std.mem.Allocator, glyph: u32) error{OutOfMemory}!void {
+        assert(glyph < font.glyph_count);
+        if (glyph < font.outlines.len) return;
+        const doubled = @max(glyph + 1, font.outlines.len * 2, slots_least);
+        const count = @min(font.glyph_count, doubled);
+        const slots = try alloc.alloc(?[]const Vertex, count);
+        @memcpy(slots[0..font.outlines.len], font.outlines);
+        @memset(slots[font.outlines.len..], null);
+        font.outlines = slots;
+        assert(glyph < font.outlines.len);
     }
 };
 
@@ -198,22 +224,26 @@ pub const Fonts = struct {
         glyph: u32,
     ) error{OutOfMemory}![]const Vertex {
         assert(glyph != 0); // `.notdef` is never drawn
-        if (glyph >= font.program.glyph_count()) return &.{}; // One the font hasn't
-        if (font.outlines.get(glyph)) |known| return known;
+        if (glyph >= font.glyph_count) return &.{}; // One the font hasn't
+        if (glyph < font.outlines.len) {
+            if (font.outlines[glyph]) |known| return known;
+        }
         const whole = try font.program.outline(work, glyph);
         const read = if (whole.len <= outline_points_max) whole else &.{};
         assert(read.len <= outline_points_max);
         switch (font.lifetime) {
-            .page => try font.outlines.putNoClobber(work, glyph, read),
+            .page => {
+                try font.slots_grown(work, glyph);
+                font.outlines[glyph] = read;
+            },
             .kept => {
                 // A kept font's outlines stay in the kept memory; once it's full,
                 // they're read for each glyph until the next page
                 if (fonts.full) return read;
                 const kept = fonts.kept.allocator();
                 const copied = kept.dupe(Vertex, read) catch return fonts.outline_unkept(read);
-                font.outlines.putNoClobber(kept, glyph, copied) catch {
-                    return fonts.outline_unkept(read);
-                };
+                font.slots_grown(kept, glyph) catch return fonts.outline_unkept(read);
+                font.outlines[glyph] = copied;
                 assert(copied.len == read.len);
                 return copied;
             },
@@ -317,10 +347,10 @@ fn letter(
     if (@as(u64, width) * height > letters_mod.letter_bytes_max) return false;
     // A page smaller than it
     if (width > shape_raster.width or height > shape_raster.height) return false;
-    // Drawn with its top left corner at the raster's, where its whole box fits, into
-    // the scratch, and kept once it's drawn whole: tracing it, making its edges and
-    // drawing them may each run out of memory or of the page's budget, and a letter
-    // kept undrawn would be painted blank on every page after
+    // Drawn with its top left corner at the raster's, where its whole box fits. Traced
+    // and its edges made before it's kept: either may run out of memory or of the
+    // page's budget, and a letter kept undrawn would be painted blank on every page
+    // after. Its work is charged before it's kept, all of it
     const moved: Matrix = .{
         .e = -@as(f32, @floatFromInt(box[0])),
         .f = -@as(f32, @floatFromInt(box[1])),
@@ -328,21 +358,16 @@ fn letter(
     try trace(&painter.glyph_path, painter.work, outline, snapped.then(moved));
     const shape = try painter.letter_made() orelse return true; // The page's time spent
     const size = width * height;
-    const drawn = letters.scratch[0..size];
-    @memset(drawn, 0);
-    var capture: letters_mod.Capture = .{ .bytes = drawn, .width = width };
-    shape_raster.draw(shape, .nonzero, .stored, &capture);
-    if (shape.over != null) return true; // The page's time spent: neither kept nor painted
+    // Drawing it and painting it are a piece of work for each of its pixels
+    if (!painter.budget.spend(@as(u64, size) * 2)) return true; // The page's time spent
     const bytes = switch (font.lifetime) {
-        .kept => kept: {
-            const kept = letters.keep(key, width, height, box[0], box[1]);
-            @memcpy(kept, drawn);
-            break :kept kept;
-        },
-        .page => drawn,
+        .kept => letters.keep(key, width, height, box[0], box[1]),
+        .page => letters.scratch[0..size],
     };
-    // Painting it is a piece of work for each of its pixels, as a kept letter's is
-    if (!painter.budget.spend(size)) return true;
+    @memset(bytes, 0);
+    var capture: letters_mod.Capture = .{ .bytes = bytes, .width = width };
+    shape_raster.draw(shape, .nonzero, .stored, &capture);
+    assert(shape.over == null); // Drawn whole, as `Raster.draw` draws a shape made
     const coverage: letters_mod.Coverage = .{
         .bytes = bytes,
         .width = width,

@@ -1162,7 +1162,7 @@ test "a damaged glyph of more points than a letter's shape holds is read once, d
     // Read once and kept as none
     var kept = tools.fonts.map.valueIterator();
     const font = kept.next().?.*;
-    try std.testing.expectEqual(@as(usize, 0), font.outlines.get(1).?.len);
+    try std.testing.expectEqual(@as(usize, 0), font.outlines[1].?.len);
 }
 
 /// Now, in milliseconds, for a test that times itself.

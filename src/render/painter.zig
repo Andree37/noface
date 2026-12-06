@@ -317,9 +317,10 @@ pub const Painter = struct {
     work: std.mem.Allocator,
     /// The page's budget of work (raster.zig), lent by whoever draws the page.
     budget: *raster.Budget,
-    /// The edges of the page's shape being drawn, a letter's too, its work charged to
-    /// the budget.
+    /// The edges of the page's shape being drawn, its work charged to the budget.
     shape: raster.Shape,
+    /// The edges of a letter being drawn to be kept, its work charged as a whole.
+    letter_shape: raster.Shape,
     path: path_mod.Path = .{},
     /// A clip asked for (`W`, `W*`) by the path being built, applied when it's painted.
     pending_clip: ?raster.Rule = null,
@@ -343,6 +344,7 @@ pub const Painter = struct {
             .work = work,
             .budget = budget,
             .shape = .init(work, page.width, page.height, budget),
+            .letter_shape = .init(work, page.width, page.height, null),
         };
     }
 
@@ -424,18 +426,20 @@ pub const Painter = struct {
     }
 
     /// The glyph traced into `glyph_path` as the shape to draw a letter from, the path
-    /// left empty, made before a letter is kept: null when the page's budget ran out
-    /// making it, as nothing more is drawn. Its outline's points are few enough for a
-    /// shape to hold every edge they make (text_draw.zig `outline_points_max`).
+    /// left empty, made before a letter is kept, its edges' making charged to the
+    /// page's budget as a whole: null when the budget can't pay for it, as nothing more
+    /// is drawn. Its outline's points are few enough for a shape to hold every edge they
+    /// make (text_draw.zig `outline_points_max`).
     pub fn letter_made(painter: *Painter) error{OutOfMemory}!?*raster.Shape {
-        const shape = &painter.shape;
+        const shape = &painter.letter_shape;
         shape.begin(shape.whole());
         try path_mod.fill(&painter.glyph_path, shape);
         painter.glyph_path.clear();
         assert(painter.glyph_path.points.items.len == 0);
-        const over = shape.over orelse return shape;
-        assert(over == .work_spent); // Held, as its points are few enough
-        return null;
+        assert(shape.over == null); // Held, as its points are few enough
+        const edges = shape.edges.items.len;
+        if (!painter.budget.spend(raster.edges_work(edges))) return null;
+        return shape;
     }
 
     /// Paints the glyph traced into `glyph_path` as text in `paint`'s fill, and leaves

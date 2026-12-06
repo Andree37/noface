@@ -129,6 +129,7 @@ pub const Budget = struct {
             return false;
         }
         budget.left -= cost;
+        assert(budget.left < page_work_max or cost == 0);
         return true;
     }
 };
@@ -164,6 +165,7 @@ fn Counted(comptime SinkPointer: type) type {
 
         pub fn run(counted: *@This(), x0: u32, x1: u32, y: u32, coverage: f32) void {
             assert(x0 < x1);
+            assert(coverage <= 1);
             const pixels = x1 - x0;
             // A run covered whole is stored at once by a sink that stores; any other
             // pixel is blended
@@ -201,7 +203,8 @@ pub const Over = enum {
 
 /// A shape as its edges, added once (`line`) and drawn band by band (`Raster.draw`), in
 /// a page's memory: made for each page, its list emptied for each shape (`begin`). The
-/// work it takes is charged to the page's budget, when it's a page's.
+/// work it takes is charged to the page's budget edge by edge, but a letter's, charged
+/// as a whole.
 pub const Shape = struct {
     work: std.mem.Allocator,
     edges: std.ArrayList(Edge) = .empty,
@@ -217,8 +220,8 @@ pub const Shape = struct {
     /// The least and most across any edge reaches, on the page.
     left: f32,
     right: f32,
-    /// The page's budget, lent by whoever draws the page; null for a shape no page
-    /// pays for, a test's.
+    /// The page's budget, lent by whoever draws the page; null for a shape charged as a
+    /// whole, a letter's (`edges_work`), or a test's.
     budget: ?*Budget,
     /// Why it's drawn as nothing; null while it's drawn.
     over: ?Over = null,
@@ -264,8 +267,9 @@ pub const Shape = struct {
 
     /// Whether `cost` more pieces of work fit the page's budget, taken from it when
     /// they do, and the shape isn't over; when they don't, the shape is over, and with
-    /// the budget spent the rest of the page too. One no page pays for costs nothing.
+    /// the budget spent the rest of the page too. One charged as a whole costs nothing here.
     pub fn spend(shape: *Shape, cost: u64) bool {
+        assert(shape.top <= shape.window.bottom);
         if (shape.over != null) return false;
         const budget = shape.budget orelse return true;
         if (budget.spend(cost)) return true;
@@ -287,9 +291,15 @@ pub const Shape = struct {
     /// the row, and one past the right edge carries the row's reading to that edge. Its
     /// work is a piece for each row it steps down and each column it crosses.
     pub fn line(shape: *Shape, from: Point, to: Point) error{OutOfMemory}!void {
+        if (shape.over != null) return;
         const made = shape.edge_of(from, to);
-        const cost: u64 = if (made) |edge| edge_work(edge, shape.width) else edge_work_passed;
-        if (!shape.spend(cost)) return;
+        // Worked out for a page's shape alone: a letter's is charged as a whole
+        if (shape.budget != null) {
+            const across = @abs(to.x - from.x);
+            const width = shape.width;
+            const cost = if (made) |edge| edge_work(edge, across, width) else edge_work_passed;
+            if (!shape.spend(cost)) return;
+        }
         const edge = made orelse return;
         if (shape.edges.items.len == shape_edges_max) {
             shape.over = .edges_full; // Too many to hold in these rows
@@ -352,15 +362,27 @@ pub const Shape = struct {
     }
 };
 
+/// The work making `count` edges takes, their rows and columns aside: a letter's, whose
+/// size bounds those (letters.zig), charged as a whole.
+pub fn edges_work(count: u64) u64 {
+    assert(count <= shape_edges_max);
+    return count * edge_work_made;
+}
+
 /// The work stepping `edge` takes: making it, each row it steps down, and a piece for
-/// each column it crosses on the page, as each row's share of it adds to a cell for each.
-fn edge_work(edge: Edge, width: u32) u64 {
+/// each column it crosses on the page, as each row's share of it adds to a cell for each:
+/// as many as it runs `across` from end to end, the page's width at most, which its part
+/// in the page's rows crosses no more of. Worked out for every edge a page makes, so in
+/// a few steps.
+fn edge_work(edge: Edge, across: f32, width: u32) u64 {
     assert(edge.row < edge.last);
     const rows: u64 = edge.last - edge.row;
-    const page_width: f32 = @floatFromInt(width);
-    // A NaN slope (an edge of no height, which `edge_of` leaves out) crosses no column
-    const across = least(@abs(edge.across_per_row * (edge.y_end - edge.y_start)), page_width);
-    const columns: u64 = ceil_whole(most(across, 0));
+    // Not below 0, and within the page's width: a whole conversion is its floor; a NaN
+    // or one past the page crosses the page's width
+    const columns: u64 = if (across < @as(f32, @floatFromInt(width)))
+        @as(u32, @intFromFloat(across)) + 1
+    else
+        width;
     assert(columns <= width);
     return edge_work_made + rows * row_work + columns;
 }
@@ -752,7 +774,9 @@ fn shape_of(
     raster: *const Raster,
     polygons: []const []const Point,
 ) !Shape {
+    assert(polygons.len > 0);
     var shape: Shape = .init(alloc, raster.width, raster.height, null);
+    assert(shape.budget == null); // A test's: no page pays for it
     for (polygons) |points| {
         for (points, 0..) |point, index| try shape.line(point, points[(index + 1) % points.len]);
     }
@@ -765,9 +789,11 @@ fn draw_polygons(
     rule: Rule,
     sink: anytype,
 ) !void {
+    assert(raster.between_shapes());
     var shape = try shape_of(std.testing.allocator, raster, polygons);
     defer shape.edges.deinit(std.testing.allocator);
     raster.draw(&shape, rule, .blended, sink);
+    assert(raster.between_shapes());
 }
 
 fn expect_empty(raster: *const Raster) !void {
@@ -881,6 +907,7 @@ const RunList = struct {
 /// The runs every cell of the band's touched columns gives, read one by one: what
 /// `read_band` gives, passing over the chunks no edge added to.
 fn runs_of_every_cell(raster: *const Raster, rule: Rule, list: *RunList) void {
+    assert(raster.band_top <= raster.band_end);
     if (raster.left >= raster.right) return;
     const end = @min(raster.right, raster.width);
     for (raster.band_top..raster.band_end) |row| {
@@ -901,6 +928,8 @@ fn runs_of_every_cell(raster: *const Raster, rule: Rule, list: *RunList) void {
 /// A frame (a rectangle with one inside it wound the other way, its inside empty) and
 /// a triangle, at random within `width` by `height` and a little past.
 fn random_shape(rand: std.Random, width: u32, height: u32, points: *[11]Point) [3][]Point {
+    assert(width > 0);
+    assert(height > 0);
     const page_width: f32 = @floatFromInt(width);
     const page_height: f32 = @floatFromInt(height);
     const x0 = rand.float(f32) * page_width * 1.2 - page_width * 0.1;
@@ -1015,7 +1044,7 @@ test "a page's shapes past its budget are drawn as nothing" {
     const square = [_]Point{
         .{ .x = 2, .y = 2 }, .{ .x = 6, .y = 2 }, .{ .x = 6, .y = 6 }, .{ .x = 2, .y = 6 },
     };
-    const upright = edge_work_made + 4 * row_work;
+    const upright = edge_work_made + 4 * row_work + 1; // Its one column
     var budget: Budget = .{ .left = 2 * edge_work_passed + upright };
     var shape: Shape = .init(alloc, 8, 8, &budget);
     defer shape.edges.deinit(alloc);
@@ -1049,7 +1078,7 @@ test "an edge's work is its rows and columns, a shape's drawing the pixels it re
     };
     for (square, 0..) |point, index| try shape.line(point, square[(index + 1) % square.len]);
     const made = page_work_max - budget.left;
-    const sides = 2 * edge_work_passed + 2 * (edge_work_made + 20 * row_work);
+    const sides = 2 * edge_work_passed + 2 * (edge_work_made + 20 * row_work + 1);
     try std.testing.expectEqual(stepped + sides, made);
     // Its pixels as they're handed on: blended, a piece each, its 10 by 20 inside and
     // the runs after each row's edges, and stored, a run at once

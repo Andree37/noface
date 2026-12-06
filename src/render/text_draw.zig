@@ -268,17 +268,19 @@ const Drawer = struct {
         const r = d.pt.r;
         if (@as(u64, width) * height > letters_mod.letter_bytes_max) return false;
         if (width > r.width or height > r.height) return false; // A page smaller than it
-        const bytes = if (font.kept)
-            letters.keep(key, width, height, box[0], box[1])
-        else
-            letters.scratch[0 .. width * height];
-        @memset(bytes, 0);
-        // Drawn with its top left corner at the raster's, where its whole box fits
+        // Drawn with its top left corner at the raster's, where its whole box fits.
+        // Traced before it's kept: tracing may run out of memory, and a letter kept
+        // must be drawn at once, or it's painted blank on every page after
         const moved: Matrix = .{
             .e = -@as(f32, @floatFromInt(box[0])),
             .f = -@as(f32, @floatFromInt(box[1])),
         };
         try trace(d.pt, outline, snapped.then(moved));
+        const bytes = if (font.kept)
+            letters.keep(key, width, height, box[0], box[1])
+        else
+            letters.scratch[0 .. width * height];
+        @memset(bytes, 0);
         var capture: letters_mod.Capture = .{ .bytes = bytes, .width = width };
         r.draw(d.pt.glyph_path.filled(), .nonzero, &capture);
         d.pt.glyph_path.clear();
@@ -471,6 +473,46 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
     try std.testing.expect(cramped.full);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
+}
+
+test "a page that runs out of memory partway keeps no letter it didn't draw" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
+    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
+    const program = try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf });
+    const embedded_font = "<< /Type /Font /Subtype /TrueType /BaseFont /Go " ++
+        "/FirstChar 72 /LastChar 72 /Widths [700] /Encoding /WinAnsiEncoding " ++
+        "/FontDescriptor 6 0 R >>";
+    const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
+    const pdf = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
+    const want = try drawn(alloc, pdf, null);
+    var doc = try Document.open(alloc, pdf, "");
+    const pixels = try alloc.alloc(u8, 100 * 60);
+    const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
+    const device: Matrix = .{ .d = -1, .f = 60 };
+    var r = try page_mod.Raster.init(alloc, target.width, target.height);
+    // The page's memory runs out at each of its requests in turn, its font kept and
+    // its letters drawn anew each time: once, a letter was kept before it was traced,
+    // and when tracing ran out it stayed kept blank, missing from every page after
+    var fonts = try Fonts.init(alloc, null);
+    try page_mod.draw(&doc, alloc, 0, target, device, &fonts, &r, null);
+    var failures: u32 = 0;
+    for (0..1 << 12) |fail_index| {
+        fonts.letters.empty();
+        var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = fail_index });
+        const work = failing.allocator();
+        page_mod.draw(&doc, work, 0, target, device, &fonts, &r, null) catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            failures += 1;
+            try page_mod.draw(&doc, alloc, 0, target, device, &fonts, &r, null);
+            try std.testing.expectEqualSlices(u8, want, pixels);
+            continue;
+        };
+        break; // Drawn whole: every request it makes was met
+    } else return error.NeverDrawn;
+    try std.testing.expect(failures > 0);
 }
 
 const TestPdf = struct { data: []const u8, password: []const u8 };

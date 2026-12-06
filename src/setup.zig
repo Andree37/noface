@@ -74,8 +74,8 @@ pub const region_bytes = struct {
     /// book, so it holds one book's at a time; a larger cover is left for type. Below
     /// it, for the whole build (library/builder.zig `add_books`): the names of the
     /// books hidden from the device's list (two of the catalog's ids each, at most) and
-    /// the device's listed paths its walk finds too, so tens of thousands of either
-    /// leave a book's read most of the room.
+    /// the device's listed paths its walk finds too, as 8-byte keys, so tens of
+    /// thousands of either leave a book's read most of the room.
     pub const library_scratch: u32 = 32 << 20;
     /// An open book: its text, pages and pictures' bytes. 12 to 78 MB measured (the
     /// 78 from a 70 MB EPUB); kept at the old limit, so every book that opened still

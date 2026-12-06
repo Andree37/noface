@@ -1,8 +1,8 @@
 //! The library's index: every book as a record of fixed size and its texts, kept on the
 //! user drive in the data folder's "library" folder and mapped whole. The index is a
-//! cache, never the truth: it's built from the device's catalog, the EPUBs found and the
-//! series set by hand (builder.zig), and built again whenever they change or any of its
-//! files doesn't read as whole.
+//! cache, never the truth: it's built from the device's catalog, the EPUBs and PDFs found
+//! and the series set by hand (builder.zig), and built again whenever they change or any
+//! of its files doesn't read as whole.
 //!
 //! Files, each starting with the head every saved file starts with (base/saved_file.zig),
 //! its version `file_format`'s and its key the build it belongs to:
@@ -25,12 +25,25 @@ const file = @import("../sys/file.zig");
 const files = @import("files.zig");
 const saved_file = @import("../base/saved_file.zig");
 
-/// The most books the library takes: past what a device holds, not a limit on the
-/// reader. Its catalog is a database on a 500 MB partition, and a row takes more than
-/// 125 bytes; an EPUB is a file, 4 KB at the least, on a drive of 12 GB. The index is
-/// mapped whole, and this many books' records and texts take at most 1.3 GB of the 3 GB
-/// a program has. A build that finds more stops there and says so in the log.
-pub const books_max: u32 = 1 << 22;
+/// The most books the library takes: the physical limit of mapping the index whole in
+/// a 32-bit address space, not a choice about the reader. Of the 3 GB Linux leaves a
+/// 32-bit program (`address_space_bytes`), the index maps at most half
+/// (`index_map_bytes_max`), the rest for noface's regions (setup.zig), its code and the
+/// open book's file; of that half the text file takes up to `text_file_bytes_max`, and
+/// the records the rest, `@sizeOf(Record)` a book, rounded down to a power of two. It's
+/// past what a device holds: its catalog is a database on a 500 MB partition, and a row
+/// takes more than 125 bytes; an EPUB is a file, 4 KB at the least, on a drive of 12 GB.
+/// A build that finds more lists this many, and says so in the log
+/// (builder.zig `Build.add`).
+pub const books_max: u32 = @intCast(std.math.floorPowerOfTwo(
+    u64,
+    (index_map_bytes_max - text_file_bytes_max) / @sizeOf(Record),
+));
+
+/// What a 32-bit program can address on Linux: 3 GB of the 4 GB, the kernel the rest.
+const address_space_bytes: u64 = 3 << 30;
+/// The index's share of the address space, mapped whole: its records and text files.
+const index_map_bytes_max: u64 = address_space_bytes / 2;
 
 /// A text field kept: a title, author or series is cut to this, at a whole character.
 pub const text_bytes_max: u32 = 256;
@@ -171,7 +184,9 @@ comptime {
     assert(@offsetOf(Record, "flags") == 83);
     assert(@sizeOf(Record.Flags) == 1);
     assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
-    assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= 1400 << 20);
+    assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= index_map_bytes_max);
+    // The count it's always been: moving the cap is a decision of its own
+    assert(books_max == 1 << 22);
     assert(blob_bytes_max < std.math.maxInt(u16) * 8);
 }
 
@@ -182,24 +197,26 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// keyed by the build it's part of (`Header.generation`): an index written by a noface
 /// that wrote it differently is built again. Its version is raised whenever a record,
 /// a blob or the header is written differently, or what's in them is worked out
-/// otherwise (the test "an index is written as its version's recorded print" says
-/// when). 8: no book in the cloud without its store key (the device's catalog). 9: each
-/// book's own reading speed. 10: a PDF's cover, drawn from its first page. 11: a title
-/// written as a shared library names its files, its title alone. 12: an EPUB's cover
-/// saved at the library's size, so each EPUB is read again once, and its cover, saved
-/// whole before, made again over it as the library first shows it. 13: a book's cover
-/// in one state (`catalog.CoverState`), a PDF's made as it's first shown as an EPUB's
-/// is, and what noface's walk found by its bytes (`Record.Found`), its flags a packed
-/// byte; every book read again once, a cover saved before kept. 14: every file starts
-/// with the head every saved file does, its version in it, where a magic named it; and
-/// a book the walk listed by its name alone is kept so (`catalog.Format.by_name`), read
-/// again at the next build, where 13 kept it as read. 13 and 14 never shipped (0.5.0
-/// wrote 12), so the second change is folded into 14, not a version of its own.
+/// otherwise (the test "an index is written as its version's recorded print", in
+/// builder.zig, says when). 8: no book in the cloud without its store key (the device's
+/// catalog). 9: each book's own reading speed. 10: a PDF's cover, drawn from its first
+/// page. 11: a title written as a shared library names its files, its title alone. 12:
+/// an EPUB's cover saved at the library's size, so each EPUB is read again once, and its
+/// cover, saved whole before, made again over it as the library first shows it. 13: a
+/// book's cover in one state (`catalog.CoverState`), a PDF's made as it's first shown as
+/// an EPUB's is, and what noface's walk found by its bytes (`Record.Found`), its flags a
+/// packed byte; every book read again once, a cover saved before kept. 14: every file
+/// starts with the head every saved file does, its version in it, where a magic named
+/// it; and a book the walk listed by its name alone is kept so
+/// (`catalog.Format.by_name`), read again at the next build, where 13 kept it as read.
+/// 13 and 14 never shipped (0.5.0 wrote 12), and the record's layout is the same, so
+/// the second change is folded into 14, not a version of its own.
 pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 14 };
 
 /// The print of what the test "an index is written as its version's recorded print"
-/// writes, recorded with `file_format`'s version and raised with it.
-const made_by_print: u64 = 0x5ef8e81d224e64a6;
+/// (builder.zig) builds from its folder of books, recorded with `file_format`'s version
+/// and raised with it.
+pub const made_by_print: u64 = 0x5c94e98010ecebbf;
 
 pub const file_head_bytes: u32 = saved_file.head_bytes;
 
@@ -307,7 +324,7 @@ pub const Sources = extern struct {
     hidden_modified: i64 = 0,
     /// The books noface's walk found, by their paths alone (`builder.sources_now`).
     walked: u64 = 0,
-    places: u64 = 0, // Where the books are, and this format
+    places: u64 = 0, // Where the books are (`builder.places_hash`)
 };
 
 /// A book of the index, by id, with a number to sort it by: what the library sorts in
@@ -793,48 +810,6 @@ test "every flag a record keeps reads back both ways, with each cover and origin
             }
         }
     }
-}
-
-test "an index is written as its version's recorded print" {
-    // A change to how a record, a blob or the header is written, or to what goes into
-    // them, changes this: raise `file_format`'s version, so every reader's index is built
-    // again, and record the new print in `made_by_print`
-    const e: catalog.Entry = .{
-        .path = "/mnt/us/documents/Book.epub",
-        .title = "Book",
-        .author = "Writer, A",
-        .percent = 40,
-        .last = 1_780_000_000,
-        .seconds_read = 600,
-        .words_left = 12000,
-        .wpm = 240,
-        .thumbnail = "/mnt/us/noface-data/cover-0000000000000001",
-        .cover = .unmade,
-        .added = 1_770_000_000,
-        .series = .{ .name = "Saga", .index = 2 },
-        .origin = .{ .walked = .epub },
-    };
-    var blob: [blob_bytes_max]u8 = undefined;
-    const len = write_blob(&blob, &e);
-    const r = record_of(&e, file_head_bytes, len);
-    const generation = 7;
-    var h: Header = .of_build(generation, .{
-        .count = 1,
-        .local = 1,
-        .downloading = 0,
-        .text_size = file_head_bytes + len,
-    }, .{ .catalog_size = 1, .catalog_modified = 2, .walked = 3, .places = 4 });
-    h.seal();
-    const head = file_format.head(generation);
-    var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(std.testing.allocator);
-    const parts = [_][]const u8{
-        std.mem.asBytes(&head), std.mem.asBytes(&r), // The records file
-        std.mem.asBytes(&head), blob[0..len], // The text file
-        std.mem.asBytes(&h), // The header
-    };
-    for (parts) |part| try bytes.appendSlice(std.testing.allocator, part);
-    try saved_file.expect_print("index", made_by_print, saved_file.print(bytes.items));
 }
 
 test "a header that changed after it was sealed doesn't read as whole" {

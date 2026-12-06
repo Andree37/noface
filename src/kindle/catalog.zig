@@ -113,6 +113,21 @@ pub fn parse(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}![]li
     return out.toOwnedSlice(alloc);
 }
 
+/// The latest date a row's date columns hold, in seconds since 1970, as the export
+/// writes them (catalog_export.zig `query`): what a u32 holds, till 2106, as the
+/// library's record keeps them (library/index.zig `Record.outside_last`). A number past
+/// it is a date in milliseconds, which would sort as a date thousands of years on, or
+/// none at all: read as none.
+const date_s_max: u64 = std.math.maxInt(u32);
+
+/// A date column, in seconds: none (0) for one that isn't a number, or isn't seconds.
+fn seconds(text: []const u8) u64 {
+    const number = std.fmt.parseInt(u64, text, 10) catch return 0;
+    const date_s = if (number <= date_s_max) number else 0;
+    assert(date_s <= date_s_max);
+    return date_s;
+}
+
 /// One book's row: its fields, tab separated. Null for a row that names no book.
 pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!?library.Entry {
     assert(line.len > 0);
@@ -124,10 +139,10 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
     // A percent that isn't a number counts as none, as one that isn't there does
     const percent_read = std.fmt.parseFloat(f32, fields.next() orelse "0") catch 0;
     const percent = if (std.math.isFinite(percent_read)) percent_read else 0;
-    const last = std.fmt.parseInt(u64, fields.next() orelse "0", 10) catch 0;
+    const last = seconds(fields.next() orelse "0");
     const read_state = std.fmt.parseInt(u32, fields.next() orelse "0", 10) catch 0;
     const thumbnail = fields.next() orelse "";
-    const added = std.fmt.parseInt(u64, fields.next() orelse "0", 10) catch 0;
+    const added = seconds(fields.next() orelse "0");
     const availability_code = std.fmt.parseInt(u32, fields.next() orelse "0", 10) catch 0;
     const availability: library.Availability = switch (availability_code) {
         1 => .cloud,
@@ -142,6 +157,9 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
     // Amazon's latest place, from any device: none in a list from before the columns
     const outside_short = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch null;
     const outside_ms = std.fmt.parseInt(u64, fields.next() orelse "", 10) catch 0;
+    const outside_whole_s = outside_ms / std.time.ms_per_s;
+    // Past any date in seconds: not a date this column holds, so none
+    const outside_s = if (outside_whole_s <= date_s_max) outside_whole_s else 0;
     if (book_path.len == 0 and availability == .local) return null;
     // A book in the cloud the store has no key for can be neither downloaded nor opened:
     // not listed, as a book on the Kindle without a path isn't
@@ -175,7 +193,7 @@ pub fn parse_row(alloc: std.mem.Allocator, line: []const u8) error{OutOfMemory}!
         .sideloaded = sideloaded,
         .outside = if (outside_short) |short| .{
             .short = short,
-            .last = outside_ms / std.time.ms_per_s,
+            .last = outside_s,
         } else null,
         .series = series,
     };
@@ -266,6 +284,23 @@ test "Amazon's latest place is read with its time in seconds, and none when it's
     try std.testing.expectEqual(@as(u64, 1_800_000_000), outside.last);
     try std.testing.expect(rows[1].outside == null);
     try std.testing.expect(rows[2].outside == null);
+}
+
+test "a date that isn't in seconds, one in milliseconds, is read as none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const columns = "\tB0\tEBOK\tg\t0\t4321\t";
+    const seconds_row = "/a.kfx\tA\tx\t10\t1800000000\t0\t\t1780000000\t0" ++ columns ++
+        "1800000000123\n";
+    const ms_row = "/b.kfx\tB\tx\t10\t1800000000123\t0\t\t1780000000123\t0" ++ columns ++
+        "1800000000123000\n";
+    const rows = try parse(arena.allocator(), seconds_row ++ ms_row);
+    try std.testing.expectEqual(@as(u64, 1_800_000_000), rows[0].last);
+    try std.testing.expectEqual(@as(u64, 1_780_000_000), rows[0].added);
+    try std.testing.expectEqual(@as(u64, 1_800_000_000), rows[0].outside.?.last);
+    try std.testing.expectEqual(@as(u64, 0), rows[1].last);
+    try std.testing.expectEqual(@as(u64, 0), rows[1].added);
+    try std.testing.expectEqual(@as(u64, 0), rows[1].outside.?.last);
 }
 
 test "an EPUB in the catalog is left to the library's walk of the folder" {

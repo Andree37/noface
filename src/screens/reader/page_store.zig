@@ -50,14 +50,18 @@ const saved_file = @import("../../base/saved_file.zig");
 /// counted once again.
 /// 13: the file starts with the head every saved file does, the version in it; every
 /// book laid out and its words counted once again, its breaks where they were.
-const layout_version: u32 = 13;
+/// 14: its header and each set's written as structs (`FileHeader`, `SetHeader`), each
+/// padded with zeros to a whole 8 bytes, where 13 packed them; every book laid out once
+/// again, its breaks where they were. Raised, not folded into 13, which never shipped
+/// either (0.5.0 wrote 12): a file 13 wrote reads as another version's, never misread.
+const layout_version: u32 = 14;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).
 const file_format: saved_file.Format = .{ .magic = "NFPG".*, .version = layout_version };
 
 /// The print of what the test "a pages file is written as its version's recorded
 /// print" writes, recorded with `layout_version` and raised with it.
-const made_by_print: u64 = 0x50f770f876c86d1d;
+const made_by_print: u64 = 0xb376c3980b1eb60c;
 
 /// The sets of breaks a book's file keeps. A reader trying a size or typeface and
 /// going back, or switching between two they like, finds both; a few more cover a
@@ -142,8 +146,21 @@ pub fn path_for(buf: []u8, state_path: []const u8) ![:0]u8 {
 /// each set, most recently used first: its key, its page count and each page's break,
 /// 8 bytes each; then the words before each paragraph and the whole book's
 /// (`Words.before`), 8 bytes each; and last a hash of everything before it.
-const file_header_len = saved_file.head_bytes + 4;
-const set_header_len = 8 + 4;
+const FileHeader = extern struct {
+    head: saved_file.Head,
+    set_count: u32,
+    /// Zeros, written so: the sets after start a whole 8 bytes in, as a set's key is a
+    /// u64, never bytes left as memory had them.
+    padding: u32 = 0,
+};
+/// A set's start: its key, and how many pages' breaks follow it.
+const SetHeader = extern struct {
+    key: u64,
+    page_count: u32,
+    padding: u32 = 0, // Zeros, as `FileHeader`'s
+};
+const file_header_len = @sizeOf(FileHeader);
+const set_header_len = @sizeOf(SetHeader);
 /// The file's header and its first set's: what `breaks_len` reads.
 pub const header_len = file_header_len + set_header_len;
 const page_len = 8;
@@ -151,10 +168,9 @@ const word_len = 8;
 const hash_len = 8;
 
 comptime {
-    // The headers' offsets below are written out by hand
-    assert(saved_file.head_bytes == 16);
-    assert(file_header_len == 20);
-    assert(set_header_len == 12);
+    // Written as they lie in memory: every byte a field's, none the compiler's padding
+    assert(file_header_len == saved_file.head_bytes + 2 * @sizeOf(u32));
+    assert(set_header_len == @sizeOf(u64) + 2 * @sizeOf(u32));
     assert(page_len == 2 * @sizeOf(u32));
     assert(word_len == @sizeOf(u64)); // `Words.before`'s
     assert(sets_max > 1); // More than the one the reader's settings use now
@@ -308,16 +324,15 @@ pub fn encode(alloc: std.mem.Allocator, book: u64, sets: []const Set, words: Wor
     // A book's pages and paragraphs fit a u32 each (`Pos`), and their bytes in memory
     if (size > std.math.maxInt(u32)) return error.OutOfMemory;
     const out = try alloc.alloc(u8, @intCast(size));
-    const head = file_format.head(book);
-    @memcpy(out[0..saved_file.head_bytes], std.mem.asBytes(&head));
-    std.mem.writeInt(u32, out[16..20], @intCast(sets.len), .little);
+    const header: FileHeader = .{ .head = file_format.head(book), .set_count = @intCast(sets.len) };
+    @memcpy(out[0..file_header_len], std.mem.asBytes(&header));
     var at: u32 = file_header_len;
     for (sets, 0..) |set, index| {
         // Each key once: the first found is the one read
         for (sets[0..index]) |other| assert(other.key != set.key);
         const count = set.breaks.count();
-        std.mem.writeInt(u64, out[at..][0..8], set.key, .little);
-        std.mem.writeInt(u32, out[at + 8 ..][0..4], count, .little);
+        const set_header: SetHeader = .{ .key = set.key, .page_count = count };
+        @memcpy(out[at..][0..set_header_len], std.mem.asBytes(&set_header));
         at += set_header_len;
         const breaks = out[at..][0 .. count * page_len];
         switch (set.breaks) {
@@ -344,9 +359,10 @@ pub fn encode(alloc: std.mem.Allocator, book: u64, sets: []const Set, words: Wor
 /// page count says, or null for a header that isn't a pages file's.
 pub fn breaks_len(header: *const [header_len]u8) ?u64 {
     if (file_format.key_of(header) == null) return null;
-    if (std.mem.readInt(u32, header[16..20], .little) == 0) return null;
-    const count = std.mem.readInt(u32, header[28..32], .little);
-    return @as(u64, count) * page_len;
+    const file_header = std.mem.bytesToValue(FileHeader, header[0..file_header_len]);
+    if (file_header.set_count == 0) return null;
+    const first = std.mem.bytesToValue(SetHeader, header[file_header_len..]);
+    return @as(u64, first.page_count) * page_len;
 }
 
 /// The sets a file holds, or null for a file of another book, or anything off: not
@@ -359,16 +375,20 @@ fn read_sets(data: []const u8, book: u64) ?Sets {
     const hashed_end: u32 = @intCast(data.len - hash_len);
     const hash = std.mem.readInt(u64, data[hashed_end..][0..hash_len], .little);
     if (std.hash.Wyhash.hash(0, data[0..hashed_end]) != hash) return null;
-    var sets: Sets = .{ .count = std.mem.readInt(u32, data[16..20], .little) };
+    const header = std.mem.bytesToValue(FileHeader, data[0..file_header_len]);
+    if (header.padding != 0) return null; // Never written so
+    var sets: Sets = .{ .count = header.set_count };
     if (sets.count == 0 or sets.count > sets_max) return null;
     var at: u32 = file_header_len;
     for (sets.list[0..sets.count]) |*set| {
         if (@as(u64, at) + set_header_len > hashed_end) return null;
-        const count = std.mem.readInt(u32, data[at + 8 ..][0..4], .little);
+        const set_header = std.mem.bytesToValue(SetHeader, data[at..][0..set_header_len]);
+        if (set_header.padding != 0) return null; // Never written so
+        const count = set_header.page_count;
         const end = @as(u64, at) + set_header_len + @as(u64, count) * page_len;
         if (count == 0 or end > hashed_end) return null;
         set.* = .{
-            .key = std.mem.readInt(u64, data[at..][0..8], .little),
+            .key = set_header.key,
             .breaks = .{ .bytes = data[at + set_header_len .. @intCast(end)] },
         };
         at = @intCast(end);

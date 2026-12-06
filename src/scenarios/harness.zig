@@ -1135,8 +1135,9 @@ pub fn library_turns_logged(dir: []const u8) !LibraryTurns {
         if (std.mem.startsWith(u8, line, copy_log.unchecked)) turns.copies_unchecked += 1;
         if (std.mem.startsWith(u8, line, library_screen.draw_log)) turns.pages_drawn += 1;
         if (!std.mem.startsWith(u8, line, library_screen.turn_log)) continue;
-        if (std.mem.indexOf(u8, line, " (copy): ") != null) turns.copied += 1;
-        if (std.mem.indexOf(u8, line, " (draw): ") != null) turns.drawn += 1;
+        const made = library_screen.turn_made_log;
+        if (std.mem.indexOf(u8, line, made.copy) != null) turns.copied += 1;
+        if (std.mem.indexOf(u8, line, made.draw) != null) turns.drawn += 1;
     }
     return turns;
 }

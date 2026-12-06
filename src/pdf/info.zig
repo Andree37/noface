@@ -18,7 +18,8 @@ pub const About = struct {
 
 /// The PDF's title and author, in `alloc`, each at most `bytes_max` bytes of whole
 /// characters, as much as its caller keeps; empty ones when it has none, they can't be
-/// read, or it needs a password first. Null for data that isn't a PDF.
+/// read, or it needs a password first. Null for data that isn't a PDF, or one damaged
+/// past reading its table.
 pub fn about(alloc: std.mem.Allocator, data: []const u8, bytes_max: u32) error{OutOfMemory}!?About {
     assert(bytes_max > 0);
     if (!document.sniff(data)) return null;

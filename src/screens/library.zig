@@ -342,6 +342,17 @@ pub const draw_log = "library page drawn ";
 /// How the log starts a turn's line (`log_turn`): what the scenarios count turns by.
 pub const turn_log = "library turn to ";
 
+/// What a turn's line says, after its page's number, of how the page was made ready
+/// (`Made`): what the scenarios count copies and drawings by.
+pub const turn_made_log = struct {
+    pub const copy = made_marker(.copy);
+    pub const draw = made_marker(.draw);
+
+    fn made_marker(comptime made: Made) []const u8 {
+        return " (" ++ @tagName(made) ++ "): ";
+    }
+};
+
 /// What the log says of a page copied from one drawn ahead, on a test run that checks
 /// it against a fresh drawing (`Browser.check_copy`): the same, not, or not checked.
 /// The scenarios count each, and need every copy checked and the same.
@@ -370,12 +381,16 @@ fn log_turn(
     assert(ready_us <= shown.copied_us);
     const refresh = shown.refresh;
     const took = touched.took(refresh.queued_us, refresh.done_us);
-    const format = turn_log ++ "{d} ({s}): {f}";
+    const format = turn_log ++ "{d}{s}{f}";
     const parts = ", {s} {d} us, copy {d} us, send {d} us, ahead {d} ms, refresh {d} ms\n";
     const ready = @tagName(made);
+    const marker = switch (made) {
+        .copy => turn_made_log.copy,
+        .draw => turn_made_log.draw,
+    };
     std.debug.print(format ++ parts, .{
         page_index + 1,
-        ready,
+        marker,
         took,
         ready,
         ready_us - started_us,

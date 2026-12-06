@@ -1,9 +1,9 @@
 //! Building the library's index (index.zig) from what's on the device: its own list of
-//! books (a `catalog.Source`, the family's catalog), a line per book; the EPUBs under
-//! the documents folder; and the series set by hand. Every book is written one at a
-//! time, through fixed buffers, so a build takes the same memory for ten books or
-//! millions; finding books again (an EPUB in the last build, a book by its state file)
-//! sorts their ids in memory, 8 bytes a book, and looks them up by halves.
+//! books (a `catalog.Source`, the family's catalog), a line per book; the EPUBs and PDFs
+//! under the documents folder; and the series set by hand. Every book is written one at
+//! a time, through fixed buffers, so a build takes the same memory for ten books or
+//! millions; finding books again (a walked book in the last build, a book by its state
+//! file) sorts their ids in memory, 8 bytes a book, and looks them up by halves.
 //!
 //! What noface keeps of each book it has opened (its state file: place, time read) is
 //! merged into the records at every load, from one listing of the data folder.
@@ -28,6 +28,7 @@ const book_model = @import("../model/book.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const files = @import("files.zig");
 const index = @import("index.zig");
+const saved_file = @import("../base/saved_file.zig");
 
 const Item = index.Item;
 
@@ -67,7 +68,7 @@ pub const Buffers = struct {
 /// Where the books are, and where their index is kept.
 pub const Places = struct {
     source: catalog.Source, // The device's own list of books, and how it's read
-    documents: []const u8, // Where EPUBs are found
+    documents: []const u8, // Where noface's walk finds EPUBs and PDFs
     state_dir: []const u8, // Each book's place and cover, and the series set by hand
     dir: []const u8, // The index's folder
     /// The launcher's watchdog's heartbeat, beaten as books are added and merged: a
@@ -113,6 +114,8 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     const add = WalkedHash.add;
     const walked = dir.walk(scratch.allocator(), documents, &walked_extensions, &hash, add) catch
         dir.Walked{ .cut_short = true };
+    // Each book found summed, whatever stopped the walk after
+    if (!walked.cut_short) assert(hash.count == walked.files);
     // A folder not wholly listed never matches, so the next build tries again
     if (walked.cut_short) hash.sum +%= os.now_us();
     const sources: index.Sources = .{
@@ -132,12 +135,13 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
 /// paths' hashes.
 const WalkedHash = struct {
     sum: u64 = 0,
+    count: u32 = 0, // Paths summed: every one the walk found (`dir.Walked.files`)
 
     fn add(h: *WalkedHash, path: [:0]const u8) void {
         assert(path.len > 0);
-        const before = h.sum;
+        assert(h.count < std.math.maxInt(u32));
         h.sum +%= std.hash.Wyhash.hash(0x65, path);
-        assert(h.sum != before or std.hash.Wyhash.hash(0x65, path) == 0); // Counted
+        h.count += 1;
     }
 };
 
@@ -168,7 +172,8 @@ const Build = struct {
     count: u32 = 0,
     local: u32 = 0,
     downloading: u32 = 0,
-    left_out: u32 = 0, // Past `index.books_max`, or the text file's most
+    past_books_max: u32 = 0, // Books past `index.books_max`, left out
+    past_text_max: u32 = 0, // Books past the text file's most, left out
     /// Something there couldn't be read this time (not a book that isn't one): the
     /// index is kept, but built again at the next load (`build`).
     incomplete: bool = false,
@@ -179,12 +184,12 @@ const Build = struct {
     fn add(b: *Build, e: *const catalog.Entry, facts: ?calls.Facts) void {
         assert(b.count <= index.books_max);
         if (b.count == index.books_max) {
-            b.left_out += 1;
+            b.past_books_max += 1;
             return;
         }
         const len = index.write_blob(b.buffers.blob, e);
         if (b.text.size + len > index.text_file_bytes_max) {
-            b.left_out += 1;
+            b.past_text_max += 1;
             return;
         }
         var r = index.record_of(e, b.text.size, len);
@@ -201,11 +206,25 @@ const Build = struct {
         if (e.availability == .downloading) b.downloading += 1;
         assert(b.local <= b.count);
     }
+
+    /// Says in the log how many books were left out, and why: never silently.
+    fn log_left_out(b: *const Build) void {
+        if (b.past_books_max > 0) {
+            assert(b.count == index.books_max);
+            const format = "library: {d} books left out, past the {d} an index mapped " ++
+                "whole in a 32-bit address space holds\n";
+            log(format, .{ b.past_books_max, index.books_max });
+        }
+        if (b.past_text_max > 0) {
+            log("library: {d} books left out, the text file full\n", .{b.past_text_max});
+        }
+    }
 };
 
 /// Builds the index in `places.dir` from the sources, afresh, and opens it: every file
 /// written beside the old, and put in its place only once all are whole, the header
-/// last. `last`, the index built before, is read for the EPUBs it has, then closed.
+/// last. `last`, the index built before, is read for the walked books it has, then
+/// closed.
 pub fn build(
     buffers: *const Buffers,
     items: []Item,
@@ -236,7 +255,7 @@ pub fn build(
     errdefer abandon_data(places.dir, "text.new", &b.text);
     const listed = add_books(&b);
     assert(b.count >= listed);
-    if (b.left_out > 0) log("library: {d} books past the most kept\n", .{b.left_out});
+    b.log_left_out();
     _ = try b.records.finish();
     _ = try b.text.finish();
     if (last_open) |ix| ix.close();
@@ -301,17 +320,19 @@ fn create_data(folder: []const u8, name: []const u8, generation: u64, buffer: []
     return w;
 }
 
-/// Every book, as ids: the device's listed, then the EPUBs found, then the device's
-/// hidden, last, so the books listed are the ids from 0, as every look through them
-/// takes them, and only the list of hidden books ever meets one. How many are listed.
+/// Every book, as ids: the device's listed, then the EPUBs and PDFs walked to, then the
+/// device's hidden, last, so the books listed are the ids from 0, as every look through
+/// them takes them, and only the list of hidden books ever meets one. How many are
+/// listed.
 fn add_books(b: *Build) u32 {
     assert(b.count == 0);
     assert(b.places.state_dir.len > 0); // Where the hidden books are listed
-    // In the scratch for the whole build, below each EPUB read: the hidden books' names
-    // (each at most `hidden_name_bytes_max`, with its slice and flag), needed again for
-    // the hidden after the walk, and the paths the list gave that the walk finds too,
-    // needed by the walk. A bump allocator can't free the first under the second, so
-    // both stay; setup.zig sizes the scratch for them beside one book's read
+    // In the scratch for the whole build, below each walked book read: the hidden
+    // books' names (each at most `hidden_name_bytes_max`, with its slice and flag),
+    // needed again for the hidden after the walk, and the keys of the paths the list
+    // gave that the walk finds too, 8 bytes each, needed by the walk. A bump allocator
+    // can't free the first under the second, so both stay; setup.zig sizes the scratch
+    // for them beside one book's read
     const start = b.scratch.mark();
     defer b.scratch.rewind(start);
     // Read whole first, as the list reads through the same buffer
@@ -336,22 +357,24 @@ fn add_books(b: *Build) u32 {
 
 /// The paths of the device's books that noface's own walk would find too, as a list
 /// listing an EPUB would give: each the device's, and passed by the walk. Kept in the
-/// build's scratch, sorted once the list is read, to look up by halves.
+/// build's scratch as their paths' 64-bit hashes (`key`), 8 bytes a book however long
+/// its path, sorted once the list is read, to look up by halves. Two paths of one hash
+/// would leave the walked one out; at 64 bits, among the books a device holds, never.
 const Given = struct {
-    paths: std.ArrayList([]const u8) = .empty,
+    keys: std.ArrayList(u64) = .empty,
     sorted: bool = false,
 
     /// Notes `e`'s path, if the walk finds it too.
     fn note(g: *Given, alloc: std.mem.Allocator, e: *const catalog.Entry) !void {
         assert(!g.sorted); // Noted only while the listed books are read
         if (!walk_finds(e.path)) return;
-        try g.paths.append(alloc, try alloc.dupe(u8, e.path));
-        assert(g.paths.items.len > 0);
+        try g.keys.append(alloc, key(e.path));
+        assert(g.keys.items.len > 0);
     }
 
     fn sort(g: *Given) void {
         assert(!g.sorted);
-        std.mem.sort([]const u8, g.paths.items, {}, path_less);
+        std.mem.sort(u64, g.keys.items, {}, std.sort.asc(u64));
         g.sorted = true;
     }
 
@@ -359,7 +382,12 @@ const Given = struct {
     fn has(g: *const Given, path: []const u8) bool {
         assert(g.sorted);
         assert(path.len > 0);
-        return std.sort.binarySearch([]const u8, g.paths.items, path, path_order) != null;
+        return std.sort.binarySearch(u64, g.keys.items, key(path), order_u64) != null;
+    }
+
+    fn key(path: []const u8) u64 {
+        assert(path.len > 0);
+        return std.hash.Wyhash.hash(0x67, path);
     }
 
     /// Whether noface's walk of the documents folder finds a book at `path`.
@@ -370,14 +398,6 @@ const Given = struct {
         return false;
     }
 };
-
-fn path_less(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.lessThan(u8, a, b);
-}
-
-fn path_order(path: []const u8, item: []const u8) std.math.Order {
-    return std.mem.order(u8, path, item);
-}
 
 /// The books hidden, by name (`hidden.name`), sorted, in the build's scratch, and
 /// which of them the device's list has on the device now.
@@ -883,8 +903,8 @@ fn walked_entry(
 }
 
 /// The books of the last build, their ids sorted by their path's hash, to find each by
-/// halves: what was read of an EPUB whose file hasn't changed needn't be read again, and
-/// how far the reader is in every book is kept, should their place not merge.
+/// halves: what was read of a walked book whose file hasn't changed needn't be read
+/// again, and how far the reader is in every book is kept, should their place not merge.
 const LastBuild = struct {
     ix: *const index.Index,
     sorted: []Item,
@@ -1456,4 +1476,190 @@ test "a place read on another device since shows how far in it is, by the book's
     merged(&r, saved);
     try std.testing.expectEqual(@as(u8, 40), r.percent);
     try std.testing.expect(r.flags.words_known);
+}
+
+test "an index is written as its version's recorded print" {
+    // A change to how a record, a blob or the header is written, or to what a build
+    // works out of a book (its title, author, series, format, cover, file), changes
+    // this: raise `index.file_format`'s version, so every reader's index is built again,
+    // and record the new print in `index.made_by_print`. Built from a folder of an EPUB,
+    // a PDF and a book listed by its name; what moves with where and when it's built
+    // (its folder, its files' times, the build) is left out
+    var root_buffer: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&root_buffer, "/tmp/noface-print-{d}", .{calls.getpid()});
+    var t: TestBuild = undefined;
+    try t.init(root);
+    defer t.deinit();
+    var ix = try build(&t.buffers, &t.items, &t.scratch_budget, t.places, .{}, null);
+    defer ix.close();
+    try std.testing.expectEqual(@as(u32, test_books.len), ix.header.count);
+    const torn = ix.entry(test_id_of(&ix, test_books[2][0]));
+    try std.testing.expectEqual(catalog.Origin{ .walked = .by_name }, torn.origin);
+    try std.testing.expectEqualStrings("Saga", torn.series.?.name); // From its name
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(std.testing.allocator);
+    try test_print_into(std.testing.allocator, &bytes, &ix, @intCast(root.len));
+    const print = saved_file.print(bytes.items);
+    try saved_file.expect_print("index", index.made_by_print, print);
+}
+
+/// The books `TestBuild` puts in its documents folder, by name, with their bytes: an
+/// EPUB, a PDF, and one damaged, listed by its name.
+const test_books = [_][2][]const u8{
+    .{ "Book.epub", @embedFile("../testdata/scenario.epub") },
+    .{ "Pages.pdf", @embedFile("../testdata/pages.pdf") },
+    .{ "Torn -- A Writer -- Saga #2.pdf", "%PDF-1.7\n1 0 obj nothing more" },
+};
+
+/// What `ix`'s print is made of, into `out`: a head, then each book's record and
+/// texts, in `test_books`' order, and the header, each without what moves with the
+/// folder it was built in (the first `root_len` bytes of each path), its files' times
+/// and the build.
+fn test_print_into(
+    alloc: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    ix: *const index.Index,
+    root_len: u32,
+) !void {
+    assert(ix.header.count == test_books.len);
+    try out.appendSlice(alloc, std.mem.asBytes(&index.file_format.head(1)));
+    for (test_books) |book| {
+        const id = test_id_of(ix, book[0]);
+        var e = ix.entry(id);
+        e.path = e.path[root_len..];
+        // Its cover's name is keyed by its whole path's hash (`state.key_for`): its
+        // folder's, then, without the key
+        const cover = e.thumbnail.?;
+        const unkeyed = cover[root_len..std.mem.lastIndexOfScalar(u8, cover, '-').?];
+        var cover_buffer: [files.path_bytes_max]u8 = undefined;
+        e.thumbnail = try std.fmt.bufPrintSentinel(&cover_buffer, "{s}", .{unkeyed}, 0);
+        var blob: [index.blob_bytes_max]u8 = undefined;
+        const len = index.write_blob(&blob, &e);
+        var r = ix.record(id);
+        r.text_offset = 0;
+        r.text_len = 0;
+        r.added = 0;
+        r.file_modified = 0;
+        r.checksum = 0;
+        try out.appendSlice(alloc, std.mem.asBytes(&r));
+        try out.appendSlice(alloc, blob[0..len]);
+    }
+    var header = ix.header;
+    header.head = index.file_format.head(1);
+    header.sources.walked = 0;
+    header.sources.places = 0;
+    header.text_size = 0;
+    header.checksum = 0;
+    try out.appendSlice(alloc, std.mem.asBytes(&header));
+}
+
+/// The id of the book whose file is named `name` in `ix`.
+fn test_id_of(ix: *const index.Index, name: []const u8) u32 {
+    assert(name.len > 0);
+    for (0..ix.header.count) |i| {
+        const id: u32 = @intCast(i);
+        if (std.mem.endsWith(u8, ix.entry(id).path, name)) return id;
+    }
+    unreachable; // Each test book is listed
+}
+
+/// A build's memory and places, over a folder of `test_books` in /tmp.
+const TestBuild = struct {
+    region: memory.Region,
+    budget: memory.Budget,
+    scratch: memory.Region,
+    scratch_budget: memory.Budget,
+    buffers: Buffers,
+    items: [test_books.len]Item,
+    paths: [folders.len][files.path_bytes_max]u8,
+    places: Places,
+
+    /// Its folders, under its root, each made before those under it.
+    const folders = [_][]const u8{ "", "/documents", "/state", "/state/library" };
+
+    fn init(t: *TestBuild, root: []const u8) !void {
+        assert(root.len > 0);
+        const unit = memory.unit_bytes;
+        const bytes: u32 = @intCast(std.mem.alignForward(u64, Buffers.bytes_max, unit));
+        t.region = try .reserve("test build", .heap, bytes);
+        t.budget = .{ .name = "test build", .region = &t.region, .limit = t.region.bytes.len };
+        t.buffers = try .init(&t.budget);
+        t.scratch = try .reserve("test build scratch", .bump, test_scratch_bytes);
+        t.scratch_budget = .{
+            .name = "test build scratch",
+            .region = &t.scratch,
+            .limit = t.scratch.bytes.len,
+        };
+        var made: [folders.len][:0]const u8 = undefined;
+        for (folders, &t.paths, &made) |folder, *path, *at| {
+            at.* = try std.fmt.bufPrintSentinel(path, "{s}{s}", .{ root, folder }, 0);
+            _ = calls.mkdir(at.*, 0o755); // Ignored: the writes below say if it's missing
+        }
+        for (test_books) |book| {
+            var path: [files.path_bytes_max]u8 = undefined;
+            const at = try std.fmt.bufPrintSentinel(&path, "{s}/{s}", .{ made[1], book[0] }, 0);
+            if (!file.write_small(at, book[1])) return error.CantWrite;
+        }
+        const source: catalog.Source = .{
+            .path = test_catalog,
+            .parse_row = test_no_row,
+            .downloaded = test_never,
+        };
+        t.places = .{
+            .source = source,
+            .documents = made[1],
+            .state_dir = made[2],
+            .dir = made[3],
+            .heartbeat = null,
+            .cover = .{ .width = test_cover_side, .height = test_cover_side },
+            .kind_of = test_kind,
+        };
+    }
+
+    fn deinit(t: *TestBuild) void {
+        // Ignored, each: only /tmp is left fuller
+        for ([_][]const u8{ "header", "records", "text" }) |name| {
+            var path: [files.path_bytes_max]u8 = undefined;
+            // A path that can't be made is one that was never made either
+            const at = files.path_in(&path, t.places.dir, name) catch continue;
+            _ = calls.unlink(at); // Ignored: only /tmp is left fuller
+        }
+        for (test_books) |book| {
+            var path: [files.path_bytes_max]u8 = undefined;
+            const documents = t.places.documents;
+            // A path that can't be made is one that was never made either
+            const at = std.fmt.bufPrintSentinel(&path, "{s}/{s}", .{ documents, book[0] }, 0) catch
+                continue;
+            _ = calls.unlink(at); // Ignored: only /tmp is left fuller
+        }
+        // Those under first
+        var left: u32 = folders.len;
+        while (left > 0) : (left -= 1) {
+            _ = std.c.rmdir(@ptrCast(&t.paths[left - 1])); // Ignored: only /tmp is left fuller
+        }
+        t.scratch.release();
+        t.region.release();
+    }
+};
+
+/// A build's scratch in the tests: one small book read at a time.
+const test_scratch_bytes = 4 << 20;
+/// No device list: its path is never there.
+const test_catalog = "/nonexistent/noface-test-catalog";
+/// No cover is saved by a build: any size is the library's.
+const test_cover_side = 1;
+
+fn test_no_row(_: std.mem.Allocator, _: []const u8) error{OutOfMemory}!?catalog.Entry {
+    return null;
+}
+
+fn test_never(_: [:0]const u8) bool {
+    return false;
+}
+
+/// A book's kind by its first bytes, as formats.zig `kind` tells the test books.
+fn test_kind(data: []const u8) ?book_model.Kind {
+    if (std.mem.startsWith(u8, data, "%PDF-")) return .pdf;
+    if (std.mem.startsWith(u8, data, &std.zip.local_file_header_sig)) return .epub;
+    return null;
 }

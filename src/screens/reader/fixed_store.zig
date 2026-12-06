@@ -68,14 +68,19 @@ const saved_file = @import("../../base/saved_file.zig");
 /// repeated its first (render/path.zig), so a stroked frame's or arrowhead's corner can
 /// ink a pixel more, and a page's ink measure with it; every PDF measured once again.
 /// The test PDFs' print moves with the header alone.
-const version: u32 = 8;
+/// 9: the header written as a struct (`Header`), the face's print before whether it was
+/// used, padded with zeros to a whole 8 bytes, where 8 packed it; every PDF read and
+/// measured once again. Raised, not folded into 8, which never shipped either (0.5.0
+/// wrote 5): a file 8 wrote reads as another version's, never misread. The test PDFs'
+/// print moves with the header alone.
+const version: u32 = 9;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0xfa65e1af23677e6f;
+const made_by_print: u64 = 0x53eb13aa3c495cae;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in face its pages
 /// are measured in today (`face_print`), how many of its pages the file on the drive
@@ -205,10 +210,20 @@ fn measured_count(measured: []const ?crop.Measured) u32 {
     return count;
 }
 
-/// The head (`file_format`'s, keyed by `key`), the page count, the text's bytes, whether the
-/// stand-in face was used and its print; each page's record follows, then every page's
-/// text, one after another.
-const header_len = saved_file.head_bytes + 4 + 4 + 1 + 8;
+/// A file's start: the head (`file_format`'s, keyed by `key`), the page count, the
+/// text's bytes, the stand-in face's print and whether it was used; each page's record
+/// follows, then every page's text, one after another.
+const Header = extern struct {
+    head: saved_file.Head,
+    page_count: u32,
+    text_bytes: u32,
+    face_print: u64,
+    stand_in: u8, // 1 when used, else 0
+    /// Zeros, written so: the header a whole 8 bytes, never bytes left as memory had
+    /// them.
+    padding: [7]u8 = @splat(0),
+};
+const header_len = @sizeOf(Header);
 /// A page's record: its text's length, its ink as its text lays it out, its measure.
 const record_len = measure_at + slot_len;
 /// Where a record's ink slot and measure slot start, past its text's length (a u32).
@@ -231,9 +246,9 @@ const head_bit: u8 = 1 << 0;
 const foot_bit: u8 = 1 << 1;
 
 comptime {
-    // The offsets below are written out from these
-    assert(saved_file.head_bytes == 16);
-    assert(header_len == 33);
+    // Written as it lies in memory: every byte a field's, none the compiler's padding
+    assert(@offsetOf(Header, "padding") + @sizeOf(@FieldType(Header, "padding")) == header_len);
+    // A record's offsets are written out from these
     assert(record_len == 136);
 }
 
@@ -254,12 +269,14 @@ fn encode_head(
     for (paragraphs) |p| text_bytes += p.text.len;
     // Lengths are u32: a book's text fits its memory budget, far below that
     assert(text_bytes <= std.math.maxInt(u32));
-    const head = file_format.head(k);
-    @memcpy(out[0..saved_file.head_bytes], std.mem.asBytes(&head));
-    std.mem.writeInt(u32, out[16..20], @intCast(paragraphs.len), .little);
-    std.mem.writeInt(u32, out[20..24], @intCast(text_bytes), .little);
-    out[24] = @intFromBool(face.used);
-    std.mem.writeInt(u64, out[25..33], face.print, .little);
+    const header: Header = .{
+        .head = file_format.head(k),
+        .page_count = @intCast(paragraphs.len),
+        .text_bytes = @intCast(text_bytes),
+        .face_print = face.print,
+        .stand_in = @intFromBool(face.used),
+    };
+    @memcpy(out[0..header_len], std.mem.asBytes(&header));
     for (paragraphs, ink, measured, 0..) |p, shape, m, i| {
         const record = out[header_len + i * record_len ..][0..record_len];
         std.mem.writeInt(u32, record[0..4], @intCast(p.text.len), .little);
@@ -315,13 +332,15 @@ pub const Want = struct { key: u64, face: u64, pages: u32 };
 pub fn decode(alloc: std.mem.Allocator, data: []const u8, want: Want) ?Saved {
     if (data.len < header_len) return null;
     if (!file_format.holds(data, want.key)) return null;
-    const count = std.mem.readInt(u32, data[16..20], .little);
-    const text_bytes = std.mem.readInt(u32, data[20..24], .little);
+    const header = std.mem.bytesToValue(Header, data[0..header_len]);
+    const count = header.page_count;
+    const text_bytes = header.text_bytes;
     if (count == 0) return null;
     if (count != want.pages) return null;
-    if (data[24] > 1) return null; // Used or not, nothing else
-    const stand_in = data[24] == 1;
-    if (stand_in and std.mem.readInt(u64, data[25..33], .little) != want.face) return null;
+    if (header.stand_in > 1) return null; // Used or not, nothing else
+    if (!std.mem.allEqual(u8, &header.padding, 0)) return null; // Never written so
+    const stand_in = header.stand_in == 1;
+    if (stand_in and header.face_print != want.face) return null;
     if (data.len != header_len + @as(u64, count) * record_len + text_bytes) return null;
     const paragraphs = alloc.alloc(book_model.Paragraph, count) catch return null;
     const ink = alloc.alloc(?page_ink.Shape, count) catch {
@@ -647,7 +666,7 @@ test "measures taken in a stand-in face read as none in another; those taken wit
     try std.testing.expect(decode(alloc, with, test_want(k, bold, fresh)) == null);
     // Neither used nor not: damaged
     const spoilt = try alloc.dupe(u8, with);
-    spoilt[24] = 2;
+    spoilt[@offsetOf(Header, "stand_in")] = 2;
     try std.testing.expect(decode(alloc, spoilt, test_want(k, regular, fresh)) == null);
 }
 

@@ -27,12 +27,18 @@ pub const ParseError = error{UnknownFormat} || epub_format.ParseError ||
 pub const Kind = book.Kind;
 
 /// The kind of book in `data`, by its bytes: the device's own first, each known by a
-/// magic its file starts with, then PDF, then EPUB, a zip, known from its end (a zip
-/// may start with anything, so it's asked last). Null for none noface opens.
+/// magic its file starts with. Then a file starting with a zip's local header is a zip,
+/// an EPUB or none, whatever its first files hold (a PDF stored in it, whose `%PDF-`
+/// would say PDF within the first KB). Then PDF; then EPUB, a zip known from its end,
+/// which may start with anything (a split archive's marker), so it's asked last. Null
+/// for none noface opens.
 // Assertions: `data` is a file's bytes, outside data, which each format checks itself.
 pub fn kind(data: []const u8) ?Kind {
     inline for (natives) |F| {
         if (F.sniff(data)) return .device;
+    }
+    if (std.mem.startsWith(u8, data, &std.zip.local_file_header_sig)) {
+        return if (epub_format.sniff(data)) .epub else null;
     }
     if (pdf_format.sniff(data)) return .pdf;
     if (epub_format.sniff(data)) return .epub;
@@ -172,6 +178,21 @@ test "a file of no format noface knows is none, and a book is known by its bytes
     try std.testing.expect(!device_picture(&bytes));
     try std.testing.expectEqual(@as(?Kind, .epub), kind(@embedFile("testdata/scenario.epub")));
     try std.testing.expectEqual(@as(?Kind, .pdf), kind(@embedFile("testdata/pages.pdf")));
+}
+
+test "a zip is asked first, so an EPUB holding a PDF's marker opens as an EPUB" {
+    const alloc = std.testing.allocator;
+    const epub = try alloc.dupe(u8, @embedFile("testdata/scenario.epub"));
+    defer alloc.free(epub);
+    // A PDF's marker in its first file, its mimetype, stored as it is at its start
+    const marker = "%PDF-";
+    const at = std.mem.indexOf(u8, epub, "application/epub+zip").?;
+    @memcpy(epub[at..][0..marker.len], marker);
+    try std.testing.expect(pdf_format.sniff(epub)); // Both would take it
+    try std.testing.expectEqual(@as(?Kind, .epub), kind(epub));
+    // A file starting as a zip but not one: none, never a PDF
+    const cut = epub[0 .. at + marker.len];
+    try std.testing.expectEqual(@as(?Kind, null), kind(cut));
 }
 
 test "a PDF opens laid out by its file, an EPUB flowing" {

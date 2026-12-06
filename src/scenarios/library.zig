@@ -32,8 +32,11 @@ const wait = taps.wait;
 const library_screen = @import("../screens/library.zig");
 
 /// A wait past the library's idle tick, its clock's, by `taps.settle_ms`: the pages
-/// either side are drawn again on it.
+/// either side are looked at again on it.
 const minute_on_ms = library_screen.idle_tick_us / std.time.us_per_ms + taps.settle_ms;
+
+/// The minutes a library is left alone for, each a new one on its clock.
+const idle_minutes = 3;
 const settle = taps.settle;
 const width = taps.width;
 const queued = taps.queued;
@@ -517,6 +520,23 @@ pub const all = [_]Scenario{
                 // Each copy checked: none passes for want of a comparison
                 try expect(turns.copies_same == turns.copied, "a page copied wasn't checked");
                 try expect(turns.copies_unchecked == 0, "a page copied couldn't be checked");
+            }
+        }.run,
+    },
+    .{
+        .name = "the library left alone draws no page again as the minutes pass: its " ++
+            "clock's strip alone is drawn, as the page is shown",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{ .library = true, .books = &paged_books };
+                // Shown, the pages either side drawn ahead, and the catalog looked at
+                const shown = try play_on(world, &.{ settle, wait(minute_on_ms) });
+                const idle: [idle_minutes]Step = @splat(wait(minute_on_ms));
+                const later = try play_on(world, &(.{ settle, wait(minute_on_ms) } ++ idle));
+                const drawn = shown.library_turns.pages_drawn;
+                try expect(drawn > 0, "the library's pages weren't drawn");
+                const again = later.library_turns.pages_drawn - drawn;
+                try expect(again == 0, "a page was drawn again with nothing to change it");
             }
         }.run,
     },

@@ -27,11 +27,10 @@ const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
 const actions = @import("book_actions.zig");
-const index = @import("../library/index.zig");
 const page_cache = @import("../layout/page_cache.zig");
 const covers_ui = @import("../ui/covers.zig");
 const Library = books.Library;
-const Picked = books.Library.Picked;
+const Picked = books.Picked;
 const load_library = books.load_library;
 
 const download_poll_us = 5 * std.time.us_per_s;
@@ -54,15 +53,6 @@ comptime {
     assert(search_sheet.top < keyboard.top);
 }
 
-fn logged_hit(x: i32, y: i32, page_index: u32, count: u32, headed: bool) library.Hit {
-    assert(page_index < library.page_count(count));
-    const h = library.hit(x, y, page_index, count, headed);
-    std.debug.print("library tap {s} at {d},{d}\n", .{ @tagName(h), x, y });
-    // A book tapped is one of those shown
-    if (h == .book) assert(h.book < count);
-    return h;
-}
-
 /// The library takes every touch, even along the bottom edge where the reader ignores
 /// a resting thumb (the pager and keyboard are there), and taps act on lift so pressing
 /// and holding a book can bring up its actions.
@@ -81,12 +71,14 @@ const SearchEnd = union(enum) { cancel, search, open: u32, hidden }; // A match,
 /// The search sheet, its matches listed as they're typed. Ends by cancelling (what was
 /// searched before stays), searching for what's typed (nothing clears the search),
 /// opening a book from the list, or, while nothing's typed, listing the hidden books.
+/// What's typed is the sheet's own (`typed`) until it ends: the library's look takes it
+/// only then, as its search (`Browser.searched`).
 const LibrarySearch = struct {
     pub const Result = SearchEnd;
     pub const touches = typing.touches;
     a: *app.App,
     lib: *Library,
-    q: *search.Query,
+    typed: search.Query, // From the library's search as the sheet opened
     typist: typing.Typist = .{},
     matches: []catalog.Entry = &.{}, // Those listed, read back by the library
 
@@ -95,8 +87,8 @@ const LibrarySearch = struct {
 
     pub fn draw(ls: *LibrarySearch, part: screen.Part) !void {
         const a = ls.a;
-        assert(ls.q.len <= ls.q.buf.len);
-        const words = ls.q.words();
+        assert(ls.typed.len <= ls.typed.buf.len);
+        const words = ls.typed.words();
         var more = false;
         ls.matches = &.{};
         if (words.len > 0) {
@@ -111,7 +103,7 @@ const LibrarySearch = struct {
         const keys_due = ls.typist.redraw_keys(part == .all);
         const keys: ?keyboard.State = if (keys_due) ls.typist.keys else null;
         const hidden = if (words.len == 0) ls.lib.hidden_count() else 0;
-        const typed = ls.q.slice();
+        const typed = ls.typed.slice();
         try search_sheet.render(a.ui, page, typed, ls.matches, listed, more, hidden, keys);
         // The keyboard only when its keys changed: otherwise the part above it
         const bottom: u32 = if (keys_due) a.display.screen.height else keyboard.top;
@@ -124,7 +116,7 @@ const LibrarySearch = struct {
         if (t.y < keyboard.top) {
             const listed: u32 = @intCast(ls.matches.len);
             // Offered while nothing's typed, as drawn
-            const hidden_offered = ls.q.words().len == 0 and ls.lib.hidden_count() > 0;
+            const hidden_offered = ls.typed.words().len == 0 and ls.lib.hidden_count() > 0;
             switch (search_sheet.hit(search_sheet.top, t.x, t.y, listed, hidden_offered)) {
                 .cancel => return .close,
                 .hidden => return .{ .done = .hidden },
@@ -137,7 +129,7 @@ const LibrarySearch = struct {
                 .field, .none => {}, // To the keyboard: a tap here puts accents away
             }
         }
-        const edit = ls.typist.tap(ls.q, t.x, t.y, typing.anything);
+        const edit = ls.typist.tap(&ls.typed, t.x, t.y, typing.anything);
         if (edit.enter) return .{ .done = .search };
         return if (edit.any()) .{ .redraw = .changing } else .stay;
     }
@@ -145,12 +137,12 @@ const LibrarySearch = struct {
     /// A key held shows its letter's accents; held anywhere else, it's a tap there.
     pub fn on_action(ls: *LibrarySearch, action: input_mod.Action) !screen.Step(SearchEnd) {
         assert(ls.matches.len <= search_sheet.max_rows);
-        assert(ls.q.len <= ls.q.buf.len);
+        assert(ls.typed.len <= ls.typed.buf.len);
         // A finger followed after a hold, and the like, does nothing here
         if (action != .hold) return .stay;
         const h = action.hold;
         if (h.y >= keyboard.top) {
-            const edit = ls.typist.hold(ls.q, h.x, h.y, typing.anything);
+            const edit = ls.typist.hold(&ls.typed, h.x, h.y, typing.anything);
             if (edit.enter) return .{ .done = .search };
             return if (edit.any()) .{ .redraw = .changing } else .stay;
         }
@@ -158,13 +150,18 @@ const LibrarySearch = struct {
     }
 };
 
-/// Now, to the minute: the library says nothing finer (its clock shows minutes, and a
-/// book's last reading days), so every page drawn in a minute is drawn from the same.
-fn moment(a: *const app.App) library.Moment {
-    const minute = os.unix_time() / std.time.s_per_min;
-    const unix = minute * std.time.s_per_min;
-    const result: library.Moment = .{ .unix = unix, .utc_offset = a.utc_offset };
-    assert(result.unix % std.time.s_per_min == 0);
+/// Today, in local time: all a library page says of when (`library.Day`).
+fn today(a: *const app.App) library.Day {
+    const result: library.Day = .of(os.unix_time(), a.utc_offset);
+    assert(result.start_unix <= os.unix_time());
+    return result;
+}
+
+/// The minute (since 1970) it is now: the status strip's clock shows minutes, so it's
+/// read again once a new one has begun.
+fn minute_now() u64 {
+    const result = os.unix_time() / std.time.s_per_min;
+    assert(result * std.time.s_per_min <= os.unix_time());
     return result;
 }
 
@@ -172,19 +169,29 @@ fn moment(a: *const app.App) library.Moment {
 /// book's are (layout/page_cache.zig), so a turn either way is a copy.
 pub const pages_kept = page_cache.slots;
 
+/// How many pages of books the library screen keeps read back beside its own: the page
+/// shown's, which taps pick from, and one drawn ahead's, read as it's drawn.
+pub const pages_read = 2;
+
 /// The library's pages as drawn, each a whole screen of the library's own: the page on
 /// screen (`shown`), and those either side, drawn ahead of a turn to them. Each says
 /// which page it holds and what it was drawn from (`library.Drawn`), and is shown only
 /// while that's what the page would be drawn from now: anything it shows that could
-/// have changed since (the clock, a cover, a book read on) has it drawn again.
+/// have changed since (a cover, a book read on, the day) has it drawn again. Their
+/// status strips aren't theirs: it's drawn into the one shown as it's shown.
 const Pages = struct {
     bufs: [pages_kept][]u8,
     held: [pages_kept]?Held = @splat(null), // Null: nothing in it to show
     /// The one on screen, or last made ready for it: what a sheet over the library is
     /// drawn over, never drawn into for another page.
     shown: u32 = 0,
+    /// The page of books the library shows: on screen, or made ready next to be. The
+    /// one place it's kept: whatever's drawn or read back for it says which page it is.
+    page: u32 = 0,
 
-    const Held = struct { page: u32, drawn: library.Drawn };
+    /// A page held, what it was drawn from, and the notice it says at its foot, for that
+    /// drawing alone: drawn again as anything else moved on, it says it still.
+    const Held = struct { page: u32, drawn: library.Drawn, notice: []const u8 };
 
     fn invariants(p: *const Pages) void {
         assert(p.shown < pages_kept);
@@ -207,6 +214,7 @@ const Pages = struct {
             const held = h orelse continue;
             if (held.page == page) return @intCast(i);
         }
+        for (p.held) |h| if (h) |held| assert(held.page != page); // None holds it
         return null;
     }
 
@@ -234,11 +242,12 @@ const Pages = struct {
         return i;
     }
 
-    /// Buffer `i`, given by `begin_draw`, drawn whole with page `page`, from `drawn`.
-    fn drew(p: *Pages, i: u32, page: u32, drawn: library.Drawn) void {
+    /// Buffer `i`, given by `begin_draw`, drawn whole with the page `view` sets, from `drawn`.
+    fn drew(p: *Pages, i: u32, view: *const library.View, drawn: library.Drawn) void {
+        const page = view.index;
         assert(i < pages_kept);
         assert(p.held[i] == null); // As `begin_draw` left it
-        p.held[i] = .{ .page = page, .drawn = drawn };
+        p.held[i] = .{ .page = page, .drawn = drawn, .notice = view.notice };
         p.invariants();
     }
 };
@@ -290,6 +299,10 @@ const page_covers_max = library.page_books_max + covers_ui.hero_per_page;
 
 /// How a page turned to was made ready: copied from one drawn ahead, or drawn then.
 const Made = enum { copy, draw };
+
+/// How the log starts the line of a library page drawn whole (`Browser.draw_into`): what
+/// the scenarios count drawings by.
+pub const draw_log = "library page drawn ";
 
 /// How the log starts a turn's line (`log_turn`): what the scenarios count turns by.
 pub const turn_log = "library turn to ";
@@ -343,16 +356,27 @@ fn log_turn(
 /// with how long it took (`log_turn`).
 const Drawing = struct { notice: []const u8 = "", touch: ?input_mod.Touch = null };
 
+/// What a drawing of everything says, and what's left of a book just closed, done once
+/// the library is shown (`reader.Leaving`): the library never waits for it.
+const Whole = struct { notice: []const u8 = "", leaving: reader.Leaving = .{} };
+
 /// What the library does after an action: nothing, draw the page again (a new filter,
 /// a page turn, a notice), draw everything again with a flash (back from a book, a
-/// reloaded library) saying its notice, leave noface, or open a screen over it.
+/// reloaded library), leave noface, or open a screen over it.
 const Next = union(enum) {
     nothing,
     page: Drawing,
-    everything: []const u8,
+    everything: Whole,
     leave,
     open: screen.Frame,
 };
+
+/// What the library's ticks have to do, the first due first (`Browser.due`): the list
+/// read again after waking, the status read again (once drawn whole, a charger come or
+/// gone, a new minute, or settling after a book), the page shown drawn again once what
+/// it's drawn from moved on (a cover saved, a day begun), a step of the pages either
+/// side made ready, the catalog or a download looked at again, or nothing.
+const Chore = enum { woken_list, status, redraw, near_step, look, idle };
 
 pub fn run_library(a: *app.App) !void {
     const budget = &a.regions.library_budget;
@@ -362,15 +386,17 @@ pub fn run_library(a: *app.App) !void {
     defer budget.allocator().free(block);
     var bufs: [pages_kept][]u8 = undefined;
     for (&bufs, 0..) |*buf, i| buf.* = block[i * pixels ..][0..pixels];
-    // The books of a page drawn ahead, read apart from the page shown
-    const near_books = try budget.allocator().create(books.PageBooks);
-    defer budget.allocator().destroy(near_books);
-    near_books.* = .{};
+    // The books of the page shown, and of a page drawn ahead, each read apart
+    const read = try budget.allocator().alloc(books.PageBooks, pages_read);
+    defer budget.allocator().free(read);
+    @memset(read, .{});
     var b = Browser{
         .a = a,
         .lib = try load_library(a),
         .pages = .{ .bufs = bufs },
-        .near_books = near_books,
+        .shown_books = &read[0],
+        .near_books = &read[1],
+        .next_look_us = now_us() + idle_tick_us,
     };
     defer b.lib.deinit();
     assert(b.pages.shown_buf().len == a.display.screen.pixels.len);
@@ -390,57 +416,51 @@ pub fn run_library(a: *app.App) !void {
     assert(ending == .done);
 }
 
-/// The library on screen: which books, in what order, which page of them, and what
-/// it's keeping an eye on (a download, the status after a book). The screen at the
-/// root of the stack (screen.zig): each handler says what to draw next.
+/// The library on screen: its books as the library arranges them (`Library.look`), the
+/// page of them shown (`Pages.page`), and what it's keeping an eye on (a download, the
+/// status after a book). The screen at the root of the stack (screen.zig): each handler
+/// says what to draw next.
 const Browser = struct {
     a: *app.App,
     lib: Library,
     pages: Pages, // The page on screen as drawn, and those either side drawn ahead
+    /// The books of the page shown, as read for its drawing: those taps pick from.
+    shown_books: *books.PageBooks,
     near_books: *books.PageBooks, // The books of a page drawn ahead, as it's drawn
-    filter: catalog.Filter = .all,
-    order: catalog.Order = .recent,
-    query: search.Query = .{},
-    /// The books hidden from the library show in place of those listed, from the search
-    /// sheet, until its heading's button or a search goes back to them.
-    hidden: bool = false,
-    index: u32 = 0, // The page of books shown
     /// The way the last turn went, 1 on or -1 back: the page that way is made ready
     /// first, as the reader is likely to go on.
     toward: i32 = 1,
     /// Making the pages either side of the one shown ready (`prepare_near`): while its
     /// refresh runs, then one step a tick, at once, until they're ready or the steps
-    /// run out; or a tick asking them looked at again.
+    /// run out; or a look at the catalog asking them looked at again.
     ahead: epd.Ahead = .{},
-    /// A cover of the page shown was saved since it was drawn, in type where its picture
-    /// now is: the page is drawn again, without a flash, once all of its are saved.
-    shown_covers_saved: bool = false,
     /// Set for a download started here, or a sync asked for in the panel: the library is
     /// looked at again every few seconds until then, and once more as it runs out.
     /// Catalog flags can stay stuck, so they never drive this.
     watch_until: ?u64 = null,
-    /// After a book, Wi-Fi takes a while to come back: the status is read again until then.
+    /// When the catalog (or a download watched) is next looked at again.
+    next_look_us: u64,
+    /// After a book, Wi-Fi takes a while to come back: the status is read again every
+    /// few seconds until then.
     status_until: u64 = 0,
+    /// When the status was last read, and the minute (since 1970) it was read in: the
+    /// strip along the top is read again once a new one has begun.
+    status_read_us: u64 = 0,
+    status_minute: u64 = 0,
     /// The screen open over the library, if one is, with how it ended once it has.
     over: Over = .none,
-    /// The minute (since 1970) the status was last read in: the strip along the top is
-    /// read again once a new one has begun, however often the library ticks.
-    status_minute: u64 = 0,
     /// Woken and drawn as it was before sleeping: the book list is written out afresh
     /// on the first tick, a moment after it's shown (`on_woken_read`).
     list_stale: bool = false,
-    /// Drawn whole with the status as last read: it's read again on the first tick, a
-    /// moment after the library is shown, so the drawing never waits for it.
+    /// Drawn whole with the status as last read, or a charger came or went: it's read
+    /// again on the first tick, a moment after, so the drawing never waits for it.
     status_stale: bool = false,
-    /// What's left of a book just closed (`reader.Leaving`): done on the first tick, a
-    /// moment after the library is shown, or before anything else that comes first.
-    leaving: ?reader.Leaving = null,
+
+    /// What the library showed as the search sheet opened: its look and its page, put
+    /// back if the search is cancelled.
+    const SearchKept = struct { look: books.Look, page: u32 };
 
     /// The screens the library opens over itself, each kept with its ending.
-    /// What the library showed as the search sheet opened: its search, whether it showed
-    /// the hidden books, and its page, all put back if the search is cancelled.
-    const SearchKept = struct { query: search.Query, hidden: bool, index: u32 };
-
     const Over = union(enum) {
         none,
         stats: screen.Child(stats_screen.Stats),
@@ -463,74 +483,126 @@ const Browser = struct {
     pub const takes = screen.Takes{ .lock = true, .leave = true };
 
     /// The library as last drawn, for a sheet over it: its own, kept still while the
-    /// sheet is open.
+    /// sheet is open, its status strip as last shown.
     fn under(b: *const Browser) display.Backdrop {
         assert(b.pages.shown_buf().len == b.a.display.screen.pixels.len);
         assert(b.pages.held[b.pages.shown] != null); // Drawn whole
         return .{ .pixels = b.pages.shown_buf() };
     }
 
+    /// The page of books shown is one there is, of those let through.
+    fn invariants(b: *const Browser) void {
+        assert(b.pages.page < library.page_count(b.lib.count()));
+        b.pages.invariants();
+    }
+
     /// Everything drawn again with a flash (first, and back from a screen over it that
     /// asks), or the page alone: what the stack asks, with nothing to say. What the
     /// library asks itself is drawn as it's asked (`step`), saying what it says.
     pub fn draw(b: *Browser, part: screen.Part) !void {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
+        b.invariants();
         switch (part) {
             .all => try b.show_everything(""),
             .changing => try b.show_page(.{}),
         }
-        // Whatever was drawn, the page shown is one there is, of the books let through
-        assert(b.index < library.page_count(b.lib.count()));
+        b.invariants();
     }
 
-    /// Whether a download is being watched at `now`.
-    fn watching(b: *const Browser, now: u64) bool {
-        const until = b.watch_until orelse return false;
-        return now < until;
+    /// What the ticks have to do first at `now`, the one place that's decided: for
+    /// `setting`, which ticks at once while any is due, and for `on_tick`, which does it.
+    fn due(b: *const Browser, now: u64) Chore {
+        assert(b.pages.page < library.page_count(b.lib.count())); // A page there is
+        assert(b.status_read_us <= now);
+        if (b.list_stale) return .woken_list;
+        if (b.status_stale) return .status;
+        // Every cover of the page shown saved since it was drawn, or anything else it's
+        // drawn from moved on: the page alone drawn again, without a flash
+        if (b.shown_stale()) return .redraw;
+        if (b.ahead.pending()) return .near_step;
+        if (minute_now() != b.status_minute) return .status;
+        if (now < b.status_until and now >= b.status_read_us + status_poll_us) return .status;
+        if (now < b.next_look_us) return .idle;
+        return .look;
     }
 
-    /// The library's `touches`, set each time round as a book changes them. It ticks
-    /// often while watching a download or the status, else once a minute for the clock,
-    /// the battery and the device's catalog (a change to it exports the book list again).
+    /// How long from `now` till a chore is next due, with none due now: a new minute, the
+    /// status's next read while it settles, or the next look at the catalog.
+    fn until_due(b: *const Browser, now: u64) u64 {
+        assert(b.due(now) == .idle);
+        const into_minute_s = os.unix_time() % std.time.s_per_min;
+        var result: u64 = (std.time.s_per_min - into_minute_s) * std.time.us_per_s;
+        result = @min(result, b.next_look_us - now);
+        if (now < b.status_until) result = @min(result, b.status_read_us + status_poll_us - now);
+        assert(result > 0);
+        assert(result <= idle_tick_us);
+        return result;
+    }
+
+    /// Whether the page shown, as drawn, isn't what it would be drawn from now, once its
+    /// covers are all made (`books.Library.make_cover`): it's drawn again then. Its
+    /// books are those read for it, which a cover made reads again.
+    fn shown_stale(b: *const Browser) bool {
+        const a = b.a;
+        const held = b.pages.held[b.pages.shown] orelse return false; // Never drawn whole
+        if (held.page != b.pages.page) return false; // A turn's page, not shown yet
+        if (b.shown_books.page != b.pages.page) return false; // Read as it's drawn
+        assert(held.page < library.page_count(b.lib.count()));
+        assert(b.shown_books.filled <= library.page_books_max);
+        const page_view = b.lib.view_of(b.pages.page, held.notice, today(a));
+        const want = library.drawn_as(&a.regions.covers, b.shown_as_read(page_view), page_view);
+        if (held.drawn.same(&want)) return false;
+        return !b.lib.covers_unmade(page_view);
+    }
+
+    /// The library's `touches`, set each time round as a book changes them. It ticks at
+    /// once while a chore is due (`due`), else when the next one will be.
     pub fn setting(b: *const Browser) input_modes.Scope {
         const now = now_us();
-        var tick_us: u64 = idle_tick_us;
-        const busy = b.ahead.pending() or b.shown_covers_saved;
-        if (b.list_stale or b.status_stale or b.leaving != null or busy) {
-            tick_us = screen.after_shown_us;
-        } else if (b.watching(now)) {
-            tick_us = download_poll_us;
-        } else if (now < b.status_until) {
-            tick_us = status_poll_us;
-        }
-        if (tick_us != screen.after_shown_us) assert(tick_us >= download_poll_us);
+        const tick_us: u64 = switch (b.due(now)) {
+            .idle => b.until_due(now),
+            .woken_list, .status, .redraw, .near_step, .look => screen.after_shown_us,
+        };
+        assert(tick_us > 0);
         assert(tick_us <= idle_tick_us);
         return .{ .modes = touches, .tick_us = tick_us };
     }
 
     pub fn on_tap(b: *Browser, t: screen.Tap) !screen.Step(void) {
-        assert(b.index < library.page_count(b.lib.count()));
-        b.finish_leaving();
+        b.invariants();
         return b.step(try b.on_tap_at(t));
     }
 
+    /// The chore due now (`due`), done. Drawn whole on a tick, no touch asking: by the
+    /// stack, which counts the screen shown from then (screen.zig `redrawn_unasked`).
     pub fn on_tick(b: *Browser) !screen.Step(void) {
-        assert(b.index < library.page_count(b.lib.count()));
-        b.finish_leaving();
-        const next = try b.on_tick_next();
-        // Drawn whole on a tick, no touch asking: by the stack, which counts the screen
-        // shown from then (screen.zig `redrawn_unasked`), as a tick says nothing
+        b.invariants();
+        assert(b.over == .none); // In front, ticking
+        const now = now_us();
+        const next: Next = switch (b.due(now)) {
+            .woken_list => try b.on_woken_read(),
+            .status => status: {
+                try b.read_status();
+                break :status .nothing;
+            },
+            .redraw => .{ .page = .{ .notice = b.pages.held[b.pages.shown].?.notice } },
+            .near_step => near: {
+                // One step a tick, so a touch coming meanwhile waits for one at most
+                _ = b.ahead.step(b.near_work());
+                break :near .nothing;
+            },
+            .look => b.look_again(now),
+            .idle => .nothing,
+        };
         if (next == .everything) {
-            assert(next.everything.len == 0);
+            assert(next.everything.notice.len == 0); // A tick says nothing
             return .{ .redraw = .all };
         }
         return b.step(next);
     }
 
     pub fn on_action(b: *Browser, action: input_mod.Action) !screen.Step(void) {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
-        b.pages.invariants();
-        b.finish_leaving(); // Before locking or leaving, too
+        b.invariants();
+        assert(b.over == .none); // In front, taking actions
         const next: Next = switch (action) {
             .tap, .tick => unreachable, // `on_tap` and `on_tick` take those
             .hold => |h| try b.on_hold(h.x, h.y),
@@ -547,14 +619,6 @@ const Browser = struct {
         return b.step(next);
     }
 
-    /// What's left of the book just closed, done now if it isn't yet.
-    fn finish_leaving(b: *Browser) void {
-        const leaving = b.leaving orelse return;
-        b.leaving = null;
-        leaving.finish(&b.a.wifi_note);
-        assert(b.leaving == null);
-    }
-
     /// Does what `Next` asks, and says what's left of it to the screen: a drawing is
     /// done here, with what it says, so nothing waits for it in the library's fields.
     fn step(b: *Browser, next: Next) !screen.Step(void) {
@@ -564,8 +628,11 @@ const Browser = struct {
                 try b.show_page(drawing);
                 break :blk .stay;
             },
-            .everything => |notice| blk: {
-                try b.show_everything(notice);
+            .everything => |whole| blk: {
+                try b.show_everything(whole.notice);
+                // Shown: what's left of a book just closed, which the drawing didn't
+                // wait for
+                whole.leaving.finish(&b.a.wifi_note);
                 break :blk .stay;
             },
             .leave => .{ .done = {} },
@@ -581,7 +648,7 @@ const Browser = struct {
     /// What's needed of it is taken before it's let go of, as the handler may open
     /// another in its place.
     pub fn on_resume(b: *Browser) !screen.Step(void) {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
+        b.invariants();
         // Only a screen the library opened ends back to it
         assert(b.over != .none);
         switch (b.over) {
@@ -602,17 +669,16 @@ const Browser = struct {
             .panel => |c| {
                 b.over = .none;
                 // A sync asked for may bring books: watched for, as a download is
-                if (c.screen.asked_sync) {
-                    const until = now_us() + download_watch_us;
-                    b.watch_until = until;
-                    b.a.wifi_pause.download_until(until); // Wi-Fi stays on for it, reading
-                }
+                if (c.screen.asked_sync) b.watch(now_us());
                 const leave = try panel.ended(b.a, b.under(), c.ended());
                 return b.step(if (leave) .leave else .nothing);
             },
-            .search => |c| {
+            .search => |*c| {
+                const typed = c.child.screen.typed;
+                const kept = c.kept;
+                const ending = c.child.ended();
                 b.over = .none;
-                return b.step(try b.searched(c.child.ended(), c.kept));
+                return b.step(try b.searched(ending, kept, typed));
             },
             .sheet => |c| {
                 b.over = .none;
@@ -682,20 +748,30 @@ const Browser = struct {
         return .{ .open = b.over.panel.frame() };
     }
 
+    /// A download started, or a sync asked for at `now`: the library is looked at again
+    /// every few seconds for a while, and Wi-Fi stays on for it, even while reading.
+    fn watch(b: *Browser, now: u64) void {
+        const until = now + download_watch_us;
+        b.watch_until = until;
+        b.next_look_us = @min(b.next_look_us, now + download_poll_us);
+        b.a.wifi_pause.download_until(until);
+        assert(b.watch_until.? > now);
+    }
+
     // Drawing
 
-    /// The books in order, the one to continue, and those the filter and search let
-    /// through, with the page kept in range.
-    fn arrange(b: *Browser) void {
-        // The last hidden book shown again, or downloaded: back to the books listed
-        if (b.hidden and b.lib.hidden_count() == 0) b.hidden = false;
-        if (b.hidden) assert(b.query.len == 0); // One or the other in the hero's place
-        const part: index.Part = if (b.hidden) .hidden else .listed;
-        // While searching, every match is listed, the hero too
-        b.lib.arrange(part, b.order, b.filter, b.query.words());
-        b.index = @min(b.index, library.page_count(b.lib.count()) - 1);
-        assert(b.index < library.page_count(b.lib.count()));
-        if (b.lib.hero()) |h| assert(h.is_local());
+    /// The books arranged as `look`, from their first page.
+    fn arrange(b: *Browser, look: books.Look) void {
+        b.lib.arrange(look);
+        b.pages.page = 0;
+        b.invariants();
+    }
+
+    /// The page kept one there is, as the books let through may be fewer now.
+    fn keep_page(b: *Browser) void {
+        const last = library.page_count(b.lib.count()) - 1;
+        b.pages.page = @min(b.pages.page, last);
+        b.invariants();
     }
 
     /// The hero's time left, unless the reader turned time left off (Aa, More).
@@ -705,32 +781,25 @@ const Browser = struct {
         return h.time_left();
     }
 
-    /// What's drawn on library page `page_index`, its books `entries`: those of the page
-    /// shown, or of one drawn ahead.
-    fn books_of(b: *Browser, entries: []catalog.Entry) library.Books {
-        assert(entries.len <= library.page_books_max);
-        const result: library.Books = .{
-            .shown = entries,
-            .hero = b.lib.hero(),
-            .count = b.lib.count(),
-            .hero_time_left = hero_time_left(b.lib.hero(), &b.a.user),
-        };
+    /// `drawn`, books as the library read them, with what the reader's settings add.
+    fn with_time_left(b: *const Browser, drawn: library.Books) library.Books {
+        var result = drawn;
+        result.hero_time_left = hero_time_left(drawn.hero, &b.a.user);
         assert(result.shown.len <= result.count);
         return result;
     }
 
+    /// The books of the page shown as read for it: what it's drawn from.
+    fn shown_as_read(b: *const Browser, page_view: library.View) library.Books {
+        assert(page_view.index == b.pages.page);
+        return b.with_time_left(b.lib.books_of(page_view, b.shown_books));
+    }
+
     /// What's set over library page `page_index` as it's drawn now, saying `notice`.
     fn view_of(b: *const Browser, page_index: u32, notice: []const u8) library.View {
-        assert(page_index < library.page_count(b.lib.count()));
-        assert(b.query.len <= b.query.buf.len);
-        return .{
-            .index = page_index,
-            .filter = b.filter,
-            .query = b.query.words(),
-            .hidden = b.hidden,
-            .notice = notice,
-            .now = moment(b.a),
-        };
+        const result = b.lib.view_of(page_index, notice, today(b.a));
+        assert(result.index == page_index);
+        return result;
     }
 
     /// Draws `books_drawn` and `view` whole into buffer `i`, given by `begin_draw`, which
@@ -739,48 +808,54 @@ const Browser = struct {
         const a = b.a;
         assert(b.pages.held[i] == null); // Given by `begin_draw`: nothing to show till drawn
         const page = a.display.page(b.pages.bufs[i]);
-        try library.render(&a.regions.covers, a.ui, page, books_drawn, view, &a.quick);
+        try library.render(&a.regions.covers, a.ui, page, books_drawn, view);
         // What it read, read after it drew: the covers it decoded as it went are kept
-        const drawn = library.drawn_as(&a.regions.covers, books_drawn, view, &a.quick);
-        b.pages.drew(i, view.index, drawn);
+        const drawn = library.drawn_as(&a.regions.covers, books_drawn, view);
+        b.pages.drew(i, &view, drawn);
         assert(b.pages.holding(view.index).? == i);
+        // Said in the log, for a test to count the pages drawn (`draw_log`)
+        std.debug.print(draw_log ++ "{d}\n", .{view.index + 1});
     }
 
-    /// The page of books shown (`index`) made ready in the buffer shown, saying
-    /// `notice`: one drawn ahead as it would be drawn now, if one is, else drawn now.
+    /// The page of books shown made ready in the buffer shown, saying `notice`, its
+    /// books read again: one drawn ahead as it would be drawn now, if one is, else drawn
+    /// now.
     fn ready_shown(b: *Browser, notice: []const u8) !Made {
         const a = b.a;
-        assert(b.index < library.page_count(b.lib.count()));
-        const books_shown = b.books_of(b.lib.page(b.index));
-        const view = b.view_of(b.index, notice);
+        b.keep_page();
+        const page_index = b.pages.page;
+        assert(page_index < library.page_count(b.lib.count()));
+        const view = b.view_of(page_index, notice);
+        const books_shown = b.with_time_left(b.lib.read_page(view, b.shown_books));
         // Said in the log, for a test to find what a page says
         if (notice.len > 0) std.debug.print("library notice: {s}\n", .{notice});
-        b.shown_covers_saved = false; // Drawn with every cover saved till now
-        const want = library.drawn_as(&a.regions.covers, books_shown, view, &a.quick);
-        if (b.pages.take(b.index, &want)) |i| {
+        const want = library.drawn_as(&a.regions.covers, books_shown, view);
+        if (b.pages.take(page_index, &want)) |i| {
             b.pages.shown = i;
             if (a.checks_copies) b.check_copy(books_shown, view);
             return .copy;
         }
-        const i = b.pages.begin_draw(b.index, b.index);
+        const i = b.pages.begin_draw(page_index, page_index);
         try b.draw_into(i, books_shown, view);
         b.pages.shown = i;
-        assert(b.pages.holding(b.index).? == b.pages.shown);
+        assert(b.pages.holding(page_index).? == b.pages.shown);
         return .draw;
     }
 
     /// On a test run, a page copied from one drawn ahead is drawn again, fresh, in the
     /// overlay, and the log says whether the two are the same: the scenarios read it.
+    /// Below the status strip, which is drawn as a page is shown, not as it's drawn.
     fn check_copy(b: *Browser, books_shown: library.Books, view: library.View) void {
         const a = b.a;
         assert(a.checks_copies);
         assert(b.pages.holding(view.index).? == b.pages.shown);
         const fresh = a.display.compose_whole();
-        library.render(&a.regions.covers, a.ui, fresh, books_shown, view, &a.quick) catch |err| {
+        library.render(&a.regions.covers, a.ui, fresh, books_shown, view) catch |err| {
             std.debug.print(copy_log.unchecked ++ ": {s}\n", .{@errorName(err)});
             return;
         };
-        const same = std.mem.eql(u8, fresh.buf, b.pages.shown_buf());
+        const band = library.status_height * a.display.screen.stride;
+        const same = std.mem.eql(u8, fresh.buf[band..], b.pages.shown_buf()[band..]);
         std.debug.print("{s}\n", .{if (same) copy_log.same else copy_log.unlike});
     }
 
@@ -801,23 +876,23 @@ const Browser = struct {
     /// once both are ready, or one couldn't be drawn.
     fn prepare_near(b: *Browser) bool {
         const a = b.a;
-        // The page shown's covers first: it's drawn again once they're saved (`on_tick`)
-        if (b.lib.make_cover(b.index)) {
-            b.shown_covers_saved = true;
-            return true;
-        }
+        const covers = &a.regions.covers;
+        assert(b.pages.page < library.page_count(b.lib.count()));
+        assert(b.toward == 1 or b.toward == -1);
+        // The page shown's covers first: it's drawn again once they're saved (`due`)
+        const shown_view = b.view_of(b.pages.page, "");
+        if (b.lib.make_cover(shown_view, b.shown_books)) return true;
         const pages = library.page_count(b.lib.count());
-        const near = neighbours(b.index, b.toward, pages);
+        const near = neighbours(b.pages.page, b.toward, pages);
         for (near.slice()) |page| {
-            if (b.lib.prepare_cover(&a.regions.covers, a.ui, page)) return true;
-            const books_near = b.books_of(b.lib.read_page(page, b.near_books));
             const view = b.view_of(page, ""); // A notice is the page shown's alone
+            if (b.lib.prepare_cover(covers, a.ui, view)) return true;
+            const books_near = b.with_time_left(b.lib.read_page(view, b.near_books));
             // The first page's hero cover too, a step of its own, before it's drawn
-            const covers = &a.regions.covers;
-            if (library.prepare_hero_cover(covers, a.ui, books_near, view)) return true;
-            const want = library.drawn_as(&a.regions.covers, books_near, view, &a.quick);
+            if (library.prepare_hero_cover(covers, a.ui, books_near)) return true;
+            const want = library.drawn_as(covers, books_near, view);
             if (b.pages.take(page, &want) != null) continue; // Ready
-            const i = b.pages.begin_draw(page, b.index);
+            const i = b.pages.begin_draw(page, b.pages.page);
             b.draw_into(i, books_near, view) catch |err| {
                 // Its buffer holds nothing: it's drawn as it's turned to, which says why
                 std.debug.print("library page {d} not drawn ahead: {s}\n", .{
@@ -832,12 +907,11 @@ const Browser = struct {
     }
 
     /// Back from a book or a reload: everything drawn again with a flash, saying
-    /// `notice`, then the status read (it may be minutes old) and redrawn without one
-    /// if it moved on.
+    /// `notice`, then the status read (it may be minutes old) and its strip drawn
+    /// again without one if it moved on.
     fn show_everything(b: *Browser, notice: []const u8) !void {
         const a = b.a;
-        b.arrange();
-        assert(b.index < library.page_count(b.lib.count()));
+        assert(b.over == .none); // The library in front, drawn whole
         // A book still coming down keeps Wi-Fi on, even once a book is open
         if (b.lib.downloading_count() > 0) {
             a.wifi_pause.download_until(now_us() + download_watch_us);
@@ -849,112 +923,121 @@ const Browser = struct {
         std.debug.print("library render ({s}) {d} ms\n", .{ @tagName(made), ready_ms });
         _ = try b.present(.flash); // Not a turn: nothing to time it from
         a.note_battery();
-        b.status_stale = true; // Read once it's shown (`on_tick_next`)
-        assert(b.pages.holding(b.index).? == b.pages.shown);
+        b.status_stale = true; // Read once it's shown (`due`)
+        assert(b.pages.holding(b.pages.page).? == b.pages.shown);
     }
 
     /// The page alone, made ready again saying what `drawing` says, and the turn that
     /// asked for it, if one did, logged with how long it took.
     fn show_page(b: *Browser, drawing: Drawing) !void {
+        assert(b.over == .none); // The library in front
+        if (drawing.touch != null) assert(drawing.notice.len == 0); // A turn says nothing
         const started_us = now_us();
-        b.arrange();
-        assert(b.index < library.page_count(b.lib.count()));
         const made = try b.ready_shown(drawing.notice);
         const ready_us = now_us();
         const shown = try b.present(.screen);
         const touched = drawing.touch orelse return;
-        log_turn(b.index, touched, made, started_us, ready_us, shown);
+        log_turn(b.pages.page, touched, made, started_us, ready_us, shown);
     }
 
-    /// The buffer shown put on screen with `refresh`, and while the panel refreshes,
-    /// the pages either side made ready, a step at a time (`prepare_near`), the rest
-    /// on the library's ticks once it has finished (`epd.Ahead`).
+    /// The buffer shown, its status strip drawn from the status as last read, put on
+    /// screen with `refresh`; and while the panel refreshes, the pages either side made
+    /// ready, a step at a time (`prepare_near`), the rest on the library's ticks once
+    /// it has finished (`epd.Ahead`).
     fn present(b: *Browser, refresh: epd.Refresh) !Shown {
         const a = b.a;
-        assert(b.index < library.page_count(b.lib.count()));
-        assert(b.pages.holding(b.index).? == b.pages.shown); // Made ready to show
+        b.invariants();
+        assert(b.pages.holding(b.pages.page).? == b.pages.shown); // Made ready to show
+        try library.draw_status(a.ui, a.display.page(b.pages.shown_buf()), &a.quick);
         @memcpy(a.display.screen.pixels, b.pages.shown_buf());
         const copied_us = now_us();
         const screen_shown = try a.display.screen.show_ahead(refresh, &b.ahead, b.near_work());
         const shown: Shown = .{ .copied_us = copied_us, .refresh = screen_shown };
-        log_page(b.lib.page_shown(), b.index);
+        log_page(b.shown_books.books(), b.pages.page);
         assert(shown.copied_us <= shown.refresh.queued_us); // The monotonic clock, in turn
         return shown;
     }
 
     /// Reads the clock, battery, charger and Wi-Fi again, and if anything moved on,
-    /// redraws them: the whole screen, or only the status strip along the top (no
-    /// flash, and a notice on the page stays). The page shown is drawn again in its
-    /// own buffer, now drawn from what was read.
-    fn refresh_status(b: *Browser, area: enum { screen, strip }) !void {
+    /// draws the status strip along the top again, alone: no flash, nothing else on the
+    /// page drawn again, and a notice on it stays.
+    fn read_status(b: *Browser) !void {
         const a = b.a;
         const fresh = platform.status.read(a.quick);
-        b.status_minute = os.unix_time() / std.time.s_per_min;
+        b.status_stale = false;
+        b.status_minute = minute_now();
+        b.status_read_us = now_us();
         if (fresh.same(&a.quick)) return;
         a.quick = fresh;
-        const shown = b.pages.shown;
-        // The page on screen, unless drawing it last failed
-        if (b.pages.held[shown]) |held| assert(held.page == b.index);
-        b.pages.held[shown] = null; // Drawn again in place: nothing to show till it is
-        // A notice on the page stays on screen, outside the strip, and goes from its
-        // buffer: it was for the drawing that said it
-        const view = b.view_of(b.index, "");
-        try b.draw_into(shown, b.books_of(b.lib.page(b.index)), view);
+        // Into the page shown too, so a sheet drawn over it shows the strip as it is
         const buf = b.pages.shown_buf();
-        switch (area) {
-            .screen => try a.display.present(buf, .screen),
-            .strip => {
-                const band = library.status_height * a.display.screen.stride;
-                assert(library.status_height <= a.display.screen.height);
-                assert(band <= buf.len);
-                @memcpy(a.display.screen.pixels[0..band], buf[0..band]);
-                const strip_height = library.status_height;
-                const eink = a.display.screen;
-                const marker = try eink.show_region(0, 0, eink.width, strip_height, .clock);
-                try a.display.screen.wait_complete(marker);
-            },
-        }
+        try library.draw_status(a.ui, a.display.page(buf), &a.quick);
+        const band = library.status_height * a.display.screen.stride;
+        assert(library.status_height <= a.display.screen.height);
+        assert(band <= buf.len);
+        @memcpy(a.display.screen.pixels[0..band], buf[0..band]);
+        const eink = a.display.screen;
+        const strip = library.status_height;
+        const marker = try eink.show_region(0, 0, eink.width, strip, .clock);
+        try a.display.screen.wait_complete(marker);
     }
 
     /// The library read again from the device's catalog (after `export`, which has the
     /// device write it out afresh) and the EPUBs, in place of what was shown.
     fn reload(b: *Browser, how: enum { export_first, as_is }) void {
         b.pages.invariants();
+        assert(b.lib.shared.in_use); // The library open, read again in place
         // The catalog as it is before the list is written out from it: a book landing
         // while it's written is a change still to see
         const before = books.CatalogFacts.read();
         if (how == .export_first) platform.catalog.refresh();
         b.lib.reload(if (how == .export_first) before else null);
         // Fewer books may be let through now: the page kept one there is
-        b.arrange();
+        b.keep_page();
     }
 
     // Actions
 
+    /// What a tap at `x`,`y` lands on, on the page shown as it's drawn now.
+    fn hit_at(b: *const Browser, x: i32, y: i32) library.Hit {
+        const page_index = b.pages.page;
+        const count = b.lib.count();
+        assert(page_index < library.page_count(count));
+        const headed = b.view_of(page_index, "").heading() != null;
+        const h = library.hit(x, y, page_index, count, headed);
+        // A book tapped is one of those shown
+        if (h == .book) assert(h.book < count);
+        return h;
+    }
+
     fn on_tap_at(b: *Browser, t: screen.Tap) !Next {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
+        b.invariants();
+        assert(b.over == .none); // In front, taking taps
         const a = b.a;
-        switch (logged_hit(t.x, t.y, b.index, b.lib.count(), b.headed())) {
+        const h = b.hit_at(t.x, t.y);
+        std.debug.print("library tap {s} at {d},{d}\n", .{ @tagName(h), t.x, t.y });
+        var look = b.lib.look().*;
+        switch (h) {
             .none => return .nothing,
             .next => return b.turn(1, t.touch()),
             .prev => return b.turn(-1, t.touch()),
             .search => return b.open_search(),
             .clear_heading => {
-                b.query = .{};
-                b.hidden = false;
-                b.index = 0;
+                look.words = .{};
+                look.part = .listed;
+                b.arrange(look);
                 return .{ .page = .{} };
             },
             .tab => |f| {
-                b.filter = f;
-                b.index = 0;
+                look.filter = f;
+                b.arrange(look);
                 return .{ .page = .{} };
             },
             .sort => {
-                b.order = b.order.next();
-                b.index = 0;
+                look.order = look.order.next();
+                b.arrange(look);
                 // The button shows arrows alone: the order is named as it changes
-                return .{ .page = .{ .notice = sorted_notice(b.order) } };
+                return .{ .page = .{ .notice = sorted_notice(look.order) } };
             },
             .stats => {
                 b.over = .{ .stats = .{ .screen = stats_screen.make(a, &b.lib) } };
@@ -967,37 +1050,50 @@ const Browser = struct {
                 return .{ .open = b.over.battery.frame() };
             },
             .hero => {
-                const h = b.lib.hero_picked() orelse return .nothing;
+                const hero = b.lib.hero_picked() orelse return .nothing;
                 a.display.flash(library.hero_rect(a.display.screen.width));
-                return b.open_book(h, "");
+                return b.open_book(hero, "");
             },
             .hero_dots => return b.act_on(b.lib.hero() orelse return .nothing),
-            .book => |i| {
-                const chosen = b.lib.picked(i - library.page_range(b.index, b.lib.count()).first);
-                const entry = chosen.entry;
-                switch (entry.availability) {
-                    .local => {
-                        a.display.flash(library.book_rect(i, b.index));
-                        return b.open_book(chosen, "");
-                    },
-                    // A tap asks for it, as the sheet's Download does; a hidden one,
-                    // downloaded, is listed again
-                    .cloud => return b.acted(actions.download(entry)),
-                    .downloading => {
-                        const notice = "Still downloading. It will open once it's finished.";
-                        return .{ .page = .{ .notice = notice } };
-                    },
-                }
+            .book => |i| return b.tapped_book(i),
+        }
+    }
+
+    /// The `i`th book let through tapped, on the page shown: opened when it's here,
+    /// asked for when it's in the cloud, and said to be coming when it's coming.
+    fn tapped_book(b: *Browser, i: u32) !Next {
+        const a = b.a;
+        const first = library.page_range(b.pages.page, b.lib.count()).first;
+        assert(i >= first);
+        assert(i < b.lib.count());
+        const chosen = b.shown_books.picked(i - first);
+        const entry = chosen.entry;
+        switch (entry.availability) {
+            .local => {
+                a.display.flash(library.book_rect(i, b.pages.page));
+                return b.open_book(chosen, "");
+            },
+            // A tap asks for it, as the sheet's Download does; a hidden one,
+            // downloaded, is listed again
+            .cloud => return b.acted(actions.download(entry)),
+            .downloading => {
+                const notice = "Still downloading. It will open once it's finished.";
+                return .{ .page = .{ .notice = notice } };
             },
         }
     }
 
     /// Holding a book brings up its actions.
     fn on_hold(b: *Browser, x: i32, y: i32) !Next {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
+        b.invariants();
         assert(b.over == .none); // In front, taking touches
-        return switch (logged_hit(x, y, b.index, b.lib.count(), b.headed())) {
-            .book => |i| b.act_on(b.lib.book(i - library.page_range(b.index, b.lib.count()).first)),
+        const h = b.hit_at(x, y);
+        std.debug.print("library tap {s} at {d},{d}\n", .{ @tagName(h), x, y });
+        return switch (h) {
+            .book => |i| book: {
+                const first = library.page_range(b.pages.page, b.lib.count()).first;
+                break :book b.act_on(b.shown_books.book(i - first));
+            },
             .hero, .hero_dots => b.act_on(b.lib.hero() orelse return .nothing),
             // Only a book has actions to hold for
             .none,
@@ -1017,25 +1113,19 @@ const Browser = struct {
     /// The search sheet, over the books listed: a search finds among them, so the
     /// hidden books, if they show, give way to them under it.
     fn open_search(b: *Browser) Next {
-        assert(b.query.len <= b.query.buf.len);
         assert(b.over == .none);
+        b.invariants();
         // Kept before the sheet changes them: a cancelled search shows that page again
-        const kept: SearchKept = .{ .query = b.query, .hidden = b.hidden, .index = b.index };
+        const kept: SearchKept = .{ .look = b.lib.look().*, .page = b.pages.page };
         // A search looks through every book, not the hidden ones alone
-        if (b.hidden) {
-            b.hidden = false;
-            b.index = 0;
-            b.arrange();
+        if (kept.look.part == .hidden) {
+            var look = kept.look;
+            look.part = .listed;
+            b.arrange(look);
         }
-        const sheet = LibrarySearch{ .a = b.a, .lib = &b.lib, .q = &b.query };
+        const sheet = LibrarySearch{ .a = b.a, .lib = &b.lib, .typed = kept.look.words };
         b.over = .{ .search = .{ .child = .{ .screen = sheet }, .kept = kept } };
         return .{ .open = b.over.search.child.frame() };
-    }
-
-    /// Whether the hero's place holds a heading: a search's, or the hidden books'.
-    fn headed(b: *const Browser) bool {
-        if (b.hidden) assert(b.query.len == 0);
-        return b.hidden or b.query.words().len > 0;
     }
 
     /// A page of books on (1) or back (-1), asked for by `touched`, with the turns
@@ -1044,53 +1134,60 @@ const Browser = struct {
     /// logged from `touched`.
     fn turn(b: *Browser, direction: i32, touched: input_mod.Touch) Next {
         assert(direction == 1 or direction == -1);
-        assert(b.index < library.page_count(b.lib.count()));
-        const taken = b.a.input.take_turn(error{}, Turns.of(b), direction, b.index);
+        b.invariants();
+        const from = b.pages.page;
+        const taken = b.a.input.take_turn(error{}, Turns.of(b), direction, from);
         const target = (taken catch |err| switch (err) {}) orelse return .nothing;
-        assert(target != b.index);
-        b.toward = if (target > b.index) 1 else -1;
-        b.index = target;
-        assert(b.index < library.page_count(b.lib.count()));
+        assert(target != from);
+        b.toward = if (target > from) 1 else -1;
+        b.pages.page = target;
+        b.invariants();
         return .{ .page = .{ .touch = touched } };
     }
 
     /// The search sheet ended: cancelled, locked or leaving, what was searched before
-    /// (`kept`) stays.
-    fn searched(b: *Browser, ending: screen.Ending(SearchEnd), kept: SearchKept) !Next {
-        assert(b.query.len <= b.query.buf.len);
-        assert(kept.query.len <= kept.query.buf.len);
+    /// (`kept`) stays; else the library searches for what was `typed`, shows the hidden
+    /// books, or opens a match.
+    fn searched(
+        b: *Browser,
+        ending: screen.Ending(SearchEnd),
+        kept: SearchKept,
+        typed: search.Query,
+    ) !Next {
+        assert(typed.len <= typed.buf.len);
+        assert(kept.look.words.len <= kept.look.words.buf.len);
         const end: SearchEnd = switch (ending) {
             .done => |end| end,
             .closed, .interrupted => .cancel,
         };
+        var look = b.lib.look().*;
         switch (end) {
             .cancel => {
                 // The page shown before the sheet, and what it was drawn from, so the
                 // page held as shown is still the one on screen
-                b.query = kept.query;
-                b.hidden = kept.hidden;
-                b.index = kept.index;
-                b.arrange();
-                assert(b.index < library.page_count(b.lib.count()));
+                b.lib.arrange(kept.look);
+                b.pages.page = kept.page;
+                b.invariants();
                 try b.a.display.present(b.under().get(&b.a.display), .screen);
                 return .nothing;
             },
             .search => {
-                b.index = 0;
+                look.words = typed;
+                b.arrange(look);
                 return .{ .page = .{} };
             },
             .hidden => {
-                b.query = .{};
-                b.hidden = true;
-                b.filter = .all; // Every one of them, as few as they are
-                b.index = 0;
+                look.words = .{};
+                look.part = .hidden;
+                look.filter = .all; // Every one of them, as few as they are
+                b.arrange(look);
                 return .{ .page = .{} };
             },
             .open => |row| {
                 // Picked before the search is cleared, which reads the matches no more
                 const chosen = b.lib.match_picked(row);
-                b.query = .{};
-                b.index = 0;
+                look.words = .{};
+                b.arrange(look);
                 return b.open_book(chosen, "");
             },
         }
@@ -1100,7 +1197,6 @@ const Browser = struct {
     /// on with. Each next book is further on in its series, so none comes round twice.
     /// `password` opens one locked with it, and is used only as it opens.
     fn open_book(b: *Browser, chosen: Picked, password: []const u8) !Next {
-        b.finish_leaving(); // The last book's, before this one's
         const entry = chosen.entry;
         // Only books on the device are opened: the hero, a book on it, a match, or the
         // next of a series
@@ -1134,6 +1230,7 @@ const Browser = struct {
     /// didn't open it (`ask`).
     fn ask_password(b: *Browser, chosen: Picked, ask: password_screen.Ask) Next {
         assert(b.over == .none);
+        assert(chosen.entry.is_local()); // A book here, locked
         b.over = .{ .password = .{
             .child = .{ .screen = .{ .a = b.a, .ask = ask } },
             .chosen = chosen,
@@ -1153,6 +1250,8 @@ const Browser = struct {
         /// What the library says as it's back: said whatever the book's end, as a place
         /// the drive didn't take is lost.
         fn notice(c: Closed) []const u8 {
+            // Never opened: never read, its place never saved over
+            if (c.outcome == .failed) assert(c.place_saved);
             return switch (c.outcome) {
                 .failed => "This book can't be opened here.",
                 .stopped => if (c.place_saved)
@@ -1167,34 +1266,33 @@ const Browser = struct {
     /// The book ended, `closed` saying how: noface leaves, or the library is back,
     /// offering the next of a series just finished, to read now. Only books on the
     /// device can offer it: a series is read from a book's file name, and books in the
-    /// cloud have none yet.
+    /// cloud have none yet. What's left of the book is done once the library is shown,
+    /// or at once where it isn't first.
     fn book_closed(b: *Browser, id: u32, entry: *const catalog.Entry, closed: Closed) !Next {
         const a = b.a;
         assert(entry.is_local());
         assert(b.over == .none);
         const outcome = closed.outcome;
-        const was_read = closed.was_read;
         // Said on the library as it's drawn again, or at once where it isn't first
         const said = closed.notice();
         b.lib.save(id, closed.progress); // Its place and time read, in the library's index
-        assert(b.leaving == null); // The last book's was done before this one opened
-        b.leaving = closed.leaving; // Once the library is shown
         if (outcome == .quit) {
-            b.finish_leaving(); // No library shown: before noface goes
+            closed.leaving.finish(&a.wifi_note); // No library shown: before noface goes
             say_at_once(a, said);
             return .leave;
         }
         b.status_until = now_us() + status_watch_us; // Wi-Fi coming back, and the like
-        if (was_read or !closed.progress.is_read()) return .{ .everything = said };
-        const next = b.lib.next_in_series(entry) orelse return .{ .everything = said };
+        const whole: Whole = .{ .notice = said, .leaving = closed.leaving };
+        if (closed.was_read or !closed.progress.is_read()) return .{ .everything = whole };
+        const next = b.lib.next_in_series(entry) orelse return .{ .everything = whole };
         // The next is one not read yet, so never the book just finished
         assert(!next.entry.is_read());
         assert(next.id != id);
-        b.finish_leaving(); // The card may open the next book straight away
+        closed.leaving.finish(&a.wifi_note); // The card may open the next book straight away
         b.over = .{ .up_next = .{ .offer = .{}, .next = next } };
         const offer = actions.up_next(a, next.entry, &b.over.up_next.offer) orelse {
             b.over = .none;
-            return .{ .everything = said };
+            return .{ .everything = .{ .notice = said } };
         };
         // The card, and the next book it may open, come before the library is drawn
         // again: said now, over the book, as it's about this one
@@ -1209,7 +1307,7 @@ const Browser = struct {
         assert(next.entry.is_local());
         const chosen = actions.up_next_closed(b.a, &b.over.up_next.offer);
         b.over = .none;
-        if (!chosen) return .{ .everything = "" };
+        if (!chosen) return .{ .everything = .{} };
         return b.open_book(next, "");
     }
 
@@ -1224,21 +1322,19 @@ const Browser = struct {
 
     /// The book's actions ended, having changed `change`.
     fn acted(b: *Browser, change: actions.Change) Next {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
-        b.pages.invariants();
+        b.invariants();
+        assert(b.over == .none); // The sheet has gone
         switch (change) {
             .none => return .nothing,
-            .redraw => return .{ .everything = "" },
+            .redraw => return .{ .everything = .{} },
             .reload => b.reload(.as_is),
             .other => b.reload(.export_first),
-            .not_marked => return .{ .everything = actions.not_marked_notice },
-            .not_hidden => return .{ .everything = actions.not_hidden_notice },
-            .not_unhidden => return .{ .everything = actions.not_unhidden_notice },
+            .not_marked => return .{ .everything = .{ .notice = actions.not_marked_notice } },
+            .not_hidden => return .{ .everything = .{ .notice = actions.not_hidden_notice } },
+            .not_unhidden => return .{ .everything = .{ .notice = actions.not_unhidden_notice } },
             .downloading => {
                 // Only a download finishes later, so only it is watched
-                const until = now_us() + download_watch_us;
-                b.watch_until = until;
-                b.a.wifi_pause.download_until(until); // Wi-Fi stays on for it while reading
+                b.watch(now_us());
                 b.reload(.export_first);
                 // The book stays in its place, its cover badged as coming down: the
                 // page alone again, without a flash, which a badge in black and white
@@ -1246,47 +1342,26 @@ const Browser = struct {
                 return .{ .page = .{} };
             },
         }
-        return .{ .everything = "" };
+        return .{ .everything = .{} };
     }
 
-    fn on_tick_next(b: *Browser) !Next {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
+    /// The catalog looked at again at `now`, or the download watched, and the pages
+    /// either side with it: whatever's read, they're drawn again on the ticks after if
+    /// they'd now look different, so a turn after a while is still a copy.
+    fn look_again(b: *Browser, now: u64) Next {
+        assert(now >= b.next_look_us);
         assert(b.over == .none); // In front, ticking
-        if (b.list_stale) return b.on_woken_read();
-        if (b.status_stale) {
-            b.status_stale = false;
-            try b.refresh_status(.strip); // Only its strip, if it moved on
-            return .nothing;
-        }
-        // Every cover of the page shown saved since it was drawn: the page alone drawn
-        // again, without a flash, their pictures where their titles were set in type
-        if (b.shown_covers_saved and !b.lib.covers_unmade(b.index)) return .{ .page = .{} };
-        if (b.ahead.pending()) {
-            // One step a tick, so a touch coming meanwhile waits for one at most
-            _ = b.ahead.step(b.near_work());
-            return .nothing;
-        }
-        // Whatever this tick reads (the clock, the status, the catalog), the pages either
-        // side are looked at again on the ticks after it, and drawn again if they'd now
-        // look different, so a turn after a while is still a copy
         b.ahead.begin(b.near_work());
-        const now = now_us();
-        // The status: the whole screen while it's settling after a book; else just the
-        // strip, once a new minute has begun, the clock showing minutes, even while a
-        // download is watched (a charger coming or going is an action of its own)
-        if (now < b.status_until) {
-            try b.refresh_status(.screen);
-        } else if (os.unix_time() / std.time.s_per_min != b.status_minute) {
-            try b.refresh_status(.strip);
-        }
+        const every_us: u64 = if (b.watch_until != null) download_poll_us else idle_tick_us;
+        b.next_look_us = now + every_us;
         // A download being watched: the library again, in case it's finished. When the
         // watch runs out, one last look, for one that finished since the last
         if (b.watch_until) |until| {
             if (now >= until) b.watch_until = null;
             return b.reload_if_downloaded();
         }
-        // Else the catalog alone, at each tick: a book that came by a sync, sent to the
-        // device, shows without anything done here
+        // Else the catalog alone: a book that came by a sync, sent to the device, shows
+        // without anything done here
         if (!b.lib.catalog_changed()) return .nothing;
         return b.reload_if_downloaded();
     }
@@ -1305,21 +1380,21 @@ const Browser = struct {
         // Written over only when it says something new (catalog_export.zig)
         if (std.meta.eql(listed, file.facts_of(a.library_path))) {
             b.lib.saw_catalog(before); // Nothing new in it: no export again at the next tick
-            b.status_stale = false;
-            try b.refresh_status(.strip);
+            try b.read_status();
             return .nothing;
         }
         b.lib.saw_catalog(before); // Exported just now: read below as it was written
         b.reload(.as_is);
         assert(!b.list_stale);
-        return .{ .everything = "" };
+        return .{ .everything = .{} };
     }
 
     /// The library read again, kept if a book has arrived or the index was built again
     /// (the old one's files are then gone): a swap without a redraw would leave the
     /// screen showing books by places that moved.
     fn reload_if_downloaded(b: *Browser) Next {
-        assert(b.index < library.page_count(b.lib.count())); // A page of the books shown
+        b.invariants();
+        assert(b.over == .none); // In front, ticking
         // Only what's downloading is looked at, until it says the catalog moved on
         const watched = b.lib.watch_download();
         if (watched == .waiting) return .nothing;
@@ -1356,7 +1431,7 @@ const Browser = struct {
         // Drawn at once, as it was before sleeping: the status and the list are read on
         // the first tick, once it's shown, so the wake waits for neither
         b.list_stale = true;
-        return .{ .everything = "" };
+        return .{ .everything = .{} };
     }
 };
 
@@ -1379,10 +1454,10 @@ const Turns = struct {
     /// tap is judged against the page on screen, which is what the finger saw.
     fn turn_of(context: *anyopaque, action: input_mod.Action) ?i32 {
         const b: *const Browser = @ptrCast(@alignCast(context));
-        assert(b.index < library.page_count(b.lib.count()));
+        b.invariants();
         assert(b.over == .none); // In front, turning
         return switch (action) {
-            .tap => |tap| switch (library.hit(tap.x, tap.y, b.index, b.lib.count(), b.headed())) {
+            .tap => |tap| switch (b.hit_at(tap.x, tap.y)) {
                 .next => 1,
                 .prev => -1,
                 .none, .menu, .battery, .hero, .hero_dots, .clear_heading => null,

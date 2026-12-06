@@ -169,6 +169,9 @@ spawn /bin/sh -c set -e\ncd "$1"\nrm -rf .dict-new "$3.zip.part"\ncurl -fsSL --r
 -- run
 ## a library page turned to either way is a copy of one drawn ahead, the same as one drawn fresh, a minute on too
 -- run
+## the library left alone draws no page again as the minutes pass: its clock's strip alone is drawn, as the page is shown
+-- run
+-- run
 ## finishing a book of a series offers the next, and it opens
 -- run
 ## a book of a series that stops once finished says so then, never as the next one, read straight on, closes

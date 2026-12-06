@@ -106,7 +106,7 @@ const Shot = struct {
     fonts: Fonts,
     page: Page,
     quick: *core.quick.Quick,
-    now: library.Moment,
+    today: library.Day,
     /// The book's regular typeface, for the shots of a page.
     book_regular: []const u8,
 };
@@ -193,7 +193,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             .stride = screen_width,
         },
         .quick = &quick,
-        .now = .{ .unix = core.os.unix_time(), .utc_offset = core.clock.utc_offset() },
+        .today = .of(core.os.unix_time(), core.clock.utc_offset()),
         .book_regular = book_regular,
     };
 
@@ -243,9 +243,11 @@ fn page_books(
         Shown.books[i] = entries[entry_index];
     }
     assert(range.end - range.first <= Shown.books.len);
+    // The hero only where a page draws it: the first, without a heading
+    const hero: ?*catalog.Entry = if (index == 0) (if (lead) |l| &entries[l] else null) else null;
     return .{
         .shown = Shown.books[0 .. range.end - range.first],
-        .hero = if (lead) |l| &entries[l] else null,
+        .hero = hero,
         .count = @intCast(visible.len),
     };
 }
@@ -270,9 +272,9 @@ fn render_library(shot: *const Shot) !void {
         shot.fonts,
         shot.page,
         try page_books(entries, lead, visible[0..count], index),
-        .{ .index = index, .filter = filter, .now = shot.now },
-        shot.quick,
+        .{ .index = index, .filter = filter, .today = shot.today },
     );
+    try library.draw_status(shot.fonts, shot.page, shot.quick);
     try write_image(shot.page.buf, screen_width, screen_height);
 }
 
@@ -286,15 +288,15 @@ fn render_library_search(shot: *const Shot) !void {
     const count = catalog.select(entries, .all, null, query, visible);
     assert(count <= entries.len);
     for (visible[0..count]) |entry_index| assert(entry_index < entries.len);
-    const lead = catalog.pick_hero(catalog.InList{ .entries = entries });
+    // The search's heading in the hero's place: every match listed, the hero too
     try library.render(
         shot.covers,
         shot.fonts,
         shot.page,
-        try page_books(entries, lead, visible[0..count], 0),
-        .{ .index = 0, .filter = .all, .query = query, .now = shot.now },
-        shot.quick,
+        try page_books(entries, null, visible[0..count], 0),
+        .{ .index = 0, .filter = .all, .query = query, .today = shot.today },
     );
+    try library.draw_status(shot.fonts, shot.page, shot.quick);
     try write_image(shot.page.buf, screen_width, screen_height);
 }
 
@@ -346,9 +348,9 @@ fn render_sheet(shot: *const Shot) !void {
         shot.fonts,
         shot.page,
         try page_books(entries, lead, visible[0..count], 0),
-        .{ .index = 0, .filter = .all, .now = shot.now },
-        shot.quick,
+        .{ .index = 0, .filter = .all, .today = shot.today },
     );
+    try library.draw_status(shot.fonts, shot.page, shot.quick);
     var list: [4]sheet.Option = undefined;
     const asking: ?sheet.Question = if (shot.argv.len > 2) .remove else null;
     const entry = &entries[visible[0]];

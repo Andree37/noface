@@ -155,8 +155,23 @@ const search_head = struct {
 
 const footer = draw.bottom_pager;
 
-/// The moment a frame is drawn for, read once so every part of it agrees.
-pub const Moment = struct { unix: u64, utc_offset: i64 };
+/// The day a page is drawn on, in local time: all a page says of when (the hero's "last
+/// read", in calendar days), so a page drawn in the morning is the same that evening.
+/// The clock in the status strip is drawn apart, as the page is shown (`draw_status`).
+pub const Day = struct {
+    start_unix: u64, // Its first second, as the device's clock counts
+    utc_offset: i64, // Seconds east of UTC, where its days start
+
+    /// The local day `unix` falls on, `utc_offset` seconds east of UTC.
+    pub fn of(unix: u64, utc_offset: i64) Day {
+        const local: i64 = @as(i64, @intCast(unix)) + utc_offset;
+        const start_local = @divFloor(local, std.time.s_per_day) * std.time.s_per_day;
+        const start: u64 = @intCast(@max(start_local - utc_offset, 0));
+        assert(start <= unix);
+        assert(unix - start < std.time.s_per_day + @abs(utc_offset));
+        return .{ .start_unix = start, .utc_offset = utc_offset };
+    }
+};
 
 pub const Hit = union(enum) {
     none,
@@ -562,7 +577,7 @@ fn draw_hero(
     page: Page,
     e: *catalog.Entry,
     time_left: catalog.TimeLeft,
-    now: Moment,
+    today: Day,
 ) !void {
     const c = try pool.hero_cover(fonts, .of(e));
     page.copy_image(margin, hero_top, c, style.cover.hero_width, style.cover.hero_height);
@@ -594,7 +609,7 @@ fn draw_hero(
     const line_y = if (has_byline) author_y + hero_text.line_step else author_y;
     if (e.was_opened() and line_y < bar_y - hero_text.bar_clear) {
         var when_buf: [24]u8 = undefined;
-        if (stats.ago(&when_buf, e.last, now.unix, now.utc_offset)) |when| {
+        if (stats.ago(&when_buf, e.last, today.start_unix, today.utc_offset)) |when| {
             try draw_hero_last_read(fonts, page, e, when, left_px, line_y, avail);
         }
     }
@@ -740,7 +755,13 @@ fn draw_cell(
     _ = try draw.wrapped(fonts.caption, page, left, title_y, step, e.title, title_width, 1);
 }
 
-fn draw_status(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !void {
+/// The status strip along the top of `page`, from `quick` as read now: drawn as a page
+/// is shown and as the status moves on, never kept in a page drawn ahead, so the clock
+/// moving on draws nothing but the strip.
+pub fn draw_status(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !void {
+    assert(page.stride >= page.width);
+    assert(status_height * page.stride <= page.buf.len);
+    @memset(page.buf[0 .. status_height * page.stride], style.white);
     const w: f32 = @floatFromInt(page.width);
     // One centre line for everything in the strip: the text's capitals centred on it,
     // the menu's lines from a little over it
@@ -770,17 +791,18 @@ const heading_count_bytes_max = std.fmt.count(heading_count_format, .{ std.math.
 const quoted_format = "\u{201c}{s}\u{201d}";
 const quoted_bytes_max = std.fmt.count(quoted_format, .{""}) + search.query_bytes_max;
 
-/// What the hero's place says in its stead: a search's results, or the hidden books.
-const Heading = struct {
+/// What a heading in the hero's place says, as drawn (`heading_text`).
+const HeadingText = struct {
     kicker: []const u8, // What's shown, quiet, over it
     headline: []const u8,
+    quoted: bool, // The headline in quotation marks: a search's words
     count: u32, // Books shown
     button: []const u8, // What its button says, which goes back to all books
 };
 
 /// In the hero's place while a search or the hidden books show: what they are, how
 /// many books there are, and a button back to all books.
-fn draw_heading(fonts: Fonts, page: Page, heading: Heading) !void {
+fn draw_heading(fonts: Fonts, page: Page, heading: HeadingText) !void {
     assert(heading.headline.len > 0);
     assert(heading.button.len > 0);
     const left: f32 = margin;
@@ -789,7 +811,12 @@ fn draw_heading(fonts: Fonts, page: Page, heading: Heading) !void {
     const kicker_y = hero_top + hero_text.kicker_drop;
     fonts.caption.fade(page, margin, kicker_y, @intFromFloat(avail), style.quiet);
     const headline_y = hero_top + search_head.query_drop;
-    try draw.clipped(fonts.hero, page, left, headline_y, heading.headline, avail);
+    var quoted: [quoted_bytes_max]u8 = undefined;
+    const headline = if (heading.quoted)
+        line_of(&quoted, quoted_format, .{heading.headline})
+    else
+        heading.headline;
+    try draw.clipped(fonts.hero, page, left, headline_y, headline, avail);
     var count: [heading_count_bytes_max]u8 = undefined;
     const plural = if (heading.count == 1) "" else "s";
     const books = line_of(&count, heading_count_format, .{ heading.count, plural });
@@ -845,7 +872,8 @@ fn draw_tabs(
 }
 
 /// The books to draw: those on page `index` (`shown`) of the `count` let through, and
-/// the book to continue, which page one leads with.
+/// the book to continue where this page draws it: page one's, without a heading in its
+/// place (`View.heading`), else null. Resolved once, by whoever reads the page's books.
 pub const Books = struct {
     shown: []catalog.Entry,
     hero: ?*catalog.Entry,
@@ -862,49 +890,45 @@ pub const View = struct {
     /// The books hidden from the library show, each offered to be shown again.
     hidden: bool = false,
     notice: []const u8 = "", // A line said at the foot, if there's one
-    now: Moment,
+    today: Day,
+
+    /// What the first page has in the hero's place instead of the hero: a search's
+    /// results, or the hidden books; null for the hero, when there is one. The one place
+    /// this is decided, for drawing, for taps, and for which books a page reads.
+    pub fn heading(v: View) ?Heading {
+        if (v.query.len > 0) {
+            assert(!v.hidden); // One or the other, as a search looks through every book
+            return .{ .search = v.query };
+        }
+        if (v.hidden) return .hidden;
+        return null;
+    }
+
+    /// Whether this page draws the hero: the first, without a heading in its place.
+    pub fn draws_hero(v: View) bool {
+        return v.index == 0 and v.heading() == null;
+    }
 };
 
-pub fn render(
-    pool: *covers.Pool,
-    fonts: Fonts,
-    page: Page,
-    books: Books,
-    view: View,
-    quick: *const quick_model.Quick,
-) !void {
+/// A heading in the hero's place: a search's results, by its words, or the hidden books.
+pub const Heading = union(enum) { search: []const u8, hidden };
+
+/// Draws library page `view` of `books` whole into `page`, but for its status strip, left
+/// white: that's drawn as the page is shown (`draw_status`), from the status read then.
+pub fn render(pool: *covers.Pool, fonts: Fonts, page: Page, books: Books, view: View) !void {
     const index = view.index;
-    const query = view.query;
     const with_hero = index == 0;
     assert(books.shown.len <= grid_size(with_hero));
     assert(books.shown.len <= books.count);
+    // Resolved for this page: the hero only where it's drawn
+    if (!view.draws_hero()) assert(books.hero == null);
     @memset(page.buf, style.white);
-    try draw_status(fonts, page, quick);
-
     if (with_hero) {
-        if (query.len > 0) {
-            assert(query.len <= search.query_bytes_max); // A search's words, typed
-            var quoted: [quoted_bytes_max]u8 = undefined;
-            const shown = line_of(&quoted, quoted_format, .{query});
-            try draw_heading(fonts, page, .{
-                .kicker = "Search results",
-                .headline = shown,
-                .count = books.count,
-                .button = "Clear search",
-            });
-        } else if (view.hidden) {
-            assert(books.hero == null); // The hidden books are shown on their own
-            try draw_heading(fonts, page, .{
-                .kicker = "Hidden from this library",
-                .headline = "Hidden books",
-                .count = books.count,
-                .button = "Show all books",
-            });
-        }
+        if (view.heading()) |heading| try draw_heading(fonts, page, heading_text(heading, books));
     }
-    const hero = hero_of(books, view);
-    if (hero) |h| try draw_hero(pool, fonts, page, h, books.hero_time_left, view.now);
-    try draw_tabs(fonts, page, tabs_top(with_hero), view.filter, query.len > 0);
+    if (books.hero) |h| try draw_hero(pool, fonts, page, h, books.hero_time_left, view.today);
+    const searching = if (view.heading()) |heading| heading == .search else false;
+    try draw_tabs(fonts, page, tabs_top(with_hero), view.filter, searching);
 
     const top: u32 = @intCast(grid_top(with_hero));
     for (books.shown, 0..) |*e, i| {
@@ -912,8 +936,8 @@ pub fn render(
         try draw_cell(pool, fonts, page, e, at.x, at.y);
     }
     // Nothing at all shown: the hero, when there is one, is a book here too
-    if (books.count == 0 and hero == null) {
-        const empty = if (query.len > 0) "No books match." else "No books here yet.";
+    if (books.count == 0 and books.hero == null) {
+        const empty = if (searching) "No books match." else "No books here yet.";
         try fonts.small.draw(page, margin, @intCast(top + empty_drop), empty);
     }
     try footer.render(fonts, page, index, page_count(books.count));
@@ -922,50 +946,61 @@ pub fn render(
     }
 }
 
-/// The book `render` draws as the hero on page `view`: the book to continue, on the
-/// first page alone, and not over a search's results or the hidden books, which have a
-/// heading in its place.
-fn hero_of(books: Books, view: View) ?*catalog.Entry {
-    if (view.index != 0) return null;
-    if (view.query.len > 0 or view.hidden) return null;
-    return books.hero;
+/// What `heading` says over `books`: what's shown, how many, and the way back.
+fn heading_text(heading: Heading, books: Books) HeadingText {
+    assert(books.hero == null); // A heading takes the hero's place
+    return switch (heading) {
+        .search => |query| search: {
+            assert(query.len > 0);
+            assert(query.len <= search.query_bytes_max); // A search's words, typed
+            break :search .{
+                .kicker = "Search results",
+                .headline = query,
+                .quoted = true,
+                .count = books.count,
+                .button = "Clear search",
+            };
+        },
+        .hidden => .{
+            .kicker = "Hidden from this library",
+            .headline = "Hidden books",
+            .quoted = false,
+            .count = books.count,
+            .button = "Show all books",
+        },
+    };
 }
 
-/// Makes the hero's cover of page `view`, if it has one, ready in `pool` for `render`,
-/// so drawing the page makes nothing of its own: true when that took making it, the
-/// work a caller paces, as `covers.Pool.prepare_hero` says.
-pub fn prepare_hero_cover(pool: *covers.Pool, fonts: Fonts, books: Books, view: View) bool {
+/// Makes the hero's cover of `books`, if this page draws one, ready in `pool` for
+/// `render`, so drawing the page makes nothing of its own: true when that took making
+/// it, the work a caller paces, as `covers.Pool.prepare_hero` says.
+pub fn prepare_hero_cover(pool: *covers.Pool, fonts: Fonts, books: Books) bool {
     assert(books.shown.len <= books.count);
-    const h = hero_of(books, view) orelse return false;
-    assert(view.index == 0);
+    const h = books.hero orelse return false;
+    assert(h.is_local()); // The book to continue
     return pool.prepare_hero(fonts, .of(h));
 }
 
 /// What a page was drawn from: everything `render` reads, so a page drawn from one is
 /// the same, pixel for pixel, as one drawn now from one the same (`same`). The books
-/// and the view by their contents, each cover by the making the pool keeps of it, and
-/// the status as drawn. The fonts are left out: they're made once, as noface starts.
+/// and the view by their contents, each cover by the making the pool keeps of it. The
+/// status strip isn't in it: `render` leaves it to be drawn as the page is shown, so
+/// the clock moving on draws no page again. The fonts are left out: they're made once,
+/// as noface starts.
 pub const Drawn = struct {
     books_and_view: u64,
-    quick: quick_model.Quick,
 
     pub fn same(a: *const Drawn, b: *const Drawn) bool {
-        assert(a.quick.clock_len <= a.quick.clock.len);
-        assert(b.quick.clock_len <= b.quick.clock.len);
-        return a.books_and_view == b.books_and_view and a.quick.same(&b.quick);
+        return a.books_and_view == b.books_and_view;
     }
 };
 
 /// What `render` would draw from, given the same arguments, at this moment: called
 /// just after it drew, it says what that drawing was drawn from.
-pub fn drawn_as(
-    pool: *const covers.Pool,
-    books: Books,
-    view: View,
-    quick: *const quick_model.Quick,
-) Drawn {
+pub fn drawn_as(pool: *const covers.Pool, books: Books, view: View) Drawn {
     assert(books.shown.len <= books.count);
     assert(books.shown.len <= page_books_max);
+    if (!view.draws_hero()) assert(books.hero == null);
     // Each of the books' fields is added below: one more must be added too
     comptime assert(@typeInfo(Books).@"struct".field_names.len == 4);
     var h = digest.Hasher.init(0);
@@ -981,7 +1016,7 @@ pub fn drawn_as(
         digest.add(&h, e.*);
         digest.add(&h, pool.grid_held(.of(e)));
     }
-    return .{ .books_and_view = h.final(), .quick = quick.* };
+    return .{ .books_and_view = h.final() };
 }
 
 /// Where tests tap: the middle of the `slot`th cover on a page, of a filter's tab, of the
@@ -1165,60 +1200,84 @@ test "a page is drawn from everything it shows: a change to any of it is another
         .cover = .saved,
     }};
     const books: Books = .{ .shown = &entries, .hero = null, .count = entries.len };
-    const minute = std.time.s_per_min;
-    const view: View = .{ .index = 1, .filter = .all, .now = .{ .unix = minute, .utc_offset = 0 } };
-    var quick: quick_model.Quick = .{};
-    const drawn = drawn_as(&pool, books, view, &quick);
-    try std.testing.expect(drawn.same(&drawn_as(&pool, books, view, &quick)));
-    // A minute on: the clock, and anything said of how long ago, may read differently
+    const day = std.time.s_per_day;
+    const today: Day = .of(day, 0);
+    const view: View = .{ .index = 1, .filter = .all, .today = today };
+    const drawn = drawn_as(&pool, books, view);
+    try std.testing.expect(drawn.same(&drawn_as(&pool, books, view)));
+    // Later the same day: nothing a page says moves on; the next day, "last read" may
     var later = view;
-    later.now.unix += minute;
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, later, &quick)));
-    // The status
-    const time = "12:01";
-    @memcpy(quick.clock[0..time.len], time);
-    quick.clock_len = time.len;
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view, &quick)));
-    quick = .{};
+    later.today = .of(day + day / 2, 0);
+    try std.testing.expect(drawn.same(&drawn_as(&pool, books, later)));
+    later.today = .of(2 * day, 0);
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, later)));
     // A notice, and another filter
     var noticed = view;
     noticed.notice = "Said once";
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, noticed, &quick)));
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, noticed)));
     var filtered = view;
     filtered.filter = .unread;
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, filtered, &quick)));
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, filtered)));
     // A book read on, or hidden
     entries[0].percent += 1;
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view, &quick)));
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view)));
     entries[0].percent -= 1;
     entries[0].hidden = true;
-    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view, &quick)));
+    try std.testing.expect(!drawn.same(&drawn_as(&pool, books, view)));
     entries[0].hidden = false;
-    try std.testing.expect(drawn.same(&drawn_as(&pool, books, view, &quick)));
+    try std.testing.expect(drawn.same(&drawn_as(&pool, books, view)));
     // Its cover made since it was drawn without (set in type: its picture won't decode)
     _ = try pool.grid_cover(fonts, .of(&entries[0]));
-    const covered = drawn_as(&pool, books, view, &quick);
+    const covered = drawn_as(&pool, books, view);
     try std.testing.expect(!drawn.same(&covered));
-    // A book to continue that wasn't there
-    var with_hero = books;
-    with_hero.hero = &entries[0];
-    try std.testing.expect(!covered.same(&drawn_as(&pool, with_hero, view, &quick)));
-    // Its hero cover made ready as a step of its own, on the first page alone and not
-    // over a search's results: what the page is then drawn from, nothing left to make
-    const source: covers.Source = .of(&entries[0]);
+    // The first page, and a book to continue on it that wasn't there
     var first = view;
     first.index = 0;
+    var with_hero = books;
+    with_hero.hero = &entries[0];
+    const unready = drawn_as(&pool, with_hero, first);
+    try std.testing.expect(!drawn_as(&pool, books, first).same(&unready));
+    // Its hero cover made ready as a step of its own: what the page is then drawn
+    // from, nothing left to make
+    const source: covers.Source = .of(&entries[0]);
+    try std.testing.expect(!prepare_hero_cover(&pool, fonts, books));
+    try std.testing.expect(pool.hero_held(source) == .not_kept);
+    try std.testing.expect(prepare_hero_cover(&pool, fonts, with_hero));
+    try std.testing.expect(pool.hero_held(source) == .kept);
+    const ready = drawn_as(&pool, with_hero, first);
+    try std.testing.expect(!unready.same(&ready));
+    try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero));
+    _ = try pool.hero_cover(fonts, source); // As drawing it reads it: the same making
+    try std.testing.expect(ready.same(&drawn_as(&pool, with_hero, first)));
+}
+
+test "only the first page without a heading draws the hero" {
+    const today: Day = .of(std.time.s_per_day, 0);
+    const first: View = .{ .index = 0, .filter = .all, .today = today };
+    try std.testing.expect(first.draws_hero());
+    try std.testing.expectEqual(@as(?Heading, null), first.heading());
+    var later = first;
+    later.index = 1;
+    try std.testing.expect(!later.draws_hero());
     var searched = first;
     searched.query = "words";
-    try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero, view));
-    try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero, searched));
-    try std.testing.expect(pool.hero_held(source) == .not_kept);
-    const unready = drawn_as(&pool, with_hero, first, &quick);
-    try std.testing.expect(prepare_hero_cover(&pool, fonts, with_hero, first));
-    try std.testing.expect(pool.hero_held(source) == .kept);
-    const ready = drawn_as(&pool, with_hero, first, &quick);
-    try std.testing.expect(!unready.same(&ready));
-    try std.testing.expect(!prepare_hero_cover(&pool, fonts, with_hero, first));
-    _ = try pool.hero_cover(fonts, source); // As drawing it reads it: the same making
-    try std.testing.expect(ready.same(&drawn_as(&pool, with_hero, first, &quick)));
+    try std.testing.expect(!searched.draws_hero());
+    try std.testing.expectEqualStrings("words", searched.heading().?.search);
+    var hidden = first;
+    hidden.hidden = true;
+    try std.testing.expect(!hidden.draws_hero());
+    try std.testing.expect(hidden.heading().? == .hidden);
+}
+
+test "a day starts at local midnight, east of UTC and west" {
+    const day = std.time.s_per_day;
+    const hour = std.time.s_per_hour;
+    const noon = 20 * day + 12 * hour;
+    try std.testing.expectEqual(@as(u64, 20 * day), Day.of(noon, 0).start_unix);
+    // An hour east, midnight is an hour earlier by UTC; at 23:30 UTC the next day began
+    try std.testing.expectEqual(@as(u64, 20 * day - hour), Day.of(noon, hour).start_unix);
+    const late = 20 * day + 23 * hour + hour / 2;
+    try std.testing.expectEqual(@as(u64, 21 * day - hour), Day.of(late, hour).start_unix);
+    // An hour west: midnight an hour later by UTC
+    try std.testing.expectEqual(@as(u64, 20 * day + hour), Day.of(noon, -hour).start_unix);
 }

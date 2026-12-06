@@ -108,9 +108,10 @@ const app_rest: u32 = 16 << 20;
 /// The app's region on the Paperwhite, measured there: no model's is smaller.
 const app_floor: u32 = 64 << 20;
 /// The library's own screens, its pages as drawn (the one shown and those either side),
-/// and the books of a page drawn ahead, read apart from the page shown
+/// and the books read back of the page shown and of a page drawn ahead
 /// (screens/library.zig).
-const library_screen: u32 = library_screens.pages_kept * screen_bytes + @sizeOf(books.PageBooks);
+const library_screen: u32 = library_screens.pages_kept * screen_bytes +
+    library_screens.pages_read * @sizeOf(books.PageBooks);
 
 /// A page holds at least this many bytes of a book's text, at the largest type: the
 /// pages region is sized for a book region full of text cut that finely.

@@ -49,15 +49,31 @@ const cloud: World.Device = .{ .catalog = .{ .books = &.{.{
     .guid = "g",
 }} } };
 
-/// A device whose catalog lists a book coming down beside one in the cloud and two being
-/// read, the later the hero: in the grid a badge at each cover's foot, the percent read,
-/// the cloud and Downloading, each beside an author long enough to cross its cover.
+/// A device whose catalog lists a book coming down beside one in the cloud, two being
+/// read, the later the hero, and one finished: in the grid a badge at each cover's foot,
+/// the percent read, the cloud and Downloading, each beside an author long enough to
+/// cross its cover, and at the finished one's head its series and its tick, over a
+/// title long enough to fill its lines. By title, a series' book by its series', the
+/// finished one comes before the one coming, and the cloud's after it, so a grid three
+/// columns wide shows badges at a head and at a foot on its first row (the cloud is
+/// seen in `hidden-books`).
 const coming: World.Device = .{
     .catalog = .{
         .books = &.{
             .{
+                .path = "/mnt/us/documents/Kept Book -- Some Author -- Beacon Saga #2.kfx",
+                .title = "Beacon Almanac of the Lighthouse Keeper's Long Quiet Watch",
+                .author = long_author,
+                .percent = 100,
+                .last = 0,
+                .finished = true,
+                .key = "KEYKEPT",
+                .kind = "PDOC",
+                .guid = "k",
+            },
+            .{
                 .path = "",
-                .title = "Away Book",
+                .title = "Yonder Book",
                 .author = long_author,
                 .percent = 0,
                 .last = 0,
@@ -144,7 +160,7 @@ pub const all = [_]Scenario{
                 };
                 const r = try play_on(shown, &.{
                     wait(2_000),
-                    // The grid's third: after the book read, then by title, the cloud's
+                    // The grid's third: after the book read, then by title, the one coming
                     tap_in(library_ui.book_rect(2, 0)),
                     wait(2_000),
                 });

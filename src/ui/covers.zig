@@ -29,10 +29,23 @@ pub const bytes: u64 = grid_slots * grid_cover_bytes + hero_slots * hero_cover_b
 const grid_cover_bytes: u32 = style.cover.width * style.cover.height;
 const hero_cover_bytes: u32 = style.cover.hero_width * style.cover.hero_height;
 
-// A cover set in type, for a book with no picture: its title from the top down, a short
-// rule under it, and the author along the bottom, over the foot the library's badges take.
-const type_title_top = style.space.wider; // From the cover's top to the title's first baseline
+// A cover set in type, for a book with no picture: its title from under the head the
+// library's badges take down, a short rule under it, and the author along the bottom,
+// over the foot they take.
+/// The band at the cover's head the library draws its badges in, the title kept under
+/// it, so a badge is never drawn over the title (ui/library.zig `cover_head`).
+const type_head = library.cover_head;
+const type_title_gap = style.space.hair; // Between the head and the title's highest letters
+/// How high the title's letters reach over their baseline, at most: the size of the
+/// cover font it's set in (setup.zig), which a font is scaled to (gfx/font.zig
+/// `Font.init`).
+const type_title_reach = style.text.sample;
+/// From the cover's top to the title's first baseline.
+const type_title_top = type_head + type_title_gap + type_title_reach;
 const type_title_step = style.line_step(style.text.sample); // The cover type's lines
+/// From the title's last baseline to the rule's top: past its lowest letters, which
+/// reach under it far less than a line's step, so a long title keeps its lines.
+const type_rule_drop = style.space.medium;
 const type_rule_height = style.space.hair;
 const type_rule_width = style.space.wide;
 const type_inset = style.space.medium; // The title and author in from the cover's sides
@@ -54,12 +67,15 @@ comptime {
     // counted in the library's region (setup.zig), which checks it all fits
     assert(grid_slots > pages_ready * library.page_books_max);
     assert(hero_slots >= 1);
-    // On a cover set in type, the title's last line, its rule and the author never
-    // meet, on the grid's covers and the hero's
+    // On a cover set in type, the head's badges, the title's lines, its rule and the
+    // author never meet, a long title's four lines kept, on the grid's covers and the
+    // hero's
     for ([_]u32{ style.cover.height, style.cover.hero_height }) |h| {
         const lines = type_title_lines(h);
-        assert(lines >= 3);
-        const rule_bottom = type_title_top + lines * type_title_step + type_rule_height;
+        assert(lines >= 4);
+        assert(type_title_top > type_title_step); // A line's place over the first
+        const last_baseline = type_title_top + (lines - 1) * type_title_step;
+        const rule_bottom = last_baseline + type_rule_drop + type_rule_height;
         assert(rule_bottom + type_rule_gap <= h - type_author_top);
     }
     for ([_]u32{ style.cover.width, style.cover.hero_width }) |w| assert(w > 2 * type_inset);
@@ -281,7 +297,11 @@ fn set_in_type(fonts: Fonts, page: Page, source: Source) !void {
     const top = type_title_top;
     const used = try draw.wrapped(fonts.cover, page, left, top, step, source.title, avail, lines);
     assert(used <= lines);
-    const rule_y = type_title_top + used * type_title_step;
+    // The rule under the last line's baseline, its lowest letters over it; a step over
+    // the first, the line before it, for a title of none
+    assert(fonts.cover.descent < type_rule_drop);
+    const last_baseline = type_title_top + used * type_title_step - type_title_step;
+    const rule_y = last_baseline + type_rule_drop;
     page.fill_rect(type_inset, rule_y, type_rule_width, type_rule_height, style.black);
     // Its lowest letters just over the foot: its highest, then, under `type_author_top`
     const descent = fonts.caption.descent;
@@ -294,9 +314,9 @@ fn set_in_type(fonts: Fonts, page: Page, source: Source) !void {
 /// The most lines a cover `h` tall set in type has room for its title in, above its
 /// rule and the author.
 fn type_title_lines(h: u32) u32 {
-    const below = type_rule_height + type_rule_gap + type_author_top;
+    const below = type_rule_drop + type_rule_height + type_rule_gap + type_author_top;
     assert(h > type_title_top + below);
-    const lines = (h - type_title_top - below) / type_title_step;
+    const lines = (h - type_title_top - below) / type_title_step + 1;
     assert(lines > 0);
     return lines;
 }

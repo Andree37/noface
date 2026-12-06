@@ -670,11 +670,22 @@ pub fn sort_arrows(page: Page, cx: f32, cy: f32) void {
 const badge_radius = 22;
 const badge_ring = stroke.fine;
 
-/// The tick badge on a finished book's cover, or a theme in use.
+/// The tick badge on a theme in use, at its own size.
 pub fn check(page: Page, cx: f32, cy: f32) void {
+    check_tall(page, cx, cy, check_height * unit);
+}
+
+/// The tick's height with its ring, in units.
+const check_height: f32 = 2 * (badge_radius + badge_ring);
+
+/// The tick badge, `height` pixels tall with its ring, its middle at (`cx`, `cy`): on a
+/// finished book's cover, the height of the pill beside it (ui/library.zig), whose head
+/// it shares.
+pub fn check_tall(page: Page, cx: f32, cy: f32, height: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
-    const p = Pen{ .page = page, .cx = cx, .cy = cy };
+    assert(height > 0);
+    const p = Pen{ .page = page, .cx = cx, .cy = cy, .scale = height / check_height };
     p.disc(0, 0, badge_radius + badge_ring, style.white);
     p.disc(0, 0, badge_radius, style.black);
     // The tick, white: two strokes that meet, each traced with small discs

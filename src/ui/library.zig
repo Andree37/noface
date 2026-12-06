@@ -32,14 +32,13 @@ const cell_step = style.cover.width + gutter;
 /// A cover, its bar and its title under it, and a gap before the next row.
 const row_height = style.cover.height + style.space.wide + cell_title_below;
 const cell_title_below = style.space.roomy; // From the bar under a cover to its title's baseline
-/// A grid cell's parts: the bar's gap under its cover and its drop and thickness, the
-/// title's line step, and the tick's middle in from the cover's corner.
+/// A grid cell's parts: the bar's gap under its cover and its drop and thickness, and
+/// the title's line step.
 const cell = struct {
     const bar_gap = style.space.tiny;
     const bar_drop = style.stroke;
     const bar_thick = style.space.tiny;
     const title_step = style.space.roomy;
-    const tick_inset = style.space.roomy;
 };
 pub const status_height = style.status_height;
 
@@ -473,11 +472,32 @@ const badge = struct {
 /// the cloud), each as tall as a pill, over the band's inset: a cover set in
 /// type keeps its author above it (ui/covers.zig), so none is ever drawn over it.
 pub const cover_foot = badge.inset + 2 * badge.radius;
+/// The band at a cover's head its badges are drawn in (the series, the tick), each as
+/// tall as a pill, under the band's inset: a cover set in type starts its title under
+/// it (ui/covers.zig), so none is ever drawn over it.
+pub const cover_head = badge.inset + 2 * badge.radius;
 
 comptime {
-    // A band at the cover's foot, under its middle, with room for a cloud and a pill
-    assert(2 * cover_foot < style.cover.height);
+    // Bands at the cover's head and foot, apart, each with room for a pill at one
+    // corner and a cloud or a tick at the other
+    assert(cover_head + cover_foot < style.cover.height);
     assert(4 * (badge.inset + badge.radius) < style.cover.width);
+}
+
+/// The middle of the head of the cover whose top is at `y`: the row its badges there
+/// are centred on, a pill's radius under its inset.
+fn head_middle(y: u32) f32 {
+    assert(y >= plain_grid_top);
+    return @floatFromInt(y + badge.inset + badge.radius);
+}
+
+/// The tick on the cover at (`x`, `y`), for a book finished: in its head, at its right
+/// corner, as tall as the pills.
+fn tick_badge(page: Page, x: u32, y: u32) void {
+    assert(x >= margin);
+    assert(y >= plain_grid_top);
+    const middle: f32 = @floatFromInt(x + style.cover.width - badge.inset - badge.radius);
+    icons.check_tall(page, middle, head_middle(y), 2 * badge.radius);
 }
 
 /// `s` in a small white pill, its middle at `cy`, in from the cover's left at `x`.
@@ -492,7 +512,8 @@ fn draw_badge(font: *Font, page: Page, x: u32, cy: f32, s: []const u8) !void {
     try font.draw(page, left + badge.label_pad, font.centred_on(@intFromFloat(cy)), s);
 }
 
-/// "#2" in a small white pill over a cover's top left corner, for a book in a series.
+/// "#2" in a small white pill in the head of the cover at (`x`, `y`), at its left
+/// corner, for a book in a series.
 fn series_badge(font: *Font, page: Page, x: u32, y: u32, index: f32) !void {
     assert(x >= margin);
     assert(y >= plain_grid_top);
@@ -504,8 +525,7 @@ fn series_badge(font: *Font, page: Page, x: u32, y: u32, index: f32) !void {
     } else {
         s = std.fmt.bufPrint(&label, "#{d:.1}", .{index}) catch return;
     }
-    const cy: f32 = @as(f32, @floatFromInt(y)) + badge.inset + badge.radius;
-    try draw_badge(font, page, x, cy, s);
+    try draw_badge(font, page, x, head_middle(y), s);
 }
 
 /// A rounded outline around a control, so it reads as something to press.
@@ -709,10 +729,7 @@ fn draw_cell(
         progress_bar(page, x, bar_y + cell.bar_drop, style.cover.width, e.percent, cell.bar_thick);
         try percent_badge(fonts.caption, page, x, y + style.cover.height, e.percent);
     }
-    if (e.is_read()) {
-        const tick = cell.tick_inset;
-        icons.check(page, @floatFromInt(x + style.cover.width - tick), @floatFromInt(y + tick));
-    }
+    if (e.is_read()) tick_badge(page, x, y);
     if (e.series) |s| try series_badge(fonts.caption, page, x, y, s.index);
     const step = cell.title_step;
     _ = try draw.wrapped(fonts.caption, page, left, title_y, step, e.title, title_width, 1);

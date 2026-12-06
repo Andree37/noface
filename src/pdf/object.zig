@@ -32,7 +32,16 @@ pub const Object = union(enum) {
         return switch (o) {
             .integer => |i| @floatFromInt(i),
             .real => |r| r,
-            else => null,
+            .null, .boolean, .name, .string, .array, .dict, .ref => null,
+        };
+    }
+
+    /// The integer it is, as a `T`, when it lies within `bounds`; null for anything else:
+    /// how a file's integer is read wherever it meets arithmetic (lexer.bounded).
+    pub fn int_in(o: Object, comptime T: type, bounds: lexer.Bounds) ?T {
+        return switch (o) {
+            .integer => |i| lexer.bounded(T, i, bounds),
+            .null, .boolean, .real, .name, .string, .array, .dict, .ref => null,
         };
     }
 
@@ -40,7 +49,7 @@ pub const Object = union(enum) {
     pub fn as_name(o: Object) ?[]const u8 {
         return switch (o) {
             .name => |n| n,
-            else => null,
+            .null, .boolean, .integer, .real, .string, .array, .dict, .ref => null,
         };
     }
 };
@@ -50,9 +59,9 @@ pub const Entry = struct { key: []const u8, value: Object };
 pub const Dict = struct {
     entries: []const Entry = &.{},
 
-    /// The value under `key`, the first if the file gives it twice.
+    /// The value under `key`, the first if the file gives it twice. The empty name (`/`)
+    /// is a key as any other (7.3.5), whether the file's or one a content stream names.
     pub fn get(d: Dict, key: []const u8) ?Object {
-        assert(key.len > 0);
         for (d.entries) |e| {
             if (std.mem.eql(u8, e.key, key)) return e.value;
         }
@@ -160,13 +169,14 @@ fn simple(alloc: std.mem.Allocator, l: *Lexer, token: lexer.Token, context: Cont
 
 /// `num gen R` after the number `num` just read: the lexer moved past it when it is one,
 /// left where it was when not.
-fn reference(l: *Lexer, num: i64) ?Object {
+fn reference(l: *Lexer, integer: i64) ?Object {
     assert(l.at <= l.data.len);
-    if (num < 0 or num > std.math.maxInt(u32)) return null;
+    const num = lexer.bounded(u32, integer, .{ .min = 0, .max = std.math.maxInt(u32) }) orelse
+        return null;
     const saved = l.*;
     if (ref_after(l)) |gen| {
         assert(l.at > saved.at); // Past the generation and the R
-        return .{ .ref = .{ .num = @intCast(num), .gen = gen } };
+        return .{ .ref = .{ .num = num, .gen = gen } };
     }
     l.* = saved;
     return null;
@@ -178,13 +188,13 @@ fn ref_after(l: *Lexer) ?u16 {
     const gen = (l.next() catch return null) orelse return null;
     const r = (l.next() catch return null) orelse return null;
     assert(l.at > start);
-    if (gen != .integer) return null;
     if (r != .keyword) return null;
     if (!std.mem.eql(u8, r.keyword, "R")) return null;
-    if (gen.integer < 0 or gen.integer > std.math.maxInt(u16)) return null;
-    assert(gen.integer >= 0);
-    return @intCast(gen.integer);
+    return gen.int_in(u16, generation_bounds);
 }
+
+/// A generation number's (7.3.10): 0 to 65535.
+pub const generation_bounds: lexer.Bounds = .{ .min = 0, .max = std.math.maxInt(u16) };
 
 fn keyword(k: []const u8) ?Object {
     assert(k.len > 0);
@@ -308,6 +318,9 @@ test "nested arrays and dictionaries, references and strings come out as values"
     try std.testing.expect(d.get("Z").? == .null);
     try std.testing.expect(d.get("B").?.boolean);
     try std.testing.expect(d.get("Nothing") == null);
+    // The empty name is a key as any other: once looking it up tripped an assertion
+    const empty = (try parse_text(alloc, "<< / 7 /A 1 >>")).dict;
+    try std.testing.expectEqual(@as(i64, 7), empty.get("").?.integer);
 }
 
 test "a name's escape is two hex digits: a sign or an underscore is no digit" {

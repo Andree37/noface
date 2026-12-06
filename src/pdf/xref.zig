@@ -16,6 +16,8 @@ pub const Error = object.Error || filters.Error;
 
 /// The most objects a document may number: past any real file, a bound on the table.
 pub const objects_max = 1 << 23;
+/// An object's number: below the most.
+const number_bounds: lexer.Bounds = .{ .min = 0, .max = objects_max - 1 };
 /// The most updates followed back through `/Prev`: a loop of them ends here.
 const sections_max = 256;
 /// `startxref` is near the end: within this many bytes of it.
@@ -81,15 +83,32 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window)
 /// file's order. A free entry (null) is kept as one too, hiding what it replaced.
 const Builder = struct {
     keep: enum { first, last },
+    /// The most entries taken: one for each byte of the file at most, as each object
+    /// takes a byte of it at least, its own or its share of a compressed stream's. So a
+    /// small stream declaring millions of rows is refused, not given memory for each.
+    given_max: u32,
     given: std.ArrayList(Given) = .empty,
 
     const Given = struct { num: u32, entry: ?Entry };
 
+    fn of(keep: @FieldType(Builder, "keep"), data: []const u8) Builder {
+        assert(data.len <= lexer.file_size_max);
+        const given_max: u32 = @intCast(@min(objects_max, data.len));
+        return .{ .keep = keep, .given_max = given_max };
+    }
+
+    /// Object `num`'s entry, given; `Malformed` for a number no object can have, an
+    /// object stream no object can be, or past the most a file of its bytes holds.
     fn put(b: *Builder, alloc: std.mem.Allocator, num: u32, entry: ?Entry) Error!void {
-        assert(b.given.items.len <= objects_max);
+        assert(b.given.items.len <= b.given_max);
         if (num >= objects_max) return error.Malformed;
-        if (b.given.items.len == objects_max) return error.Malformed; // More than any file
+        if (entry) |e| switch (e) {
+            .at => {},
+            .in_stream => |s| if (s.stream >= objects_max) return error.Malformed,
+        };
+        if (b.given.items.len == b.given_max) return error.Malformed;
         try b.given.append(alloc, .{ .num = num, .entry = entry });
+        assert(b.given.items.len <= b.given_max);
     }
 
     /// The table of the objects in use, with `trailer`.
@@ -126,7 +145,7 @@ const Builder = struct {
 /// The sections from `startxref` back through each `/Prev`.
 fn read_sections(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window) Error!Table {
     var at: u32 = try start(data);
-    var b: Builder = .{ .keep = .first };
+    var b: Builder = .of(.first, data);
     var trailer: ?Dict = null;
     var seen: [sections_max]u32 = undefined;
     for (0..sections_max) |n| {
@@ -157,17 +176,15 @@ fn start(data: []const u8) Error!u32 {
         return error.Malformed;
     var l = Lexer.init(data, @intCast(tail_start + found + "startxref".len));
     const token = try l.next() orelse return error.Malformed;
-    if (token != .integer) return error.Malformed;
-    if (token.integer < 0 or token.integer >= data.len) return error.Malformed;
     assert(l.at <= data.len);
-    return @intCast(token.integer);
+    return token.int_in(u32, offset_bounds) orelse error.Malformed;
 }
 
+/// An offset in a file: a byte of it, as far as one can be.
+const offset_bounds: lexer.Bounds = .{ .min = 0, .max = lexer.file_size_max };
+
 fn offset(o: Object) ?u32 {
-    if (o != .integer) return null;
-    if (o.integer < 0 or o.integer > lexer.file_size_max) return null;
-    assert(o.integer >= 0);
-    return @intCast(o.integer);
+    return o.int_in(u32, offset_bounds);
 }
 
 /// One section at `at`, its entries put in `b`: its trailer dictionary, a stream's own.
@@ -205,13 +222,14 @@ fn read_table(alloc: std.mem.Allocator, l: *Lexer, b: *Builder) Error!void {
             l.* = saved; // `trailer`, read by the caller
             return;
         }
-        const count = try l.next() orelse return error.Malformed;
-        if (count != .integer) return error.Malformed;
-        if (first.integer < 0 or count.integer < 0) return error.Malformed;
-        if (first.integer + count.integer > objects_max) return error.Malformed;
-        for (0..@intCast(count.integer)) |i| {
-            const num: u32 = @intCast(first.integer + @as(i64, @intCast(i)));
-            assert(num < objects_max); // As first + count was checked
+        const count_token = try l.next() orelse return error.Malformed;
+        const number = first.int_in(u32, number_bounds) orelse return error.Malformed;
+        // The count held to the numbers left after the first, so the last is one too
+        const count_bounds: lexer.Bounds = .{ .min = 0, .max = objects_max - number };
+        const count = count_token.int_in(u32, count_bounds) orelse return error.Malformed;
+        for (0..count) |i| {
+            const num: u32 = number + @as(u32, @intCast(i));
+            assert(num < objects_max); // As the count was held to those left
             try b.put(alloc, num, try table_line(l));
         }
     }
@@ -221,16 +239,17 @@ fn read_table(alloc: std.mem.Allocator, l: *Lexer, b: *Builder) Error!void {
 /// One table line: an offset, a generation, `n` in use or `f` free (null).
 fn table_line(l: *Lexer) Error!?Entry {
     assert(l.at <= l.data.len);
+    const start_at = l.at;
     const at_token = try l.next() orelse return error.Malformed;
     const gen = try l.next() orelse return error.Malformed;
     const kind = try l.next() orelse return error.Malformed;
-    if (at_token != .integer or gen != .integer or kind != .keyword) return error.Malformed;
+    assert(l.at > start_at); // Past three tokens
+    const o = at_token.int_in(u32, offset_bounds) orelse return error.Malformed;
+    const g = gen.int_in(u16, object.generation_bounds) orelse return error.Malformed;
+    if (kind != .keyword) return error.Malformed;
     if (std.mem.eql(u8, kind.keyword, "f")) return null;
     if (!std.mem.eql(u8, kind.keyword, "n")) return error.Malformed;
-    const o = offset(.{ .integer = at_token.integer }) orelse return error.Malformed;
-    if (gen.integer < 0 or gen.integer > std.math.maxInt(u16)) return error.Malformed;
-    assert(o <= lexer.file_size_max);
-    return .{ .at = .{ .offset = o, .gen = @intCast(gen.integer) } };
+    return .{ .at = .{ .offset = o, .gen = g } };
 }
 
 /// A cross-reference stream (7.5.8): `n g obj << /Type /XRef /W [..] ... >> stream`,
@@ -250,7 +269,7 @@ fn read_stream_section(
     const w = try widths(s.dict);
     const row = w[0] + w[1] + w[2];
     if (row == 0) return error.Malformed;
-    assert(row <= 24); // Three fields of 8 bytes at most
+    assert(row <= field_bytes_max * w.len);
     var subsections = Subsections.of(s.dict) orelse return error.Malformed;
     var i: u32 = 0;
     for (0..objects_max) |_| {
@@ -277,34 +296,38 @@ fn unpack(alloc: std.mem.Allocator, s: Stream, window: *filters.Window) Error![]
     return out;
 }
 
+/// The widest field of a stream's rows, in bytes: a 64-bit number.
+const field_bytes_max = @sizeOf(u64);
+
 /// `/W`'s three field widths, in bytes.
 fn widths(d: Dict) Error![3]u32 {
     const w = (d.get("W") orelse return error.Malformed);
     if (w != .array or w.array.len != 3) return error.Malformed;
-    assert(w.array.len == 3);
     var out: [3]u32 = undefined;
     for (w.array, &out) |v, *o| {
-        if (v != .integer or v.integer < 0 or v.integer > 8) return error.Malformed;
-        o.* = @intCast(v.integer);
+        o.* = v.int_in(u32, .{ .min = 0, .max = field_bytes_max }) orelse return error.Malformed;
     }
-    assert(out[0] <= 8);
+    assert(out[0] <= field_bytes_max);
+    assert(out[1] + out[2] <= 2 * field_bytes_max);
     return out;
 }
 
 /// A row's entry: its first field the kind (1 when the width is 0), then two numbers:
-/// an offset and a generation, or an object stream and an index. Null for a free one.
+/// an offset and a generation, or an object stream and an index. Null for a free one,
+/// or for one whose numbers no object can have.
 fn stream_row(fields: []const u8, w: [3]u32) ?Entry {
     assert(fields.len == w[0] + w[1] + w[2]);
     const kind = if (w[0] == 0) 1 else big_endian(fields[0..w[0]]);
     const second = big_endian(fields[w[0]..][0..w[1]]);
     const third = big_endian(fields[w[0] + w[1] ..][0..w[2]]);
-    assert(w[0] <= 8);
+    assert(w[0] <= field_bytes_max);
     return switch (kind) {
         1 => if (second <= lexer.file_size_max and third <= std.math.maxInt(u16))
             .{ .at = .{ .offset = @intCast(second), .gen = @intCast(third) } }
         else
             null,
-        2 => if (second <= objects_max and third <= objects_max)
+        // Its object stream's number checked as the table takes it (`Builder.put`)
+        2 => if (second <= std.math.maxInt(u32) and third <= std.math.maxInt(u32))
             .{ .in_stream = .{ .stream = @intCast(second), .index = @intCast(third) } }
         else
             null,
@@ -313,7 +336,7 @@ fn stream_row(fields: []const u8, w: [3]u32) ?Entry {
 }
 
 fn big_endian(bytes: []const u8) u64 {
-    assert(bytes.len <= 8);
+    assert(bytes.len <= field_bytes_max);
     var v: u64 = 0;
     for (bytes) |b| v = (v << 8) | b;
     return v;
@@ -326,16 +349,16 @@ const Subsections = struct {
     left: u64 = 0,
     num: u64 = 0,
 
+    // Assertions: it reads the file's own dictionary, whatever its entries hold.
     fn of(d: Dict) ?Subsections {
         assert(d.entries.len > 0); // An xref stream's dictionary has /Type at least
         if (d.get("Index")) |index| {
             if (index != .array or index.array.len % 2 != 0) return null;
-            assert(index.array.len % 2 == 0);
             return .{ .pairs = index.array };
         }
         const size = d.get("Size") orelse return null;
-        if (size != .integer or size.integer < 0 or size.integer > objects_max) return null;
-        return .{ .pairs = &.{}, .left = @intCast(size.integer) };
+        const count = size.int_in(u32, .{ .min = 0, .max = objects_max }) orelse return null;
+        return .{ .pairs = &.{}, .left = count };
     }
 
     fn next(s: *Subsections) ?u32 {
@@ -352,10 +375,8 @@ const Subsections = struct {
             const first = s.pairs[s.pair * 2];
             const count = s.pairs[s.pair * 2 + 1];
             s.pair += 1;
-            if (first != .integer or count != .integer) return null;
-            if (first.integer < 0 or count.integer < 0) return null;
-            s.num = @intCast(first.integer);
-            s.left = @intCast(count.integer);
+            s.num = first.int_in(u32, number_bounds) orelse return null;
+            s.left = count.int_in(u32, .{ .min = 0, .max = objects_max }) orelse return null;
         }
         return null;
     }
@@ -419,9 +440,11 @@ fn stream_after(data: []const u8, l: *Lexer, dict: Dict, num: u32, gen: u16) ?St
 /// follows there, else at the next `endstream`, its end of line dropped.
 fn stream_end(data: []const u8, begin: u32, length: ?Object) ?u32 {
     assert(begin <= data.len);
+    // Its length held to the bytes after its start, which a sum with it can't pass
+    const left: u32 = @intCast(data.len - begin);
     if (length) |len| {
-        if (len == .integer and len.integer >= 0 and begin + len.integer <= data.len) {
-            const end: u32 = @intCast(begin + len.integer);
+        if (len.int_in(u32, .{ .min = 0, .max = left })) |count| {
+            const end = begin + count;
             var l = Lexer.init(data, end);
             l.skip_space();
             if (std.mem.startsWith(u8, data[l.at..], "endstream")) return end;
@@ -459,21 +482,27 @@ fn recover(alloc: std.mem.Allocator, data: []const u8) Error!Table {
 }
 
 /// Every `num gen obj` head in the file, the last of each number kept as the newest, as
-/// a table with no trailer; `root` set to the last catalog's.
+/// a table with no trailer; `root` set to the last catalog's. Each head's object is
+/// looked into no further than the next ` obj` found, so no byte is read for two heads
+/// and the scan is as long as the file, however its objects are left open.
 fn scan(alloc: std.mem.Allocator, data: []const u8, root: *?Object) Error!Table {
     assert(data.len <= lexer.file_size_max);
-    var b: Builder = .{ .keep = .last }; // Scanned in file order: a later one is newer
-    var at: u32 = 0;
+    var b: Builder = .of(.last, data); // Scanned in file order: a later one is newer
+    var next = std.mem.indexOf(u8, data, " obj");
     for (0..data.len) |_| {
-        const found = std.mem.indexOfPos(u8, data, at, " obj") orelse break;
-        at = @intCast(found + 4);
+        const found = next orelse break;
+        const after: u32 = @intCast(found + " obj".len);
+        next = std.mem.indexOfPos(u8, data, after, " obj");
         const begin = line_start(data, @intCast(found));
         var l = Lexer.init(data, begin);
         const ref = head(&l) orelse continue;
         try b.put(alloc, ref.num, .{ .at = .{ .offset = begin, .gen = ref.gen } });
-        if (starts_catalog(&l)) root.* = .{ .ref = ref };
+        assert(l.at == after); // Just past its `obj`
+        const object_end = next orelse data.len;
+        var object_tokens = Lexer.init(data[0..object_end], l.at);
+        if (starts_catalog(&object_tokens)) root.* = .{ .ref = ref };
     }
-    assert(at <= data.len);
+    assert(next == null);
     return b.finish(alloc, .{});
 }
 
@@ -519,11 +548,11 @@ fn head(l: *Lexer) ?object.Ref {
     const num = (l.next() catch return null) orelse return null;
     const gen = (l.next() catch return null) orelse return null;
     if (!keyword_next(l, "obj")) return null;
-    if (num != .integer or gen != .integer) return null;
-    if (num.integer < 0 or num.integer >= objects_max) return null;
-    if (gen.integer < 0 or gen.integer > std.math.maxInt(u16)) return null;
     assert(l.at > start_at);
-    return .{ .num = @intCast(num.integer), .gen = @intCast(gen.integer) };
+    return .{
+        .num = num.int_in(u32, number_bounds) orelse return null,
+        .gen = gen.int_in(u16, object.generation_bounds) orelse return null,
+    };
 }
 
 /// Whether the object after its head in `l` is a dictionary saying `/Type /Catalog`,

@@ -22,7 +22,32 @@ pub const Token = union(enum) {
     dict_open,
     dict_close,
     keyword: []const u8, // true, false, null, R, obj, stream, xref and the like
+
+    /// The integer it is, as a `T`, when it lies within `bounds`; null for anything else.
+    pub fn int_in(t: Token, comptime T: type, bounds: Bounds) ?T {
+        return switch (t) {
+            .integer => |i| bounded(T, i, bounds),
+            .real, .name, .literal, .hex, .keyword => null,
+            .array_open, .array_close, .dict_open, .dict_close => null,
+        };
+    }
 };
+
+/// The least and the most a file's integer is taken as where it's read.
+pub const Bounds = struct { min: i64, max: i64 };
+
+/// `value`, an integer the file gives, as a `T` when it lies within `bounds`; null when
+/// it doesn't. The one way a file's integer is read for arithmetic: any 64-bit value
+/// can be written, so each is held to what its reader can add or multiply first, and
+/// no sum or product made with it can overflow (Token.int_in, object.Object.int_in).
+pub fn bounded(comptime T: type, value: i64, bounds: Bounds) ?T {
+    assert(bounds.min <= bounds.max);
+    assert(bounds.min >= std.math.minInt(T));
+    assert(bounds.max <= std.math.maxInt(T));
+    if (value < bounds.min) return null;
+    if (value > bounds.max) return null;
+    return @intCast(value);
+}
 
 pub const Lexer = struct {
     data: []const u8,

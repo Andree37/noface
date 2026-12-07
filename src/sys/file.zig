@@ -283,15 +283,6 @@ pub const Writer = struct {
         assert(w.used <= w.buffer.len);
     }
 
-    pub fn write_int(w: *Writer, comptime T: type, value: T) void {
-        comptime assert(@typeInfo(T) == .int);
-        var bytes: [@sizeOf(T)]u8 = undefined;
-        std.mem.writeInt(T, &bytes, value, .little);
-        const size_before = w.size;
-        w.write(&bytes);
-        assert(w.size == size_before + @sizeOf(T));
-    }
-
     fn flush(w: *Writer) void {
         assert(w.used <= w.buffer.len);
         if (w.used > 0 and !write_all(w.fd.?, w.buffer[0..w.used])) w.broken = true;

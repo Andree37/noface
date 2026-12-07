@@ -154,7 +154,11 @@ test "a file written through a small buffer reads back through another" {
     var write_buffer: [7]u8 = undefined;
     var out: file.Beside = undefined;
     try out.create(path, &write_buffer);
-    for (0..1000) |i| out.writer.write_int(u32, @intCast(i));
+    for (0..1000) |i| {
+        var bytes: [4]u8 = undefined;
+        std.mem.writeInt(u32, &bytes, @intCast(i), .little);
+        out.writer.write(&bytes);
+    }
     const large: [20]u8 = @splat(0xaa);
     out.writer.write(&large); // Larger than the buffer
     try std.testing.expectEqual(@as(u64, 4020), try out.finish());

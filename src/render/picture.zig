@@ -26,6 +26,7 @@ const color = @import("color.zig");
 const painter_mod = @import("painter.zig");
 const xref = @import("../pdf/xref.zig");
 const raster = @import("raster.zig");
+const page_work = @import("page_work.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
@@ -37,7 +38,7 @@ const Error = pdf_document.Error;
 /// The most bytes a picture's samples may take unpacked: half of a page's memory, the
 /// rest left for its content, fonts and the grays made of them. A page-sized scan at
 /// the highest resolution one uses, a bit a sample, takes a small part of it.
-const unpacked_bytes_max: u32 = raster.page_work_bytes / 2;
+const unpacked_bytes_max: u32 = page_work.page_work_bytes / 2;
 /// The most samples a picture may have across or down: as many as its bytes hold at a
 /// bit a sample.
 const side_max: u32 = unpacked_bytes_max * 8;
@@ -45,19 +46,19 @@ const side_max: u32 = unpacked_bytes_max * 8;
 /// byte each. A picture of more samples is sampled down as it's unpacked, every
 /// second, third or so sample of every second, third or so row: no page shows more
 /// than a few screens' grays of one picture.
-const grays_max: u32 = raster.page_work_bytes / 4;
+const grays_max: u32 = page_work.page_work_bytes / 4;
 
 comptime {
-    assert(unpacked_bytes_max + grays_max <= raster.page_work_bytes);
+    assert(unpacked_bytes_max + grays_max <= page_work.page_work_bytes);
     // An inline picture's bytes joined from the parts of a page's content they run
     // across are held to its operator's room: no more than a picture unpacks to
     assert(pdf_content.operands_bytes_max <= unpacked_bytes_max);
     // A screen's worth of grays at least, so a picture filling it is never sampled down
-    assert(grays_max >= raster.device_pixels_most);
+    assert(grays_max >= page_work.device_pixels_most);
     // Making each gray, and reading each unpacked byte, is work a page's budget pays:
     // the most of either fits it
-    assert(grays_max * gray_work <= raster.page_work_max);
-    assert(unpacked_bytes_max <= raster.page_work_max);
+    assert(grays_max * gray_work <= page_work.page_work_max);
+    assert(unpacked_bytes_max <= page_work.page_work_max);
 }
 
 /// The work making a gray of a picture's samples takes: twice a pixel's blending, as a
@@ -766,7 +767,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
         for (&drawn, [2]?painter_mod.Mask{ null, mask }) |*buffer, clip_mask| {
             @memset(buffer, 0x80);
             const page: Page = .{ .buf = buffer, .width = size, .height = size, .stride = size };
-            var budget: raster.Budget = .{};
+            var budget: raster.Budget = .{ .left = page_work.page_work_max };
             var painter = try test_painter(page, alloc, &budget);
             const clip: painter_mod.Clip = .{
                 .x0 = 2,
@@ -805,7 +806,7 @@ test "byte samples of gray, an index and RGB read through tables as the general 
             .samples = .{ .colour = .{ .space = space, .bits = 8 } },
             .inverted = false,
         };
-        var budget: raster.Budget = .{};
+        var budget: raster.Budget = .{ .left = page_work.page_work_max };
         var painter = try test_painter(page, alloc, &budget);
         const fast = (try samples(&painter, info, bytes)).?;
         const general = try alloc.alloc(u8, width * height);
@@ -833,7 +834,7 @@ test "a picture of more samples than a page's grays is sampled down, never faili
     };
     var page_pixels: [1]u8 = undefined;
     const page: Page = .{ .buf = &page_pixels, .width = 1, .height = 1, .stride = 1 };
-    var budget: raster.Budget = .{};
+    var budget: raster.Budget = .{ .left = page_work.page_work_max };
     var painter = try test_painter(page, alloc, &budget);
     const gray = (try samples(&painter, info, bytes)).?;
     try std.testing.expect(gray.pixels.len <= grays_max);

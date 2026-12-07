@@ -15,20 +15,20 @@ const decoder_memory = @import("../gfx/decoder_memory.zig");
 const memory = @import("../base/memory.zig");
 const fit = @import("fit.zig");
 const render = @import("page.zig");
-const raster = @import("raster.zig");
+const page_work = @import("page_work.zig");
 const painter = @import("painter.zig");
 const text_draw = @import("text_draw.zig");
 const letters = @import("letters.zig");
 const png = @import("../gfx/png.zig");
 
 /// The most memory drawing a PDF's cover takes (`first_page`), which the library's
-/// scratch it's drawn in holds (setup.zig): a page's own work (raster.zig
+/// scratch it's drawn in holds (setup.zig): a page's own work (page_work.zig
 /// `page_work_bytes`: its content, the fonts it reads, its pictures), the rooms its
 /// shapes and paths are made in (painter.zig `Rooms`), the fonts it keeps, and the
 /// document's own. Short of it, a cover with a page-sized picture is short of memory.
 pub const first_page_bytes: u32 = std.mem.alignForward(
     u32,
-    raster.page_work_bytes + rooms_bytes + fonts_bytes + document_bytes,
+    page_work.page_work_bytes + rooms_bytes + fonts_bytes + document_bytes,
     memory.unit_bytes, // A region's size: whole units
 );
 /// The rooms a cover's page is drawn with, made once for it (`render.Raster`).
@@ -46,7 +46,7 @@ const document_bytes: u32 = 4 << 20;
 comptime {
     // A page's work is most of it: what a cover needs past an open book's page is
     // made once, whatever's drawn
-    assert(rooms_bytes + fonts_bytes + document_bytes < raster.page_work_bytes);
+    assert(rooms_bytes + fonts_bytes + document_bytes < page_work.page_work_bytes);
     // A table of a hundred thousand objects, its numbers and entries, fits beside the
     // rest of the document's own
     assert(100_000 * (@sizeOf(u32) + @sizeOf(xref.Entry)) < document_bytes / 2);

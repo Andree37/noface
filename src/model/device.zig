@@ -107,7 +107,7 @@ pub fn bytes_free_max(model: Model) u64 {
 }
 
 /// The longest a model may take to draw one page of a PDF: past it the rest of the
-/// page is passed over (render/raster.zig `page_work_max`), so a page made to be slow
+/// page is passed over (render/page_work.zig `page_work_max`), so a page made to be slow
 /// shows what it drew by then instead of holding the reader.
 pub fn page_draw_ms_max(model: Model) u32 {
     const ms: u32 = switch (model) {

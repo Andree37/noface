@@ -610,7 +610,7 @@ pub const Session = struct {
     /// the input between ticks. A page isn't cut into smaller steps, as its drawing
     /// can't be left and taken up again (a PDF's content is walked once, start to end);
     /// a PDF page's is bounded instead by the renderer's bound on a page's work
-    /// (render/raster.zig), past which the rest of it is passed over.
+    /// (render/page_work.zig), past which the rest of it is passed over.
     fn draw_near(s: *Session) bool {
         const index = s.current;
         assert(index < s.paging.pages.len);

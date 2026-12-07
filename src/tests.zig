@@ -45,6 +45,7 @@ test {
     _ = @import("render/path.zig");
     _ = @import("render/picture.zig");
     _ = @import("render/raster.zig");
+    _ = @import("render/page_work.zig");
     _ = @import("screens/password.zig");
     _ = @import("gfx/png_write.zig");
     _ = @import("render/fit.zig");

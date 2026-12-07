@@ -17,6 +17,8 @@ const text_draw = @import("text_draw.zig");
 const letters = @import("letters.zig");
 const Page = @import("../gfx/page.zig").Page;
 const raster = @import("raster.zig");
+const page_work = @import("page_work.zig");
+const page_work_max = page_work.page_work_max;
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const picture = @import("picture.zig");
@@ -92,11 +94,11 @@ pub fn draw(
     collector: ?*walk.Collector,
 ) Error!void {
     assert(page_index < doc.pages.len);
-    // What the page's drawing may do in its time (raster.zig): past it, passed over
-    var budget: raster.Budget = .{};
+    // What the page's drawing may do in its time (page_work.zig): past it, passed over
+    var budget: raster.Budget = .{ .left = page_work_max };
     const lent: Lent = .{ .fonts = fonts, .shape_raster = shape_raster, .budget = &budget };
     try draw_lent(Whole, doc, work, page_index, target, device, lent, collector);
-    assert(budget.left <= raster.page_work_max);
+    assert(budget.left <= page_work_max);
 }
 
 /// `draw`, for a page shown to read: every picture appears, as itself or, where the
@@ -113,10 +115,10 @@ pub fn draw_shown(
     collector: ?*walk.Collector,
 ) Error!void {
     assert(page_index < doc.pages.len);
-    var budget: raster.Budget = .{};
+    var budget: raster.Budget = .{ .left = page_work_max };
     const lent: Lent = .{ .fonts = fonts, .shape_raster = shape_raster, .budget = &budget };
     try draw_lent(Shown, doc, work, page_index, target, device, lent, collector);
-    assert(budget.left <= raster.page_work_max);
+    assert(budget.left <= page_work_max);
 }
 
 /// What drawing a page borrows from whoever draws it: the fonts, the raster and its
@@ -924,7 +926,7 @@ fn case_draw(
     lent: Lent,
 ) !CaseDrawn {
     assert(index < doc.pages.len);
-    assert(lent.budget.left <= raster.page_work_max);
+    assert(lent.budget.left <= page_work_max);
     const pixels = try alloc.alloc(u8, case_width * case_height);
     const target: Page = .{
         .buf = pixels,
@@ -951,13 +953,13 @@ const CaseTools = struct {
         return .{
             .fonts = try Fonts.init(alloc, null),
             .shape_raster = try Raster.init(alloc, case_width, raster_rows),
-            .budget = .{},
+            .budget = .{ .left = page_work_max },
         };
     }
 
     /// Lent to a page, with `budget_left` to spend.
     fn lent(tools: *CaseTools, budget_left: u64) Lent {
-        assert(budget_left <= raster.page_work_max);
+        assert(budget_left <= page_work_max);
         tools.budget = .{ .left = budget_left };
         assert(tools.shape_raster.raster.holds(case_width));
         return .{
@@ -978,13 +980,13 @@ test "a page whose budget runs out keeps no letter it didn't draw, for pages aft
     const pdf = try case_pdf(alloc, &.{ case_text, case_text }, null);
     var doc = try Document.open(alloc, pdf, "");
     var fresh = try CaseTools.init(alloc);
-    const alone = try case_draw(Whole, alloc, &doc, alloc, 1, fresh.lent(raster.page_work_max));
+    const alone = try case_draw(Whole, alloc, &doc, alloc, 1, fresh.lent(page_work_max));
     try std.testing.expect(ink(alone.pixels) > 0);
     // Once, a letter past the budget was kept undrawn: blank on every page after
     var tools = try CaseTools.init(alloc);
     const spent = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(0));
     try std.testing.expectEqual(@as(u32, 0), ink(spent.pixels));
-    const after = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    const after = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(page_work_max));
     try std.testing.expectEqualSlices(u8, alone.pixels, after.pixels);
 }
 
@@ -996,7 +998,7 @@ test "a clip of more edges than a shape holds clips as its shape filled draws" {
     // shape holds, the clip took the page to nothing, and the fill was passed over
     var path: std.ArrayList(u8) = .empty;
     try path.appendSlice(alloc, "0 0 m ");
-    const curves = raster.shape_edges_max / 64 + 100;
+    const curves = page_work.shape_edges_max / 64 + 100;
     for (0..curves) |index| {
         const x: u32 = if (index % 2 == 0) case_width else 0;
         try path.print(alloc, "{d} 0 {d} {d} {d} {d} c ", .{
@@ -1008,8 +1010,8 @@ test "a clip of more edges than a shape holds clips as its shape filled draws" {
     const pdf = try case_pdf(alloc, &.{ clipped, filled }, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const by_clip = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
-    const by_fill = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    const by_clip = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(page_work_max));
+    const by_fill = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(page_work_max));
     try std.testing.expect(ink(by_fill.pixels) > 0);
     try std.testing.expectEqualSlices(u8, by_fill.pixels, by_clip.pixels);
 }
@@ -1040,7 +1042,7 @@ test "subpaths of no length stroke a dot with round caps alone, a move alone not
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
     for (cases, 0..) |case, index| {
-        const lent = tools.lent(raster.page_work_max);
+        const lent = tools.lent(page_work_max);
         const drawn_case = try case_draw(Whole, alloc, &doc, alloc, @intCast(index), lent);
         try std.testing.expectEqual(case.inked, ink(drawn_case.pixels) > 0);
     }
@@ -1051,7 +1053,7 @@ test "subpaths of no length stroke a dot with round caps alone, a move alone not
         &doc,
         alloc,
         cases.len - 2,
-        tools.lent(raster.page_work_max),
+        tools.lent(page_work_max),
     );
     try std.testing.expectEqual(@as(u8, 255), pixel_at_case(line.pixels, 30, 60));
     try std.testing.expectEqual(@as(u8, 0), pixel_at_case(line.pixels, 80, 60));
@@ -1066,7 +1068,7 @@ test "a dash of no length with square caps faces the way its path runs" {
     const pdf = try case_pdf(alloc, &.{"2 J 20 w [0 40] 0 d 20 10 m 120 110 l S"}, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const dots = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const dots = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(page_work_max));
     // The first dot at (20, 10), y up: its centre inked, the corner a square lying
     // square to the page would have, 9 units each way, not; its diamond's tip, past
     // where that square's side would be, is
@@ -1086,8 +1088,8 @@ test "a dash turning a corner turns it, joined, never cutting across" {
     const pdf = try case_pdf(alloc, &.{ dashed, solid }, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const by_dash = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
-    const by_line = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    const by_dash = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(page_work_max));
+    const by_line = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(page_work_max));
     try std.testing.expectEqual(@as(u8, 255), pixel_at_case(by_dash.pixels, 100, 60));
     try std.testing.expectEqualSlices(u8, by_line.pixels, by_dash.pixels);
 }
@@ -1107,7 +1109,7 @@ test "a stroke of more edges than a shape holds is drawn whole, as one line at a
     // most edges a shape holds together, apart from each other
     const dots_per_row = case_width * 2 / 3;
     const disc_edges = 14; // Of a disc's 16, those not lying flat, at least
-    comptime assert(case_height * dots_per_row * 2 * disc_edges > raster.shape_edges_max);
+    comptime assert(case_height * dots_per_row * 2 * disc_edges > page_work.shape_edges_max);
     for (0..case_height) |y| {
         try one.print(alloc, "0 {d} m 200 {d} l ", .{ y, y });
         try each.print(alloc, "0 {d} m 200 {d} l S ", .{ y, y });
@@ -1116,8 +1118,8 @@ test "a stroke of more edges than a shape holds is drawn whole, as one line at a
     const pdf = try case_pdf(alloc, &.{ one.items, each.items }, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const together = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
-    const apart = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    const together = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(page_work_max));
+    const apart = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(page_work_max));
     try std.testing.expect(ink(apart.pixels) > 0);
     try std.testing.expectEqual(ink(apart.pixels), ink(together.pixels));
 }
@@ -1145,10 +1147,10 @@ test "clips in thousands of saves take the memory of one, their masks let go at 
         &doc,
         fixed.allocator(),
         0,
-        tools.lent(raster.page_work_max),
+        tools.lent(page_work_max),
     );
     fixed.reset();
-    const lent = tools.lent(raster.page_work_max);
+    const lent = tools.lent(page_work_max);
     const repeated = try case_draw(Whole, alloc, &doc, fixed.allocator(), 1, lent);
     try std.testing.expect(repeated.failed == null);
     try std.testing.expect(ink(once.pixels) < case_width * case_height); // Half, clipped
@@ -1178,11 +1180,11 @@ test "a picture of more samples than a page's memory holds is sampled down, the 
         &doc,
         alloc,
         0,
-        tools.lent(raster.page_work_max),
+        tools.lent(page_work_max),
     );
-    const buffer = try alloc.alloc(u8, raster.page_work_bytes);
+    const buffer = try alloc.alloc(u8, page_work.page_work_bytes);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
-    const lent = tools.lent(raster.page_work_max);
+    const lent = tools.lent(page_work_max);
     const with_picture = try case_draw(Whole, alloc, &doc, fixed.allocator(), 1, lent);
     try std.testing.expect(with_picture.failed == null);
     // The text right of the picture as it is alone
@@ -1238,12 +1240,12 @@ test "a picture the page's memory can't hold is a gray box where it's shown, the
         &doc,
         alloc,
         0,
-        tools.lent(raster.page_work_max),
+        tools.lent(page_work_max),
     );
     try std.testing.expect(ink(text_alone.pixels) > 0);
     const memory = try alloc.alloc(u8, 4 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(memory);
-    const lent = tools.lent(raster.page_work_max);
+    const lent = tools.lent(page_work_max);
     const boxed = try case_draw(Shown, alloc, &doc, fixed.allocator(), 1, lent);
     try std.testing.expect(boxed.failed == null);
     // The text right of the picture as it is alone
@@ -1271,7 +1273,7 @@ test "a picture the page's memory can't hold is a gray box where it's shown, the
         &doc,
         fixed.allocator(),
         1,
-        tools.lent(raster.page_work_max),
+        tools.lent(page_work_max),
     );
     try std.testing.expectEqual(@as(?Error, error.OutOfMemory), whole.failed);
 }
@@ -1338,7 +1340,7 @@ test "a damaged glyph of more points than a letter's shape holds is read once, d
         &doc,
         alloc,
         0,
-        tools.lent(raster.page_work_max),
+        tools.lent(page_work_max),
     );
     const took = now_ms() - started;
     try std.testing.expectEqual(@as(u32, 0), ink(drawn_case.pixels));
@@ -1397,7 +1399,7 @@ const Drawn = struct { pixels: []u8, failed: ?Error, left: u64 };
 const Sheet = struct { width: u32, height: u32, pixels_per_unit: u32 = 1 };
 
 /// The one page of `pdf`, its size `sheet`, drawn as `sheet` says in as much memory as a
-/// page is given (`raster.page_work_bytes`), with the page's whole budget.
+/// page is given (`page_work.page_work_bytes`), with the page's whole budget.
 fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet) !Drawn {
     assert(sheet.pixels_per_unit > 0);
     var doc = try Document.open(alloc, pdf, "");
@@ -1406,18 +1408,18 @@ fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet)
     const height = sheet.height * sheet.pixels_per_unit;
     const pixels = try alloc.alloc(u8, width * height);
     const target: Page = .{ .buf = pixels, .width = width, .height = height, .stride = width };
-    const memory = try alloc.alloc(u8, raster.page_work_bytes);
+    const memory = try alloc.alloc(u8, page_work.page_work_bytes);
     var fixed = std.heap.FixedBufferAllocator.init(memory);
     var fonts = try Fonts.init(alloc, null);
     var shape_raster = try Raster.init(alloc, width, raster_rows);
-    var budget: raster.Budget = .{};
+    var budget: raster.Budget = .{ .left = page_work_max };
     const lent: Lent = .{ .fonts = &fonts, .shape_raster = &shape_raster, .budget = &budget };
     const scale: f32 = @floatFromInt(sheet.pixels_per_unit);
     const device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(height) };
     draw_lent(Whole, &doc, fixed.allocator(), 0, target, device, lent, null) catch |err| {
         return .{ .pixels = pixels, .failed = err, .left = budget.left };
     };
-    assert(budget.left <= raster.page_work_max);
+    assert(budget.left <= page_work_max);
     return .{ .pixels = pixels, .failed = null, .left = budget.left };
 }
 
@@ -1584,7 +1586,7 @@ test "text in a clipping mode clips what's drawn after its text object to its gl
     var tools = try CaseTools.init(alloc);
     var inked: [cases.len]u32 = undefined;
     for (&inked, 0..) |*count, index| {
-        const lent = tools.lent(raster.page_work_max);
+        const lent = tools.lent(page_work_max);
         const drawn_case = try case_draw(Whole, alloc, &doc, alloc, @intCast(index), lent);
         try std.testing.expect(drawn_case.failed == null);
         count.* = ink(drawn_case.pixels);

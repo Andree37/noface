@@ -11,6 +11,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("../gfx/page.zig").Page;
 const raster = @import("raster.zig");
+const page_work = @import("page_work.zig");
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const letters = @import("letters.zig");
@@ -305,15 +306,15 @@ pub const Masks = struct {
 };
 
 /// The room a page's shapes and paths are made in, sized against a page's memory
-/// (`raster.page_work_bytes`) though apart from it: a shape's edges (raster.zig
+/// (`page_work.page_work_bytes`) though apart from it: a shape's edges (raster.zig
 /// `shape_edges_bytes`, a sixteenth of it), the path a page builds (three sixteenths)
 /// and the path a glyph is traced into (a sixteenth). Made once at its full size by
 /// whoever draws pages, with the raster (page.zig `Raster`), and lent to each page:
 /// never grown, never more, however large what's drawn, as a path past its room is
 /// drawn as nothing and a shape past its room in windows. A page's own memory is left
 /// whole for its content, fonts and pictures.
-const path_bytes = raster.page_work_bytes / 16 * 3;
-const glyph_path_bytes = raster.page_work_bytes / 16;
+const path_bytes = page_work.page_work_bytes / 16 * 3;
+const glyph_path_bytes = page_work.page_work_bytes / 16;
 
 /// The page's path: as many points as its room holds with a contour for every two, as
 /// a path of lines drawn apart (`m` `l` over and over, a table's rules, a map's
@@ -341,9 +342,9 @@ const glyph_path_room: path_mod.Room = .{
 comptime {
     assert(path_room.bytes() <= path_bytes);
     assert(glyph_path_room.bytes() <= glyph_path_bytes);
-    assert(Rooms.bytes <= raster.page_work_bytes / 16 * 5); // Ten megabytes
+    assert(Rooms.bytes <= page_work.page_work_bytes / 16 * 5); // Ten megabytes
     // A path holds more than a shape: one of more edges is drawn in windows
-    assert(path_room.points > raster.shape_edges_max);
+    assert(path_room.points > page_work.shape_edges_max);
     // Thousands of points: a CJK glyph has hundreds at most
     assert(outline_points_max >= 1 << 11);
 }
@@ -359,13 +360,13 @@ pub const Rooms = struct {
     glyph_path: path_mod.Path,
 
     /// The memory it takes.
-    pub const bytes: u64 = @as(u64, raster.shape_edges_max) * @sizeOf(raster.Edge) +
+    pub const bytes: u64 = @as(u64, page_work.shape_edges_max) * @sizeOf(raster.Edge) +
         path_room.bytes() + glyph_path_room.bytes();
 
     /// Rooms made in `alloc`, which keeps them as long as pages are drawn with them:
     /// freed with it, or by `deinit`.
     pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!Rooms {
-        const edges = try alloc.alloc(raster.Edge, raster.shape_edges_max);
+        const edges = try alloc.alloc(raster.Edge, page_work.shape_edges_max);
         errdefer alloc.free(edges);
         var path: path_mod.Path = try .init(alloc, path_room);
         errdefer path.deinit(alloc);
@@ -377,7 +378,7 @@ pub const Rooms = struct {
 
     /// Lets go of the rooms, made in `alloc` by `init`.
     pub fn deinit(rooms: *Rooms, alloc: std.mem.Allocator) void {
-        assert(rooms.edges.len == raster.shape_edges_max);
+        assert(rooms.edges.len == page_work.shape_edges_max);
         alloc.free(rooms.edges);
         rooms.path.deinit(alloc);
         rooms.glyph_path.deinit(alloc);
@@ -514,7 +515,7 @@ pub const Painter = struct {
     ) bool {
         const shape = &painter.shape;
         // Its room holds the most a window does, as the windows are chosen for
-        assert(shape.edges.capacity == raster.shape_edges_max);
+        assert(shape.edges.capacity == page_work.shape_edges_max);
         shape.begin_count(&painter.counts);
         shaped(path, outline, shape);
         if (shape.over) |over| {
@@ -526,8 +527,9 @@ pub const Painter = struct {
         // Each window a row at least further down
         for (0..painter.page.height + 1) |_| {
             const band_rows = painter.raster.band_rows;
-            const window = raster.window_from(&painter.counts, top, band_rows) orelse return true;
-            if (window.edges <= raster.shape_edges_max) {
+            const window =
+                page_work.window_from(&painter.counts, top, band_rows) orelse return true;
+            if (window.edges <= page_work.shape_edges_max) {
                 shape.begin(window.rows, .each_edge);
                 shaped(path, outline, shape);
                 // As counted, held, so over only for the page's budget
@@ -549,16 +551,16 @@ pub const Painter = struct {
         painter: *Painter,
         path: *const path_mod.Path,
         outline: Outline,
-        window: raster.Window,
+        window: page_work.Window,
         rule: raster.Rule,
         area: raster.AreaWork,
         sink: anytype,
     ) bool {
-        assert(window.edges > raster.shape_edges_max);
+        assert(window.edges > page_work.shape_edges_max);
         assert(window.rows.bottom - window.rows.top <= painter.raster.band_rows);
         const shape = &painter.shape;
         // Counted in 32 bits, as no page counts more edges than its budget's pieces
-        const batches: u32 = @intCast(window.edges / raster.shape_edges_max + 1);
+        const batches: u32 = @intCast(window.edges / page_work.shape_edges_max + 1);
         painter.raster.batch_begin(window.rows);
         var skip: u64 = 0;
         for (0..batches) |_| {
@@ -753,7 +755,7 @@ fn shaped(path: *const path_mod.Path, outline: Outline, shape: *raster.Shape) vo
         .fill => path_mod.fill(path, shape),
         .stroke => |style| path_mod.stroke(path, style, shape),
     }
-    assert(shape.edges.items.len <= raster.shape_edges_max);
+    assert(shape.edges.items.len <= page_work.shape_edges_max);
 }
 
 /// Where something `size` long placed at `at` lies on a page `page_size` long, as
@@ -939,7 +941,7 @@ test "a clip's mask holds what its rectangle holds, however far a damaged path r
     rooms.* = try .init(work);
     for (damaged_clips) |points| {
         @memset(pixels, byte_full);
-        var budget: raster.Budget = .{};
+        var budget: raster.Budget = .{ .left = page_work.page_work_max };
         var painter: Painter = try .init(page, &shape_raster, rooms, work, &budget);
         painter.path.move_to(points[0]);
         for (points[1..]) |point| painter.path.line_to(point);

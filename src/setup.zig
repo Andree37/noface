@@ -38,7 +38,7 @@ const device = @import("model/device.zig");
 const style = @import("ui/style.zig");
 const settings_model = @import("model/settings.zig");
 const file = @import("sys/file.zig");
-const render_raster = @import("render/raster.zig");
+const page_work = @import("render/page_work.zig");
 const pdf_cover = @import("render/cover.zig");
 
 /// What each memory region reserves, taken once at startup (`memory.Region`). Pages
@@ -173,11 +173,11 @@ comptime {
     assert(4 * pages_most * @sizeOf(book_model.Pos) <= regions.pages);
     assert(regions.pages % memory.unit_bytes == 0);
     // A PDF's page is drawn in the pages region: it holds what drawing one may take
-    assert(render_raster.page_work_bytes <= regions.pages);
+    assert(page_work.page_work_bytes <= regions.pages);
     // A PDF's cover is drawn in the library's scratch: it holds a page's work, the
     // rooms and fonts made for the cover alone, and its document
     assert(pdf_cover.first_page_bytes <= regions.library_scratch);
-    assert(render_raster.page_work_bytes < regions.library_scratch);
+    assert(page_work.page_work_bytes < regions.library_scratch);
     // Free beside an open book: the library's scratch is never used with its regions,
     // so the larger of the two is what's in use
     assert(regions.library_scratch <= book_bytes);

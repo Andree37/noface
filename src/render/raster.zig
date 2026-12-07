@@ -14,13 +14,14 @@
 //! buffer of the whole page would: the pixels are the same. Most shapes (a letter, a
 //! line of a table, a word's underline) fit in one band.
 //!
-//! A page's drawing does at most `page_work_max` pieces of work (`Budget`), what its
-//! time on the device allows: each edge made, each cell an edge steps through as it's
-//! stepped, each pixel a shape's rows and columns reach. Past it, the rest of the page
-//! is passed over. One shape holds at most `shape_edges_max` edges in the rows it's
-//! made for: past it, its edges are counted row by row in one pass, and it's made
-//! again in windows of rows chosen from the counts, each holding no more (`RowCounts`),
-//! a row alone reached by more drawn in batches of edges. So a page of millions of
+//! A page's drawing does at most so many pieces of work (`Budget`, page_work.zig
+//! `page_work_max`), what its time on the device allows: each edge made, each cell an
+//! edge steps through as it's stepped, each pixel a shape's rows and columns reach.
+//! Past it, the rest of the page is passed over. One shape holds at most the edges its
+//! room does in the rows it's made for: past it, its edges are counted row by row in
+//! one pass, and it's made again in windows of rows chosen from the counts, each
+//! holding no more (`RowCounts`, page_work.zig `window_from`), a row alone reached by
+//! more drawn in batches of edges. So a page of millions of
 //! dashes, or of millions of shapes each as large as the page, is drawn in bounded
 //! time and memory, and a shape of millions of edges is drawn whole while its time
 //! lasts.
@@ -42,7 +43,6 @@
 //! instead, giving the very same numbers.
 const std = @import("std");
 const assert = std.debug.assert;
-const device = @import("../model/device.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 
 pub const Rule = enum { nonzero, even_odd };
@@ -73,16 +73,10 @@ const row_past: u32 = 2;
 /// 255th, so a product's own rounding can't carry it to a step.
 pub const coverage_least: f32 = 0.5 / @as(f32, std.math.maxInt(u8) + 1);
 
-/// The most work one page's drawing may do: how long a page may take on the device
-/// (`device.page_draw_ms_max`) at the work it does in a millisecond, measured on it
-/// (`device.draw_work_per_ms`). Each cell an edge steps through and each pixel a shape
-/// may cover is a piece (`Budget`): past it, the rest of the page is passed over.
-pub const page_work_max: u64 =
-    @as(u64, device.page_draw_ms_max(device.target)) * device.draw_work_per_ms(device.target);
 /// The work making an edge takes before any of its rows, as much as blending a dozen
 /// or so pixels, measured: so a pattern of millions of dashes, each a few edges, is
 /// work as much as it takes time. Its rows and columns are charged as it's stepped.
-const edge_work_made = 16;
+pub const edge_work_made = 16;
 /// The work looking at an edge that adds nothing: lying flat, outside the rows a shape
 /// is made for, held by a batch before, or counted. A piece, so a path of millions of
 /// edges past the page is work too, while a shape made again window by window pays
@@ -90,64 +84,27 @@ const edge_work_made = 16;
 const edge_work_passed = 1;
 /// The work stepping an edge down a row takes, three times a pixel's blending, measured.
 const row_work = 3;
-/// The memory one shape's edges take: a sixteenth of a page's work memory, sized
-/// against it though apart from it, made once beside the raster by whoever draws pages
-/// (painter.zig `Rooms`, which with its paths takes five sixteenths), so the page's
-/// own memory is left whole for its content, fonts and pictures. A shape of more is
-/// drawn in windows of rows.
-pub const shape_edges_bytes: u32 = page_work_bytes / 16;
-/// The memory one page's drawing is given (setup.zig's `pages` region, which checks it
-/// holds this): its content unpacked, its fonts and pictures. Its shapes' edges and
-/// paths are made apart from it (painter.zig `Rooms`).
-pub const page_work_bytes: u32 = 32 << 20;
-/// The most edges one shape holds in the rows it's made for: past it, it's made again
-/// in windows of rows each holding no more (`window_from`), so a map's coastline of a
-/// million edges is drawn whole, band by band, in bounded memory.
-pub const shape_edges_max: u32 = shape_edges_bytes / @sizeOf(Edge);
-
 comptime {
     assert(chunk_cells > 0);
     assert(std.math.isPowerOfTwo(chunk_cells)); // A chunk's place is a shift away
     assert(word_marks == 1 << @bitSizeOf(u6)); // A mark's place in its word is a u6
     assert(coverage_least * std.math.maxInt(u8) < 0.5);
-    // A page's work holds a few screens of the largest device's pixels at least, so a
-    // page with a background, a picture and its text over them is drawn whole
-    assert(page_work_max >= 4 * @as(u64, device_pixels_most));
-    // The largest shape a page holds is a fraction of what the page may do
-    assert(shape_edges_max <= page_work_max);
-    assert(@as(u64, shape_edges_max) * @sizeOf(Edge) <= shape_edges_bytes);
-    // A page's size, and where its edges reach, have room for a pixel's fraction
-    assert(device_pixels_most < coordinate_most);
 }
 
-/// The most pixels any device's screen has: what one page's drawing covers at most.
-pub const device_pixels_most: u32 = pixels: {
-    var largest: u32 = 0;
-    for (std.enums.values(device.Model)) |model| {
-        const screen = device.screen(model);
-        largest = @max(largest, screen.width_px * screen.height_px);
-    }
-    break :pixels largest;
-};
-
-/// What drawing one page may still do, in pieces of work (`page_work_max`): a piece is
-/// a cell an edge steps through, a pixel a shape's rows and columns reach, a step along
-/// a dash pattern, a sample of a picture. Once something asks more than is left, the
-/// page's time is spent: nothing more is drawn.
+/// What drawing one page may still do, in pieces of work (a page's starts at
+/// page_work.zig `page_work_max`): a piece is a cell an edge steps through, a pixel a
+/// shape's rows and columns reach, a step along a dash pattern, a sample of a picture.
+/// Once something asks more than is left, the page's time is spent: nothing more is
+/// drawn.
 pub const Budget = struct {
-    left: u64 = page_work_max,
+    left: u64,
 
     /// Whether `cost` more pieces fit, taken when they do; when they don't, none are
     /// left for anything after.
     pub fn spend(budget: *Budget, cost: u64) bool {
-        assert(budget.left <= page_work_max);
-        if (cost > budget.left) {
-            budget.left = 0;
-            return false;
-        }
-        budget.left -= cost;
-        assert(budget.left < page_work_max or cost == 0);
-        return true;
+        const fits = cost <= budget.left;
+        budget.left = if (fits) budget.left - cost else 0;
+        return fits;
     }
 };
 
@@ -213,7 +170,7 @@ pub const Over = enum {
     /// The page's budget ran out as it was made or drawn: it, and the page's shapes
     /// after it, are passed over.
     work_spent,
-    /// Its edges in the rows it's made for passed `shape_edges_max`: made again in
+    /// Its edges in the rows it's made for passed what its room holds: made again in
     /// windows of fewer rows (painter.zig), as each row's coverage is its edges' there
     /// alone, or in batches of edges for a row that alone holds more.
     edges_full,
@@ -236,7 +193,8 @@ pub const Making = union(enum) {
 /// takes is charged to the page's budget edge by edge, but a letter's, charged as a
 /// whole.
 pub const Shape = struct {
-    /// Its edges, in room made once at `shape_edges_max`: full, the shape is over.
+    /// Its edges, in room made once (a page's, page_work.zig `shape_edges_max`): full,
+    /// the shape is over.
     edges: std.ArrayList(Edge),
     /// The size drawn in: a page's, as its raster is set to.
     width: u32,
@@ -265,7 +223,7 @@ pub const Shape = struct {
         assert(width > 0);
         assert(height > 0);
         assert(room.len > 0);
-        assert(room.len <= shape_edges_max); // The most a page's room holds
+        assert(room.len <= std.math.maxInt(u32)); // Its edges are counted in 32 bits
         var shape: Shape = .{
             .edges = .initBuffer(room),
             .width = width,
@@ -349,7 +307,6 @@ pub const Shape = struct {
     fn work_left(shape: *const Shape) u64 {
         if (shape.charge == .as_whole) return std.math.maxInt(u64);
         const budget = shape.budget orelse return std.math.maxInt(u64);
-        assert(budget.left <= page_work_max);
         return budget.left;
     }
 
@@ -535,7 +492,7 @@ pub const Shape = struct {
 /// every f32 is a whole even number (`whole_from`), so no place on a page is finer, and
 /// two points within it differ by a finite number however an edge's slope multiplies
 /// it. A page is far smaller.
-const coordinate_most: f32 = whole_from;
+pub const coordinate_most: f32 = whole_from;
 
 fn within_most(point: Point) bool {
     return @abs(point.x) <= coordinate_most and @abs(point.y) <= coordinate_most;
@@ -559,8 +516,8 @@ fn on_square(start: [2]f64, end: [2]f64, along: f64) Point {
 
 /// How many of a shape's edges reach each row, counted in one pass when it holds more
 /// than a shape does (`Shape.begin_count`): from them the windows of rows each holding
-/// no more are chosen (`window_from`) before any is made, so each is made once. Its
-/// lists are made once for the page, a row each and one past them.
+/// no more are chosen (page_work.zig `window_from`) before any is made, so each is made
+/// once. Its lists are made once for the page, a row each and one past them.
 pub const RowCounts = struct {
     /// Counted, the edges whose first row each row is; summed (`sum`), those whose first
     /// row is above it.
@@ -595,8 +552,10 @@ pub const RowCounts = struct {
     fn add(counts: *RowCounts, first: u32, last: u32) void {
         assert(first < last);
         assert(last < counts.lasts.len);
-        // Fewer than the budget's pieces, each a piece of work to count
-        comptime assert(page_work_max <= std.math.maxInt(u32));
+        // Each count fits 32 bits: a page's budget, which pays a piece for each edge
+        // counted, is spent long before (page_work.zig)
+        assert(counts.firsts[first] < std.math.maxInt(u32));
+        assert(counts.lasts[last] < std.math.maxInt(u32));
         counts.firsts[first] += 1;
         counts.lasts[last] += 1;
     }
@@ -620,7 +579,7 @@ pub const RowCounts = struct {
 
     /// The edges reaching rows `rows`, once summed: those starting above their bottom,
     /// less those ended by their top.
-    fn held(counts: *const RowCounts, rows: Rows) u64 {
+    pub fn held(counts: *const RowCounts, rows: Rows) u64 {
         assert(rows.top < rows.bottom);
         assert(rows.bottom < counts.firsts.len);
         assert(counts.lasts[rows.top] <= counts.firsts[rows.bottom]);
@@ -628,41 +587,10 @@ pub const RowCounts = struct {
     }
 };
 
-/// Rows a shape is made for at once, from its counts, and the edges reaching them.
-pub const Window = struct { rows: Rows, edges: u64 };
-
-/// The window from row `top` down, `counts` summed: the most rows from the first any
-/// edge reaches whose edges a shape holds, or, when even that row is reached by more,
-/// the `band_rows` rows a raster's band holds from it, drawn in batches of edges, each
-/// edge made once for them all. Null past the last row an edge reaches.
-pub fn window_from(counts: *const RowCounts, top: u32, band_rows: u32) ?Window {
-    const height: u32 = @intCast(counts.firsts.len - 1);
-    assert(top <= height);
-    assert(band_rows > 0);
-    var first = top;
-    while (first < height) : (first += 1) {
-        if (counts.held(.{ .top = first, .bottom = first + 1 }) > 0) break;
-    } else return null;
-    const row: Rows = .{ .top = first, .bottom = first + 1 };
-    if (counts.held(row) > shape_edges_max) {
-        const band: Rows = .{ .top = first, .bottom = @min(height, first + band_rows) };
-        return .{ .rows = band, .edges = counts.held(band) };
-    }
-    var bottom = first + 1;
-    while (bottom < height) : (bottom += 1) {
-        const more: Rows = .{ .top = first, .bottom = bottom + 1 };
-        if (counts.held(more) > shape_edges_max) break;
-    }
-    const rows: Rows = .{ .top = first, .bottom = bottom };
-    const window: Window = .{ .rows = rows, .edges = counts.held(rows) };
-    assert(window.edges <= shape_edges_max);
-    return window;
-}
-
 /// The work making `count` edges takes, their rows and columns aside: a letter's, whose
 /// size bounds those (letters.zig), charged as a whole.
 pub fn edges_work(count: u64) u64 {
-    assert(count <= shape_edges_max);
+    assert(count <= std.math.maxInt(u32)); // A shape's room's: the product fits
     return count * edge_work_made;
 }
 
@@ -1161,6 +1089,8 @@ const TestSink = struct {
 
 /// The edges a test's shape holds.
 const test_edges_max = 1 << 10;
+/// The work a test's budget starts with: more than any test's shapes take.
+const test_work_max = 1 << 30;
 
 /// A test's shape, `width` by `height`, room for `test_edges_max` edges made in `alloc`:
 /// let go of with `shape.edges.deinit(alloc)`.
@@ -1469,12 +1399,12 @@ test "an edge's work is its making, then its rows and columns as it's stepped" {
     const alloc = std.testing.allocator;
     var raster = try Raster.init(alloc, 40, 30);
     defer raster.deinit(alloc);
-    var budget: Budget = .{};
+    var budget: Budget = .{ .left = test_work_max };
     var shape = try test_shape(alloc, 40, 30, &budget);
     defer shape.edges.deinit(alloc);
     // From above the page to below it, across past its right edge: made, a few pieces
     shape.line(.{ .x = 10, .y = -10 }, .{ .x = 90, .y = 50 });
-    try std.testing.expectEqual(@as(u64, edge_work_made), page_work_max - budget.left);
+    try std.testing.expectEqual(@as(u64, edge_work_made), test_work_max - budget.left);
     // Stepped, a piece for the column it starts in, its rows on the page, and the
     // columns it crosses there: from 23 and a third, where it enters the page's rows,
     // to the page's right edge
@@ -1511,45 +1441,6 @@ test "an edge's work is its making, then its rows and columns as it's stepped" {
     add_polygons(&shape, &.{&square});
     raster.draw(&shape, .nonzero, .stored, &sink);
     try std.testing.expect(again - budget.left - made - sides < blended / 4); // Far fewer
-}
-
-test "a shape past the edges it holds is counted, and windows chosen hold it" {
-    const alloc = std.testing.allocator;
-    var budget: Budget = .{};
-    const room = try alloc.alloc(Edge, shape_edges_max);
-    var shape: Shape = .init(room, 8, shape_edges_max, &budget);
-    defer shape.edges.deinit(alloc);
-    var counts: RowCounts = try .init(alloc, shape_edges_max);
-    defer counts.deinit(alloc);
-    // One edge more than a shape holds, each a row of its own but the first two
-    for (0..shape_edges_max + 1) |row| {
-        const y: f32 = @floatFromInt(row % shape_edges_max);
-        shape.line(.{ .x = 1, .y = y }, .{ .x = 1, .y = y + 1 });
-    }
-    try std.testing.expectEqual(@as(?Over, .edges_full), shape.over);
-    shape.begin_count(&counts);
-    for (0..shape_edges_max + 1) |row| {
-        const y: f32 = @floatFromInt(row % shape_edges_max);
-        shape.line(.{ .x = 1, .y = y }, .{ .x = 1, .y = y + 1 });
-    }
-    try std.testing.expectEqual(@as(?Over, null), shape.over);
-    counts.sum();
-    // All the rows but the last hold as many edges as a shape does; the last, one
-    const first = window_from(&counts, 0, 1).?;
-    try std.testing.expectEqual(Rows{ .top = 0, .bottom = shape_edges_max - 1 }, first.rows);
-    try std.testing.expectEqual(@as(u64, shape_edges_max), first.edges);
-    const second = window_from(&counts, first.rows.bottom, 1).?;
-    const last: Rows = .{ .top = shape_edges_max - 1, .bottom = shape_edges_max };
-    try std.testing.expectEqual(last, second.rows);
-    try std.testing.expect(window_from(&counts, second.rows.bottom, 1) == null);
-    // Each made, held
-    shape.begin(first.rows, .each_edge);
-    for (0..shape_edges_max + 1) |row| {
-        const y: f32 = @floatFromInt(row % shape_edges_max);
-        shape.line(.{ .x = 1, .y = y }, .{ .x = 1, .y = y + 1 });
-    }
-    try std.testing.expectEqual(@as(?Over, null), shape.over);
-    try std.testing.expectEqual(first.edges, shape.edges.items.len);
 }
 
 test "a row of more edges than a shape holds, drawn in batches, is drawn as in one" {

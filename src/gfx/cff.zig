@@ -9,6 +9,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Vertex = @import("outline.zig").Vertex;
+const rows = @import("rows.zig");
 const standard_strings = @import("cff_strings.zig").names;
 
 /// A stretch of the font: where a reader is in it. Reading past its end gives zeros.
@@ -601,7 +602,7 @@ fn run_operator(font: *const Font, glyph: u32, context: *Context, machine: *Mach
             // Hintmask and cntrmask: an implicit vstem first, then the mask's bytes
             if (machine.in_header) machine.mask_bits += machine.sp / 2;
             machine.in_header = false;
-            machine.charstring.skip((machine.mask_bits + 7) / 8);
+            machine.charstring.skip(@intCast(rows.divide_up(machine.mask_bits, 8)));
             return .clear;
         },
         0x01, 0x03, 0x12, 0x17 => {

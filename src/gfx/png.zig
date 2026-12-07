@@ -451,7 +451,7 @@ fn row_size(ihdr: *const Ihdr, width: u32) u32 {
     assert(width <= ihdr.width);
     assert(ihdr.depth <= 16);
     const bits = @as(u64, ihdr.channels) * width * ihdr.depth;
-    return @intCast((bits + 7) >> 3);
+    return @intCast(scaler.divide_up(bits, 8));
 }
 
 /// The size of the picture data once inflated: each pass's rows, with their filter bytes.
@@ -475,12 +475,12 @@ fn pass_size(ihdr: *const Ihdr, pass: u8) scaler.Size {
     if (!ihdr.interlaced) return .{ .width = ihdr.width, .height = ihdr.height };
     const x_start = pass_x_start[pass];
     const y_start = pass_y_start[pass];
-    const width = if (ihdr.width > x_start)
-        (ihdr.width - x_start + pass_x_step[pass] - 1) / pass_x_step[pass]
+    const width: u32 = if (ihdr.width > x_start)
+        @intCast(scaler.divide_up(ihdr.width - x_start, pass_x_step[pass]))
     else
         0;
-    const height = if (ihdr.height > y_start)
-        (ihdr.height - y_start + pass_y_step[pass] - 1) / pass_y_step[pass]
+    const height: u32 = if (ihdr.height > y_start)
+        @intCast(scaler.divide_up(ihdr.height - y_start, pass_y_step[pass]))
     else
         0;
     assert(width <= ihdr.width);

@@ -10,7 +10,7 @@
 //! Usage: pdf_bench <file.pdf> [pages]
 //! Built by `zig build pdf-bench`: zig-out/bin/pdf_bench_host for this computer and
 //! zig-out/bin/pdf_bench for the device. Reads the book; writes only its saved file,
-//! `saved_path` in the folder it's run in, and removes it after.
+//! `saved_name` in the folder it's run in, and removes it after.
 //!
 //! A page is shown through the reader's own view (render/view.zig), in the reader's area
 //! (screens/reader/pdf_place.zig): what's timed here is what the reader draws. Fonts
@@ -51,9 +51,10 @@ const slowest_max = 5;
 const ink_below = pdf.crop.ink_below;
 /// The bytes of the file a page of memory holds: one read of each brings it all in.
 const file_page_bytes = 4096;
-/// Where the book's saved file is written and read back, in the folder the bench is run
-/// in: never beside the reader's own state.
-const saved_path = "pdf_bench.fixed";
+/// The book's saved file, written and read back in the folder the bench is run in: never
+/// beside the reader's own state. Made a whole path there (`main`), as a file is saved
+/// beside itself and its folder synced (sys/file.zig `Beside`).
+const saved_name = "pdf_bench.fixed";
 
 comptime {
     assert(words_max > 0);
@@ -184,7 +185,9 @@ pub fn main(init: std.process.Init) !void {
     @memset(results.column.scale, std.math.nan(f32));
     const measured = try time_pages(&results, &pages, book_memory.allocator(), data, asked, ink);
     time_cover(&results, data);
-    try time_saved(&results, data, book, measured);
+    const here = try std.process.currentPathAlloc(init.io, gpa);
+    const saved_path = try core.path.path_in_allocated(gpa, here, saved_name);
+    try time_saved(&results, data, book, measured, saved_path);
     var buffer: [1 << 12]u8 = undefined;
     var writer = std.Io.File.stdout().writer(init.io, &buffer);
     try print_results(&writer.interface, &results, args[1]);
@@ -238,14 +241,17 @@ fn time_opening(
 
 /// The book's saved file written as the reader writes it, first with nothing measured
 /// and then with `measured`, then read back as the reader reads it opening the book
-/// again: what's read back is checked against `book`, the parse's.
+/// again: what's read back is checked against `book`, the parse's. `saved_path` is a
+/// whole path, as the reader's are.
 fn time_saved(
     results: *Results,
     data: []const u8,
     book: core.book.Book,
     measured: []const ?pdf.crop.Measured,
+    saved_path: [:0]const u8,
 ) !void {
     assert(book.paragraphs.len == measured.len);
+    assert(saved_path[0] == '/');
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const alloc = arena.allocator();

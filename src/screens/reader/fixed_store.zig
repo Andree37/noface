@@ -94,22 +94,22 @@ const saved_file = @import("../../base/saved_file.zig");
 /// alone, as they're black on white.
 /// 13: a PDF's pictures drawn under their own soft or image masks, a damaged page tree
 /// read for every page it reaches, a content stream read on past what it can't read
-/// (each operator its last operands), a damaged Flate stream's last bytes kept, a
-/// page's resources put over its ancestors' kind by kind, TIFF predictors at every
-/// depth, an inline picture after a CR LF, and a wrong table's missing objects found
-/// (pdf/, render/picture.zig); a PDF font's codes found by its encoding's glyph names
-/// (bare CFF and TrueType fonts, render/glyphs.zig), a CFF font's em by its matrix and
-/// its accented glyphs drawn, a composite font naming an identity `ToUnicode` read as
-/// UTF-16 text (pdf/text_font.zig), and fonts a PDF leaves out drawn in noface's own
-/// stand-in faces (render/stand_in.zig), not the reader's book face; a Type 3 font's
-/// glyphs drawn by their descriptions (pdf/walk.zig), its widths read in its glyph
-/// space, a code a simple font's widths don't cover as wide as its `/MissingWidth`,
-/// an unfiltered inline picture as long as its dictionary says; shadings and shading
-/// patterns drawn, separation, DeviceN and Lab colours made gray through their own
-/// functions (render/shading.zig, render/color.zig), and a form clipped to its box
-/// (pdf/walk.zig);
+/// (each operator its last operands), a damaged Flate stream's last bytes kept, a page's
+/// resources put over its ancestors' kind by kind, TIFF predictors at every depth, an
+/// inline picture after a CR LF, and a wrong table's missing objects found (pdf/,
+/// render/picture.zig); a PDF font's codes found by its encoding's glyph names (bare CFF
+/// and TrueType fonts, render/glyphs.zig), a CFF font's em by its matrix and its
+/// accented glyphs drawn, a composite font naming an identity `ToUnicode` read as UTF-16
+/// text (pdf/text_font.zig), and fonts a PDF leaves out drawn in noface's own stand-in
+/// faces (render/stand_in.zig), not the reader's book face; a Type 3 font's glyphs drawn
+/// by their descriptions (pdf/walk.zig), its widths read in its glyph space, a code a
+/// simple font's widths don't cover as wide as its `/MissingWidth`, an unfiltered inline
+/// picture as long as its dictionary says; shadings and shading patterns drawn,
+/// separation, DeviceN and Lab colours made gray through their own functions
+/// (render/shading.zig, render/color.zig), and a form clipped to its box (pdf/walk.zig);
 /// text a composite font sets down placed and read down (pdf/text_state.zig,
-/// pdf/text.zig): so a book's pages, their text and their ink measures can differ;
+/// pdf/text.zig); optional content the document doesn't show neither drawn nor read
+/// (pdf/optional.zig): so a book's pages, their text and their ink measures can differ;
 /// every PDF read and measured once again. The test PDFs' print moves with the header
 /// alone, as they have none of these.
 const version: u32 = 13;

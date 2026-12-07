@@ -26,6 +26,7 @@ const xref = @import("xref.zig");
 const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
 const matrix = @import("matrix.zig");
+const optional = @import("optional.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -323,6 +324,11 @@ fn Frame(comptime State: type) type {
         machine: text_state.Machine = .{},
         /// The text-showing operator whose glyphs are being placed, one a turn.
         show: ?text_state.Show = null,
+        /// The marked-content sequences its content has begun and not ended (`BMC`,
+        /// `BDC`, 14.6), and how many were open once the first of optional content
+        /// that isn't shown began: null while what it reads is shown (8.11.3.2).
+        marked: u32 = 0,
+        hidden_from: ?u32 = null,
     };
 }
 
@@ -477,6 +483,9 @@ fn Walk(comptime SinkPointer: type) type {
         forms_left: u64 = forms_walked_max,
         /// The bytes of glyph descriptions it may still read (`glyphs_walked_max`).
         glyphs_left: u64 = glyphs_walked_max,
+        /// Which optional content groups the document shows, read the first time content
+        /// names one.
+        groups: ?optional.Groups = null,
     };
 }
 
@@ -496,13 +505,15 @@ const Group = union(enum) {
     color_space: enum { cs, CS },
     inline_image: enum { BI },
     text_end: enum { ET },
+    /// Marked content (14.6), which may be optional content's (8.11.3.2).
+    marked: enum { BMC, BDC, EMC },
     /// A Type 3 glyph's width and whether it's coloured (9.6.5).
     glyph_width: enum { d0, d1 },
     shading: enum { sh },
-    // Marked content, compatibility sections, rendering intents and flatness say nothing
+    // Marked points, compatibility sections, rendering intents and flatness say nothing
     // of where things are drawn; `ID` and `EI` come inside `BI`'s operator; and a word no
     // PDF names is a later PDF's: all passed over
-    passed: enum { BMC, BDC, EMC, MP, DP, BX, EX, ri, i, ID, EI, unknown },
+    passed: enum { MP, DP, BX, EX, ri, i, ID, EI, unknown },
 };
 
 /// The path operators (8.5.2).
@@ -530,10 +541,8 @@ fn operate(
     const sink = reading.sink;
     switch (content.group_of(Group, op.operator)) {
         .state => |state| switch (state) {
-            .q => if (save(WalkFrame, frame)) try sink.command(&frame.gs, frame.resources, .save),
-            .Q => if (restore(WalkFrame, frame)) {
-                try sink.command(&frame.gs, frame.resources, .restore);
-            },
+            .q => if (save(WalkFrame, frame)) try hand(WalkFrame, sink, frame, .save),
+            .Q => if (restore(WalkFrame, frame)) try hand(WalkFrame, sink, frame, .restore),
             .cm => if (Matrix.of(operands)) |transform| {
                 frame.gs.ctm = transform.then(frame.gs.ctm);
                 frame.gs.page_ctm = transform.then(frame.gs.page_ctm);
@@ -546,18 +555,17 @@ fn operate(
         },
         .xobject => return xobject(WalkFrame, reading, frames, operands),
         .path => |path| if (path_command(path, operands)) |command| {
-            try sink.command(&frame.gs, frame.resources, command);
+            try hand(WalkFrame, sink, frame, command);
         },
         .painting => |painting| {
-            const command: Command = .{ .painting = painting_of(painting) };
-            try sink.command(&frame.gs, frame.resources, command);
+            try hand(WalkFrame, sink, frame, .{ .painting = painting_of(painting) });
         },
         .line => |line| if (line_command(line, operands)) |command| {
-            try sink.command(&frame.gs, frame.resources, command);
+            try hand(WalkFrame, sink, frame, command);
         },
         // An uncoloured glyph's colour is the one it's shown in: its own ignored (9.6.5)
         .color => |color| if (!frame.uncolored) {
-            try sink.command(&frame.gs, frame.resources, color_command(color, operands));
+            try hand(WalkFrame, sink, frame, color_command(color, operands));
         },
         .color_space => |space| if (operands.len == 1 and !frame.uncolored) {
             const target: Target = switch (space) {
@@ -565,18 +573,19 @@ fn operate(
                 .CS => .stroke,
             };
             const set: Command = .{ .color_space = .{ .target = target, .name = operands[0] } };
-            try sink.command(&frame.gs, frame.resources, set);
+            try hand(WalkFrame, sink, frame, set);
         },
         .inline_image => if (op.inline_image) |image| {
-            try sink.command(&frame.gs, frame.resources, .{ .inline_image = image });
+            try hand(WalkFrame, sink, frame, .{ .inline_image = image });
         },
-        .text_end => try sink.command(&frame.gs, frame.resources, .text_end),
+        .text_end => try hand(WalkFrame, sink, frame, .text_end),
+        .marked => |marked| try mark(WalkFrame, reading, frame, marked, operands),
         // `d1` begins an uncoloured glyph's description; anywhere else it says nothing
         .glyph_width => |width| if (width == .d1 and frame.source == .glyph) {
             frame.uncolored = true;
         },
         .shading => if (operands.len == 1) {
-            try sink.command(&frame.gs, frame.resources, .{ .shading = operands[0] });
+            try hand(WalkFrame, sink, frame, .{ .shading = operands[0] });
         },
         .passed => {},
     }
@@ -599,6 +608,9 @@ fn shown_next(
         frame.show = null;
         return null;
     };
+    // Optional content not shown: its text moves the text on, but no reader sees it, so
+    // it's neither drawn nor read as the page's (8.11.3.2)
+    if (frame.hidden_from != null) return null;
     if (!frame.in_glyph) {
         if (reading.collector) |collector| try collector.add(placed, frame.gs.page_ctm);
     }
@@ -646,10 +658,11 @@ fn xobject(
     const ref = try xobject_named(reading.doc, frame.resources, operands) orelse return null;
     const read = try stream_read(reading, ref, .xobject, reading.forms_left) orelse return null;
     switch (read) {
-        .image => |image| {
-            try reading.sink.command(&frame.gs, frame.resources, .{ .image = image });
+        .image => |image| if (try shown(reading, frame, image.dict.get("OC"))) {
+            try hand(WalkFrame, reading.sink, frame, .{ .image = image });
         },
         .content => |form| {
+            if (!try shown(reading, frame, form.dict.get("OC"))) return null; // Nothing seen
             if (!enterable(WalkFrame, frames, ref.num, form, &reading.forms_left)) return null;
             if (reading.collector) |counting| counting.bytes_walked += form.bytes.len;
             return try form_next(reading.doc, frame.resources, ref.num, form);
@@ -657,6 +670,95 @@ fn xobject(
         .other => {},
     }
     return null;
+}
+
+/// `command` handed to the sink by `frame`, as optional content that isn't shown has it
+/// (8.11.3.2): the state set and paths made and clipped by as shown content does, but
+/// nothing painted.
+fn hand(
+    comptime WalkFrame: type,
+    sink: anytype,
+    frame: *WalkFrame,
+    command: Command,
+) document.Error!void {
+    if (frame.hidden_from) |from| assert(from <= frame.marked);
+    const handed = if (frame.hidden_from == null) command else unpainted(command) orelse return;
+    assert(std.meta.activeTag(handed) == std.meta.activeTag(command));
+    try sink.command(&frame.gs, frame.resources, handed);
+}
+
+/// What `command` does in optional content that isn't shown (8.11.3.2): all it does in
+/// content that is but paint. A painting ends its path, clipping as it asks, as `n`
+/// does; a picture isn't drawn.
+fn unpainted(command: Command) ?Command {
+    return switch (command) {
+        .move_to, .line_to, .curve_to, .rectangle, .close, .clip => command,
+        .line_width, .line_cap, .line_join, .miter_limit, .dash, .graphics_state => command,
+        .color, .color_space, .text_end, .save, .restore => command,
+        .painting => .{ .painting = .{ .close = false, .fill = null, .stroke = false } },
+        .image, .inline_image, .shading => null,
+    };
+}
+
+/// A marked-content operator (14.6) with its `operands`: a sequence begun or ended in
+/// `frame`, one of optional content that isn't shown (8.11.3.2) hiding what it reads
+/// until it ends, those inside it with it. An `EMC` with none begun ends nothing.
+fn mark(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frame: *WalkFrame,
+    marked: @FieldType(Group, "marked"),
+    operands: []const Object,
+) document.Error!void {
+    assert(operands.len <= content.operands_max);
+    switch (marked) {
+        .BMC => frame.marked += 1,
+        .BDC => {
+            frame.marked += 1;
+            // Inside content not shown already, all it marks is hidden with it
+            if (frame.hidden_from == null) {
+                const entry = try optional_entry(reading.doc, frame.resources, operands);
+                if (!try shown(reading, frame, entry)) frame.hidden_from = frame.marked;
+            }
+        },
+        .EMC => if (frame.marked > 0) {
+            if (frame.hidden_from == frame.marked) frame.hidden_from = null;
+            frame.marked -= 1;
+        },
+    }
+    if (frame.hidden_from) |from| assert(from <= frame.marked);
+}
+
+/// The optional content `BDC`'s `operands` mark their sequence as (8.11.3.2): a group
+/// or membership dictionary named in the resources' `/Properties`, or given in place;
+/// null for a sequence of another tag, or one naming none.
+// Assertions: it reads the content's operands and the file's names, whatever they are.
+fn optional_entry(
+    doc: *Document,
+    resources: Dict,
+    operands: []const Object,
+) error{OutOfMemory}!?Object {
+    if (operands.len != 2) return null;
+    const tag = operands[0].as_name() orelse return null;
+    if (!std.mem.eql(u8, tag, "OC")) return null;
+    const name = operands[1].as_name() orelse return operands[1];
+    const properties = try doc.dict_of(resources.get("Properties")) orelse return null;
+    return properties.get(name);
+}
+
+/// Whether what `frame` draws with optional content `entry` (null for none) is shown:
+/// it's inside none that isn't, and `entry` names none that isn't (8.11.2). The
+/// document's groups are read the first time content names one.
+fn shown(reading: anytype, frame: anytype, entry: ?Object) document.Error!bool {
+    if (frame.hidden_from) |from| assert(from <= frame.marked);
+    if (frame.hidden_from != null) return false;
+    const named = entry orelse return true;
+    if (reading.groups == null) {
+        reading.groups = try optional.Groups.read(reading.doc, reading.work);
+    }
+    const groups = &reading.groups.?;
+    assert(groups.states.count() <= reading.doc.table.entries.len);
+    return groups.shown(reading.doc, named);
 }
 
 /// How a stream is read the first time it's drawn: as an XObject `Do` names, by its
@@ -1230,6 +1332,45 @@ test "a Type 3 glyph's description runs as it's shown, never inside itself, unco
     // The page's characters its own glyphs', none of those its glyphs draw
     try std.testing.expectEqual(2, collector.list.items.len);
     try std.testing.expectEqual(@as(u21, 'b'), collector.list.items[1].code_point);
+}
+
+test "optional content not shown sets the state and paths but paints and reads nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Group 6 off: what it marks, with what's marked inside it, and a form and a picture
+    // of its own, painted nothing; its glyph placed, moving the text on, but not read
+    const show = "/OC /G BDC 2 w 0 0 m 1 1 l S /Other BMC BT /F1 10 Tf (a) Tj ET EMC " ++
+        "/I1 Do EMC EMC BT /F1 10 Tf (b) Tj ET /X1 Do /I1 Do /I2 Do";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] " ++
+            "/D << /OFF [6 0 R] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> " ++
+            "/Properties << /G 6 0 R >> /XObject << /X1 7 0 R /I1 8 0 R /I2 9 0 R >> >> >>",
+        try stream_of(alloc, "", show),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        "<< /Type /OCG /Name (hidden) >>",
+        try stream_of(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /OC 6 0 R", "0 0 m"),
+        try stream_of(alloc, "/Type /XObject /Subtype /Image /Width 1 /Height 1 " ++
+            "/BitsPerComponent 8 /ColorSpace /DeviceGray", "\x80"),
+        try stream_of(alloc, "/Type /XObject /Subtype /Image /Width 1 /Height 1 " ++
+            "/BitsPerComponent 8 /ColorSpace /DeviceGray /OC 6 0 R", "\x80"),
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    var recorder: Recorder = .{ .doc = &doc, .work = alloc };
+    var collector: Collector = .{ .alloc = alloc };
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, alloc, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    // The path made and ended unpainted, the hidden pictures and form not handed over
+    try std.testing.expectEqualStrings("line_width move_to line_to painting text_end " ++
+        "text_end image ", recorder.commands.items);
+    try std.testing.expectEqual(@as(u32, 1), recorder.images);
+    try std.testing.expectEqual(1, recorder.glyphs.items.len);
+    try std.testing.expectEqual(1, collector.list.items.len);
+    try std.testing.expectEqual(@as(u21, 'b'), collector.list.items[0].code_point);
 }
 
 test "each painting operator closes, fills and strokes as the spec says" {

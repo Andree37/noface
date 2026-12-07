@@ -101,11 +101,9 @@ pub const Lock = struct {
         l.redraws += 1;
         const a = l.a;
         // Only when stock painted over it, and only the pixels it changed.
-        if (!std.mem.eql(u8, a.display.screen.pixels, a.lock_kept.cover)) {
+        if (stock_painted(a)) {
             std.debug.print("lock cover repainted\n", .{});
-            // Stock's own refresh of what it painted may still be running: sent over
-            // it, the two collide in the driver, which can wedge until a restart
-            a.display.screen.settle_driver() catch |err| {
+            settle_stock(a) catch |err| {
                 std.debug.print("lock cover not repainted: {s}\n", .{@errorName(err)});
                 return;
             };
@@ -130,6 +128,13 @@ pub const Lock = struct {
         l.a.input.panel.touched_now();
         if (l.options.restore) {
             const screen_now = l.a.display.screen;
+            // Painted over as it woke, as when it locked (`repaint`): its refresh first
+            if (stock_painted(l.a)) {
+                settle_stock(l.a) catch |err| {
+                    std.debug.print("screen not put back: {s}\n", .{@errorName(err)});
+                    return;
+                };
+            }
             @memcpy(screen_now.pixels, l.a.lock_kept.saved);
             if (l.options.page_clock) l.a.stamp_clock();
             screen_now.show(.flash) catch |err| {
@@ -149,6 +154,23 @@ pub const Lock = struct {
         return .stay; // A touch while asleep does nothing
     }
 };
+
+/// Whether the device's own software painted over the lock screen: the screen no
+/// longer shows the cover noface drew.
+fn stock_painted(a: *const app.App) bool {
+    assert(a.lock_kept.cover.len == a.display.screen.pixels.len);
+    assert(a.lock_kept.cover.ptr != a.display.screen.pixels.ptr);
+    return !std.mem.eql(u8, a.display.screen.pixels, a.lock_kept.cover);
+}
+
+/// Waits, bounded, for stock's own refresh of what it painted, which may still be
+/// running: sent over it, the two collide in the driver, which can wedge until a
+/// restart.
+fn settle_stock(a: *app.App) !void {
+    assert(a.display.screen.pixels.len > 0);
+    try a.display.screen.settle_driver();
+    assert(a.display.screen.in_flight == null);
+}
 
 /// Draws what the lock screen shows into `a.lock_kept.cover`, unless it's there already:
 /// the reader's own picture, if they chose it, it's there and it decodes; else the

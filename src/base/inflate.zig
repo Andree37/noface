@@ -17,6 +17,13 @@ const copy_bits_min = 1 + 1;
 /// block only take bits from that, so no stream reaches it.
 pub const expansion_max = copy_length_max * 8 / copy_bits_min;
 
+/// The most bytes a stored block holds: its length is 16 bits (RFC 1951, 3.2.4).
+pub const stored_size_max = std.math.maxInt(u16);
+/// A stored block's header (3.2.3): its first bit says it's the last, its next two are
+/// its type, stored's zeros, and the rest of its byte pads it to the byte's edge.
+const stored_header_last = 1;
+const stored_header_more = 0;
+
 comptime {
     assert(expansion_max == 1032);
 }
@@ -49,37 +56,84 @@ pub fn exact(work: std.mem.Allocator, compressed: []const u8, out: []u8) Error!v
     assert(writer.end == out.len);
 }
 
-/// `data` as deflate's stored blocks: its bytes as they are, after a block header, the
-/// block the last unless `more` follow.
-fn test_stored(comptime data: []const u8, comptime more: bool) [data.len + 5]u8 {
-    const length: u16 = data.len;
-    const bytes: [2]u8 = @bitCast(std.mem.nativeToLittle(u16, length));
-    const final: u8 = if (more) 0 else 1;
-    return .{ final, bytes[0], bytes[1], ~bytes[0], ~bytes[1] } ++ data.*;
+/// A stored block's length and that length's complement, little-endian, as they follow
+/// its header from a byte's edge (3.2.4).
+pub fn stored_lengths(size: u16) [4]u8 {
+    var lengths: [4]u8 = undefined;
+    std.mem.writeInt(u16, lengths[0..2], size, .little);
+    std.mem.writeInt(u16, lengths[2..4], ~size, .little);
+    assert(lengths[0] ^ lengths[2] == 0xff);
+    return lengths;
 }
 
-/// What zlib's sync and full flushes write: an empty stored block, not the last, which
-/// brings the stream to a byte's edge.
-const test_flush_marker = test_stored("", true);
-/// What Go's compress/flate ends every stream with: an empty stored block, the last.
-const test_final_stored = test_stored("", false);
+/// `data` as deflate's stored blocks, written from a byte's edge: each block its header
+/// byte, its lengths and up to `stored_size_max` of the bytes as they are, the last
+/// block saying it's the stream's last when `last`. No data is one empty block. The
+/// stream is left at a byte's edge, `data.len` and 5 bytes a block longer.
+pub fn write_stored(
+    writer: *std.Io.Writer,
+    data: []const u8,
+    last: bool,
+) std.Io.Writer.Error!void {
+    assert(data.len <= std.math.maxInt(u32));
+    var rest = data;
+    // Each turn writes a block, the last once the rest fits in it
+    for (0..data.len / stored_size_max + 1) |_| {
+        const size: u16 = @intCast(@min(rest.len, stored_size_max));
+        const final = size == rest.len;
+        const header: u8 = if (last and final) stored_header_last else stored_header_more;
+        try writer.writeByte(header);
+        try writer.writeAll(&stored_lengths(size));
+        try writer.writeAll(rest[0..size]);
+        rest = rest[size..];
+        if (final) break;
+    }
+    assert(rest.len == 0);
+}
+
 /// An empty fixed-code block, the last: its header's three bits and the end-of-block
 /// code's seven, zeros, as zlib's finish writes it after a flush.
 const test_final_fixed = [_]u8{ 0x03, 0x00 };
 
+test "stored blocks hold their bytes as they are, as many as the data needs" {
+    var buffer: [stored_size_max * 2 + 32]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try write_stored(&writer, "abc", true);
+    try std.testing.expectEqualSlices(u8, "\x01\x03\x00\xfc\xffabc", writer.buffered());
+    // None is one empty block: zlib's flush marker, or Go's last
+    writer = .fixed(&buffer);
+    try write_stored(&writer, "", false);
+    try std.testing.expectEqualSlices(u8, "\x00\x00\x00\xff\xff", writer.buffered());
+    // More than a block holds goes on in the next, only the last of them the last
+    const zeros: [stored_size_max + 1]u8 = @splat(0);
+    writer = .fixed(&buffer);
+    try write_stored(&writer, &zeros, true);
+    const written = writer.buffered();
+    try std.testing.expectEqual(zeros.len + 2 * 5, written.len);
+    try std.testing.expectEqual(@as(u8, stored_header_more), written[0]);
+    const second = written[5 + stored_size_max ..];
+    try std.testing.expectEqualSlices(u8, "\x01\x01\x00\xfe\xff\x00", second);
+    var out: [zeros.len]u8 = undefined;
+    try exact(std.testing.allocator, written, &out);
+    try std.testing.expectEqualSlices(u8, &zeros, &out);
+}
+
 test "deflate data inflates only to exactly its size" {
     const alloc = std.testing.allocator;
-    const stored = test_stored("abcdef", false);
+    var buffer: [16]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try write_stored(&writer, "abcdef", true);
+    const stored = writer.buffered();
     var out: [8]u8 = undefined;
-    try exact(alloc, &stored, out[0..6]);
+    try exact(alloc, stored, out[0..6]);
     try std.testing.expectEqualStrings("abcdef", out[0..6]);
     // More than the size given, or fewer, is corrupt: never the start of it kept
-    try std.testing.expectError(error.Corrupt, exact(alloc, &stored, out[0..3]));
-    try std.testing.expectError(error.Corrupt, exact(alloc, &stored, out[0..7]));
+    try std.testing.expectError(error.Corrupt, exact(alloc, stored, out[0..3]));
+    try std.testing.expectError(error.Corrupt, exact(alloc, stored, out[0..7]));
     try std.testing.expectError(error.Corrupt, exact(alloc, "not deflate", out[0..6]));
     // The window comes from the caller: none to be had is said so, not taken as damage
     var failing: std.testing.FailingAllocator = .init(alloc, .{ .fail_index = 0 });
-    try std.testing.expectError(error.OutOfMemory, exact(failing.allocator(), &stored, out[0..6]));
+    try std.testing.expectError(error.OutOfMemory, exact(failing.allocator(), stored, out[0..6]));
 }
 
 test "a size past what deflate can make of the data is corrupt, its memory never taken" {
@@ -104,19 +158,28 @@ test "a size past what deflate can make of the data is corrupt, its memory never
 test "a stream ending in an empty block after its last byte inflates whole" {
     const alloc = std.testing.allocator;
     var out: [6]u8 = undefined;
-    // Go's: the data's blocks, then an empty stored one to end
-    const go = test_stored("abcdef", true) ++ test_final_stored;
-    try exact(alloc, &go, &out);
+    // Go's: the data's blocks, then an empty stored one, the last, to end
+    var go_buffer: [32]u8 = undefined;
+    var go_writer: std.Io.Writer = .fixed(&go_buffer);
+    try write_stored(&go_writer, "abcdef", false);
+    try write_stored(&go_writer, "", true);
+    const go = go_writer.buffered();
+    try exact(alloc, go, &out);
     try std.testing.expectEqualStrings("abcdef", &out);
-    // A sync flush by zlib, then its finish with nothing more: an empty fixed block
-    const sync = test_stored("abcdef", true) ++ test_flush_marker ++ test_final_fixed;
-    try exact(alloc, &sync, &out);
+    // A sync flush by zlib (an empty stored block, not the last), then its finish with
+    // nothing more: an empty fixed block
+    var sync_buffer: [32]u8 = undefined;
+    var sync_writer: std.Io.Writer = .fixed(&sync_buffer);
+    try write_stored(&sync_writer, "abcdef", false);
+    try write_stored(&sync_writer, "", false);
+    try sync_writer.writeAll(&test_final_fixed);
+    try exact(alloc, sync_writer.buffered(), &out);
     try std.testing.expectEqualStrings("abcdef", &out);
     // An empty file deflated, as Go writes one: a single empty final block
-    try exact(alloc, &test_final_stored, out[0..0]);
+    try exact(alloc, go[go.len - 5 ..], out[0..0]);
     try exact(alloc, &test_final_fixed, out[0..0]);
     // Still exact: a byte more asked for than the blocks hold is corrupt
-    try std.testing.expectError(error.Corrupt, exact(alloc, &go, out[0..5]));
+    try std.testing.expectError(error.Corrupt, exact(alloc, go, out[0..5]));
     try std.testing.expectError(error.Corrupt, exact(alloc, &test_final_fixed, out[0..1]));
 }
 
@@ -169,10 +232,18 @@ test "flushed streams inflate whole, however they end" {
     const half = text.len / 2;
     const first = try test_deflated(alloc, text[0..half], true);
     defer alloc.free(first);
-    // A full flush: what follows starts afresh, never looking back past the marker
+    // A full flush: what follows starts afresh, never looking back past the marker, an
+    // empty stored block, not the last
     const rest = try test_deflated(alloc, text[half..], false);
     defer alloc.free(rest);
-    const full = try std.mem.concat(alloc, u8, &.{ first, &test_flush_marker, rest });
+    var marker_buffer: [5]u8 = undefined;
+    var marker_writer: std.Io.Writer = .fixed(&marker_buffer);
+    try write_stored(&marker_writer, "", false);
+    const marker = marker_writer.buffered();
+    var final_buffer: [5]u8 = undefined;
+    var final_writer: std.Io.Writer = .fixed(&final_buffer);
+    try write_stored(&final_writer, "", true);
+    const full = try std.mem.concat(alloc, u8, &.{ first, marker, rest });
     defer alloc.free(full);
     const out = try alloc.alloc(u8, text.len);
     defer alloc.free(out);
@@ -181,9 +252,9 @@ test "flushed streams inflate whole, however they end" {
     // A sync flush after all of it, then a finish with nothing more to write
     const whole = try test_deflated(alloc, &text, true);
     defer alloc.free(whole);
-    const ends = [_][]const u8{ &test_final_fixed, &test_final_stored };
+    const ends = [_][]const u8{ &test_final_fixed, final_writer.buffered() };
     for (ends) |end| {
-        const sync = try std.mem.concat(alloc, u8, &.{ whole, &test_flush_marker, end });
+        const sync = try std.mem.concat(alloc, u8, &.{ whole, marker, end });
         defer alloc.free(sync);
         @memset(out, 0);
         try exact(alloc, sync, out);

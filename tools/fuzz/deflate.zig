@@ -8,12 +8,12 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const flate = std.compress.flate;
+const core = @import("core");
 
 /// A block's type, in its header's two bits after the one saying it's the last (3.2.3).
 const BlockType = enum(u2) { stored = 0, fixed = 1, dynamic = 2 };
 
-/// The most bytes a stored block holds: its length is 16 bits.
-const stored_bytes_max = std.math.maxInt(u16);
+const stored_bytes_max = core.inflate.stored_size_max;
 
 /// The fixed codes' literals (3.2.6): 0 to 143 in 8 bits from 0x30, 144 to 255 in 9
 /// from 0x190, and the end of a block, 256, in 7 bits of zeros.
@@ -101,20 +101,6 @@ pub fn write(
     assert(out.items.len > start);
 }
 
-/// `data`, raw deflate written plainly: stored blocks, the last one last, appended to
-/// `out`. What another structure of the same data is checked against.
-pub fn write_stored(
-    gpa: std.mem.Allocator,
-    data: []const u8,
-    out: *std.ArrayList(u8),
-) error{OutOfMemory}!void {
-    const start = out.items.len;
-    var writer = BitWriter{ .out = out, .gpa = gpa };
-    try stored_blocks(&writer, data, true);
-    assert(writer.count == 0); // A stored block ends at a byte's edge
-    assert(out.items.len > start);
-}
-
 /// An empty block: a stored one, the marker a sync or full flush writes, or a fixed one.
 fn empty_block(random: std.Random, writer: *BitWriter, last: bool) error{OutOfMemory}!void {
     assert(writer.count < 8);
@@ -128,6 +114,8 @@ fn empty_block(random: std.Random, writer: *BitWriter, last: bool) error{OutOfMe
 }
 
 /// `piece` as stored blocks, each as long as a block holds: one empty block for none.
+/// Its header's bits may start anywhere in a byte, so they're written here, then the
+/// rest of each block as the inflater's own stored blocks have it.
 fn stored_blocks(writer: *BitWriter, piece: []const u8, last: bool) error{OutOfMemory}!void {
     assert(piece.len <= std.math.maxInt(u32));
     var rest = piece;
@@ -137,8 +125,7 @@ fn stored_blocks(writer: *BitWriter, piece: []const u8, last: bool) error{OutOfM
         const final = last and size == rest.len;
         try writer.header(final, .stored);
         try writer.to_byte();
-        try writer.put(size, 16);
-        try writer.put(~size, 16);
+        try writer.out.appendSlice(writer.gpa, &core.inflate.stored_lengths(size));
         try writer.out.appendSlice(writer.gpa, rest[0..size]);
         rest = rest[size..];
         if (rest.len == 0) break;

@@ -239,19 +239,23 @@ fn plainly(gpa: Allocator, input: []const u8) !?[]u8 {
     defer arena.deinit();
     const alloc = arena.allocator();
     const raw = try inflated_data(alloc, chunks[0..count]) orelse return null;
-    var stream: std.ArrayList(u8) = .empty;
-    try stream.appendSlice(alloc, &zlib_plain_header);
-    try deflate.write_stored(alloc, raw, &stream);
-    var check: [4]u8 = undefined;
-    std.mem.writeInt(u32, &check, std.hash.Adler32.hash(raw), .big);
-    try stream.appendSlice(alloc, &check);
+    var stream: std.Io.Writer.Allocating = .init(alloc);
+    plain_zlib(&stream.writer, raw) catch return error.OutOfMemory;
     // One IDAT chunk takes nothing at random
     var unused = std.Random.DefaultPrng.init(0);
     const signature = input[0..signature_size];
     const kept = chunks[0..count];
-    const file = try with_idat(alloc, unused.random(), signature, kept, stream.items, 1);
+    const file = try with_idat(alloc, unused.random(), signature, kept, stream.written(), 1);
     assert(file.len >= signature_size);
     return try gpa.dupe(u8, file);
+}
+
+/// `raw` as a zlib stream written plainly: its header, `raw` in stored blocks, then its
+/// Adler-32.
+fn plain_zlib(writer: *std.Io.Writer, raw: []const u8) std.Io.Writer.Error!void {
+    try writer.writeAll(&zlib_plain_header);
+    try core.inflate.write_stored(writer, raw, true);
+    try writer.writeInt(u32, std.hash.Adler32.hash(raw), .big);
 }
 
 /// The picture data of the chunks' IDAT, inflated: null for data that isn't a whole

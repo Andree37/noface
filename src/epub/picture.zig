@@ -5,6 +5,7 @@
 //! only as far as its header.
 const std = @import("std");
 const assert = std.debug.assert;
+const inflate = @import("../base/inflate.zig");
 const book = @import("../model/book.zig");
 const picture_header = @import("../gfx/picture_header.zig");
 const zip = @import("zip.zig");
@@ -180,16 +181,9 @@ test "a deflated picture's size comes from inflating its header alone" {
 pub fn test_stored_blocks(alloc: std.mem.Allocator, data: []const u8) ![]u8 {
     assert(data.len > 0);
     assert(data.len < 1 << 24);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(alloc);
-    var at: u32 = 0;
-    while (at < data.len) {
-        const length: u16 = @intCast(@min(data.len - at, 65535));
-        const last: u8 = if (at + length == data.len) 1 else 0;
-        const bytes: [2]u8 = @bitCast(std.mem.nativeToLittle(u16, length));
-        try out.appendSlice(alloc, &.{ last, bytes[0], bytes[1], ~bytes[0], ~bytes[1] });
-        try out.appendSlice(alloc, data[at..][0..length]);
-        at += length;
-    }
-    return out.toOwnedSlice(alloc);
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    errdefer out.deinit();
+    inflate.write_stored(&out.writer, data, true) catch return error.OutOfMemory;
+    assert(out.written().len > data.len);
+    return out.toOwnedSlice();
 }

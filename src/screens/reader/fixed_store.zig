@@ -104,9 +104,12 @@ const saved_file = @import("../../base/saved_file.zig");
 /// stand-in faces (render/stand_in.zig), not the reader's book face; a Type 3 font's
 /// glyphs drawn by their descriptions (pdf/walk.zig), its widths read in its glyph
 /// space, a code a simple font's widths don't cover as wide as its `/MissingWidth`,
-/// and an unfiltered inline picture as long as its dictionary says: so a book's pages,
-/// their text and their ink measures can differ; every PDF read and measured once
-/// again. The test PDFs' print moves with the header alone, as they have none of these.
+/// an unfiltered inline picture as long as its dictionary says; shadings and shading
+/// patterns drawn, separation, DeviceN and Lab colours made gray through their own
+/// functions (render/shading.zig, render/color.zig), and a form clipped to its box
+/// (pdf/walk.zig): so a book's pages, their text and their ink measures can differ;
+/// every PDF read and measured once again. The test PDFs' print moves with the header
+/// alone, as they have none of these.
 const version: u32 = 13;
 
 /// A saved file's kind and version, keyed by `key`.

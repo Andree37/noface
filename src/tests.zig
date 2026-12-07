@@ -56,6 +56,8 @@ test {
     _ = @import("screens/reader/pdf_place.zig");
     _ = @import("render/text_draw.zig");
     _ = @import("render/letters.zig");
+    _ = @import("render/mesh.zig");
+    _ = @import("render/shading.zig");
     _ = @import("screens/reader/page_number.zig");
     _ = @import("ui/card.zig");
     _ = @import("ui/covers.zig");

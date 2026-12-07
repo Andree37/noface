@@ -921,7 +921,9 @@ fn put(painter: *Painter, paint: *const Paint, info: Info, pixel: [2]u32, coveri
     const value = covering.value;
     const stencil = info.samples == .stencil;
     if (stencil and value != 0) return;
-    const gray: f32 = @floatFromInt(if (stencil) paint.fill else value);
+    // A stencil painted in the fill, a shading's gray there or none
+    const painted = if (stencil) paint.fill.at(x, y) orelse return else value;
+    const gray: f32 = @floatFromInt(painted);
     const at = y * painter.page.stride + x;
     const below: f32 = @floatFromInt(painter.page.buf[at]);
     // Between the two grays, so not below 0

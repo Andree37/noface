@@ -29,7 +29,10 @@ const png = @import("../gfx/png.zig");
 ///    one rasterizer, its outline whole; a bare CFF font's codes found by its
 ///    encoding's glyph names, its em by its matrix and its accented glyphs drawn, and a
 ///    TrueType font's codes found through all its maps (render/glyphs.zig); a Type 3
-///    font's glyphs drawn by their descriptions, not the stand-in face (pdf/walk.zig).
+///    font's glyphs drawn by their descriptions, not the stand-in face (pdf/walk.zig);
+///    shadings and shading patterns drawn, separation, DeviceN and Lab colours made
+///    gray through their own functions (render/shading.zig, render/color.zig), and a
+///    form clipped to its box.
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

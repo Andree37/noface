@@ -22,6 +22,7 @@ const page_work_max = page_work.page_work_max;
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const picture = @import("picture.zig");
+const shading = @import("shading.zig");
 const painter_mod = @import("painter.zig");
 const device_profile = @import("../model/device.zig");
 const Document = pdf_document.Document;
@@ -32,6 +33,7 @@ pub const Fonts = text_draw.Fonts;
 const Point = raster.Point;
 const Painter = painter_mod.Painter;
 const Paint = painter_mod.Paint;
+const Ink = painter_mod.Ink;
 const Clip = painter_mod.Clip;
 const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
 
@@ -156,6 +158,7 @@ fn draw_lent(
         .doc = doc,
         .painter = try .init(target, &shape_raster.raster, rooms, work, lent.budget),
         .fonts = fonts,
+        .device = device,
     } };
     const page = doc.pages[page_index];
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = target.width, .y1 = target.height };
@@ -224,6 +227,10 @@ const Drawing = struct {
     pictures: picture.Made = .empty,
     /// The colour spaces the page has read, each once however often it's set.
     spaces: color.Spaces = .empty,
+    /// The shadings the page has read, each once however often it's painted.
+    shadings: shading.Shadings = .empty,
+    /// The page's space to the device's: where its patterns are placed from (8.7.3.1).
+    device: Matrix,
 
     /// The font `named` gives, read the first time it's asked for: kept, or this page's.
     fn font(drawing: *Drawing, named: Object) Error!?*text_draw.Font {
@@ -280,6 +287,7 @@ const Drawing = struct {
             .close => painter.path.close(),
             .clip => |rule| painter.pending_clip = rule_of(rule),
             .painting => |painting| try paint(painter, state, ctm, painting),
+            .shading => |name| try drawing.shade(graphics, resources, name),
             .line_width => |width| state.line_width = width,
             .line_cap => |cap| state.cap = cap_of(cap),
             .line_join => |join| state.join = join_of(join),
@@ -289,7 +297,7 @@ const Drawing = struct {
             .save => painter.masks.save(),
             .restore => painter.masks.restore(),
             .graphics_state => |name| try ext_state(drawing.doc, state, resources, name),
-            .color => |set| set_color(state, set),
+            .color => |set| try drawing.set_color(graphics, resources, set),
             .color_space => |set| {
                 try set_color_space(drawing, state, resources, set.target, set.name);
             },
@@ -299,7 +307,116 @@ const Drawing = struct {
         assert(painter.raster.between_shapes());
         return null;
     }
+
+    /// A colour set (8.6.8): its space a device space the operator names, or the
+    /// target's own; the gray its components make in it, or, in a pattern space, the
+    /// pattern the last of them names.
+    fn set_color(
+        drawing: *Drawing,
+        graphics: *State,
+        resources: Dict,
+        set: walk.Color,
+    ) Error!void {
+        const state = &graphics.paint;
+        const space = switch (set.target) {
+            .fill => &state.fill_space,
+            .stroke => &state.stroke_space,
+        };
+        const painted = switch (set.target) {
+            .fill => &state.fill,
+            .stroke => &state.stroke,
+        };
+        if (set.space) |named| space.* = switch (named) {
+            .gray => .gray,
+            .rgb => .rgb,
+            .cmyk => .cmyk,
+        };
+        painted.* = switch (space.*) {
+            .pattern => try drawing.pattern_ink(graphics, resources, set.components),
+            .gray, .rgb, .cmyk, .lab, .tint, .inks, .indexed => .{
+                .gray = color.of(space.*, set.components),
+            },
+        };
+        if (set.space != null) assert(space.* != .indexed); // A device space, named
+        assert(space.components() <= color.components_max);
+    }
+
+    /// What the pattern the last of `components` names paints in (8.7.3): a shading
+    /// pattern's grays, placed by its matrix in the content stream's default space, or
+    /// nothing for one whose shading can't be read; a tiling pattern, or a name no
+    /// pattern has, the gray tiling patterns are drawn in until they are.
+    // Assertions: it reads the file's own pattern, which may hold anything.
+    fn pattern_ink(
+        drawing: *Drawing,
+        graphics: *const State,
+        resources: Dict,
+        components: []const Object,
+    ) Error!Ink {
+        const flat: Ink = .{ .gray = color.pattern_gray };
+        if (components.len == 0) return flat;
+        const name = components[components.len - 1].as_name() orelse return flat;
+        const doc = drawing.doc;
+        const patterns = try doc.dict_of(resources.get("Pattern")) orelse return flat;
+        const pattern = try doc.dict_of(patterns.get(name) orelse return flat) orelse return flat;
+        const kind = (try doc.deref(pattern.get("PatternType") orelse .null)).number();
+        if (kind != shading_pattern) return flat; // A tiling pattern, not drawn yet
+        var matrix: Matrix = .{};
+        if (pattern.get("Matrix")) |given| {
+            const value = try doc.deref(given);
+            if (value == .array) matrix = Matrix.of(value.array) orelse .{};
+        }
+        const to_device = matrix.then(graphics.stream_space).then(drawing.device);
+        const given = pattern.get("Shading") orelse return .nothing;
+        const shaded = try drawing.shaded_of(given, to_device, true) orelse return .nothing;
+        return .{ .shaded = shaded };
+    }
+
+    /// `sh` (8.7.4.2): the shading the resources name painted over the clip, in user
+    /// space; nothing for one that can't be read.
+    // Assertions: it looks up the file's own names, whatever they hold.
+    fn shade(drawing: *Drawing, graphics: *const State, resources: Dict, name: Object) Error!void {
+        const named = try drawing.doc.dict_of(resources.get("Shading")) orelse return;
+        const given = named.get(name.as_name() orelse return) orelse return;
+        const ctm = graphics.ctm;
+        const shaded = try drawing.shaded_of(given, ctm, false) orelse return;
+        const painter = &drawing.painter;
+        const reach = device_reach(shaded.shading, ctm, painter.page);
+        const state = &graphics.paint;
+        painter.paint_shading(&shaded, state.fill_alpha, state.clip, reach);
+    }
+
+    /// The shading `given` as painted through `to_device`, as a `pattern`'s or `sh`'s,
+    /// read once a page: null for one that can't be read, or placed by a transform that
+    /// squashes it flat.
+    fn shaded_of(
+        drawing: *Drawing,
+        given: Object,
+        to_device: Matrix,
+        pattern: bool,
+    ) Error!?shading.Shaded {
+        const to_shading = to_device.inverted() orelse return null;
+        // Device pixels to a unit of shading space, as a mesh is cut by
+        const scale = @sqrt(@abs(to_device.a * to_device.d - to_device.b * to_device.c));
+        const painter = &drawing.painter;
+        const doc = drawing.doc;
+        const budget = painter.budget;
+        const shadings = &drawing.shadings;
+        const spaces = &drawing.spaces;
+        const work = painter.work;
+        const read = try shading.kept(doc, work, spaces, shadings, given, scale, budget) orelse
+            return null;
+        assert(read.work >= 1);
+        return .{
+            .shading = read,
+            .to_shading = to_shading,
+            .pattern = pattern,
+            .budget = budget,
+        };
+    }
 };
+
+/// A pattern's `/PatternType` for a shading pattern (8.7.3.3), as against a tiling one.
+const shading_pattern = 2;
 
 /// A point of user space as the device's: through the current transformation.
 fn in_device(ctm: Matrix, at: walk.Point) Point {
@@ -352,12 +469,12 @@ fn paint(
 ) error{OutOfMemory}!void {
     if (painting.close) painter.path.close();
     if (painting.fill) |rule| {
-        painter.fill(rule_of(rule), state.fill, state.fill_alpha, state.clip);
+        painter.fill(rule_of(rule), &state.fill, state.fill_alpha, state.clip);
     }
     if (painting.stroke) {
         var dashes: [path_mod.dash_max]f32 = undefined;
         const style = stroke_of(state, ctm, &dashes);
-        painter.stroke(style, state.stroke, state.stroke_alpha, state.clip);
+        painter.stroke(style, &state.stroke, state.stroke_alpha, state.clip);
     }
     if (painter.pending_clip) |rule| state.clip = try painter.clip_to(state.clip, rule);
     painter.pending_clip = null;
@@ -392,25 +509,30 @@ fn stroke_of(
     return stroke;
 }
 
-/// A colour set (8.6.8): its space a device space the operator names, or the target's
-/// own, and the gray its components make in it.
-fn set_color(state: *Paint, set: walk.Color) void {
-    const space = switch (set.target) {
-        .fill => &state.fill_space,
-        .stroke => &state.stroke_space,
+/// The pixels a shading painted through `to_device` may reach on `page`: those the
+/// corners of its reach bound, or the whole page for one that reaches without end.
+fn device_reach(read: *const shading.Shading, to_device: Matrix, page: Page) raster.Box {
+    const whole: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
+    const box = read.reach() orelse return whole;
+    var low: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) };
+    var high: [2]f32 = .{ -std.math.inf(f32), -std.math.inf(f32) };
+    const corners = [_][2]f32{
+        .{ box.x0, box.y0 }, .{ box.x1, box.y0 }, .{ box.x0, box.y1 }, .{ box.x1, box.y1 },
     };
-    const gray = switch (set.target) {
-        .fill => &state.fill,
-        .stroke => &state.stroke,
+    for (corners) |corner| {
+        const at = to_device.apply(corner[0], corner[1]);
+        low = .{ @min(low[0], at[0]), @min(low[1], at[1]) };
+        high = .{ @max(high[0], at[0]), @max(high[1], at[1]) };
+    }
+    const reach: raster.Box = .{
+        .x0 = raster.whole_pixel(low[0], page.width, .down),
+        .y0 = raster.whole_pixel(low[1], page.height, .down),
+        .x1 = raster.whole_pixel(high[0] + 1, page.width, .down),
+        .y1 = raster.whole_pixel(high[1] + 1, page.height, .down),
     };
-    if (set.space) |named| space.* = switch (named) {
-        .gray => .gray,
-        .rgb => .rgb,
-        .cmyk => .cmyk,
-    };
-    gray.* = color.of(space.*, set.components);
-    if (set.space != null) assert(space.* != .indexed); // A device space, named
-    assert(space.components() <= color.components_max);
+    assert(reach.x1 <= page.width);
+    assert(reach.y1 <= page.height);
+    return reach;
 }
 
 /// `cs` and `CS` (8.6.8): the space the resources name, or a device space by name, its
@@ -429,11 +551,11 @@ fn set_color_space(
     switch (target) {
         .fill => {
             state.fill_space = space;
-            state.fill = color.initial(space);
+            state.fill = .{ .gray = color.initial(space) };
         },
         .stroke => {
             state.stroke_space = space;
-            state.stroke = color.initial(space);
+            state.stroke = .{ .gray = color.initial(space) };
         },
     }
 }
@@ -1663,4 +1785,39 @@ test "a clip whose points lie near the largest number a float holds clips as one
     try std.testing.expect(ink(near) >= 40 * 40 / 2);
     try std.testing.expect(ink(near) < 40 * 40);
     try std.testing.expectEqualSlices(u8, near, far_drawn);
+}
+
+test "a shading is painted over the clip by sh, and fills a shape as a pattern" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Black to white across the page: by `sh` in the lower left, clipped there; as a
+    // pattern filling the upper right; a pattern whose shading can't be read paints none
+    const content = "q 0 0 50 30 re W n /S sh Q /Pattern cs /P scn 50 30 50 30 re f " ++
+        "/Broken scn 0 30 50 30 re f";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Shading << /S 5 0 R >> " ++
+            "/Pattern << /P 6 0 R /Broken 7 0 R >> >> >>",
+        try test_files.stream(alloc, "", content),
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] " ++
+            "/Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>",
+        "<< /PatternType 2 /Shading 5 0 R >>",
+        "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray >> >>",
+    });
+    const pixels = try drawn(alloc, pdf, false);
+    const width = 100;
+    // Row 50 is the page's 10 up, row 15 its 45 up: each gray as far across as it lies
+    const gray = struct {
+        fn at(all: []const u8, x: u32, y: u32) f32 {
+            return @floatFromInt(all[y * width + x]);
+        }
+    }.at;
+    try std.testing.expectApproxEqAbs(@as(f32, 26), gray(pixels, 10, 50), 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 103), gray(pixels, 40, 50), 2);
+    try std.testing.expectEqual(@as(f32, 255), gray(pixels, 70, 50)); // Past the clip
+    try std.testing.expectApproxEqAbs(@as(f32, 192), gray(pixels, 75, 15), 2);
+    try std.testing.expectEqual(@as(f32, 255), gray(pixels, 25, 15)); // The broken one's
 }

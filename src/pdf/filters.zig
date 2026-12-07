@@ -264,10 +264,11 @@ fn tiff(data: []u8, row: u32, params: Params) []u8 {
 pub const sample_bits_max = 16;
 
 /// The `bits`-wide sample starting at bit `at` of `row`, high bits first, as pictures'
-/// and predictors' rows pack them (8.9.3).
+/// and predictors' rows pack them (8.9.3), and functions' samples and meshes' numbers,
+/// 32 bits wide at most (7.10.2, 8.7.4.5.5).
 pub fn sample(row: []const u8, at: u64, bits: u32) u32 {
     assert(bits >= 1);
-    assert(bits <= sample_bits_max);
+    assert(bits <= @bitSizeOf(u32));
     assert(at + bits <= @as(u64, row.len) * 8);
     if (bits == 8) return row[@intCast(at / 8)];
     if (bits == 16) return @as(u32, row[@intCast(at / 8)]) << 8 | row[@intCast(at / 8 + 1)];

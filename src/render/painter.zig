@@ -15,6 +15,7 @@ const page_work = @import("page_work.zig");
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const letters = @import("letters.zig");
+const shading = @import("shading.zig");
 
 /// Where drawing is allowed: a rectangle of pixels, and a mask over it when the clip
 /// isn't one.
@@ -56,10 +57,28 @@ pub const Mask = struct {
 /// A byte's most: a pixel covered whole, or white.
 const byte_full = std.math.maxInt(u8);
 
+/// What a shape, a glyph or a stencil is painted in: a gray (0 black, 255 white), a
+/// shading's grays, each pixel its own (8.7.3.3, a shading pattern), or nothing, a
+/// shading pattern's whose shading can't be read.
+pub const Ink = union(enum) {
+    gray: u8,
+    shaded: shading.Shaded,
+    nothing,
+
+    /// The gray at pixel `x`, `y`: null where a shading paints nothing there.
+    pub fn at(ink: *const Ink, x: u32, y: u32) ?u8 {
+        return switch (ink.*) {
+            .gray => |gray| gray,
+            .shaded => |*shaded| shaded.gray_at(x, y),
+            .nothing => null,
+        };
+    }
+};
+
 /// The part of the graphics state only painting reads: colours, lines and the clip.
 pub const Paint = struct {
-    fill: u8 = 0, // Gray: 0 black, 255 white
-    stroke: u8 = 0,
+    fill: Ink = .{ .gray = 0 },
+    stroke: Ink = .{ .gray = 0 },
     fill_alpha: f32 = 1,
     stroke_alpha: f32 = 1,
     fill_space: color.Space = .gray,
@@ -127,34 +146,36 @@ const letter_ink: [raster.coverage_full + 1]f32 = ink: {
     break :ink table;
 };
 
-/// Puts coverage onto the page: each pixel moved toward the gray by how much is covered.
+/// Puts coverage onto the page: each pixel moved toward the ink's gray there by how
+/// much is covered.
 pub const Sink = struct {
     page: Page,
-    gray: u8,
+    ink: Ink,
     alpha: f32,
     clip: Clip,
 
-    /// Pixels `x0` to `x1` of row `y`, all `coverage`: wholly covered, opaque and
-    /// clipped by a rectangle alone, each takes the gray as it is, set at once.
+    /// Pixels `x0` to `x1` of row `y`, all `coverage`: wholly covered in a gray, opaque
+    /// and clipped by a rectangle alone, each takes the gray as it is, set at once.
     pub fn run(sink: *Sink, x0: u32, x1: u32, y: u32, coverage: f32) void {
         assert(x0 < x1);
         assert(x1 <= sink.page.width);
         if (!(coverage > 0)) return;
         const clip = sink.clip;
-        if (coverage >= 1 and sink.alpha >= 1 and clip.mask == null) {
+        if (coverage >= 1 and sink.area_work() == .stored) {
             if (y < clip.y0 or y >= clip.y1) return;
             const from = @max(x0, clip.x0);
             const to = @min(x1, clip.x1);
-            if (from < to) @memset(sink.page.buf[y * sink.page.stride ..][from..to], sink.gray);
+            if (from < to) @memset(sink.page.buf[y * sink.page.stride ..][from..to], sink.ink.gray);
             return;
         }
         for (x0..x1) |x| sink.pixel(@intCast(x), y, coverage);
     }
 
     /// How it puts a shape's pixels: those covered whole stored a run at once when it's
-    /// opaque and clipped by a rectangle alone, as `run` does, else each blended.
+    /// a gray, opaque and clipped by a rectangle alone, as `run` does, else each blended.
     pub fn area_work(sink: *const Sink) raster.AreaWork {
         assert(!(sink.alpha < 0));
+        if (sink.ink != .gray) return .blended; // Each pixel's gray its own
         return if (sink.alpha >= 1 and sink.clip.mask == null) .stored else .blended;
     }
 
@@ -165,25 +186,29 @@ pub const Sink = struct {
         const share = coverage * sink.alpha * sink.clip.coverage(x, y);
         if (!(share > 0)) return;
         assert(share <= 1);
+        const inked = sink.ink.at(x, y) orelse return; // A shading painting nothing there
         const at = y * sink.page.stride + x;
         const below: f32 = @floatFromInt(sink.page.buf[at]);
-        const gray: f32 = @floatFromInt(sink.gray);
+        const gray: f32 = @floatFromInt(inked);
         // Between the two grays, so not below 0
         sink.page.buf[at] = @intCast(raster.round_whole(below + (gray - below) * share));
     }
 };
 
 /// Puts a glyph's coverage onto the page as text: its ink (`text_ink`) through `sink`,
-/// which paints it in the text's gray (`text_gray`).
+/// which paints it in the text's gray (`text_gray`), or a shading's grays as they are.
 pub const TextSink = struct {
     sink: Sink,
 
     /// Text in `paint`'s fill on `page`.
     pub fn of(page: Page, paint: *const Paint) TextSink {
-        const gray = text_gray(paint.fill);
-        assert(gray <= paint.fill);
+        const ink: Ink = switch (paint.fill) {
+            .gray => |gray| .{ .gray = text_gray(gray) },
+            .shaded, .nothing => paint.fill,
+        };
+        if (ink == .gray) assert(ink.gray <= paint.fill.gray);
         const alpha = paint.fill_alpha;
-        const sink: Sink = .{ .page = page, .gray = gray, .alpha = alpha, .clip = paint.clip };
+        const sink: Sink = .{ .page = page, .ink = ink, .alpha = alpha, .clip = paint.clip };
         return .{ .sink = sink };
     }
 
@@ -447,29 +472,53 @@ pub const Painter = struct {
         };
     }
 
-    /// Fills the path by `rule` in `gray`, `alpha` of it, inside `clip`.
-    pub fn fill(painter: *Painter, rule: raster.Rule, gray: u8, alpha: f32, clip: Clip) void {
+    /// Fills the path by `rule` in `ink`, `alpha` of it, inside `clip`.
+    pub fn fill(
+        painter: *Painter,
+        rule: raster.Rule,
+        ink: *const Ink,
+        alpha: f32,
+        clip: Clip,
+    ) void {
         assert(!(alpha < 0));
-        var sink: Sink = .{ .page = painter.page, .gray = gray, .alpha = alpha, .clip = clip };
+        var sink: Sink = .{ .page = painter.page, .ink = ink.*, .alpha = alpha, .clip = clip };
         const area = sink.area_work();
         _ = painter.draw_path(painter.path, .fill, rule, area, &sink);
         assert(painter.raster.between_shapes());
     }
 
-    /// Strokes the path in `style`, in `gray`, `alpha` of it, inside `clip`.
+    /// Strokes the path in `style`, in `ink`, `alpha` of it, inside `clip`.
     pub fn stroke(
         painter: *Painter,
         style: path_mod.Stroke,
-        gray: u8,
+        ink: *const Ink,
         alpha: f32,
         clip: Clip,
     ) void {
         assert(style.width > 0);
-        var sink: Sink = .{ .page = painter.page, .gray = gray, .alpha = alpha, .clip = clip };
+        var sink: Sink = .{ .page = painter.page, .ink = ink.*, .alpha = alpha, .clip = clip };
         const outline: Outline = .{ .stroke = style };
         const area = sink.area_work();
         _ = painter.draw_path(painter.path, outline, .nonzero, area, &sink);
         assert(painter.raster.between_shapes());
+    }
+
+    /// `sh` (8.7.4.2): the shading painted, `alpha` of it, over each pixel of `clip`
+    /// within `reach`, the pixels it may paint, where it paints.
+    pub fn paint_shading(
+        painter: *Painter,
+        shaded: *const shading.Shaded,
+        alpha: f32,
+        clip: Clip,
+        reach: raster.Box,
+    ) void {
+        assert(!(alpha < 0));
+        const ink: Ink = .{ .shaded = shaded.* };
+        var sink: Sink = .{ .page = painter.page, .ink = ink, .alpha = alpha, .clip = clip };
+        const box = narrowed(clip, reach).box();
+        if (box.x0 == box.x1) return; // Nothing of it in the clip
+        for (box.y0..box.y1) |y| sink.run(box.x0, box.x1, @intCast(y), 1);
+        assert(box.x1 <= painter.page.width);
     }
 
     /// `path` made a shape as `outline` and drawn by `rule` into `sink`: at once, as
@@ -955,7 +1004,7 @@ test "a clip's mask holds what its rectangle holds, however far a damaged path r
             .{ .x = 0, .y = 0 },          .{ .x = width, .y = 0 },
             .{ .x = width, .y = height }, .{ .x = 0, .y = height },
         });
-        painter.fill(.nonzero, 0, 1, clip);
+        painter.fill(.nonzero, &.{ .gray = 0 }, 1, clip);
         for (0..height) |y| {
             for (0..clip.x0) |x| try std.testing.expectEqual(byte_full, pixels[y * width + x]);
         }

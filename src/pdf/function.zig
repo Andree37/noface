@@ -9,6 +9,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const document = @import("document.zig");
 const test_files = @import("test_files.zig");
+const filters = @import("filters.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const object = @import("object.zig");
 const Document = document.Document;
@@ -319,7 +320,7 @@ fn joined(nodes: []Node) bool {
 /// An array of numbers as pairs, each its least then its most: null for one that
 /// isn't, `values_max` pairs at most; empty for none given.
 // Assertions: it reads the file's own array, which may hold anything.
-fn pairs(
+pub fn pairs(
     doc: *Document,
     work: std.mem.Allocator,
     given: ?Object,
@@ -340,7 +341,7 @@ fn pairs(
 
 /// An array of numbers, `values_max` at most: null for one that isn't.
 // Assertions: it reads the file's own array, which may hold anything.
-fn numbers(
+pub fn numbers(
     doc: *Document,
     work: std.mem.Allocator,
     given: Object,
@@ -416,33 +417,13 @@ const Sampled = struct {
                     index += (below[i] + @as(u32, @intCast(step))) * strides[i];
                 }
                 if (weight == 0) continue;
-                const at = @as(u64, index) * out.len + output;
-                sum += weight * @as(f64, @floatFromInt(sampled.sample(at)));
+                // Counted across every output of every grid point, as stored
+                const at = (@as(u64, index) * out.len + output) * sampled.bits;
+                const stored = filters.sample(sampled.samples, at, sampled.bits);
+                sum += weight * @as(f64, @floatFromInt(stored));
             }
             value.* = interpolate(sum, .{ 0, top }, decode);
         }
-    }
-
-    /// Sample `index`, counted across every output of every grid point, as stored:
-    /// `bits` each, packed high bit first.
-    fn sample(sampled: *const Sampled, index: u64) u32 {
-        const bit = index * sampled.bits;
-        assert((bit + sampled.bits + 7) / 8 <= sampled.samples.len);
-        var value: u64 = 0;
-        var read: u32 = 0;
-        // A sample of 32 bits reaches into five bytes at most
-        while (read < sampled.bits) {
-            const at = bit + read;
-            const byte = sampled.samples[@intCast(at / 8)];
-            const offset: u3 = @intCast(at % 8);
-            const take: u32 = @min(8 - @as(u32, offset), sampled.bits - read);
-            const shifted = byte >> @intCast(8 - @as(u32, offset) - take);
-            const mask = (@as(u32, 1) << @intCast(take)) - 1;
-            value = (value << @intCast(take)) | (shifted & mask);
-            read += take;
-        }
-        assert(value < @as(u64, 1) << @intCast(sampled.bits));
-        return @intCast(value);
     }
 };
 
@@ -857,8 +838,9 @@ fn two(operator: Binary, a: Value, b: Value) ?Value {
         .sub => if (whole) .integer(x - y) else .real(x - y),
         .mul => if (whole) .integer(x * y) else .real(x * y),
         .div => if (y == 0) null else .real(x / y),
-        .idiv => if (!whole or y == 0) null else .integer(@trunc(x / y)),
-        .mod => if (!whole or y == 0) null else .integer(@rem(x, y)),
+        // Integers, or reals of whole values (`floor`'s), as other readers take them
+        .idiv => if (!whole_values(x, y) or y == 0) null else .integer(@trunc(x / y)),
+        .mod => if (!whole_values(x, y) or y == 0) null else .integer(@rem(x, y)),
         .atan => atan(x, y),
         .exp => .real(std.math.pow(f64, x, y)),
         .ge => .boolean(x >= y),
@@ -867,6 +849,11 @@ fn two(operator: Binary, a: Value, b: Value) ?Value {
         .lt => .boolean(x < y),
         .@"and", .@"or", .xor, .bitshift, .eq, .ne => unreachable, // Read above
     };
+}
+
+/// Whether both numbers are whole, as `idiv` and `mod` take them.
+fn whole_values(x: f64, y: f64) bool {
+    return @trunc(x) == x and @trunc(y) == y;
 }
 
 /// `atan`: the angle of `numerator` over `denominator`, in degrees from 0 to a turn;

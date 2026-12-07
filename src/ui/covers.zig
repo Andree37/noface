@@ -102,13 +102,13 @@ pub const Source = struct {
     /// The seeds of the hashes below, each its own: "noface" and "nofile" in ASCII, so
     /// the two never feed one another's numbers.
     const key_seed: u64 = 0x6e6f66616365;
-    const file_print_seed: u64 = 0x6e6f66696c65;
+    const file_version_seed: u64 = 0x6e6f66696c65;
 
     pub fn of(e: *const catalog.Entry) Source {
         const picture = e.cover_picture();
         const source: Source = .{
             .picture = picture,
-            .picture_from = if (picture != null) file_print(e) else 0,
+            .picture_from = if (picture != null) file_version(e) else 0,
             .title = e.title,
             .author = e.author,
         };
@@ -117,10 +117,11 @@ pub const Source = struct {
         return source;
     }
 
-    /// The book's file as one number, its size and change time.
-    fn file_print(e: *const catalog.Entry) u64 {
+    /// Which version of the book's file it is, as one number of its size and change time:
+    /// a picture from a file copied over again is told apart from the old one's.
+    fn file_version(e: *const catalog.Entry) u64 {
         assert(e.cover_picture() != null); // Only a picture is told apart by its file
-        return digest.of_numbers(file_print_seed, &.{ e.file_size, @bitCast(e.file_modified) });
+        return digest.of_numbers(file_version_seed, &.{ e.file_size, @bitCast(e.file_modified) });
     }
 
     /// The source as a number: two different ones giving one is about 2^-64.

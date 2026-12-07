@@ -220,7 +220,10 @@ fn indexed(
     if (lookup == .string) bytes = lookup.string;
     if (array[3] == .ref) {
         if (try doc.stream(work, array[3].ref)) |lookup_stream| {
-            bytes = (try doc.decoded(work, lookup_stream, components_max * index_max)).bytes;
+            const size_max = components_max * index_max;
+            if (doc.decoded(work, lookup_stream, size_max)) |lookup_decoded| {
+                bytes = lookup_decoded.bytes;
+            } else |err| try pdf_document.pass_over(err); // Damaged: a lookup of none
         }
     }
     const table = try work.create([index_max]u8);

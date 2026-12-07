@@ -234,7 +234,11 @@ fn cid_map(
             const map_object = descendant.get("CIDToGIDMap") orelse return null;
             if (map_object != .ref) return null; // `/Identity`
             const map_stream = try doc.stream(work, map_object.ref) orelse return null;
-            const bytes = (try doc.decoded(work, map_stream, 2 * cff.glyphs_max)).bytes;
+            const map_decoded = doc.decoded(work, map_stream, 2 * cff.glyphs_max) catch |err| {
+                try pdf_document.pass_over(err);
+                return null; // Damaged: no map, as with none given
+            };
+            const bytes = map_decoded.bytes;
             const map = try work.alloc(u16, bytes.len / 2);
             assert(map.len * 2 <= bytes.len);
             for (map, 0..) |*glyph_slot, k| {

@@ -56,6 +56,8 @@ pub const Format = struct {
     screen: []u8,
     /// A page's text as `text.chars` reads it, kept while the page is drawn.
     text_arena: std.heap.ArenaAllocator,
+    /// Where on the screen the page drawn last is, for a test to look at.
+    drawn: ?core.page.Page = null,
     /// The decoders' budget the pages' pictures and glyphs are decoded in: every input
     /// gives back all it took, as a leak is a finding too.
     decoders: *memory.Budget,
@@ -221,6 +223,7 @@ fn draw_page(f: *Format, doc: *Document, fonts: *pdf.render.Fonts, index: u32) O
     var collector: pdf.text.Collector = .{ .alloc = work };
     const into = target.page;
     const at = target.device;
+    f.drawn = into;
     pdf.render.draw(doc, work, index, into, at, fonts, &f.raster, &collector) catch |err| {
         return of_error(err);
     };
@@ -262,6 +265,56 @@ pub fn replay(input: []const u8) common.Error!void {
     f.check(input);
     f.print();
     assert(f.book.empty());
+}
+
+/// An input's first page as the reader shows it: how its drawing came out, the text
+/// the book's open read of it, the share of the page inked, and a row's share of it.
+const FirstPage = struct { outcome: Outcome, text: []const u8, ink_share: f64, row_share: f64 };
+
+/// `input` opened as a book and its first page drawn on a white screen, each with the
+/// device's memory, as `opened` and `draw_page` do; its text kept in `alloc`.
+fn first_page(f: *Format, alloc: std.mem.Allocator, input: []const u8) !FirstPage {
+    assert(f.book.empty());
+    defer f.book_budget.reset(.keep);
+    const book_alloc = f.book_budget.allocator();
+    var book = try pdf.format.parse_open(book_alloc, &f.scratch, input, "");
+    const text = try alloc.dupe(u8, book.book.paragraphs[0].text);
+    var fonts = try pdf.render.Fonts.init(book_alloc, null);
+    @memset(f.screen, std.math.maxInt(u8));
+    f.drawn = null;
+    const outcome = draw_page(f, &book.doc, &fonts, 0);
+    const page = f.drawn orelse
+        return .{ .outcome = outcome, .text = text, .ink_share = 0, .row_share = 1 };
+    var ink: u64 = 0;
+    for (0..page.height) |y| {
+        for (page.buf[y * page.stride ..][0..page.width]) |gray| ink += 255 - gray;
+    }
+    const most: f64 = @floatFromInt(@as(u64, 255) * page.width * page.height);
+    return .{
+        .outcome = outcome,
+        .text = text,
+        .ink_share = @as(f64, @floatFromInt(ink)) / most,
+        .row_share = 1 / @as(f64, @floatFromInt(page.height)),
+    };
+}
+
+test "a page once lost whole to one part of it is drawn and read, the rest of it whole" {
+    // Each of these once failed its whole page, nothing drawn and no text read, for a
+    // part of it that can't be read or is large, as `regressions.wholes` says: now the
+    // part is passed over or bounded, and what the page draws after it is all there
+    var f: Format = undefined;
+    try f.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    for (regressions.wholes) |whole| {
+        const seen = try first_page(&f, alloc, try whole.make(alloc));
+        try std.testing.expectEqual(Outcome.read, seen.outcome);
+        try std.testing.expect(std.mem.indexOf(u8, seen.text, whole.text) != null);
+        try std.testing.expect(std.mem.indexOf(u8, seen.text, regressions.tail_text) != null);
+        // The lower half's ink, but for its anti-aliased edge, a row at most
+        try std.testing.expect(seen.ink_share >= regressions.tail_ink_share - seen.row_share);
+    }
 }
 
 test "a short run of made PDFs and every regression: none crashes or hangs" {

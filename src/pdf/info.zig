@@ -30,10 +30,7 @@ pub fn about(alloc: std.mem.Allocator, data: []const u8, bytes_max: u32) error{O
         // Damaged past reading: not a book noface can open
         error.Malformed, error.Unsupported, error.TooLarge => return null,
     };
-    const info = doc.dict_of(doc.table.trailer.get("Info")) catch |err| {
-        try document.pass_over(err);
-        return .{};
-    } orelse return .{};
+    const info = try doc.dict_of(doc.table.trailer.get("Info")) orelse return .{};
     const out: About = .{
         .title = try text_of(alloc, &doc, info.get("Title"), bytes_max),
         .author = try text_of(alloc, &doc, info.get("Author"), bytes_max),
@@ -53,10 +50,7 @@ fn text_of(
 ) error{OutOfMemory}![]const u8 {
     assert(bytes_max > 0);
     assert(doc.pages.len == 0); // Opened for its objects alone
-    const v = doc.deref(o orelse return "") catch |err| {
-        try document.pass_over(err);
-        return "";
-    };
+    const v = try doc.deref(o orelse return "");
     if (v != .string) return "";
     const text = try text_string(alloc, v.string, bytes_max);
     return std.mem.trim(u8, text, " \t\r\n\x00");

@@ -85,7 +85,7 @@ pub const Font = struct {
     /// memory (`copy` keeps it past the page). A map that can't be read (its stream
     /// damaged, its filter unknown) is passed over: the font kept without it, as its
     /// glyphs are still drawn, its codes read as the font says without the map.
-    pub fn of(doc: *Document, work: std.mem.Allocator, dict: Dict) document.Error!Font {
+    pub fn of(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemory}!Font {
         assert(doc.pages.len > 0 or doc.table.entries.len > 0); // An open document's
         const subtype_object: Object = dict.get("Subtype") orelse .null;
         const subtype = subtype_object.as_name() orelse "";
@@ -183,7 +183,7 @@ fn encoding_cmap(
     doc: *Document,
     work: std.mem.Allocator,
     dict: Dict,
-) document.Error!cmap_mod.Cmap {
+) error{OutOfMemory}!cmap_mod.Cmap {
     // A name: the identity, or one noface can't read
     const data = try optional_stream(doc, work, dict.get("Encoding")) orelse return .identity;
     assert(data.len <= cmap_size_max);
@@ -198,7 +198,7 @@ fn optional_stream(
     doc: *Document,
     work: std.mem.Allocator,
     given: ?Object,
-) document.Error!?[]const u8 {
+) error{OutOfMemory}!?[]const u8 {
     const o = given orelse return null;
     if (o != .ref) return null; // A map is a stream, which only a reference can be
     const s = try doc.stream(work, o.ref) orelse return null;
@@ -219,7 +219,7 @@ const simple_code_bounds: lexer.Bounds = .{ .min = 0, .max = simple_codes - 1 };
 /// A simple font's characters, its encoding's (`simple_encoding`), and its widths: its
 /// `/Widths` from `/FirstChar`, or a standard font's own by character when it gives
 /// none.
-fn read_simple(doc: *Document, dict: Dict) document.Error!Font.Simple {
+fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
     var s: Font.Simple = .{
         .chars = try simple_encoding(doc, dict),
         .widths = @splat(width_unknown),
@@ -294,7 +294,7 @@ const CidWidths = struct {
 
     /// `/W` and `/DW` of the font's descendant, read into `work`: its first
     /// `ranges.ranges_max` runs, where they overlap each CID the last's.
-    fn read(doc: *Document, work: std.mem.Allocator, dict: Dict) document.Error!CidWidths {
+    fn read(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemory}!CidWidths {
         var w: CidWidths = .{};
         const kids = try doc.deref(dict.get("DescendantFonts") orelse return w);
         if (kids != .array or kids.array.len == 0) return w;
@@ -386,7 +386,7 @@ fn cid_of(x: f64) ?u32 {
     return @intFromFloat(x);
 }
 
-fn missing_width(doc: *Document, dict: Dict) document.Error!?f32 {
+fn missing_width(doc: *Document, dict: Dict) error{OutOfMemory}!?f32 {
     const descriptor = try doc.dict_of(dict.get("FontDescriptor")) orelse return null;
     const m = (try doc.deref(descriptor.get("MissingWidth") orelse return null)).number();
     return if (m) |v| @floatCast(v) else null;
@@ -394,7 +394,7 @@ fn missing_width(doc: *Document, dict: Dict) document.Error!?f32 {
 
 /// A simple font's code to character: its base encoding (named, or Standard), with
 /// `/Differences` put over it by glyph name.
-fn simple_encoding(doc: *Document, dict: Dict) document.Error![simple_codes]u21 {
+fn simple_encoding(doc: *Document, dict: Dict) error{OutOfMemory}![simple_codes]u21 {
     var table: [simple_codes]u21 = encodings.standard;
     assert(table[' '] == ' ');
     const e = try doc.deref(dict.get("Encoding") orelse return table);
@@ -467,7 +467,7 @@ fn hex_code(digits: []const u8) u21 {
 
 /// A `ToUnicode` CMap's `bfchar` and `bfrange` entries into `map` (9.10.3): codes to
 /// the UTF-16BE characters they stand for.
-fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) document.Error!void {
+fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) error{OutOfMemory}!void {
     assert(data.len <= lexer.file_size_max);
     var writer: MapWriter = .{ .alloc = alloc, .map = map };
     var l = Lexer.init(data, 0);

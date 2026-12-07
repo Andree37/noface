@@ -162,6 +162,10 @@ pub const Document = struct {
     /// The objects being read inside one another's reading: an object stream's filter
     /// in another's, and so on, held to `nesting_max`.
     nesting: u32 = 0,
+    /// The readings `nesting_max` has refused, counted: an object whose reading failed
+    /// while one was refused failed for how deep it was read, not for what it holds, so
+    /// its failure isn't kept, and it's read again when asked from nearer the top.
+    nesting_refused: u64 = 0,
     pages: []const Page = &.{},
     /// What every Flate stream is inflated through, the table's own first: made once in
     /// `alloc` and kept, as one made for each stream in `work` would be stranded there.
@@ -223,22 +227,42 @@ pub const Document = struct {
         assert(doc.crypt != null);
     }
 
-    /// `o` itself, or what it refers to: a reference to nothing is null (7.3.10).
-    pub fn deref(doc: *Document, o: Object) Error!Object {
+    /// `o` itself, or what it refers to: a reference to nothing is null, and so is one
+    /// to an object that can't be read (7.3.10), as other readers take it, so a part of
+    /// a page that names one is read as naming nothing, the rest of the page read. Only
+    /// memory running out, which isn't the object's, goes up.
+    pub fn deref(doc: *Document, o: Object) error{OutOfMemory}!Object {
+        return doc.resolved(o) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Malformed, error.Unsupported, error.TooLarge => .null,
+        };
+    }
+
+    /// Object `ref`'s value, read once, as `deref` reads a reference: null for one the
+    /// table doesn't have in use (`locate`), or one that can't be read.
+    pub fn value(doc: *Document, ref: Ref) error{OutOfMemory}!Object {
+        return doc.deref(.{ .ref = ref });
+    }
+
+    /// The dictionary `o` is or refers to; null for anything else.
+    pub fn dict_of(doc: *Document, o: ?Object) error{OutOfMemory}!?Dict {
+        const v = try doc.deref(o orelse return null);
+        return if (v == .dict) v.dict else null;
+    }
+
+    /// `o` itself, or what it refers to, as `deref` but for an object that can't be
+    /// read, which fails with why: for the document's own reading of a stream's filters,
+    /// where a filter that can't be read is a stream that can't be undone, not one with
+    /// no filter.
+    fn resolved(doc: *Document, o: Object) Error!Object {
         assert(doc.nesting <= nesting_max);
         var current = o;
         for (0..ref_chain_max) |_| {
             if (current != .ref) return current;
-            current = try doc.value(current.ref);
+            current = try doc.value_kept(current.ref);
         }
         assert(current == .ref); // Still a reference after the longest chain followed
         return .null; // A chain of references this long refers to nothing worth reading
-    }
-
-    /// The dictionary `o` is or refers to; null for anything else.
-    pub fn dict_of(doc: *Document, o: ?Object) Error!?Dict {
-        const v = try doc.deref(o orelse return null);
-        return if (v == .dict) v.dict else null;
     }
 
     /// Where object `ref` is in the table: null for one not in use, or for a reference
@@ -255,8 +279,9 @@ pub const Document = struct {
     /// Object `ref`'s value, read once: `.null` for one the table doesn't have in use
     /// (`locate`). `Malformed` for one whose reading comes back to it, as it can't be
     /// read first, or one read inside more objects' reading than `nesting_max`; what an
-    /// object that can't be read fails with is kept, and it isn't read again.
-    pub fn value(doc: *Document, ref: Ref) Error!Object {
+    /// object that can't be read fails with is kept, and it isn't read again, unless
+    /// the failure was memory's or the nesting's, neither of them the object's.
+    fn value_kept(doc: *Document, ref: Ref) Error!Object {
         assert(doc.nesting <= nesting_max);
         const i = doc.locate(ref) orelse return .null;
         if (doc.objects.get(i)) |slot| switch (slot) {
@@ -264,21 +289,26 @@ pub const Document = struct {
             .reading => return error.Malformed,
             .failed => |err| return err,
         };
-        if (doc.nesting == nesting_max) return error.Malformed;
+        if (doc.nesting == nesting_max) {
+            doc.nesting_refused += 1;
+            return error.Malformed;
+        }
         try doc.objects.putNoClobber(doc.alloc, i, .reading);
         doc.nesting += 1;
         defer doc.nesting -= 1;
+        const refused_before = doc.nesting_refused;
         const v = doc.read_object(i, ref) catch |err| {
-            // Memory isn't the object's: it's read again when asked, as it may then fit
-            const failed: Slot = switch (err) {
-                error.OutOfMemory => {
-                    const removed = doc.objects.remove(i);
-                    assert(removed);
-                    return err;
+            const own = doc.nesting_refused == refused_before;
+            switch (err) {
+                error.Malformed, error.Unsupported, error.TooLarge => |failure| if (own) {
+                    doc.objects.getPtr(i).?.* = .{ .failed = failure };
+                    return failure;
                 },
-                error.Malformed, error.Unsupported, error.TooLarge => |e| .{ .failed = e },
-            };
-            doc.objects.getPtr(i).?.* = failed;
+                error.OutOfMemory => {},
+            }
+            // Read again when asked, as it may then fit, or be read from nearer the top
+            const removed = doc.objects.remove(i);
+            assert(removed);
             return err;
         };
         const slot = doc.objects.getPtr(i).?;
@@ -314,15 +344,23 @@ pub const Document = struct {
     }
 
     /// Object `ref`'s stream, when it is one, as the file holds it, read into `alloc`:
-    /// a page's memory, as what a page reads isn't kept. Null for none (`locate`).
-    pub fn stream(doc: *Document, alloc: std.mem.Allocator, ref: Ref) Error!?xref.Stream {
+    /// a page's memory, as what a page reads isn't kept. Null for none (`locate`), or
+    /// for one that can't be read, as `deref` reads it.
+    pub fn stream(
+        doc: *Document,
+        alloc: std.mem.Allocator,
+        ref: Ref,
+    ) error{OutOfMemory}!?xref.Stream {
         assert(doc.data.len <= lexer.file_size_max);
         const i = doc.locate(ref) orelse return null;
         const at = switch (doc.table.entries[i]) {
             .at => |at| at,
             .in_stream => return null, // Streams are never in object streams
         };
-        const found = try xref.indirect_at(alloc, doc.data, at.offset);
+        const found = xref.indirect_at(alloc, doc.data, at.offset) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Malformed, error.Unsupported, error.TooLarge => return null, // 7.3.10
+        };
         assert(found.stream == null or found.value == .dict);
         // Its key the table's number and generation, as read_at takes them
         var s = found.stream orelse return null;
@@ -405,8 +443,8 @@ pub const Document = struct {
             .stream => d.get("DecodeParms"),
             .inline_image => d.get("DecodeParms") orelse d.get("DP"),
         };
-        const f = try doc.deref(filter_given orelse return chain);
-        const p = try doc.deref(params_given orelse .null);
+        const f = try doc.resolved(filter_given orelse return chain);
+        const p = try doc.resolved(params_given orelse .null);
         const names: []const Object = switch (f) {
             .name => &.{f},
             .array => |a| a,
@@ -414,9 +452,9 @@ pub const Document = struct {
         };
         if (names.len > chain_max) return error.Unsupported;
         for (names, 0..) |n, i| {
-            const name = (try doc.deref(n)).as_name() orelse return error.Malformed;
+            const name = (try doc.resolved(n)).as_name() orelse return error.Malformed;
             const one: ?Object = switch (p) {
-                .array => |a| if (i < a.len) try doc.deref(a[i]) else null,
+                .array => |a| if (i < a.len) try doc.resolved(a[i]) else null,
                 .dict => p,
                 .null, .boolean, .integer, .real, .name, .string, .ref => null,
             };
@@ -448,19 +486,22 @@ pub const Document = struct {
     }
 
     /// Object stream `num` unpacked, once: what it fails with kept as well, so a broken
-    /// one isn't unpacked again for each of its objects.
+    /// one isn't unpacked again for each of its objects. Unless the failure was memory's
+    /// or the nesting's (`nesting_refused`), neither of them the stream's: then it's
+    /// unpacked again when asked, as it may then fit, or be read from nearer the top.
     fn unpack(doc: *Document, num: u32) Error!Unpacked {
         assert(num < xref.objects_max); // As the table takes its entries (xref.zig)
         if (doc.unpacked.get(num)) |u| switch (u) {
             .unpacked => |found| return found,
             .failed => |err| return err,
         };
+        const refused_before = doc.nesting_refused;
         const u = doc.unpack_stream(num) catch |err| switch (err) {
-            // Memory isn't the stream's: it's unpacked again when asked, as it may fit
             error.OutOfMemory => return err,
-            error.Malformed, error.Unsupported, error.TooLarge => |e| {
-                try doc.unpacked.put(doc.alloc, num, .{ .failed = e });
-                return e;
+            error.Malformed, error.Unsupported, error.TooLarge => |failure| {
+                if (doc.nesting_refused != refused_before) return failure;
+                try doc.unpacked.put(doc.alloc, num, .{ .failed = failure });
+                return failure;
             },
         };
         try doc.unpacked.put(doc.alloc, num, .{ .unpacked = u });
@@ -1152,7 +1193,7 @@ test "an object in an object stream numbered past any object is in none" {
     try expect_opens_or_refused(alloc, last);
 }
 
-test "an entry's offset past the file holds nothing, its object refused" {
+test "an entry's offset past the file holds nothing, its object read as null" {
     // The table giving /Info an offset past the file's end: once, reading it tripped an
     // assertion, from the library's reading of its title at every start
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -1167,7 +1208,7 @@ test "an entry's offset past the file holds nothing, its object refused" {
     const head_7 = std.mem.indexOf(u8, info, "7 0 obj").?;
     @memcpy(info[head_7..][0.."7 0 obj".len], "7 0 xbj");
     var doc = try Document.open(alloc, info, "");
-    try std.testing.expectError(error.Malformed, doc.deref(doc.table.trailer.get("Info").?));
+    try std.testing.expect((try doc.deref(doc.table.trailer.get("Info").?)) == .null);
 }
 
 /// A PDF whose page's `/Rotate` is in object stream 100000 of `count`, each stream's
@@ -1226,11 +1267,31 @@ test "objects read inside each other's reading are held to a depth, never the st
     const deep = try test_object_stream_chain(alloc, 10_000);
     try expect_opens_or_refused(alloc, deep);
     var doc = try Document.open_objects(alloc, deep, "");
-    try std.testing.expectError(error.Malformed, doc.value(.{ .num = 200000, .gen = 0 }));
+    try std.testing.expect((try doc.value(.{ .num = 200000, .gen = 0 })) == .null);
     try std.testing.expectEqual(0, doc.nesting);
     // A short chain is read, each stream's filter an empty array: no filter at all
     var short = try Document.open(alloc, try test_object_stream_chain(alloc, 4), "");
     try std.testing.expect((try short.value(.{ .num = 200000, .gen = 0 })) == .array);
+}
+
+test "objects read too deep inside others' reading are read again from nearer the top" {
+    // A chain of object streams a few longer than the nesting's limit, each one's filter
+    // in the next: the first read reaches the limit before the chain's end. Once, each
+    // stream it went through was kept as failed, so one from the middle, whose own
+    // chain is short enough, was never read again; now it's read when asked from there,
+    // and the first read through it after
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const count = nesting_max + 4;
+    const middle = 200000 + nesting_max / 2;
+    var doc = try Document.open_objects(alloc, try test_object_stream_chain(alloc, count), "");
+    try std.testing.expect((try doc.value(.{ .num = 200000, .gen = 0 })) == .null);
+    try std.testing.expect(doc.nesting_refused > 0);
+    try std.testing.expectEqual(0, doc.unpacked.count()); // None of them kept as failed
+    try std.testing.expect((try doc.value(.{ .num = middle, .gen = 0 })) == .array);
+    try std.testing.expect((try doc.value(.{ .num = 200000, .gen = 0 })) == .array);
+    try std.testing.expectEqual(0, doc.nesting);
 }
 
 test "an object stream that can't be unpacked is kept as failed, not unpacked again" {
@@ -1240,9 +1301,9 @@ test "an object stream that can't be unpacked is kept as failed, not unpacked ag
     const alloc = arena.allocator();
     const pdf = try test_object_stream_pdf(alloc, "/N 2 /First 9 /Filter /Bogus", test_packed);
     var doc = try Document.open_objects(alloc, pdf, "");
-    try std.testing.expectError(error.Unsupported, doc.value(.{ .num = 6, .gen = 0 }));
+    try std.testing.expect((try doc.value(.{ .num = 6, .gen = 0 })) == .null);
     try std.testing.expect(doc.unpacked.get(5).? == .failed);
-    try std.testing.expectError(error.Unsupported, doc.value(.{ .num = 6, .gen = 0 }));
+    try std.testing.expect((try doc.value(.{ .num = 6, .gen = 0 })) == .null);
     try std.testing.expectEqual(1, doc.unpacked.count());
 }
 

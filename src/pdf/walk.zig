@@ -219,7 +219,7 @@ pub fn page_contents(
     doc: *Document,
     work: std.mem.Allocator,
     page: document.Page,
-) document.Error![]const u8 {
+) error{OutOfMemory}![]const u8 {
     const c = page.dict.get("Contents") orelse return "";
     const refs: []const Object = switch (c) {
         .ref => &.{c},
@@ -510,7 +510,7 @@ fn xobject_named(
     doc: *Document,
     resources: Dict,
     operands: []const Object,
-) document.Error!?object.Ref {
+) error{OutOfMemory}!?object.Ref {
     if (operands.len != 1) return null;
     const name = operands[0].as_name() orelse return null;
     const xobjects = try doc.dict_of(resources.get("XObject")) orelse return null;
@@ -527,7 +527,7 @@ fn xobject_read(
     doc: *Document,
     work: std.mem.Allocator,
     ref: object.Ref,
-) document.Error!XObject {
+) error{OutOfMemory}!XObject {
     const s = try doc.stream(work, ref) orelse return .other;
     const subtype = (s.dict.get("Subtype") orelse return .other).as_name() orelse return .other;
     if (std.mem.eql(u8, subtype, "Image")) return .{ .image = s };
@@ -549,7 +549,7 @@ fn form_frame(
     f: *const F,
     into: *F,
     next: Next,
-) document.Error!void {
+) error{OutOfMemory}!void {
     const form = next.form;
     assert(f.form != next.num); // Never inside itself, as `xobject` checks
     assert(f != into);
@@ -667,7 +667,7 @@ fn number_or(o: Object, otherwise: f64) f32 {
 
 /// The font `name` names in `resources`, as they give it: a reference or the font's
 /// dictionary itself. Null for none, or for a name that isn't one.
-fn font_named(doc: *Document, resources: Dict, name: Object) document.Error!?Object {
+fn font_named(doc: *Document, resources: Dict, name: Object) error{OutOfMemory}!?Object {
     const n = name.as_name() orelse return null;
     const fonts = try doc.dict_of(resources.get("Font")) orelse return null;
     return fonts.get(n);

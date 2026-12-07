@@ -21,10 +21,54 @@ pub fn all(alloc: Allocator) error{OutOfMemory}![]const []const u8 {
         xobject_named_empty,      crypt_filter_named_empty, offset_past_file,
     };
     comptime assert(makers.len > 0);
-    const inputs = try alloc.alloc([]const u8, makers.len);
-    for (makers, inputs) |maker, *input| input.* = try maker(alloc);
-    assert(inputs.len == makers.len);
+    const inputs = try alloc.alloc([]const u8, makers.len + wholes.len);
+    for (makers, inputs[0..makers.len]) |maker, *input| input.* = try maker(alloc);
+    for (wholes, inputs[makers.len..]) |whole, *input| input.* = try whole.make(alloc);
+    assert(inputs.len == makers.len + wholes.len);
     return inputs;
+}
+
+const Maker = *const fn (Allocator) error{OutOfMemory}![]const u8;
+
+/// A regression that once lost its page whole, though only a part of it was broken or
+/// large, and text the page must now read.
+pub const Whole = struct { make: Maker, text: []const u8 };
+
+/// The regressions that once lost a page whole: each draws `tail` after the part that
+/// lost it, so its test (fuzz/pdf.zig) sees the rest of the page drawn and read.
+pub const wholes = [_]Whole{
+    .{ .make = to_unicode_object_unreadable, .text = "abc" },
+};
+
+/// What each of `wholes` draws after the part that lost its page: the page's lower half
+/// filled black, and `tail_text` written in a font of its own, `/Tail`.
+const tail = "\n0 g 0 0 612 396 re f BT /Tail 24 Tf 72 700 Td (end) Tj ET";
+pub const tail_text = "end";
+/// The share of the page `tail` fills: its lower half, of a page US Letter.
+pub const tail_ink_share = 0.5;
+/// The `/Tail` font's entry in a page's `/Font` resources.
+const tail_font = "/Tail << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+
+/// A page of `content`, then `tail`, its fonts `/F1` (object 5) and `/Tail`, with `rest`
+/// as objects 5 on.
+fn whole_page(alloc: Allocator, content: []const u8, rest: []const []const u8) ![]u8 {
+    assert(rest.len <= 3); // Objects 5 to 7: `with_page` takes four after the page
+    const page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
+        "/Resources << /Font << /F1 5 0 R " ++ tail_font ++ " >> >> >>";
+    const joined = try std.mem.concat(alloc, u8, &.{ content, tail });
+    const shown = try stream(alloc, "/Filter /FlateDecode", try deflate(alloc, joined));
+    var objects: std.ArrayList([]const u8) = .empty;
+    try objects.append(alloc, shown);
+    try objects.appendSlice(alloc, rest);
+    return with_page(alloc, page, objects.items);
+}
+
+/// A font's `/ToUnicode` naming an object that can't be read: the page lost whole, as
+/// reading the font failed at it, though a map is the font's to do without.
+fn to_unicode_object_unreadable(alloc: Allocator) error{OutOfMemory}![]const u8 {
+    const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
+    const content = "BT /F1 24 Tf 72 600 Td (abc) Tj ET";
+    return whole_page(alloc, content, &.{ font, "<< /Unclosed" });
 }
 
 /// A page's catalog and page tree, with `rest` after them as objects 3 on.

@@ -7,66 +7,67 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ion = @import("ion.zig");
+const records = @import("../base/record.zig");
 const book = @import("../model/book.zig");
 const notes = @import("../model/notes.zig");
 
 // Field symbols: the keys of the structs a book is made of.
-const f_name = 4;
-const f_font_style = 12;
-const f_font_weight = 13;
-const f_font_size = 16;
-const f_text_align = 34;
-const f_margin_top = 47;
-const f_margin_bottom = 49;
-const f_section_item = 141;
-const f_style_events = 142;
-const f_event_offset = 143;
-const f_event_length = 144;
-const f_content_ref = 145;
-const f_children = 146;
-const f_id = 155;
-const f_style = 157;
-const f_type = 159;
-const f_reading_orders = 169;
-const f_sections = 170;
-const f_section_name = 174;
-const f_resource = 175;
-const f_story = 176;
-const f_link = 179;
-const f_position_rows = 181;
-const f_anchor_position = 183;
-const f_section_start = 184;
-const f_nav_type = 235;
-const f_nav_label = 241;
-const f_nav_text = 244;
-const f_nav_target = 246;
-const f_nav_entries = 247;
-const f_unit = 306;
-const f_amount = 307;
-const f_nav_containers = 392;
-const f_index = 403;
-const f_compression = 410;
-const f_drm = 411;
-const f_index_offset = 413;
-const f_index_length = 414;
-const f_width = 422;
-const f_height = 423;
-const f_heading_level = 790;
+pub const f_name = 4;
+pub const f_font_style = 12;
+pub const f_font_weight = 13;
+pub const f_font_size = 16;
+pub const f_text_align = 34;
+pub const f_margin_top = 47;
+pub const f_margin_bottom = 49;
+pub const f_section_item = 141;
+pub const f_style_events = 142;
+pub const f_event_offset = 143;
+pub const f_event_length = 144;
+pub const f_content_ref = 145;
+pub const f_children = 146;
+pub const f_id = 155;
+pub const f_style = 157;
+pub const f_type = 159;
+pub const f_reading_orders = 169;
+pub const f_sections = 170;
+pub const f_section_name = 174;
+pub const f_resource = 175;
+pub const f_story = 176;
+pub const f_link = 179;
+pub const f_position_rows = 181;
+pub const f_anchor_position = 183;
+pub const f_section_start = 184;
+pub const f_nav_type = 235;
+pub const f_nav_label = 241;
+pub const f_nav_text = 244;
+pub const f_nav_target = 246;
+pub const f_nav_entries = 247;
+pub const f_unit = 306;
+pub const f_amount = 307;
+pub const f_nav_containers = 392;
+pub const f_index = 403;
+pub const f_compression = 410;
+pub const f_drm = 411;
+pub const f_index_offset = 413;
+pub const f_index_length = 414;
+pub const f_width = 422;
+pub const f_height = 423;
+pub const f_heading_level = 790;
 
 // Entity types: what each entity in the container's index is.
-const t_content = 145;
-const t_style = 157;
-const t_resource = 164;
-const t_book_nav = 258;
-const t_story = 259;
-const t_section = 260;
-const t_section_positions = 265;
-const t_anchor = 266;
-const t_navigation = 389;
-const t_nav_container = 391;
-const t_raw_media = 417;
-const t_document = 538;
-const t_section_map = 609;
+pub const t_content = 145;
+pub const t_style = 157;
+pub const t_resource = 164;
+pub const t_book_nav = 258;
+pub const t_story = 259;
+pub const t_section = 260;
+pub const t_section_positions = 265;
+pub const t_anchor = 266;
+pub const t_navigation = 389;
+pub const t_nav_container = 391;
+pub const t_raw_media = 417;
+pub const t_document = 538;
+pub const t_section_map = 609;
 
 /// Every entity type the parser looks up.
 const entity_types = [_]u32{
@@ -88,12 +89,35 @@ const weight_semibold = 362;
 const style_italic = 382;
 const unit_rem = 505;
 
-/// "CONT", a version, then the header's size, and the info's offset and size.
-const container_header_size = 18;
-/// "ENTY", a version, then the header's size.
-const entity_header_size = 10;
+/// The container's header, at the file's start, little-endian as all its numbers: its
+/// signature, a version, the header's size (where the body starts), and where the
+/// info that places the index is, and its size.
+pub const ContainerHeader = extern struct {
+    signature: [4]u8 align(1),
+    version: u16 align(1),
+    header_size: u32 align(1),
+    info_offset: u32 align(1),
+    info_size: u32 align(1),
+};
+pub const container_signature = "CONT";
+/// An entity's header, before its value: its signature, a version, and the header's
+/// size (where the value starts).
+pub const EntityHeader = extern struct {
+    signature: [4]u8 align(1),
+    version: u16 align(1),
+    header_size: u32 align(1),
+};
+pub const entity_signature = "ENTY";
 /// An index row: entity id, type, and the offset and size of its bytes in the body.
-const row_size = 24;
+pub const IndexRow = extern struct {
+    id: u32 align(1),
+    kind: u32 align(1),
+    offset: u64 align(1),
+    size: u64 align(1),
+};
+const container_header_size = @sizeOf(ContainerHeader);
+const entity_header_size = @sizeOf(EntityHeader);
+const row_size = @sizeOf(IndexRow);
 
 /// How deep the reading order may nest. Deeper is a broken book, or one whose stories
 /// include themselves.
@@ -107,9 +131,9 @@ const chapters_depth_max = 8;
 const tenths_max = 30;
 
 comptime {
-    assert(row_size == 4 + 4 + 8 + 8);
-    assert(container_header_size == 4 + 2 + 4 + 4 + 4);
-    assert(entity_header_size == 4 + 2 + 4);
+    assert(row_size == 24);
+    assert(container_header_size == 18);
+    assert(entity_header_size == 10);
     assert(walk_frames_max == 2 * (walk_depth_max + 1));
     assert(chapters_depth_max < std.math.maxInt(u8)); // Chapter.depth is a u8
     assert(tenths_max <= std.math.maxInt(u8)); // Look.space_before is a u8
@@ -249,8 +273,10 @@ const Parser = struct {
             const width = (resource.get(f_width) orelse continue).unsigned() orelse continue;
             const height = (resource.get(f_height) orelse continue).unsigned() orelse continue;
             const raw = p.index.get(.{ .id = m, .kind = t_raw_media }) orelse continue;
-            if (raw.len < entity_header_size or !std.mem.eql(u8, raw[0..4], "ENTY")) continue;
-            const header_size = std.mem.readInt(u32, raw[6..10], .little);
+            if (raw.len < entity_header_size) continue;
+            const header = records.read(EntityHeader, raw, .little);
+            if (!std.mem.eql(u8, &header.signature, entity_signature)) continue;
+            const header_size = header.header_size;
             if (header_size >= raw.len or width == 0 or height == 0) continue;
             const width_px = std.math.cast(u32, width) orelse continue;
             const height_px = std.math.cast(u32, height) orelse continue;
@@ -664,11 +690,12 @@ const Container = struct { info: ion.Value, index: []const u8, body: []const u8 
 
 fn open_container(data: []const u8) !Container {
     if (data.len < container_header_size) return error.NotKfx;
-    if (!std.mem.eql(u8, data[0..4], "CONT")) return error.NotKfx;
+    const header = records.read(ContainerHeader, data, .little);
+    if (!std.mem.eql(u8, &header.signature, container_signature)) return error.NotKfx;
     if (data.len > ion.size_max) return error.TooLarge;
-    const header_size = std.mem.readInt(u32, data[6..10], .little);
-    const info_offset = std.mem.readInt(u32, data[10..14], .little);
-    const info_size = std.mem.readInt(u32, data[14..18], .little);
+    const header_size = header.header_size;
+    const info_offset = header.info_offset;
+    const info_size = header.info_size;
     if (info_offset > data.len) return error.Truncated;
     if (info_size > data.len - info_offset) return error.Truncated;
     if (header_size > data.len) return error.Truncated;
@@ -690,25 +717,16 @@ fn open_container(data: []const u8) !Container {
     return container;
 }
 
-/// An index row: entity id, type, and where its bytes sit in the body.
-const Row = struct { id: u32, kind: u32, offset: u64, size: u64 };
-
 /// The row at `offset` in the index, a whole row from its start.
-fn read_row(index: []const u8, offset: u32) Row {
+fn read_row(index: []const u8, offset: u32) IndexRow {
     assert(offset % row_size == 0);
     assert(offset <= index.len);
     assert(row_size <= index.len - offset);
-    const row = index[offset..][0..row_size];
-    return .{
-        .id = std.mem.readInt(u32, row[0..4], .little),
-        .kind = std.mem.readInt(u32, row[4..8], .little),
-        .offset = std.mem.readInt(u64, row[8..16], .little),
-        .size = std.mem.readInt(u64, row[16..24], .little),
-    };
+    return records.read(IndexRow, index[offset..], .little);
 }
 
 /// A row's bytes in the body, or null when they would lie outside it.
-fn row_bytes(row: Row, body: []const u8) ?[]const u8 {
+fn row_bytes(row: IndexRow, body: []const u8) ?[]const u8 {
     assert(body.len <= ion.size_max);
     if (row.offset > body.len) return null;
     if (row.size > body.len - row.offset) return null;
@@ -720,8 +738,10 @@ fn row_bytes(row: Row, body: []const u8) ?[]const u8 {
 
 /// An entity's value, past its "ENTY" header.
 pub fn entity_value(raw: []const u8) ?ion.Value {
-    if (raw.len < entity_header_size or !std.mem.eql(u8, raw[0..4], "ENTY")) return null;
-    const header_size = std.mem.readInt(u32, raw[6..10], .little);
+    if (raw.len < entity_header_size) return null;
+    const header = records.read(EntityHeader, raw, .little);
+    if (!std.mem.eql(u8, &header.signature, entity_signature)) return null;
+    const header_size = header.header_size;
     if (header_size > raw.len) return null;
     const value = ion.parse(raw[header_size..]) catch return null;
     // Paired with ion.parse: no padding, and a value lies inside the bytes it was read from.
@@ -786,7 +806,7 @@ pub fn cover_image(data: []const u8) ?[]const u8 {
         if (row.kind != t_raw_media) continue;
         const raw = row_bytes(row, container.body) orelse continue;
         if (raw.len < entity_header_size) continue;
-        const header_size = std.mem.readInt(u32, raw[6..10], .little);
+        const header_size = records.read(EntityHeader, raw, .little).header_size;
         if (header_size >= raw.len) continue;
         const media = raw[header_size..];
         assert(media.len > 0);
@@ -870,19 +890,30 @@ fn find_document(p: *Parser) ?ion.Value {
     return null;
 }
 
+/// A container's header with the info at `info_offset`, `info_size` long, and its body
+/// at `header_size`, as a test writes one.
+fn test_container_header(
+    header_size: u32,
+    info_offset: u32,
+    info_size: u32,
+) [container_header_size]u8 {
+    return records.bytes_of(ContainerHeader, .{
+        .signature = container_signature.*,
+        .version = 0,
+        .header_size = header_size,
+        .info_offset = info_offset,
+        .info_size = info_size,
+    }, .little);
+}
+
 test "offsets that would wrap are rejected" {
-    var d = std.mem.zeroes([18]u8);
-    @memcpy(d[0..4], "CONT");
-    std.mem.writeInt(u32, d[10..14], 0xFFFFFFF0, .little);
-    std.mem.writeInt(u32, d[14..18], 0x20, .little);
+    const d = test_container_header(0, 0xFFFFFFF0, 0x20);
     try std.testing.expectError(error.Truncated, parse(std.testing.allocator, &d));
 }
 
 test "cover lookup refuses files that aren't books" {
     try std.testing.expect(cover_image("short") == null);
-    var d = std.mem.zeroes([18]u8);
-    @memcpy(d[0..4], "CONT");
-    std.mem.writeInt(u32, d[10..14], 0xFFFFFFF0, .little);
+    const d = test_container_header(0, 0xFFFFFFF0, 0);
     try std.testing.expect(cover_image(&d) == null);
 }
 
@@ -916,8 +947,7 @@ test "numbers too large for a position are skipped, not a crash" {
 test "a book cut short is not complete" {
     var d = std.mem.zeroes([32]u8);
     try std.testing.expect(!is_complete(&d));
-    @memcpy(d[0..4], "CONT");
-    std.mem.writeInt(u32, d[6..10], 40, .little); // Header longer than the file
+    d[0..container_header_size].* = test_container_header(40, 0, 0); // Longer than the file
     try std.testing.expect(!is_complete(&d));
 }
 
@@ -931,12 +961,13 @@ test "random and broken books are refused, never crash" {
         const len = random.uintLessThan(usize, buf.len);
         random.bytes(buf[0..len]);
         // Most rounds look like a container, with offsets that point somewhere inside it.
-        if (len >= 18 and random.boolean()) {
+        if (len >= container_header_size and random.boolean()) {
             const bound: u32 = @intCast(len + 8);
-            @memcpy(buf[0..4], "CONT");
-            std.mem.writeInt(u32, buf[6..10], random.uintLessThan(u32, bound), .little);
-            std.mem.writeInt(u32, buf[10..14], random.uintLessThan(u32, bound), .little);
-            std.mem.writeInt(u32, buf[14..18], random.uintLessThan(u32, bound), .little);
+            buf[0..container_header_size].* = test_container_header(
+                random.uintLessThan(u32, bound),
+                random.uintLessThan(u32, bound),
+                random.uintLessThan(u32, bound),
+            );
         }
         const data = buf[0..len];
         _ = is_complete(data);

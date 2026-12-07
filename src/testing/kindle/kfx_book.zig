@@ -8,28 +8,11 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const kfx = @import("../../kindle/kfx.zig");
+const records = @import("../../base/record.zig");
 
-// The symbols of the fields and entity types written, as kindle/kfx.zig reads them.
-const f_section_item = 141;
-const f_content_ref = 145;
-const f_children = 146;
-const f_id = 155;
-const f_reading_orders = 169;
-const f_sections = 170;
-const f_section_name = 174;
-const f_story = 176;
-const f_position_rows = 181;
-const f_section_start = 184;
-const f_compression = 410;
-const f_drm = 411;
-const f_index_offset = 413;
-const f_index_length = 414;
-
-const t_story = 259;
-const t_section = 260;
-const t_section_positions = 265;
-const t_document = 538;
-const t_section_map = 609;
+/// The container's and each entity's version, as Send to Kindle writes them.
+const container_version = 2;
+const entity_version = 1;
 
 // The ids of the book's own entities, and its first element's.
 const id_section = 1000;
@@ -56,7 +39,7 @@ const seed = 0x6b6678;
 pub fn make(alloc: std.mem.Allocator) ![]u8 {
     const texts = try paragraphs(alloc);
     const bytes = try write(alloc, &texts);
-    assert(std.mem.startsWith(u8, bytes, "CONT"));
+    assert(std.mem.startsWith(u8, bytes, kfx.container_signature));
     assert(bytes.len > paragraphs_count * words_per_paragraph);
     return bytes;
 }
@@ -98,11 +81,11 @@ pub fn position_of(texts: []const []const u8, i: u32) u32 {
 fn write(alloc: std.mem.Allocator, texts: []const []const u8) ![]u8 {
     assert(texts.len > 0);
     var entities: [5]Entity = .{
-        .{ .id = id_document, .kind = t_document, .bytes = try document(alloc) },
-        .{ .id = id_section, .kind = t_section, .bytes = try section(alloc) },
-        .{ .id = id_story, .kind = t_story, .bytes = try story(alloc, texts) },
-        .{ .id = id_positions, .kind = t_section_positions, .bytes = try positions(alloc) },
-        .{ .id = id_section, .kind = t_section_map, .bytes = try section_map(alloc, texts) },
+        .{ .id = id_document, .kind = kfx.t_document, .bytes = try document(alloc) },
+        .{ .id = id_section, .kind = kfx.t_section, .bytes = try section(alloc) },
+        .{ .id = id_story, .kind = kfx.t_story, .bytes = try story(alloc, texts) },
+        .{ .id = id_positions, .kind = kfx.t_section_positions, .bytes = try positions(alloc) },
+        .{ .id = id_section, .kind = kfx.t_section_map, .bytes = try section_map(alloc, texts) },
     };
     for (entities) |e| assert(e.bytes.len > 0);
     return container(alloc, &entities);
@@ -114,35 +97,44 @@ const Entity = struct { id: u32, kind: u32, bytes: []const u8 };
 /// entities, each "ENTY" with its own header, then their index, then the info.
 fn container(alloc: std.mem.Allocator, entities: []Entity) ![]u8 {
     assert(entities.len > 0);
-    const header_size = 18;
+    const header_size = @sizeOf(kfx.ContainerHeader);
     var body: std.ArrayList(u8) = .empty;
     var index: std.ArrayList(u8) = .empty;
     for (entities) |e| {
         const offset = body.items.len;
-        try body.appendSlice(alloc, "ENTY");
-        try append_int(alloc, &body, u16, 1);
-        try append_int(alloc, &body, u32, 10); // Its header's size
+        const entity_header = records.bytes_of(kfx.EntityHeader, .{
+            .signature = kfx.entity_signature.*,
+            .version = entity_version,
+            .header_size = @sizeOf(kfx.EntityHeader),
+        }, .little);
+        try body.appendSlice(alloc, &entity_header);
         try body.appendSlice(alloc, e.bytes);
-        try append_int(alloc, &index, u32, e.id);
-        try append_int(alloc, &index, u32, e.kind);
-        try append_int(alloc, &index, u64, offset);
-        try append_int(alloc, &index, u64, body.items.len - offset);
+        const row = records.bytes_of(kfx.IndexRow, .{
+            .id = e.id,
+            .kind = e.kind,
+            .offset = offset,
+            .size = body.items.len - offset,
+        }, .little);
+        try index.appendSlice(alloc, &row);
     }
     const index_offset = header_size + body.items.len;
     var info: Ion = .{ .alloc = alloc };
     try info.structure(&.{
-        .{ f_compression, try info.uint(0) },
-        .{ f_drm, try info.uint(0) },
-        .{ f_index_offset, try info.uint(index_offset) },
-        .{ f_index_length, try info.uint(index.items.len) },
+        .{ kfx.f_compression, try info.uint(0) },
+        .{ kfx.f_drm, try info.uint(0) },
+        .{ kfx.f_index_offset, try info.uint(index_offset) },
+        .{ kfx.f_index_length, try info.uint(index.items.len) },
     });
     const info_bytes = info.done();
     var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(alloc, "CONT");
-    try append_int(alloc, &out, u16, 2);
-    try append_int(alloc, &out, u32, header_size);
-    try append_int(alloc, &out, u32, @intCast(index_offset + index.items.len));
-    try append_int(alloc, &out, u32, @intCast(info_bytes.len));
+    const header = records.bytes_of(kfx.ContainerHeader, .{
+        .signature = kfx.container_signature.*,
+        .version = container_version,
+        .header_size = header_size,
+        .info_offset = @intCast(index_offset + index.items.len),
+        .info_size = @intCast(info_bytes.len),
+    }, .little);
+    try out.appendSlice(alloc, &header);
     assert(out.items.len == header_size);
     try out.appendSlice(alloc, body.items);
     try out.appendSlice(alloc, index.items);
@@ -151,28 +143,22 @@ fn container(alloc: std.mem.Allocator, entities: []Entity) ![]u8 {
     return out.items;
 }
 
-fn append_int(alloc: std.mem.Allocator, out: *std.ArrayList(u8), comptime T: type, n: u64) !void {
-    var bytes: [@sizeOf(T)]u8 = undefined;
-    std.mem.writeInt(T, &bytes, @intCast(n), .little);
-    try out.appendSlice(alloc, &bytes);
-}
-
 /// The reading order: one section.
 // Assertions: a fixed entity, checked by the parse-back test.
 fn document(alloc: std.mem.Allocator) ![]const u8 {
     var ion: Ion = .{ .alloc = alloc };
     const order = try ion.structure_value(&.{
-        .{ f_sections, try ion.list(&.{try ion.symbol(id_section)}) },
+        .{ kfx.f_sections, try ion.list(&.{try ion.symbol(id_section)}) },
     });
-    try ion.structure(&.{.{ f_reading_orders, try ion.list(&.{order}) }});
+    try ion.structure(&.{.{ kfx.f_reading_orders, try ion.list(&.{order}) }});
     return ion.done();
 }
 
 /// The section: its first template, the story.
 fn section(alloc: std.mem.Allocator) ![]const u8 {
     var ion: Ion = .{ .alloc = alloc };
-    const template = try ion.structure_value(&.{.{ f_story, try ion.symbol(id_story) }});
-    try ion.structure(&.{.{ f_section_item, try ion.list(&.{template}) }});
+    const template = try ion.structure_value(&.{.{ kfx.f_story, try ion.symbol(id_story) }});
+    try ion.structure(&.{.{ kfx.f_section_item, try ion.list(&.{template}) }});
     return ion.done();
 }
 
@@ -183,12 +169,12 @@ fn story(alloc: std.mem.Allocator, texts: []const []const u8) ![]const u8 {
     var children: std.ArrayList([]const u8) = .empty;
     for (texts, 0..) |text, i| {
         try children.append(alloc, try ion.structure_value(&.{
-            .{ f_id, try ion.uint(element_first + i) },
-            .{ f_content_ref, try ion.string(text) },
+            .{ kfx.f_id, try ion.uint(element_first + i) },
+            .{ kfx.f_content_ref, try ion.string(text) },
         }));
     }
     assert(children.items.len == texts.len);
-    try ion.structure(&.{.{ f_children, try ion.list(children.items) }});
+    try ion.structure(&.{.{ kfx.f_children, try ion.list(children.items) }});
     return ion.done();
 }
 
@@ -197,10 +183,10 @@ fn story(alloc: std.mem.Allocator, texts: []const []const u8) ![]const u8 {
 fn positions(alloc: std.mem.Allocator) ![]const u8 {
     var ion: Ion = .{ .alloc = alloc };
     const row = try ion.structure_value(&.{
-        .{ f_section_name, try ion.symbol(id_section) },
-        .{ f_section_start, try ion.uint(position_first) },
+        .{ kfx.f_section_name, try ion.symbol(id_section) },
+        .{ kfx.f_section_start, try ion.uint(position_first) },
     });
-    try ion.structure(&.{.{ f_position_rows, try ion.list(&.{row}) }});
+    try ion.structure(&.{.{ kfx.f_position_rows, try ion.list(&.{row}) }});
     return ion.done();
 }
 
@@ -218,7 +204,7 @@ fn section_map(alloc: std.mem.Allocator, texts: []const []const u8) ![]const u8 
         }));
     }
     assert(rows.items.len == texts.len);
-    try ion.structure(&.{.{ f_position_rows, try ion.list(rows.items) }});
+    try ion.structure(&.{.{ kfx.f_position_rows, try ion.list(rows.items) }});
     return ion.done();
 }
 

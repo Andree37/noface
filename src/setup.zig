@@ -491,21 +491,16 @@ fn test_png(alloc: std.mem.Allocator, side: u32, chunk: u32) ![]u8 {
     assert(side > 0);
     assert(chunk > 0);
     const raw_size = side * (1 + side * 3); // Each row: filter 0, then its samples
-    // A zlib stream: its header, the rows' zeros in stored blocks, then its checksum,
-    // which nothing reads
+    // A zlib stream of the rows' zeros in stored blocks
+    const raw = try alloc.alloc(u8, raw_size);
+    defer alloc.free(raw);
+    @memset(raw, 0);
+    var deflated: std.Io.Writer.Allocating = .init(alloc);
+    defer deflated.deinit();
+    try inflate.write_stored(&deflated.writer, raw, true);
     var stream: std.Io.Writer.Allocating = .init(alloc);
     defer stream.deinit();
-    try stream.writer.writeAll(&.{ 0x78, 0x01 });
-    const zeros: [inflate.stored_size_max]u8 = @splat(0);
-    var left = raw_size;
-    for (0..raw_size / zeros.len + 1) |_| {
-        const length: u32 = @min(left, zeros.len);
-        left -= length;
-        try inflate.write_stored(&stream.writer, zeros[0..length], left == 0);
-        if (left == 0) break;
-    }
-    assert(left == 0);
-    try stream.writer.writeInt(u32, 0, .big);
+    try inflate.write_zlib(&stream.writer, raw, deflated.written());
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
     try out.writer.writeAll(png.signature);

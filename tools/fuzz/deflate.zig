@@ -178,27 +178,6 @@ fn compressed_blocks(
     assert(writer.count == 0); // The compressor ends at a byte's edge too
 }
 
-/// `data` as a zlib stream (RFC 1950): its header, deflate of a random structure, and
-/// its Adler-32, appended to `out`.
-pub fn write_zlib(
-    gpa: std.mem.Allocator,
-    random: std.Random,
-    data: []const u8,
-    out: *std.ArrayList(u8),
-) error{OutOfMemory}!void {
-    assert(data.len <= std.math.maxInt(u32));
-    const start = out.items.len;
-    // Deflate with a 32 KB window, no dictionary, its check bits making a multiple of 31
-    const header = [_]u8{ 0x78, 0x01 };
-    comptime assert(std.mem.readInt(u16, &header, .big) % 31 == 0);
-    try out.appendSlice(gpa, &header);
-    try write(gpa, random, data, out);
-    var check: [4]u8 = undefined;
-    std.mem.writeInt(u32, &check, std.hash.Adler32.hash(data), .big);
-    try out.appendSlice(gpa, &check);
-    assert(out.items.len > start + header.len + check.len);
-}
-
 test "a stream of any structure inflates to its data" {
     const gpa = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(0x6465666c);

@@ -11,6 +11,7 @@ const flate = std.compress.flate;
 const lexer = @import("lexer.zig");
 const object = @import("object.zig");
 const hex = @import("hex.zig");
+const base_inflate = @import("../base/inflate.zig");
 const png_filter = @import("../base/png_filter.zig");
 const test_files = @import("test_files.zig");
 
@@ -580,23 +581,19 @@ test "Flate's stored blocks are read to the end, however many there are" {
     const alloc = arena.allocator();
     const blocks = 200;
     const block_len = 100;
-    var zlib: std.ArrayList(u8) = .empty;
-    try zlib.appendSlice(alloc, &.{ 0x78, 0x01 }); // zlib's header: deflate, no dictionary
-    for (0..blocks) |i| {
-        const final: u8 = if (i == blocks - 1) 1 else 0;
-        // A stored block's header: its length, then the length's complement
-        try zlib.appendSlice(alloc, &.{ final, block_len, 0, 0xff - block_len, 0xff });
-        try zlib.appendNTimes(alloc, 'x', block_len);
-    }
     const xs = try alloc.alloc(u8, blocks * block_len);
     @memset(xs, 'x');
-    var adler: [4]u8 = undefined;
-    std.mem.writeInt(u32, &adler, std.hash.Adler32.hash(xs), .big);
-    try zlib.appendSlice(alloc, &adler);
+    var deflated: std.Io.Writer.Allocating = .init(alloc);
+    for (0..blocks) |i| {
+        const block = xs[i * block_len ..][0..block_len];
+        try base_inflate.write_stored(&deflated.writer, block, i == blocks - 1);
+    }
+    var zlib: std.Io.Writer.Allocating = .init(alloc);
+    try base_inflate.write_zlib(&zlib.writer, xs, deflated.written());
     const window = try alloc.create(Window);
-    const out = try decode(alloc, zlib.items, .flate, .{}, 1 << 20, window, &made);
+    const out = try decode(alloc, zlib.written(), .flate, .{}, 1 << 20, window, &made);
     try std.testing.expectEqualSlices(u8, xs, out);
-    const small = decode(alloc, zlib.items, .flate, .{}, 19999, window, &made);
+    const small = decode(alloc, zlib.written(), .flate, .{}, 19999, window, &made);
     try std.testing.expectError(error.TooLarge, small);
 }
 

@@ -91,6 +91,28 @@ pub fn write_stored(
     assert(rest.len == 0);
 }
 
+/// The header of a zlib stream (RFC 1950, 2.2): deflate with a 32 KB window and no
+/// dictionary, its check bits making the two bytes, read as one number, a multiple of 31.
+pub const zlib_header = [_]u8{ 0x78, 0x01 };
+
+comptime {
+    assert(std.mem.readInt(u16, &zlib_header, .big) % 31 == 0);
+}
+
+/// `deflated`, a deflate stream of `data`, written as a zlib stream (RFC 1950): zlib's
+/// header before it and `data`'s Adler-32 after, `deflated.len` and 6 bytes long.
+pub fn write_zlib(
+    writer: *std.Io.Writer,
+    data: []const u8,
+    deflated: []const u8,
+) std.Io.Writer.Error!void {
+    assert(data.len <= std.math.maxInt(u32));
+    assert(deflated.len > 0); // A block's header at least
+    try writer.writeAll(&zlib_header);
+    try writer.writeAll(deflated);
+    try writer.writeInt(u32, std.hash.Adler32.hash(data), .big);
+}
+
 /// An empty fixed-code block, the last: its header's three bits and the end-of-block
 /// code's seven, zeros, as zlib's finish writes it after a flush.
 const test_final_fixed = [_]u8{ 0x03, 0x00 };
@@ -116,6 +138,24 @@ test "stored blocks hold their bytes as they are, as many as the data needs" {
     var out: [zeros.len]u8 = undefined;
     try exact(std.testing.allocator, written, &out);
     try std.testing.expectEqualSlices(u8, &zeros, &out);
+}
+
+test "a zlib stream is its header, the deflate stream, and the data's Adler-32" {
+    var deflated_buffer: [16]u8 = undefined;
+    var deflated: std.Io.Writer = .fixed(&deflated_buffer);
+    try write_stored(&deflated, "abc", true);
+    var buffer: [32]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try write_zlib(&writer, "abc", deflated.buffered());
+    // Adler-32 of "abc": its sums 589 (0x24d) and 1 + 97 + 98 + 99 (0x127)
+    const expected = "\x78\x01" ++ "\x01\x03\x00\xfc\xffabc" ++ "\x02\x4d\x01\x27";
+    try std.testing.expectEqualSlices(u8, expected, writer.buffered());
+    var input: std.Io.Reader = .fixed(writer.buffered());
+    var window: [flate.max_window_len]u8 = undefined;
+    var inflater: flate.Decompress = .init(&input, .zlib, &window);
+    var out: [3]u8 = undefined;
+    try inflater.reader.readSliceAll(&out);
+    try std.testing.expectEqualStrings("abc", &out);
 }
 
 test "deflate data inflates only to exactly its size" {

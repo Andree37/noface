@@ -22,9 +22,6 @@ const Chunk = core.png.Chunk;
 /// chunks its data is spread over.
 const chunks_max = 64;
 const idat_chunks_max = 8;
-/// A zlib header for data written plainly: deflate, a 32 KB window, no dictionary,
-/// which the decoder's own reading of it takes (`core.png.read_zlib_header`).
-const zlib_plain_header = [_]u8{ 0x78, 0x01 };
 
 pub const Format = common.FileFormat(struct {
     pub const name = "png";
@@ -160,13 +157,15 @@ fn redeflated(alloc: Allocator, random: std.Random, source: []const u8) ![]const
     const count = chunks_of(source, &chunks);
     assert(count <= chunks_max);
     const raw = try inflated_data(alloc, source, chunks[0..count]) orelse return source;
-    var stream: std.ArrayList(u8) = .empty;
-    try deflate.write_zlib(alloc, random, raw, &stream);
+    var deflated: std.ArrayList(u8) = .empty;
+    try deflate.write(alloc, random, raw, &deflated);
+    // The writers fail only when they can't grow
+    var stream: std.Io.Writer.Allocating = .init(alloc);
+    core.inflate.write_zlib(&stream.writer, raw, deflated.items) catch return error.OutOfMemory;
     const pieces = 1 + random.uintLessThan(u32, idat_chunks_max);
     var file: std.Io.Writer.Allocating = .init(alloc);
-    // The writer fails only when it can't grow
     const kept = chunks[0..count];
-    with_idat(&file.writer, random, source, kept, stream.items, pieces) catch {
+    with_idat(&file.writer, random, source, kept, stream.written(), pieces) catch {
         return error.OutOfMemory;
     };
     return file.written();
@@ -189,9 +188,12 @@ fn plainly(gpa: Allocator, input: []const u8) !?[]u8 {
     defer arena.deinit();
     const alloc = arena.allocator();
     const raw = try inflated_data(alloc, input, chunks[0..count]) orelse return null;
-    // The writers fail only when they can't grow
+    // Written plainly, `raw` in stored blocks; the writers fail only when they can't grow
+    var deflated: std.Io.Writer.Allocating = .init(alloc);
+    core.inflate.write_stored(&deflated.writer, raw, true) catch return error.OutOfMemory;
     var stream: std.Io.Writer.Allocating = .init(alloc);
-    plain_zlib(&stream.writer, raw) catch return error.OutOfMemory;
+    const written = deflated.written();
+    core.inflate.write_zlib(&stream.writer, raw, written) catch return error.OutOfMemory;
     // One IDAT chunk takes nothing at random
     var unused = std.Random.DefaultPrng.init(0);
     const kept = chunks[0..count];
@@ -201,14 +203,6 @@ fn plainly(gpa: Allocator, input: []const u8) !?[]u8 {
     };
     assert(file.written().len >= core.png.signature.len);
     return try gpa.dupe(u8, file.written());
-}
-
-/// `raw` as a zlib stream written plainly: its header, `raw` in stored blocks, then its
-/// Adler-32.
-fn plain_zlib(writer: *std.Io.Writer, raw: []const u8) std.Io.Writer.Error!void {
-    try writer.writeAll(&zlib_plain_header);
-    try core.inflate.write_stored(writer, raw, true);
-    try writer.writeInt(u32, std.hash.Adler32.hash(raw), .big);
 }
 
 /// The picture data of `data`'s chunks' IDAT, inflated after its zlib header as the
@@ -225,7 +219,7 @@ fn inflated_data(alloc: Allocator, data: []const u8, chunks: []const Chunk) !?[]
         if (!is_idat(chunk)) continue;
         try stream.appendSlice(alloc, chunk.body(data));
     }
-    if (stream.items.len < zlib_plain_header.len) return null;
+    if (stream.items.len < core.inflate.zlib_header.len) return null;
     var input: std.Io.Reader = .fixed(stream.items);
     core.png.read_zlib_header(&input) catch return null;
     const window = try alloc.alloc(u8, std.compress.flate.max_window_len);

@@ -435,7 +435,7 @@ fn samples(painter: *Painter, info: Info, bytes: []const u8) error{OutOfMemory}!
     assert(info.height > 0);
     const per = info.components();
     const row_bits = @as(u64, info.width) * per * info.bits();
-    const row_bytes: u64 = (row_bits + 7) / 8;
+    const row_bytes = rows.divide_up(row_bits, 8);
     if (row_bytes * info.height > bytes.len) return null; // Short data: not drawn
     const unpacking: Unpacking = .of(info);
     const count = @as(u64, unpacking.width) * unpacking.height;

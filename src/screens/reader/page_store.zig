@@ -54,14 +54,19 @@ const saved_file = @import("../../base/saved_file.zig");
 /// padded with zeros to a whole 8 bytes, where 13 packed them; every book laid out once
 /// again, its breaks where they were. Raised, not folded into 13, which never shipped
 /// either (0.5.0 wrote 12): a file 13 wrote reads as another version's, never misread.
-const layout_version: u32 = 14;
+/// 15: a picture its own decoder turns down (a PNG whose first chunk isn't its header,
+/// a JPEG it can't read) leaves the layout, and one with bytes between its segments
+/// joins it (epub/picture.zig, through gfx/picture_header.zig). Raised, not folded into
+/// 14, which never shipped either: what a reader at 0.5.0 (12) has is laid out once
+/// again all the same, and a device that ran 14 has its stale breaks made again.
+const layout_version: u32 = 15;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).
 const file_format: saved_file.Format = .{ .magic = "NFPG".*, .version = layout_version };
 
 /// The print of what the test "a pages file is written as its version's recorded
 /// print" writes, recorded with `layout_version` and raised with it.
-const made_by_print: u64 = 0xb376c3980b1eb60c;
+const made_by_print: u64 = 0xc1696af1b894049a;
 
 /// The sets of breaks a book's file keeps. A reader trying a size or typeface and
 /// going back, or switching between two they like, finds both; a few more cover a

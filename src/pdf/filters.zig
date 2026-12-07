@@ -165,17 +165,24 @@ fn inflate(
     const turns_max = @as(u64, size_max) + 2;
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
+        // At its end, or damaged past here (cut short, a code that can't be): what it
+        // made before stands, the last of it still in its buffer, as the read that
+        // failed wrote it there before failing (7.4.4, as other readers keep it)
+        var ended = false;
         const made = decompress.reader.peekGreedy(1) catch |err| switch (err) {
-            error.EndOfStream => break,
-            error.ReadFailed => break, // Damaged past here: what came out stands
+            error.EndOfStream, error.ReadFailed => made: {
+                ended = true;
+                break :made decompress.reader.buffered();
+            },
         };
-        assert(made.len > 0);
+        assert(made.len > 0 or ended);
         assert(out.items.len <= size_max);
         made_bytes.* += made.len; // Inflated, whatever becomes of it
         if (made.len > size_max - out.items.len) return error.TooLarge;
         try grown(alloc, &out, @intCast(made.len), size_max);
         out.appendSliceAssumeCapacity(made);
         decompress.reader.toss(made.len);
+        if (ended) break;
     } else unreachable; // Past the most, it returned
     assert(out.items.len <= size_max);
     return kept(alloc, &out);
@@ -595,6 +602,32 @@ test "Flate's stored blocks are read to the end, however many there are" {
     try std.testing.expectEqualSlices(u8, xs, out);
     const small = decode(alloc, zlib.written(), .flate, .{}, 19999, window, &made);
     try std.testing.expectError(error.TooLarge, small);
+}
+
+test "a Flate stream cut short or damaged keeps what it made before the damage" {
+    // Once, what the read that met the damage had made was dropped with it: a page's
+    // content cut short in its one block came out as nothing
+    var made: u64 = 0; // What it made, not looked at here
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const xs = try alloc.alloc(u8, 2000);
+    for (xs, 0..) |*x, i| x.* = @truncate(i *% 7);
+    var deflated: std.Io.Writer.Allocating = .init(alloc);
+    try base_inflate.write_stored(&deflated.writer, xs, true);
+    var zlib: std.Io.Writer.Allocating = .init(alloc);
+    try base_inflate.write_zlib(&zlib.writer, xs, deflated.written());
+    const window = try alloc.create(Window);
+    const whole = zlib.written();
+    // Its checksum lost: every byte still there
+    const unchecked = whole[0 .. whole.len - 4];
+    const all = try decode(alloc, unchecked, .flate, .{}, 1 << 20, window, &made);
+    try std.testing.expectEqualSlices(u8, xs, all);
+    // Half its block lost: what came before
+    const cut = whole[0 .. whole.len - xs.len / 2];
+    const part = try decode(alloc, cut, .flate, .{}, 1 << 20, window, &made);
+    try std.testing.expect(part.len > 0);
+    try std.testing.expectEqualSlices(u8, xs[0..part.len], part);
 }
 
 test "a run of ASCII85's z past the most is refused as it grows" {

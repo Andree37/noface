@@ -690,7 +690,7 @@ pub const Document = struct {
             const kid_object = top.kids[top.next];
             top.next += 1;
             const kid = try doc.dict_of(kid_object) orelse continue; // Unreadable: passed
-            const inherited = inherit(top.inherited, kid);
+            const inherited = try doc.inherit(top.inherited, kid);
             if (is_page(kid)) {
                 if (!entered.enter(kid_object)) continue; // Listed once
                 try pages.append(doc.alloc, try doc.page(kid, inherited));
@@ -719,10 +719,51 @@ pub const Document = struct {
         return found.array;
     }
 
+    /// `above` with what `node` gives itself put over it (7.7.3.4). Its resources are put
+    /// over those it inherits kind by kind, not whole as the spec has it: a page giving
+    /// its own `/XObject` and no `/Font` still has the fonts of the nodes above it, which
+    /// a careless file names only there, as other readers merge them.
+    fn inherit(doc: *Document, above: Inherited, node: Dict) error{OutOfMemory}!Inherited {
+        assert(doc.pages.len == 0); // Listing them
+        var out = above;
+        if (try doc.dict_of(node.get("Resources"))) |own| {
+            out.resources = try doc.resources_over(own, above.resources);
+        }
+        if (node.get("MediaBox")) |media| out.media = media;
+        if (node.get("CropBox")) |crop| out.crop = crop;
+        if (node.get("Rotate")) |rotate| out.rotate = rotate;
+        assert(out.resources != null or above.resources == null);
+        return out;
+    }
+
+    /// Resources `near` put over `far` kind by kind (7.8.3, table 33): all near gives,
+    /// and each kind it doesn't that far does. `near` itself, made in no memory, when
+    /// it gives every kind far does, as nearly every file's do.
+    fn resources_over(doc: *Document, near: Dict, far: ?Dict) error{OutOfMemory}!Dict {
+        const above = far orelse return near;
+        var missing: u32 = 0;
+        for (resource_kinds) |kind| {
+            if (near.get(kind) == null and above.get(kind) != null) missing += 1;
+        }
+        if (missing == 0) return near;
+        const entries = try doc.alloc.alloc(object.Entry, near.entries.len + missing);
+        @memcpy(entries[0..near.entries.len], near.entries);
+        var count: u32 = @intCast(near.entries.len);
+        for (resource_kinds) |kind| {
+            if (near.get(kind) != null) continue;
+            const inherited = above.get(kind) orelse continue;
+            entries[count] = .{ .key = kind, .value = inherited };
+            count += 1;
+        }
+        assert(count == entries.len);
+        assert(missing <= resource_kinds.len);
+        return .{ .entries = entries };
+    }
+
     fn page(doc: *Document, dict: Dict, inherited: Inherited) Error!Page {
         const media = (try doc.box(inherited.media)) orelse letter;
         const crop = (try doc.box(inherited.crop)) orelse media;
-        const resources = try doc.dict_of(inherited.resources) orelse Dict{};
+        const resources = inherited.resources orelse Dict{};
         var rotate: Rotation = .none;
         if (inherited.rotate) |given| {
             const found = try doc.deref(given);
@@ -894,7 +935,8 @@ fn contains_string(value: Object) bool {
 
 /// What a page takes from its ancestors when it doesn't give its own (7.7.3.4).
 const Inherited = struct {
-    resources: ?Object = null,
+    /// Read, and put over those of the nodes above kind by kind (`Document.inherit`).
+    resources: ?Dict = null,
     media: ?Object = null,
     crop: ?Object = null,
     rotate: ?Object = null,
@@ -931,16 +973,11 @@ const Node = struct {
     inherited: Inherited,
 };
 
-/// `above` with what `node` gives itself put over it.
-// Assertions: it copies over what the node gives, from the file; nothing of ours to check.
-fn inherit(above: Inherited, node: Dict) Inherited {
-    var out = above;
-    if (node.get("Resources")) |resources| out.resources = resources;
-    if (node.get("MediaBox")) |media| out.media = media;
-    if (node.get("CropBox")) |crop| out.crop = crop;
-    if (node.get("Rotate")) |rotate| out.rotate = rotate;
-    return out;
-}
+/// The kinds of resource a resource dictionary holds (7.8.3, table 33).
+const resource_kinds = [_][]const u8{
+    "ExtGState", "ColorSpace", "Pattern", "Shading",
+    "XObject",   "Font",       "ProcSet", "Properties",
+};
 
 /// A leaf of the page tree: `/Type /Page`, or (in a careless file) no `/Kids` at all.
 fn is_page(dict: Dict) bool {
@@ -980,6 +1017,26 @@ test "pages come in order, each with what it inherits" {
     try std.testing.expectEqual(Rotation.three_quarters, doc.pages[2].rotate);
     try std.testing.expectEqual(@as(f32, 200), doc.pages[2].crop.height());
     try std.testing.expect((try doc.value(.{ .num = 99, .gen = 0 })) == .null);
+}
+
+test "a page's own resources are put over its ancestors' kind by kind, not whole" {
+    // Once a page naming its pictures and no fonts lost the fonts its parent named,
+    // and its text with them, where other readers draw it
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var bodies = three_pages;
+    bodies[1] = "<< /Type /Pages /Kids [3 0 R 4 0 R] /Resources << /Font << /F1 9 0 R >> " ++
+        "/XObject << /Im 9 0 R >> >> >>";
+    bodies[2] = "<< /Type /Page /Resources << /XObject << >> /Own 1 >> >>";
+    const doc = try Document.open(alloc, try test_files.pdf(alloc, &bodies), "");
+    const own = doc.pages[0].resources;
+    try std.testing.expect(own.get("Font").?.dict.get("F1") != null); // Its parent's
+    try std.testing.expect(own.get("XObject").?.dict.get("Im") == null); // Its own
+    try std.testing.expect(own.get("Own") != null);
+    // Page 5 inherits node 4's whole: its `/X` and, through it, node 2's fonts
+    try std.testing.expect(doc.pages[1].resources.get("X") != null);
+    try std.testing.expect(doc.pages[1].resources.get("Font") != null);
 }
 
 test "a box past what 32 bits hold is taken as none given, so every box is finite" {

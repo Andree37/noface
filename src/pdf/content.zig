@@ -221,7 +221,12 @@ pub const Reader = struct {
             const had: u32 = @intCast(operands.fixed.buffer.len);
             if (had == operands_bytes_max) return null; // Too large: the stream ends here
             const room = @max(operands_bytes_min, 2 * had);
+            // The room outgrown given back first: the page's memory takes back its last
+            // block, so growing within one operator's reading keeps only the last room
+            operands.work.free(operands.fixed.buffer);
+            operands.fixed = .init(&.{});
             operands.fixed = .init(try operands.work.alloc(u8, room));
+            assert(operands.fixed.buffer.len == room);
         }
         unreachable; // The room reaches the most within the turns, which returns
     }

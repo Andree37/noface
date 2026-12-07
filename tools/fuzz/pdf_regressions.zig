@@ -41,6 +41,7 @@ pub const wholes = [_]Whole{
     .{ .make = content_large, .text = "" },
     .{ .make = font_in_place_set_often, .text = "" },
     .{ .make = forms_past_the_walk, .text = "" },
+    .{ .make = operands_large, .text = "" },
 };
 
 /// What each of `wholes` draws after the part that lost its page: the page's lower half
@@ -129,6 +130,19 @@ fn forms_past_the_walk(alloc: Allocator) error{OutOfMemory}![]const u8 {
         .objects = objects,
     };
     return whole_page(alloc, page);
+}
+
+/// A text-showing array of four hundred thousand numbers, its operands needing the
+/// most room an operator's are given: each room it outgrew on the way kept, twice its
+/// last in all, the page ran out of its memory.
+// Assertions: it writes a fixed input, the same each time, nothing of ours to check.
+fn operands_large(alloc: Allocator) error{OutOfMemory}![]const u8 {
+    const count = 400_000;
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "BT [");
+    for (0..count) |_| try content.appendSlice(alloc, "1 ");
+    try content.appendSlice(alloc, "] TJ ET");
+    return whole_page(alloc, .{ .content = content.items, .objects = &.{"null"} });
 }
 
 /// Twenty thousand `Tf`s setting a font given in place, not by reference, its map read

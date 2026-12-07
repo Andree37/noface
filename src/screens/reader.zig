@@ -815,20 +815,16 @@ pub const Reader = struct {
         if (minute != r.battery_minute) { // In every view
             r.battery_minute = minute;
             a.note_battery();
+            // The clock's offset from UTC read again with each minute, so a long read
+            // across a change of it (daylight saving, a time zone set) keeps to local
+            // time: the page's clock, and the day its reading is counted on
+            a.quick = platform.status.read_clock(a.quick);
         }
         assert(r.battery_minute == minute);
         if (!r.reading()) return; // The rest only while the page alone is up
         if (r.run != null) try r.tick_running();
         r.pause_wifi();
-        // Only a clock shown is kept to its minute (`App.stamp_clock_at`)
-        if (!a.user.settings.clock) return;
-        if (minute != a.clock_minute) {
-            // With the offset from UTC it's read in, so a long read across a change of
-            // it (daylight saving, a time zone set) shows the local time by the minute
-            a.quick = platform.status.read_clock(a.quick);
-            try a.update_clock_at(now_s);
-            assert(a.clock_minute == minute);
-        }
+        if (minute != a.clock_minute) try a.update_clock_at(now_s);
     }
 
     /// A couple of minutes into the book, and again after a dictionary's download,

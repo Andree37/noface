@@ -42,22 +42,48 @@ fn read_record(comptime Record: type, bytes: []const u8) Record {
 }
 
 /// The end-of-archive record: maybe followed by a comment of up to 64 KB, so it's
-/// searched for from the end, and only one whose comment runs to the end of the archive
-/// is its record, not its signature's bytes in a comment. (Zig 0.17's own
-/// std.zip.findBuffer doesn't compile.)
+/// searched for from the end. Its signature's bytes can stand in a comment, a whole
+/// record's too, and some archives carry bytes past their record (a line feed, a
+/// sector's zeros), which other readers read past. So the record is the one that places
+/// its directory as an archive's own (`places_directory`): the one whose comment runs to
+/// the archive's end first, else the last before it. A damaged archive with none such
+/// still ends in its record: that one, read as far as it reads, so the book is listed
+/// and turned down by name. (Zig 0.17's own std.zip.findBuffer doesn't compile.)
 fn end_record(data: []const u8) ?EndRecord {
     if (data.len < @sizeOf(EndRecord)) return null;
     const highest = data.len - @sizeOf(EndRecord);
     const lowest = data.len -| (@sizeOf(EndRecord) + end_comment_size_max);
     assert(lowest <= highest);
+    var placing_last: ?EndRecord = null;
+    var ending: ?EndRecord = null;
     for (0..highest - lowest + 1) |back| {
         const at = highest - back;
         assert(at >= lowest);
         if (!std.mem.eql(u8, data[at..][0..4], &std.zip.end_record_sig)) continue;
         const record = read_record(EndRecord, data[at..]);
-        if (at + @sizeOf(EndRecord) + record.comment_len == data.len) return record;
+        const ends = at + @sizeOf(EndRecord) + @as(u64, record.comment_len) == data.len;
+        if (places_directory(data, at, &record)) {
+            if (ends) return record;
+            if (placing_last == null) placing_last = record;
+        } else {
+            if (ends and ending == null) ending = record;
+        }
     }
-    return null;
+    return placing_last orelse ending;
+}
+
+/// Whether the end record at `at` places its directory as an archive's own does: ending
+/// where the record starts, and starting with a file's header. An archive of no files
+/// holds no book, and its record would be one a comment could hold whole.
+fn places_directory(data: []const u8, at: usize, record: *const EndRecord) bool {
+    assert(at + @sizeOf(EndRecord) <= data.len);
+    assert(std.mem.eql(u8, data[at..][0..4], &std.zip.end_record_sig));
+    const start: u64 = record.central_directory_offset;
+    const size: u64 = record.central_directory_size;
+    if (start + size != at) return false;
+    const signature = &std.zip.central_file_header_sig;
+    if (size < signature.len) return false;
+    return std.mem.eql(u8, data[@intCast(start)..][0..signature.len], signature);
 }
 
 /// Whether `data` is a zip as this reader reads one: an end-of-archive record found
@@ -206,24 +232,84 @@ test "stored and deflated files come out whole" {
     try std.testing.expect(find(list, "nothing") == null);
 }
 
-test "the end record is the one whose comment runs to the archive's end" {
-    const alloc = std.testing.allocator;
-    // A comment holding an end record's signature and fields of its own, pointing
-    // nowhere: the archive's own record, before it, is still the one read
-    var fake: [@sizeOf(EndRecord)]u8 = @splat(0);
-    @memcpy(fake[0..4], &std.zip.end_record_sig);
-    @memset(fake[10..], 0xff);
-    var copy: [sample.len + fake.len]u8 = undefined;
+/// The sample's end record's comment length: the record ends with it, and the sample
+/// has no comment.
+const sample_comment_length_at = sample.len - 2;
+/// Where the sample's end record says its directory starts.
+const sample_directory_offset_at = sample.len - @sizeOf(EndRecord) + 16;
+
+/// The sample with `comment` after its end record, which says the comment is
+/// `comment_length` bytes long.
+fn test_commented(
+    comptime comment: []const u8,
+    comment_length: u16,
+) [sample.len + comment.len]u8 {
+    comptime assert(sample[sample_comment_length_at] == 0);
+    var copy: [sample.len + comment.len]u8 = undefined;
     @memcpy(copy[0..sample.len], sample);
-    @memcpy(copy[sample.len..], &fake);
-    const comment_length_at = sample.len - 2; // The sample's record ends with it
-    std.mem.writeInt(u16, copy[comment_length_at..][0..2], fake.len, .little);
-    const list = try entries(alloc, &copy);
-    alloc.free(list);
-    // A record whose comment runs short of the end, or past it, isn't one
-    std.mem.writeInt(u16, copy[comment_length_at..][0..2], fake.len - 1, .little);
-    try std.testing.expectError(error.NotZip, entries(alloc, &copy));
-    try std.testing.expectError(error.NotZip, entries(alloc, copy[0 .. copy.len - 2]));
+    @memcpy(copy[sample.len..], comment);
+    std.mem.writeInt(u16, copy[sample_comment_length_at..][0..2], comment_length, .little);
+    return copy;
+}
+
+/// Reads the archive's three files, as the sample holds them.
+fn test_read_whole(data: []const u8) !void {
+    const alloc = std.testing.allocator;
+    const list = try entries(alloc, data);
+    defer alloc.free(list);
+    try std.testing.expectEqual(@as(usize, 3), list.len);
+    const text = try read(alloc, &find(list, "OEBPS/a.txt").?);
+    defer alloc.free(text);
+    try std.testing.expect(std.mem.startsWith(u8, text, "hello hello"));
+}
+
+/// An end record as a comment may hold one: its signature, then its fields all `fill`
+/// but its comment length, none.
+fn test_fake_record(fill: u8) [@sizeOf(EndRecord)]u8 {
+    var fake: [@sizeOf(EndRecord)]u8 = @splat(fill);
+    @memcpy(fake[0..4], &std.zip.end_record_sig);
+    std.mem.writeInt(u16, fake[20..22], 0, .little);
+    return fake;
+}
+
+test "an archive with bytes after its end record is read, as other readers read it" {
+    // A line feed, as a file passed through a text tool may end
+    try test_read_whole(&test_commented("\n", 0));
+    // A sector's zeros, as a copy padded to its disk's sectors ends
+    try test_read_whole(&test_commented(&@as([512]u8, @splat(0)), 0));
+    // A comment said longer than what's there, or shorter
+    try test_read_whole(&test_commented("short", 9));
+    try test_read_whole(&test_commented("longer", 3));
+}
+
+test "a comment holding an end record's signature, or a whole record, isn't the record" {
+    // The signature and bytes that make no record of it
+    const signature_only = "PK\x05\x06 ends here";
+    try test_read_whole(&test_commented(signature_only, signature_only.len));
+    // A record of the comment's own, pointing nowhere, its comment running to the end
+    // as the archive's own does: the archive's own, before it, is read
+    const pointing_nowhere = comptime test_fake_record(0xff);
+    try test_read_whole(&test_commented(&pointing_nowhere, pointing_nowhere.len));
+    try test_read_whole(&test_commented(&pointing_nowhere, 0));
+    // One placing a directory of no files right where it stands
+    const empty = comptime placed: {
+        var record = test_fake_record(0);
+        std.mem.writeInt(u32, record[16..20], sample.len, .little);
+        break :placed record;
+    };
+    try test_read_whole(&test_commented(&empty, empty.len));
+    try test_read_whole(&test_commented(&empty, 0));
+}
+
+test "a damaged archive's own record is still read, so it's turned down by name" {
+    // Its directory placed nowhere: no record places one, but the archive still ends in
+    // its own, so it's a zip, a damaged one
+    var damaged: [sample.len]u8 = sample.*;
+    std.mem.writeInt(u32, damaged[sample_directory_offset_at..][0..4], 0, .little);
+    try std.testing.expect(is_zip(&damaged));
+    try std.testing.expectError(error.Truncated, entries(std.testing.allocator, &damaged));
+    // Cut inside its record, nothing is left of one
+    try std.testing.expect(!is_zip(sample[0 .. sample.len - 1]));
 }
 
 /// An archive as Go's archive/zip writes one: each deflated file ends with an empty

@@ -27,6 +27,7 @@
 //! unlocked.
 const std = @import("std");
 const assert = std.debug.assert;
+const digest = @import("../../base/digest.zig");
 const book_model = @import("../../model/book.zig");
 const page_ink = @import("../../model/page_ink.zig");
 const crop = @import("../../render/crop.zig");
@@ -144,8 +145,7 @@ pub fn store_at(
 pub fn face_print(face: truetype.Info) u64 {
     assert(face.data.len > 0);
     assert(face.start < face.data.len);
-    const parts = [_]u64{ face.data.len, face.start, formats.ends_print(face.data) };
-    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
+    return digest.of_numbers(0, &.{ face.data.len, face.start, formats.ends_print(face.data) });
 }
 
 /// The screen pages are measured for: its whole width and height in pixels.
@@ -156,8 +156,7 @@ pub const Screen = struct { width: u32, height: u32 };
 pub fn key(print: u64, screen: Screen) u64 {
     assert(screen.width > 0);
     assert(screen.height > 0);
-    const parts = [_]u64{ print, screen.width, screen.height };
-    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
+    return digest.of_numbers(0, &.{ print, screen.width, screen.height });
 }
 
 /// What's saved under `s`'s key, read whole into `alloc`, which keeps it: the pages'

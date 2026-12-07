@@ -6,6 +6,7 @@
 //! the same memory, and a page whose covers are kept costs their copies alone.
 const std = @import("std");
 const assert = std.debug.assert;
+const digest = @import("../base/digest.zig");
 const style = @import("style.zig");
 const draw = @import("draw.zig");
 const library = @import("library.zig");
@@ -118,9 +119,8 @@ pub const Source = struct {
 
     /// The book's file as one number, its size and change time.
     fn file_print(e: *const catalog.Entry) u64 {
-        const parts = [_]u64{ e.file_size, @bitCast(e.file_modified) };
-        assert(parts[0] == e.file_size);
-        return std.hash.Wyhash.hash(file_print_seed, std.mem.sliceAsBytes(&parts));
+        assert(e.cover_picture() != null); // Only a picture is told apart by its file
+        return digest.of_numbers(file_print_seed, &.{ e.file_size, @bitCast(e.file_modified) });
     }
 
     /// The source as a number: two different ones giving one is about 2^-64.

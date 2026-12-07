@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("base/memory.zig");
+const digest = @import("base/digest.zig");
 const gray = @import("base/gray.zig");
 const book = @import("model/book.zig");
 const epub_format = @import("epub/format.zig");
@@ -91,19 +92,25 @@ fn open_device(
 /// (reader/page_store.zig), and a PDF's pages as read (reader/fixed_store.zig), so
 /// another edition of it, the same size, never reads them as its own. Its size, and
 /// for an EPUB its central directory (epub/format.zig `print`), which prints all of its
-/// content from a few KB. Any other book, or an EPUB whose directory can't be read, by
-/// its first and last bytes (`ends_print`), where a file changed in place almost always
-/// changes (a PDF's header and trailer).
+/// content from a few KB. Any other book, or an EPUB whose directory can't be read, as
+/// any file (`file_print`).
 pub fn print(data: []const u8, k: Kind) u64 {
     assert(data.len > 0);
     const by_directory = switch (k) {
         .epub => epub_format.print(data),
         .device, .pdf => null,
     };
-    const content = by_directory orelse ends_print(data);
-    const parts = [_]u64{ data.len, content };
-    assert(parts[0] == data.len);
-    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
+    if (by_directory != null) assert(k == .epub); // Only an EPUB has a directory
+    const directory = by_directory orelse return file_print(data);
+    return digest.of_numbers(0, &.{ data.len, directory });
+}
+
+/// The file in `data` as one number, to tell it from another and from itself changed:
+/// its size, and its first and last bytes (`ends_print`), where a file changed in place
+/// almost always changes (a PDF's header and trailer, a picture's header and end).
+pub fn file_print(data: []const u8) u64 {
+    assert(data.len > 0);
+    return digest.of_numbers(0, &.{ data.len, ends_print(data) });
 }
 
 /// How much of a file's start and end `ends_print` reads: enough for a header and a
@@ -117,11 +124,10 @@ pub fn ends_print(data: []const u8) u64 {
     assert(data.len > 0);
     const ends = @min(data.len, ends_bytes);
     assert(ends <= data.len); // A file smaller than both ends is read whole, twice
-    const parts = [_]u64{
+    return digest.of_numbers(0, &.{
         std.hash.Wyhash.hash(0, data[0..ends]),
         std.hash.Wyhash.hash(0, data[data.len - ends ..]),
-    };
-    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
+    });
 }
 
 /// The book in `data`'s own cover, of kind `k`: inside it, from the first of the

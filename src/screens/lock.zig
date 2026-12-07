@@ -201,7 +201,8 @@ const Picture = struct { data: []const u8, key: u64 };
 /// The picture in `data`, unless it's one that didn't decode: that isn't tried again
 /// until the file changes.
 fn picture_to_try(a: *const app.App, data: []const u8) ?Picture {
-    const key = picture_key(data);
+    // Told apart from another picture and from itself replaced, so a new one is drawn
+    const key = formats.file_print(data);
     if (a.lock_kept.picture_bad == key) return null;
     return .{ .data = data, .key = key };
 }
@@ -257,19 +258,6 @@ fn picture_path(a: *const app.App, buffer: []u8) ?[:0]const u8 {
 pub fn has_picture(a: *const app.App) bool {
     var buffer: [file.own_path_bytes_max]u8 = undefined;
     return picture_path(a, &buffer) != null;
-}
-
-/// How much of a picture's start its key is made from, with its length: enough to tell
-/// pictures apart without reading a large one whole on every lock.
-const picture_key_bytes = 4096;
-
-/// Tells pictures apart for the kept lock screen, so a replaced one is drawn again.
-fn picture_key(data: []const u8) u64 {
-    assert(data.len > 0); // A mapped file is never empty
-    var h = std.hash.Wyhash.init(1);
-    h.update(data[0..@min(data.len, picture_key_bytes)]);
-    h.update(std.mem.asBytes(&data.len));
-    return h.final();
 }
 
 /// Tells books apart for the kept lock screen, and a book's cover picture saved since

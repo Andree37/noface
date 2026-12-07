@@ -9,6 +9,13 @@ const assert = std.debug.assert;
 
 pub const Hasher = std.hash.Wyhash;
 
+/// `numbers` as one, in their order, under `seed`: two lists giving one number is
+/// about 2^-64.
+pub fn of_numbers(seed: u64, numbers: []const u64) u64 {
+    assert(numbers.len > 0);
+    return Hasher.hash(seed, std.mem.sliceAsBytes(numbers));
+}
+
 /// Adds `value`: a struct of fields, or a field alone (`add_field`).
 pub fn add(h: *Hasher, value: anytype) void {
     const info = @typeInfo(@TypeOf(value));

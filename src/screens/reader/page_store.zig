@@ -14,6 +14,7 @@
 //! written as its version's recorded print") fails when the file is written otherwise.
 const std = @import("std");
 const assert = std.debug.assert;
+const digest = @import("../../base/digest.zig");
 const settings_model = @import("../../model/settings.zig");
 const book_model = @import("../../model/book.zig");
 const file = @import("../../sys/file.zig");
@@ -79,8 +80,7 @@ pub const sets_max = 4;
 /// counted. A file for any other is replaced whole, sets and all.
 pub fn book_key(book_print: u64) u64 {
     assert(Words.count_version > 0);
-    const parts = [_]u64{ Words.count_version, book_print };
-    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&parts));
+    return digest.of_numbers(0, &.{ Words.count_version, book_print });
 }
 
 /// Everything the breaks depend on, but the file's version: the screen, the settings,

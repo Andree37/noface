@@ -986,17 +986,9 @@ const LastBuild = struct {
     keys: PathKeys(Item),
 
     fn sort(ix: *const index.Index, items: []Item) LastBuild {
-        assert(items.len >= ix.header.count);
-        var count: u32 = 0;
-        for (0..ix.header.count) |i| {
-            const id: u32 = @intCast(i);
-            const e = ix.entry(id);
-            if (!has_path(e)) continue;
-            items[count] = .{ .id = id, .key = key(e.path) };
-            count += 1;
-        }
-        assert(count <= ix.header.count);
-        return .{ .ix = ix, .keys = .sort(items[0..count]) };
+        const keys = by_path_key(ix, items, key);
+        assert(keys.sorted.len <= ix.header.count);
+        return .{ .ix = ix, .keys = keys };
     }
 
     /// The last build's record of the book at `path`, if it had one.
@@ -1108,35 +1100,46 @@ fn high_half(key: u64) u32 {
     return @truncate(key >> 32);
 }
 
-/// The books on this device, their ids sorted by their state file's key, to find each
-/// by halves.
+/// The books on this device, their ids sorted by their state file's key's high half, at
+/// `items`' start, to find each by halves. Only those on the device: a book downloading
+/// has no place to merge, nor a series to set, until it's here.
 fn by_state_key(ix: *const index.Index, items: []Item) PathKeys(Item) {
-    return sorted_by(ix, items, state.key_for);
-}
-
-/// Whether book `e` has a path to be found by: a book in the cloud has none.
-fn has_path(e: catalog.Entry) bool {
-    return e.path.len > 0;
-}
-
-/// The books on this device, their ids sorted by `key_of` their path (a key's high half),
-/// to find each by halves: by the names their files have now, or had before.
-fn sorted_by(
-    ix: *const index.Index,
-    items: []Item,
-    comptime key_of: fn ([]const u8) u64,
-) PathKeys(Item) {
     assert(items.len >= ix.header.count);
     var count: u32 = 0;
     for (0..ix.header.count) |i| {
         const id: u32 = @intCast(i);
         const e = ix.entry(id);
         if (!e.is_local() or !has_path(e)) continue;
-        items[count] = .{ .id = id, .key = high_half(key_of(e.path)) };
+        items[count] = .{ .id = id, .key = high_half(state.key_for(e.path)) };
         count += 1;
     }
     assert(count <= ix.header.local);
     return .sort(items[0..count]);
+}
+
+/// The books with a path, on the device or downloading, their ids sorted by `key_of`
+/// their path, at `items`' start, to find each by halves.
+fn by_path_key(
+    ix: *const index.Index,
+    items: []Item,
+    comptime key_of: fn ([]const u8) u32,
+) PathKeys(Item) {
+    assert(items.len >= ix.header.count);
+    var count: u32 = 0;
+    for (0..ix.header.count) |i| {
+        const id: u32 = @intCast(i);
+        const e = ix.entry(id);
+        if (!has_path(e)) continue;
+        items[count] = .{ .id = id, .key = key_of(e.path) };
+        count += 1;
+    }
+    assert(count <= ix.header.count);
+    return .sort(items[0..count]);
+}
+
+/// Whether book `e` has a path to be found by: a book in the cloud has none.
+fn has_path(e: catalog.Entry) bool {
+    return e.path.len > 0;
 }
 
 /// The series set by hand, each over the book it names: its texts again with the
@@ -1237,7 +1240,7 @@ pub fn sync_states(
     std.mem.sort(u64, walk.old.items, {}, std.sort.asc(u64));
     const keys = unique(walk.old.items);
     // The merge's order no longer needed: a place copied now is merged by its book
-    const by_name = sorted_by_name(ix, items);
+    const by_name = by_path_key(ix, items, name_key);
     walk.merge.sorted = .{ .sorted = &.{} };
     var first_error: ?RenameError = null;
     for (keys) |key| {
@@ -1309,20 +1312,10 @@ fn name_keys(alloc: std.mem.Allocator, ix: *const index.Index) ![]const u64 {
     return once;
 }
 
-/// The books with a path, on the device or downloading, their ids sorted by their
-/// file-name key's high half, at `items`' start.
-fn sorted_by_name(ix: *const index.Index, items: []Item) PathKeys(Item) {
-    assert(items.len >= ix.header.count);
-    var count: u32 = 0;
-    for (0..ix.header.count) |i| {
-        const id: u32 = @intCast(i);
-        const e = ix.entry(id);
-        if (!has_path(e)) continue;
-        items[count] = .{ .id = id, .key = high_half(state.key_by_name(e.path)) };
-        count += 1;
-    }
-    assert(count <= ix.header.count);
-    return .sort(items[0..count]);
+/// A path's file-name key (`state.key_by_name`) as `PathKeys` holds it: its high half.
+fn name_key(path: []const u8) u32 {
+    assert(path.len > 0);
+    return high_half(state.key_by_name(path));
 }
 
 /// `sorted`'s values each once, in place: the start of it.

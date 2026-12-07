@@ -109,9 +109,11 @@ pub fn text_gray(gray: u8) u8 {
     return shown;
 }
 
-/// The compiler's steps one entry of `letter_ink` takes to work out, with room: its
-/// `text_ink` is a handful of comparisons and a division, a few dozen steps.
-const branches_per_entry = 100;
+/// The steps the compiler counts working out one entry of `letter_ink`: the loop's turn,
+/// the call to `text_ink`, and its calls to `least` and `most` and the branches in them.
+/// Measured, the least it accepts: a change to `text_ink` taking more fails the build,
+/// which says so, and never makes a wrong table.
+const branches_per_entry = 8;
 
 /// The ink of each byte of a kept letter's coverage (letters.zig), worked out once: what
 /// `text_ink` gives the coverage that byte stands for, the very same number.

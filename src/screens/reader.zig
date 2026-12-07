@@ -818,7 +818,7 @@ pub const Reader = struct {
             // The clock's offset from UTC read again with each minute, so a long read
             // across a change of it (daylight saving, a time zone set) keeps to local
             // time: the page's clock, and the day its reading is counted on
-            a.quick = platform.status.read_clock(a.quick);
+            a.quick = platform.status.read_offset(a.quick, now_s);
         }
         assert(r.battery_minute == minute);
         if (!r.reading()) return; // The rest only while the page alone is up

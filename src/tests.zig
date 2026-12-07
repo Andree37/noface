@@ -100,6 +100,7 @@ test {
     _ = @import("model/notes.zig");
     _ = @import("model/quick.zig");
     _ = @import("sys/clock.zig");
+    _ = @import("sys/zone.zig");
     _ = @import("screens/lock.zig");
     _ = @import("model/hidden.zig");
     _ = @import("screens/screen.zig");

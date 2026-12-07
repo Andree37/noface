@@ -9,6 +9,8 @@ const process = @import("../sys/process.zig");
 const power_supply = @import("../sys/power_supply.zig");
 const quick_model = @import("../model/quick.zig");
 const clock = @import("../sys/clock.zig");
+const os = @import("../sys/os.zig");
+const zone = @import("../sys/zone.zig");
 const lipc = @import("lipc.zig");
 const bluetooth = @import("bluetooth.zig");
 const radio = @import("radio.zig");
@@ -128,21 +130,20 @@ pub fn read(previous: quick_model.Quick) quick_model.Quick {
     // The usbState of powerd stays 1 after the cable is pulled, so the charger's own
     // file decides
     if (power_supply.power()) |power| quick.plugged = power.plugged;
-    return quick;
+    // The offset `read_offset` gives each minute, from the zone, so the two never
+    // disagree; `date`'s where the zone can't be read here
+    return read_offset(quick, os.unix_time());
 }
 
-/// The clock and its offset from UTC alone, as `read` reads them: for the reader's
-/// page, which shows the clock and nothing else of the status, each minute, so a change
-/// of offset (daylight saving, a time zone set) shows by the next. A clock that can't
-/// be read keeps what `previous` had.
-pub fn read_clock(previous: quick_model.Quick) quick_model.Quick {
-    var buffer: [reading_bytes_max]u8 = undefined;
-    const printed = process.run_until(clock_reading.argv, &buffer, lipc.deadline()) orelse 0;
-    assert(printed <= buffer.len);
+/// The offset from UTC alone at `unix_s`, from the zone the C library reads, without
+/// running `date`: for the reader's page, which shows the clock and nothing else of the
+/// status, each minute, so a change of offset (daylight saving, a time zone set) shows
+/// by the next. A zone that can't be read keeps the offset `previous` had, which `read`
+/// took from `date`.
+pub fn read_offset(previous: quick_model.Quick, unix_s: u64) quick_model.Quick {
     var quick = previous;
-    const text = std.mem.trim(u8, buffer[0..printed], " \n");
-    if (text.len > 0) clock_reading.apply(&quick, text);
-    assert(quick.clock_len <= quick.clock.len);
+    if (zone.offset_now(@intCast(unix_s))) |offset| quick.utc_offset_s = offset;
+    assert(quick.clock_len == previous.clock_len); // The clock's text is `read`'s alone
     return quick;
 }
 
@@ -233,9 +234,9 @@ fn apply_wifi_signal(quick: *quick_model.Quick, text: []const u8) void {
 fn apply_clock(quick: *quick_model.Quick, printed: []const u8) void {
     assert(printed.len > 0);
     const space = std.mem.lastIndexOfScalar(u8, printed, ' ') orelse printed.len;
-    const zone = clock.parse_offset(printed[@min(space + 1, printed.len)..]);
-    if (zone) |offset| quick.utc_offset_s = offset;
-    const text = if (zone == null) printed else std.mem.trimEnd(u8, printed[0..space], " ");
+    const date_offset = clock.parse_offset(printed[@min(space + 1, printed.len)..]);
+    if (date_offset) |offset| quick.utc_offset_s = offset;
+    const text = if (date_offset == null) printed else std.mem.trimEnd(u8, printed[0..space], " ");
     if (text.len == 0) return;
     const length: u32 = @intCast(@min(text.len, quick.clock.len));
     assert(length <= quick.clock.len);
@@ -293,20 +294,16 @@ pub const readings = [_]Reading{
         .apply = flag("plugged", .not_zero),
     },
     .{
-        // The offset in the same call, so the two never disagree across a change
+        // Its offset kept where the zone can't be read here (`read_offset`)
         .argv = &.{ "/bin/date", "+%H:%M - %d %b %Y %z" },
         .healthy = "",
         .apply = apply_clock,
     },
 };
 
-/// The clock's reading, `readings`' last: read alone each minute by `read_clock`.
-const clock_reading = readings[readings.len - 1];
-
 comptime {
     // All at once, as `read` asks them
     assert(readings.len <= commands_at_once_max);
-    assert(clock_reading.apply == apply_clock);
 }
 
 /// Whether Wi-Fi has a connection. Null when wifid can't be asked.

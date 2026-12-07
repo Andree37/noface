@@ -245,18 +245,64 @@ pub const Document = struct {
     }
 
     /// The handler for the `/Encrypt` entry `encrypt`, read before any string is undone.
+    /// What unlocking reads (the dictionary, its crypt filters, the file's `/ID`) is
+    /// read through references, and one that can't be read refuses the file: taken as
+    /// none, it would make a key no password opens, and ask for one forever.
     fn unlock(doc: *Document, encrypt: Object, password: []const u8) OpenError!void {
         assert(doc.crypt == null);
         if (encrypt == .ref) doc.encrypt_number = encrypt.ref.num;
-        const dict = try doc.dict_of(encrypt) orelse return error.Malformed;
-        const ids = try doc.deref(doc.table.trailer.get("ID") orelse .null);
-        var id: []const u8 = "";
-        if (ids == .array and ids.array.len > 0) {
-            const first = try doc.deref(ids.array[0]);
-            if (first == .string) id = first.string;
-        }
+        const given = try doc.resolved(encrypt);
+        if (given != .dict) return error.Malformed;
+        const dict = try doc.encrypt_resolved(given.dict);
+        const id = try doc.first_id();
         doc.crypt = try crypt.Handler.of(dict, id, password);
         assert(doc.crypt != null);
+    }
+
+    /// The `/Encrypt` dictionary `encrypt` as unlocking reads it: its entries, its crypt
+    /// filters (`/CF`) and theirs (7.6.5), each read through references.
+    fn encrypt_resolved(doc: *Document, encrypt: Dict) Error!Dict {
+        assert(doc.crypt == null); // Read before any string is undone
+        const entries = try doc.entries_resolved(encrypt);
+        for (entries) |*entry| {
+            if (!std.mem.eql(u8, entry.key, "CF")) continue;
+            if (entry.value != .dict) continue; // Not crypt filters: as crypt.zig reads it
+            const named = try doc.entries_resolved(entry.value.dict);
+            for (named) |*filter| {
+                if (filter.value != .dict) continue;
+                const own = try doc.entries_resolved(filter.value.dict);
+                filter.value = .{ .dict = .{ .entries = own } };
+            }
+            entry.value = .{ .dict = .{ .entries = named } };
+        }
+        assert(entries.len == encrypt.entries.len);
+        return .{ .entries = entries };
+    }
+
+    /// `dict`'s entries, each value read through references, made in the document's
+    /// memory: `resolved`'s failure for one that can't be read.
+    fn entries_resolved(doc: *Document, dict: Dict) Error![]object.Entry {
+        assert(doc.crypt == null); // Unlocking's alone
+        assert(doc.nesting == 0); // Read from the top, as unlocking reads
+        const entries = try doc.alloc.alloc(object.Entry, dict.entries.len);
+        for (entries, dict.entries) |*entry, given| {
+            entry.* = .{ .key = given.key, .value = try doc.resolved(given.value) };
+        }
+        assert(entries.len == dict.entries.len);
+        return entries;
+    }
+
+    /// The first string of the trailer's `/ID` (14.4), read through references: the
+    /// empty string for a file without one, as a key is then made without it.
+    fn first_id(doc: *Document) Error![]const u8 {
+        assert(doc.crypt == null); // Unlocking's alone, before any string is undone
+        assert(doc.nesting == 0);
+        const given = doc.table.trailer.get("ID") orelse return "";
+        const ids = try doc.resolved(given);
+        if (ids != .array) return "";
+        if (ids.array.len == 0) return "";
+        const first = try doc.resolved(ids.array[0]);
+        return if (first == .string) first.string else "";
     }
 
     /// `given` itself, or what it refers to: a reference to nothing is null, and so is one
@@ -908,6 +954,7 @@ pub fn sniff(data: []const u8) bool {
 
 /// `data` Flate-compressed, as a stream's `/FlateDecode` holds it, for the tests.
 pub fn test_flate(alloc: std.mem.Allocator, data: []const u8) ![]const u8 {
+    assert(data.len > 0);
     var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var compress: std.compress.flate.Compress =
@@ -915,6 +962,7 @@ pub fn test_flate(alloc: std.mem.Allocator, data: []const u8) ![]const u8 {
     try compress.writer.writeAll(data);
     try compress.writer.flush();
     try compress.finish();
+    assert(compressed.written().len > 0); // Its header and checksum at least
     return compressed.written();
 }
 
@@ -1201,6 +1249,51 @@ test "an encrypted document opens with either password, or none when only the ow
         } else try expect_readable(alloc, pdf, "");
         if (i < 8) try expect_readable(alloc, pdf, "owner");
     }
+}
+
+test "an encrypted document's /ID given by reference is read through it, or refuses the file" {
+    // Once /ID was read as none when its reference couldn't be read: the key made
+    // without it, the file asked for a password that could never open it
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const file = @embedFile("testdata/rc4_40_user.pdf");
+    const id_at = std.mem.indexOf(u8, file, "/ID [").?;
+    const id_end = std.mem.indexOfPos(u8, file, id_at, "]").? + 1;
+    const ids = file[id_at + "/ID ".len .. id_end];
+    const readable = try test_id_object(alloc, file, ids);
+    try expect_readable(alloc, readable, "user");
+    const unreadable = try test_id_object(alloc, file, "<< /Unclosed");
+    try std.testing.expectError(error.Malformed, Document.open(alloc, unreadable, "user"));
+}
+
+/// `file`, an update after it adding object 8 of `body`, its trailer's `/ID` that
+/// object by reference.
+fn test_id_object(alloc: std.mem.Allocator, file: []const u8, body: []const u8) ![]u8 {
+    assert(body.len > 0);
+    const table_at = std.mem.lastIndexOf(u8, file, "startxref\n").? + "startxref\n".len;
+    const previous = std.mem.trimEnd(u8, file[table_at..], "\n%EOF");
+    const trailer_at = std.mem.lastIndexOf(u8, file, "trailer").?;
+    const trailer_end = std.mem.lastIndexOf(u8, file, ">>").? + ">>".len;
+    const id_at = std.mem.indexOfPos(u8, file, trailer_at, "/ID [").?;
+    const id_end = std.mem.indexOfPos(u8, file, id_at, "]").? + 1;
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(alloc, file);
+    const object_at = out.items.len;
+    try out.print(alloc, "8 0 obj\n{s}\nendobj\n", .{body});
+    const update_at = out.items.len;
+    try out.print(alloc, "xref\n8 1\n{d:0>10} 00000 n \n", .{object_at});
+    const before_id = file[trailer_at..id_at];
+    try out.print(alloc, "{s}/ID 8 0 R{s}", .{ before_id, file[id_end..trailer_end] });
+    const size_at = std.mem.lastIndexOf(u8, out.items, "/Size 8").?;
+    out.items[size_at + "/Size ".len] = '9';
+    try out.print(alloc, "\nstartxref\n{d}\n%%EOF\n", .{update_at});
+    // The update's trailer names the table before it
+    const closing = std.mem.lastIndexOf(u8, out.items, ">>").?;
+    const prev = try std.fmt.allocPrint(alloc, "/Prev {s} ", .{previous});
+    try out.insertSlice(alloc, closing, prev);
+    assert(out.items.len > file.len);
+    return out.items;
 }
 
 /// The test file's title and its page's text read back as they were written.

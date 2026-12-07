@@ -349,9 +349,10 @@ pub const Beside = struct {
 
     pub const Error = error{ PathTooLong, CantWrite, CantReplace };
 
-    /// A new, empty file beside `path`, written through `buffer`.
+    /// A new, empty file beside `path`, written through `buffer`. The path is whole,
+    /// from the root, so the folder whose entry the rename changes is named in it.
     pub fn create(b: *Beside, path: [*:0]const u8, buffer: []u8) Error!void {
-        assert(path[0] != 0);
+        assert(path[0] == '/');
         assert(buffer.len > 0);
         const name = std.mem.sliceTo(path, 0);
         const target_path = std.fmt.bufPrintSentinel(&b.target_buffer, "{s}", .{name}, 0) catch
@@ -397,8 +398,8 @@ pub const Beside = struct {
         return size;
     }
 
-    /// Puts the finished file in place of the old one, in one step. On an error it's
-    /// removed, and the old file stays.
+    /// Puts the finished file in place of the old one, in one step, and the folder's
+    /// new entry onto the drive. On an error it's removed, and the old file stays.
     pub fn replace(b: *Beside) Error!void {
         assert(b.step == .finished);
         if (failed(linux.rename(b.beside(), b.target()))) {
@@ -406,6 +407,39 @@ pub const Beside = struct {
             return error.CantReplace;
         }
         b.step = .placed;
+        b.sync_folder();
+        assert(b.step == .placed);
+    }
+
+    /// Puts the rename onto the drive: the folder holding the file, synced, so after a
+    /// power cut the name is the new file's, not the old one's again. Not an error of
+    /// `replace`'s when it fails: the new file is in place already, and can't be put
+    /// back, so its caller must take it as saved; and both the old file and the new
+    /// were on the drive whole before the rename (`Writer.finish`), so a power cut
+    /// before the folder is leaves one or the other under the name, never part of
+    /// either. Only the newest save may be lost, as by a cut just before it: logged.
+    /// The user drive (vfat, or FUSE over it) syncs a folder; a file system that can't
+    /// (EINVAL) leaves its renames as durable as it makes them, the same.
+    fn sync_folder(b: *const Beside) void {
+        assert(b.step == .placed);
+        const target_path = b.target();
+        assert(target_path[0] == '/'); // Whole, from `create`
+        const slash = std.mem.lastIndexOfScalar(u8, target_path, '/').?;
+        // The root's own files are in "/", the slash itself
+        const folder_len = @max(slash, 1);
+        var folder_buffer: [path_bytes_max:0]u8 = undefined;
+        @memcpy(folder_buffer[0..folder_len], target_path[0..folder_len]);
+        folder_buffer[folder_len] = 0;
+        const folder = folder_buffer[0..folder_len :0];
+        const flags: linux.O = .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true };
+        const rc = linux.open(folder, flags, 0);
+        if (failed(rc)) {
+            log.info("folder not synced, it can't be opened: {s}", .{folder});
+            return;
+        }
+        const fd: i32 = @intCast(rc);
+        if (failed(linux.fsync(fd))) log.info("folder not synced: {s}", .{folder});
+        _ = linux.close(fd); // Ignored: only read; what it holds is on the drive or logged
     }
 
     /// Gives it up unless it's in place: closed if open, and removed.

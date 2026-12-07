@@ -2,7 +2,9 @@
 //! samples as grays (any depth, any colour space, through `/Decode`, which a JPEG's
 //! samples go through as a PDF stores them, by noface's own decoder), a stencil mask as
 //! the fill colour where it's set. Each is drawn through the transform that maps its
-//! unit square onto the page, sampled at each pixel's centre, inside the clip. One of
+//! unit square onto the page, sampled at each pixel's centre, inside the clip, and an
+//! image's own mask (a soft mask or an image mask, 8.9.6) read there as the share of
+//! it that covers what's below, its mask made as a picture is, in the same limits. One of
 //! more samples than a page's grays hold is sampled down as it's unpacked; one damaged,
 //! past what a picture may unpack to or past the page's budget is passed over, the rest
 //! of the page drawn. Memory running out isn't the picture's: `draw` lets it go up, as
@@ -143,7 +145,9 @@ pub fn draw_or_box(
     };
 }
 
-/// Draws the picture `Do` named, its stream `stream`, its grays made once a page.
+/// Draws the picture `Do` named, its stream `stream`, its grays made once a page, over
+/// what's below as its own mask has it (`masking_of`): passed over with its mask, as
+/// one picture, when the mask is passed over.
 fn draw_image(
     painter: *Painter,
     made: *Made,
@@ -155,7 +159,29 @@ fn draw_image(
 ) Error!void {
     assert(stream.dict.get("Subtype") != null); // An image, as the walk read it
     const info = try Info.of(doc, painter.work, stream.dict, resources);
-    const key: MadeKey = .{ .data = @intFromPtr(stream.data.ptr), .wanted = wanted_of(ctm) };
+    const wanted = wanted_of(ctm);
+    const gray = try made_gray(painter, made, doc, info, stream, wanted) orelse return;
+    const masked: Masked = .{ .doc = doc, .resources = resources, .wanted = wanted };
+    switch (try masking_of(painter, made, &masked, stream.dict, info)) {
+        .none => try blit(painter, ctm, paint, info, gray, null),
+        .alpha => |*alpha| try blit(painter, ctm, paint, info, gray, alpha),
+        .passed_over => {},
+    }
+}
+
+/// The grays of the picture in `stream`, made once a page for each size it's wanted
+/// at: null for one passed over (`making_of`), each time it's drawn. Memory running
+/// out as it's made goes up, then and each time after.
+fn made_gray(
+    painter: *Painter,
+    made: *Made,
+    doc: *Document,
+    info: Info,
+    stream: xref.Stream,
+    wanted: u64,
+) Error!?Gray {
+    assert(wanted > 0);
+    const key: MadeKey = .{ .data = @intFromPtr(stream.data.ptr), .wanted = wanted };
     const found = try made.getOrPut(painter.work, key);
     if (!found.found_existing) {
         // Short of memory until it's made: none half made, and memory running out as
@@ -163,11 +189,122 @@ fn draw_image(
         found.value_ptr.* = .short_of_memory;
         found.value_ptr.* = try making_of(painter, doc, info, stream, key.wanted);
     }
-    switch (found.value_ptr.*) {
-        .made => |gray| try blit(painter, ctm, paint, info, gray),
-        .passed_over => {},
-        .short_of_memory => return error.OutOfMemory,
+    assert(made.count() > 0);
+    return switch (found.value_ptr.*) {
+        .made => |gray| gray,
+        .passed_over => null,
+        .short_of_memory => error.OutOfMemory,
+    };
+}
+
+/// What a picture's own mask is read with: the document, the resources its picture
+/// was named in, and the most grays the picture was made into.
+const Masked = struct { doc: *Document, resources: Dict, wanted: u64 };
+
+/// How much of each of a picture's pixels covers what's below, as its own mask gives
+/// it (8.9.6): a gray a pixel of the mask, which has its own size, read across the
+/// picture's unit square as the picture's own grays are.
+const Alpha = struct {
+    gray: Gray,
+    /// A soft mask's grays are each pixel's share (11.6.5.3); an image mask's are a
+    /// stencil's, painted where 0 and left where not (8.9.6.3).
+    kind: enum { soft, stencil },
+    /// The gray of a soft mask's `/Matte`: the colour the picture's own were
+    /// premultiplied with by its mask (11.6.5.3), taken back out where it's drawn.
+    matte: ?f32,
+
+    /// The picture's gray `value` at `across`, `up` its unit square, as drawn under its
+    /// mask: its matte taken back out, and the share of it that covers what's below.
+    fn applied(alpha: *const Alpha, value: u8, across: f32, up: f32) Covering {
+        const column = column_at(alpha.gray, across) orelse return .{ .value = value, .share = 0 };
+        const row = row_at(alpha.gray, up) orelse return .{ .value = value, .share = 0 };
+        const masking = alpha.gray.pixels[row * alpha.gray.width + column];
+        const share: f32 = switch (alpha.kind) {
+            .soft => @as(f32, @floatFromInt(masking)) / std.math.maxInt(u8),
+            .stencil => if (masking == 0) 1 else 0,
+        };
+        assert(share >= 0);
+        assert(share <= 1);
+        const matte = alpha.matte orelse return .{ .value = value, .share = share };
+        if (!(share > 0)) return .{ .value = value, .share = 0 };
+        // The colour c = m + (c' - m) / a, as the stored c' = m + a (c - m) was made
+        const unmatted = matte + (@as(f32, @floatFromInt(value)) - matte) / share;
+        const most: f32 = std.math.maxInt(u8);
+        const whole: u8 = @intFromFloat(@round(std.math.clamp(unmatted, 0, most)));
+        return .{ .value = whole, .share = share };
     }
+};
+
+/// A picture's gray where it's drawn, and the share of it that covers what's below.
+const Covering = struct { value: u8, share: f32 };
+
+/// What a picture's own mask comes to: none, its alpha, or passed over (damaged, too
+/// large to unpack, or past the page's budget), its picture with it.
+const Masking = union(enum) { none, alpha: Alpha, passed_over };
+
+/// The mask an image XObject's dictionary `dict` gives its picture (8.9.6): its soft
+/// mask (`/SMask`, 11.6.5.3), which a reader takes over any other, else its image mask
+/// (`/Mask` as a stream, 8.9.6.3); each made as a picture is, its grays within the same
+/// limits and kept once a page as a picture's are (`made_gray`). None for a picture
+/// without one, for a stencil, which is a mask itself, and for one naming no stream or
+/// one that isn't an image mask. Memory running out goes up.
+fn masking_of(
+    painter: *Painter,
+    made: *Made,
+    masked: *const Masked,
+    dict: Dict,
+    info: Info,
+) Error!Masking {
+    assert(masked.wanted > 0);
+    assert(dict.get("Subtype") != null); // An image's, as the walk read it
+    if (info.samples == .stencil) return .none;
+    const doc = masked.doc;
+    const work = painter.work;
+    if (try mask_stream(doc, work, dict, "SMask")) |soft| {
+        const soft_info = try Info.of(doc, work, soft.dict, masked.resources);
+        const gray = try made_gray(painter, made, doc, soft_info, soft, masked.wanted) orelse
+            return .passed_over;
+        const matte = try matte_of(doc, soft.dict, info);
+        return .{ .alpha = .{ .gray = gray, .kind = .soft, .matte = matte } };
+    }
+    const image_mask = try mask_stream(doc, work, dict, "Mask") orelse return .none;
+    const mask_info = try Info.of(doc, work, image_mask.dict, masked.resources);
+    if (mask_info.samples != .stencil) return .none; // Not an image mask
+    const gray = try made_gray(painter, made, doc, mask_info, image_mask, masked.wanted) orelse
+        return .passed_over;
+    return .{ .alpha = .{ .gray = gray, .kind = .stencil, .matte = null } };
+}
+
+/// The stream `dict`'s entry `key` names: null for none, for a name (`/None`) or an
+/// array (a colour key) in its place, or for a stream that can't be read.
+fn mask_stream(
+    doc: *Document,
+    work: std.mem.Allocator,
+    dict: Dict,
+    key: []const u8,
+) error{OutOfMemory}!?xref.Stream {
+    assert(key.len > 0);
+    const given = dict.get(key) orelse return null;
+    if (given != .ref) return null; // A stream is only ever given by reference (7.3.8)
+    const found = try doc.stream(work, given.ref) orelse return null;
+    assert(found.num == given.ref.num);
+    return found;
+}
+
+/// The gray of a soft mask's `/Matte` (11.6.5.3): a colour in its picture's space, one
+/// number a component; null for none, or for one of the wrong count.
+fn matte_of(doc: *Document, mask_dict: Dict, info: Info) error{OutOfMemory}!?f32 {
+    const given = mask_dict.get("Matte") orelse return null;
+    const matte = try doc.deref(given);
+    if (matte != .array) return null;
+    const colour = switch (info.samples) {
+        .stencil => return null, // A stencil has no mask of its own (`masking_of`)
+        .colour => |colour| colour,
+    };
+    if (matte.array.len != colour.space.components()) return null;
+    const gray = color.of(colour.space, matte.array);
+    assert(gray <= std.math.maxInt(u8));
+    return @floatFromInt(gray);
 }
 
 /// An XObject picture's grays made, or passed over: damaged, too large to unpack, or
@@ -206,7 +343,7 @@ fn draw_inline(
         return;
     };
     const gray = try gray_of(painter, info, unpacked, wanted_of(ctm)) orelse return;
-    try blit(painter, ctm, paint, info, gray);
+    try blit(painter, ctm, paint, info, gray, null); // An inline picture has no mask (8.9.7)
 }
 
 /// The most grays a picture drawn by `ctm` is made into when its codec can make fewer
@@ -547,27 +684,30 @@ fn any_samples(
     }
 }
 
-/// The picture drawn through the transform: its unit square's corners bound the pixels
-/// it may touch, and each of those is sampled through the inverse, each a piece of the
-/// page's work.
+/// The picture drawn through the transform, under its own mask when it has one: its
+/// unit square's corners bound the pixels it may touch, and each of those is sampled
+/// through the inverse, each a piece of the page's work.
 fn blit(
     painter: *Painter,
     ctm: Matrix,
     paint: *const Paint,
     info: Info,
     gray: Gray,
+    alpha: ?*const Alpha,
 ) Error!void {
     assert(gray.width > 0);
     assert(gray.height > 0);
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
+    if (alpha != null) assert(info.samples != .stencil); // A stencil is a mask itself
     const placed = placed_of(painter, ctm, paint.clip) orelse return;
-    // Inside the clip's rectangle, opaque and not a stencil: nothing to blend
+    // Inside the clip's rectangle, opaque, unmasked and not a stencil: nothing to blend
     const clip = paint.clip;
-    const stored = paint.fill_alpha == 1 and clip.mask == null and info.samples != .stencil;
+    const opaque_whole = paint.fill_alpha == 1 and clip.mask == null and alpha == null;
+    const stored = opaque_whole and info.samples != .stencil;
     if (stored and ctm.b == 0 and ctm.c == 0) {
         return blit_upright(painter, placed.inverse, gray, placed.held);
     }
-    blit_each(painter, paint, info, gray, placed);
+    blit_each(painter, paint, info, gray, alpha, placed);
 }
 
 /// What stands where a picture the page's memory can't hold goes: its unit square
@@ -577,7 +717,7 @@ fn blit(
 fn placeholder(painter: *Painter, ctm: Matrix, paint: *const Paint) void {
     const placed = placed_of(painter, ctm, paint.clip) orelse return;
     const gray: Gray = .{ .pixels = &placeholder_pixels, .width = 1, .height = 1 };
-    blit_each(painter, paint, placeholder_info, gray, placed);
+    blit_each(painter, paint, placeholder_info, gray, null, placed);
 }
 
 /// The placeholder as a picture: one sample of its gray.
@@ -625,8 +765,15 @@ fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
 }
 
 /// The picture onto the pixels it lands on, each sampled through the inverse at its
-/// centre and blended into the clip.
-fn blit_each(painter: *Painter, paint: *const Paint, info: Info, gray: Gray, placed: Placed) void {
+/// centre, and its mask's share there when it has one, and blended into the clip.
+fn blit_each(
+    painter: *Painter,
+    paint: *const Paint,
+    info: Info,
+    gray: Gray,
+    alpha: ?*const Alpha,
+    placed: Placed,
+) void {
     const held = placed.held;
     assert(held.x1 <= painter.page.width);
     assert(held.y1 <= painter.page.height);
@@ -636,7 +783,11 @@ fn blit_each(painter: *Painter, paint: *const Paint, info: Info, gray: Gray, pla
             const column = column_at(gray, across[0]) orelse continue;
             const row = row_at(gray, across[1]) orelse continue;
             const value = gray.pixels[row * gray.width + column];
-            put(painter, paint, info, @intCast(x), @intCast(y), value);
+            const covering: Covering = if (alpha) |masking|
+                masking.applied(value, across[0], across[1])
+            else
+                .{ .value = value, .share = 1 };
+            put(painter, paint, info, .{ @intCast(x), @intCast(y) }, covering);
         }
     }
 }
@@ -700,13 +851,17 @@ fn row_at(gray: Gray, up: f32) ?u32 {
     return @min(gray.height - 1, @as(u32, @intFromFloat((1 - up) * height)));
 }
 
-/// One sample onto the page: a stencil paints the fill colour where it's 0.
-fn put(painter: *Painter, paint: *const Paint, info: Info, x: u32, y: u32, value: u8) void {
+/// One sample onto the page at `pixel`, the share of it its mask gives covering what's
+/// below: a stencil paints the fill colour where it's 0.
+fn put(painter: *Painter, paint: *const Paint, info: Info, pixel: [2]u32, covering: Covering) void {
+    const x = pixel[0];
+    const y = pixel[1];
     assert(x < painter.page.width);
     assert(y < painter.page.height);
-    const share = paint.fill_alpha * paint.clip.coverage(x, y);
+    const share = paint.fill_alpha * paint.clip.coverage(x, y) * covering.share;
     if (!(share > 0)) return;
     assert(share <= 1); // Each share at most 1, as is their product
+    const value = covering.value;
     const stencil = info.samples == .stencil;
     if (stencil and value != 0) return;
     const gray: f32 = @floatFromInt(if (stencil) paint.fill else value);
@@ -764,7 +919,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
                 .mask = clip_mask,
             };
             const paint: Paint = .{ .clip = clip };
-            try blit(&painter, placement, &paint, info, gray);
+            try blit(&painter, placement, &paint, info, gray, null);
         }
         try std.testing.expectEqualSlices(u8, &drawn[1], &drawn[0]);
         try std.testing.expect(std.mem.indexOfNone(u8, &drawn[0], &.{0x80}) != null);

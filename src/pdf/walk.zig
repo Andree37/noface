@@ -241,20 +241,27 @@ pub fn page_contents(
     };
     const streams = try work.alloc([]const u8, refs.len);
     var count: u32 = 0;
+    // What the parts may still unpack to: the page's content is one stream however
+    // it's divided (7.8.2), held to `content_size_max` together, so a part past what's
+    // left is too large, passed over, never more than the page's memory was meant for
+    var size_left: u32 = content_size_max;
     for (refs) |part| {
         if (part != .ref) continue;
+        if (size_left == 0) break; // Every part after is too large
         const stream = try doc.stream(work, part.ref) orelse continue;
-        const unpacked = doc.decoded(work, stream, content_size_max) catch |err| {
+        const unpacked = doc.decoded(work, stream, size_left) catch |err| {
             try document.pass_over(err);
-            continue; // A broken part: the rest
+            continue; // A broken part, or too large: the rest
         };
         if (unpacked.undecoded != null) continue;
-        // Unfiltered, the file's own
-        assert(unpacked.bytes.len <= @max(content_size_max, stream.data.len));
+        // An unfiltered part is the file's own, as long as it is
+        assert(unpacked.bytes.len <= @max(size_left, stream.data.len));
+        size_left -= @intCast(@min(size_left, unpacked.bytes.len));
         streams[count] = unpacked.bytes;
         count += 1;
     }
     assert(count <= refs.len);
+    assert(size_left <= content_size_max);
     return streams[0..count];
 }
 
@@ -893,6 +900,32 @@ test "a form that draws itself is read once, not inside itself" {
     // `Do`s passed over inside it, each drawing saved and restored
     const moves = comptime repeated("save move_to restore ", 30);
     try std.testing.expectEqualStrings(moves, recorder.commands.items);
+}
+
+test "a page's content parts unpack to its most together, a part past what's left passed over" {
+    // Two parts of 20 MB, in a page's memory a little past 32 MB: once each was unpacked
+    // as if alone, the second ran the page's memory out and the page was lost, not the part
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const part_bytes = content_size_max / 8 * 5;
+    const spaces = try alloc.alloc(u8, part_bytes);
+    @memset(spaces, ' ');
+    const compressed = try document.test_flate(alloc, spaces);
+    const part = try stream_of(alloc, "/Filter /FlateDecode", compressed);
+    const pdf = try document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>",
+        part,
+        part,
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const work = try alloc.alloc(u8, content_size_max + (1 << 20));
+    var fixed = std.heap.FixedBufferAllocator.init(work);
+    const contents = try page_contents(&doc, fixed.allocator(), doc.pages[0]);
+    try std.testing.expectEqual(1, contents.len);
+    try std.testing.expectEqual(part_bytes, contents[0].len);
 }
 
 test "a sink is handed what the walk doesn't read, its own state saved and restored with q" {

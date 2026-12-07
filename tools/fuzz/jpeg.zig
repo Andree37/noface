@@ -21,15 +21,9 @@ const pieces_max = 64;
 /// The most segments dropped, repeated or swapped in one picture.
 const moves_max = 3;
 
-/// A marker's first byte, the start and end of the picture, a scan's start, and the
-/// markers that stand alone, without a length (B.1.1.3): the restarts, and TEM.
-const prefix = 0xff;
-const start_of_image = [_]u8{ prefix, 0xd8 };
-const end_of_image = [_]u8{ prefix, 0xd9 };
-const scan_code = 0xda;
-const restart_first = 0xd0;
-const restart_last = 0xd7;
-const temporary = 0x01;
+/// The start and end of the picture, the markers its segments are put between.
+const start_of_image = [_]u8{ 0xff, 0xd8 };
+const end_of_image = [_]u8{ 0xff, 0xd9 };
 
 pub const Format = common.FileFormat(struct {
     pub const name = "jpeg";
@@ -124,44 +118,20 @@ fn restructured(alloc: Allocator, random: *std.Random, source: []const u8) ![]co
     return joined(alloc, order[0..length], &pieces);
 }
 
-/// The picture's segments after its start marker, as far as its end marker or the
-/// first byte that starts none: a scan's coded data kept with its header.
+/// The picture's segments after its start marker as the decoder meets them
+/// (`core.jpeg.Pieces`), as far as its end marker or where its walk stops: a scan's
+/// coded data kept with its header.
 fn segments(source: []const u8, pieces: *[pieces_max][]const u8) u32 {
     assert(source.len <= std.math.maxInt(u32));
-    if (!std.mem.startsWith(u8, source, &start_of_image)) return 0;
+    var walk = core.jpeg.Pieces.init(source) orelse return 0;
     var count: u32 = 0;
-    var at: u32 = start_of_image.len;
-    // Each turn takes a segment of at least two bytes
-    while (at + 4 <= source.len and count < pieces_max) {
-        if (source[at] != prefix) break;
-        const code = source[at + 1];
-        if (code == end_of_image[1]) break;
-        const length = std.mem.readInt(u16, source[at + 2 ..][0..2], .big);
-        var end: u32 = at + 2 + length;
-        if (end > source.len) break;
-        if (code == scan_code) end = coded_end(source, end);
-        pieces[count] = source[at..end];
+    while (count < pieces_max) {
+        const piece = walk.next() orelse break;
+        pieces[count] = source[piece.start..piece.end];
         count += 1;
-        at = end;
     }
     assert(count <= pieces_max);
     return count;
-}
-
-/// Where a scan's coded data from `start` ends: at a marker that's neither a stuffed
-/// zero nor a restart.
-fn coded_end(source: []const u8, start: u32) u32 {
-    assert(start <= source.len);
-    assert(source.len <= std.math.maxInt(u32));
-    var at = start;
-    // Each turn moves a byte on
-    while (at + 1 < source.len) : (at += 1) {
-        if (source[at] != prefix) continue;
-        const code = source[at + 1];
-        const restart = code >= restart_first and code <= restart_last;
-        if (code != 0 and code != prefix and !restart and code != temporary) return at;
-    }
-    return @intCast(source.len);
 }
 
 /// The pieces in `order`, between a start and an end marker, in `alloc`.

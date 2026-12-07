@@ -256,6 +256,38 @@ const Segments = struct {
     }
 };
 
+/// A segment of the file where the decoder meets it: from where the one before ended
+/// (any padding and fill bytes before its marker taken in) to `coded`, past its body,
+/// and on to `end`, past a scan's coded data, or `coded` for a segment of any other kind.
+pub const Piece = struct { marker: Marker, start: u32, coded: u32, end: u32 };
+
+/// A file's segments after its start marker, each a `Piece`, read through `Segments`
+/// as the decoder reads them, each scan's coded data passed over as it passes over a
+/// scan it doesn't read: for cutting a file into its segments.
+pub const Pieces = struct {
+    segments: Segments,
+
+    /// Null for a file that isn't a JPEG (`is_jpeg`).
+    pub fn init(data: []const u8) ?Pieces {
+        return .{ .segments = Segments.init(data) orelse return null };
+    }
+
+    /// The next segment: null at the end marker, the file's end, or a segment the
+    /// decoder can't read, where its walk stops.
+    pub fn next(pieces: *Pieces) ?Piece {
+        const segments = &pieces.segments;
+        const start = segments.at;
+        const marker = segments.next_marker() orelse return null;
+        if (marker == .end) return null;
+        _ = segments.read(marker) orelse return null;
+        const coded = segments.at;
+        if (marker == .scan) segments.at = coded_end(segments.data, coded);
+        assert(start < coded);
+        assert(coded <= segments.at);
+        return .{ .marker = marker, .start = start, .coded = coded, .end = segments.at };
+    }
+};
+
 /// Where the bytes from `start` stop being 0xff: past a marker's fill bytes, at its
 /// code, or the end of the file.
 fn past_fill(data: []const u8, start: u32) u32 {
@@ -3102,18 +3134,14 @@ test "a progressive picture's colour is read past in no memory of its own" {
 const TestScans = struct { starts: [16]u32, ends: [16]u32, count: u32 };
 
 fn test_scans(data: []const u8) TestScans {
-    var segments = Segments.init(data).?;
+    var pieces = Pieces.init(data).?;
     var scans: TestScans = .{ .starts = undefined, .ends = undefined, .count = 0 };
     for (0..data.len) |_| {
-        const marker = segments.next_marker() orelse break;
-        if (marker == .end) break;
-        const segment = segments.read(marker).?;
-        if (marker != .scan) continue;
+        const piece = pieces.next() orelse break;
+        if (piece.marker != .scan) continue;
         assert(scans.count < scans.starts.len);
-        scans.starts[scans.count] = segments.at;
-        segments.at = coded_end(data, segments.at);
-        scans.ends[scans.count] = segments.at;
-        assert(segment.body.len > 0);
+        scans.starts[scans.count] = piece.coded;
+        scans.ends[scans.count] = piece.end;
         scans.count += 1;
     }
     return scans;
@@ -3291,18 +3319,14 @@ test "bytes between segments are passed over alike before the frame and after it
     const whole = try test_decode_whole(data);
     defer alloc.free(whole.pixels);
     // Junk, no 0xff in it, after the start marker and before the second scan
-    var segments = Segments.init(data).?;
+    var pieces = Pieces.init(data).?;
     var second_scan: u32 = 0;
     var scans: u32 = 0;
     for (0..data.len) |_| {
-        const marker_at = segments.at;
-        const marker = segments.next_marker() orelse break;
-        if (marker == .end) break;
-        _ = segments.read(marker).?;
-        if (marker != .scan) continue;
+        const piece = pieces.next() orelse break;
+        if (piece.marker != .scan) continue;
         scans += 1;
-        if (scans == 2) second_scan = marker_at;
-        segments.at = coded_end(data, segments.at);
+        if (scans == 2) second_scan = piece.start;
     }
     try std.testing.expect(second_scan > 0);
     const junk = "junk";

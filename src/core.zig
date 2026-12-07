@@ -73,6 +73,8 @@ pub const test_books = @import("testdata/books.zig");
 pub const hyphen = @import("layout/hyphen.zig");
 // PDF documents and their pages drawn, for the PDF benchmark (tools/pdf_bench.zig).
 pub const pdf_document = @import("pdf/document.zig");
+/// PDFs written for the tests, and for the fuzzer's regressions.
+pub const pdf_test_files = @import("pdf/test_files.zig");
 pub const pdf_format = @import("pdf/format.zig");
 /// A PDF's title and author as the library reads them, for the fuzzer (tools/fuzz.zig).
 pub const pdf_info = @import("pdf/info.zig");

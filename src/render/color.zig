@@ -5,6 +5,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
+const test_files = @import("../pdf/test_files.zig");
 const pdf_object = @import("../pdf/object.zig");
 const decoded = @import("../gfx/decoded.zig");
 const Document = pdf_document.Document;
@@ -281,7 +282,7 @@ test "an indexed space built on itself, or on another built on it, is refused, n
     const alloc = arena.allocator();
     // Object 2 is indexed on itself; 3 on 4, which is indexed on 3; 5 on a pattern.
     // Once, each was read inside itself until the stack ran out
-    const pdf = try pdf_document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog >>",
         "[/Indexed 2 0 R 255 <00>]",
         "[/Indexed 4 0 R 255 <00>]",

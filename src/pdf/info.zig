@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const document = @import("document.zig");
+const test_files = @import("test_files.zig");
 const encodings = @import("encodings.zig");
 const utf16 = @import("utf16.zig");
 const unicode = @import("../text/unicode.zig");
@@ -139,7 +140,7 @@ test "a long title is cut between characters, as long as is kept and no longer" 
     var title: std.ArrayList(u8) = .empty;
     for (0..600) |_| try title.appendSlice(alloc, "80"); // PDFDocEncoding's bullet
     const info = try std.fmt.allocPrint(alloc, "<< /Title <{s}> >>", .{title.items});
-    const pdf = try std.mem.replaceOwned(u8, alloc, try document.test_pdf(alloc, &.{
+    const pdf = try std.mem.replaceOwned(u8, alloc, try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page >>",

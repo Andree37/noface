@@ -19,6 +19,7 @@ const assert = std.debug.assert;
 const object = @import("object.zig");
 const content = @import("content.zig");
 const document = @import("document.zig");
+const test_files = @import("test_files.zig");
 const xref = @import("xref.zig");
 const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
@@ -882,7 +883,7 @@ test "a form that draws itself is read once, not inside itself" {
     const show = comptime repeated("/X Do ", 30);
     const form_dict = "/Type /XObject /Subtype /Form /BBox [0 0 1 1] " ++
         "/Resources << /XObject << /X 5 0 R >> >>";
-    const pdf = try document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
@@ -911,9 +912,9 @@ test "a page's content parts unpack to its most together, a part past what's lef
     const part_bytes = content_size_max / 8 * 5;
     const spaces = try alloc.alloc(u8, part_bytes);
     @memset(spaces, ' ');
-    const compressed = try document.test_flate(alloc, spaces);
+    const compressed = try test_files.flate(alloc, spaces);
     const part = try stream_of(alloc, "/Filter /FlateDecode", compressed);
-    const pdf = try document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>",
@@ -939,7 +940,7 @@ test "a sink is handed what the walk doesn't read, its own state saved and resto
         "/X1 Do BT (d) Tj ET 12 12 Tf BT (e) Tj ET BT /F1 10 Tf / 10 Tf (f) Tj ET " ++
         "/I1 Do /I1 Do 0 0 m 1 1 l 1 2 3 4 5 6 c 1 2 3 4 v 1 2 3 4 y 0 0 1 1 re h W* n " ++
         "0.5 g 1 0 0 RG /DeviceGray cs [2 1] 0 d /Name gs 1 J 1 j 4 M B*";
-    const pdf = try document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> " ++

@@ -2,7 +2,7 @@
 //! part noface reads, then written as a file with a table of one kind or another.
 const std = @import("std");
 const assert = std.debug.assert;
-const regressions = @import("pdf_regressions.zig");
+const flate = @import("core").pdf_test_files.flate;
 const Allocator = std.mem.Allocator;
 
 /// Numbers at the edges noface's readers bound: zero and one, a byte's, two bytes',
@@ -436,7 +436,7 @@ fn stream(m: *Maker, dict: []const u8, data: []const u8) ![]const u8 {
     switch (m.random.uintLessThan(u32, 8)) {
         0, 1 => {
             filter = "/Filter /FlateDecode";
-            bytes = try regressions.deflate(m.alloc, data);
+            bytes = try flate(m.alloc, data);
         },
         2 => {
             filter = "/Filter [/ASCIIHexDecode]";
@@ -444,7 +444,7 @@ fn stream(m: *Maker, dict: []const u8, data: []const u8) ![]const u8 {
         },
         3 => {
             filter = "/Filter [/ASCIIHexDecode /FlateDecode]";
-            bytes = try m.print("{X}>", .{try regressions.deflate(m.alloc, data)});
+            bytes = try m.print("{X}>", .{try flate(m.alloc, data)});
         },
         4 => filter = try m.print("/Filter {s} /DecodeParms << /Predictor {s} /Columns {s} >>", .{
             pick(m, &.{ "/FlateDecode", "/LZWDecode", "/Crypt", "/Bogus", "/" }),

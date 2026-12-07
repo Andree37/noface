@@ -7,6 +7,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
+const test_files = @import("../pdf/test_files.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_state = @import("../pdf/text_state.zig");
 const walk = @import("../pdf/walk.zig");
@@ -495,10 +496,8 @@ fn join_of(join: walk.LineJoin) path_mod.Join {
 /// A page of the test PDFs drawn into pixels, `size` square at one pixel a unit.
 fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u8 {
     assert(size > 0);
-    const stream = try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
-        page_content.len, page_content,
-    });
-    const pdf = try pdf_document.test_pdf(alloc, &.{
+    const stream = try test_files.stream(alloc, "", page_content);
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R " ++
@@ -623,8 +622,7 @@ fn text_page(
     assert(font.len > 0);
     const show = "BT /F1 40 Tf {d} Tr 5 10 Td (HH) Tj ET";
     const content = try std.fmt.allocPrint(alloc, show, .{mode});
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
-    const stream = try std.fmt.allocPrint(alloc, stream_format, .{ content.len, content });
+    const stream = try test_files.stream(alloc, "", content);
     var bodies: std.ArrayList([]const u8) = .empty;
     try bodies.appendSlice(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -635,7 +633,7 @@ fn text_page(
         font,
     });
     try bodies.appendSlice(alloc, objects);
-    return pdf_document.test_pdf(alloc, bodies.items);
+    return test_files.pdf(alloc, bodies.items);
 }
 
 fn drawn(alloc: std.mem.Allocator, pdf: []const u8, stand_in: ?truetype.Info) ![]u8 {
@@ -659,8 +657,7 @@ test "text is drawn from its embedded TrueType font, or the stand-in face, invis
     defer arena.deinit();
     const alloc = arena.allocator();
     const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
-    const program = try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf });
+    const program = try test_files.stream(alloc, "", ttf);
     const embedded_font = "<< /Type /Font /Subtype /TrueType /BaseFont /Go " ++
         "/FirstChar 72 /LastChar 72 /Widths [700] /Encoding /WinAnsiEncoding " ++
         "/FontDescriptor 6 0 R >>";
@@ -690,8 +687,7 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     defer arena.deinit();
     const alloc = arena.allocator();
     const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
-    const program = try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf });
+    const program = try test_files.stream(alloc, "", ttf);
     const embedded_font = "<< /Type /Font /Subtype /TrueType /BaseFont /Go " ++
         "/FirstChar 72 /LastChar 72 /Widths [700] /Encoding /WinAnsiEncoding " ++
         "/FontDescriptor 6 0 R >>";
@@ -717,8 +713,7 @@ test "a font that can't be kept is read once a page however often the page sets 
     defer arena.deinit();
     const alloc = arena.allocator();
     const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
-    const program = try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf });
+    const program = try test_files.stream(alloc, "", ttf);
     const font = "<< /Type /Font /Subtype /TrueType /BaseFont /Go /FirstChar 72 " ++
         "/LastChar 72 /Widths [700] /Encoding /WinAnsiEncoding /FontDescriptor 5 0 R >>";
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 6 0 R >>";
@@ -727,7 +722,7 @@ test "a font that can't be kept is read once a page however often the page sets 
     for (&work_used, [_]u32{ 1, 40 }) |*used, sets| {
         var content: std.ArrayList(u8) = .empty;
         for (0..sets) |_| try content.appendSlice(alloc, "BT /F1 40 Tf 5 10 Td (H) Tj ET ");
-        const pdf = try pdf_document.test_pdf(alloc, &.{
+        const pdf = try test_files.pdf(alloc, &.{
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 7 0 R " ++
@@ -735,7 +730,7 @@ test "a font that can't be kept is read once a page however often the page sets 
             font,
             descriptor,
             program,
-            try std.fmt.allocPrint(alloc, stream_format, .{ content.items.len, content.items }),
+            try test_files.stream(alloc, "", content.items),
         });
         var doc = try Document.open(alloc, pdf, "");
         // Room for the fonts' table alone: each font this page's
@@ -761,8 +756,7 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
     defer arena.deinit();
     const alloc = arena.allocator();
     const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
-    const program = try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf });
+    const program = try test_files.stream(alloc, "", ttf);
     const embedded_font = "<< /Type /Font /Subtype /TrueType /BaseFont /Go " ++
         "/FirstChar 72 /LastChar 72 /Widths [700] /Encoding /WinAnsiEncoding " ++
         "/FontDescriptor 6 0 R >>";
@@ -833,14 +827,11 @@ test "the characters collected as a page is drawn are the page's text's, to the 
         "q 0.5 0.2 -0.2 0.5 100 300 cm BT /F1 9 Tf 150 Tz 2 Ts 1 2 Td " ++
         "[(Ke) -120 (rned) 400 (gap)] TJ 14 TL T* (next) ' ET /X1 Do Q " ++
         "BT /F9 10 Tf (no font) Tj ET q 1 0 0 1 10 10 cm /X1 Do Q";
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
-    const stream = try std.fmt.allocPrint(alloc, stream_format, .{ show.len, show });
+    const stream = try test_files.stream(alloc, "", show);
     const form = "BT /F1 10 Tf 0 0 Td (form) Tj ET";
-    const form_object = try std.fmt.allocPrint(alloc, "<< /Type /XObject /Subtype /Form " ++
-        "/BBox [0 0 100 100] /Matrix [0 1 -1 0 30 40] /Length {d} >>\nstream\n{s}\nendstream", .{
-        form.len, form,
-    });
-    const state_page = try pdf_document.test_pdf(alloc, &.{
+    const form_dict = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [0 1 -1 0 30 40]";
+    const form_object = try test_files.stream(alloc, form_dict, form);
+    const state_page = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R " ++
@@ -908,7 +899,6 @@ fn case_pdf(
     assert(contents.len > 0);
     assert(contents.len < 1000); // Object numbers as the cases count them
     const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
     var kids: std.ArrayList(u8) = .empty;
     for (0..contents.len) |index| try kids.print(alloc, "{d} 0 R ", .{7 + index * 2});
     var bodies: std.ArrayList([]const u8) = .empty;
@@ -920,18 +910,16 @@ fn case_pdf(
         "<< /Type /Font /Subtype /TrueType /BaseFont /Go /FirstChar 72 /LastChar 72 " ++
             "/Widths [700] /Encoding /WinAnsiEncoding /FontDescriptor 4 0 R >>",
         "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 5 0 R >>",
-        try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf }),
+        try test_files.stream(alloc, "", ttf),
         image_stream orelse "<< >>",
     });
     for (contents, 0..) |content, index| {
         try bodies.append(alloc, try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R " ++
             "/MediaBox [0 0 {d} {d}] /Contents {d} 0 R /Resources << /Font << /F1 3 0 R >> " ++
             "/XObject << /Im 6 0 R >> >> >>", .{ case_width, case_height, 8 + index * 2 }));
-        try bodies.append(alloc, try std.fmt.allocPrint(alloc, stream_format, .{
-            content.len, content,
-        }));
+        try bodies.append(alloc, try test_files.stream(alloc, "", content));
     }
-    return pdf_document.test_pdf(alloc, bodies.items);
+    return test_files.pdf(alloc, bodies.items);
 }
 
 /// What drawing a case's page made: its pixels, and its error when it failed.
@@ -1188,9 +1176,9 @@ test "a picture of more samples than a page's memory holds is sampled down, the 
     const side = 8000;
     const bits = try alloc.alloc(u8, side / 8 * side);
     @memset(bits, 0x0f);
-    const image_stream = try std.fmt.allocPrint(alloc, "<< /Type /XObject /Subtype /Image " ++
-        "/Width {d} /Height {d} /BitsPerComponent 1 /ColorSpace /DeviceGray /Length {d} >>" ++
-        "\nstream\n{s}\nendstream", .{ side, side, bits.len, bits });
+    const image_dict = std.fmt.comptimePrint("/Type /XObject /Subtype /Image /Width {d} " ++
+        "/Height {d} /BitsPerComponent 1 /ColorSpace /DeviceGray", .{ side, side });
+    const image_stream = try test_files.stream(alloc, image_dict, bits);
     const text = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET "; // Right of the picture
     const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text;
     const pdf = try case_pdf(alloc, &.{ text, shown }, image_stream);
@@ -1235,19 +1223,14 @@ pub fn test_picture_stream(
     const row = try alloc.alloc(u8, width * components);
     var prng = std.Random.DefaultPrng.init(1);
     prng.random().bytes(row);
-    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress: std.compress.flate.Compress =
-        try .init(&compressed.writer, &window, .zlib, .fastest);
-    for (0..height) |_| try compress.writer.writeAll(row);
-    try compress.writer.flush();
-    try compress.finish();
+    const samples = try alloc.alloc(u8, row.len * height);
+    for (0..height) |y| @memcpy(samples[y * row.len ..][0..row.len], row);
     const space = if (components == 1) "/DeviceGray" else "/DeviceRGB";
-    return std.fmt.allocPrint(alloc, "<< /Type /XObject /Subtype /Image " ++
-        "/Width {d} /Height {d} /ColorSpace {s} /BitsPerComponent 8 /Filter /FlateDecode " ++
-        "/Length {d} >>\nstream\n{s}\nendstream", .{
-        width, height, space, compressed.written().len, compressed.written(),
+    const dict = try std.fmt.allocPrint(alloc, "/Type /XObject /Subtype /Image /Width {d} " ++
+        "/Height {d} /ColorSpace {s} /BitsPerComponent 8 /Filter /FlateDecode", .{
+        width, height, space,
     });
+    return test_files.stream(alloc, dict, try test_files.flate(alloc, samples));
 }
 
 test "a picture the page's memory can't hold is a gray box where it's shown, the rest drawn" {
@@ -1342,22 +1325,21 @@ test "a damaged glyph of more points than a letter's shape holds is read once, d
     // first read, and the page takes no time to speak of
     const points: u16 = text_draw.outline_points_max + 1;
     const program = try truetype.test_font(alloc, &.{ "", try damaged_glyph(alloc, points) });
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
     var content: std.ArrayList(u8) = .empty;
     for (0..400) |index| {
         // Code 1, glyph 1: a font with no map for its codes draws each its glyph
         try content.print(alloc, "BT /F1 {d} Tf 5 10 Td (\\001) Tj ET ", .{20 + index % 30});
     }
-    const pdf = try pdf_document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 120] /Contents 4 0 R " ++
             "/Resources << /Font << /F1 5 0 R >> >> >>",
-        try std.fmt.allocPrint(alloc, stream_format, .{ content.items.len, content.items }),
+        try test_files.stream(alloc, "", content.items),
         "<< /Type /Font /Subtype /TrueType /BaseFont /Damaged /FirstChar 1 /LastChar 1 " ++
             "/Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
         "<< /Type /FontDescriptor /FontName /Damaged /Flags 32 /FontFile2 7 0 R >>",
-        try std.fmt.allocPrint(alloc, stream_format, .{ program.len, program }),
+        try test_files.stream(alloc, "", program),
     });
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
@@ -1400,23 +1382,22 @@ fn page_pdf(
     assert(height > 0);
     const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
     const given: []const u8 = program orelse "";
-    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
-    return pdf_document.test_pdf(alloc, &.{
+    return test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {d} {d}] " ++
             "/Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>", .{
             width, height,
         }),
-        try std.fmt.allocPrint(alloc, stream_format, .{ content.len, content }),
+        try test_files.stream(alloc, "", content),
         "<< /Type /Font /Subtype /TrueType /BaseFont /Go /FirstChar 72 /LastChar 72 " ++
             "/Widths [700] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
         "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 9 0 R >>",
         "<< /Type /Font /Subtype /TrueType /BaseFont /Damaged /FirstChar 1 /LastChar 1 " ++
             "/Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 8 0 R >>",
         "<< /Type /FontDescriptor /FontName /Damaged /Flags 32 /FontFile2 10 0 R >>",
-        try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf }),
-        try std.fmt.allocPrint(alloc, stream_format, .{ given.len, given }),
+        try test_files.stream(alloc, "", ttf),
+        try test_files.stream(alloc, "", given),
     });
 }
 

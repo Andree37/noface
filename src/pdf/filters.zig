@@ -11,6 +11,7 @@ const lexer = @import("lexer.zig");
 const object = @import("object.zig");
 const hex = @import("hex.zig");
 const png_filter = @import("../base/png_filter.zig");
+const test_files = @import("test_files.zig");
 
 pub const Error = error{ Malformed, Unsupported, TooLarge, OutOfMemory };
 
@@ -540,17 +541,12 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     const alloc = arena.allocator();
     // Two rows of three bytes, the second filtered Up: 1 2 3, then 1+1 2+1 3+1
     const rows = [_]u8{ 0, 1, 2, 3, 2, 1, 1, 1 };
-    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1024);
-    var window: [flate.max_window_len]u8 = undefined;
-    var compress: flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
-    try compress.writer.writeAll(&rows);
-    try compress.writer.flush();
-    try compress.finish();
+    const compressed = try test_files.flate(alloc, &rows);
     const up: Params = .{ .predictor = 12, .columns = 3 };
     const inflating = try alloc.create(Window);
-    const out = try decode(alloc, compressed.written(), .flate, up, 1024, inflating, &made);
+    const out = try decode(alloc, compressed, .flate, up, 1024, inflating, &made);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 2, 3, 4 }, out);
-    const small = decode(alloc, compressed.written(), .flate, .{}, 4, inflating, &made);
+    const small = decode(alloc, compressed, .flate, .{}, 4, inflating, &made);
     try std.testing.expectError(error.TooLarge, small);
 }
 
@@ -563,17 +559,13 @@ test "a Flate stream near its memory's size is unpacked whole, its memory its le
     defer arena.deinit();
     const zeros = try arena.allocator().alloc(u8, 6 << 20);
     @memset(zeros, 0);
-    var compressed: std.Io.Writer.Allocating = try .initCapacity(arena.allocator(), 1 << 16);
+    const compressed = try test_files.flate(arena.allocator(), zeros);
     var window: Window = undefined;
-    var compress: flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
-    try compress.writer.writeAll(zeros);
-    try compress.writer.flush();
-    try compress.finish();
     const buffer = try arena.allocator().alloc(u8, 7 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
     const size_max = 32 << 20; // A page's content's most, past the memory given
     const inflating = fixed.allocator();
-    const out = try decode(inflating, compressed.written(), .flate, .{}, size_max, &window, &made);
+    const out = try decode(inflating, compressed, .flate, .{}, size_max, &window, &made);
     try std.testing.expectEqualSlices(u8, zeros, out);
     try std.testing.expectEqual(zeros.len, fixed.end_index);
 }

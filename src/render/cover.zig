@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
+const test_files = @import("../pdf/test_files.zig");
 const xref = @import("../pdf/xref.zig");
 const Page = @import("../gfx/page.zig").Page;
 const png_write = @import("../gfx/png_write.zig");
@@ -156,15 +157,13 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
 pub fn test_picture_pdf(alloc: std.mem.Allocator, width: u32, height: u32, components: u32) ![]u8 {
     const picture = try render.test_picture_stream(alloc, width, height, components);
     const content = "q 612 0 0 792 0 0 cm /Im1 Do Q";
-    return pdf_document.test_pdf(alloc, &.{
+    return test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " ++
             "/Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>",
         picture,
-        try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
-            content.len, content,
-        }),
+        try test_files.stream(alloc, "", content),
     });
 }
 

@@ -10,6 +10,7 @@ const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
 const object = @import("object.zig");
 const document = @import("document.zig");
+const test_files = @import("test_files.zig");
 const encodings = @import("encodings.zig");
 const glyph_list = @import("glyph_list.zig");
 const hex = @import("hex.zig");
@@ -642,7 +643,7 @@ test "a simple font's encoding with differences, and its widths" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const pdf = try document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
@@ -673,7 +674,7 @@ test "a composite font's codes are split by its own CMap, each width by its CID"
         "1 begincidrange <20> <7e> 1 endcidrange endcmap";
     const to_unicode = "begincmap 1 beginbfrange <41> <42> <0041> endbfrange endcmap";
     const stream = "<< /Length {d} >>\nstream\n{s}\nendstream";
-    const pdf = try document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R >>",

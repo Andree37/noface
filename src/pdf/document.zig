@@ -10,6 +10,7 @@ const lexer = @import("lexer.zig");
 const object = @import("object.zig");
 const filters = @import("filters.zig");
 const xref = @import("xref.zig");
+const test_files = @import("test_files.zig");
 const crypt = @import("crypt.zig");
 const matrix = @import("matrix.zig");
 const Matrix = matrix.Matrix;
@@ -952,41 +953,6 @@ pub fn sniff(data: []const u8) bool {
     return std.mem.indexOf(u8, head, "%PDF-") != null;
 }
 
-/// `data` Flate-compressed, as a stream's `/FlateDecode` holds it, for the tests.
-pub fn test_flate(alloc: std.mem.Allocator, data: []const u8) ![]const u8 {
-    assert(data.len > 0);
-    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress: std.compress.flate.Compress =
-        try .init(&compressed.writer, &window, .zlib, .fastest);
-    try compress.writer.writeAll(data);
-    try compress.writer.flush();
-    try compress.finish();
-    assert(compressed.written().len > 0); // Its header and checksum at least
-    return compressed.written();
-}
-
-/// A small PDF with correct offsets, written for the tests: `bodies` are objects 1, 2,
-/// ... in order, the catalog object 1.
-pub fn test_pdf(alloc: std.mem.Allocator, bodies: []const []const u8) ![]u8 {
-    assert(bodies.len > 0); // The catalog at least
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(alloc, "%PDF-1.4\n");
-    const offsets = try alloc.alloc(usize, bodies.len); // usize: list lengths in a test
-    for (bodies, offsets, 1..) |body, *offset, number| {
-        offset.* = out.items.len;
-        try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ number, body });
-    }
-    const table_at = out.items.len;
-    assert(table_at > offsets[offsets.len - 1]);
-    try out.print(alloc, "xref\n0 {d}\n0000000000 65535 f \n", .{bodies.len + 1});
-    for (offsets) |offset| try out.print(alloc, "{d:0>10} 00000 n \n", .{offset});
-    try out.print(alloc, "trailer\n<< /Size {d} /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n", .{
-        bodies.len + 1, table_at,
-    });
-    return out.items;
-}
-
 const three_pages = [_][]const u8{
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 3 /MediaBox [0 0 600 800] /Rotate 90 >>",
@@ -1000,7 +966,7 @@ test "pages come in order, each with what it inherits" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const pdf = try test_pdf(alloc, &three_pages);
+    const pdf = try test_files.pdf(alloc, &three_pages);
     var doc = try Document.open(alloc, pdf, "");
     try std.testing.expectEqual(@as(usize, 3), doc.pages.len);
     try std.testing.expectEqual(@as(f32, 600), doc.pages[0].media.width());
@@ -1023,7 +989,7 @@ test "a box past what 32 bits hold is taken as none given, so every box is finit
     const wide = "300000000000000000000000000000000000000";
     bodies[2] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " ++ huge ++ " " ++ huge ++ "] >>";
     bodies[4] = "<< /Type /Page /Parent 4 0 R /CropBox [-" ++ wide ++ " 0 " ++ wide ++ " 1] >>";
-    const doc = try Document.open(alloc, try test_pdf(alloc, &bodies), "");
+    const doc = try Document.open(alloc, try test_files.pdf(alloc, &bodies), "");
     // Past an f32: taken as none given, it's US Letter
     try std.testing.expectEqual(letter.width(), doc.pages[0].media.width());
     for (doc.pages) |page| {
@@ -1054,11 +1020,11 @@ test "a page tree of many nodes is read whole; one that loops back is refused" {
         try bodies.append(alloc, node);
         try bodies.append(alloc, "<< /Type /Page >>");
     }
-    const chain = try test_pdf(alloc, bodies.items);
+    const chain = try test_files.pdf(alloc, bodies.items);
     try std.testing.expectEqual(nodes, (try Document.open(alloc, chain, "")).pages.len);
     // The same tree, its last node's kids leading back to the first
     bodies.items[bodies.items.len - 2] = "<< /Type /Pages /Kids [3 0 R 2 0 R] >>";
-    const looped = try test_pdf(alloc, bodies.items);
+    const looped = try test_files.pdf(alloc, bodies.items);
     try std.testing.expectError(error.Malformed, Document.open(alloc, looped, ""));
 }
 
@@ -1066,7 +1032,7 @@ test "a file whose table is wrong is found by scanning, a damaged one refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const pdf = try test_pdf(alloc, &three_pages);
+    const pdf = try test_files.pdf(alloc, &three_pages);
     // `startxref` pointing past the table: the objects are found where they are
     const moved = try std.mem.replaceOwned(u8, alloc, pdf, "startxref\n", "startxref\n9");
     const doc = try Document.open(alloc, moved, "");
@@ -1139,7 +1105,7 @@ test "an object numbered far past the rest takes no more room than any other" {
     defer std.testing.allocator.free(buffer);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
     const alloc = fixed.allocator();
-    const pdf = try test_pdf(alloc, &three_pages);
+    const pdf = try test_files.pdf(alloc, &three_pages);
     const far = try std.mem.replaceOwned(u8, alloc, pdf, "trailer", "8388000 1\n" ++
         "0000000009 00000 n \ntrailer");
     const doc = try Document.open(alloc, far, "");
@@ -1154,7 +1120,7 @@ test "a reference to a generation since deleted is to nothing; another object is
     // Object 7, no page's, at generation 1: a reference to its generation 0 is to one
     // deleted, where once it was read as if the same
     const seven = three_pages ++ [_][]const u8{"<< /Seven true >>"};
-    const plain = try test_pdf(alloc, &seven);
+    const plain = try test_files.pdf(alloc, &seven);
     const line_7 = std.mem.indexOf(u8, plain, "xref\n").? + "xref\n0 8\n".len + 7 * 20;
     const renewed = try std.mem.replaceOwned(u8, alloc, plain, "7 0 obj", "7 1 obj");
     @memcpy(renewed[line_7 + 11 ..][0..5], "00001");
@@ -1165,7 +1131,7 @@ test "a reference to a generation since deleted is to nothing; another object is
     try std.testing.expect((try doc.value(.{ .num = 7, .gen = 2 })) == .dict);
     // The table pointing object 3, a page, at object 4: it's found where it is, where
     // once object 4 was read as object 3, and its pages listed twice
-    const pdf = try test_pdf(alloc, &three_pages);
+    const pdf = try test_files.pdf(alloc, &three_pages);
     const at_4 = std.mem.indexOf(u8, pdf, "4 0 obj").?;
     const line_3 = std.mem.indexOf(u8, pdf, "xref\n").? + "xref\n0 7\n".len + 3 * 20;
     const swapped = try alloc.dupe(u8, pdf);
@@ -1189,7 +1155,7 @@ test "a damaged file is scanned by its objects' heads alone" {
     var bodies = three_pages;
     bodies[5] = long.items; // Object 6, left out of the tree
     bodies[3] = "<< /Type /Pages /Kids [5 0 R] >>";
-    const pdf = try test_pdf(alloc, &bodies);
+    const pdf = try test_files.pdf(alloc, &bodies);
     const lost = try std.mem.replaceOwned(u8, alloc, pdf, "startxref\n", "startxref\n9");
     const before = fixed.end_index;
     const doc = try Document.open(alloc, lost, "");
@@ -1330,7 +1296,7 @@ test "a file's integers of any size are refused or read, never overflowed" {
     defer arena.deinit();
     const alloc = arena.allocator();
     const most = "9223372036854775807";
-    const length = try test_pdf(alloc, &.{
+    const length = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R /Length " ++ most ++ " >>\nstream\nxx\nendstream",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R >>",
@@ -1343,43 +1309,15 @@ test "a file's integers of any size are refused or read, never overflowed" {
     }
 }
 
-/// A PDF whose table is a stream of `/W [1 4 2]` rows: objects 1 (the catalog) and 2
-/// (the page tree) at their offsets, then `extra`'s rows, then the table's own.
-fn test_stream_table_pdf(alloc: std.mem.Allocator, extra: []const [3]u32) ![]const u8 {
-    assert(extra.len > 0);
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(alloc, "%PDF-1.5\n");
-    const catalog_at: u32 = @intCast(out.items.len);
-    try out.appendSlice(alloc, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    const pages_at: u32 = @intCast(out.items.len);
-    try out.appendSlice(alloc, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-    const table_at: u32 = @intCast(out.items.len);
-    var rows: std.ArrayList([3]u32) = .empty;
-    try rows.appendSlice(alloc, &.{ .{ 1, catalog_at, 0 }, .{ 1, pages_at, 0 } });
-    try rows.appendSlice(alloc, extra);
-    try rows.append(alloc, .{ 1, table_at, 0 });
-    const count = rows.items.len;
-    try out.print(alloc, "{d} 0 obj\n<< /Type /XRef /Size {d} /Index [1 {d}] /Root 1 0 R " ++
-        "/W [1 4 2] /Length {d} >>\nstream\n", .{ count, count + 1, count, count * 7 });
-    for (rows.items) |row| {
-        try out.append(alloc, @intCast(row[0]));
-        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u32, row[1])));
-        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u16, @intCast(row[2]))));
-    }
-    try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
-    assert(out.items.len > table_at);
-    return out.items;
-}
-
 test "an object in an object stream numbered past any object is in none" {
     // Object 3 in object stream number 8388608, the most numbers there are: once taken
     // as one, and its reading tripped an assertion that it was below the most
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const past = try test_stream_table_pdf(alloc, &.{.{ 2, xref.objects_max, 0 }});
+    const past = try test_files.object_stream_numbered_out(alloc);
     try expect_opens_or_refused(alloc, past);
-    const last = try test_stream_table_pdf(alloc, &.{.{ 2, xref.objects_max - 1, 0 }});
+    const last = try test_files.stream_table(alloc, &.{.{ 2, xref.objects_max - 1, 0 }});
     try expect_opens_or_refused(alloc, last);
 }
 
@@ -1389,63 +1327,12 @@ test "an entry's offset past the file holds nothing, its object read as null" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const bodies = three_pages ++ [_][]const u8{"<< /Title (t) >>"};
-    const pdf = try test_pdf(alloc, &bodies);
-    const info = try std.mem.replaceOwned(u8, alloc, pdf, "/Root 1 0 R", "/Root 1 0 R /Info 7 0 R");
-    const line_7 = std.mem.indexOf(u8, info, "xref\n").? + "xref\n0 8\n".len + 7 * 20;
-    @memcpy(info[line_7..][0..10], "4000000000");
+    const info = try alloc.dupe(u8, try test_files.info_past_file(alloc));
     // Its head damaged too, so no scan finds it elsewhere
-    const head_7 = std.mem.indexOf(u8, info, "7 0 obj").?;
-    @memcpy(info[head_7..][0.."7 0 obj".len], "7 0 xbj");
+    const head_4 = std.mem.indexOf(u8, info, "4 0 obj").?;
+    @memcpy(info[head_4..][0.."4 0 obj".len], "4 0 xbj");
     var doc = try Document.open(alloc, info, "");
     try std.testing.expect((try doc.deref(doc.table.trailer.get("Info").?)) == .null);
-}
-
-/// A PDF whose page's `/Rotate` is in object stream 100000 of `count`, each stream's
-/// `/Filter` an object in the next: reading it reads each inside the last's reading.
-fn test_object_stream_chain(alloc: std.mem.Allocator, count: u32) ![]const u8 {
-    assert(count > 0);
-    var out: std.ArrayList(u8) = .empty;
-    var offsets: std.ArrayList(u32) = .empty;
-    try out.appendSlice(alloc, "%PDF-1.5\n");
-    const plain = [_][]const u8{
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /Rotate 200000 0 R >>",
-    };
-    for (plain, 1..) |body, i| {
-        try offsets.append(alloc, @intCast(out.items.len));
-        try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ i, body });
-    }
-    for (0..count) |i| {
-        try offsets.append(alloc, @intCast(out.items.len));
-        const body = try std.fmt.allocPrint(alloc, "{d} 0 []", .{200000 + i});
-        const filter = if (i + 1 < count)
-            try std.fmt.allocPrint(alloc, "/Filter {d} 0 R ", .{200000 + i + 1})
-        else
-            "";
-        try out.print(alloc, "{d} 0 obj\n<< /Type /ObjStm /N 1 /First {d} {s}/Length {d} >>" ++
-            "\nstream\n{s}\nendstream\nendobj\n", .{
-            100000 + i, body.len - "[]".len, filter, body.len, body,
-        });
-    }
-    const table_at: u32 = @intCast(out.items.len);
-    var rows: std.ArrayList([3]u32) = .empty;
-    for (offsets.items) |offset| try rows.append(alloc, .{ 1, offset, 0 });
-    for (0..count) |i| try rows.append(alloc, .{ 2, @intCast(100000 + i), 0 });
-    try rows.append(alloc, .{ 1, table_at, 0 });
-    try out.print(alloc, "900000 0 obj\n<< /Type /XRef /Size 900001 /Root 1 0 R /W [1 4 2] " ++
-        "/Index [1 3 100000 {d} 200000 {d} 900000 1] /Length {d} >>\nstream\n", .{
-        count, count, rows.items.len * 7,
-    });
-    for (rows.items) |row| {
-        try out.append(alloc, @intCast(row[0]));
-        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u32, row[1])));
-        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u16, @intCast(row[2]))));
-    }
-    try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
-    assert(out.items.len > table_at);
-    return out.items;
 }
 
 test "objects read inside each other's reading are held to a depth, never the stack's" {
@@ -1454,13 +1341,13 @@ test "objects read inside each other's reading are held to a depth, never the st
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const deep = try test_object_stream_chain(alloc, 10_000);
+    const deep = try test_files.object_streams_nested(alloc);
     try expect_opens_or_refused(alloc, deep);
     var doc = try Document.open_objects(alloc, deep, "");
     try std.testing.expect((try doc.value(.{ .num = 200000, .gen = 0 })) == .null);
     try std.testing.expectEqual(0, doc.nesting);
     // A short chain is read, each stream's filter an empty array: no filter at all
-    var short = try Document.open(alloc, try test_object_stream_chain(alloc, 4), "");
+    var short = try Document.open(alloc, try test_files.object_stream_chain(alloc, 4), "");
     try std.testing.expect((try short.value(.{ .num = 200000, .gen = 0 })) == .array);
 }
 
@@ -1475,7 +1362,8 @@ test "objects read too deep inside others' reading are read again from nearer th
     const alloc = arena.allocator();
     const count = nesting_max + 4;
     const middle = 200000 + nesting_max / 2;
-    var doc = try Document.open_objects(alloc, try test_object_stream_chain(alloc, count), "");
+    const chain = try test_files.object_stream_chain(alloc, count);
+    var doc = try Document.open_objects(alloc, chain, "");
     try std.testing.expect((try doc.value(.{ .num = 200000, .gen = 0 })) == .null);
     try std.testing.expect(doc.nesting_refused > 0);
     try std.testing.expectEqual(0, doc.unpacked.count()); // None of them kept as failed
@@ -1507,25 +1395,8 @@ test "a table stream declaring more rows than its file has bytes is refused, not
     const alloc = fixed.allocator();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const rows = try arena.allocator().alloc(u8, xref.objects_max - 1);
-    @memset(rows, 1); // In use, at offset 0: the row's other fields are none wide
-    var compressed: std.Io.Writer.Allocating = try .initCapacity(arena.allocator(), 4096);
-    var window: filters.Window = undefined;
-    var compressor: std.compress.flate.Compress =
-        try .init(&compressed.writer, &window, .zlib, .default);
-    try compressor.writer.writeAll(rows);
-    try compressor.writer.flush();
-    try compressor.finish();
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(alloc, "%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    try out.appendSlice(alloc, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] >>\nendobj\n");
-    try out.appendSlice(alloc, "3 0 obj\n<< /Type /Page >>\nendobj\n");
-    const table_at = out.items.len;
-    try out.print(alloc, "9 0 obj\n<< /Type /XRef /Size {d} /Root 1 0 R /W [1 0 0] " ++
-        "/Filter /FlateDecode /Length {d} >>\nstream\n", .{ rows.len, compressed.written().len });
-    try out.appendSlice(alloc, compressed.written());
-    try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
-    const doc = try Document.open(alloc, out.items, "");
+    const file = try test_files.table_rows_unbounded(arena.allocator());
+    const doc = try Document.open(alloc, file, "");
     try std.testing.expectEqual(1, doc.pages.len);
     try std.testing.expect(doc.table.entries.len < 16);
 }
@@ -1539,7 +1410,7 @@ test "a stream's /F is a file it's kept in, no filter; an inline picture's is it
     const bodies = three_pages ++ [_][]const u8{
         "<< /F (data.bin) /DP << /Predictor 12 >> /Length 5 >>\nstream\nhello\nendstream",
     };
-    var doc = try Document.open(alloc, try test_pdf(alloc, &bodies), "");
+    var doc = try Document.open(alloc, try test_files.pdf(alloc, &bodies), "");
     const stream = (try doc.stream(alloc, .{ .num = 7, .gen = 0 })).?;
     try std.testing.expectEqualStrings("hello", (try doc.decoded(alloc, stream, 64)).bytes);
     var tokens = Lexer.init("<< /F /AHx >>", 0);
@@ -1568,11 +1439,11 @@ test "a page tree's shared kids are read once: a page listed once, a shared arra
     try bodies.append(alloc, try std.fmt.allocPrint(alloc, "[{s}]", .{page_refs.items}));
     for (0..nodes) |_| try bodies.append(alloc, "<< /Type /Pages /Kids 3 0 R >>");
     for (0..pages) |_| try bodies.append(alloc, "<< /Type /Page >>");
-    const shared = try test_pdf(alloc, bodies.items);
+    const shared = try test_files.pdf(alloc, bodies.items);
     try std.testing.expectError(error.Malformed, Document.open(alloc, shared, ""));
     // Each node its own array, of the same pages: each page listed once
     const own = try std.fmt.allocPrint(alloc, "<< /Type /Pages /Kids [{s}] >>", .{page_refs.items});
     for (bodies.items[3..][0..nodes]) |*body| body.* = own;
-    const doc = try Document.open(alloc, try test_pdf(alloc, bodies.items), "");
+    const doc = try Document.open(alloc, try test_files.pdf(alloc, bodies.items), "");
     try std.testing.expectEqual(pages, doc.pages.len);
 }

@@ -9,6 +9,7 @@ const assert = std.debug.assert;
 const memory = @import("../base/memory.zig");
 const book = @import("../model/book.zig");
 const document = @import("document.zig");
+const test_files = @import("test_files.zig");
 const text = @import("text.zig");
 const text_ink = @import("text_ink.zig");
 const walk = @import("walk.zig");
@@ -190,13 +191,6 @@ test "a PDF is a book of a paragraph a page, each page's text" {
     try std.testing.expect(region.empty());
 }
 
-/// A stream object of `data`.
-fn test_stream(alloc: std.mem.Allocator, dict: []const u8, data: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(alloc, "<< {s} /Length {d} >>\nstream\n{s}\nendstream", .{
-        dict, data.len, data,
-    });
-}
-
 test "a page too large for the page's memory is read as empty, the book opened" {
     // A first page of a text-showing array of eighty thousand strings, past the 64 KB
     // given each page: once, the page's memory turning it down failed the whole book
@@ -209,13 +203,13 @@ test "a page too large for the page's memory is read as empty, the book opened" 
     try large.appendSlice(alloc, "BT /F1 12 Tf [");
     for (0..80_000) |_| try large.appendSlice(alloc, "(a) ");
     try large.appendSlice(alloc, "] TJ ET");
-    const pdf = try document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
         "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 7 0 R >>",
         "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources 7 0 R >>",
-        try test_stream(alloc, "", large.items),
-        try test_stream(alloc, "", "BT /F1 12 Tf (small) Tj ET"),
+        try test_files.stream(alloc, "", large.items),
+        try test_files.stream(alloc, "", "BT /F1 12 Tf (small) Tj ET"),
         "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >>",
     });
     const parsed = try parse(alloc, &region, pdf);
@@ -236,19 +230,13 @@ test "a page of content most of the page's memory has its text read as the book 
     var content: std.ArrayList(u8) = .empty;
     for (0..(6 << 20) / "q Q\n".len) |_| try content.appendSlice(alloc, "q Q\n");
     try content.appendSlice(alloc, "BT /F1 12 Tf (end) Tj ET");
-    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress: std.compress.flate.Compress =
-        try .init(&compressed.writer, &window, .zlib, .default);
-    try compress.writer.writeAll(content.items);
-    try compress.writer.flush();
-    try compress.finish();
-    const pdf = try document.test_pdf(alloc, &.{
+    const compressed = try test_files.flate(alloc, content.items);
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 " ++
             "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >>",
-        try test_stream(alloc, "/Filter /FlateDecode", compressed.written()),
+        try test_files.stream(alloc, "/Filter /FlateDecode", compressed),
     });
     const parsed = try parse(alloc, &region, pdf);
     try std.testing.expectEqualStrings("end", parsed.paragraphs[0].text);
@@ -281,12 +269,12 @@ test "pages sharing one content stream are read to a bound on the open, the rest
             kids.items, page_count,
         }),
         "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >>",
-        try test_stream(alloc, "", content.items),
+        try test_files.stream(alloc, "", content.items),
         "null",
     });
     const page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 3 0 R >>";
     for (0..page_count) |_| try bodies.append(alloc, page);
-    const doc = try Document.open(alloc, try document.test_pdf(alloc, bodies.items), "");
+    const doc = try Document.open(alloc, try test_files.pdf(alloc, bodies.items), "");
     const parsed = (try read_pages(alloc, &region, doc, walked_max)).book;
     try std.testing.expectEqual(page_count, parsed.paragraphs.len);
     var read: u32 = 0;
@@ -315,15 +303,16 @@ test "forms drawing forms many times over are read to a bound, the book opened" 
             "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >>",
     });
     const show = "/X Do /X Do /X Do /X Do /X Do /X Do /X Do /X Do /X Do /X Do ";
-    try bodies.append(alloc, try test_stream(alloc, "", "BT /F1 12 Tf (page) Tj ET " ++ show));
+    const page = "BT /F1 12 Tf (page) Tj ET " ++ show;
+    try bodies.append(alloc, try test_files.stream(alloc, "", page));
     const levels = 7;
     for (0..levels) |level| {
         const data = if (level + 1 < levels) show else "[1 2 3 4 5 6 7 8 9 10 11 12] 0 d";
         const dict = try std.fmt.allocPrint(alloc, "/Subtype /Form /Resources " ++
             "<< /XObject << /X {d} 0 R >> >>", .{5 + level + 1});
-        try bodies.append(alloc, try test_stream(alloc, dict, data));
+        try bodies.append(alloc, try test_files.stream(alloc, dict, data));
     }
-    const parsed = try parse(alloc, &region, try document.test_pdf(alloc, bodies.items));
+    const parsed = try parse(alloc, &region, try test_files.pdf(alloc, bodies.items));
     try std.testing.expectEqualStrings("page", parsed.paragraphs[0].text);
 }
 
@@ -341,11 +330,11 @@ fn test_shared_pages(alloc: std.mem.Allocator, page_count: u32, content: []const
             kids.items, page_count,
         }),
         "<< >>",
-        try test_stream(alloc, "/Filter /FlateDecode", try document.test_flate(alloc, content)),
+        try test_files.stream(alloc, "/Filter /FlateDecode", try test_files.flate(alloc, content)),
     });
     const page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 3 0 R >>";
     for (0..page_count) |_| try bodies.append(alloc, page);
-    return document.test_pdf(alloc, bodies.items);
+    return test_files.pdf(alloc, bodies.items);
 }
 
 test "pages sharing a stream that unpacks past a page's content decode it once, not each" {

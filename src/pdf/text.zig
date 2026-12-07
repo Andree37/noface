@@ -8,6 +8,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const object = @import("object.zig");
 const document = @import("document.zig");
+const test_files = @import("test_files.zig");
 const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
 const walk = @import("walk.zig");
@@ -239,7 +240,7 @@ fn text_of(alloc: std.mem.Allocator, page_content: []const u8) ![]const u8 {
     const stream = try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
         page_content.len, page_content,
     });
-    const pdf = try document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
@@ -304,7 +305,7 @@ fn text_in_font(alloc: std.mem.Allocator, font: []const u8, extra: []const u8) !
     assert(font.len > 0);
     assert(extra.len > 0);
     const show = "BT /F1 12 Tf (abc) Tj ET";
-    const pdf = try document.test_pdf(alloc, &.{
+    const pdf = try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
@@ -363,7 +364,7 @@ test "a ToUnicode map of every code over and over is read to its most, not for e
     const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
     const text = try text_in_font(alloc, font, stream);
     try std.testing.expectEqual(3, try std.unicode.utf8CountCodepoints(text)); // One each
-    var doc = try Document.open(alloc, try document.test_pdf(alloc, &.{
+    var doc = try Document.open(alloc, try test_files.pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R >>",

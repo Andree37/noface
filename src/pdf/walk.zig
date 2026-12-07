@@ -71,12 +71,16 @@ pub const Collector = struct {
 
     /// Glyph `placed`'s characters, `ctm` taking its user space to the page's own
     /// units: the current transformation of a walk that starts at none.
-    fn add(c: *Collector, placed: text_state.Placed, ctm: Matrix) error{OutOfMemory}!void {
-        const count = c.list.items.len;
-        const t = placed.through(ctm);
-        try place(c.alloc, &c.list, placed.glyph, t.trm, t.end);
-        assert(c.list.items.len >= count);
-        assert(c.list.items.len - count <= text_font.chars_max);
+    fn add(
+        collector: *Collector,
+        placed: text_state.Placed,
+        ctm: Matrix,
+    ) error{OutOfMemory}!void {
+        const count = collector.list.items.len;
+        const through = placed.through(ctm);
+        try place(collector.alloc, &collector.list, placed.glyph, through.trm, through.end);
+        assert(collector.list.items.len >= count);
+        assert(collector.list.items.len - count <= text_font.chars_max);
     }
 };
 
@@ -225,25 +229,26 @@ pub fn page_contents(
     work: std.mem.Allocator,
     page: document.Page,
 ) error{OutOfMemory}![]const []const u8 {
-    const c = page.dict.get("Contents") orelse return &.{};
-    const given = try doc.deref(c); // An array may be given by reference too
+    const contents = page.dict.get("Contents") orelse return &.{};
+    const given = try doc.deref(contents); // An array may be given by reference too
     const refs: []const Object = switch (given) {
-        .array => |a| a,
-        .dict => &.{c}, // A stream's dictionary: the stream `c` refers to
+        .array => |array| array,
+        .dict => &.{contents}, // A stream's dictionary: the stream `contents` refers to
         .null, .boolean, .integer, .real, .name, .string, .ref => return &.{}, // No stream
     };
     const streams = try work.alloc([]const u8, refs.len);
     var count: u32 = 0;
-    for (refs) |r| {
-        if (r != .ref) continue;
-        const s = try doc.stream(work, r.ref) orelse continue;
-        const d = doc.decoded(work, s, content_size_max) catch |err| {
+    for (refs) |part| {
+        if (part != .ref) continue;
+        const stream = try doc.stream(work, part.ref) orelse continue;
+        const unpacked = doc.decoded(work, stream, content_size_max) catch |err| {
             try document.pass_over(err);
             continue; // A broken part: the rest
         };
-        if (d.undecoded != null) continue;
-        assert(d.bytes.len <= @max(content_size_max, s.data.len)); // Unfiltered: the file's
-        streams[count] = d.bytes;
+        if (unpacked.undecoded != null) continue;
+        // Unfiltered, the file's own
+        assert(unpacked.bytes.len <= @max(content_size_max, stream.data.len));
+        streams[count] = unpacked.bytes;
         count += 1;
     }
     assert(count <= refs.len);
@@ -294,11 +299,11 @@ pub fn walk(
     resources: Dict,
     gs: anytype,
 ) document.Error!void {
-    const F = Frame(@TypeOf(gs));
-    var frames: [forms_depth_max]F = undefined;
+    const WalkFrame = Frame(@TypeOf(gs));
+    var frames: [forms_depth_max]WalkFrame = undefined;
     const reader: content.Reader = .init_streams(streams);
     frames[0] = .{ .reader = reader, .resources = resources, .form = null, .gs = gs };
-    if (collector) |c| c.bytes_walked += reader.l.bytes_left();
+    if (collector) |counting| counting.bytes_walked += reader.l.bytes_left();
     var depth: u32 = 1;
     var xobjects: XObjects = .empty;
     var operands: content.Operands = .{ .work = work };
@@ -317,16 +322,16 @@ pub fn walk(
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
         if (depth == 0) break;
-        const f = &frames[depth - 1];
-        const op = try f.reader.next(&operands) orelse {
-            if (f.form != null) try form_ended(F, sink, f);
+        const frame = &frames[depth - 1];
+        const op = try frame.reader.next(&operands) orelse {
+            if (frame.form != null) try form_ended(WalkFrame, sink, frame);
             depth -= 1;
             continue;
         };
         assert(depth <= forms_depth_max);
-        if (try operate(F, &reading, frames[0..depth], op)) |next| {
+        if (try operate(WalkFrame, &reading, frames[0..depth], op)) |next| {
             const form = &frames[depth];
-            try form_frame(F, doc, &frames[depth - 1], form, next);
+            try form_frame(WalkFrame, doc, &frames[depth - 1], form, next);
             depth += 1;
             try sink.command(&form.gs, form.resources, .save); // As a form is drawn
         }
@@ -334,12 +339,12 @@ pub fn walk(
     assert(reading.forms_left <= forms_walked_max);
 }
 
-/// The form frame `f` read to its end: the state its `Do` saved put back, and each its
+/// The form frame `frame` read to its end: the state its `Do` saved put back, and each its
 /// content saved and didn't put back.
-fn form_ended(comptime F: type, sink: anytype, f: *F) document.Error!void {
-    assert(f.form != null);
-    const unrestored = @min(f.depth, saved_max);
-    for (0..unrestored + 1) |_| try sink.command(&f.gs, f.resources, .restore);
+fn form_ended(comptime WalkFrame: type, sink: anytype, frame: *WalkFrame) document.Error!void {
+    assert(frame.form != null);
+    const unrestored = @min(frame.depth, saved_max);
+    for (0..unrestored + 1) |_| try sink.command(&frame.gs, frame.resources, .restore);
 }
 
 /// The form a `Do` names, read next: by its object's number, which no frame under it
@@ -393,44 +398,58 @@ const Line = enum { w, J, j, M, d, gs };
 /// The colour operators (8.6.8) but those setting a space.
 const Colors = enum { g, G, rg, RG, k, K, sc, SC, scn, SCN };
 
-/// One operator of the top frame of `frames`, read by `w` (a `*Walk`): the state this
-/// reads, the glyphs a text-showing one places, the sink's command for what's drawn;
-/// the frame of the form a `Do` names, to be read next.
-fn operate(comptime F: type, w: anytype, frames: []F, op: content.Op) document.Error!?Next {
+/// One operator of the top frame of `frames`, read by `reading` (a `*Walk`): the state
+/// this reads, the glyphs a text-showing one places, the sink's command for what's
+/// drawn; the frame of the form a `Do` names, to be read next.
+fn operate(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+    op: content.Op,
+) document.Error!?Next {
     assert(frames.len > 0);
     assert(op.operands.len <= content.operands_max);
-    const f = &frames[frames.len - 1];
-    const o = op.operands;
+    const frame = &frames[frames.len - 1];
+    const operands = op.operands;
+    const sink = reading.sink;
     switch (content.group_of(Group, op.operator)) {
-        .state => |s| switch (s) {
-            .q => if (save(F, f)) try w.sink.command(&f.gs, f.resources, .save),
-            .Q => if (restore(F, f)) try w.sink.command(&f.gs, f.resources, .restore),
-            .cm => if (Matrix.of(o)) |m| {
-                f.gs.ctm = m.then(f.gs.ctm);
-                f.gs.page_ctm = m.then(f.gs.page_ctm);
+        .state => |state| switch (state) {
+            .q => if (save(WalkFrame, frame)) try sink.command(&frame.gs, frame.resources, .save),
+            .Q => if (restore(WalkFrame, frame)) {
+                try sink.command(&frame.gs, frame.resources, .restore);
+            },
+            .cm => if (Matrix.of(operands)) |transform| {
+                frame.gs.ctm = transform.then(frame.gs.ctm);
+                frame.gs.page_ctm = transform.then(frame.gs.page_ctm);
             },
         },
-        .font => if (o.len == 2) try set_font(F, w, f, o),
-        .text_setting => |t| f.machine.apply(&f.gs.text, t, o),
-        .text_showing => |t| try show_text(F, w, f, t, o),
-        .xobject => return xobject(F, w, frames, o),
-        .path => |p| if (path_command(p, o)) |c| try w.sink.command(&f.gs, f.resources, c),
-        .painting => |p| {
-            const c: Command = .{ .painting = painting_of(p) };
-            try w.sink.command(&f.gs, f.resources, c);
+        .font => if (operands.len == 2) try set_font(WalkFrame, reading, frame, operands),
+        .text_setting => |setting| frame.machine.apply(&frame.gs.text, setting, operands),
+        .text_showing => |showing| try show_text(WalkFrame, reading, frame, showing, operands),
+        .xobject => return xobject(WalkFrame, reading, frames, operands),
+        .path => |path| if (path_command(path, operands)) |command| {
+            try sink.command(&frame.gs, frame.resources, command);
         },
-        .line => |l| if (line_command(l, o)) |c| try w.sink.command(&f.gs, f.resources, c),
-        .color => |c| try w.sink.command(&f.gs, f.resources, color_command(c, o)),
-        .color_space => |c| if (o.len == 1) {
-            const target: Target = switch (c) {
+        .painting => |painting| {
+            const command: Command = .{ .painting = painting_of(painting) };
+            try sink.command(&frame.gs, frame.resources, command);
+        },
+        .line => |line| if (line_command(line, operands)) |command| {
+            try sink.command(&frame.gs, frame.resources, command);
+        },
+        .color => |color| {
+            try sink.command(&frame.gs, frame.resources, color_command(color, operands));
+        },
+        .color_space => |space| if (operands.len == 1) {
+            const target: Target = switch (space) {
                 .cs => .fill,
                 .CS => .stroke,
             };
-            const set: Command = .{ .color_space = .{ .target = target, .name = o[0] } };
-            try w.sink.command(&f.gs, f.resources, set);
+            const set: Command = .{ .color_space = .{ .target = target, .name = operands[0] } };
+            try sink.command(&frame.gs, frame.resources, set);
         },
-        .inline_image => if (op.inline_image) |img| {
-            try w.sink.command(&f.gs, f.resources, .{ .inline_image = img });
+        .inline_image => if (op.inline_image) |image| {
+            try sink.command(&frame.gs, frame.resources, .{ .inline_image = image });
         },
         .passed => {},
     }
@@ -439,53 +458,70 @@ fn operate(comptime F: type, w: anytype, frames: []F, op: content.Op) document.E
 
 /// A text-showing operator, applied by the text object, each glyph it shows handed on.
 fn show_text(
-    comptime F: type,
-    w: anytype,
-    f: *F,
+    comptime WalkFrame: type,
+    reading: anytype,
+    frame: *WalkFrame,
     operator: text_state.Showing,
-    o: []const Object,
+    operands: []const Object,
 ) document.Error!void {
-    const P = Placer(@TypeOf(w.sink), @TypeOf(f.gs));
-    var placer: P = .{ .sink = w.sink, .gs = &f.gs, .collector = w.collector };
-    try f.machine.show_op(&f.gs.text, operator, o, &placer);
-    assert(f.gs.text.mode <= text_state.mode_invisible_clip);
+    assert(operands.len <= content.operands_max);
+    const GlyphPlacer = Placer(@TypeOf(reading.sink), @TypeOf(frame.gs));
+    var placer: GlyphPlacer = .{
+        .sink = reading.sink,
+        .gs = &frame.gs,
+        .collector = reading.collector,
+    };
+    try frame.machine.show_op(&frame.gs.text, operator, operands, &placer);
+    assert(frame.gs.text.mode <= text_state.mode_invisible_clip);
 }
 
 /// `Tf`: the font its name gives and its size, the sink's font and its text's together.
-fn set_font(comptime F: type, w: anytype, f: *F, o: []const Object) document.Error!void {
-    assert(o.len == 2);
-    const named = try font_named(w.doc, f.resources, o[0]);
-    f.gs.font = if (named) |n| try w.sink.font(n) else null;
-    f.gs.text.font = if (f.gs.font) |set| &set.text else null;
-    f.gs.text.size = @floatCast(o[1].number() orelse 0);
-    assert((f.gs.font == null) == (f.gs.text.font == null));
+fn set_font(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frame: *WalkFrame,
+    operands: []const Object,
+) document.Error!void {
+    assert(operands.len == 2);
+    const named = try font_named(reading.doc, frame.resources, operands[0]);
+    frame.gs.font = if (named) |font| try reading.sink.font(font) else null;
+    frame.gs.text.font = if (frame.gs.font) |set| &set.text else null;
+    frame.gs.text.size = @floatCast(operands[1].number() orelse 0);
+    assert((frame.gs.font == null) == (frame.gs.text.font == null));
 }
 
-/// `Do` with its operands `o`: a picture handed to the sink, or the frame of the form it
+/// `Do` with its `operands`: a picture handed to the sink, or the frame of the form it
 /// names, read once a page; null for anything else, for a form already being read in
 /// `frames`, which would draw itself without end, one too deep, or one longer than the
 /// bytes of forms the page may still read (`forms_walked_max`).
-fn xobject(comptime F: type, w: anytype, frames: []F, o: []const Object) document.Error!?Next {
+fn xobject(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+    operands: []const Object,
+) document.Error!?Next {
     assert(frames.len <= forms_depth_max);
-    assert(w.forms_left <= forms_walked_max);
-    const f = &frames[frames.len - 1];
-    const ref = try xobject_named(w.doc, f.resources, o) orelse return null;
-    const found = try w.xobjects.getOrPut(w.work, ref.num);
+    assert(reading.forms_left <= forms_walked_max);
+    const frame = &frames[frames.len - 1];
+    const ref = try xobject_named(reading.doc, frame.resources, operands) orelse return null;
+    const found = try reading.xobjects.getOrPut(reading.work, ref.num);
     if (!found.found_existing) {
         // Nothing until it's read, so memory running out leaves none half read
         found.value_ptr.* = .other;
-        found.value_ptr.* = try xobject_read(w.doc, w.work, ref, w.forms_left);
+        found.value_ptr.* = try xobject_read(reading.doc, reading.work, ref, reading.forms_left);
     }
     switch (found.value_ptr.*) {
-        .image => |s| try w.sink.command(&f.gs, f.resources, .{ .image = s }),
+        .image => |image| {
+            try reading.sink.command(&frame.gs, frame.resources, .{ .image = image });
+        },
         .form => |form| {
             if (frames.len == forms_depth_max) return null; // Too deep: passed over
-            for (frames) |reading| {
-                if (reading.form == ref.num) return null; // Inside itself
+            for (frames) |under| {
+                if (under.form == ref.num) return null; // Inside itself
             }
-            if (form.bytes.len > w.forms_left) return null;
-            w.forms_left -= form.bytes.len;
-            if (w.collector) |c| c.bytes_walked += form.bytes.len;
+            if (form.bytes.len > reading.forms_left) return null;
+            reading.forms_left -= form.bytes.len;
+            if (reading.collector) |counting| counting.bytes_walked += form.bytes.len;
             return .{ .num = ref.num, .form = form };
         },
         .other => {},
@@ -495,21 +531,21 @@ fn xobject(comptime F: type, w: anytype, frames: []F, o: []const Object) documen
 
 /// `q`: the graphics state saved, past the most saved counted all the same, so each
 /// `Q` matches its `q`. Whether it was saved.
-fn save(comptime F: type, f: *F) bool {
-    const saved = f.depth < saved_max;
-    if (saved) f.saved[f.depth] = f.gs;
-    f.depth += 1;
-    assert(f.depth > 0);
+fn save(comptime WalkFrame: type, frame: *WalkFrame) bool {
+    const saved = frame.depth < saved_max;
+    if (saved) frame.saved[frame.depth] = frame.gs;
+    frame.depth += 1;
+    assert(frame.depth > 0);
     return saved;
 }
 
 /// `Q`: the graphics state its `q` saved put back; a `Q` with no `q` before it does
 /// nothing. Whether a state was put back, as its `q` saved one.
-fn restore(comptime F: type, f: *F) bool {
-    if (f.depth == 0) return false;
-    f.depth -= 1;
-    const saved = f.depth < saved_max;
-    if (saved) f.gs = f.saved[f.depth];
+fn restore(comptime WalkFrame: type, frame: *WalkFrame) bool {
+    if (frame.depth == 0) return false;
+    frame.depth -= 1;
+    const saved = frame.depth < saved_max;
+    if (saved) frame.gs = frame.saved[frame.depth];
     return saved;
 }
 
@@ -541,75 +577,75 @@ fn xobject_read(
     forms_left: u64,
 ) error{OutOfMemory}!XObject {
     assert(forms_left <= forms_walked_max);
-    const s = try doc.stream(work, ref) orelse return .other;
-    const subtype = (s.dict.get("Subtype") orelse return .other).as_name() orelse return .other;
-    if (std.mem.eql(u8, subtype, "Image")) return .{ .image = s };
+    const stream = try doc.stream(work, ref) orelse return .other;
+    const subtype_given = stream.dict.get("Subtype") orelse return .other;
+    const subtype = subtype_given.as_name() orelse return .other;
+    if (std.mem.eql(u8, subtype, "Image")) return .{ .image = stream };
     if (!std.mem.eql(u8, subtype, "Form")) return .other;
     if (forms_left == 0) return .other; // No form can be drawn any more
     const size_max: u32 = @intCast(@min(content_size_max, forms_left));
-    const d = doc.decoded(work, s, size_max) catch |err| {
+    const unpacked = doc.decoded(work, stream, size_max) catch |err| {
         try document.pass_over(err); // Damaged, or longer than can be drawn
         return .other;
     };
-    if (d.undecoded != null) return .other; // A picture codec's bytes are no content
-    assert(d.bytes.len <= @max(size_max, s.data.len)); // Unfiltered, the file's own
-    return .{ .form = .{ .bytes = d.bytes, .dict = s.dict } };
+    if (unpacked.undecoded != null) return .other; // A picture codec's bytes are no content
+    assert(unpacked.bytes.len <= @max(size_max, stream.data.len)); // Unfiltered, the file's own
+    return .{ .form = .{ .bytes = unpacked.bytes, .dict = stream.dict } };
 }
 
-/// Form `next` as a frame, made in `into`, drawn from the state of `f`, which draws it:
-/// with its own resources, else `f`'s, and its matrix on the transformations.
+/// Form `next` as a frame, made in `into`, drawn from the state of `frame`, which draws it:
+/// with its own resources, else `frame`'s, and its matrix on the transformations.
 fn form_frame(
-    comptime F: type,
+    comptime WalkFrame: type,
     doc: *Document,
-    f: *const F,
-    into: *F,
+    frame: *const WalkFrame,
+    into: *WalkFrame,
     next: Next,
 ) error{OutOfMemory}!void {
     const form = next.form;
-    assert(f.form != next.num); // Never inside itself, as `xobject` checks
-    assert(f != into);
-    var gs = f.gs;
-    if (form.dict.get("Matrix")) |m| {
-        const v = try doc.deref(m);
-        const fm: ?Matrix = if (v == .array) Matrix.of(v.array) else null;
-        if (fm) |form_matrix| {
+    assert(frame.form != next.num); // Never inside itself, as `xobject` checks
+    assert(frame != into);
+    var gs = frame.gs;
+    if (form.dict.get("Matrix")) |given| {
+        const value = try doc.deref(given);
+        const read: ?Matrix = if (value == .array) Matrix.of(value.array) else null;
+        if (read) |form_matrix| {
             gs.ctm = form_matrix.then(gs.ctm);
             gs.page_ctm = form_matrix.then(gs.page_ctm);
         }
     }
-    const resources = try doc.dict_of(form.dict.get("Resources")) orelse f.resources;
+    const resources = try doc.dict_of(form.dict.get("Resources")) orelse frame.resources;
     assert(form.bytes.len <= content_size_max);
     into.* = .{ .reader = .init(form.bytes), .resources = resources, .form = next.num, .gs = gs };
 }
 
-/// The path operators (8.5.2), their operands `o` read: null for one with the wrong
-/// count.
+/// The path operators (8.5.2), their `operands` read: null for one with the wrong count.
 // Assertions: a reading of the content's operands, any of which may be anything.
-fn path_command(operator: Path, o: []const Object) ?Command {
-    assert(o.len <= content.operands_max);
+fn path_command(operator: Path, operands: []const Object) ?Command {
+    assert(operands.len <= content.operands_max);
     return switch (operator) {
-        .m => if (o.len == 2) .{ .move_to = point(o[0], o[1]) } else null,
-        .l => if (o.len == 2) .{ .line_to = point(o[0], o[1]) } else null,
-        .c => if (o.len == 6) .{ .curve_to = .{
-            .control_first = point(o[0], o[1]),
-            .control_second = point(o[2], o[3]),
-            .to = point(o[4], o[5]),
+        .m => if (operands.len == 2) .{ .move_to = point(operands[0], operands[1]) } else null,
+        .l => if (operands.len == 2) .{ .line_to = point(operands[0], operands[1]) } else null,
+        .c => if (operands.len == 6) .{ .curve_to = .{
+            .control_first = point(operands[0], operands[1]),
+            .control_second = point(operands[2], operands[3]),
+            .to = point(operands[4], operands[5]),
         } } else null,
-        .v => if (o.len == 4) .{ .curve_to = .{
+        .v => if (operands.len == 4) .{ .curve_to = .{
             .control_first = null,
-            .control_second = point(o[0], o[1]),
-            .to = point(o[2], o[3]),
+            .control_second = point(operands[0], operands[1]),
+            .to = point(operands[2], operands[3]),
         } } else null,
-        .y => if (o.len == 4) .{ .curve_to = .{
-            .control_first = point(o[0], o[1]),
-            .control_second = point(o[2], o[3]),
-            .to = point(o[2], o[3]),
+        .y => if (operands.len == 4) .{ .curve_to = .{
+            .control_first = point(operands[0], operands[1]),
+            .control_second = point(operands[2], operands[3]),
+            .to = point(operands[2], operands[3]),
         } } else null,
-        .re => if (o.len == 4) .{ .rectangle = .{
-            .x = number_or(o[0], 0),
-            .y = number_or(o[1], 0),
-            .width = number_or(o[2], 0),
-            .height = number_or(o[3], 0),
+        .re => if (operands.len == 4) .{ .rectangle = .{
+            .x = number_or(operands[0], 0),
+            .y = number_or(operands[1], 0),
+            .width = number_or(operands[2], 0),
+            .height = number_or(operands[3], 0),
         } } else null,
         .h => .close,
         .W => .{ .clip = .nonzero },
@@ -619,7 +655,7 @@ fn path_command(operator: Path, o: []const Object) ?Command {
 
 /// What a painting operator (8.5.3) does with the path.
 fn painting_of(operator: Paints) Painting {
-    const p: Painting = switch (operator) {
+    const painting: Painting = switch (operator) {
         .f, .F => .{ .close = false, .fill = .nonzero, .stroke = false },
         .@"f*" => .{ .close = false, .fill = .even_odd, .stroke = false },
         .S => .{ .close = false, .fill = null, .stroke = true },
@@ -631,32 +667,41 @@ fn painting_of(operator: Paints) Painting {
         .n => .{ .close = false, .fill = null, .stroke = false },
     };
     // Closing matters only to a stroke: a fill closes every subpath anyway
-    if (p.close) assert(p.stroke);
-    if (p.fill == null and !p.stroke) assert(operator == .n); // Only `n` paints nothing
-    return p;
+    if (painting.close) assert(painting.stroke);
+    // Only `n` paints nothing
+    if (painting.fill == null and !painting.stroke) assert(operator == .n);
+    return painting;
 }
 
 /// The line's state (8.4.3) and a graphics state dictionary's (8.4.5), their operands
-/// `o` read: null for one with the wrong count.
+/// `operands` read: null for one with the wrong count.
 // Assertions: a reading of the content's operands, any of which may be anything.
-fn line_command(operator: Line, o: []const Object) ?Command {
-    assert(o.len <= content.operands_max);
+fn line_command(operator: Line, operands: []const Object) ?Command {
+    assert(operands.len <= content.operands_max);
     return switch (operator) {
-        .w => if (o.len == 1) .{
-            .line_width = @max(number_or(o[0], line_width_default), 0),
+        .w => if (operands.len == 1) .{
+            .line_width = @max(number_or(operands[0], line_width_default), 0),
         } else null,
-        .J => if (o.len == 1) .{ .line_cap = .of(o[0].number() orelse 0) } else null,
-        .j => if (o.len == 1) .{ .line_join = .of(o[0].number() orelse 0) } else null,
-        .M => if (o.len == 1) .{ .miter_limit = number_or(o[0], miter_limit_default) } else null,
-        .d => if (o.len == 2) .{ .dash = .of(o[0], o[1]) } else null,
-        .gs => if (o.len == 1) .{ .graphics_state = o[0].as_name() orelse return null } else null,
+        .J => if (operands.len == 1) .{
+            .line_cap = .of(operands[0].number() orelse 0),
+        } else null,
+        .j => if (operands.len == 1) .{
+            .line_join = .of(operands[0].number() orelse 0),
+        } else null,
+        .M => if (operands.len == 1) .{
+            .miter_limit = number_or(operands[0], miter_limit_default),
+        } else null,
+        .d => if (operands.len == 2) .{ .dash = .of(operands[0], operands[1]) } else null,
+        .gs => if (operands.len == 1) .{
+            .graphics_state = operands[0].as_name() orelse return null,
+        } else null,
     };
 }
 
-/// The colour operators setting a colour (8.6.8), their operands `o` the components.
+/// The colour operators setting a colour (8.6.8), their `operands` the components.
 // Assertions: a reading of the content's operands, any of which may be anything.
-fn color_command(operator: Colors, o: []const Object) Command {
-    assert(o.len <= content.operands_max);
+fn color_command(operator: Colors, operands: []const Object) Command {
+    assert(operands.len <= content.operands_max);
     const target: Target = switch (operator) {
         .g, .rg, .k, .sc, .scn => .fill,
         .G, .RG, .K, .SC, .SCN => .stroke,
@@ -667,7 +712,7 @@ fn color_command(operator: Colors, o: []const Object) Command {
         .k, .K => .cmyk,
         .sc, .SC, .scn, .SCN => null,
     };
-    return .{ .color = .{ .target = target, .space = space, .components = o } };
+    return .{ .color = .{ .target = target, .space = space, .components = operands } };
 }
 
 /// The point two operands give, each 0 when it isn't a number.
@@ -676,8 +721,8 @@ fn point(x: Object, y: Object) Point {
 }
 
 /// An operand's number, `otherwise` when it isn't one.
-fn number_or(o: Object, otherwise: f64) f32 {
-    return @floatCast(o.number() orelse otherwise);
+fn number_or(operand: Object, otherwise: f64) f32 {
+    return @floatCast(operand.number() orelse otherwise);
 }
 
 /// How a page's resources name a font, as a sink keeps the fonts it reads by: a
@@ -703,9 +748,9 @@ pub const FontName = union(enum) {
 /// The font `name` names in `resources`, as they give it: a reference or the font's
 /// dictionary itself. Null for none, or for a name that isn't one.
 fn font_named(doc: *Document, resources: Dict, name: Object) error{OutOfMemory}!?Object {
-    const n = name.as_name() orelse return null;
+    const key = name.as_name() orelse return null;
     const fonts = try doc.dict_of(resources.get("Font")) orelse return null;
-    return fonts.get(n);
+    return fonts.get(key);
 }
 
 /// Hands each glyph the text state places to the sink, its characters collected first.
@@ -718,9 +763,9 @@ fn Placer(comptime SinkPointer: type, comptime State: type) type {
         gs: *const State,
         collector: ?*Collector,
 
-        pub fn glyph(p: *@This(), placed: text_state.Placed) document.Error!void {
-            if (p.collector) |c| try c.add(placed, p.gs.page_ctm);
-            try p.sink.glyph(p.gs, placed);
+        pub fn glyph(placer: *@This(), placed: text_state.Placed) document.Error!void {
+            if (placer.collector) |collector| try collector.add(placed, placer.gs.page_ctm);
+            try placer.sink.glyph(placer.gs, placed);
         }
     };
 }
@@ -730,7 +775,7 @@ fn Placer(comptime SinkPointer: type, comptime State: type) type {
 fn place(
     alloc: std.mem.Allocator,
     out: *std.ArrayList(Char),
-    g: text_font.Glyph,
+    glyph: text_font.Glyph,
     trm: Matrix,
     end: Matrix,
 ) !void {
@@ -739,15 +784,15 @@ fn place(
     const x0 = trm.e;
     const x1 = end.e;
     const y = trm.f;
-    const n = g.chars.len;
-    assert(n <= text_font.chars_max);
+    const count = glyph.chars.len;
+    assert(count <= text_font.chars_max);
     assert(height > 0); // As checked above, NaN included
-    for (g.chars.slice(), 0..) |cp, i| {
+    for (glyph.chars.slice(), 0..) |code_point, i| {
         // A ligature's letters share its box, each a slice of it
-        const share = (x1 - x0) / @as(f32, @floatFromInt(n));
+        const share = (x1 - x0) / @as(f32, @floatFromInt(count));
         const left = x0 + share * @as(f32, @floatFromInt(i));
         try out.append(alloc, .{
-            .code_point = cp,
+            .code_point = code_point,
             .x0 = @min(left, left + share),
             .x1 = @max(left, left + share),
             .y0 = y - height * below_share,
@@ -771,33 +816,39 @@ const Recorder = struct {
     const Font = struct { text: text_font.Font };
     const State = Graphics(Font, struct { width: f32 = 0 });
 
-    pub fn font(r: *Recorder, named: Object) document.Error!?*Font {
-        const dict = try r.doc.dict_of(named) orelse return null;
-        const f = try r.work.create(Font);
-        f.* = .{ .text = try text_font.Font.of(r.doc, r.work, dict) };
-        return f;
+    pub fn font(recorder: *Recorder, named: Object) document.Error!?*Font {
+        const dict = try recorder.doc.dict_of(named) orelse return null;
+        const made = try recorder.work.create(Font);
+        made.* = .{ .text = try text_font.Font.of(recorder.doc, recorder.work, dict) };
+        return made;
     }
 
-    pub fn glyph(r: *Recorder, gs: *const State, placed: text_state.Placed) document.Error!void {
-        const cp = placed.glyph.chars.slice()[0];
+    // Assertions: a test's sink, writing down what it's handed, whatever it is.
+    pub fn glyph(
+        recorder: *Recorder,
+        gs: *const State,
+        placed: text_state.Placed,
+    ) document.Error!void {
+        const code_point = placed.glyph.chars.slice()[0];
         const x = gs.page_ctm.apply(placed.at.e, placed.at.f)[0];
-        try r.glyphs.append(r.work, .{ .code_point = cp, .width = gs.paint.width, .x = x });
+        const seen: Seen = .{ .code_point = code_point, .width = gs.paint.width, .x = x };
+        try recorder.glyphs.append(recorder.work, seen);
     }
 
-    pub fn command(r: *Recorder, gs: *State, _: Dict, c: Command) document.Error!void {
-        if (c == .line_width) gs.paint.width = c.line_width;
-        if (c == .image) r.images += 1;
-        try r.commands.appendSlice(r.work, @tagName(c));
-        try r.commands.append(r.work, ' ');
+    pub fn command(recorder: *Recorder, gs: *State, _: Dict, given: Command) document.Error!void {
+        if (given == .line_width) gs.paint.width = given.line_width;
+        if (given == .image) recorder.images += 1;
+        try recorder.commands.appendSlice(recorder.work, @tagName(given));
+        try recorder.commands.append(recorder.work, ' ');
     }
 };
 
-/// `s` `n` times over, for a test's content.
-fn repeated(comptime s: []const u8, comptime n: u32) []const u8 {
-    comptime assert(n > 0);
+/// `part` `count` times over, for a test's content.
+fn repeated(comptime part: []const u8, comptime count: u32) []const u8 {
+    comptime assert(count > 0);
     var out: []const u8 = "";
-    for (0..n) |_| out = out ++ s;
-    assert(out.len == s.len * n);
+    for (0..count) |_| out = out ++ part;
+    assert(out.len == part.len * count);
     return out;
 }
 

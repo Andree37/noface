@@ -238,11 +238,20 @@ test "stored and deflated files come out whole" {
     try std.testing.expect(find(list, "nothing") == null);
 }
 
-/// The sample's end record's comment length: the record ends with it, and the sample
-/// has no comment.
-const sample_comment_length_at = sample.len - 2;
+/// Where an end record's comment length is, and where it says its directory starts.
+const comment_length_offset = @offsetOf(EndRecord, "comment_len");
+const directory_offset_offset = @offsetOf(EndRecord, "central_directory_offset");
+/// Where the sample's end record starts: the sample has no comment after it.
+const sample_end_record_at = sample.len - @sizeOf(EndRecord);
+/// The sample's end record's comment length: the record ends with it.
+const sample_comment_length_at = sample_end_record_at + comment_length_offset;
 /// Where the sample's end record says its directory starts.
-const sample_directory_offset_at = sample.len - @sizeOf(EndRecord) + 16;
+const sample_directory_offset_at = sample_end_record_at + directory_offset_offset;
+
+comptime {
+    assert(comment_length_offset + @sizeOf(u16) == @sizeOf(EndRecord)); // Its last field
+    assert(directory_offset_offset + @sizeOf(u32) == comment_length_offset);
+}
 
 /// The sample with `comment` after its end record, which says the comment is
 /// `comment_length` bytes long.
@@ -277,8 +286,8 @@ fn test_read_whole(data: []const u8) !void {
 /// but its comment length, none.
 fn test_fake_record(fill: u8) [@sizeOf(EndRecord)]u8 {
     var fake: [@sizeOf(EndRecord)]u8 = @splat(fill);
-    @memcpy(fake[0..4], &std.zip.end_record_sig);
-    std.mem.writeInt(u16, fake[20..22], 0, .little);
+    @memcpy(fake[0..std.zip.end_record_sig.len], &std.zip.end_record_sig);
+    std.mem.writeInt(u16, fake[comment_length_offset..][0..2], 0, .little);
     return fake;
 }
 
@@ -304,7 +313,7 @@ test "a comment holding an end record's signature, or a whole record, isn't the 
     // One placing a directory of no files right where it stands
     const empty = comptime placed: {
         var record = test_fake_record(0);
-        std.mem.writeInt(u32, record[16..20], sample.len, .little);
+        std.mem.writeInt(u32, record[directory_offset_offset..][0..4], sample.len, .little);
         break :placed record;
     };
     try test_read_whole(&test_commented(&empty, empty.len));
@@ -387,7 +396,8 @@ test "the files are read from inside the directory, which they fill exactly" {
     const dir = try directory(sample);
     const end_at = dir.start + dir.bytes.len;
     var copy: [sample.len]u8 = sample.*;
-    const count_at = end_at + 10; // The end record follows the directory here
+    // The end record follows the directory here
+    const count_at = end_at + @offsetOf(EndRecord, "record_count_total");
     try std.testing.expect(std.mem.eql(u8, copy[end_at..][0..4], &std.zip.end_record_sig));
     // One file counted more than the directory holds: the walk would run on into the
     // end record

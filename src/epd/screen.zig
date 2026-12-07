@@ -287,6 +287,13 @@ fn start_screen_waiter(comptime P: type, comptime S: type, s: *S) StartError!voi
     assert(fd >= 0);
     assert(s.in_flight == null); // Started before anything is sent
     const config: std.Thread.SpawnConfig = .{ .stack_size = waiter_stack_bytes };
+    // A signal on the waiter would cut the driver's wait short while the refresh still
+    // runs, and the screen would send the next over it: the waiter starts with every
+    // one blocked, as a thread takes its starter's, so none reaches it even before its
+    // first instruction; they go to the main thread, which handles them, set back as
+    // they were once it's started
+    const before = linux.block_signals();
+    defer linux.restore_signals(before);
     s.waiter.thread = try std.Thread.spawn(config, wait_each(P), .{ fd, &s.waiter });
 }
 
@@ -307,10 +314,7 @@ fn wait_each(comptime P: type) fn (i32, *Waiter) void {
     return struct {
         fn run(fd: i32, w: *Waiter) void {
             assert(fd >= 0);
-            // A signal here would cut the driver's wait short while the refresh still
-            // runs, and the screen would send the next over it: every one goes to the
-            // main thread instead, which handles them
-            linux.block_signals();
+            // Every signal blocked from its start (`start_screen_waiter`)
             var seen: u32 = Waiter.none;
             // Unbounded: as long as noface runs, each post waited on, until `stop`
             while (true) {
@@ -495,6 +499,8 @@ const NoPanel = struct {
     var interrupts_left: std.atomic.Value(u32) = .init(0);
     var interrupted: std.atomic.Value(u32) = .init(0);
     var wait_fails = false;
+    /// The driver's waits made, whatever they said: the screen's own count of them.
+    var waits: std.atomic.Value(u32) = .init(0);
     var idle_waits: u32 = 0;
     /// The updates finished and kept, not yet collected.
     var kept: u32 = 0;
@@ -512,6 +518,7 @@ const NoPanel = struct {
     pub fn wait(fd: i32, marker: u32) Waited {
         assert(fd >= 0);
         assert(marker >= marker_first);
+        _ = waits.fetchAdd(1, .acq_rel);
         if (interrupts_left.load(.acquire) > 0) {
             _ = interrupts_left.fetchSub(1, .acq_rel);
             _ = interrupted.fetchAdd(1, .acq_rel);
@@ -547,6 +554,7 @@ const NoPanel = struct {
         interrupts_left.store(0, .release);
         interrupted.store(0, .release);
         wait_fails = false;
+        waits.store(0, .release);
         idle_waits = 0;
         kept = 0;
         collects = 0;
@@ -577,16 +585,32 @@ test "a screen in memory is refused at a size noface isn't laid out for" {
     try std.testing.expectEqual(@as(u32, 1), screen.updates);
 }
 
-test "a refresh sent hands back nothing to wait on: the screen alone knows it" {
-    // A marker held anywhere else outlives the screen's own word on it (a wait that
-    // failed, a screen that ended), and was once waited on twice, which panics: none
-    // can be held, as none is handed out
-    const S = Screen(NoPanel);
-    const sent = @typeInfo(@TypeOf(S.show)).@"fn".return_type.?;
-    const sent_region = @typeInfo(@TypeOf(S.show_region)).@"fn".return_type.?;
-    try std.testing.expect(sent == SendError!void);
-    try std.testing.expect(sent_region == SendError!void);
-    try std.testing.expect(!@hasDecl(S, "wait_complete"));
+test "a refresh is waited for once, by the screen alone, even when its wait failed" {
+    // A marker held anywhere but the screen outlives its word on it (a wait that
+    // failed), and was once waited on twice, which panics: the screen keeps the one in
+    // flight and lets go of it as it's waited for, whatever the wait says
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    defer screen.fd = null;
+    NoPanel.reset();
+    defer NoPanel.reset();
+    screen.fd = 0; // NoPanel reads nothing from it, and is waited for in place
+    try screen.show(.page);
+    const first = screen.in_flight.?;
+    NoPanel.wait_fails = true;
+    try std.testing.expectError(error.WaitComplete, screen.settle());
+    try std.testing.expectEqual(@as(?u32, null), screen.in_flight);
+    // Nothing in flight now: settling again waits on nothing, the failed one forgotten
+    try screen.settle();
+    try std.testing.expectEqual(@as(u32, 1), NoPanel.waits.load(.acquire));
+    // The next refresh is sent, as one at a time allows, by a marker of its own
+    NoPanel.wait_fails = false;
+    try screen.show(.page);
+    try std.testing.expect(screen.in_flight.? > first);
+    try screen.settle();
+    try std.testing.expectEqual(@as(u32, 2), NoPanel.waits.load(.acquire));
 }
 
 test "the waiter says a refresh is done only once the driver's wait returns" {

@@ -83,15 +83,31 @@ pub const ioctl = chosen.ioctl;
 pub const Sigaction = chosen.Sigaction;
 pub const sigaction = chosen.sigaction;
 
-/// Blocks every signal on the calling thread alone, for a thread that must never be cut
-/// short: a signal then goes to a thread that takes it (the main one, which handles it),
-/// never to this one.
+/// The signals a thread blocks, as `block_signals` hands them back to restore.
+pub const SignalMask = if (is_linux) linux.sigset_t else portable.SignalMask;
+
+/// Blocks every signal on the calling thread alone, and returns those it blocked
+/// before, for `restore_signals`. A thread started meanwhile starts with every signal
+/// blocked, as a new thread takes its starter's: for a thread that must never be cut
+/// short, from its first instruction, a signal then going to a thread that takes it
+/// (the main one, which handles it).
 pub const block_signals = if (is_linux) block_signals_linux else portable.block_signals;
 
-fn block_signals_linux() void {
+/// Sets the calling thread's blocked signals back to `before`, as `block_signals`
+/// returned them.
+pub const restore_signals = if (is_linux) restore_signals_linux else portable.restore_signals;
+
+fn block_signals_linux() SignalMask {
     const all = linux.sigfillset();
-    const rc = linux.sigprocmask(linux.SIG.BLOCK, &all, null);
+    var before = linux.sigemptyset();
+    const rc = linux.sigprocmask(linux.SIG.BLOCK, &all, &before);
     assert(!failed(rc)); // A full set, of the kernel's own size: never refused
+    return before;
+}
+
+fn restore_signals_linux(before: SignalMask) void {
+    const rc = linux.sigprocmask(linux.SIG.SETMASK, &before, null);
+    assert(!failed(rc)); // A set the kernel gave: never refused
 }
 
 /// Sleeps while `word` holds `expected`, until a `futex_wake` on it: the caller looks

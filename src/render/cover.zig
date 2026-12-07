@@ -21,6 +21,25 @@ const text_draw = @import("text_draw.zig");
 const letters = @import("letters.zig");
 const png = @import("../gfx/png.zig");
 
+/// Which drawing made a saved cover: raised whenever a cover would come out otherwise
+/// (how a PDF's page is drawn, how a picture is decoded or fitted), so the library
+/// makes each saved cover again once (library/builder.zig `cover_saved`), as a saved
+/// cover's own size and the book's file don't change with the drawing.
+/// 1: the first saved with it: masks drawn as masks, not black boxes; text drawn by the
+///    one rasterizer, its outline whole.
+pub const drawn_by: u32 = 1;
+/// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
+/// private to noface: "nf", then "Db", drawn by.
+pub const drawn_by_note: png_write.Note = .{ .kind = "nfDb", .data = &drawn_by_bytes };
+const drawn_by_bytes: [4]u8 = @bitCast(std.mem.nativeToBig(u32, drawn_by));
+
+/// Whether the cover file in `data` was made by this drawing: its note says `drawn_by`.
+/// A cover saved before covers carried one, or by another drawing, wasn't.
+pub fn drawn_now(data: []const u8) bool {
+    const note = png.note(data, drawn_by_note.kind) orelse return false;
+    return std.mem.eql(u8, note, drawn_by_note.data);
+}
+
 /// The most memory drawing a PDF's cover takes (`first_page`), which the library's
 /// scratch it's drawn in holds (setup.zig): a page's own work (page_work.zig
 /// `page_work_bytes`: its content, the fonts it reads, its pictures), the rooms its
@@ -76,7 +95,7 @@ pub fn of_picture(
         .height = gray.height,
         .stride = gray.width,
     };
-    const file = try png_write.gray(alloc, page);
+    const file = try png_write.gray(alloc, page, &.{drawn_by_note});
     assert(png.is_png(file));
     return file;
 }
@@ -116,7 +135,7 @@ pub fn first_page(
         // Drawn as far as it got: still the page, and better than no cover
         if (err == error.OutOfMemory) return error.OutOfMemory;
     };
-    const file = try png_write.gray(alloc, page);
+    const file = try png_write.gray(alloc, page, &.{drawn_by_note});
     assert(file.len > 0);
     return file;
 }
@@ -143,11 +162,16 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
     var pixels: [300 * 600]u8 = undefined;
     for (&pixels, 0..) |*pixel, i| pixel.* = @intCast(i % 251);
     const tall: Page = .{ .buf = &pixels, .width = 300, .height = 600, .stride = 300 };
-    const picture = try png_write.gray(alloc, tall);
+    const picture = try png_write.gray(alloc, tall, &.{});
     const file = try of_picture(alloc, picture, 120, 160);
     const saved = image.decode_gray(alloc, file).?;
     try std.testing.expectEqual(@as(u32, 80), saved.width);
     try std.testing.expectEqual(@as(u32, 160), saved.height);
+    // Saved by this drawing, and known so; a PNG without the note (as every cover saved
+    // before covers carried one) isn't
+    try std.testing.expect(drawn_now(file));
+    try std.testing.expect(!drawn_now(picture));
+    try std.testing.expect(!drawn_now("not a picture"));
     const not_one = of_picture(alloc, "not a picture", 120, 160);
     try std.testing.expectError(error.NotAPicture, not_one);
 }

@@ -463,7 +463,7 @@ fn note_words(
 fn keep_page(ctx: *const common.Context, page: Page, out: []const u8, number: u32) !void {
     assert(number > 0);
     assert(page.holds_rows());
-    const png = try core.png_write.gray(ctx.gpa, page);
+    const png = try core.png_write.gray(ctx.gpa, page, &.{});
     const path = try said(ctx, "{s}/page-{d}.png", .{ out, number });
     try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = png });
 }

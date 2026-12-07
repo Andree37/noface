@@ -909,8 +909,9 @@ fn epub_cover(
 pub const CoverSize = struct { width: u32, height: u32 };
 
 /// Whether the cover saved at `path` is the library's own: as large as fits `size`, in
-/// its shape, as `make_cover` makes them. Any other is made again over it: a cover
-/// saved by an older noface at another size, or made for another screen's size.
+/// its shape, as `make_cover` makes them, by the drawing it would be made by now
+/// (render/cover.zig `drawn_by`). Any other is made again over it: a cover saved by an
+/// older noface at another size or drawn otherwise, or made for another screen's size.
 fn cover_saved(path: [:0]const u8, size: CoverSize) bool {
     assert(size.width > 0);
     assert(size.height > 0);
@@ -918,7 +919,8 @@ fn cover_saved(path: [:0]const u8, size: CoverSize) bool {
     defer file.unmap(data);
     const saved = picture_header.size(data) orelse return false;
     const within = saved.width <= size.width and saved.height <= size.height;
-    return within and (saved.width == size.width or saved.height == size.height);
+    const fitted = within and (saved.width == size.width or saved.height == size.height);
+    return fitted and pdf_cover.drawn_now(data);
 }
 
 /// A device book's row with how far noface had it, as the last build kept it: its time

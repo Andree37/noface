@@ -147,6 +147,25 @@ pub const Chunks = struct {
     }
 };
 
+/// The data of the first chunk of type `kind` lying whole in the PNG file `data`, its
+/// checksum holding: a note noface wrote (png_write.zig `Note`). Null for a file with
+/// none, or one cut short or damaged there.
+pub fn note(data: []const u8, kind: *const [4]u8) ?[]const u8 {
+    if (!is_png(data)) return null;
+    var chunks: Chunks = .init(data);
+    const wanted = std.mem.readInt(u32, kind, .big);
+    // Each chunk moves the walk on by at least its header (`Chunks.next`)
+    while (chunks.next()) |chunk| {
+        if (chunk.end() > data.len) return null;
+        if (chunk.kind != wanted) continue;
+        if (!checksum_holds(chunk.bytes(data))) return null;
+        const found = chunk.body(data);
+        assert(found.len == chunk.length);
+        return found;
+    }
+    return null;
+}
+
 /// What the IHDR chunk says the picture is.
 const Ihdr = struct {
     width: u32,

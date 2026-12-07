@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const pgm = try std.Io.Dir.cwd().readFileAlloc(io, args[1], gpa, .limited(pgm_bytes_max));
     const image = try parse_pgm(pgm);
-    const png = try core.png_write.gray(gpa, image);
+    const png = try core.png_write.gray(gpa, image, &.{});
     assert(core.png.is_png(png));
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[2], .data = png });
     var line: [32]u8 = undefined;
@@ -61,7 +61,7 @@ test "a PGM becomes a PNG holding the same pixels" {
     try std.testing.expectEqual(@as(u32, 2), image.height);
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    const png = try core.png_write.gray(arena.allocator(), image);
+    const png = try core.png_write.gray(arena.allocator(), image, &.{});
     try std.testing.expect(core.png.is_png(png));
     // The last chunk is IEND, whose CRC every PNG shares
     try std.testing.expect(std.mem.endsWith(u8, png, "IEND\xae\x42\x60\x82"));

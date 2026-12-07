@@ -398,8 +398,8 @@ fn keep_pictures(
     const cwd = std.Io.Dir.cwd();
     const ours_path = try said(ctx, "{s}/p{d}-noface.png", .{ out, index + 1 });
     const theirs_path = try said(ctx, "{s}/p{d}-coregraphics.png", .{ out, index + 1 });
-    const ours_png = try core.png_write.gray(ctx.gpa, ours);
-    const theirs_png = try core.png_write.gray(ctx.gpa, their_page);
+    const ours_png = try core.png_write.gray(ctx.gpa, ours, &.{});
+    const theirs_png = try core.png_write.gray(ctx.gpa, their_page, &.{});
     try cwd.writeFile(ctx.io, .{ .sub_path = ours_path, .data = ours_png });
     try cwd.writeFile(ctx.io, .{ .sub_path = theirs_path, .data = theirs_png });
 }

@@ -37,6 +37,7 @@ const style = @import("../ui/style.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const Page = @import("../gfx/page.zig").Page;
 const png_write = @import("../gfx/png_write.zig");
+const pdf_cover = @import("../render/cover.zig");
 const zip_write = @import("../epub/zip_write.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
 const image = @import("../gfx/image.zig");
@@ -927,7 +928,7 @@ fn test_cover(alloc: std.mem.Allocator, bytes: u32) ![]u8 {
     for (&pixels, 0..) |*p, i| p.* = @truncate(i);
     const side = test_cover_side;
     const page: Page = .{ .buf = &pixels, .width = side, .height = side * 4 / 3, .stride = side };
-    const picture = try png_write.gray(arena.allocator(), page);
+    const picture = try png_write.gray(arena.allocator(), page, &.{pdf_cover.drawn_by_note});
     assert(picture.len <= bytes); // Asked for at least a small picture's
     const cover = try alloc.alloc(u8, bytes);
     @memcpy(cover[0..picture.len], picture);
@@ -1586,7 +1587,8 @@ test "an EPUB's cover is saved at the library's size as it's first shown, over o
         .stride = 2 * style.cover.hero_width,
     };
     @memset(large.buf, style.white);
-    try std.testing.expect(file.write_small(cover, try png_write.gray(alloc, large)));
+    const drawn = try png_write.gray(alloc, large, &.{pdf_cover.drawn_by_note});
+    try std.testing.expect(file.write_small(cover, drawn));
     var library = try load(t.sources);
     test_arrange(&library, .listed, .title, .all, "");
     const listed = library.hero() orelse &test_page(&library, 0)[0];

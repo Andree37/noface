@@ -117,6 +117,28 @@ pub fn page_draw_ms_max(model: Model) u32 {
     return ms;
 }
 
+/// How long a model's panel takes to refresh: the quickest refresh it does, and the
+/// longest a full one takes.
+pub const Refreshes = struct { quickest_ms: u32, full_ms_max: u32 };
+
+/// A model's refresh times, measured on the Paperwhite (12th generation) with the
+/// panel's own waveforms (docs/TIGER_STYLE.md, "Sketch first"): the quickest, A2 on a
+/// text box, about 100 ms; a full refresh, GC16 with its flash, about 450 ms at room
+/// temperature, taken at twice that, as the driver picks longer waveforms in the cold.
+/// Every Kindle noface knows has an e-ink panel of that class; the pretend reader, which
+/// never ships, is taken as one.
+pub fn refreshes(model: Model) Refreshes {
+    const result: Refreshes = switch (model) {
+        .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => .{
+            .quickest_ms = 100,
+            .full_ms_max = 900,
+        },
+    };
+    assert(result.quickest_ms > 0);
+    assert(result.quickest_ms < result.full_ms_max);
+    return result;
+}
+
 /// The work a model's processor does drawing a page in a millisecond, in the pieces a
 /// page's budget counts (render/raster.zig `Budget`: about a pixel blended), at the
 /// slowest: measured on the Paperwhite (12th generation) drawing pages made to be slow

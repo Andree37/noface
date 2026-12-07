@@ -9,6 +9,7 @@ const os = @import("../sys/os.zig");
 const failed = os.failed;
 const epd = @import("../epd/screen.zig");
 const fb = @import("../epd/fb.zig");
+const device = @import("../model/device.zig");
 
 const Refresh = epd.Refresh;
 const Area = epd.Area;
@@ -168,27 +169,100 @@ const done_queue_max: u32 = 512;
 const collects_to_empty = done_queue_max / done_kept_max;
 
 /// Waits, a bounded time, for the update the driver is refreshing now, whoever sent it.
-/// The driver can't be asked whether it's busy, nor which update it runs, so its queue
-/// of markers of updates done is emptied, and one more collect waits for the next to
-/// finish: the update running, if any, else none for the driver's time (two seconds),
-/// which bounds it. A driver keeping no markers (`keeps_done`) has nothing to wait on.
 pub fn wait_idle(fd: i32) void {
     assert(fd >= 0);
-    if (!keeps_done(fd)) return;
-    var emptied = false;
-    for (0..collects_to_empty) |_| {
-        // None queued in the driver's time: nothing finished, so nothing was running
-        const count = collect_waited(fd) orelse return;
-        if (count == 0) return;
-        if (count < done_kept_max) {
-            emptied = true;
-            break;
-        }
-    }
-    // The update finishing next is queued alone now: the one running, if any. Ignored
-    // when none finished in the driver's time: nothing was running
-    if (emptied) _ = collect_waited(fd);
+    var driver: Driver = .{ .fd = fd };
+    wait_idle_on(Driver, &driver);
 }
+
+/// A collect that took this long waited for an update to finish: one that didn't is a
+/// call into the driver, microseconds. Half the quickest refresh the panel does, so
+/// one that caught most of a refresh counts; one that caught only its very end is
+/// taken for not having waited, and the collect after it waits out the driver's time:
+/// time lost, never an update sent over one running.
+const collect_waited_us_min: u64 = refreshes.quickest_ms * std.time.us_per_ms / 2;
+
+/// A driver keeping no markers is waited for this long instead: its longest full
+/// refresh, so whatever it was refreshing has finished.
+const refresh_us_max: u64 = refreshes.full_ms_max * std.time.us_per_ms;
+
+const refreshes = device.refreshes(device.target);
+
+comptime {
+    assert(collect_waited_us_min > 0);
+    assert(collect_waited_us_min < refresh_us_max);
+}
+
+/// Waits for driver `driver` to finish what it's refreshing, its type `D` telling it
+/// whether it keeps markers (`keeps_markers`), collecting them (`collect_markers`) and
+/// reading and passing its time (`now_us`, `sleep_us`). The driver can't be asked
+/// whether it's busy, nor which update it runs, so its queue of markers of updates done
+/// is emptied, each collect timed: one that waited (`collect_waited_us_min`) waited for
+/// the update running to finish, which ends it; once the queue is emptied, the next
+/// collect waits for the next update to finish, the one running, else none for the
+/// driver's time (two seconds), which bounds it. A driver keeping none (`keeps_done`)
+/// is given its longest full refresh instead (`refresh_us_max`).
+fn wait_idle_on(comptime D: type, driver: *D) void {
+    if (!driver.keeps_markers()) {
+        wait_refresh_longest(D, driver);
+        return;
+    }
+    var emptied = false;
+    // Every full collect, then the one after the queue is emptied
+    for (0..collects_to_empty + 1) |_| {
+        const started_us = driver.now_us();
+        // None queued in the driver's time: nothing finished, so nothing was running
+        const count = driver.collect_markers() orelse return;
+        const took_us = driver.now_us() - started_us;
+        assert(count <= done_kept_max);
+        if (count == 0) return;
+        // An update finished as it waited: the one running, done now
+        if (took_us >= collect_waited_us_min) return;
+        // The queue emptied by the collect before: this one's update is the one running
+        if (emptied) return;
+        emptied = count < done_kept_max;
+    }
+    // The queue still full after every collect it takes to empty it: given up on, as
+    // the driver queues no more than that many
+}
+
+/// Waits the longest a full refresh takes, `driver`'s time cut short by a signal
+/// slept again.
+fn wait_refresh_longest(comptime D: type, driver: *D) void {
+    const until_us = driver.now_us() + refresh_us_max;
+    for (0..epd.interrupts_max) |_| {
+        const now_us = driver.now_us();
+        if (now_us >= until_us) return;
+        assert(until_us - now_us <= refresh_us_max); // The monotonic clock never goes back
+        driver.sleep_us(until_us - now_us);
+    }
+    // Woken early by a signal every time: what was slept is all the wait there is
+}
+
+/// The driver on `fd`, as `wait_idle_on` asks it.
+const Driver = struct {
+    fd: i32,
+
+    fn keeps_markers(d: *const Driver) bool {
+        return keeps_done(d.fd);
+    }
+
+    fn collect_markers(d: *const Driver) ?u32 {
+        return collect_waited(d.fd);
+    }
+
+    fn now_us(_: *const Driver) u64 {
+        return os.now_us();
+    }
+
+    fn sleep_us(_: *const Driver, duration_us: u64) void {
+        assert(duration_us > 0);
+        // Rounded up: a sleep a little long, never one that ends before the wait does
+        const duration_ms = @divFloor(duration_us + std.time.us_per_ms - 1, std.time.us_per_ms);
+        assert(duration_ms * std.time.us_per_ms >= duration_us);
+        os.sleep_ms(duration_ms);
+    }
+};
 
 /// A collect, made again each time a signal cuts it short (`epd.interrupts_max`): how
 /// many it took, or null when none was queued in the driver's time or it failed.
@@ -256,4 +330,89 @@ test "only MediaTek's display driver is taken" {
 test "only a flash flashes, and following a finger leaves no ghost" {
     for (std.enums.values(Refresh)) |r| _ = on_this_panel(r);
     try std.testing.expectEqual(UpdateMode.full, on_this_panel(.flash).mode);
+}
+
+/// A driver for the tests below, on a clock of its own: its queue of markers of updates
+/// done, an update running for a while, and a collect that waits as the driver's does,
+/// with none queued, until the update running finishes, else for the driver's time.
+const TestDriver = struct {
+    keeps: bool = true,
+    queued: u32 = 0,
+    running_us: ?u64 = null, // What's left of the update running, if one is
+    clock_us: u64 = 0,
+    collects: u32 = 0,
+    timeouts: u32 = 0, // Collects that waited out the driver's time
+
+    /// How long the driver's collect waits for an update to finish, at most.
+    const driver_time_us = 2 * std.time.us_per_s;
+
+    fn keeps_markers(d: *const TestDriver) bool {
+        return d.keeps;
+    }
+
+    fn collect_markers(d: *TestDriver) ?u32 {
+        d.collects += 1;
+        if (d.queued > 0) {
+            const taken = @min(d.queued, done_kept_max);
+            d.queued -= taken;
+            return taken;
+        }
+        if (d.running_us) |left| {
+            d.clock_us += left;
+            d.running_us = null;
+            return 1;
+        }
+        d.clock_us += driver_time_us;
+        d.timeouts += 1;
+        return null;
+    }
+
+    fn now_us(d: *const TestDriver) u64 {
+        return d.clock_us;
+    }
+
+    fn sleep_us(d: *TestDriver, duration_us: u64) void {
+        d.clock_us += duration_us;
+    }
+};
+
+test "the wait for the driver ends as the update running finishes, without its time after" {
+    const refresh_us = 300 * std.time.us_per_ms;
+    // Nothing queued: the first collect waits for the update running, and that's all
+    var running: TestDriver = .{ .running_us = refresh_us };
+    wait_idle_on(TestDriver, &running);
+    try std.testing.expectEqual(@as(u32, 1), running.collects);
+    try std.testing.expectEqual(@as(u64, refresh_us), running.clock_us);
+    try std.testing.expectEqual(@as(u32, 0), running.timeouts);
+    // Markers queued, more than a collect takes: taken at once, then the one running
+    var queued: TestDriver = .{ .queued = 2 * done_kept_max + 2, .running_us = refresh_us };
+    wait_idle_on(TestDriver, &queued);
+    try std.testing.expectEqual(@as(u32, 4), queued.collects);
+    try std.testing.expectEqual(@as(u64, refresh_us), queued.clock_us);
+    try std.testing.expectEqual(@as(u32, 0), queued.timeouts);
+    // Nothing running: the driver's time, once, bounds it, whether markers were queued
+    var idle: TestDriver = .{ .queued = 3 };
+    wait_idle_on(TestDriver, &idle);
+    try std.testing.expectEqual(@as(u32, 2), idle.collects);
+    try std.testing.expectEqual(@as(u32, 1), idle.timeouts);
+    var empty: TestDriver = .{};
+    wait_idle_on(TestDriver, &empty);
+    try std.testing.expectEqual(@as(u32, 1), empty.collects);
+    try std.testing.expectEqual(@as(u32, 1), empty.timeouts);
+    // An update caught at its very end: taken for none waited for, so the next collect
+    // waits out the driver's time, time lost, never an update sent over one running
+    var ending: TestDriver = .{ .running_us = 1 };
+    wait_idle_on(TestDriver, &ending);
+    try std.testing.expectEqual(@as(u32, 2), ending.collects);
+    try std.testing.expectEqual(@as(u32, 1), ending.timeouts);
+}
+
+test "a driver keeping no markers is given its longest full refresh, never collected from" {
+    var dark: TestDriver = .{ .keeps = false, .queued = 3, .running_us = 1 };
+    wait_idle_on(TestDriver, &dark);
+    try std.testing.expectEqual(@as(u32, 0), dark.collects);
+    try std.testing.expectEqual(refresh_us_max, dark.clock_us);
+    // As long as the longest full refresh the device's profile says
+    const longest_us = @as(u64, device.refreshes(device.target).full_ms_max) * std.time.us_per_ms;
+    try std.testing.expectEqual(longest_us, dark.clock_us);
 }

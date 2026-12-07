@@ -10,7 +10,8 @@
 //! for each (`Waiter`), so whoever sent it can do other work meanwhile and look whether
 //! it has finished (`show_ahead`).
 const std = @import("std");
-const builtin = @import("builtin");
+/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+const log = std.log.scoped(.screen);
 const assert = std.debug.assert;
 const check = @import("../base/check.zig");
 const geometry = @import("../base/geometry.zig");
@@ -392,10 +393,7 @@ fn collect_done(comptime P: type, comptime S: type, s: *S, fd: i32) void {
         return;
     }
     const collected = P.collect(fd) catch |err| {
-        // Said on the device, never in a test, where it would read as a failure
-        if (!builtin.is_test) {
-            std.debug.print("screen: updates done not collected: {s}\n", .{@errorName(err)});
-        }
+        log.info("screen: updates done not collected: {s}", .{@errorName(err)});
         return;
     };
     assert(collected <= P.done_kept_max);

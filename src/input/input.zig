@@ -5,7 +5,8 @@
 //! a charger, a computer), and is one turn of the event loop's wait. How touches become
 //! actions is in gestures.zig, and the kernel's event format in sys/evdev.zig.
 const std = @import("std");
-const builtin = @import("builtin");
+/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+const log = std.log.scoped(.input);
 const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
@@ -420,12 +421,7 @@ pub const Touch = struct {
     fn drop_stashed_touch(in: *Touch) void {
         const action = in.stashed orelse return;
         if (!action.by_finger()) return;
-        // Said on the device, never in a test, where it would read as a failure
-        if (!builtin.is_test) {
-            std.debug.print("input: {s} touched on the page turned from, dropped\n", .{
-                @tagName(action),
-            });
-        }
+        log.info("input: {s} touched on the page turned from, dropped", .{@tagName(action)});
         in.stashed = null;
         in.invariants();
     }

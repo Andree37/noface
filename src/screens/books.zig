@@ -7,8 +7,9 @@
 //! its arrangement (`Look`), the book to continue, and the books of a page read back
 //! into the caller's `PageBooks`, each an entry with its texts beside it.
 const std = @import("std");
-const builtin = @import("builtin");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+const log = std.log.scoped(.books);
 const memory = @import("../base/memory.zig");
 const catalog = @import("../model/catalog.zig");
 const search = @import("../model/search.zig");
@@ -619,7 +620,7 @@ pub const Library = struct {
         var r = ix.record(id);
         r.flags.cover = cover;
         ix.write_record(id, &r) catch |err| {
-            log("library: a cover's record not written ({s})\n", .{@errorName(err)});
+            log.info("library: a cover's record not written ({s})", .{@errorName(err)});
             return l.state.covers_later.note(id);
         };
         l.read_again(ix, id, read_back);
@@ -667,7 +668,7 @@ pub const Library = struct {
             // What reading changed is in its state file too, saved as the book closed:
             // every load merges those into the index (`builder.merge_states`), so the
             // next one puts it right, the index and every EPUB it has read kept as is
-            log("library: place not saved ({s}), merged at the next load\n", .{@errorName(err)});
+            log.info("library: place not saved ({s}), merged at the next load", .{@errorName(err)});
             return;
         };
         s.sorted = false;
@@ -848,12 +849,12 @@ fn open_index(sources: Sources, s: *State) void {
         const buffers = &sources.shared.buffers;
         const was = if (last) |*ix| ix else null;
         const built = builder.build(buffers, items, scratch, places, wanted, was) catch |err| {
-            log("library: no index ({s})\n", .{@errorName(err)});
+            log.info("library: no index ({s})", .{@errorName(err)});
             return;
         };
         s.ix = built;
         const ms = (os.now_us() - t0) / std.time.us_per_ms;
-        log("library: index built, {d} books in {d} ms\n", .{ built.header.count, ms });
+        log.info("library: index built, {d} books in {d} ms", .{ built.header.count, ms });
     }
     const ix = s.opened().?; // Opened as it was, or just built
     // Every place merged, and the files an older noface named by a book's file name
@@ -861,19 +862,12 @@ fn open_index(sources: Sources, s: *State) void {
     // from an index of every book: one built with some missed says so by its sources
     const complete = std.meta.eql(ix.header.sources, wanted);
     builder.sync_states(ix, items, places, scratch, complete) catch |err| {
-        log("library: places not all merged or moved ({s}), again at the next load\n", .{
+        log.info("library: places not all merged or moved ({s}), again at the next load", .{
             @errorName(err),
         });
     };
     s.sorted = false; // The items were sorted by state key
     assert(ix.header.count <= books_max);
-}
-
-/// A line for the log, but not from the tests, where it would read as a failure.
-fn log(comptime format: []const u8, args: anytype) void {
-    assert(format.len > 0);
-    assert(format[format.len - 1] == '\n');
-    if (!builtin.is_test) std.debug.print(format, args);
 }
 
 /// What's set over `library`'s page `page_index`, as a test looks at it.

@@ -8,8 +8,10 @@
 //! What noface keeps of each book it has opened (its state file: place, time read) is
 //! merged into the records at every load, from one listing of the data folder.
 const std = @import("std");
-const builtin = @import("builtin");
+
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+const log = std.log.scoped(.library);
 const catalog = @import("../model/catalog.zig");
 const stats = @import("../model/stats.zig");
 const overrides = @import("../model/series_override.zig");
@@ -140,7 +142,8 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     // every load while it stays so, so it builds again only once it can be listed
     if (walked.cut_short) hash.sum +%= os.now_us();
     if (walked.unreadable > 0) {
-        log("library: {d} folders under {s} can't be listed\n", .{ walked.unreadable, documents });
+        const format = "library: {d} folders under {s} can't be listed";
+        log.info(format, .{ walked.unreadable, documents });
     }
     const sources: index.Sources = .{
         .catalog_size = if (catalog_facts) |f| f.size else 0,
@@ -234,11 +237,11 @@ const Build = struct {
         if (b.past_books_max > 0) {
             assert(b.count == index.books_max);
             const format = "library: {d} books left out, past the {d} an index mapped " ++
-                "whole in a 32-bit address space holds\n";
-            log(format, .{ b.past_books_max, index.books_max });
+                "whole in a 32-bit address space holds";
+            log.info(format, .{ b.past_books_max, index.books_max });
         }
         if (b.past_text_max > 0) {
-            log("library: {d} books left out, the text file full\n", .{b.past_text_max});
+            log.info("library: {d} books left out, the text file full", .{b.past_text_max});
         }
     }
 };
@@ -301,7 +304,7 @@ pub fn build(
     // A series that can't be set leaves the book as it is: the rest of the index stands,
     // marked built from less than is there, so the next load builds and tries again
     apply_overrides(&ix, buffers, items, places) catch |err| {
-        log("library: series set by hand not applied ({s})\n", .{@errorName(err)});
+        log.info("library: series set by hand not applied ({s})", .{@errorName(err)});
         ix.header.sources = never_matching(sources);
     };
     try ix.write_header();
@@ -496,7 +499,7 @@ fn let_back(b: *Build, h: *const Hidden) void {
         !os.failed(calls.unlink(path))
     else
         file.write_parts(path, parts.items);
-    if (!kept) log("library: hidden books not let back\n", .{});
+    if (!kept) log.info("library: hidden books not let back", .{});
 }
 
 fn name_less(_: void, a: []const u8, b: []const u8) bool {
@@ -557,7 +560,7 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
         }
         b.add(&e);
     }
-    if (lines.skipped > 0) log("library: {d} catalog lines too long\n", .{lines.skipped});
+    if (lines.skipped > 0) log.info("library: {d} catalog lines too long", .{lines.skipped});
     assert(lines.at <= lines.reader.size);
 }
 
@@ -594,7 +597,7 @@ fn add_walked_books(b: *Build) void {
     // For want of memory: built again at the next load, which may have it. A folder that
     // can't be listed is built from what was listed of it, as `sources_now` sums it
     if (walked.cut_short) {
-        log("library: {s} only partly listed\n", .{b.places.documents});
+        log.info("library: {s} only partly listed", .{b.places.documents});
         b.incomplete = true;
     }
     assert(b.count <= index.books_max);
@@ -619,7 +622,7 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     // A data folder whose path leaves no room for a book's file names: none can be kept
     const state_dir = b.places.state_dir;
     const cover_path = cover_path_for(&state_buffer, &cover_buffer, state_dir, path) catch {
-        log("library: no room for a book's files in {s}\n", .{b.places.state_dir});
+        log.info("library: no room for a book's files in {s}", .{b.places.state_dir});
         b.incomplete = true;
         return;
     };
@@ -665,7 +668,7 @@ fn given_by(b: *Build, path: []const u8) bool {
         };
         if (std.mem.eql(u8, listed_path, path)) return true;
     }
-    log("library: {s} shares its key with a path the device lists, and is walked\n", .{path});
+    log.info("library: {s} shares its key with a path the device lists, and is walked", .{path});
     return false;
 }
 
@@ -892,7 +895,7 @@ pub fn make_cover(
     };
     assert(png.len > 0);
     if (file.write_small(cover_path, png)) return .saved;
-    log("library: a cover not saved\n", .{});
+    log.info("library: a cover not saved", .{});
     return .later;
 }
 
@@ -1190,7 +1193,7 @@ fn set_series(
         // The text file keeps to its most here as in `Build.add`: past it the book keeps
         // the series it has, where growing past it would fail the whole build
         if (ix.header.text_size + len > index.text_file_bytes_max) {
-            log("library: series of {s} not set, the index is full\n", .{o.path});
+            log.info("library: series of {s} not set, the index is full", .{o.path});
             return;
         }
         var path_buffer: [files.path_bytes_max]u8 = undefined;
@@ -1252,7 +1255,7 @@ pub fn sync_states(
         if (places.heartbeat) |path| heartbeat.beat_when_due(path, &walk.beat_us);
         // One key's files failing to move leaves the others to move
         rename_key(ix, state_dir, key, by_name, complete, &walk.merge) catch |err| {
-            log("library: files of {x:0>16} not moved ({s})\n", .{ key, @errorName(err) });
+            log.info("library: files of {x:0>16} not moved ({s})", .{ key, @errorName(err) });
             if (first_error == null) first_error = err;
         };
     }
@@ -1510,13 +1513,6 @@ fn outside_percent(r: *const index.Record, saved: state.State) ?u8 {
     const percent = @min(@as(u64, r.outside_short) * 100 / end, 100);
     assert(percent <= 100);
     return @intCast(percent);
-}
-
-/// A line for the log, but not from the tests, where it would read as a failure.
-fn log(comptime format: []const u8, args: anytype) void {
-    assert(format.len > 0);
-    assert(format[format.len - 1] == '\n');
-    if (!builtin.is_test) std.debug.print(format, args);
 }
 
 test "a saved place's words left are kept, unless the stock reader read the book since" {

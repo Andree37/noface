@@ -184,14 +184,22 @@ fn Sink(comptime draw_picture: anytype) type {
             return sink.drawing.glyph(graphics, placed);
         }
 
-        // Assertions: handed on to `Drawing.command`, which checks the raster around it.
+        /// What the content asks drawn or set, as `Drawing.command` draws it, and a
+        /// picture it hands back drawn by `draw_picture`, its grays made once a page.
         pub fn command(
             sink: *Self,
             graphics: *State,
             resources: Dict,
             walked: walk.Command,
         ) Error!void {
-            return sink.drawing.command(draw_picture, graphics, resources, walked);
+            const drawing = &sink.drawing;
+            const source = try drawing.command(graphics, resources, walked) orelse return;
+            const painter = &drawing.painter;
+            assert(painter.raster.between_shapes()); // A picture is no shape
+            const ctm = graphics.ctm;
+            const made = &drawing.pictures;
+            try draw_picture(painter, made, drawing.doc, ctm, &graphics.paint, resources, source);
+            assert(painter.raster.between_shapes());
         }
     };
 }
@@ -222,22 +230,6 @@ const Drawing = struct {
         return read_font;
     }
 
-    /// A picture, drawn by `draw_picture` (`Sink`), its grays made once a page.
-    fn draw_image(
-        drawing: *Drawing,
-        comptime draw_picture: anytype,
-        graphics: *const State,
-        resources: Dict,
-        source: picture.Source,
-    ) Error!void {
-        const painter = &drawing.painter;
-        assert(painter.raster.between_shapes()); // A picture is no shape
-        const made = &drawing.pictures;
-        const ctm = graphics.ctm;
-        try draw_picture(painter, made, drawing.doc, ctm, &graphics.paint, resources, source);
-        assert(painter.raster.between_shapes());
-    }
-
     /// A glyph placed, drawn in its font; nothing with no font set.
     fn glyph(drawing: *Drawing, graphics: *const State, placed: text_state.Placed) Error!void {
         const set_in = graphics.font orelse return;
@@ -252,15 +244,15 @@ const Drawing = struct {
         try text_draw.draw(&drawing.painter, drawing.fonts, set, placed);
     }
 
-    /// What the content asks drawn or set, each command whole, its pictures by
-    /// `draw_picture` (`Sink`).
+    /// What the content asks drawn or set, each command whole: null once it's done, or
+    /// the picture it asks drawn, which whoever draws the page draws as it draws them
+    /// (`Sink`).
     fn command(
         drawing: *Drawing,
-        comptime draw_picture: anytype,
         graphics: *State,
         resources: Dict,
         walk_command: walk.Command,
-    ) Error!void {
+    ) Error!?picture.Source {
         const painter = &drawing.painter;
         const state = &graphics.paint;
         const ctm = graphics.ctm;
@@ -287,15 +279,11 @@ const Drawing = struct {
                 const doc = drawing.doc;
                 try set_color_space(doc, painter.work, state, resources, set.target, set.name);
             },
-            .image => |stream| {
-                try drawing.draw_image(draw_picture, graphics, resources, .{ .stream = stream });
-            },
-            .inline_image => |image| {
-                const source: picture.Source = .{ .inline_image = image };
-                try drawing.draw_image(draw_picture, graphics, resources, source);
-            },
+            .image => |stream| return .{ .stream = stream },
+            .inline_image => |image| return .{ .inline_image = image },
         }
         assert(painter.raster.between_shapes());
+        return null;
     }
 };
 

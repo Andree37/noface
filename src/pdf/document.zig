@@ -659,22 +659,23 @@ pub const Document = struct {
 
     /// The pages in order: the page tree walked depth first with an explicit stack, each
     /// page given what it inherits. Each object the walk enters by reference is marked
-    /// (`Entered`): a node or a node's array of kids met again (a tree whose kids lead
-    /// back up it, or that share them) is refused, as no page list ends or is meant by
-    /// it, and a page met again is listed once. So a few objects can't list a page for
-    /// each way through them, and the turns are as many as the kids the file's arrays
-    /// list, its own bytes.
+    /// (`Entered`): a page met again is listed once, and a node or a node's array of
+    /// kids met again (a tree whose kids lead back up it, or that share them) is passed
+    /// over, as no page list ends or is meant by it. So a few objects can't list a page
+    /// for each way through them, and the turns are as many as the kids the file's
+    /// arrays list, its own bytes. A damaged part of the tree (a kid that can't be read,
+    /// a node met again or nested past any real tree) is passed over and every page
+    /// still reached is listed, as other readers do (7.7.3). The catalog's `/Pages` is
+    /// taken as the one kid of a node above the tree, so a root that is itself a page
+    /// is listed as one.
     fn list_pages(doc: *Document) Error![]const Page {
         const root_ref = doc.table.trailer.get("Root");
         const catalog = try doc.dict_of(root_ref) orelse return error.Malformed;
-        const root_object = catalog.get("Pages") orelse return error.Malformed;
-        const root = try doc.dict_of(root_object) orelse return error.Malformed;
+        const root = [1]Object{catalog.get("Pages") orelse return error.Malformed};
         var entered: Entered = try .init(doc);
-        const root_new = entered.enter(root_object);
-        assert(root_new); // Nothing else entered yet
         var pages: std.ArrayList(Page) = .empty;
         var stack: [tree_depth_max]Node = undefined;
-        stack[0] = .{ .kids = try doc.kids(root, &entered), .inherited = inherit(.{}, root) };
+        stack[0] = .{ .kids = &root, .inherited = .{} };
         var depth: u32 = 1;
         // Each turn visits a kid or leaves a node: at most the kids the tree's arrays
         // hold and its nodes, each array and node entered once
@@ -687,31 +688,34 @@ pub const Document = struct {
                 continue;
             }
             const kid_object = top.kids[top.next];
-            const kid = try doc.dict_of(kid_object) orelse return error.Malformed;
             top.next += 1;
+            const kid = try doc.dict_of(kid_object) orelse continue; // Unreadable: passed
             const inherited = inherit(top.inherited, kid);
             if (is_page(kid)) {
                 if (!entered.enter(kid_object)) continue; // Listed once
                 try pages.append(doc.alloc, try doc.page(kid, inherited));
             } else {
-                if (depth == tree_depth_max) return error.Malformed;
-                if (!entered.enter(kid_object)) return error.Malformed;
+                if (depth == tree_depth_max) continue; // Deeper than any real tree
+                if (!entered.enter(kid_object)) continue; // Met again: a loop, passed
                 stack[depth] = .{ .kids = try doc.kids(kid, &entered), .inherited = inherited };
                 depth += 1;
             }
         } else return error.Malformed;
         if (pages.items.len == 0) return error.Malformed; // A document with no page
         assert(depth == 0); // Each node's kids all visited, the root's last
+        assert(stack[0].next == root.len);
         return pages.items;
     }
 
-    /// A page tree node's `/Kids`: none for a node without, `Malformed` for one that
-    /// isn't an array, or for an array another node's kids were read from.
-    fn kids(doc: *Document, node: Dict, entered: *Entered) Error![]const Object {
+    /// A page tree node's `/Kids`: none for a node without, for one whose kids aren't
+    /// an array, or for an array another node's kids were read from, as a damaged
+    /// node's kids are passed over and the rest of the tree read.
+    fn kids(doc: *Document, node: Dict, entered: *Entered) error{OutOfMemory}![]const Object {
+        assert(entered.set.bit_length == doc.table.entries.len);
         const given = node.get("Kids") orelse return &.{};
         const found = try doc.deref(given);
-        if (found != .array) return error.Malformed;
-        if (!entered.enter(given)) return error.Malformed;
+        if (found != .array) return &.{};
+        if (!entered.enter(given)) return &.{};
         return found.array;
     }
 
@@ -1000,7 +1004,7 @@ test "a box past what 32 bits hold is taken as none given, so every box is finit
     try std.testing.expectEqual(doc.pages[1].media.width(), doc.pages[1].crop.width());
 }
 
-test "a page tree of many nodes is read whole; one that loops back is refused" {
+test "a page tree of many nodes is read whole; one that loops back lists what it reaches" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1022,10 +1026,18 @@ test "a page tree of many nodes is read whole; one that loops back is refused" {
     }
     const chain = try test_files.pdf(alloc, bodies.items);
     try std.testing.expectEqual(nodes, (try Document.open(alloc, chain, "")).pages.len);
-    // The same tree, its last node's kids leading back to the first
+    // The same tree, its last node's kids its first page again and the first node: once
+    // the whole file was refused, where other readers show every page the tree reaches
     bodies.items[bodies.items.len - 2] = "<< /Type /Pages /Kids [3 0 R 2 0 R] >>";
     const looped = try test_files.pdf(alloc, bodies.items);
-    try std.testing.expectError(error.Malformed, Document.open(alloc, looped, ""));
+    try std.testing.expectEqual(nodes - 1, (try Document.open(alloc, looped, "")).pages.len);
+    // A kid that can't be read, and a catalog whose `/Pages` is a page: each page read
+    bodies.items[2] = "<< /Type /Page ) >>";
+    const damaged = try test_files.pdf(alloc, bodies.items);
+    try std.testing.expectEqual(nodes - 2, (try Document.open(alloc, damaged, "")).pages.len);
+    bodies.items[0] = "<< /Type /Catalog /Pages 5 0 R >>";
+    const page_root = try test_files.pdf(alloc, bodies.items);
+    try std.testing.expectEqual(1, (try Document.open(alloc, page_root, "")).pages.len);
 }
 
 test "a file whose table is wrong is found by scanning, a damaged one refused" {
@@ -1419,7 +1431,7 @@ test "a stream's /F is a file it's kept in, no filter; an inline picture's is it
     try std.testing.expectEqualStrings("hi", unfiltered.bytes);
 }
 
-test "a page tree's shared kids are read once: a page listed once, a shared array refused" {
+test "a page tree's shared kids are read once: a page listed once, a shared array passed" {
     // Forty nodes sharing one array of forty pages: once listed 1600 pages, and a file
     // of a few objects more listed millions
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -1440,7 +1452,7 @@ test "a page tree's shared kids are read once: a page listed once, a shared arra
     for (0..nodes) |_| try bodies.append(alloc, "<< /Type /Pages /Kids 3 0 R >>");
     for (0..pages) |_| try bodies.append(alloc, "<< /Type /Page >>");
     const shared = try test_files.pdf(alloc, bodies.items);
-    try std.testing.expectError(error.Malformed, Document.open(alloc, shared, ""));
+    try std.testing.expectEqual(pages, (try Document.open(alloc, shared, "")).pages.len);
     // Each node its own array, of the same pages: each page listed once
     const own = try std.fmt.allocPrint(alloc, "<< /Type /Pages /Kids [{s}] >>", .{page_refs.items});
     for (bodies.items[3..][0..nodes]) |*body| body.* = own;

@@ -2,7 +2,7 @@
 //! it sets for itself: plain values the screens give and the input reads.
 const std = @import("std");
 const assert = std.debug.assert;
-const Zone = @import("action.zig").Zone;
+const Rect = @import("../base/geometry.zig").Rect;
 
 pub const Modes = struct {
     grips: bool,
@@ -30,6 +30,6 @@ pub const Modes = struct {
 pub const Scope = struct {
     modes: Modes,
     tick_us: ?u64,
-    grip_exempt: ?Zone = null,
+    grip_exempt: ?Rect = null,
     locked: bool = false,
 };

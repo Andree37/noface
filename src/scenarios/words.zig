@@ -14,7 +14,6 @@ const play_on = harness.play_on;
 const same_place = harness.same_place;
 const shown_words = harness.shown_words;
 const word_after = harness.word_after;
-const word_at = harness.word_at;
 const word_held = harness.word_held;
 const taps = @import("taps.zig");
 const Step = taps.Step;
@@ -178,7 +177,7 @@ pub const all = [_]Scenario{
                 // Where the word held and the one after it were drawn on the first page
                 const first = try play_on(looked, &highlighted);
                 const words = shown_words(first.shown, 0);
-                const held = word_at(words, held_at.x, held_at.y) orelse
+                const held = selection.word_under(words, held_at.x, held_at.y) orelse
                     return expect(false, "no word where the word was held");
                 const next = word_after(words, held) orelse
                     return expect(false, "nothing after the word on its line");

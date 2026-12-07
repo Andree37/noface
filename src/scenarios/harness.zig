@@ -1445,18 +1445,6 @@ pub fn word_held(world: World, before: []const Step) !Step {
     return hold(at.x, at.y);
 }
 
-/// The word drawn at a point, if any.
-pub fn word_at(words: []const book_model.Word, x: i32, y: i32) ?book_model.Word {
-    assert(x >= 0); // A point on the screen
-    assert(y >= 0);
-    for (words) |word| {
-        if (x < word.x or x >= word.x + word.w) continue;
-        if (y < word.y or y >= word.y + word.h) continue;
-        return word;
-    }
-    return null;
-}
-
 /// The word drawn next after `word` on its line, if any.
 pub fn word_after(words: []const book_model.Word, word: book_model.Word) ?book_model.Word {
     assert(word.w > 0); // A word drawn, so one can be right of it

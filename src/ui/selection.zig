@@ -2,15 +2,14 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const style = @import("style.zig");
+const geometry = @import("../base/geometry.zig");
 const book_model = @import("../model/book.zig");
 const Page = @import("../gfx/page.zig").Page;
 
 /// The word exactly under a point, if any.
 pub fn word_under(words: []const book_model.Word, x: i32, y: i32) ?book_model.Word {
     for (words) |w| {
-        const across = x >= w.x and x < w.x + w.w;
-        const down = y >= w.y and y < w.y + w.h;
-        if (across and down) return w;
+        if (geometry.in_span(x, w.x, w.w) and geometry.in_span(y, w.y, w.h)) return w;
     }
     return null;
 }

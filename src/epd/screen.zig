@@ -13,6 +13,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
 const check = @import("../base/check.zig");
+const geometry = @import("../base/geometry.zig");
 const fb = @import("fb.zig");
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
@@ -33,8 +34,9 @@ pub const Refresh = enum {
     clean, // Settling an area after a drag, its smooth edges back
 };
 
-/// Part of the screen a refresh covers, in its pixels.
-pub const Area = struct { left: u32, top: u32, width: u32, height: u32 };
+/// Part of the screen a refresh covers, in its pixels: the rectangle drawn, as the
+/// screens have it.
+pub const Area = geometry.Rect;
 
 /// How a driver's wait for an update ended: the update finished; a signal cut the wait
 /// short, the update perhaps still running, so it's waited for again; or the driver
@@ -205,7 +207,7 @@ pub fn Screen(comptime P: type) type {
 
         /// Queue a refresh of part of the screen: in flight until `settle`.
         pub fn show_region(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) SendError!void {
-            const area: Area = .{ .left = left, .top = top, .width = w, .height = h };
+            const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
             s.in_flight = try send_area(P, S, s, area, r);
         }
 
@@ -354,11 +356,11 @@ fn wait_driver(comptime P: type, fd: i32, marker: u32) bool {
 /// Sets nothing in flight itself: `show_region` does, the one place that keeps it.
 fn send_area(comptime P: type, comptime S: type, s: *S, area: Area, r: Refresh) SendError!u32 {
     const region = "screen update {d},{d} {d}x{d}";
-    const where = .{ area.left, area.top, area.width, area.height };
-    check.thatf(area.width > 0, region ++ " has a width", where);
-    check.thatf(area.height > 0, region ++ " has a height", where);
-    check.thatf(area.left + area.width <= s.width, region ++ " inside the screen's width", where);
-    check.thatf(area.top + area.height <= s.height, region ++ " inside the screen's height", where);
+    const where = .{ area.x, area.y, area.w, area.h };
+    check.thatf(area.w > 0, region ++ " has a width", where);
+    check.thatf(area.h > 0, region ++ " has a height", where);
+    check.thatf(area.x + area.w <= s.width, region ++ " inside the screen's width", where);
+    check.thatf(area.y + area.h <= s.height, region ++ " inside the screen's height", where);
     // Never two at once: the one before was waited for by whoever sent it
     check.thatf(s.in_flight == null, region ++ " sent with none in flight", where);
     const marker = s.next_marker;

@@ -2,6 +2,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const device = @import("../model/device.zig");
+const geometry = @import("../base/geometry.zig");
 
 comptime {
     // The steps grow, each from the one before
@@ -154,34 +155,8 @@ pub const bar_corner = pt(2.5); // The bars of a chart
 
 /// A point of the screen: the middle of a control's taps, where a script or a test taps
 /// it by name (screens/places.zig), so it follows the control wherever layout puts it.
-pub const Point = struct { x: i32, y: i32 };
+pub const Point = geometry.Point;
 
 /// A rectangle of the screen, in its pixels: where something is drawn, and so where it
 /// takes taps.
-pub const Rect = struct {
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-
-    /// The smallest rectangle holding both.
-    pub fn joined(r: Rect, other: Rect) Rect {
-        assert(r.w > 0);
-        assert(other.w > 0);
-        const left = @min(r.x, other.x);
-        const top = @min(r.y, other.y);
-        const right = @max(r.x + r.w, other.x + other.w);
-        const bottom = @max(r.y + r.h, other.y + other.h);
-        return .{ .x = left, .y = top, .w = right - left, .h = bottom - top };
-    }
-
-    /// Whether a touch at (`px`, `py`) falls in it.
-    pub fn contains(r: Rect, px: i32, py: i32) bool {
-        assert(r.x + r.w <= screen_width);
-        assert(r.y + r.h <= screen_height);
-        if (px < 0 or py < 0) return false;
-        const x: u32 = @intCast(px);
-        const y: u32 = @intCast(py);
-        return x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h;
-    }
-};
+pub const Rect = geometry.Rect;

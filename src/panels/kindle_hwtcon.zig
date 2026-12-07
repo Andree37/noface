@@ -138,10 +138,10 @@ pub fn send(fd: i32, area: Area, r: Refresh, marker: u32) bool {
     const how = on_this_panel(r);
     var data = UpdateData{
         .region = .{
-            .top = area.top,
-            .left = area.left,
-            .width = area.width,
-            .height = area.height,
+            .top = area.y,
+            .left = area.x,
+            .width = area.w,
+            .height = area.h,
         },
         .waveform = @backingInt(how.waveform),
         .update_mode = @backingInt(how.mode),

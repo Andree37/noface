@@ -103,23 +103,26 @@ pub fn draw_delete_bubble(
     // Saturating: a highlight from the page's first line to near its last puts the
     // bubble at the very top, where `top - bubble_border` would overflow and stop noface
     const border_top = top -| bubble_border;
-    const clear = Box{
-        .left = left - bubble_border,
-        .top = border_top,
-        .width = border_width,
-        .height = border_height,
+    const clear: style.Rect = .{
+        .x = left - bubble_border,
+        .y = border_top,
+        .w = border_width,
+        .h = border_height,
     };
+    // The bubble's: never empty, so a word touching it is found
+    assert(clear.w > 0);
+    assert(clear.h > 0);
     // Words it would cut across go whole, so no line shows through half its height
     for (words) |w| {
-        const word_box = Box.of_word(w);
+        const word_box = word_rect(w);
         if (!word_box.overlaps(clear)) continue;
         // A glyph may reach a pixel or two past its word's box: cleared too, inside the
         // space between words
-        const left_wide = word_box.left -| glyph_overhang;
-        const width_wide = word_box.width + (word_box.left - left_wide) + glyph_overhang;
-        screen_page.fill_rect(left_wide, word_box.top, width_wide, word_box.height, style.white);
+        const left_wide = word_box.x -| glyph_overhang;
+        const width_wide = word_box.w + (word_box.x - left_wide) + glyph_overhang;
+        screen_page.fill_rect(left_wide, word_box.y, width_wide, word_box.h, style.white);
     }
-    screen_page.fill_rect(clear.left, clear.top, clear.width, clear.height, style.white);
+    screen_page.fill_rect(clear.x, clear.y, clear.w, clear.h, style.white);
     draw.box(screen_page, left, top, bubble_width, bubble_height);
     const center_x: f32 = @floatFromInt(a.display.screen.width / 2);
     const label_y = a.ui.small.centred_baseline(@intCast(top), bubble_height);
@@ -137,9 +140,9 @@ fn bubble_top(band: selection.Band, words: []const book_model.Word, screen_heigh
     var line_below: ?u32 = null; // The top of the first line under the band
     var line_above: ?u32 = null; // The bottom of the last line over it
     for (words) |w| {
-        const box = Box.of_word(w);
-        const bottom = box.top + box.height;
-        if (box.top >= band_bottom) line_below = @min(line_below orelse box.top, box.top);
+        const box = word_rect(w);
+        const bottom = box.y + box.h;
+        if (box.y >= band_bottom) line_below = @min(line_below orelse box.y, box.y);
         if (bottom <= band.top) line_above = @max(line_above orelse bottom, bottom);
     }
     // No line there (a picture, the page's edge): a gap's distance from the band
@@ -150,33 +153,17 @@ fn bubble_top(band: selection.Band, words: []const book_model.Word, screen_heigh
     return above;
 }
 
-/// A rectangle on the screen, for what the Delete bubble clears.
-const Box = struct {
-    left: u32,
-    top: u32,
-    width: u32,
-    height: u32,
-
-    fn of_word(w: book_model.Word) Box {
-        assert(w.w >= 0);
-        assert(w.h >= 0);
-        return .{
-            .left = @intCast(@max(w.x, 0)),
-            .top = @intCast(@max(w.y, 0)),
-            .width = @intCast(w.w),
-            .height = @intCast(w.h),
-        };
-    }
-
-    fn overlaps(b: Box, other: Box) bool {
-        // The bubble's: never empty, so a word touching it is found
-        assert(other.width > 0);
-        assert(other.height > 0);
-        const across = b.left < other.left + other.width and other.left < b.left + b.width;
-        const down = b.top < other.top + other.height and other.top < b.top + b.height;
-        return across and down;
-    }
-};
+/// Word `w`'s part of the screen, for what the Delete bubble clears.
+fn word_rect(w: book_model.Word) style.Rect {
+    assert(w.w >= 0);
+    assert(w.h >= 0);
+    return .{
+        .x = @intCast(@max(w.x, 0)),
+        .y = @intCast(@max(w.y, 0)),
+        .w = @intCast(w.w),
+        .h = @intCast(w.h),
+    };
+}
 
 /// The middle of the Delete bubble's taps, drawn with its top at `top`.
 fn delete_place(a: *app.App, top: u32) style.Point {

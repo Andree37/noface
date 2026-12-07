@@ -23,7 +23,7 @@ pub fn accepts(name: []const u8) bool {
 pub fn send(fd: i32, area: epd.Area, r: epd.Refresh, marker: u32) bool {
     assert(fd >= 0);
     assert(marker >= marker_first);
-    assert(area.width > 0);
+    assert(area.w > 0);
     _ = r;
     return true;
 }

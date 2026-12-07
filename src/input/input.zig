@@ -11,6 +11,7 @@ const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const touch_zones = @import("touch.zig");
 const actions = @import("action.zig");
+const geometry = @import("../base/geometry.zig");
 const input_modes = @import("modes.zig");
 pub const Tap = actions.Tap;
 pub const Swipe = actions.Swipe;
@@ -18,7 +19,7 @@ pub const Action = actions.Action;
 pub const Step = actions.Step;
 pub const Press = actions.Press;
 pub const Point = actions.Point;
-pub const Zone = actions.Zone;
+
 pub const Turns = actions.Turns;
 
 const failed = os.failed;
@@ -214,7 +215,7 @@ pub const Touch = struct {
     /// When the last finger read lifted, by the panel's clock: 0 before any has.
     lifted_us: u64 = 0,
     /// A control inside the grip zones (the reader's Back button): touches there count.
-    grip_exempt: ?Zone = null,
+    grip_exempt: ?geometry.Rect = null,
 
     /// The touch slots the panel reports, one per finger.
     pub const slots_count = 2;

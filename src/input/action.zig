@@ -2,6 +2,7 @@
 //! the device's own news, and the steps a scenario plays. Plain values, on any device.
 const std = @import("std");
 const assert = std.debug.assert;
+const geometry = @import("../base/geometry.zig");
 
 /// A tap: where, when the finger touched (microseconds on the monotonic clock), and,
 /// for one that waited for the finger to lift, how long it stayed on the glass, by the
@@ -137,10 +138,7 @@ pub const Step = union(enum) { act: Action, act_queued: Action, wait_ms: u64 };
 pub const Press = struct { slot: u32, x: i32, y: i32, us: u64, moved: bool = false };
 
 /// A place on the screen, in its pixels.
-pub const Point = struct { x: i32, y: i32 };
-
-/// An area of the screen, in screen pixels.
-pub const Zone = struct { x: i32, y: i32, w: i32, h: i32 };
+pub const Point = geometry.Point;
 
 test "a turn's time splits into the finger's part and noface's once it lifted" {
     const lifted: Touch = .{ .touched_us = 1_000_000, .held_us = 60_000 };

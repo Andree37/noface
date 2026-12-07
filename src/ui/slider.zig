@@ -169,7 +169,7 @@ test "moving the knob changes nothing outside what `changed` says, at the bar's 
         draw(after, s, m[1]);
         const r = changed(s, m[0], m[1]);
         for (0..height) |y| for (0..width) |x| {
-            const inside = x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h;
+            const inside = r.contains(@intCast(x), @intCast(y));
             if (inside) continue;
             const at = y * width + x;
             try std.testing.expectEqual(before_pixels[at], after_pixels[at]);

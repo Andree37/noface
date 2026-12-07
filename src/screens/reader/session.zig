@@ -26,7 +26,6 @@ const unix_time = os.unix_time;
 const app = @import("../../app.zig");
 const display = @import("../../display.zig");
 const style = @import("../../ui/style.zig");
-const Zone = @import("../../input/action.zig").Zone;
 const Touch = @import("../../input/action.zig").Touch;
 const back_button = @import("back_button.zig");
 const placed = @import("../placed.zig");
@@ -424,7 +423,7 @@ pub const Session = struct {
     }
 
     /// Where touches count as the Back button although the thumb filter is on there.
-    pub fn back_zone(s: *const Session) ?Zone {
+    pub fn back_zone(s: *const Session) ?style.Rect {
         assert(s.current < s.paging.pages.len);
         return s.back.zone(s.app.display.screen.height);
     }

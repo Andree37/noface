@@ -10,6 +10,7 @@ const os = @import("../sys/os.zig");
 const Touch = input.Touch;
 const Action = input.Action;
 const Press = input.Press;
+const Point = input.Point;
 const InputEvent = evdev.InputEvent;
 const now_us = os.now_us;
 const ev_abs = evdev.ev_abs;
@@ -32,11 +33,9 @@ pub fn ignores(in: *const Touch, x: i32, y: i32) bool {
     const grip = in.edge_zones and in.grips and touch_zones.is_grip(x, y, in.width, in.height);
     if (!grip) return false;
     if (in.grip_exempt) |zone| {
-        assert(zone.w >= 0);
-        assert(zone.h >= 0);
-        const inside_x = x >= zone.x and x < zone.x + zone.w;
-        const inside_y = y >= zone.y and y < zone.y + zone.h;
-        if (inside_x and inside_y) return false;
+        assert(zone.w > 0);
+        assert(zone.h > 0);
+        if (zone.contains(x, y)) return false;
     }
     return true;
 }
@@ -62,9 +61,6 @@ pub fn handle(in: *Touch, event: InputEvent) ?Action {
     if (event.kind == 0) return on_packet_end(in);
     return null;
 }
-
-/// A place on the screen, in screen pixels.
-const Point = struct { x: i32, y: i32 };
 
 /// Where the finger in `slot` is, from the panel's range to the screen's: a value
 /// past the panel's range (outside data) is held to its edge, so the point is always

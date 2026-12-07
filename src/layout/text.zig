@@ -5,6 +5,7 @@ const Font = @import("../gfx/font.zig").Font;
 const Page = @import("../gfx/page.zig").Page;
 const rows = @import("../gfx/rows.zig");
 const book_model = @import("../model/book.zig");
+const in_span = @import("../base/geometry.zig").in_span;
 const Paragraph = @import("../model/book.zig").Paragraph;
 const hyphen = @import("hyphen.zig");
 const unicode = @import("../text/unicode.zig");
@@ -98,8 +99,8 @@ pub const Hits = struct {
     pub fn picture_at(hits: *const Hits, x: i32, y: i32) ?u32 {
         assert(hits.picture_count <= hits.pictures.len);
         for (hits.pictures[0..hits.picture_count]) |hit| {
-            const across = x >= hit.x and x < hit.x + hit.w;
-            if (across and y >= hit.y and y < hit.y + hit.h) return hit.target;
+            const across = in_span(x, hit.x, hit.w);
+            if (across and in_span(y, hit.y, hit.h)) return hit.target;
         }
         return null;
     }

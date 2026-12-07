@@ -11,7 +11,6 @@ const Font = @import("../../gfx/font.zig").Font;
 const draw = @import("../../ui/draw.zig");
 const icons = @import("../../ui/icons.zig");
 const style = @import("../../ui/style.zig");
-const Zone = @import("../../input/action.zig").Zone;
 
 /// Turns from a jump after which the button goes: the reader is reading there.
 const turns_max = 10;
@@ -103,16 +102,16 @@ pub const Back = struct {
 
     /// Where touches count as the button although the thumb filter is on there: its
     /// rectangle and a fingertip around it. Null with no button.
-    pub fn zone(b: Back, screen_height: u32) ?Zone {
+    pub fn zone(b: Back, screen_height: u32) ?style.Rect {
         if (b.place == null) return null;
         const r = rect(screen_height);
         assert(r.x >= reach_px);
         assert(r.y >= reach_px);
         return .{
-            .x = @as(i32, @intCast(r.x)) - reach_px,
-            .y = @as(i32, @intCast(r.y)) - reach_px,
-            .w = @intCast(r.w + 2 * reach_px),
-            .h = @intCast(r.h + 2 * reach_px),
+            .x = r.x - reach_px,
+            .y = r.y - reach_px,
+            .w = r.w + 2 * reach_px,
+            .h = r.h + 2 * reach_px,
         };
     }
 
@@ -121,7 +120,7 @@ pub const Back = struct {
         const z = b.zone(screen_height) orelse return false;
         assert(z.w > 0);
         assert(z.h > 0);
-        return x >= z.x and x < z.x + z.w and y >= z.y and y < z.y + z.h;
+        return z.contains(x, y);
     }
 
     /// Draws the button over the footer of a page: "Back to p. 12" once page numbers

@@ -57,6 +57,13 @@ pub const Move = back_button.Move;
 /// it (`Session.layout_step`): what a scenario waiting for it reads.
 pub const laid_out_log = "laid out in the background: ";
 
+/// What the log says of the minutes left in the book as a page is read on from, between
+/// these two and around the number: what a scenario follows them by.
+pub const time_left_log = struct {
+    pub const start = "speed: ";
+    pub const end = " min left";
+};
+
 /// The most steps drawing the pages either side of the one shown takes (`draw_near`): one
 /// for each of those the page cache keeps besides it, and the one that finds none left.
 const near_steps_max = display.slots_count;
@@ -261,7 +268,8 @@ pub const Session = struct {
         if (s.pace.wpm == null) s.begin_sitting();
         // Said, so the scenarios can tell the minutes shown only fall (scenarios/reading.zig)
         assert(index + 1 < s.paging.pages.len); // Learned on reading on to the next page
-        if (s.time_left(index + 1).book) |m| std.debug.print("speed: {d} min left\n", .{m});
+        const left_log = time_left_log.start ++ "{d}" ++ time_left_log.end ++ "\n";
+        if (s.time_left(index + 1).book) |m| std.debug.print(left_log, .{m});
     }
 
     /// A sitting starts, as the book opens or the device wakes: its time left goes by

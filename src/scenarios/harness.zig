@@ -1075,21 +1075,30 @@ pub const Ran = struct {
     dir: []const u8, // The scenario's folder
 };
 
-/// Whether the book's minutes left ever rose from one page read on to the next, as the
-/// log the app wrote in the scenario's folder `dir` says ("speed: N min left").
-pub fn time_left_rose(dir: []const u8) !bool {
+/// The log the app wrote in the scenario's folder `dir`, mapped (let go of with
+/// `file.unmap`), or null when it wrote nothing. One that can't be read fails the
+/// scenario.
+fn app_log_mapped(dir: []const u8) !?[]const u8 {
     assert(dir.len > 0);
     var log_buffer: [file.own_path_bytes_max]u8 = undefined;
     const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
-    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
-        error.EmptyFile => null,
+    const text = file.map(log_path) catch |err| switch (err) {
+        error.EmptyFile => return null,
         else => return err,
     };
-    const text = logged orelse return false;
+    assert(text.len > 0); // `map` never maps an empty file
+    return text;
+}
+
+/// Whether the book's minutes left ever rose from one page read on to the next, as the
+/// log the app wrote in the scenario's folder `dir` says (`session.time_left_log`).
+pub fn time_left_rose(dir: []const u8) !bool {
+    assert(dir.len > 0);
+    const text = (try app_log_mapped(dir)) orelse return false;
     defer file.unmap(text);
     assert(text.len > 0);
-    const said = "speed: ";
-    const after = " min left";
+    const said = session.time_left_log.start;
+    const after = session.time_left_log.end;
     var last: ?u64 = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
@@ -1108,13 +1117,7 @@ pub fn time_left_rose(dir: []const u8) !bool {
 /// wrote says it did (`session.laid_out_log`), or null if it never did.
 pub fn laid_out_logged(dir: []const u8) !?u32 {
     assert(dir.len > 0);
-    var log_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
-    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
-        error.EmptyFile => null,
-        else => return err,
-    };
-    const text = logged orelse return null;
+    const text = (try app_log_mapped(dir)) orelse return null;
     defer file.unmap(text);
     assert(text.len > 0);
     var pages: ?u32 = null;
@@ -1146,13 +1149,7 @@ pub const LibraryTurns = struct {
 pub fn library_turns_logged(dir: []const u8) !LibraryTurns {
     assert(dir.len > 0);
     var turns: LibraryTurns = .{};
-    var log_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
-    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
-        error.EmptyFile => null,
-        else => return err,
-    };
-    const text = logged orelse return turns;
+    const text = (try app_log_mapped(dir)) orelse return turns;
     defer file.unmap(text);
     assert(text.len > 0);
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -1179,19 +1176,14 @@ pub const LibraryNotices = struct { drawn: u32 = 0, at_once: u32 = 0 };
 pub fn library_notices_logged(dir: []const u8) !LibraryNotices {
     assert(dir.len > 0);
     var notices: LibraryNotices = .{};
-    var log_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
-    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
-        error.EmptyFile => null,
-        else => return err,
-    };
-    const text = logged orelse return notices;
+    const text = (try app_log_mapped(dir)) orelse return notices;
     defer file.unmap(text);
     assert(text.len > 0);
+    const notice_log = library_screen.notice_log;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "library notice: ")) notices.drawn += 1;
-        if (std.mem.startsWith(u8, line, "library notice at once: ")) notices.at_once += 1;
+        if (std.mem.startsWith(u8, line, notice_log.drawn)) notices.drawn += 1;
+        if (std.mem.startsWith(u8, line, notice_log.at_once)) notices.at_once += 1;
     }
     return notices;
 }
@@ -1201,14 +1193,7 @@ pub fn library_notices_logged(dir: []const u8) !LibraryNotices {
 pub fn placed_logged(dir: []const u8) ![placed_kinds]?style.Point {
     assert(dir.len > 0);
     var placed_at: [placed_kinds]?style.Point = @splat(null);
-    var log_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
-    // An empty log placed nothing; one that can't be read fails the scenario
-    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
-        error.EmptyFile => null,
-        else => return err,
-    };
-    const text = logged orelse return placed_at;
+    const text = (try app_log_mapped(dir)) orelse return placed_at; // Placed nothing
     defer file.unmap(text);
     assert(text.len > 0);
     for (std.enums.values(placed.What), &placed_at) |what, *at| {

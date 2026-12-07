@@ -352,6 +352,14 @@ pub const turn_made_log = struct {
     }
 };
 
+/// How the log starts a notice the library said (`Browser.ready_shown`, `say_at_once`):
+/// drawn on a library page, or at once over whatever was on screen. What the scenarios
+/// count notices by.
+pub const notice_log = struct {
+    pub const drawn = "library notice: ";
+    pub const at_once = "library notice at once: ";
+};
+
 /// What the log says of a page copied from one drawn ahead, on a test run that checks
 /// it against a fresh drawing (`Browser.check_copy`): the same, not, or not checked.
 /// The scenarios count each, and need every copy checked and the same.
@@ -884,7 +892,7 @@ const Browser = struct {
         const view = b.view_of(page_index, notice, now);
         const books_shown = b.with_time_left(b.lib.read_page(view, b.shown_books));
         // Said in the log, for a test to find what a page says
-        if (notice.len > 0) std.debug.print("library notice: {s}\n", .{notice});
+        if (notice.len > 0) std.debug.print(notice_log.drawn ++ "{s}\n", .{notice});
         const want = library.drawn_as(books_shown, view);
         if (b.pages.take(page_index, &want)) |i| {
             b.pages.shown = i;
@@ -1502,7 +1510,7 @@ const Browser = struct {
 /// first to say it: logged, for a test to find what's said where.
 fn say_at_once(a: *app.App, notice: []const u8) void {
     if (notice.len == 0) return;
-    std.debug.print("library notice at once: {s}\n", .{notice});
+    std.debug.print(notice_log.at_once ++ "{s}\n", .{notice});
     app.show_notice(a, notice);
 }
 

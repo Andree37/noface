@@ -379,7 +379,7 @@ pub const test_given_key = Given.key;
 /// and only a walked path the list didn't give, though its key is there, is said.
 const Given = struct {
     listed: std.ArrayList(Listed) = .empty,
-    sorted: bool = false,
+    keys: ?PathKeys(Listed) = null, // Once the list is read and sorted
 
     /// A listed path's key, and where its line in the device's list starts.
     const Listed = extern struct { key: u32, line_at: u32 };
@@ -391,7 +391,7 @@ const Given = struct {
     /// Notes `e`'s path, read from the list's line at `line_at`, if the walk finds it
     /// too. A line past 4 GB into the list, which no device makes, isn't noted.
     fn note(g: *Given, alloc: std.mem.Allocator, e: *const catalog.Entry, line_at: u64) !void {
-        assert(!g.sorted); // Noted only while the listed books are read
+        assert(g.keys == null); // Noted only while the listed books are read
         if (!walk_finds(e.path)) return;
         const at = std.math.cast(u32, line_at) orelse return error.ListTooLong;
         try g.listed.append(alloc, .{ .key = key(e.path), .line_at = at });
@@ -399,35 +399,19 @@ const Given = struct {
     }
 
     fn sort(g: *Given) void {
-        assert(!g.sorted);
-        std.mem.sort(Listed, g.listed.items, {}, listed_less);
-        g.sorted = true;
+        assert(g.keys == null);
+        g.keys = .sort(g.listed.items);
     }
 
     /// The listed lines whose paths have `path`'s key: none for a path the list didn't
     /// give, and one (or a few sharing its key) for one it may have.
     fn with_key(g: *const Given, path: []const u8) []const Listed {
-        assert(g.sorted);
         assert(path.len > 0);
-        const wanted = key(path);
-        const items = g.listed.items;
-        const first = std.sort.lowerBound(Listed, items, wanted, listed_order);
-        const end = std.sort.upperBound(Listed, items, wanted, listed_order);
-        assert(first <= end);
-        return items[first..end];
+        return g.keys.?.with(key(path)); // Sorted once the list is read
     }
 
     fn key(path: []const u8) u32 {
-        assert(path.len > 0);
-        return @truncate(std.hash.Wyhash.hash(path_seeds.given, path));
-    }
-
-    fn listed_less(_: void, a: Listed, b: Listed) bool {
-        return a.key < b.key;
-    }
-
-    fn listed_order(wanted: u32, item: Listed) std.math.Order {
-        return std.math.order(wanted, item.key);
+        return path_key(path_seeds.given, path);
     }
 
     /// Whether noface's walk of the documents folder finds a book at `path`.
@@ -589,7 +573,7 @@ fn lines_max(lines: *const files.Lines) u32 {
 /// gave.
 fn add_walked_books(b: *Build) void {
     assert(b.places.documents.len > 0);
-    assert(b.given.sorted);
+    assert(b.given.keys != null);
     const start = b.scratch.mark();
     defer b.scratch.rewind(start);
     const documents = b.places.documents;
@@ -1005,7 +989,7 @@ fn walked_entry(
 /// again, and how far the reader is in every book is kept, should their place not merge.
 const LastBuild = struct {
     ix: *const index.Index,
-    sorted: []Item,
+    keys: PathKeys(Item),
 
     fn sort(ix: *const index.Index, items: []Item) LastBuild {
         assert(items.len >= ix.header.count);
@@ -1014,23 +998,18 @@ const LastBuild = struct {
             const id: u32 = @intCast(i);
             const e = ix.entry(id);
             if (!has_path(e)) continue;
-            items[count] = .{ .id = id, .key = path_key(e.path) };
+            items[count] = .{ .id = id, .key = key(e.path) };
             count += 1;
         }
         assert(count <= ix.header.count);
-        const sorted = items[0..count];
-        std.mem.sort(Item, sorted, {}, by_key);
-        assert(std.sort.isSorted(Item, sorted, {}, by_key));
-        return .{ .ix = ix, .sorted = sorted };
+        return .{ .ix = ix, .keys = .sort(items[0..count]) };
     }
 
     /// The last build's record of the book at `path`, if it had one.
     fn find(read: *const LastBuild, path: []const u8) ?u32 {
         assert(path.len > 0);
-        assert(read.sorted.len <= read.ix.header.count);
-        const key = path_key(path);
-        for (read.sorted[first_with(read.sorted, key)..]) |item| {
-            if (item.key != key) return null;
+        assert(read.keys.sorted.len <= read.ix.header.count);
+        for (read.keys.with(key(path))) |item| {
             if (std.mem.eql(u8, read.ix.entry(item.id).path, path)) return item.id;
         }
         return null;
@@ -1078,31 +1057,66 @@ const LastBuild = struct {
         return .{ .progress = .of(e), .device_last = e.device_last };
     }
 
-    fn path_key(path: []const u8) u32 {
-        assert(path.len > 0);
-        return @truncate(std.hash.Wyhash.hash(path_seeds.last_build, path));
+    fn key(path: []const u8) u32 {
+        return path_key(path_seeds.last_build, path);
     }
 };
 
-fn by_key(_: void, a: Item, b: Item) bool {
-    return a.key < b.key;
+/// Books' paths held as 32-bit keys, each in an `Entry` beside what it's for (a book's
+/// id, where a line of the device's list starts), sorted by key so a path's are found
+/// by halves, 8 bytes a book however long its path. Two paths may share a key: whoever
+/// looks one up compares each found whole.
+fn PathKeys(comptime Entry: type) type {
+    comptime assert(@FieldType(Entry, "key") == u32);
+    comptime assert(@sizeOf(Entry) == 8);
+    return struct {
+        sorted: []const Entry,
+
+        const Keys = @This();
+
+        /// `entries`, sorted by key in place, to look up.
+        fn sort(entries: []Entry) Keys {
+            assert(entries.len <= std.math.maxInt(u32)); // Books, or a list's lines
+            std.mem.sort(Entry, entries, {}, less);
+            assert(std.sort.isSorted(Entry, entries, {}, less));
+            return .{ .sorted = entries };
+        }
+
+        /// The entries with `key`: none, one, or the few sharing it.
+        fn with(keys: Keys, key: u32) []const Entry {
+            const range = std.sort.equalRange(Entry, keys.sorted, key, order);
+            assert(range[0] <= range[1]);
+            const found = keys.sorted[range[0]..range[1]];
+            if (found.len > 0) assert(found[0].key == key);
+            if (found.len > 0) assert(found[found.len - 1].key == key);
+            return found;
+        }
+
+        fn less(_: void, a: Entry, b: Entry) bool {
+            return a.key < b.key;
+        }
+
+        fn order(key: u32, entry: Entry) std.math.Order {
+            return std.math.order(key, entry.key);
+        }
+    };
 }
 
-/// The first of `sorted` (by key) whose key isn't below `key`.
-fn first_with(sorted: []const Item, key: u32) u32 {
-    assert(sorted.len <= index.books_max); // A place among them fits a u32
-    const at = std.sort.lowerBound(Item, sorted, key, struct {
-        fn order(k: u32, item: Item) std.math.Order {
-            return std.math.order(k, item.key);
-        }
-    }.order);
-    assert(at <= sorted.len);
-    return @intCast(at);
+/// `path`'s key under `seed` (`path_seeds`), as `PathKeys` holds it.
+fn path_key(seed: u64, path: []const u8) u32 {
+    assert(path.len > 0);
+    return @truncate(std.hash.Wyhash.hash(seed, path));
+}
+
+/// A state file's key (`state.key_for`, `state.key_by_name`) as `PathKeys` holds it: its
+/// high half.
+fn high_half(key: u64) u32 {
+    return @truncate(key >> 32);
 }
 
 /// The books on this device, their ids sorted by their state file's key, to find each
 /// by halves.
-fn by_state_key(ix: *const index.Index, items: []Item) []Item {
+fn by_state_key(ix: *const index.Index, items: []Item) PathKeys(Item) {
     return sorted_by(ix, items, state.key_for);
 }
 
@@ -1113,20 +1127,22 @@ fn has_path(e: catalog.Entry) bool {
 
 /// The books on this device, their ids sorted by `key_of` their path (a key's high half),
 /// to find each by halves: by the names their files have now, or had before.
-fn sorted_by(ix: *const index.Index, items: []Item, comptime key_of: fn ([]const u8) u64) []Item {
+fn sorted_by(
+    ix: *const index.Index,
+    items: []Item,
+    comptime key_of: fn ([]const u8) u64,
+) PathKeys(Item) {
     assert(items.len >= ix.header.count);
     var count: u32 = 0;
     for (0..ix.header.count) |i| {
         const id: u32 = @intCast(i);
         const e = ix.entry(id);
         if (!e.is_local() or !has_path(e)) continue;
-        items[count] = .{ .id = id, .key = @truncate(key_of(e.path) >> 32) };
+        items[count] = .{ .id = id, .key = high_half(key_of(e.path)) };
         count += 1;
     }
-    const sorted = items[0..count];
-    std.mem.sort(Item, sorted, {}, by_key);
     assert(count <= ix.header.local);
-    return sorted;
+    return .sort(items[0..count]);
 }
 
 /// The series set by hand, each over the book it names: its texts again with the
@@ -1144,7 +1160,7 @@ fn apply_overrides(
     };
     defer lines.close();
     const sorted = by_state_key(ix, items);
-    assert(sorted.len <= ix.header.local);
+    assert(sorted.sorted.len <= ix.header.local);
     // Each line moves on through the file, so there are fewer than it has bytes
     for (0..lines_max(&lines)) |_| {
         const line = (try lines.next()) orelse break;
@@ -1161,14 +1177,11 @@ fn apply_overrides(
 fn set_series(
     ix: *index.Index,
     buffers: *const Buffers,
-    sorted: []const Item,
+    sorted: PathKeys(Item),
     o: overrides.Override,
 ) !void {
     assert(o.path.len > 0);
-    const key = state.key_for(o.path);
-    const high: u32 = @truncate(key >> 32);
-    for (sorted[first_with(sorted, high)..]) |item| {
-        if (item.key != high) return;
+    for (sorted.with(high_half(state.key_for(o.path)))) |item| {
         var e = ix.entry(item.id);
         if (!std.mem.eql(u8, e.path, o.path)) continue;
         e.series = o.series;
@@ -1232,7 +1245,7 @@ pub fn sync_states(
     const keys = unique(walk.old.items);
     // The merge's order no longer needed: a place copied now is merged by its book
     const by_name = sorted_by_name(ix, items);
-    walk.merge.sorted = &.{};
+    walk.merge.sorted = .{ .sorted = &.{} };
     var first_error: ?RenameError = null;
     for (keys) |key| {
         if (places.heartbeat) |path| heartbeat.beat_when_due(path, &walk.beat_us);
@@ -1305,20 +1318,18 @@ fn name_keys(alloc: std.mem.Allocator, ix: *const index.Index) ![]const u64 {
 
 /// The books with a path, on the device or downloading, their ids sorted by their
 /// file-name key's high half, at `items`' start.
-fn sorted_by_name(ix: *const index.Index, items: []Item) []Item {
+fn sorted_by_name(ix: *const index.Index, items: []Item) PathKeys(Item) {
     assert(items.len >= ix.header.count);
     var count: u32 = 0;
     for (0..ix.header.count) |i| {
         const id: u32 = @intCast(i);
         const e = ix.entry(id);
         if (!has_path(e)) continue;
-        items[count] = .{ .id = id, .key = @truncate(state.key_by_name(e.path) >> 32) };
+        items[count] = .{ .id = id, .key = high_half(state.key_by_name(e.path)) };
         count += 1;
     }
-    const sorted = items[0..count];
-    std.mem.sort(Item, sorted, {}, by_key);
     assert(count <= ix.header.count);
-    return sorted;
+    return .sort(items[0..count]);
 }
 
 /// `sorted`'s values each once, in place: the start of it.
@@ -1348,15 +1359,13 @@ fn rename_key(
     ix: *const index.Index,
     state_dir: []const u8,
     key: u64,
-    by_name: []const Item,
+    by_name: PathKeys(Item),
     complete: bool,
     merge: *Merge,
 ) !void {
-    const high: u32 = @truncate(key >> 32);
     var twins: u32 = 0;
     var here: u32 = 0;
-    for (by_name[first_with(by_name, high)..]) |item| {
-        if (item.key != high) break;
+    for (by_name.with(high_half(key))) |item| {
         const e = ix.entry(item.id);
         if (state.key_by_name(e.path) != key) continue; // Same high half, another name
         twins += 1;
@@ -1391,14 +1400,12 @@ fn copy_to_twins(
     kind: state.Kind,
     from: [:0]const u8,
     key: u64,
-    by_name: []const Item,
+    by_name: PathKeys(Item),
     merge: *Merge,
 ) !void {
     assert(state_dir.len > 0);
-    assert(by_name.len <= ix.header.count);
-    const high: u32 = @truncate(key >> 32);
-    for (by_name[first_with(by_name, high)..]) |item| {
-        if (item.key != high) break;
+    assert(by_name.sorted.len <= ix.header.count);
+    for (by_name.with(high_half(key))) |item| {
         const e = ix.entry(item.id);
         if (state.key_by_name(e.path) != key or !e.is_local()) continue;
         var state_buffer: [files.path_bytes_max]u8 = undefined;
@@ -1419,7 +1426,7 @@ fn copy_to_twins(
 
 const Merge = struct {
     ix: *const index.Index,
-    sorted: []const Item,
+    sorted: PathKeys(Item),
     state_dir: []const u8,
 
     fn merge_key(m: *Merge, key: u64) !void {
@@ -1427,10 +1434,8 @@ const Merge = struct {
         var path_buffer: [files.path_bytes_max]u8 = undefined;
         const path = try state.file_path(&path_buffer, m.state_dir, .state, key);
         // Read only for a book here: the drive is slow, and a file may be a deleted book's
-        const high: u32 = @truncate(key >> 32);
         // Books whose keys share a high half: only the one with the whole key is merged
-        for (m.sorted[first_with(m.sorted, high)..]) |item| {
-            if (item.key != high) return;
+        for (m.sorted.with(high_half(key))) |item| {
             if (state.key_for(m.ix.entry(item.id).path) != key) continue; // Same high half
             try m.merge_at(item.id, path);
         }

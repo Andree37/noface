@@ -174,6 +174,7 @@ pub const Reader = struct {
 pub const Lines = struct {
     reader: Reader,
     at: u64 = 0, // Where the next line starts
+    line_at: u64 = 0, // Where the line `next` gave last starts
     skipped: u32 = 0, // Lines too long for the buffer, passed over
 
     /// The next line, without its line break, or null at the end. Valid until the next.
@@ -188,15 +189,22 @@ pub const Lines = struct {
             if (l.at == l.reader.size) return null;
             const want: u32 = @intCast(@min(l.reader.buffer.len, l.reader.size - l.at));
             const chunk = try l.reader.read_at(l.at, want);
+            const start = l.at;
             const end = std.mem.indexOfScalar(u8, chunk, '\n') orelse {
                 const last = l.at + chunk.len == l.reader.size;
                 l.at += chunk.len;
-                if (last and !long) return chunk; // The last line, without a break
+                if (last and !long) { // The last line, without a break
+                    l.line_at = start;
+                    return chunk;
+                }
                 long = true; // Longer than the buffer: on to its end
                 continue;
             };
             l.at += end + 1;
-            if (!long) return chunk[0..end];
+            if (!long) {
+                l.line_at = start;
+                return chunk[0..end];
+            }
             l.skipped += 1;
             long = false;
         }

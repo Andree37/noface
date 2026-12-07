@@ -191,6 +191,8 @@ const Build = struct {
     /// The paths the device's list gave that its walk would find too, sorted once the
     /// list is read: its books, never listed twice.
     given: Given = .{},
+    /// The device's list, open while the walk looks a listed path up in it (`given_by`).
+    list: ?files.Reader = null,
     beat_us: u64, // When it last beat, or started
     count: u32 = 0,
     local: u32 = 0,
@@ -374,40 +376,67 @@ fn add_books(b: *Build) u32 {
     return listed;
 }
 
+/// `Given`'s key of a path, for tests that make two paths share one.
+pub const test_given_key = Given.key;
+
 /// The paths of the device's books that noface's own walk would find too, as a list
 /// listing an EPUB would give: each the device's, and passed by the walk. Kept in the
-/// build's scratch as their paths' 64-bit hashes (`key`), 8 bytes a book however long
-/// its path, sorted once the list is read, to look up by halves. Two paths of one hash
-/// would leave the walked one out; at 64 bits, among the books a device holds, never,
-/// and each walked path left out is said in the log (`add_walked`), so one would show.
+/// build's scratch as each path's 32-bit hash (`key`) beside where its line starts in
+/// the list, 8 bytes a book however long its path, sorted once the list is read, to
+/// look up by halves. A walked path whose key is there is read back from the list at
+/// each such line and compared whole (`given_by`): two paths of one key are told apart,
+/// and only a walked path the list didn't give, though its key is there, is said.
 const Given = struct {
-    keys: std.ArrayList(u64) = .empty,
+    listed: std.ArrayList(Listed) = .empty,
     sorted: bool = false,
 
-    /// Notes `e`'s path, if the walk finds it too.
-    fn note(g: *Given, alloc: std.mem.Allocator, e: *const catalog.Entry) !void {
+    /// A listed path's key, and where its line in the device's list starts.
+    const Listed = extern struct { key: u32, line_at: u32 };
+
+    comptime {
+        assert(@sizeOf(Listed) == 8); // As setup.zig sizes the build's scratch for them
+    }
+
+    /// Notes `e`'s path, read from the list's line at `line_at`, if the walk finds it
+    /// too. A line past 4 GB into the list, which no device makes, isn't noted.
+    fn note(g: *Given, alloc: std.mem.Allocator, e: *const catalog.Entry, line_at: u64) !void {
         assert(!g.sorted); // Noted only while the listed books are read
         if (!walk_finds(e.path)) return;
-        try g.keys.append(alloc, key(e.path));
-        assert(g.keys.items.len > 0);
+        const at = std.math.cast(u32, line_at) orelse return error.ListTooLong;
+        try g.listed.append(alloc, .{ .key = key(e.path), .line_at = at });
+        assert(g.listed.items.len > 0);
     }
 
     fn sort(g: *Given) void {
         assert(!g.sorted);
-        std.mem.sort(u64, g.keys.items, {}, std.sort.asc(u64));
+        std.mem.sort(Listed, g.listed.items, {}, listed_less);
         g.sorted = true;
     }
 
-    /// Whether the device's list gave `path`.
-    fn has(g: *const Given, path: []const u8) bool {
+    /// The listed lines whose paths have `path`'s key: none for a path the list didn't
+    /// give, and one (or a few sharing its key) for one it may have.
+    fn with_key(g: *const Given, path: []const u8) []const Listed {
         assert(g.sorted);
         assert(path.len > 0);
-        return std.sort.binarySearch(u64, g.keys.items, key(path), order_u64) != null;
+        const wanted = key(path);
+        const items = g.listed.items;
+        const first = std.sort.lowerBound(Listed, items, wanted, listed_order);
+        const end = std.sort.upperBound(Listed, items, wanted, listed_order);
+        assert(first <= end);
+        return items[first..end];
     }
 
-    fn key(path: []const u8) u64 {
+    fn key(path: []const u8) u32 {
         assert(path.len > 0);
-        return std.hash.Wyhash.hash(path_seeds.given, path);
+        return @truncate(std.hash.Wyhash.hash(path_seeds.given, path));
+    }
+
+    fn listed_less(_: void, a: Listed, b: Listed) bool {
+        return a.key < b.key;
+    }
+
+    fn listed_order(wanted: u32, item: Listed) std.math.Order {
+        return std.math.order(wanted, item.key);
     }
 
     /// Whether noface's walk of the documents folder finds a book at `path`.
@@ -541,7 +570,7 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
         }
         if (part == .listed) {
             // Without room to note it, the walk lists it too, this time
-            b.given.note(b.scratch.allocator(), &e) catch {
+            b.given.note(b.scratch.allocator(), &e, lines.line_at) catch {
                 b.incomplete = true;
             };
         }
@@ -574,6 +603,16 @@ fn add_walked_books(b: *Build) void {
     defer b.scratch.rewind(start);
     const documents = b.places.documents;
     const alloc = b.scratch.allocator();
+    // The list read again where a walked path's key is in it: gone since, or unread,
+    // every path whose key is there is taken for listed, as the key says, till next time
+    assert(b.list == null);
+    if (b.given.listed.items.len > 0) {
+        b.list = files.Reader.open(b.places.source.path, b.buffers.lines) catch null;
+    }
+    defer if (b.list) |*list| {
+        list.close();
+        b.list = null;
+    };
     const walked = dir.walk(alloc, documents, &walked_extensions, b, add_walked) catch
         dir.Walked{ .cut_short = true };
     // For want of memory: built again at the next load, which may have it. A folder that
@@ -591,12 +630,7 @@ fn add_walked_books(b: *Build) void {
 fn add_walked(b: *Build, path: [:0]const u8) void {
     assert(b.count <= index.books_max);
     assert(path.len > 0);
-    if (b.given.has(path)) {
-        // The device's, listed already: said with its path, so a book left out by two
-        // paths sharing a key (`Given`) is seen
-        log("library: {s} listed by the device, not walked\n", .{path});
-        return;
-    }
+    if (given_by(b, path)) return; // The device's, listed already
     // Each book, read or not: thousands, or a few slow to read, outlast the watchdog
     if (b.places.heartbeat) |beat_path| heartbeat.beat_when_due(beat_path, &b.beat_us);
     // Listed, then not there to look at: gone meanwhile, or the drive failed
@@ -634,6 +668,46 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     const about = walked_about(b, path, cover_path, known, &title_buffer) orelse return;
     const e = walked_entry(path, &about, cover_path, reading, facts);
     b.add(&e);
+}
+
+/// Whether the device's list gave `path`: a line whose key is `path`'s, read back from
+/// the list, names it. One that can't be read back is taken for it, as its key says,
+/// and the next load builds again; a key shared with a path the list gave is said in the
+/// log, and the walked book listed.
+fn given_by(b: *Build, path: []const u8) bool {
+    assert(path.len > 0);
+    const listed = b.given.with_key(path);
+    if (listed.len == 0) return false;
+    const list = if (b.list) |*list| list else {
+        b.incomplete = true;
+        return true;
+    };
+    for (listed) |line| {
+        const listed_path = path_in_line(b, list, line.line_at) orelse {
+            b.incomplete = true;
+            return true;
+        };
+        if (std.mem.eql(u8, listed_path, path)) return true;
+    }
+    log("library: {s} shares its key with a path the device lists, and is walked\n", .{path});
+    return false;
+}
+
+/// The path in the device's list's line at `line_at`, as the list was read (`add_catalog`),
+/// in the build's row buffer until the next; null when it can't be read back.
+fn path_in_line(b: *Build, list: *files.Reader, line_at: u64) ?[]const u8 {
+    assert(list.fd >= 0);
+    assert(line_at <= std.math.maxInt(u32)); // As `Given.note` noted it
+    if (line_at >= list.size) return null; // The list shorter since
+    const want: u32 = @intCast(@min(list.buffer.len, list.size - line_at));
+    const chunk = list.read_at(line_at, want) catch return null;
+    // A line read whole when noted: within the buffer, ending at its break or the end
+    const end = std.mem.indexOfScalar(u8, chunk, '\n') orelse chunk.len;
+    if (end == 0) return null;
+    var row_memory = std.heap.FixedBufferAllocator.init(b.buffers.row);
+    const parsed = b.places.source.parse_row(row_memory.allocator(), chunk[0..end]);
+    const e = (parsed catch return null) orelse return null;
+    return e.path;
 }
 
 /// Where the cover of the book at `path` is kept, beside its state in `state_dir`.

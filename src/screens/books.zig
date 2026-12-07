@@ -2212,6 +2212,52 @@ test "an EPUB the device's list gives is listed once, as the device's, not found
     try std.testing.expect(!test_shows(&library, "Book 0"));
 }
 
+test "a walked EPUB whose path shares its key with one the device lists is listed too" {
+    const alloc = std.testing.allocator;
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 0, 1 << 10);
+    defer test_folder_remove(root);
+    // Two names whose paths share a key: among a few hundred thousand, some do
+    const Named = struct { key: u32, number: u32 };
+    const candidates_count = 1 << 18;
+    const named = try alloc.alloc(Named, candidates_count);
+    defer alloc.free(named);
+    var path: [file.own_path_bytes_max]u8 = undefined;
+    for (named, 0..) |*n, number| {
+        const at = try std.fmt.bufPrint(&path, "{s}/documents/C{d}.epub", .{ root, number });
+        n.* = .{ .key = builder.test_given_key(at), .number = @intCast(number) };
+    }
+    const by_key = struct {
+        fn less(_: void, a: Named, b: Named) bool {
+            return a.key < b.key;
+        }
+    }.less;
+    std.mem.sort(Named, named, {}, by_key);
+    const pair = for (named[1..], named[0 .. named.len - 1]) |n, before| {
+        if (n.key == before.key) break .{ before.number, n.number };
+    } else return error.NoPathsShareAKey;
+    var titles: [2][16]u8 = undefined;
+    const listed_name = try std.fmt.bufPrint(&titles[0], "C{d}", .{pair[0]});
+    const walked_name = try std.fmt.bufPrint(&titles[1], "C{d}", .{pair[1]});
+    try test_add_epub(root, listed_name);
+    try test_add_epub(root, walked_name);
+    var t: TestLibrary = undefined;
+    try t.init(root);
+    defer t.deinit();
+    // The listed one after another book's line, so its own is read back where it starts
+    var rows_buffer: [600]u8 = undefined;
+    const rows = try std.fmt.bufPrint(&rows_buffer, "/mnt/us/documents/K.azw3\tOther\tx\n" ++
+        "{s}/documents/{s}.epub\tListed\tx\n", .{ root, listed_name });
+    try test_write(t.sources.catalog.path, rows);
+    var library = try load(t.sources);
+    defer library.deinit();
+    test_arrange(&library, .listed, .title, .all, "");
+    try std.testing.expect(test_shows(&library, "Listed"));
+    try std.testing.expect(!test_shows(&library, listed_name)); // The device's, once
+    try std.testing.expect(test_shows(&library, walked_name)); // Its key shared, walked
+    try std.testing.expect(test_shows(&library, "Other"));
+}
+
 test "an index torn, damaged or cut short is built again as it's loaded" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 50, 3, 1 << 10);

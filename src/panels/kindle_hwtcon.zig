@@ -198,17 +198,18 @@ comptime {
 /// reading and passing its time (`now_us`, `sleep_us`). The driver can't be asked
 /// whether it's busy, nor which update it runs, so its queue of markers of updates done
 /// is emptied, each collect timed: one that waited (`collect_waited_us_min`) waited for
-/// the update running to finish, which ends it; once the queue is emptied, the next
-/// collect waits for the next update to finish, the one running, else none for the
-/// driver's time (two seconds), which bounds it. A driver keeping none (`keeps_done`)
-/// is given its longest full refresh instead (`refresh_us_max`).
+/// the update running to finish, which ends it. A collect that came back at once with
+/// fewer than it takes emptied the queue without waiting: whatever is refreshing now,
+/// if anything, is given the longest full refresh (`refresh_us_max`), never another
+/// collect, which with nothing running (stock's refresh long finished) would wait out
+/// the driver's time, two seconds. A driver keeping none (`keeps_done`) is given its
+/// longest full refresh too.
 fn wait_idle_on(comptime D: type, driver: *D) void {
     if (!driver.keeps_markers()) {
         wait_refresh_longest(D, driver);
         return;
     }
-    var emptied = false;
-    // Every full collect, then the one after the queue is emptied
+    // Every full collect, then the one that empties the queue
     for (0..collects_to_empty + 1) |_| {
         const started_us = driver.now_us();
         // None queued in the driver's time: nothing finished, so nothing was running
@@ -218,9 +219,12 @@ fn wait_idle_on(comptime D: type, driver: *D) void {
         if (count == 0) return;
         // An update finished as it waited: the one running, done now
         if (took_us >= collect_waited_us_min) return;
-        // The queue emptied by the collect before: this one's update is the one running
-        if (emptied) return;
-        emptied = count < done_kept_max;
+        if (count < done_kept_max) {
+            // Emptied without waiting: an update may still be running, which takes no
+            // longer than the longest full refresh
+            wait_refresh_longest(D, driver);
+            return;
+        }
     }
     // The queue still full after every collect it takes to empty it: given up on, as
     // the driver queues no more than that many
@@ -384,27 +388,42 @@ test "the wait for the driver ends as the update running finishes, without its t
     try std.testing.expectEqual(@as(u32, 1), running.collects);
     try std.testing.expectEqual(@as(u64, refresh_us), running.clock_us);
     try std.testing.expectEqual(@as(u32, 0), running.timeouts);
-    // Markers queued, more than a collect takes: taken at once, then the one running
+    // Markers queued, more than a collect takes: taken at once, then the longest refresh
+    // for the one running, never the driver's time
     var queued: TestDriver = .{ .queued = 2 * done_kept_max + 2, .running_us = refresh_us };
     wait_idle_on(TestDriver, &queued);
-    try std.testing.expectEqual(@as(u32, 4), queued.collects);
-    try std.testing.expectEqual(@as(u64, refresh_us), queued.clock_us);
+    try std.testing.expectEqual(@as(u32, 3), queued.collects);
+    try std.testing.expectEqual(refresh_us_max, queued.clock_us);
     try std.testing.expectEqual(@as(u32, 0), queued.timeouts);
-    // Nothing running: the driver's time, once, bounds it, whether markers were queued
-    var idle: TestDriver = .{ .queued = 3 };
-    wait_idle_on(TestDriver, &idle);
-    try std.testing.expectEqual(@as(u32, 2), idle.collects);
-    try std.testing.expectEqual(@as(u32, 1), idle.timeouts);
+    // Nothing running nor queued: the driver's time, once, bounds it
     var empty: TestDriver = .{};
     wait_idle_on(TestDriver, &empty);
     try std.testing.expectEqual(@as(u32, 1), empty.collects);
     try std.testing.expectEqual(@as(u32, 1), empty.timeouts);
-    // An update caught at its very end: taken for none waited for, so the next collect
-    // waits out the driver's time, time lost, never an update sent over one running
+    // An update caught at its very end: taken for none waited for, so the longest
+    // refresh is waited after it, time lost, never an update sent over one running
     var ending: TestDriver = .{ .running_us = 1 };
     wait_idle_on(TestDriver, &ending);
-    try std.testing.expectEqual(@as(u32, 2), ending.collects);
-    try std.testing.expectEqual(@as(u32, 1), ending.timeouts);
+    try std.testing.expectEqual(@as(u32, 1), ending.collects);
+    try std.testing.expectEqual(@as(u32, 0), ending.timeouts);
+    try std.testing.expectEqual(1 + refresh_us_max, ending.clock_us);
+}
+
+test "stock's refresh already finished adds no driver's time to the wait" {
+    // Stock's last update finished long ago, its marker queued: the collect takes it at
+    // once, and the wait after it is the longest refresh, never the driver's two seconds
+    var finished: TestDriver = .{ .queued = 1 };
+    wait_idle_on(TestDriver, &finished);
+    try std.testing.expectEqual(@as(u32, 1), finished.collects);
+    try std.testing.expectEqual(@as(u32, 0), finished.timeouts);
+    try std.testing.expectEqual(refresh_us_max, finished.clock_us);
+    try std.testing.expect(finished.clock_us < TestDriver.driver_time_us);
+    // A queue nearly full of them, every collect at once: the same
+    var many: TestDriver = .{ .queued = done_queue_max - 1 };
+    wait_idle_on(TestDriver, &many);
+    try std.testing.expectEqual(collects_to_empty, many.collects);
+    try std.testing.expectEqual(@as(u32, 0), many.timeouts);
+    try std.testing.expectEqual(refresh_us_max, many.clock_us);
 }
 
 test "a driver keeping no markers is given its longest full refresh, never collected from" {

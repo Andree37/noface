@@ -21,6 +21,8 @@
 //! A marker with nothing to excuse is a break too, so none outlives its reason.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Whether a name is one of a list's, as the boundary check asks of its lists too.
+const listed = @import("family_reach.zig").lists;
 
 pub const Rule = enum {
     /// A line over 100 columns: two files side by side must fit on a screen.
@@ -190,15 +192,6 @@ fn is_snake_case(name: []const u8) bool {
 /// Functions the standard library looks up in a program's root by their own names
 /// (`root.debug.handleSegfault`): named as it asks, or it never finds them.
 const std_hooks = [_][]const u8{"handleSegfault"};
-
-/// Whether `text` is one of `list`.
-fn listed(list: []const []const u8, text: []const u8) bool {
-    assert(text.len > 0);
-    for (list) |item| {
-        if (std.mem.eql(u8, text, item)) return true;
-    }
-    return false;
-}
 
 /// The name of the function a line declares, if it declares one.
 fn function_name(code: []const u8) ?[]const u8 {

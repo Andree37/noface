@@ -5,6 +5,7 @@
 //! typing screen keeps (screens/typing.zig), which says what a key does.
 const std = @import("std");
 const assert = std.debug.assert;
+const in_span = @import("../base/geometry.zig").in_span;
 const Page = @import("../gfx/page.zig").Page;
 const draw = @import("draw.zig");
 const style = @import("style.zig");
@@ -208,7 +209,7 @@ fn row_at(y: i32) ?u32 {
 fn box_at(boxes: []const Box, x: i32) ?Box {
     assert(boxes.len > 0);
     for (boxes) |b| {
-        if (x >= b.x and x < b.x + b.w + gap) return b;
+        if (in_span(x, b.x, b.w + gap)) return b;
     }
     return null;
 }

@@ -7,41 +7,43 @@ const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("../base/memory.zig");
 
-var budget: ?*memory.Budget = null;
+var budget_in_use: ?*memory.Budget = null;
 
-/// Sends the decoders' allocations to `b` from now on. Call before any font or picture
-/// is used: a glyph's bitmap is freed, if ever, to the budget it came from.
-pub fn use(b: *memory.Budget) void {
+/// Sends the decoders' allocations to `budget` from now on. Call before any font or
+/// picture is used: a glyph's bitmap is freed, if ever, to the budget it came from.
+pub fn use(budget: *memory.Budget) void {
     // A budget with no room could never hold a glyph
-    assert(b.limit > 0);
-    budget = b;
-    assert(b.live <= b.limit);
+    assert(budget.limit > 0);
+    budget_in_use = budget;
+    assert(budget.live <= budget.limit);
 }
 
 /// Forgets the budget given to `use`: for a caller whose budget is about to go away (a
 /// test's, or a scenario's), so nothing is left pointing at it.
-pub fn stop_using(b: *memory.Budget) void {
-    assert(budget == b); // Only the budget in use is let go of
-    assert(b.live <= b.limit);
-    budget = null;
+pub fn stop_using(budget: *memory.Budget) void {
+    assert(budget_in_use == budget); // Only the budget in use is let go of
+    assert(budget.live <= budget.limit);
+    budget_in_use = null;
 }
 
 /// Where the font and picture decoders take their memory from: the budget given to
 /// `use`, which must have been called first.
 pub fn allocator() std.mem.Allocator {
-    const b = budget orelse @panic("decoders used before decoder_memory.use");
-    assert(b.limit > 0);
-    assert(b.live <= b.limit);
-    return b.allocator();
+    const budget = budget_in_use orelse @panic("decoders used before decoder_memory.use");
+    assert(budget.limit > 0);
+    assert(budget.live <= budget.limit);
+    return budget.allocator();
 }
 
 test "the decoders take their memory from the budget in use" {
-    var b = memory.Budget{ .name = "decoders", .child = std.testing.allocator, .limit = 1 << 20 };
-    use(&b);
-    defer stop_using(&b);
+    const limit = 1 << 20;
+    const gpa = std.testing.allocator;
+    var budget = memory.Budget{ .name = "decoders", .child = gpa, .limit = limit };
+    use(&budget);
+    defer stop_using(&budget);
     const block = try allocator().alloc(u8, 100);
-    try std.testing.expectEqual(@as(u64, 100), b.live);
+    try std.testing.expectEqual(@as(u64, 100), budget.live);
     allocator().free(block);
-    try std.testing.expectEqual(@as(u64, 0), b.live);
+    try std.testing.expectEqual(@as(u64, 0), budget.live);
     try std.testing.expectError(error.OutOfMemory, allocator().alloc(u8, 2 << 20));
 }

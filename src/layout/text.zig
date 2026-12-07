@@ -755,12 +755,12 @@ fn hyphenated(
         assert(candidate.at < word.len); // A part of the word, never all of it
         const hyphen_width = if (candidate.hyphen) try word_font.measure("-") else 0;
         const part_width = try word_width(word_font, opening, word[0..candidate.at]);
-        const w = part_width + hyphen_width;
-        if (w <= room) {
+        const width = part_width + hyphen_width;
+        if (width <= room) {
             return .{
                 .at = candidate.at,
                 .hyphen = candidate.hyphen,
-                .width = w,
+                .width = width,
                 .part_width = part_width,
             };
         }

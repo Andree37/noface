@@ -383,9 +383,7 @@ fn play_all(root: []const u8) !bool {
 fn play_shelved(root: []const u8, script: Script) !bool {
     assert(root.len > 0);
     var path_buffer: [core.file.own_path_bytes_max]u8 = undefined;
-    const shelf_root = try std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{
-        root, @tagName(script.shelf),
-    });
+    const shelf_root = try core.path.path_in(&path_buffer, root, @tagName(script.shelf));
     // Inside the folder given, never beside or above it
     assert(std.mem.startsWith(u8, shelf_root, root));
     assert(shelf_root.len > root.len);
@@ -398,14 +396,12 @@ fn play_shelved(root: []const u8, script: Script) !bool {
 /// A book already there as built in is kept: written again, it would count as just
 /// added, and the library's order by date added would change from one run to the next.
 /// One that differs, from an older build, is written over.
-fn shelve(shelf_root: []const u8, shelf: Shelf) !void {
+fn shelve(shelf_root: [:0]const u8, shelf: Shelf) !void {
     assert(shelf_root.len > 0);
     assert(shelf.copies() > 0); // A shelf holds its book at least once
     var path_buffer: [core.file.own_path_bytes_max]u8 = undefined;
-    for ([_][]const u8{ "", "/documents" }) |under| {
-        const folder = try std.fmt.bufPrintSentinel(&path_buffer, "{s}{s}", .{
-            shelf_root, under,
-        }, 0);
+    const documents = try core.path.path_in(&path_buffer, shelf_root, "documents");
+    for ([_][:0]const u8{ shelf_root, documents }) |folder| {
         const rc = core.calls.mkdir(folder, 0o755);
         if (core.os.failed(rc) and !core.file.exists(folder)) return error.CantShelve;
     }
@@ -444,8 +440,12 @@ fn book_path(
 ) ![:0]const u8 {
     assert(i < shelf.copies());
     assert(shelf_root.len > 0);
-    const documents = .{ shelf_root, shelf.title(), shelf.extension() };
-    if (i == 0) return std.fmt.bufPrintSentinel(buffer, "{s}/documents/{s}{s}", documents, 0);
+    if (i == 0) {
+        var name_buffer: [core.file.own_path_bytes_max]u8 = undefined;
+        const name = .{ shelf.title(), shelf.extension() };
+        const in_documents = try std.fmt.bufPrint(&name_buffer, "documents/{s}{s}", name);
+        return core.path.path_in(buffer, shelf_root, in_documents);
+    }
     const copy_number = i + 1; // The first copy is the book's second
     return copy_path(buffer, shelf_root, shelf, copy_number);
 }
@@ -459,9 +459,11 @@ fn copy_path(
 ) ![:0]const u8 {
     assert(copy_number >= 2); // The first is named by its title alone
     assert(copy_number <= copy_number_max);
-    return std.fmt.bufPrintSentinel(buffer, "{s}/documents/{s} {d:0>2}{s}", .{
-        shelf_root, shelf.title(), copy_number, shelf.extension(),
-    }, 0);
+    var name_buffer: [core.file.own_path_bytes_max]u8 = undefined;
+    const in_documents = try std.fmt.bufPrint(&name_buffer, "documents/{s} {d:0>2}{s}", .{
+        shelf.title(), copy_number, shelf.extension(),
+    });
+    return core.path.path_in(buffer, shelf_root, in_documents);
 }
 
 /// The highest a copy's number goes: two digits in its name.
@@ -540,16 +542,12 @@ const Folder = struct {
 
     fn in(buffers: *Buffers, root: []const u8) !Folder {
         assert(root.len > 0);
+        const data = try core.path.path_in(&buffers[1], root, "data");
         const f: Folder = .{
             .root = try std.fmt.bufPrintSentinel(&buffers[0], "{s}", .{root}, 0),
-            .data = try std.fmt.bufPrintSentinel(&buffers[1], "{s}/data", .{root}, 0),
-            .log = try std.fmt.bufPrintSentinel(
-                &buffers[2],
-                "{s}/data/{s}",
-                .{ root, core.own_paths.data.log },
-                0,
-            ),
-            .out = try std.fmt.bufPrintSentinel(&buffers[3], "{s}/out", .{root}, 0),
+            .data = data,
+            .log = try core.path.path_in(&buffers[2], data, core.own_paths.data.log),
+            .out = try core.path.path_in(&buffers[3], root, "out"),
         };
         // What's removed for a fresh run is inside the test folder, never above it
         assert(std.mem.startsWith(u8, f.data, root));
@@ -881,9 +879,11 @@ fn shot(run: *const Run, name: []const u8) Failure!void {
     assert(name.len > 0);
     assert(run.out_dir.len > 0);
     try settled(run);
-    var path: [std.fs.max_path_bytes]u8 = undefined;
-    const full = std.fmt.bufPrintSentinel(&path, "{s}/{s}.pgm", .{ run.out_dir, name }, 0) catch
+    var file_name_buffer: [std.fs.max_name_bytes]u8 = undefined;
+    const file_name = std.fmt.bufPrint(&file_name_buffer, "{s}.pgm", .{name}) catch
         return error.Usage;
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    const full = core.path.path_in(&path, run.out_dir, file_name) catch return error.Usage;
     if (!run.screen.save(full)) return error.CantSave;
 }
 

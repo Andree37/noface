@@ -14,6 +14,7 @@
 //!
 //! macOS only: the pictures are compared with CoreGraphics' (conformance/reference.zig).
 const std = @import("std");
+const core = @import("core");
 const common = @import("conformance/common.zig");
 const driver = @import("conformance/driver.zig");
 const epub_suite = @import("conformance/epub_suite.zig");
@@ -56,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
         .timeout_scale = 1,
     };
     const home = init.environ_map.get("HOME") orelse ".";
-    ctx.cache = try std.fmt.allocPrint(gpa, "{s}/.cache/noface-conformance", .{home});
+    ctx.cache = try core.path.path_in_allocated(gpa, home, ".cache/noface-conformance");
     const rest = options(&ctx, args[1..]) catch {
         std.debug.print("{s}", .{usage});
         std.process.exit(2);

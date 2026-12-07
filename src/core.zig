@@ -45,6 +45,8 @@ pub const line = @import("text/line.zig");
 pub const decoder_memory = @import("gfx/decoder_memory.zig");
 pub const memory = @import("base/memory.zig");
 pub const arithmetic = @import("base/arithmetic.zig");
+/// A path in a folder, joined the one way.
+pub const path = @import("base/path.zig");
 pub const card = @import("ui/card.zig");
 pub const style = @import("ui/style.zig");
 pub const covers = @import("ui/covers.zig");

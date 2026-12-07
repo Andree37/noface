@@ -1234,7 +1234,7 @@ pub fn sync_states(
     const state_dir = places.state_dir;
     const folder = try std.fmt.bufPrintSentinel(&folder_buffer, "{s}", .{state_dir}, 0);
     // What's listed is merged and moved; a book missed is, at the next load
-    const whole = calls.each_entry(folder.ptr, &walk, Walk.entry);
+    const whole = calls.each_entry(folder.ptr, &walk, Walk.entry) == .whole;
     if (walk.failed) return error.OutOfMemory;
     // Each key once, whichever of its kinds were listed
     std.mem.sort(u64, walk.old.items, {}, std.sort.asc(u64));

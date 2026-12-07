@@ -8,18 +8,18 @@ const file = @import("file.zig");
 const calls = @import("calls.zig");
 const process = @import("process.zig");
 
-/// Calls `each` with every name in folder `dir`, as calls.zig `each_entry` does; whether
-/// it was all listed.
+/// Calls `each` with every name in folder `dir`, as calls.zig `each_entry` does; how
+/// much of it was listed.
 pub fn each_entry(
     dir: [*:0]const u8,
     context: anytype,
     comptime each: fn (@TypeOf(context), []const u8, bool) void,
-) bool {
+) calls.Listing {
     assert(dir[0] == '/');
     const f = process.fake orelse return calls.each_entry(dir, context, each);
     const names = f.list(f.ctx, std.mem.span(dir));
     for (names) |name| each(context, name, false);
-    return true;
+    return .whole;
 }
 
 /// A small sysfs file's contents, trimmed, at the path `format` makes of `arguments`.

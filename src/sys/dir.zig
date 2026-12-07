@@ -171,9 +171,14 @@ const Frame = struct {
             .walked = walked,
             .context = context,
         };
-        // A folder not listed whole: what's past where it stopped isn't known to be gone,
-        // but it is the same at every walk while the folder stays so
-        if (!sys.each_entry(frame.path, &listing, Listing.entry)) walked.unreadable += 1;
+        // A folder not listed whole: what's past where it stopped isn't known to be gone.
+        // Unreadable, it's the same at every walk while the folder stays so; cut short
+        // (no descriptors, memory, a drive failing), the next walk may list it all
+        switch (sys.each_entry(frame.path, &listing, Listing.entry)) {
+            .whole => {},
+            .unreadable => walked.unreadable += 1,
+            .cut_short => walked.cut_short = true,
+        }
         if (listing.failed) return error.OutOfMemory;
         assert(frame.folder_next == 0);
         return frame;
@@ -218,6 +223,27 @@ test "files are found however deep their folders are, past the six levels once w
     const argv = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", root };
     var out: [64]u8 = undefined;
     _ = process.run(&argv, &out); // Ignored: only /tmp is left fuller
+}
+
+test "a folder that can't be read is unreadable, not a walk cut short to try again" {
+    var root_buffer: [64]u8 = undefined;
+    const root = try std.fmt.bufPrintSentinel(&root_buffer, "/tmp/noface-dir-closed-{d}", .{
+        sys.getpid(),
+    }, 0);
+    var path_buffer: [file.path_bytes_max]u8 = undefined;
+    _ = sys.mkdir(root, 0o755); // Ignored: the walk below says
+    const closed = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/closed", .{root}, 0);
+    _ = sys.mkdir(closed, 0o000); // Ignored: the walk below says
+    var out: [64]u8 = undefined;
+    const remove = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", root };
+    defer _ = process.run(&remove, &out); // Ignored: only /tmp is left fuller
+    const open_again = [_:null]?[*:0]const u8{ "/bin/chmod", "755", closed };
+    defer _ = process.run(&open_again, &out); // Ignored: rm says if it can't remove it
+    var found: Found = .{ .alloc = std.testing.allocator };
+    defer found.list.deinit(std.testing.allocator);
+    const walked = try walk(std.testing.allocator, root, &.{".epub"}, &found, Found.add);
+    try std.testing.expectEqual(@as(u32, 1), walked.unreadable);
+    try std.testing.expect(!walked.cut_short); // The same at the next walk: not retried
 }
 
 /// Whether `name` ends with one of `suffixes`, ignoring case.

@@ -20,6 +20,16 @@ pub fn interrupted(rc: usize) bool { // usize: Linux's syscall ABI
     return rc == interrupted_rc;
 }
 
+/// The error a failed call reports: the system's own number, negated in its result,
+/// as calls_portable reports it too.
+pub fn errno_of(rc: usize) std.posix.E { // usize: Linux's syscall ABI
+    assert(failed(rc));
+    const negated: isize = @bitCast(rc);
+    assert(negated < 0);
+    const Number = @typeInfo(std.posix.E).@"enum".tag_type;
+    return @fromBackingInt(@intCast(@as(Number, @intCast(-negated))));
+}
+
 // usize: Linux's syscall ABI
 const interrupted_rc: usize = @bitCast(-@as(isize, @backingInt(std.posix.E.INTR)));
 

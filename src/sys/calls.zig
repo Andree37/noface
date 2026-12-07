@@ -8,7 +8,8 @@ const builtin = @import("builtin");
 const assert = std.debug.assert;
 const linux = std.os.linux;
 const c = std.c;
-const failed = @import("os.zig").failed;
+const os = @import("os.zig");
+const failed = os.failed;
 
 pub const is_linux = builtin.os.tag == .linux;
 
@@ -189,15 +190,61 @@ test "a file's size and change time" {
 /// with more is listed only this far.
 const entries_max = 1 << 20;
 
+/// How much of a folder `each_entry` listed: all of it; none or part, for a reason that
+/// lasts while the folder stays so (`unreadable`: gone, not a folder, not noface's to
+/// read, or more names than are read); or part, for one that passes (`cut_short`: out
+/// of descriptors or memory, the drive failing), to be listed again.
+pub const Listing = enum { whole, unreadable, cut_short };
+
+/// What a folder's open or read failing with `errno` says of its listing: only its
+/// being gone, not a folder, or not noface's to read lasts.
+pub fn listing_after(errno: std.posix.E) Listing {
+    const result: Listing = switch (errno) {
+        .ACCES, .NOTDIR, .NOENT => .unreadable,
+        else => .cut_short,
+    };
+    assert(result != .whole); // A failure lists nothing whole
+    return result;
+}
+
+test "a folder gone, not one, or not readable is unreadable; one that ran out is cut short" {
+    try std.testing.expectEqual(Listing.unreadable, listing_after(.ACCES));
+    try std.testing.expectEqual(Listing.unreadable, listing_after(.NOTDIR));
+    try std.testing.expectEqual(Listing.unreadable, listing_after(.NOENT));
+    // Out of descriptors, memory, or the drive failing: to be listed again
+    try std.testing.expectEqual(Listing.cut_short, listing_after(.MFILE));
+    try std.testing.expectEqual(Listing.cut_short, listing_after(.NFILE));
+    try std.testing.expectEqual(Listing.cut_short, listing_after(.NOMEM));
+    try std.testing.expectEqual(Listing.cut_short, listing_after(.IO));
+    try std.testing.expectEqual(Listing.cut_short, listing_after(.INTR));
+    // As the system says them, through each way it can fail to list
+    const Nothing = struct {
+        fn entry(_: *u32, _: []const u8, _: bool) void {}
+    };
+    var unused: u32 = 0;
+    const missing = each_entry("/nonexistent-noface-folder", &unused, Nothing.entry);
+    try std.testing.expectEqual(Listing.unreadable, missing);
+    var path_buffer: [64]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&path_buffer, "/tmp/noface-listing-{d}", .{
+        getpid(),
+    }, 0);
+    const rc = open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644);
+    try std.testing.expect(!failed(rc));
+    _ = close(@intCast(rc));
+    defer _ = unlink(path);
+    try std.testing.expectEqual(Listing.unreadable, each_entry(path, &unused, Nothing.entry));
+    try std.testing.expectEqual(Listing.whole, each_entry("/tmp", &unused, Nothing.entry));
+}
+
 /// The names in a folder, each passed to `each` with whether it's a folder (without
 /// "." and ".."). Linux reads them with getdents64; elsewhere the C library's readdir.
-/// Whether every name was: false when the folder couldn't be opened or read to its
-/// end, which a caller that acts on what's missing from it must not take for empty.
+/// How much was listed (`Listing`): a caller that acts on what's missing from a folder
+/// must not take one not listed whole for empty.
 pub fn each_entry(
     dir: [*:0]const u8,
     context: anytype,
     comptime each: fn (@TypeOf(context), []const u8, bool) void,
-) bool {
+) Listing {
     assert(dir[0] != 0);
     // `each` keeps what it's given through the context, so it must point somewhere
     comptime assert(@typeInfo(@TypeOf(context)) == .pointer);
@@ -224,11 +271,11 @@ fn each_entry_linux(
     dir: [*:0]const u8,
     context: anytype,
     comptime each: fn (@TypeOf(context), []const u8, bool) void,
-) bool {
+) Listing {
     comptime assert(is_linux);
     assert(dir[0] != 0);
     const rc = linux.open(dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
-    if (failed(rc)) return false;
+    if (failed(rc)) return listing_after(os.errno_of(rc));
     const fd: i32 = @intCast(rc);
     // Ignored: only read
     defer _ = linux.close(fd);
@@ -236,12 +283,13 @@ fn each_entry_linux(
     // Each read gives at least one name, so this many reads list every name allowed
     for (0..entries_max) |_| {
         const got = linux.getdents64(fd, &buffer, buffer.len);
-        if (got == 0) return true; // The end: every name passed on
-        if (failed(got)) return false;
+        if (got == 0) return .whole; // The end: every name passed on
+        if (failed(got)) return listing_after(os.errno_of(got));
         assert(got <= buffer.len);
-        if (!each_entry_linux_records(buffer[0..got], context, each)) return false;
+        // A record the kernel wrote damaged: read again, it may not be
+        if (!each_entry_linux_records(buffer[0..got], context, each)) return .cut_short;
     }
-    return false; // More names than are read
+    return .unreadable; // More names than are read, at every listing
 }
 
 /// Passes on each name in what getdents64 read. False when a record is damaged.
@@ -270,23 +318,32 @@ fn each_entry_libc(
     dir: [*:0]const u8,
     context: anytype,
     comptime each: fn (@TypeOf(context), []const u8, bool) void,
-) bool {
+) Listing {
     comptime assert(!is_linux);
     assert(dir[0] != 0);
-    const stream = c.opendir(dir) orelse return false;
+    const stream = c.opendir(dir) orelse return listing_after(c_errno());
     // Ignored: only read from: a close that fails loses nothing
     defer _ = c.closedir(stream);
     for (0..entries_max) |_| {
         // Its end and an error both read as none: told apart by errno, cleared first
         std.c._errno().* = 0;
         const entry = c.readdir(stream) orelse {
-            if (std.c._errno().* != 0) return false; // Cut short: not the whole listing
+            // Not the whole listing: why says whether it lasts
+            if (std.c._errno().* != 0) return listing_after(c_errno());
             break;
         };
         const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&entry.name)), 0);
         if (is_listed(name)) each(context, name, entry.type == dirent_type_folder);
-    } else return false; // More names than are read
-    return true;
+    } else return .unreadable; // More names than are read, at every listing
+    return .whole;
+}
+
+/// The C library's errno, as the system's error.
+fn c_errno() std.posix.E {
+    const number = std.c._errno().*;
+    assert(number > 0); // Set by the call that failed
+    const Number = @typeInfo(std.posix.E).@"enum".tag_type;
+    return @fromBackingInt(@intCast(@as(Number, @intCast(number))));
 }
 
 /// Whether a folder's entry is a name to pass on: not "." or "..".

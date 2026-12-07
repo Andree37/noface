@@ -231,7 +231,7 @@ fn stand_in_cid_char(
 /// Whether composite font `descendant`'s CIDs are glyph numbers of a TrueType program
 /// (through its `/CIDToGIDMap`, 9.7.4.2) numbering its first glyphs in the standard
 /// Macintosh order: a `CIDFontType2` of the `Identity` character collection (a CJK
-/// collection's CIDs are its own characters), and of a family that keeps that order.
+/// collection's CIDs are its own characters), of a family known to keep that order.
 // Assertions: it reads the font's dictionaries, data from outside the code.
 fn cids_are_glyphs(doc: *Document, descendant: Dict) pdf_document.Error!bool {
     const subtype = try doc.deref(descendant.get("Subtype") orelse .null);
@@ -242,15 +242,37 @@ fn cids_are_glyphs(doc: *Document, descendant: Dict) pdf_document.Error!bool {
     if (!std.mem.eql(u8, ordering.string, "Identity")) return false;
     const base_font = try doc.deref(descendant.get("BaseFont") orelse .null);
     const family = text_font.without_subset_tag(base_font.as_name() orelse "");
-    for (own_glyph_order) |own| {
-        if (std.mem.startsWith(u8, family, own)) return false;
+    for (mac_ordered_families) |known| {
+        if (family_is(family, known)) return true;
     }
-    return true;
+    return false; // A family whose order isn't known: no glyph guessed
 }
 
-/// Families whose fonts number their glyphs in an order of their own, not the standard
-/// Macintosh one: Calibri's begin A, À, Á (its files in pdf.js's corpus show it).
-const own_glyph_order = [_][]const u8{"Calibri"};
+/// The families known to number their first 258 glyphs in the standard Macintosh order
+/// (Apple's 'post' table, format 1): Windows' core TrueType fonts, as the pdf.js corpus
+/// shows them, each file's CIDs drawing its reference's letters read that way (Arial:
+/// issue15441, issue15977_reduced, Arial Black issue5801; Times New Roman:
+/// issue11578_reduced, issue12418_reduced; Courier New: issue11915; Verdana:
+/// issue11242_reduced; Century Gothic: issue4722). Calibri, for one, keeps another
+/// (its A is its fifth glyph), so no family is taken to keep it unknown.
+const mac_ordered_families = [_][]const u8{
+    "Arial", "TimesNewRoman", "CourierNew", "Verdana", "CenturyGothic",
+};
+
+/// Whether font name `name` is of family `family`: it starts with the family's name,
+/// the spaces a name may spell it with (`Times#20New#20Roman`) passed over.
+fn family_is(name: []const u8, family: []const u8) bool {
+    assert(family.len > 0);
+    var matched: u32 = 0;
+    for (name) |c| {
+        if (matched == family.len) break;
+        if (c == ' ') continue;
+        if (c != family[matched]) return false;
+        matched += 1;
+    }
+    assert(matched <= family.len);
+    return matched == family.len;
+}
 
 /// The first character a code stands for as text, by its font's `ToUnicode` map; 0
 /// for none.
@@ -591,4 +613,12 @@ fn cff_shape(
     assert(drawing.vertex_count <= vertices.len);
     assert(drawing.vertex_count == counting.vertex_count);
     return vertices;
+}
+
+test "a font is of a family known by its name, however its spaces are spelled" {
+    try std.testing.expect(family_is("TimesNewRomanPS-BoldMT", "TimesNewRoman"));
+    try std.testing.expect(family_is("Times New Roman", "TimesNewRoman"));
+    try std.testing.expect(family_is("Arial,Bold", "Arial"));
+    try std.testing.expect(!family_is("Calibri", "Arial"));
+    try std.testing.expect(!family_is("Times", "TimesNewRoman"));
 }

@@ -15,6 +15,9 @@ pub const Size = rows.Size;
 /// The least of a picture's start its size can be read from: a PNG's signature and
 /// IHDR chunk, its first. A JPEG's frame header comes after a few segments at least.
 pub const size_bytes_least = png.header_chunk_end;
+/// What every PNG starts with, for the EPUB reader's tests, which reach the PNG reader
+/// through this file alone.
+pub const png_signature = png.signature;
 
 comptime {
     assert(size_bytes_least == 8 + 8 + 13); // The signature, IHDR's length and type, its data

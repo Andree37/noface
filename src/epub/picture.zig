@@ -91,7 +91,7 @@ const test_png = test_png_with("IHDR".*);
 fn test_png_with(kind: [4]u8) [head_size_first + 4]u8 {
     var png: [head_size_first + 4]u8 = @splat(0);
     comptime assert(png.len - head_size_first == 4); // IHDR's checksum after its data
-    @memcpy(png[0..8], "\x89PNG\r\n\x1a\n");
+    @memcpy(png[0..8], picture_header.png_signature);
     std.mem.writeInt(u32, png[8..12], 13, .big);
     png[12..16].* = kind;
     std.mem.writeInt(u32, png[16..20], 300, .big);

@@ -27,6 +27,10 @@ const book_model = @import("model/book.zig");
 const glyph_cache = @import("gfx/glyph_cache.zig");
 const workspace = @import("gfx/workspace.zig");
 const image = @import("gfx/image.zig");
+const png = @import("gfx/png.zig");
+const png_write = @import("gfx/png_write.zig");
+const inflate = @import("base/inflate.zig");
+const records = @import("base/record.zig");
 const decoder_memory = @import("gfx/decoder_memory.zig");
 const device = @import("model/device.zig");
 const style = @import("ui/style.zig");
@@ -492,63 +496,43 @@ fn test_png(alloc: std.mem.Allocator, side: u32, chunk: u32) ![]u8 {
     assert(side > 0);
     assert(chunk > 0);
     const raw_size = side * (1 + side * 3); // Each row: filter 0, then its samples
-    var stream: std.ArrayList(u8) = .empty;
-    defer stream.deinit(alloc);
-    try stream.appendSlice(alloc, &.{ 0x78, 0x01 });
+    // A zlib stream: its header, the rows' zeros in stored blocks, then its checksum,
+    // which nothing reads
+    var stream: std.Io.Writer.Allocating = .init(alloc);
+    defer stream.deinit();
+    try stream.writer.writeAll(&.{ 0x78, 0x01 });
+    const zeros: [inflate.stored_size_max]u8 = @splat(0);
     var left = raw_size;
-    for (0..raw_size / 65535 + 1) |_| {
-        const length: u16 = @intCast(@min(left, 65535));
+    for (0..raw_size / zeros.len + 1) |_| {
+        const length: u32 = @min(left, zeros.len);
         left -= length;
-        const last: u8 = if (left == 0) 1 else 0;
-        const length_bytes: [2]u8 = @bitCast(std.mem.nativeToLittle(u16, length));
-        try stream.appendSlice(alloc, &.{
-            last,
-            length_bytes[0],
-            length_bytes[1],
-            ~length_bytes[0],
-            ~length_bytes[1],
-        });
-        try stream.appendNTimes(alloc, 0, length);
+        try inflate.write_stored(&stream.writer, zeros[0..length], left == 0);
         if (left == 0) break;
     }
-    try stream.appendNTimes(alloc, 0, 4); // The checksum, which nothing reads
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(alloc);
-    try out.appendSlice(alloc, "\x89PNG\r\n\x1a\n");
-    var header: [13]u8 = @splat(0);
-    std.mem.writeInt(u32, header[0..4], side, .big);
-    std.mem.writeInt(u32, header[4..8], side, .big);
-    header[8] = 8; // Bits per sample
-    header[9] = 2; // RGB
-    try test_png_chunk(alloc, &out, "IHDR", &header);
-    const chunks: u32 = @intCast((stream.items.len + chunk - 1) / chunk);
+    assert(left == 0);
+    try stream.writer.writeInt(u32, 0, .big);
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    errdefer out.deinit();
+    try out.writer.writeAll(png.signature);
+    const header = records.bytes_of(png.HeaderChunk, .{
+        .width = side,
+        .height = side,
+        .depth = 8,
+        .colour = .{ .palette = false, .colour = true, .alpha = false, .above = 0 },
+        .compression = png.method_only,
+        .filter = png.method_only,
+        .interlace = png.interlace_none,
+    }, .big);
+    try png_write.chunk(&out.writer, "IHDR", &header);
+    const data = stream.written();
+    const chunks: u32 = @intCast((data.len + chunk - 1) / chunk);
     for (0..chunks) |index| {
         const at = index * chunk;
-        const end = @min(at + chunk, stream.items.len);
-        try test_png_chunk(alloc, &out, "IDAT", stream.items[at..end]);
+        const end = @min(at + chunk, data.len);
+        try png_write.chunk(&out.writer, "IDAT", data[at..end]);
     }
-    try test_png_chunk(alloc, &out, "IEND", "");
-    return out.toOwnedSlice(alloc);
-}
-
-fn test_png_chunk(
-    alloc: std.mem.Allocator,
-    out: *std.ArrayList(u8),
-    kind: *const [4]u8,
-    body: []const u8,
-) !void {
-    assert(body.len <= std.math.maxInt(u32));
-    assert(kind[0] >= 'A');
-    var length: [4]u8 = undefined;
-    std.mem.writeInt(u32, &length, @intCast(body.len), .big);
-    try out.appendSlice(alloc, &length);
-    const typed_at = out.items.len;
-    try out.appendSlice(alloc, kind);
-    try out.appendSlice(alloc, body);
-    // Its checksum, over its type and data, as a reader checks a needed chunk's
-    var checksum: [4]u8 = undefined;
-    std.mem.writeInt(u32, &checksum, std.hash.Crc32.hash(out.items[typed_at..]), .big);
-    try out.appendSlice(alloc, &checksum);
+    try png_write.chunk(&out.writer, "IEND", "");
+    return out.toOwnedSlice();
 }
 
 test "the decoders' region decodes the largest pictures stb decoded in its 128 MB" {

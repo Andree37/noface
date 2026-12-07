@@ -83,9 +83,67 @@ comptime {
     for (0..pass_count) |pass| assert(pass_x_start[pass] < pass_x_step[pass]);
 }
 
-fn chunk_type(comptime name: *const [4]u8) u32 {
+/// A chunk's type as its header holds it, read as a number.
+pub fn chunk_type(comptime name: *const [4]u8) u32 {
     return std.mem.readInt(u32, name, .big);
 }
+
+/// A chunk as its header gives it (5.3): its type, where its data starts in the file,
+/// and its data's length, which may run past the file's end.
+pub const Chunk = struct {
+    kind: u32,
+    start: u32,
+    length: u32,
+
+    /// Where the chunk ends, after its checksum: past the file's end when it's cut short.
+    pub fn end(chunk: Chunk) u64 {
+        return @as(u64, chunk.start) + chunk.length + chunk_checksum_size;
+    }
+
+    /// The chunk's data, which lies inside `data`.
+    pub fn body(chunk: Chunk, data: []const u8) []const u8 {
+        assert(@as(u64, chunk.start) + chunk.length <= data.len);
+        return data[chunk.start..][0..chunk.length];
+    }
+
+    /// The whole chunk as written, its length, type, data and checksum, which lie inside
+    /// `data`.
+    pub fn bytes(chunk: Chunk, data: []const u8) []const u8 {
+        assert(chunk.start >= signature.len + chunk_header_size);
+        assert(chunk.end() <= data.len);
+        return data[chunk.start - chunk_header_size .. @intCast(chunk.end())];
+    }
+};
+
+/// The chunks after the signature's 8 bytes, in the file's order, each whose header lies
+/// inside the file. Each is taken to end where its header says, so the walk stops at
+/// the file's end or past a chunk that runs beyond it: whether a chunk lies whole inside
+/// the file is its reader's to ask (`Chunk.end`).
+pub const Chunks = struct {
+    data: []const u8,
+    at: u64 = signature.len,
+
+    pub fn init(data: []const u8) Chunks {
+        assert(data.len >= signature.len);
+        assert(data.len <= std.math.maxInt(u32));
+        return .{ .data = data };
+    }
+
+    pub fn next(chunks: *Chunks) ?Chunk {
+        if (chunks.at + chunk_header_size > chunks.data.len) return null;
+        const at: u32 = @intCast(chunks.at);
+        const header = records.read(ChunkHeader, chunks.data[at..], .big);
+        const chunk: Chunk = .{
+            .kind = header.kind,
+            .start = at + chunk_header_size,
+            .length = header.length,
+        };
+        // Every chunk takes at least its header and checksum, so the walk ends
+        chunks.at = chunk.end();
+        assert(chunks.at >= at + chunk_header_size + chunk_checksum_size);
+        return chunk;
+    }
+};
 
 /// What the IHDR chunk says the picture is.
 const Ihdr = struct {
@@ -127,25 +185,18 @@ pub fn is_png(data: []const u8) bool {
 pub fn header_size(data: []const u8) ?scaler.Size {
     if (!is_png(data)) return null;
     if (data.len > std.math.maxInt(u32)) return null;
-    var at: u32 = signature.len;
-    // Every chunk takes at least its header, so the loop ends
-    while (at + chunk_header_size <= data.len) {
-        const chunk = records.read(ChunkHeader, data[at..], .big);
-        const length = chunk.length;
-        const kind = chunk.kind;
-        const start = at + chunk_header_size;
-        if (length > data.len - start) return null;
-        if (kind == chunk_type("IHDR")) {
+    var chunks: Chunks = .init(data);
+    while (chunks.next()) |chunk| {
+        if (chunk.length > data.len - chunk.start) return null;
+        if (chunk.kind == chunk_type("IHDR")) {
             var header: Header = .{};
-            read_header(&header, data[start..][0..length]) catch return null;
+            read_header(&header, chunk.body(data)) catch return null;
             const ihdr = header.ihdr.?;
             return .{ .width = ihdr.width, .height = ihdr.height };
         }
         // Only Apple's chunk may come before IHDR
-        if (kind != chunk_type("CgBI")) return null;
-        if (data.len - start - length < chunk_checksum_size) return null;
-        at = start + length + chunk_checksum_size;
-        assert(at <= data.len);
+        if (chunk.kind != chunk_type("CgBI")) return null;
+        if (chunk.end() > data.len) return null;
     }
     return null;
 }
@@ -153,29 +204,21 @@ pub fn header_size(data: []const u8) ?scaler.Size {
 /// Reads every chunk up to IEND, checking them as stb_image did. Returns what IHDR said.
 fn read_chunks(data: []const u8, header: *Header) Error!Ihdr {
     assert(is_png(data));
-    var at: u32 = signature.len;
-    // Every chunk takes at least its header, so the loop ends.
-    while (at + chunk_header_size <= data.len) {
-        const chunk = records.read(ChunkHeader, data[at..], .big);
-        const length = chunk.length;
-        const kind = chunk.kind;
-        const start = at + chunk_header_size;
-        if (kind == chunk_type("IEND")) {
+    var chunks: Chunks = .init(data);
+    while (chunks.next()) |chunk| {
+        if (chunk.kind == chunk_type("IEND")) {
             const ihdr = header.ihdr orelse return error.BadPng;
             if (header.idat_count == 0) return error.BadPng;
             return ihdr;
         }
-        if (length > data.len - start) return error.BadPng;
-        if (data.len - start - length < chunk_checksum_size) return error.BadPng;
+        if (chunk.end() > data.len) return error.BadPng;
         // A chunk the picture can't be read without (its type's first letter upper case)
         // must be as written, as libpng holds it: a damaged one isn't read as if it were.
         // Others are passed over, damaged or not, as they always were.
-        if (critical(kind) and !checksum_holds(data[at + 4 .. start + length + 4])) {
+        if (critical(chunk.kind) and !checksum_holds(chunk.bytes(data))) {
             return error.BadPng;
         }
-        try read_chunk(header, kind, data[start..][0..length]);
-        at = start + length + chunk_checksum_size;
-        assert(at <= data.len);
+        try read_chunk(header, chunk.kind, chunk.body(data));
     }
     // The file ended before its IEND
     return error.BadPng;
@@ -187,13 +230,22 @@ fn critical(kind: u32) bool {
     return kind & (1 << 29) == 0;
 }
 
-/// Whether a chunk's type and data, then its checksum, `typed` (all but the length), hold
-/// together: the checksum is the CRC-32 of the type and the data (PNG spec, 5.3).
-fn checksum_holds(typed: []const u8) bool {
-    assert(typed.len >= 4 + chunk_checksum_size); // Its type and checksum at least
-    const end = typed.len - chunk_checksum_size;
-    const written = std.mem.readInt(u32, typed[end..][0..chunk_checksum_size], .big);
-    return std.hash.Crc32.hash(typed[0..end]) == written;
+/// Whether a whole chunk's checksum, its last 4 bytes, is the one its type and data
+/// make (`checksum_of`).
+pub fn checksum_holds(chunk_bytes: []const u8) bool {
+    assert(chunk_bytes.len >= chunk_header_size + chunk_checksum_size);
+    const end = chunk_bytes.len - chunk_checksum_size;
+    const written = std.mem.readInt(u32, chunk_bytes[end..][0..chunk_checksum_size], .big);
+    return checksum_of(chunk_bytes) == written;
+}
+
+/// The checksum a whole chunk's type and data make, whatever its last 4 bytes hold: the
+/// CRC-32 of the type and the data (PNG spec, 5.3), its length left out.
+pub fn checksum_of(chunk_bytes: []const u8) u32 {
+    assert(chunk_bytes.len >= chunk_header_size + chunk_checksum_size);
+    const typed_at = @offsetOf(ChunkHeader, "kind");
+    const typed_end = chunk_bytes.len - chunk_checksum_size;
+    return std.hash.Crc32.hash(chunk_bytes[typed_at..typed_end]);
 }
 
 fn read_chunk(header: *Header, kind: u32, body: []const u8) Error!void {
@@ -337,9 +389,8 @@ comptime {
 /// The compressed picture data as one stream, read out of its IDAT chunks in turn: no
 /// copy of them joined.
 const Idat = struct {
-    data: []const u8,
-    /// Where the next chunk starts, and what's left of the current IDAT chunk's data.
-    at: u32 = signature.len,
+    /// The chunks yet to come, and what's left of the current IDAT chunk's data.
+    chunks: Chunks,
     body: []const u8 = &.{},
     reader: std.Io.Reader,
 
@@ -347,7 +398,7 @@ const Idat = struct {
         assert(data.len <= std.math.maxInt(u32));
         assert(buffer.len >= inflater_input_least);
         return .{
-            .data = data,
+            .chunks = .init(data),
             .reader = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 },
         };
     }
@@ -356,17 +407,10 @@ const Idat = struct {
     /// chunk lies inside the file, up to IEND.
     fn next_body(idat: *Idat) bool {
         assert(idat.body.len == 0);
-        assert(idat.at <= idat.data.len);
-        // Every chunk takes at least its header, so the loop ends
-        while (idat.at + chunk_header_size <= idat.data.len) {
-            const chunk = records.read(ChunkHeader, idat.data[idat.at..], .big);
-            const length = chunk.length;
-            const kind = chunk.kind;
-            if (kind == chunk_type("IEND")) return false;
-            const body = idat.data[idat.at + chunk_header_size ..][0..length];
-            idat.at += chunk_header_size + length + chunk_checksum_size;
-            if (kind == chunk_type("IDAT") and length > 0) {
-                idat.body = body;
+        while (idat.chunks.next()) |chunk| {
+            if (chunk.kind == chunk_type("IEND")) return false;
+            if (chunk.kind == chunk_type("IDAT") and chunk.length > 0) {
+                idat.body = chunk.body(idat.chunks.data);
                 return true;
             }
         }
@@ -391,7 +435,7 @@ const Idat = struct {
 
 /// The zlib header: deflate, no preset dictionary, and its own check. Like stb_image,
 /// nothing checks the checksum at the end, nor minds data past what the picture needs.
-fn read_zlib_header(input: *std.Io.Reader) Error!void {
+pub fn read_zlib_header(input: *std.Io.Reader) Error!void {
     assert(input.seek == 0);
     assert(input.buffer.len >= 2);
     const method = input.takeByte() catch return error.BadPng;

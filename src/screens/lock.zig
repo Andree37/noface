@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
 const os = @import("../sys/os.zig");
 const cover = @import("../gfx/image.zig");
+const png_format = @import("../gfx/png.zig");
 const file = @import("../sys/file.zig");
 const formats = @import("../formats.zig");
 const now_us = os.now_us;
@@ -355,7 +356,7 @@ test "a cover and a picture of another shape tell apart" {
     const png = struct {
         fn of(width: u32, height: u32) [33]u8 {
             var bytes: [33]u8 = @splat(0);
-            @memcpy(bytes[0..8], "\x89PNG\r\n\x1a\n");
+            @memcpy(bytes[0..8], png_format.signature);
             std.mem.writeInt(u32, bytes[8..12], 13, .big); // IHDR's length
             bytes[12..16].* = "IHDR".*;
             std.mem.writeInt(u32, bytes[16..20], width, .big);

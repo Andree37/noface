@@ -75,8 +75,9 @@ fn deflated(alloc: std.mem.Allocator, page: Page) ![]u8 {
     return out.toOwnedSlice();
 }
 
-/// A chunk: its length, type and data, then the checksum of its type and data.
-fn chunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) !void {
+/// A chunk: its length, type and data, then the checksum of its type and data, as the
+/// reader checks it (`png.checksum_holds`).
+pub fn chunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) !void {
     assert(data.len <= std.math.maxInt(u31)); // As long as a chunk may be
     try writer.writeInt(u32, @intCast(data.len), .big);
     try writer.writeAll(kind);

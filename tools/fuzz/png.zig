@@ -17,26 +17,14 @@ const Reading = pictures.Reading;
 
 /// IHDR and PLTE come first: half the damage goes there.
 const head_bytes = 200;
-const signature_size = 8;
-/// A chunk's length and type before its data, and its checksum after.
-const chunk_header_size = 8;
-const chunk_checksum_size = 4;
+const Chunk = core.png.Chunk;
 /// The most chunks a picture is cut into to be put together again, and the most IDAT
 /// chunks its data is spread over.
 const chunks_max = 64;
 const idat_chunks_max = 8;
-/// The zlib header's rules, as the decoder reads them (RFC 1950, 2.2): the method in
-/// the first byte's low bits deflate's, no preset dictionary, both a multiple of 31.
-const zlib_method_bits = 0x0f;
-const zlib_method_deflate = 8;
-const zlib_flag_dictionary = 0x20;
-const zlib_check_divisor = 31;
-/// A zlib header for data written plainly: deflate, a 32 KB window, no dictionary.
+/// A zlib header for data written plainly: deflate, a 32 KB window, no dictionary,
+/// which the decoder's own reading of it takes (`core.png.read_zlib_header`).
 const zlib_plain_header = [_]u8{ 0x78, 0x01 };
-
-comptime {
-    assert(std.mem.readInt(u16, &zlib_plain_header, .big) % zlib_check_divisor == 0);
-}
 
 pub const Format = struct {
     memory: common.Memory,
@@ -135,63 +123,44 @@ fn decoded(gpa: Allocator, random: std.Random, input: []const u8) !common.Outcom
     return if (picture == null) .refused else .read;
 }
 
-/// A chunk of the file: its type, and all its bytes, header and checksum with them.
-const Chunk = struct { kind: [4]u8, bytes: []const u8 };
-
-/// The file's chunks after its signature, as far as they lie inside it.
+/// The file's chunks after its signature, as far as they lie whole inside it.
 fn chunks_of(data: []const u8, out: *[chunks_max]Chunk) u32 {
     assert(data.len <= std.math.maxInt(u32));
     var count: u32 = 0;
-    var at: u64 = signature_size;
-    // Each turn takes a chunk of at least its header and checksum
-    while (at + chunk_header_size <= data.len and count < chunks_max) {
-        const start: u32 = @intCast(at);
-        const length = std.mem.readInt(u32, data[start..][0..4], .big);
-        const end = at + chunk_header_size + length + chunk_checksum_size;
-        if (end > data.len) break;
-        out[count] = .{ .kind = data[start + 4 ..][0..4].*, .bytes = data[start..@intCast(end)] };
+    var chunks: core.png.Chunks = .init(data);
+    while (chunks.next()) |chunk| {
+        if (chunk.end() > data.len) break;
+        if (count == chunks_max) break;
+        out[count] = chunk;
         count += 1;
-        at = end;
     }
     assert(count <= chunks_max);
     return count;
 }
 
 fn is_idat(chunk: *const Chunk) bool {
-    return std.mem.eql(u8, &chunk.kind, "IDAT");
-}
-
-/// Whether a chunk's checksum is the one its type and data make.
-fn checksum_holds(chunk: *const Chunk) bool {
-    assert(chunk.bytes.len >= chunk_header_size + chunk_checksum_size);
-    const end = chunk.bytes.len - chunk_checksum_size;
-    const written = std.mem.readInt(u32, chunk.bytes[end..][0..chunk_checksum_size], .big);
-    return std.hash.Crc32.hash(chunk.bytes[4..end]) == written;
+    return chunk.kind == core.png.chunk_type("IDAT");
 }
 
 /// Writes each chunk's checksum as its type and data make it, as far as the chunks lie
 /// inside the file.
 fn mend_checksums(data: []u8) void {
     assert(data.len <= std.math.maxInt(u32));
-    if (data.len < signature_size) return;
-    var at: u64 = signature_size;
-    // Each turn moves past a chunk of at least its header and checksum
-    while (at + chunk_header_size <= data.len) {
-        const start: u32 = @intCast(at);
-        const length = std.mem.readInt(u32, data[start..][0..4], .big);
-        const end = at + chunk_header_size + length + chunk_checksum_size;
-        if (end > data.len) return;
-        const typed = data[start + 4 .. @intCast(end - chunk_checksum_size)];
-        const checksum = std.hash.Crc32.hash(typed);
-        std.mem.writeInt(u32, data[@intCast(end - chunk_checksum_size)..][0..4], checksum, .big);
-        at = end;
+    if (data.len < core.png.signature.len) return;
+    var chunks: core.png.Chunks = .init(data);
+    while (chunks.next()) |chunk| {
+        if (chunk.end() > data.len) return;
+        const checksum_at: u32 = @intCast(chunk.end() - @sizeOf(u32)); // Its last bytes
+        const checksum = core.png.checksum_of(chunk.bytes(data));
+        std.mem.writeInt(u32, data[checksum_at..][0..@sizeOf(u32)], checksum, .big);
+        assert(core.png.checksum_holds(chunk.bytes(data)));
     }
-    assert(at <= data.len);
 }
 
 /// The file with two of its chunks between the first and the last swapped, their
 /// checksums still their own.
 fn reordered(alloc: Allocator, random: std.Random, source: []const u8) ![]const u8 {
+    const signature_size = core.png.signature.len;
     assert(source.len >= signature_size);
     var chunks: [chunks_max]Chunk = undefined;
     const count = chunks_of(source, &chunks);
@@ -202,7 +171,7 @@ fn reordered(alloc: Allocator, random: std.Random, source: []const u8) ![]const 
     std.mem.swap(Chunk, &chunks[first], &chunks[second]);
     var file: std.ArrayList(u8) = .empty;
     try file.appendSlice(alloc, source[0..signature_size]);
-    for (chunks[0..count]) |*chunk| try file.appendSlice(alloc, chunk.bytes);
+    for (chunks[0..count]) |chunk| try file.appendSlice(alloc, chunk.bytes(source));
     assert(file.items.len <= source.len);
     return file.items;
 }
@@ -210,16 +179,21 @@ fn reordered(alloc: Allocator, random: std.Random, source: []const u8) ![]const 
 /// The picture with its data inflated and deflated again, in a random block structure,
 /// spread over IDAT chunks of random sizes, some empty.
 fn redeflated(alloc: Allocator, random: std.Random, source: []const u8) ![]const u8 {
-    assert(source.len >= signature_size);
+    assert(source.len >= core.png.signature.len);
     var chunks: [chunks_max]Chunk = undefined;
     const count = chunks_of(source, &chunks);
     assert(count <= chunks_max);
-    const raw = try inflated_data(alloc, chunks[0..count]) orelse return source;
+    const raw = try inflated_data(alloc, source, chunks[0..count]) orelse return source;
     var stream: std.ArrayList(u8) = .empty;
     try deflate.write_zlib(alloc, random, raw, &stream);
     const pieces = 1 + random.uintLessThan(u32, idat_chunks_max);
-    const signature = source[0..signature_size];
-    return with_idat(alloc, random, signature, chunks[0..count], stream.items, pieces);
+    var file: std.Io.Writer.Allocating = .init(alloc);
+    // The writer fails only when it can't grow
+    const kept = chunks[0..count];
+    with_idat(&file.writer, random, source, kept, stream.items, pieces) catch {
+        return error.OutOfMemory;
+    };
+    return file.written();
 }
 
 /// `input` with its picture data written plainly, in one IDAT chunk where its first
@@ -231,23 +205,26 @@ fn plainly(gpa: Allocator, input: []const u8) !?[]u8 {
     var chunks: [chunks_max]Chunk = undefined;
     const all = chunks_of(input, &chunks);
     const count = for (chunks[0..all], 1..) |*chunk, through| {
-        if (is_idat(chunk) and !checksum_holds(chunk)) return null;
-        if (std.mem.eql(u8, &chunk.kind, "IEND")) break through;
+        if (is_idat(chunk) and !core.png.checksum_holds(chunk.bytes(input))) return null;
+        if (chunk.kind == core.png.chunk_type("IEND")) break through;
     } else return null;
     assert(count <= all);
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const raw = try inflated_data(alloc, chunks[0..count]) orelse return null;
+    const raw = try inflated_data(alloc, input, chunks[0..count]) orelse return null;
+    // The writers fail only when they can't grow
     var stream: std.Io.Writer.Allocating = .init(alloc);
     plain_zlib(&stream.writer, raw) catch return error.OutOfMemory;
     // One IDAT chunk takes nothing at random
     var unused = std.Random.DefaultPrng.init(0);
-    const signature = input[0..signature_size];
     const kept = chunks[0..count];
-    const file = try with_idat(alloc, unused.random(), signature, kept, stream.written(), 1);
-    assert(file.len >= signature_size);
-    return try gpa.dupe(u8, file);
+    var file: std.Io.Writer.Allocating = .init(alloc);
+    with_idat(&file.writer, unused.random(), input, kept, stream.written(), 1) catch {
+        return error.OutOfMemory;
+    };
+    assert(file.written().len >= core.png.signature.len);
+    return try gpa.dupe(u8, file.written());
 }
 
 /// `raw` as a zlib stream written plainly: its header, `raw` in stored blocks, then its
@@ -258,68 +235,61 @@ fn plain_zlib(writer: *std.Io.Writer, raw: []const u8) std.Io.Writer.Error!void 
     try writer.writeInt(u32, std.hash.Adler32.hash(raw), .big);
 }
 
-/// The picture data of the chunks' IDAT, inflated: null for data that isn't a whole
-/// zlib stream as the decoder reads its header, or a file of Apple's, whose isn't one.
-fn inflated_data(alloc: Allocator, chunks: []const Chunk) !?[]u8 {
+/// The picture data of `data`'s chunks' IDAT, inflated after its zlib header as the
+/// decoder reads that, nothing checking the checksum at its end, as the decoder checks
+/// none: null for data that isn't a zlib stream the decoder would read, or a file of
+/// Apple's, whose isn't one.
+fn inflated_data(alloc: Allocator, data: []const u8, chunks: []const Chunk) !?[]u8 {
     assert(chunks.len <= chunks_max);
-    for (chunks) |*chunk| assert(chunk.bytes.len >= chunk_header_size + chunk_checksum_size);
+    for (chunks) |*chunk| assert(chunk.end() <= data.len);
     var stream: std.ArrayList(u8) = .empty;
     for (chunks) |*chunk| {
-        if (std.mem.eql(u8, &chunk.kind, "CgBI")) return null;
-        if (std.mem.eql(u8, &chunk.kind, "IEND")) break;
+        if (chunk.kind == core.png.chunk_type("CgBI")) return null;
+        if (chunk.kind == core.png.chunk_type("IEND")) break;
         if (!is_idat(chunk)) continue;
-        const data = chunk.bytes[chunk_header_size .. chunk.bytes.len - chunk_checksum_size];
-        try stream.appendSlice(alloc, data);
+        try stream.appendSlice(alloc, chunk.body(data));
     }
     if (stream.items.len < zlib_plain_header.len) return null;
-    const method = stream.items[0];
-    const flags = stream.items[1];
-    if (std.mem.readInt(u16, stream.items[0..2], .big) % zlib_check_divisor != 0) return null;
-    if (flags & zlib_flag_dictionary != 0) return null;
-    if (method & zlib_method_bits != zlib_method_deflate) return null;
     var input: std.Io.Reader = .fixed(stream.items);
+    core.png.read_zlib_header(&input) catch return null;
     const window = try alloc.alloc(u8, std.compress.flate.max_window_len);
-    var inflater: std.compress.flate.Decompress = .init(&input, .zlib, window);
+    var inflater: std.compress.flate.Decompress = .init(&input, .raw, window);
     return inflater.reader.allocRemaining(alloc, .unlimited) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => null,
     };
 }
 
-/// The file's chunks with `stream` as its picture data, in `pieces` IDAT chunks of
-/// random sizes, some empty, where its first IDAT was.
+/// `data`'s signature and its `chunks` with `stream` as its picture data, in `pieces`
+/// IDAT chunks of random sizes, some empty, where its first IDAT was.
 fn with_idat(
-    alloc: Allocator,
+    file: *std.Io.Writer,
     random: std.Random,
-    signature: []const u8,
+    data: []const u8,
     chunks: []const Chunk,
     stream: []const u8,
     pieces: u32,
-) ![]u8 {
-    assert(signature.len == signature_size);
-    var file: std.ArrayList(u8) = .empty;
-    try file.appendSlice(alloc, signature);
+) std.Io.Writer.Error!void {
+    assert(data.len >= core.png.signature.len);
+    try file.writeAll(data[0..core.png.signature.len]);
     var idat_written = false;
     for (chunks) |*chunk| {
         if (!is_idat(chunk)) {
-            try file.appendSlice(alloc, chunk.bytes);
+            try file.writeAll(chunk.bytes(data));
         } else if (!idat_written) {
-            try append_idat_chunks(alloc, random, stream, &file, pieces);
+            try write_idat_chunks(file, random, stream, pieces);
             idat_written = true;
         }
     }
-    assert(file.items.len >= signature_size);
-    return file.items;
 }
 
 /// `stream` as IDAT chunks of random sizes, some of them empty, each with its checksum.
-fn append_idat_chunks(
-    alloc: Allocator,
+fn write_idat_chunks(
+    file: *std.Io.Writer,
     random: std.Random,
     stream: []const u8,
-    file: *std.ArrayList(u8),
     pieces: u32,
-) !void {
+) std.Io.Writer.Error!void {
     assert(stream.len <= std.math.maxInt(u32));
     assert(pieces >= 1);
     var rest = stream;
@@ -328,17 +298,7 @@ fn append_idat_chunks(
             @intCast(rest.len)
         else
             random.uintLessThan(u32, @intCast(rest.len + 1));
-        var header: [chunk_header_size]u8 = undefined;
-        std.mem.writeInt(u32, header[0..4], size, .big);
-        @memcpy(header[4..8], "IDAT");
-        var crc = std.hash.Crc32.init();
-        crc.update("IDAT");
-        crc.update(rest[0..size]);
-        var checksum: [chunk_checksum_size]u8 = undefined;
-        std.mem.writeInt(u32, &checksum, crc.final(), .big);
-        try file.appendSlice(alloc, &header);
-        try file.appendSlice(alloc, rest[0..size]);
-        try file.appendSlice(alloc, &checksum);
+        try core.png_write.chunk(file, "IDAT", rest[0..size]);
         rest = rest[size..];
     }
     assert(rest.len == 0);

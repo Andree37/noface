@@ -1,6 +1,7 @@
 //! Per-book reading state, kept in small text files beside the reader.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("../base/path.zig").path_in;
 const file = @import("file.zig");
 const calls = @import("calls.zig");
 const test_paths = @import("test_paths.zig");
@@ -61,11 +62,20 @@ pub fn path_for(buf: []u8, dir: []const u8, book_path: []const u8) ![:0]u8 {
     return file_path(buf, dir, .state, key_for(book_path));
 }
 
+/// The longest name of a book's file: the longest kind's word, a dash and a key's hex
+/// digits, two to a byte.
+const file_name_bytes_max = name: {
+    var longest: u32 = 0;
+    for (std.enums.values(Kind)) |kind| longest = @max(longest, kind.name().len);
+    break :name longest + "-".len + 2 * @sizeOf(u64);
+};
+
 /// A book's file of `kind`: "<dir>/<kind>-<16 hex>", the one way every name is written.
 pub fn file_path(buf: []u8, dir: []const u8, kind: Kind, key: u64) ![:0]u8 {
     assert(dir.len > 0);
-    const named = .{ dir, kind.name(), key };
-    const path = try std.fmt.bufPrintSentinel(buf, "{s}/{s}-{x:0>16}", named, 0);
+    var name_buffer: [file_name_bytes_max]u8 = undefined;
+    const name = try std.fmt.bufPrint(&name_buffer, "{s}-{x:0>16}", .{ kind.name(), key });
+    const path = try path_in(buf, dir, name);
     assert(std.mem.startsWith(u8, path, dir));
     assert(key_of_name(std.fs.path.basename(path), kind) == key); // Read back as written
     return path;

@@ -4,6 +4,7 @@
 //! Kindle and change nothing on it, and a test can check what noface asked for.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("../../base/path.zig").path_in;
 const paths = @import("../../kindle/paths.zig");
 const process = @import("../../sys/process.zig");
 const annotation_db = @import("../../kindle/annotation_db.zig");
@@ -208,7 +209,7 @@ pub const FakeKindle = struct {
         const name = own_paths.data.library;
         var path_buffer: [file.path_bytes_max]u8 = undefined;
         // A folder too deep to name the list in is one it can't be written to
-        const path = file.path_in(&path_buffer, run_dir, name) catch return error.CantWrite;
+        const path = path_in(&path_buffer, run_dir, name) catch return error.CantWrite;
         if (!file.write_small(path, rows.items)) return error.CantWrite;
     }
 

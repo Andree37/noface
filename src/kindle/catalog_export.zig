@@ -5,6 +5,7 @@
 //! is written beside the old one and renamed over it only when it has something in it.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("../base/path.zig").path_in;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.catalog_export);
 const process = @import("../sys/process.zig");
@@ -230,9 +231,10 @@ const Newest = struct {
         assert(name.len > 0);
         if (!is_dir) return;
         if (name[0] == '.') return; // The folder itself and the one above it
+        var folder_buffer: [annotations_path_bytes_max]u8 = undefined;
+        const folder = path_in(&folder_buffer, paths.annotations_dir, name) catch return;
         var buffer: [annotations_path_bytes_max]u8 = undefined;
-        const named = .{ paths.annotations_dir, name, paths.annotations_name };
-        const path = std.fmt.bufPrintSentinel(&buffer, "{s}/{s}/{s}", named, 0) catch return;
+        const path = path_in(&buffer, folder, paths.annotations_name) catch return;
         const facts = calls.facts_at(path) orelse return; // No database in this one
         if (facts.modified_s <= n.modified_s) return;
         @memcpy(n.buffer[0 .. path.len + 1], path[0 .. path.len + 1]);

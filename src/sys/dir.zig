@@ -1,6 +1,7 @@
 //! Finding files under a folder.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("../base/path.zig").path_in;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.dir);
 const sys = @import("calls.zig");
@@ -56,7 +57,7 @@ pub fn walk(
         const name = top.folders.items[top.folder_next];
         top.folder_next += 1;
         var path_buffer: [file.path_bytes_max]u8 = undefined;
-        const path = file.path_in(&path_buffer, top.path, name) catch
+        const path = path_in(&path_buffer, top.path, name) catch
             continue; // Longer than Linux opens: it can't hold a book either
         assert(stack.items.len <= depth_max); // Each level adds to a path that fits
         const frame = Frame.open(alloc, path, suffixes, &walked, context, each) catch {
@@ -159,7 +160,7 @@ const Frame = struct {
                 if (!ends_with_one(name, l.suffixes)) return;
                 var path_buffer: [file.path_bytes_max]u8 = undefined;
                 // Longer than Linux opens
-                const path = file.path_in(&path_buffer, l.frame.path, name) catch return;
+                const path = path_in(&path_buffer, l.frame.path, name) catch return;
                 l.walked.files += 1;
                 each(l.context, path);
             }
@@ -225,7 +226,7 @@ test "a folder that can't be read is unreadable, not a walk cut short to try aga
     const root = try test_paths.folder_path(&root_buffer, "dir-closed");
     defer test_paths.remove_folder(root);
     var path_buffer: [file.path_bytes_max]u8 = undefined;
-    const closed = try file.path_in(&path_buffer, root, "closed");
+    const closed = try path_in(&path_buffer, root, "closed");
     _ = sys.mkdir(closed, 0o000); // Ignored: the walk below says
     var out: [64]u8 = undefined;
     const open_again = [_:null]?[*:0]const u8{ "/bin/chmod", "755", closed };

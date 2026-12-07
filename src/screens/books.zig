@@ -8,6 +8,7 @@
 //! into the caller's `PageBooks`, each an entry with its texts beside it.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("../base/path.zig").path_in;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.books);
 const memory = @import("../base/memory.zig");
@@ -805,7 +806,7 @@ pub fn load(sources: Sources) !Library {
     const s = try sources.budget.allocator().create(State);
     errdefer sources.budget.allocator().destroy(s);
     s.* = .{};
-    const folder = try file.path_in(&s.dir_buffer, sources.state_dir, "library");
+    const folder = try path_in(&s.dir_buffer, sources.state_dir, "library");
     _ = calls.mkdir(folder, 0o755); // Ignored: there already, or the build says it can't write
     s.dir_len = @intCast(folder.len);
     sources.shared.in_use = true;
@@ -1006,9 +1007,9 @@ fn test_folder(buffer: []u8, kindle_rows: u32, epubs: u32, cover_bytes: u32) ![:
     const root = try test_paths.folder_path(buffer, "library-test");
     var path: [file.own_path_bytes_max]u8 = undefined;
     // Ignored: the writes below say if it's missing
-    _ = calls.mkdir(try file.path_in(&path, root, "documents"), 0o755);
+    _ = calls.mkdir(try path_in(&path, root, "documents"), 0o755);
     // Ignored: the writes below say if it's missing
-    _ = calls.mkdir(try file.path_in(&path, root, "state"), 0o755);
+    _ = calls.mkdir(try path_in(&path, root, "state"), 0o755);
     var rows: std.ArrayList(u8) = .empty;
     defer rows.deinit(alloc);
     try rows.appendSlice(alloc, "\n");
@@ -1016,14 +1017,15 @@ fn test_folder(buffer: []u8, kindle_rows: u32, epubs: u32, cover_bytes: u32) ![:
         const row = "/mnt/us/documents/Kindle {d}.azw3\tKindle {d}\tAn Author\t0\t0\t0\t\t0\t0\n";
         try rows.print(alloc, row, .{ i, i });
     }
-    try test_write(try file.path_in(&path, root, "catalog"), rows.items);
+    try test_write(try path_in(&path, root, "catalog"), rows.items);
     for (0..epubs) |i| {
         var title: [32]u8 = undefined;
         const name = try std.fmt.bufPrint(&title, "Book {d}", .{i});
         const data = try test_epub(alloc, name, cover_bytes, null);
         defer alloc.free(data);
-        const format = "{s}/documents/{s}.epub";
-        const at = try std.fmt.bufPrintSentinel(&path, format, .{ root, name }, 0);
+        var file_name: [48]u8 = undefined;
+        const in_documents = try std.fmt.bufPrint(&file_name, "documents/{s}.epub", .{name});
+        const at = try path_in(&path, root, in_documents);
         try test_write(at, data);
     }
     assert(std.mem.startsWith(u8, root, "/tmp/noface-library-test-"));
@@ -1114,12 +1116,12 @@ const TestLibrary = struct {
             .budget = &t.budget,
             .scratch = &t.scratch_budget,
             .catalog = .{
-                .path = try file.path_in(&t.paths[0], root, "catalog"),
+                .path = try path_in(&t.paths[0], root, "catalog"),
                 .parse_row = test_parse_row,
                 .downloaded = test_downloaded,
             },
-            .documents = try file.path_in(&t.paths[1], root, "documents"),
-            .state_dir = try file.path_in(&t.paths[2], root, "state"),
+            .documents = try path_in(&t.paths[1], root, "documents"),
+            .state_dir = try path_in(&t.paths[2], root, "state"),
             .heartbeat = null,
         };
         assert(t.budget.live > 0); // The shared buffers, for good
@@ -1135,7 +1137,7 @@ const TestLibrary = struct {
 
     /// A path in the test library's data folder.
     fn data_path(t: *const TestLibrary, buffer: []u8, name: []const u8) ![:0]const u8 {
-        return file.path_in(buffer, t.sources.state_dir, name);
+        return path_in(buffer, t.sources.state_dir, name);
     }
 };
 
@@ -1176,14 +1178,12 @@ test "hundreds of EPUBs list in memory that doesn't grow with them, read once" {
     var name_buffer: [32]u8 = undefined;
     for (0..epubs) |i| {
         const name = try std.fmt.bufPrint(&name_buffer, "documents/Book {d}.epub", .{i});
-        const path = try file.path_in(&path_buffer, root, name);
+        const path = try path_in(&path_buffer, root, name);
         _ = std.c.chmod(path, 0); // Ignored: a book still readable is read again, and listed
     }
     const extra = try test_epub(std.testing.allocator, "Extra", 1 << 10, null);
     defer std.testing.allocator.free(extra);
-    const extra_path = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/documents/Extra.epub", .{
-        root,
-    }, 0);
+    const extra_path = try path_in(&path_buffer, root, "documents/Extra.epub");
     try test_write(extra_path, extra);
     library.reload(null);
     test_arrange(&library, .listed, .title, .all, "");
@@ -1267,7 +1267,9 @@ fn test_cover_path(
     assert(name.len > 0);
     var book_buffer: [file.own_path_bytes_max]u8 = undefined;
     var state_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const book = try std.fmt.bufPrint(&book_buffer, "{s}/documents/{s}", .{ root, name });
+    var in_documents: [file.own_path_bytes_max]u8 = undefined;
+    const book_name = try std.fmt.bufPrint(&in_documents, "documents/{s}", .{name});
+    const book = try path_in(&book_buffer, root, book_name);
     const state_path = try state.path_for(&state_buffer, t.sources.state_dir, book);
     return state.sibling(buffer, state_path, .cover);
 }
@@ -1285,11 +1287,11 @@ test "a PDF is listed by its own title or its file's name, its cover made as it'
     try t.init(root);
     defer t.deinit();
     var path: [file.own_path_bytes_max]u8 = undefined;
-    const plain = try std.fmt.bufPrintSentinel(&path, "{s}/documents/Plain.pdf", .{root}, 0);
+    const plain = try path_in(&path, root, "documents/Plain.pdf");
     try test_write(plain, @embedFile("../testdata/pages.pdf"));
     var locked_path: [file.own_path_bytes_max]u8 = undefined;
-    const locked_format = "{s}/documents/Locked -- A Writer -- Saga #2 -- Press.pdf";
-    const locked = try std.fmt.bufPrintSentinel(&locked_path, locked_format, .{root}, 0);
+    const locked_name = "documents/Locked -- A Writer -- Saga #2 -- Press.pdf";
+    const locked = try path_in(&locked_path, root, locked_name);
     try test_write(locked, @embedFile("../testdata/locked.pdf"));
     var library = try load(t.sources);
     test_arrange(&library, .listed, .title, .all, "");
@@ -1436,11 +1438,11 @@ test "a book the walk finds that can't be read whole is listed by its name, neve
     defer t.deinit();
     // A PDF damaged past reading: still a PDF by its bytes, listed by its name
     var path: [file.own_path_bytes_max]u8 = undefined;
-    const damaged = try std.fmt.bufPrintSentinel(&path, "{s}/documents/Torn.pdf", .{root}, 0);
+    const damaged = try path_in(&path, root, "documents/Torn.pdf");
     try test_write(damaged, "%PDF-1.7\n1 0 obj nothing more");
     // A file named an EPUB that's no book at all: its bytes say so, and it's left out
     var junk_path: [file.own_path_bytes_max]u8 = undefined;
-    const junk = try std.fmt.bufPrintSentinel(&junk_path, "{s}/documents/Junk.epub", .{root}, 0);
+    const junk = try path_in(&junk_path, root, "documents/Junk.epub");
     try test_write(junk, "not a book");
     // A zip without an EPUB's container: no EPUB, left out too
     const alloc = std.testing.allocator;
@@ -1467,8 +1469,9 @@ test "a book the walk finds that can't be read whole is listed by its name, neve
 /// path, in `test_book_path`.
 fn test_write_book(root: []const u8, name: []const u8, data: []const u8) ![:0]const u8 {
     assert(name.len > 0);
-    const format = "{s}/documents/{s}";
-    const path = try std.fmt.bufPrintSentinel(&test_book_path, format, .{ root, name }, 0);
+    var in_documents: [file.own_path_bytes_max]u8 = undefined;
+    const book_name = try std.fmt.bufPrint(&in_documents, "documents/{s}", .{name});
+    const path = try path_in(&test_book_path, root, book_name);
     try test_write(path, data);
     return path;
 }
@@ -1535,10 +1538,9 @@ fn test_add_epub(root: []const u8, title: []const u8) !void {
     const data = try test_epub(alloc, title, 1 << 10, null);
     defer alloc.free(data);
     var path: [file.own_path_bytes_max]u8 = undefined;
-    try test_write(try std.fmt.bufPrintSentinel(&path, "{s}/documents/{s}.epub", .{
-        root,
-        title,
-    }, 0), data);
+    var in_documents: [file.own_path_bytes_max]u8 = undefined;
+    const book_name = try std.fmt.bufPrint(&in_documents, "documents/{s}.epub", .{title});
+    try test_write(try path_in(&path, root, book_name), data);
 }
 
 test "an EPUB is added when its file was put here, for the newest first" {
@@ -1549,8 +1551,7 @@ test "an EPUB is added when its file was put here, for the newest first" {
     try t.init(root);
     defer t.deinit();
     var book_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const format = "{s}/documents/Book 0.epub";
-    const book = try std.fmt.bufPrintSentinel(&book_buffer, format, .{root}, 0);
+    const book = try path_in(&book_buffer, root, "documents/Book 0.epub");
     const facts = file.facts_of(book).?;
     try std.testing.expect(facts.modified_s > 0);
     var library = try load(t.sources);
@@ -1575,7 +1576,7 @@ test "an EPUB's cover is saved at the library's size as it's first shown, over o
     var book_buffer: [file.own_path_bytes_max]u8 = undefined;
     var state_buffer: [file.own_path_bytes_max]u8 = undefined;
     var cover_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const book = try std.fmt.bufPrint(&book_buffer, "{s}/documents/Book 0.epub", .{root});
+    const book = try path_in(&book_buffer, root, "documents/Book 0.epub");
     const state_path = try state.path_for(&state_buffer, t.sources.state_dir, book);
     const cover = try state.sibling(&cover_buffer, state_path, .cover);
     const large: Page = .{
@@ -1685,7 +1686,7 @@ test "files an older noface named by a book's file name move to its whole path's
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n" ++
         old_dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n" ++
         other ++ "\tOther\tA\t0\t0\t0\t\t0\t0\n";
-    try test_write(try file.path_in(&path, root, "catalog"), rows);
+    try test_write(try path_in(&path, root, "catalog"), rows);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1735,7 +1736,7 @@ test "0.2.0's shared files stay for a book of the same name still downloading, a
     const here = "/mnt/us/documents/A/Vol 1.azw3";
     const coming = "/mnt/us/documents/B/Vol 1.azw3";
     var catalog_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const catalog_file = try file.path_in(&catalog_buffer, root, "catalog");
+    const catalog_file = try path_in(&catalog_buffer, root, "catalog");
     const row = "{s}\tVol 1\tA\t0\t0\t0\t\t0\t{d}\n";
     var rows_buffer: [256]u8 = undefined;
     const rows = "\n" ++ row ++ row;
@@ -1778,7 +1779,7 @@ test "a folder of books that can't be listed builds the library once, not at eve
     try t.init(root);
     defer t.deinit();
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = try std.fmt.bufPrintSentinel(&folder_buffer, "{s}/documents/Shut", .{root}, 0);
+    const folder = try path_in(&folder_buffer, root, "documents/Shut");
     try std.testing.expect(!os.failed(calls.mkdir(folder, 0o755)));
     const data = try test_epub(std.testing.allocator, "Inside", 1 << 10, null);
     defer std.testing.allocator.free(data);
@@ -1812,7 +1813,7 @@ test "a catalog that couldn't be read is read again at the next load, unchanged"
     try t.init(root);
     defer t.deinit();
     var path: [file.own_path_bytes_max]u8 = undefined;
-    const catalog_file = try file.path_in(&path, root, "catalog");
+    const catalog_file = try path_in(&path, root, "catalog");
     try test_chmod("000", catalog_file); // There, but can't be read: none of its books
     var unread = try load(t.sources);
     test_arrange(&unread, .listed, .recent, .all, "");
@@ -1839,7 +1840,7 @@ test "a move of a book's files cut short goes on at the next load, from what's l
     var path: [file.own_path_bytes_max]u8 = undefined;
     const dune = "/mnt/us/documents/Dune.azw3";
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n";
-    try test_write(try file.path_in(&path, root, "catalog"), rows);
+    try test_write(try path_in(&path, root, "catalog"), rows);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1866,7 +1867,7 @@ test "a place there but unreadable leaves the book's record as it was, never sho
     var path: [file.own_path_bytes_max]u8 = undefined;
     const dune = "/mnt/us/documents/Dune.azw3";
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n";
-    try test_write(try file.path_in(&path, root, "catalog"), rows);
+    try test_write(try path_in(&path, root, "catalog"), rows);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1894,7 +1895,7 @@ test "an EPUB whose place can't be read keeps how far it was through a rebuild" 
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
-    const book = try std.fmt.bufPrint(&path, "{s}/documents/Book 0.epub", .{root});
+    const book = try path_in(&path, root, "documents/Book 0.epub");
     var state_buffer: [file.own_path_bytes_max]u8 = undefined;
     const book_state = try state.path_for(&state_buffer, t.sources.state_dir, book);
     const place: state.State = .{ .para = 3, .percent = 42, .opened = 1000 };
@@ -1910,8 +1911,7 @@ test "an EPUB whose place can't be read keeps how far it was through a rebuild" 
     // And a new EPUB, so the index is built again, its records made afresh
     const data = try test_epub(std.testing.allocator, "Book 1", 1 << 10, null);
     defer std.testing.allocator.free(data);
-    const new_book = "{s}/documents/Book 1.epub";
-    try test_write(try std.fmt.bufPrintSentinel(&path, new_book, .{root}, 0), data);
+    try test_write(try path_in(&path, root, "documents/Book 1.epub"), data);
     var library = try load(t.sources);
     defer library.deinit();
     try std.testing.expectEqual(@as(u32, 42), test_percent_of(&library, "Book 0"));
@@ -1926,7 +1926,7 @@ test "a listed book whose place can't be read keeps how far it was through a reb
     // And a book in the cloud, which has no file, so no path
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n" ++
         "\tAway\tB\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\n";
-    try test_write(try file.path_in(&path, root, "catalog"), rows);
+    try test_write(try path_in(&path, root, "catalog"), rows);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1945,8 +1945,7 @@ test "a listed book whose place can't be read keeps how far it was through a reb
     // And an EPUB new to the library, so the index is built again, its records afresh
     const data = try test_epub(std.testing.allocator, "Book 1", 1 << 10, null);
     defer std.testing.allocator.free(data);
-    const new_book = "{s}/documents/Book 1.epub";
-    try test_write(try std.fmt.bufPrintSentinel(&path, new_book, .{root}, 0), data);
+    try test_write(try path_in(&path, root, "documents/Book 1.epub"), data);
     var library = try load(t.sources);
     defer library.deinit();
     try std.testing.expectEqual(@as(u32, 42), test_percent_of(&library, "Dune"));
@@ -1957,7 +1956,7 @@ test "a cloud book hidden from its card is left out, and back for good once on t
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
-    const catalog_path = try file.path_in(&path, root, "catalog");
+    const catalog_path = try path_in(&path, root, "catalog");
     // Two in the cloud, by their keys
     const away_cloud = "\tAway\tB\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n";
     const kept_cloud = "\tKept\tC\t0\t0\t0\t\t0\t1\tKEYKEPT\tPDOC\tg\n";
@@ -2109,9 +2108,7 @@ test "an EPUB's own series is listed when its package is stored, not deflated" {
     const data = try test_epub(std.testing.allocator, "Dune", 1 << 10, "The Dune Saga");
     defer std.testing.allocator.free(data);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    try test_write(try std.fmt.bufPrintSentinel(&path_buffer, "{s}/documents/Dune.epub", .{
-        root,
-    }, 0), data);
+    try test_write(try path_in(&path_buffer, root, "documents/Dune.epub"), data);
     var library = try load(t.sources);
     defer library.deinit();
     test_arrange(&library, .listed, .title, .all, "");
@@ -2129,7 +2126,7 @@ test "a download is watched by its own file, not by reading the whole catalog ag
     try t.init(root);
     defer t.deinit();
     var book_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const book = try std.fmt.bufPrintSentinel(&book_buffer, "{s}/documents/B.kfx", .{root}, 0);
+    const book = try path_in(&book_buffer, root, "documents/B.kfx");
     var row_buffer: [400]u8 = undefined;
     const row = try std.fmt.bufPrint(&row_buffer, "{s}\tB\tx\t0\t0\t0\t\t0\t2\n", .{book});
     try test_write(t.sources.catalog.path, row);
@@ -2179,7 +2176,9 @@ test "a walked EPUB whose path shares its key with one the device lists is liste
     defer alloc.free(named);
     var path: [file.own_path_bytes_max]u8 = undefined;
     for (named, 0..) |*n, number| {
-        const at = try std.fmt.bufPrint(&path, "{s}/documents/C{d}.epub", .{ root, number });
+        var in_documents: [32]u8 = undefined;
+        const book_name = try std.fmt.bufPrint(&in_documents, "documents/C{d}.epub", .{number});
+        const at = try path_in(&path, root, book_name);
         n.* = .{ .key = builder.test_given_key(at), .number = @intCast(number) };
     }
     const by_key = struct {

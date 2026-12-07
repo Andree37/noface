@@ -3,6 +3,7 @@
 //! for them. Noface's typefaces map onto these by index (model/settings.zig `Families`).
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in_allocated = @import("base/path.zig").path_in_allocated;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.font_files);
 const platform = @import("platform.zig");
@@ -262,7 +263,7 @@ fn find_own_usable(
     const files = complete(family.files);
     for (full, files, 0..) |*full_path, name, i| {
         assert(name.len > 0);
-        full_path.* = file.path_in_allocated(alloc, own_dir, name) catch return false;
+        full_path.* = path_in_allocated(alloc, own_dir, name) catch return false;
         // A style filled in with another's file (`complete`) was tried as that one: a
         // trial takes seconds, so a family of one file is tried once, not four times
         const tried = for (files[0..i]) |earlier| {

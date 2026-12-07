@@ -4,6 +4,8 @@
 const std = @import("std");
 const layout = @import("layout");
 const assert = std.debug.assert;
+const path_in = @import("../base/path.zig").path_in;
+const path_in_allocated = @import("../base/path.zig").path_in_allocated;
 const file = @import("../sys/file.zig");
 const font_files = @import("../font_files.zig");
 
@@ -392,7 +394,7 @@ fn calls_same(recorded: []const u8, now: []const u8) bool {
 pub fn calls_write() void {
     const dir = write_snapshots orelse return;
     var path_buffer: [512]u8 = undefined;
-    const path = file.path_in(&path_buffer, dir, "calls.txt") catch return;
+    const path = path_in(&path_buffer, dir, "calls.txt") catch return;
     if (!file.write_small(path, calls_written.items)) {
         std.debug.print("calls.txt not written to {s}\n", .{dir});
     }
@@ -513,7 +515,7 @@ pub fn matches_reference_write(
     var name_buf: [256]u8 = undefined;
     const file_name = try std.fmt.bufPrint(&name_buf, "{s}.pgm", .{name});
     var path_buf: [256]u8 = undefined;
-    const path = try file.path_in(&path_buf, dir, file_name);
+    const path = try path_in(&path_buf, dir, file_name);
     var head_buf: pgm.Header = undefined;
     const head = pgm.header(&head_buf, width, height);
     const out = try alloc.alloc(u8, head.len + pixels.len);
@@ -619,7 +621,7 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
     var book_paths: [books_max][:0]const u8 = undefined;
     try play_on_folder(harness, world, dir, &book_paths);
     var library_buf: [128]u8 = undefined;
-    const library_path = try file.path_in(&library_buf, dir, "library.tsv");
+    const library_path = try path_in(&library_buf, dir, "library.tsv");
 
     os.fake_us = 1_000_000_000;
     defer os.fake_us = null;
@@ -823,8 +825,8 @@ pub const own_typefaces_max = 16;
 pub fn own_offered(alloc: std.mem.Allocator, dir: []const u8, count: u32) !font_files.Offered {
     assert(count <= own_typefaces_max);
     if (count == 0) return .{};
-    const regular = try file.path_in_allocated(alloc, dir, "own-regular.ttf");
-    const bold = try file.path_in_allocated(alloc, dir, "own-bold.ttf");
+    const regular = try path_in_allocated(alloc, dir, "own-regular.ttf");
+    const bold = try path_in_allocated(alloc, dir, "own-bold.ttf");
     if (!file.write_small(regular, go_regular)) return error.CantWrite;
     if (!file.write_small(bold, go_bold)) return error.CantWrite;
     const names = try alloc.alloc([]const u8, settings_model.builtin_families.len + count);
@@ -893,18 +895,18 @@ pub fn play_on_folder(
     assert(world.books.len <= book_paths.len);
     assert(std.mem.startsWith(u8, dir, "/tmp/"));
     for (world.books, 0..) |name, i| {
-        book_paths[i] = try file.path_in_allocated(alloc, dir, name);
+        book_paths[i] = try path_in_allocated(alloc, dir, name);
         if (world.real_book == null) try write_file(book_paths[i], try world.book.bytes(alloc));
     }
     if (world.real_book) |real| book_paths[0] = real.path;
     if (world.dictionary) {
         var dict_buf: [128]u8 = undefined;
-        const dict_path = try file.path_in(&dict_buf, dir, "dict-en");
+        const dict_path = try path_in(&dict_buf, dir, "dict-en");
         try write_dictionary(alloc, dict_path);
     }
     for (world.unreadable) |name| {
         var link_buffer: [file.path_bytes_max]u8 = undefined;
-        const link = try file.path_in(&link_buffer, dir, name);
+        const link = try path_in(&link_buffer, dir, name);
         if (os.failed(linux.symlink(link, link))) return error.CantWrite;
     }
 }
@@ -916,7 +918,7 @@ pub fn unreadable_kept(world: World, dir: []const u8) !bool {
     assert(std.fs.path.isAbsolute(dir)); // The scenario's own folder, under /tmp
     for (world.unreadable) |name| {
         var link_buffer: [file.path_bytes_max]u8 = undefined;
-        const link = try file.path_in(&link_buffer, dir, name);
+        const link = try path_in(&link_buffer, dir, name);
         if (!still_unopened(link)) return false;
     }
     return true;
@@ -1038,7 +1040,7 @@ pub fn play_on_run(a: *app.App, world: World, book_path: [:0]const u8, dir: []co
         _ = linux.close(saved_stderr);
     }
     var log_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const log_path = try file.path_in(&log_buffer, dir, app_log);
+    const log_path = try path_in(&log_buffer, dir, app_log);
     const flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true };
     const quiet = linux.open(log_path, flags, 0o644);
     if (!os.failed(quiet)) {
@@ -1081,7 +1083,7 @@ pub const Ran = struct {
 fn app_log_mapped(dir: []const u8) !?[]const u8 {
     assert(dir.len > 0);
     var log_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const log_path = try file.path_in(&log_buffer, dir, app_log);
+    const log_path = try path_in(&log_buffer, dir, app_log);
     const text = file.map(log_path) catch |err| switch (err) {
         error.EmptyFile => return null,
         else => return err,

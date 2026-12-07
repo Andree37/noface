@@ -1,6 +1,7 @@
 //! The lock screen: the book's cover while the device sleeps.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("../base/path.zig").path_in;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.lock);
 const catalog = @import("../model/catalog.zig");
@@ -243,14 +244,9 @@ fn lock_screen_draw(
 
 /// The reader's lock screen picture, in the data folder: lockscreen.jpg or .png.
 fn picture_path(a: *const app.App, buffer: []u8) ?[:0]const u8 {
-    for ([_][]const u8{ "jpg", "jpeg", "png" }) |extension| {
-        const p = std.fmt.bufPrintSentinel(
-            buffer,
-            "{s}/lockscreen.{s}",
-            .{ a.state_dir, extension },
-            0,
-        ) catch continue;
-        assert(std.mem.endsWith(u8, p, extension));
+    for ([_][]const u8{ "lockscreen.jpg", "lockscreen.jpeg", "lockscreen.png" }) |name| {
+        const p = path_in(buffer, a.state_dir, name) catch continue;
+        assert(std.mem.endsWith(u8, p, name));
         if (file.exists(p)) return p;
     }
     return null;

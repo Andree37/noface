@@ -4,6 +4,7 @@
 //! here changes in both.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("base/path.zig").path_in;
 const app = @import("app.zig");
 const aa = @import("ui/aa.zig");
 const user_data = @import("user_data.zig");
@@ -335,10 +336,10 @@ pub const DataFiles = struct {
     /// Fills in the paths for data folder `dir`. `files` must stay where it is after.
     pub fn init(files: *DataFiles, dir: []const u8) !void {
         assert(files.settings.len == 0); // Filled in once
-        files.settings = try file.path_in(&files.buffers[0], dir, paths.data.settings);
-        files.speed = try file.path_in(&files.buffers[1], dir, paths.data.speed);
-        files.journal = try file.path_in(&files.buffers[2], dir, paths.data.journal);
-        files.battery = try file.path_in(&files.buffers[3], dir, paths.data.battery);
+        files.settings = try path_in(&files.buffers[0], dir, paths.data.settings);
+        files.speed = try path_in(&files.buffers[1], dir, paths.data.speed);
+        files.journal = try path_in(&files.buffers[2], dir, paths.data.journal);
+        files.battery = try path_in(&files.buffers[3], dir, paths.data.battery);
         // Each in its own buffer, so none overwrites another
         assert(files.settings.ptr != files.battery.ptr);
     }

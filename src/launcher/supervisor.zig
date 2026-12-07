@@ -12,6 +12,7 @@
 //! (launcher/boot_guard.zig) is reset too.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("../base/path.zig").path_in;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.supervisor);
 const own_paths = @import("../sys/paths.zig");
@@ -42,9 +43,9 @@ const Paths = struct {
         assert(folders.data.len > 0);
         const b = &p.buffers;
         const names = own_paths.data;
-        p.log = try file.path_in(&b[0], folders.data, names.log);
-        p.log_old = try file.path_in(&b[1], folders.data, names.log_old);
-        p.attempts = try file.path_in(&b[2], folders.data, names.boot_attempts);
+        p.log = try path_in(&b[0], folders.data, names.log);
+        p.log_old = try path_in(&b[1], folders.data, names.log_old);
+        p.attempts = try path_in(&b[2], folders.data, names.boot_attempts);
         p.library = try std.fmt.bufPrintSentinel(&b[3], "{s}", .{folders.library}, 0);
         p.data = try std.fmt.bufPrintSentinel(&b[4], "{s}", .{folders.data}, 0);
         if (folders.documents) |d| {

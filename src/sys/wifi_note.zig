@@ -3,6 +3,7 @@
 //! Only the path is here; what it means is the Wi-Fi saver's.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("../base/path.zig").path_in;
 const file = @import("file.zig");
 const own_paths = @import("paths.zig");
 
@@ -22,7 +23,7 @@ pub const NotePath = struct {
     pub fn in(dir: []const u8) error{PathTooLong}!NotePath {
         assert(dir.len > 0);
         var note: NotePath = .{ .buffer = undefined, .len = 0 };
-        const made = file.path_in(&note.buffer, dir, own_paths.data.wifi_paused) catch
+        const made = path_in(&note.buffer, dir, own_paths.data.wifi_paused) catch
             return error.PathTooLong;
         note.len = @intCast(made.len);
         note.invariants();

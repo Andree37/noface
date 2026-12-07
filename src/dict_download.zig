@@ -3,6 +3,7 @@
 //! download cut short never leaves a broken dictionary where noface looks.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("base/path.zig").path_in;
 const process = @import("sys/process.zig");
 const file = @import("sys/file.zig");
 const linux = @import("sys/calls.zig");
@@ -98,8 +99,9 @@ pub fn start(data_dir: []const u8, base: []const u8, lang: Language) ?Download {
     assert(lang.file.len > 0);
     assert(data_dir.len > 0);
     var d = Download{ .pid = 0 };
-    const part_format = "{s}/{s}.zip.part";
-    const part = std.fmt.bufPrint(&d.part, part_format, .{ data_dir, lang.file }) catch return null;
+    var name_buffer: [part_size_max]u8 = undefined;
+    const name = std.fmt.bufPrint(&name_buffer, "{s}.zip.part", .{lang.file}) catch return null;
+    const part = path_in(&d.part, data_dir, name) catch return null;
     d.part_size = @intCast(part.len);
     var script_buf: [1024]u8 = undefined;
     const script = std.fmt.bufPrintSentinel(&script_buf, script_format, .{

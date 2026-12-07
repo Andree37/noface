@@ -3,6 +3,7 @@
 //! the first time a word is looked up. Both are kept for good once made.
 const std = @import("std");
 const assert = std.debug.assert;
+const path_in = @import("base/path.zig").path_in;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.languages);
 const hyphen = @import("layout/hyphen.zig");
@@ -71,7 +72,7 @@ pub const Languages = struct {
         if (slot.* == null) {
             var buf: [file.own_path_bytes_max]u8 = undefined;
             const name = dictionary_file(which);
-            const path = file.path_in(&buf, l.dir, name) catch return null;
+            const path = path_in(&buf, l.dir, name) catch return null;
             const data = file.map(path) catch return null;
             assert(data.len > 0); // An empty file is an error from file.map
             slot.* = dictionary.Dictionary.open(data) orelse {

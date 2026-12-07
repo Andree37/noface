@@ -43,6 +43,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const device = @import("../model/device.zig");
+const divide_up = @import("../gfx/rows.zig").divide_up;
 
 pub const Rule = enum { nonzero, even_odd };
 
@@ -889,7 +890,7 @@ pub const Raster = struct {
                 @memset(raster.cells[at + raster.left .. at + right], 0);
             }
             const count = (raster.band_end - raster.band_top) * raster.stride();
-            @memset(raster.marks[0 .. (count - 1) / chunk_cells / word_marks + 1], 0);
+            @memset(raster.marks[0..@intCast(divide_up(count, chunk_cells * word_marks))], 0);
         }
         raster.untouched_columns();
         assert(raster.left == raster.width);
@@ -1005,7 +1006,7 @@ pub const Raster = struct {
             // Every mark lies in the band's cells, the rest nothing already: the words
             // holding them cleared whole
             const count = (raster.band_end - raster.band_top) * raster.stride();
-            @memset(raster.marks[0 .. (count - 1) / chunk_cells / word_marks + 1], 0);
+            @memset(raster.marks[0..@intCast(divide_up(count, chunk_cells * word_marks))], 0);
         }
         raster.untouched_columns();
     }

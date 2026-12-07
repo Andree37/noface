@@ -17,6 +17,7 @@ const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const image = @import("../gfx/image.zig");
+const rows = @import("../gfx/rows.zig");
 const Page = @import("../gfx/page.zig").Page;
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
 const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
@@ -414,8 +415,8 @@ const Unpacking = struct {
         // A step more each turn: past the longer side, a gray alone
         for (1..@max(info.width, info.height) + 1) |step_count| {
             const step: u32 = @intCast(step_count);
-            const width = (info.width + step - 1) / step;
-            const height = (info.height + step - 1) / step;
+            const width: u32 = @intCast(rows.divide_up(info.width, step));
+            const height: u32 = @intCast(rows.divide_up(info.height, step));
             if (@as(u64, width) * height <= grays_max) {
                 return .{ .step = step, .width = width, .height = height };
             }

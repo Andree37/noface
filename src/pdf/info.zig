@@ -8,6 +8,7 @@ const assert = std.debug.assert;
 const document = @import("document.zig");
 const encodings = @import("encodings.zig");
 const utf16 = @import("utf16.zig");
+const unicode = @import("../text/unicode.zig");
 const Object = @import("object.zig").Object;
 const Document = document.Document;
 
@@ -104,10 +105,10 @@ const Utf8 = struct {
     /// character that says nothing (0, half a surrogate pair) is passed over.
     fn append(utf8: *Utf8, code_point: u21) bool {
         if (code_point == 0 or utf16.is_surrogate(code_point)) return true;
-        var encoded: [4]u8 = undefined;
-        const length = std.unicode.utf8Encode(code_point, &encoded) catch return true;
-        if (utf8.list.items.len + length > utf8.bytes_max) return false;
-        utf8.list.appendSliceAssumeCapacity(encoded[0..length]);
+        var out: [4]u8 = undefined;
+        const encoded = unicode.encode(code_point, &out).?; // Surrogates were passed over
+        if (utf8.list.items.len + encoded.len > utf8.bytes_max) return false;
+        utf8.list.appendSliceAssumeCapacity(encoded);
         assert(utf8.list.items.len <= utf8.bytes_max);
         return true;
     }

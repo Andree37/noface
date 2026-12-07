@@ -8,7 +8,6 @@ const file = @import("../sys/file.zig");
 const formats = @import("../formats.zig");
 const now_us = os.now_us;
 const app = @import("../app.zig");
-const picture = @import("../epub/picture.zig");
 const lock_ui = @import("../ui/lock.zig");
 const screen = @import("screen.zig");
 const input_mod = @import("../input/action.zig");
@@ -328,11 +327,11 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
 
 /// Whether two pictures have the same proportions, within a few percent. Unknown
 /// sizes count as the same, so nothing is turned down for want of a header.
-fn same_shape(x: []const u8, y: []const u8) bool {
-    const p = picture.size(x) orelse return true;
-    const q = picture.size(y) orelse return true;
-    const lhs = @as(u64, p.width) * q.height;
-    const rhs = @as(u64, q.width) * p.height;
+fn same_shape(first: []const u8, second: []const u8) bool {
+    const first_size = cover.header_size(first) orelse return true;
+    const second_size = cover.header_size(second) orelse return true;
+    const lhs = @as(u64, first_size.width) * second_size.height;
+    const rhs = @as(u64, second_size.width) * first_size.height;
     const difference = if (lhs > rhs) lhs - rhs else rhs - lhs;
     assert(difference <= @max(lhs, rhs));
     return difference * 100 <= @max(lhs, rhs) * shape_tolerance_percent;

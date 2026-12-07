@@ -14,11 +14,14 @@ const scaler = @import("rows.zig");
 
 pub const Error = error{ BadPng, OutOfMemory };
 
-const signature = "\x89PNG\r\n\x1a\n";
+pub const signature = "\x89PNG\r\n\x1a\n";
 /// A chunk: its length and type (`ChunkHeader`), its data, then a checksum.
 const chunk_header_size = @sizeOf(ChunkHeader);
 const chunk_checksum_size = 4;
 const header_chunk_size = @sizeOf(HeaderChunk);
+/// Where the IHDR chunk's data ends when it's the first chunk, as a PNG has it: the
+/// least of a PNG its size is read from.
+pub const header_chunk_end = signature.len + chunk_header_size + header_chunk_size;
 /// Limits stb_image had, kept so that the same files open.
 const idat_size_max = 1 << 30;
 const pixel_bytes_max = 1 << 30;
@@ -34,7 +37,7 @@ const pass_y_step = [pass_count]u8{ 8, 8, 8, 4, 4, 2, 2 };
 const ChunkHeader = extern struct { length: u32 align(1), kind: u32 align(1) };
 
 /// The IHDR chunk's data (11.2.2), the picture's size and how its pixels are kept.
-const HeaderChunk = extern struct {
+pub const HeaderChunk = extern struct {
     width: u32 align(1),
     height: u32 align(1),
     depth: u8,
@@ -48,11 +51,16 @@ const HeaderChunk = extern struct {
 /// channel. Types 0, 2, 3, 4 and 6 are the format's: a palette only with colour and
 /// without alpha, and nothing in the bits above.
 const ColourType = packed struct(u8) { palette: bool, colour: bool, alpha: bool, above: u5 };
-const gray_type: ColourType = .{ .palette = false, .colour = false, .alpha = false, .above = 0 };
+pub const gray_type: ColourType = .{
+    .palette = false,
+    .colour = false,
+    .alpha = false,
+    .above = 0,
+};
 
 /// The only compression and filter methods (10.1, 9.1), and interlacing, none or Adam7.
-const method_only = 0;
-const interlace_none = 0;
+pub const method_only = 0;
+pub const interlace_none = 0;
 const interlace_adam7 = 1;
 
 /// The zlib header's two bytes (RFC 1950, 2.2): the method in the first's low bits,
@@ -85,6 +93,17 @@ fn read_record(comptime Record: type, bytes: []const u8) Record {
     var record = std.mem.bytesToValue(Record, bytes[0..@sizeOf(Record)]);
     if (comptime builtin.cpu.arch.endian() == .little) std.mem.byteSwapAllFields(Record, &record);
     return record;
+}
+
+/// `record` as a file keeps it, big-endian: `read_record`'s inverse, for a PNG written.
+pub fn record_bytes(comptime Record: type, record: Record) [@sizeOf(Record)]u8 {
+    var file_order = record;
+    if (comptime builtin.cpu.arch.endian() == .little) {
+        std.mem.byteSwapAllFields(Record, &file_order);
+    }
+    const bytes = std.mem.toBytes(file_order);
+    assert(std.meta.eql(read_record(Record, &bytes), record)); // Read back as it was
+    return bytes;
 }
 
 /// What the IHDR chunk says the picture is.

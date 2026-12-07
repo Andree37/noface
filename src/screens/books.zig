@@ -35,7 +35,7 @@ const search_sheet = @import("../ui/search_sheet.zig");
 const Page = @import("../gfx/page.zig").Page;
 const png_write = @import("../gfx/png_write.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
-const epub_picture = @import("../epub/picture.zig");
+const image = @import("../gfx/image.zig");
 const formats = @import("../formats.zig");
 const app = @import("../app.zig");
 const setup = @import("../setup.zig");
@@ -1641,7 +1641,7 @@ test "an EPUB's cover is saved at the library's size as it's first shown, over o
     try std.testing.expect(!test_make_cover(&library, 0)); // None left
     try std.testing.expectEqualStrings(cover, listed.cover_picture().?); // Read again
     // Made again from the book's own, as large as fits the hero's cover, in its shape
-    const saved = epub_picture.size(try file.read_whole(alloc, cover)).?;
+    const saved = image.header_size(try file.read_whole(alloc, cover)).?;
     // The test picture is a cover's usual 3 by 4, narrower than the hero's box
     try std.testing.expectEqual(style.cover.hero_height, saved.height);
     try std.testing.expectEqual(style.cover.hero_height * 3 / 4, saved.width);

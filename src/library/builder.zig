@@ -21,7 +21,7 @@ const os = @import("../sys/os.zig");
 const state = @import("../sys/state.zig");
 const dir = @import("../sys/dir.zig");
 const epub = @import("../epub/epub.zig");
-const epub_picture = @import("../epub/picture.zig");
+const picture_header = @import("../gfx/picture_header.zig");
 const pdf_info = @import("../pdf/info.zig");
 const pdf_cover = @import("../render/cover.zig");
 const book_model = @import("../model/book.zig");
@@ -872,7 +872,7 @@ fn cover_saved(path: [:0]const u8, size: CoverSize) bool {
     assert(size.height > 0);
     const data = file.map(path) catch return false;
     defer file.unmap(data);
-    const saved = epub_picture.size(data) orelse return false;
+    const saved = picture_header.size(data) orelse return false;
     const within = saved.width <= size.width and saved.height <= size.height;
     return within and (saved.width == size.width or saved.height == size.height);
 }

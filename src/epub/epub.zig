@@ -1098,6 +1098,49 @@ test "a small EPUB reads into paragraphs, styles, links and contents" {
     try std.testing.expect(b.paragraphs[1].position.? > b.paragraphs[0].position.?);
 }
 
+test "a chapter with many deflated pictures opens in the chapter scratch" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    // Pictures larger than the whole scratch, kept deflated: each one's head, inflated
+    // for its size, takes what its header needs, not a share of the picture
+    var test_scratch: TestScratch = undefined;
+    try test_scratch.init();
+    defer test_scratch.deinit();
+    const picture_size: u32 = @intCast(2 * test_scratch.region.bytes.len);
+    const jpeg = try gpa.alloc(u8, picture_size);
+    defer gpa.free(jpeg);
+    @memset(jpeg, 0);
+    @memcpy(jpeg[0..picture.test_jpeg.len], &picture.test_jpeg);
+    const deflated = try picture.test_stored_blocks(gpa, jpeg);
+    defer gpa.free(deflated);
+    const pictures_count = 64;
+    var files: [pictures_count]zip.Entry = undefined;
+    var names: [pictures_count][16]u8 = undefined;
+    var markup: std.ArrayList(u8) = .empty;
+    defer markup.deinit(gpa);
+    try markup.appendSlice(gpa, "<html><body>");
+    for (&files, &names, 0..) |*entry, *name, index| {
+        const named = try std.fmt.bufPrint(name, "p{d}.jpg", .{index});
+        entry.* = .{ .name = named, .method = .deflate, .data = deflated, .size = picture_size };
+        try markup.print(gpa, "<p><img src=\"{s}\"/></p>", .{named});
+    }
+    try markup.appendSlice(gpa, "</body></html>");
+    const budget = &test_scratch.budget;
+    var b = Builder{ .alloc = arena.allocator(), .scratch = budget, .files = &files };
+    try b.chapter("c.xhtml", markup.items);
+    try b.flush();
+    const paragraphs = try b.made.join(b.alloc);
+    try std.testing.expectEqual(@as(usize, pictures_count), paragraphs.len);
+    for (paragraphs) |p| {
+        const image = p.image.?;
+        try std.testing.expectEqual(@as(u32, 80), image.width);
+        try std.testing.expectEqual(@as(?u32, picture_size), image.inflate_to);
+    }
+    // At most a picture's path and the least a size is read from, at once
+    try std.testing.expect(test_scratch.region.end_peak < 1024);
+}
+
 test "a heading's text after a picture and a line break stays a heading" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

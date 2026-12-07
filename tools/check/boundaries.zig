@@ -30,15 +30,17 @@
 //!           model.
 //!   panels  Each panel driver: how a refresh is sent to it. Reached, like a family's
 //!           folder, only through platform.zig. Imports panels, epd, sys and model.
-//!   epub    The open EPUB format, read into our model. Imports epub, model and gfx,
-//!           whose picture readers give a book's pictures their sizes, so a picture is
-//!           laid out exactly when it can be drawn.
+//!   epub    The open EPUB format, read into our model. Imports epub and model, and
+//!           of gfx only gfx/picture_header.zig (`lent`), whose picture readers give a
+//!           book's pictures their sizes, so a picture is laid out exactly when it can
+//!           be drawn.
 //!   pdf     PDF documents: their objects, streams and pages, read into our model.
 //!           Imports pdf and model.
 //!   render  A PDF page drawn into pixels: its paths, text and pictures. Imports
 //!           render, pdf, gfx and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
-//!           read back in memory of a fixed size. Imports library, sys, model, epub and pdf.
+//!           read back in memory of a fixed size. Imports library, sys, model, epub, pdf
+//!           and render, and of gfx only gfx/picture_header.zig (`lent`).
 //!   testing What only the tests use: each family's fake device, in testing/<family>/,
 //!           and the world they start in. Imports testing, sys and model. No folder
 //!           above may import it.
@@ -57,7 +59,10 @@
 //!           uucode, noface's one dependency, so the whole of Unicode is reached
 //!           through it.
 //! Every folder may import base and text. A folder with no rule here fails the check,
-//! so a new one is given its place before anything in it is let through.
+//! so a new one is given its place before anything in it is let through. A file lent
+//! to a folder without its own (`lent`) is that folder's to import alone, and it and
+//! everything it reaches stay in its own folder and base and text: lent, it lends
+//! nothing of the system.
 //!
 //! A device family's own folder (src/kindle/) is reached file by file instead, and only
 //! by the files tools/check/family_reach.zig lists, exactly: the selectors. Only
@@ -104,7 +109,7 @@ const fixed_rules = [_]Rule{
     .{ .folder = "launcher", .allowed = &.{ "launcher", "sys", "model" } },
     .{ .folder = "epd", .allowed = &.{ "epd", "sys", "model" } },
     .{ .folder = "panels", .allowed = &.{ "panels", "epd", "sys", "model" } },
-    .{ .folder = "epub", .allowed = &.{ "epub", "model", "gfx" } },
+    .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
     .{ .folder = "pdf", .allowed = &.{ "pdf", "model" } },
     .{ .folder = "render", .allowed = &.{ "render", "pdf", "gfx", "model" } },
     .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub", "pdf", "render" } },
@@ -114,6 +119,21 @@ const fixed_rules = [_]Rule{
     .{ .folder = "testdata", .allowed = &.{"testdata"} },
     .{ .folder = "", .allowed = &app_parts },
 };
+
+/// A file of one folder another folder may import, though not the rest of its folder.
+const Lent = struct {
+    file: []const u8,
+    to: []const []const u8,
+};
+
+/// The files lent, each to the folders that read through it alone: a picture's size
+/// from its header, for laying out a book's pictures and checking a saved cover's.
+const lent = [_]Lent{
+    .{ .file = "gfx/picture_header.zig", .to = &.{ "epub", "library" } },
+};
+
+/// The most files a lent file reaches, itself among them: far more than one does.
+const lent_reach_max = 64;
 
 /// What the scenarios use besides the App's parts: the screens, and what's only for tests.
 const scenario_parts = .{ "scenarios", "screens", "testing", "testdata" };
@@ -252,7 +272,7 @@ fn check_reach(
         const everyones = for (shared) |folder| {
             if (std.mem.eql(u8, folder, to)) break true;
         } else false;
-        const ok = everyones or for (rule.allowed) |allowed| {
+        const ok = everyones or is_lent(resolved, from) or for (rule.allowed) |allowed| {
             if (std.mem.eql(u8, allowed, to)) break true;
         } else false;
         if (!ok) {
@@ -264,6 +284,60 @@ fn check_reach(
     }
     // Each problem is a line of its own.
     assert(out.items.len - out_size_before >= found);
+    return found;
+}
+
+/// Whether `file` is lent to `folder`.
+fn is_lent(file: []const u8, folder: []const u8) bool {
+    assert(std.mem.endsWith(u8, file, ".zig"));
+    for (lent) |l| {
+        if (std.mem.eql(u8, l.file, file) and is_one_of(l.to, folder)) return true;
+    }
+    return false;
+}
+
+/// Problems with lent file `l`, as lines in `out`: each file it reaches, by its imports
+/// and theirs, outside its own folder and the shared ones. Returns how many.
+fn check_lent(
+    io: std.Io,
+    dir: std.Io.Dir,
+    l: Lent,
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+) !u32 {
+    const home = folder_of(l.file);
+    assert(home.len > 0);
+    for (l.to) |folder| assert(!std.mem.eql(u8, folder, home)); // Lent to others
+    var reached: std.ArrayList([]const u8) = .empty;
+    try reached.append(allocator, l.file);
+    var found: u32 = 0;
+    var next: u32 = 0;
+    // Each file read once: the walk ends when every reached file is read
+    while (next < reached.items.len) : (next += 1) {
+        if (reached.items.len > lent_reach_max) return error.LentReachesTooMuch;
+        const file = reached.items[next];
+        const source = try dir.readFileAlloc(io, file, allocator, .limited(4 << 20));
+        var at: u32 = 0;
+        while (std.mem.indexOfPos(u8, source, at, import_prefix)) |start| {
+            const name_start = start + import_prefix.len;
+            const end = std.mem.indexOfScalarPos(u8, source, name_start, '"') orelse break;
+            at = @intCast(end);
+            const target = source[name_start..end];
+            if (!std.mem.endsWith(u8, target, ".zig")) continue; // The standard library
+            var buffer: [resolved_size_max]u8 = undefined;
+            const resolved = resolve(&buffer, file, target) orelse continue;
+            if (is_one_of(reached.items, resolved)) continue;
+            const to = folder_of(resolved);
+            if (!std.mem.eql(u8, to, home) and !is_one_of(&shared, to)) {
+                found += 1;
+                const format = "{s}: lent, reaches {s} through {s} ({s} lends only {s}/)\n";
+                try out.print(allocator, format, .{ l.file, resolved, file, l.file, home });
+                continue;
+            }
+            try reached.append(allocator, try allocator.dupe(u8, resolved));
+        }
+    }
+    assert(next == reached.items.len);
     return found;
 }
 
@@ -532,6 +606,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     problems += try stale(reaching.items, &out, allocator);
+    for (lent) |l| problems += try check_lent(io, dir, l, &out, allocator);
     if (problems + unlisted > 0) {
         std.debug.print("{s}{d} imports cross a boundary, {d} files of tests left out\n", .{
             out.items,

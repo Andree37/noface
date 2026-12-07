@@ -10,9 +10,8 @@ const rows = @import("rows.zig");
 
 pub const Error = error{OutOfMemory};
 
-const signature = "\x89PNG\r\n\x1a\n";
+/// Each row's filter type (9.2): none, the row as it is.
 const filter_none = 0;
-const color_gray = 0;
 const bit_depth = 8;
 /// The compressor's output needs more than its 8-byte header of room before it starts.
 const output_room_min = 64;
@@ -29,17 +28,23 @@ pub fn gray(alloc: std.mem.Allocator, page: Page) Error![]u8 {
         error.WriteFailed, error.OutOfMemory => return error.OutOfMemory,
     };
     const bytes = try out.toOwnedSlice();
-    assert(std.mem.startsWith(u8, bytes, signature));
+    assert(std.mem.startsWith(u8, bytes, png.signature));
     return bytes;
 }
 
 fn write_png(alloc: std.mem.Allocator, writer: *std.Io.Writer, page: Page) !void {
     assert(page.holds_rows());
-    try writer.writeAll(signature);
-    var header: [13]u8 = undefined;
-    std.mem.writeInt(u32, header[0..4], page.width, .big);
-    std.mem.writeInt(u32, header[4..8], page.height, .big);
-    header[8..13].* = .{ bit_depth, color_gray, 0, 0, 0 };
+    try writer.writeAll(png.signature);
+    // The decoder's own IHDR, as it reads it: 8-bit gray, its only methods, no interlace
+    const header = png.record_bytes(png.HeaderChunk, .{
+        .width = page.width,
+        .height = page.height,
+        .depth = bit_depth,
+        .colour = png.gray_type,
+        .compression = png.method_only,
+        .filter = png.method_only,
+        .interlace = png.interlace_none,
+    });
     try chunk(writer, "IHDR", &header);
     const rows_deflated = try deflated(alloc, page);
     defer alloc.free(rows_deflated);

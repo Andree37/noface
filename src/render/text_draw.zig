@@ -10,7 +10,6 @@ const pdf_document = @import("../pdf/document.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_font = @import("../pdf/text_font.zig");
 const text_state = @import("../pdf/text_state.zig");
-const truetype = @import("../gfx/truetype.zig");
 const Vertex = @import("../gfx/outline.zig").Vertex;
 const glyphs = @import("glyphs.zig");
 const painter_mod = @import("painter.zig");
@@ -100,8 +99,9 @@ pub const Fonts = struct {
     map: std.AutoHashMapUnmanaged(u32, *Font),
     /// Where the fonts start in `kept`, past their table.
     fonts_from: u32,
-    /// The face drawn for fonts with no program noface draws.
-    stand_in: ?truetype.Info,
+    /// Whether fonts with no program noface draws are drawn in a stand-in face
+    /// (stand_in.zig), or not at all.
+    stand_in: bool,
     /// The letters drawn in the fonts kept, by the fonts' addresses: let go of with
     /// them.
     letters: letters_mod.Letters,
@@ -116,7 +116,7 @@ pub const Fonts = struct {
     /// Fonts kept in `kept_bytes` taken from `alloc`, which lasts as long as they're used.
     /// Their letters in `letters_mod.letters_bytes` more. Handed out from the start as
     /// fonts are kept, so only what's used becomes memory (`memory.untouched_in`).
-    pub fn init(alloc: std.mem.Allocator, stand_in: ?truetype.Info) error{OutOfMemory}!Fonts {
+    pub fn init(alloc: std.mem.Allocator, stand_in: bool) error{OutOfMemory}!Fonts {
         const kept_memory = try memory.untouched_in(alloc, u8, kept_bytes);
         return init_in(kept_memory, try .init(alloc), stand_in);
     }
@@ -126,7 +126,7 @@ pub const Fonts = struct {
     pub fn init_in(
         kept_memory: []u8,
         letters: letters_mod.Letters,
-        stand_in: ?truetype.Info,
+        stand_in: bool,
     ) error{OutOfMemory}!Fonts {
         assert(kept_memory.len <= kept_bytes);
         var fonts: Fonts = .{

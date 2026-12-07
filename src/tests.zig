@@ -40,6 +40,7 @@ test {
     _ = @import("pdf/xref.zig");
     _ = @import("render/color.zig");
     _ = @import("render/glyphs.zig");
+    _ = @import("render/stand_in.zig");
     _ = @import("render/page.zig");
     _ = @import("render/painter.zig");
     _ = @import("render/path.zig");

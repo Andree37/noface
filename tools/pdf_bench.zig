@@ -322,7 +322,7 @@ fn time_pages(
     // The screen's buffer, as the display's slot is: not the page budget's
     const screen = try arena.allocator().alloc(u8, area.width * area.height);
     const t0 = core.os.now_us();
-    var view = try View.open(arena.allocator(), doc, null, ink, null, area, &budget);
+    var view = try View.open(arena.allocator(), doc, true, ink, null, area, &budget);
     results.book_from_text = view.book != null;
     if (view.book == null) view.find_book(&budget);
     results.book = view.book.?;

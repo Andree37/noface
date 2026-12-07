@@ -14,7 +14,6 @@ const pdf_document = @import("../pdf/document.zig");
 const pdf_text = @import("../pdf/text.zig");
 const page_ink = @import("../model/page_ink.zig");
 const memory = @import("../base/memory.zig");
-const truetype = @import("../gfx/truetype.zig");
 const Page = @import("../gfx/page.zig").Page;
 const render = @import("page.zig");
 const fit = @import("fit.zig");
@@ -103,7 +102,7 @@ pub const View = struct {
     pub fn open(
         alloc: std.mem.Allocator,
         doc: Document,
-        stand_in: ?truetype.Info,
+        stand_in: bool,
         ink: []const ?page_ink.Shape,
         saved: ?[]const ?crop.Measured,
         area: Area,

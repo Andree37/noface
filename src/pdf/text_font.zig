@@ -62,6 +62,10 @@ pub const Glyph = struct {
 pub const Font = struct {
     kind: Kind,
     to_unicode: Map = .empty,
+    /// The font names an identity CMap (`/Identity-H` or `-V`) for its `ToUnicode`,
+    /// where a stream belongs: its codes, two bytes each, are read as the UTF-16
+    /// characters they spell, as writers giving that name mean.
+    identity_text: bool = false,
 
     /// A simple font, its codes one byte each, or a composite one, its codes as its CMap
     /// splits them (9.6, 9.7).
@@ -97,6 +101,8 @@ pub const Font = struct {
             },
         } else .{ .simple = try read_simple(doc, dict) } };
         assert(font.to_unicode.count() == 0);
+        const named = try doc.deref(dict.get("ToUnicode") orelse .null);
+        font.identity_text = font.kind == .composite and identity_named(named);
         const data = try optional_stream(doc, work, dict.get("ToUnicode")) orelse return font;
         try read_cmap(work, data, &font.to_unicode);
         assert(font.to_unicode.count() <= map_codes_max);
@@ -128,17 +134,27 @@ pub const Font = struct {
         return .{ .font = font, .string = string };
     }
 
+    /// The characters code `code` stands for by the font's `ToUnicode` map, or as the
+    /// UTF-16 character it is under an identity one; null for none.
+    pub fn mapped(font: *const Font, code: u32) ?Chars {
+        if (font.to_unicode.get(code)) |chars| return chars;
+        if (!font.identity_text) return null;
+        assert(font.kind == .composite); // Only a composite font's codes are UTF-16's
+        if (code > 0xffff or code == 0 or utf16.is_surrogate(@intCast(code))) return null;
+        return Chars.one(@intCast(code));
+    }
+
     /// Code `code`, `len` bytes long, as a glyph: its characters by the `ToUnicode` map,
     /// else a simple font's encoding (a composite font's codes say nothing without one).
     fn glyph(font: *const Font, code: u32, len: u8) Glyph {
         assert(len >= 1);
         assert(len <= cmap_mod.code_bytes_max);
-        const mapped = font.to_unicode.get(code);
+        const text = font.mapped(code);
         return switch (font.kind) {
             .simple => |simple| .{
                 .code = code,
                 .cid = code,
-                .chars = mapped orelse
+                .chars = text orelse
                     if (simple.chars[code] != 0) Chars.one(simple.chars[code]) else .{},
                 .width = simple.widths[code],
                 .space = code == ' ',
@@ -148,7 +164,7 @@ pub const Font = struct {
                 break :composite .{
                     .code = code,
                     .cid = cid,
-                    .chars = mapped orelse .{},
+                    .chars = text orelse .{},
                     .width = composite.widths.of(cid),
                     // Word spacing widens a one-byte 32 alone, in any font (9.3.3)
                     .space = len == 1 and code == ' ',
@@ -192,6 +208,13 @@ fn encoding_cmap(
     const cmap = try cmap_mod.read(work, data);
     assert(cmap.spaces_count > 0); // The identity's when it names none
     return cmap;
+}
+
+/// Whether `given` names an identity CMap (9.7.5.2): `Identity-H` or `Identity-V`.
+fn identity_named(given: Object) bool {
+    const name = given.as_name() orelse return false;
+    assert(name.len <= lexer.file_size_max);
+    return std.mem.eql(u8, name, "Identity-H") or std.mem.eql(u8, name, "Identity-V");
 }
 
 /// The stream `given` refers to, a font's optional map, unpacked into `work`; null for
@@ -364,8 +387,7 @@ const code_point_max = 0x10ffff;
 
 /// The standard font a base font name is, its subset tag (`ABCDEF+`) left off.
 fn standard(base_font: []const u8) ?*const standard_widths.Font {
-    const plus = std.mem.indexOfScalar(u8, base_font, '+');
-    const name = if (plus) |index| base_font[index + 1 ..] else base_font;
+    const name = without_subset_tag(base_font);
     assert(name.len <= base_font.len);
     for (&standard_widths.fonts) |*font| {
         assert(font.name.len > 0);
@@ -401,22 +423,32 @@ fn missing_width(doc: *Document, dict: Dict) error{OutOfMemory}!?f32 {
 
 /// A simple font's encoding as its dictionary gives it (9.6.6.1): the base encoding it
 /// names, if any, and the glyph names its `/Differences` put over that. With no base
-/// named, a font program's own encoding is its base, and Standard is for one without.
+/// named, a font program's own encoding is its base: the standard Symbol font's its
+/// own (annex D.5), and Standard as the characters of any other's.
 /// The names are the document's, lasting while it's open.
 pub const Encoding = struct {
     base: ?Base = null,
     differences: [simple_codes]?[]const u8 = @splat(null),
+    /// The characters of the font's own encoding, which no base named stands for.
+    own: Own = .standard,
 
     /// The base encodings a font may name (annex D) whose characters are known.
     /// MacExpertEncoding names an expert set's glyphs, which no table here gives: read
     /// as none named, as an unknown name is.
     pub const Base = enum { standard, win_ansi, mac_roman };
 
+    /// A font's own encoding, as far as it's known without its program: the standard
+    /// Symbol font's (9.6.2.2), else taken for Standard.
+    pub const Own = enum { standard, symbol };
+
     /// The encoding of simple font `dict`: its `/Encoding` name, or its dictionary's
-    /// `/BaseEncoding` and `/Differences`.
+    /// `/BaseEncoding` and `/Differences`; and its own, by its `/BaseFont`.
     pub fn of(doc: *Document, dict: Dict) error{OutOfMemory}!Encoding {
         assert(doc.pages.len > 0 or doc.table.entries.len > 0); // An open document's
         var encoding: Encoding = .{};
+        const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
+        const font_name = without_subset_tag(base_font.as_name() orelse "");
+        if (std.mem.eql(u8, font_name, "Symbol")) encoding.own = .symbol;
         const given = try doc.deref(dict.get("Encoding") orelse return encoding);
         const base_name: ?[]const u8 = switch (given) {
             .name => |name| name,
@@ -445,9 +477,13 @@ pub const Encoding = struct {
         return encoding;
     }
 
-    /// The characters of the base encoding named, Standard's when none is.
+    /// The characters of the base encoding named, the font's own when none is.
     pub fn base_chars(encoding: *const Encoding) [simple_codes]u21 {
-        const table = switch (encoding.base orelse .standard) {
+        const named = encoding.base orelse return switch (encoding.own) {
+            .standard => encodings.standard,
+            .symbol => encodings.symbol,
+        };
+        const table = switch (named) {
             .standard => encodings.standard,
             .win_ansi => encodings.win_ansi,
             .mac_roman => encodings.mac_roman,
@@ -464,12 +500,20 @@ pub const Encoding = struct {
         for (&table, encoding.differences) |*char, name| {
             if (name) |given| char.* = from_glyph_name(given);
         }
-        // Every base keeps ASCII's: only a difference names another glyph there
+        // Every encoding has the space: only a difference names another glyph there
         assert(table[' '] == ' ' or encoding.differences[' '] != null);
-        assert(table['A'] == 'A' or encoding.differences['A'] != null);
+        // As do the encodings of Latin letters
+        assert(encoding.own == .symbol or table['A'] == 'A' or encoding.differences['A'] != null);
         return table;
     }
 };
+
+/// A font name with its subset tag (`ABCDEF+`, 9.6.4) left off.
+pub fn without_subset_tag(name: []const u8) []const u8 {
+    const plus = std.mem.indexOfScalar(u8, name, '+') orelse return name;
+    assert(plus < name.len);
+    return name[plus + 1 ..];
+}
 
 fn base_named(name: []const u8) ?Encoding.Base {
     if (std.mem.eql(u8, name, "StandardEncoding")) return .standard;
@@ -730,6 +774,28 @@ test "a font naming no base encoding, or one with no known table, leaves its own
     try std.testing.expectEqual(@as(u21, 'c'), chars['c']); // Standard's, under none
     const expert = try Encoding.of(&doc, (try doc.dict_of(fonts.get("F2"))).?);
     try std.testing.expect(expert.base == null);
+}
+
+test "the standard Symbol font's codes are its own encoding's Greek and signs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Symbol >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol /Encoding /WinAnsiEncoding >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
+    const font = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F1"))).?);
+    var glyphs = font.glyphs("aq");
+    try std.testing.expectEqual(@as(u21, 0x3B1), glyphs.next().?.chars.slice()[0]); // Alpha
+    try std.testing.expectEqual(@as(u21, 0x3B8), glyphs.next().?.chars.slice()[0]); // Theta
+    // A base encoding named is the font's, whatever its own
+    const named = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F2"))).?);
+    try std.testing.expectEqual(@as(u21, 'a'), named.kind.simple.chars['a']);
 }
 
 test "a composite font's codes are split by its own CMap, each width by its CID" {

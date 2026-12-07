@@ -13,11 +13,11 @@
 //! it is. The file is read with read(), never mapped: one renamed over on the user drive
 //! while mapped faults the program on its next read of the mapping.
 //!
-//! Pages are measured in the fonts the PDF embeds, and in the reader's book face for
-//! those noface can't draw (render/glyphs.zig). Most PDFs never need it, so the face
-//! isn't in the key: the file says whether a page measured in it may have been, and
-//! which face that was (`face_print`). One measured in another face than today's reads
-//! as nothing saved, and its pages are measured again in today's.
+//! Pages are measured in the fonts the PDF embeds, and in noface's stand-in faces for
+//! those it can't draw (render/stand_in.zig). Most PDFs never need them, so they
+//! aren't in the key: the file says whether a page measured in them may have been,
+//! and which faces those were (`stand_in_print`). One measured in other faces than
+//! today's (a later noface's) reads as nothing saved, and is measured again.
 //!
 //! A page whose measure ran out of memory is saved as not measured: running out
 //! depends on what else its memory held then (fonts read in it once the kept ones
@@ -40,6 +40,7 @@ const pdf_format = @import("../../pdf/format.zig");
 const pdf_document = @import("../../pdf/document.zig");
 const render = @import("../../render/page.zig");
 const truetype = @import("../../gfx/truetype.zig");
+const stand_in_faces = @import("../../render/stand_in.zig");
 const formats = @import("../../formats.zig");
 const saved_file = @import("../../base/saved_file.zig");
 
@@ -96,9 +97,13 @@ const saved_file = @import("../../base/saved_file.zig");
 /// (each operator its last operands), a damaged Flate stream's last bytes kept, a
 /// page's resources put over its ancestors' kind by kind, TIFF predictors at every
 /// depth, an inline picture after a CR LF, and a wrong table's missing objects found
-/// (pdf/, render/picture.zig): so a book's pages, their text and their ink measures
-/// can differ; every PDF read and measured once again. The test PDFs' print moves with
-/// the header alone, as they have none of these.
+/// (pdf/, render/picture.zig); a PDF font's codes found by its encoding's glyph names
+/// (bare CFF and TrueType fonts, render/glyphs.zig), a CFF font's em by its matrix and
+/// its accented glyphs drawn, a composite font naming an identity `ToUnicode` read as
+/// UTF-16 text (pdf/text_font.zig), and fonts a PDF leaves out drawn in noface's own
+/// stand-in faces (render/stand_in.zig), not the reader's book face: so a book's pages,
+/// their text and their ink measures can differ; every PDF read and measured once
+/// again. The test PDFs' print moves with the header alone, as they have none of these.
 const version: u32 = 13;
 
 /// A saved file's kind and version, keyed by `key`.
@@ -108,10 +113,10 @@ const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version 
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
 const made_by_print: u64 = 0xf73477393c8bed27;
 
-/// Where a book's saved file is, the key it's saved under, the stand-in face its pages
-/// are measured in today (`face_print`), how many of its pages the file on the drive
-/// holds measured (null while there's none for this key), and whether any of those may
-/// have been measured in that face.
+/// Where a book's saved file is, the key it's saved under, the stand-in faces its
+/// pages are measured in today (`stand_in_print`), how many of its pages the file on
+/// the drive holds measured (null while there's none for this key), and whether any of
+/// those may have been measured in those faces.
 pub const Store = struct {
     path: [:0]const u8,
     key: u64,
@@ -130,14 +135,13 @@ pub const Saved = struct {
 };
 
 /// The store for the book printed `print` (formats.zig `print`), kept as
-/// `state_path`'s, its path in `alloc`, its pages measured in `stand_in` for fonts
-/// noface can't draw: null for one opened with a password, never saved.
+/// `state_path`'s, its path in `alloc`, its pages measured in the stand-in faces for
+/// fonts noface can't draw: null for one opened with a password, never saved.
 pub fn store_at(
     alloc: std.mem.Allocator,
     state_path: []const u8,
     print: u64,
     screen: Screen,
-    stand_in: truetype.Info,
     password: []const u8,
 ) !?Store {
     assert(state_path.len > 0);
@@ -148,8 +152,20 @@ pub fn store_at(
     return .{
         .path = try alloc.dupeSentinel(u8, path, 0),
         .key = key(print, screen),
-        .face = face_print(stand_in),
+        .face = stand_in_print(),
     };
+}
+
+/// Which stand-in faces pages are measured in (render/stand_in.zig), as one number:
+/// each face's print (`face_print`) in turn, so a face changed in a later noface
+/// changes it, and pages measured in the old one are measured again.
+pub fn stand_in_print() u64 {
+    var print: u64 = 0;
+    for (stand_in_faces.faces) |family| {
+        for (family) |face| print = digest.of_numbers(print, &.{face_print(face)});
+    }
+    assert(stand_in_faces.faces.len > 0);
+    return print;
 }
 
 /// Which face `face` is, as one number: its file's size, where the face starts in it,
@@ -471,7 +487,7 @@ fn read_as_reader(alloc: std.mem.Allocator, data: []const u8) !Saved {
     const book = try pdf_format.parse(alloc, &region, data);
     var doc = try pdf_document.Document.open(alloc, data, "");
     var shape_raster = try render.Raster.init(alloc, print_measure.width, print_measure.height);
-    var fonts = try render.Fonts.init(alloc, null);
+    var fonts = try render.Fonts.init(alloc, false);
     const measured = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     for (measured, 0..) |*page, i| {
         const width = print_measure.width;
@@ -654,14 +670,20 @@ test "a book opened with a password is never saved" {
     const data = test_pdfs[0];
     const state_path = "/d/state-0bee89b07a248e27";
     const alloc = std.testing.allocator;
-    const face = truetype.init(test_fonts[0]).?;
     const print = formats.print(data, .pdf);
-    const locked = try store_at(alloc, state_path, print, print_measure, face, "pw");
+    const locked = try store_at(alloc, state_path, print, print_measure, "pw");
     try std.testing.expect(locked == null);
-    const store = (try store_at(alloc, state_path, print, print_measure, face, "")).?;
+    const store = (try store_at(alloc, state_path, print, print_measure, "")).?;
     defer alloc.free(store.path);
     try std.testing.expectEqualStrings("/d/fixed-0bee89b07a248e27", store.path);
-    try std.testing.expectEqual(face_print(face), store.face);
+    try std.testing.expectEqual(stand_in_print(), store.face);
+}
+
+test "the stand-in faces have a print of their own, the same each time" {
+    const regular = face_print(truetype.init(test_fonts[0]).?);
+    try std.testing.expect(stand_in_print() != regular);
+    try std.testing.expect(stand_in_print() != 0);
+    try std.testing.expectEqual(stand_in_print(), stand_in_print());
 }
 
 /// Two faces a PDF's pages may be measured in, for fonts noface can't draw.

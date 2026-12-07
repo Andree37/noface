@@ -504,7 +504,7 @@ fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u
     const scale: f32 = @as(f32, @floatFromInt(size)) / 40;
     const to_device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(size) };
     var shape_raster = try Raster.init(alloc, size, size);
-    var fonts = try Fonts.init(alloc, null);
+    var fonts = try Fonts.init(alloc, false);
     try draw(&doc, alloc, 0, target, to_device, &fonts, &shape_raster, null);
     assert(pixels.len == @as(u64, size) * size);
     return pixels;
@@ -626,7 +626,7 @@ fn text_page(
     return test_files.pdf(alloc, bodies.items);
 }
 
-fn drawn(alloc: std.mem.Allocator, pdf: []const u8, stand_in: ?truetype.Info) ![]u8 {
+fn drawn(alloc: std.mem.Allocator, pdf: []const u8, stand_in: bool) ![]u8 {
     var fonts = try Fonts.init(alloc, stand_in);
     return drawn_with(alloc, pdf, &fonts);
 }
@@ -653,23 +653,22 @@ test "text is drawn from its embedded TrueType font, or the stand-in face, invis
         "/FontDescriptor 6 0 R >>";
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
     const with_font = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
-    const embedded_ink = ink(try drawn(alloc, with_font, null));
+    const embedded_ink = ink(try drawn(alloc, with_font, false));
     try std.testing.expect(embedded_ink > 100); // Two big letters' worth
     const plain_font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " ++
         "/Encoding /WinAnsiEncoding >>";
     const without = try text_page(alloc, 0, plain_font, &.{});
-    var no_face = try Fonts.init(alloc, null);
+    var no_face = try Fonts.init(alloc, false);
     try std.testing.expectEqual(@as(u32, 0), ink(try drawn_with(alloc, without, &no_face)));
     try std.testing.expect(!no_face.stand_in_drawn); // None given, none drawn
-    const face = truetype.init(ttf).?;
-    var own = try Fonts.init(alloc, face);
+    var own = try Fonts.init(alloc, true);
     try std.testing.expect(ink(try drawn_with(alloc, with_font, &own)) > 100);
     try std.testing.expect(!own.stand_in_drawn); // Its own program drawn
-    var standing = try Fonts.init(alloc, face);
+    var standing = try Fonts.init(alloc, true);
     try std.testing.expect(ink(try drawn_with(alloc, without, &standing)) > 100);
     try std.testing.expect(standing.stand_in_drawn);
     const invisible = try text_page(alloc, 3, embedded_font, &.{ descriptor, program });
-    try std.testing.expectEqual(@as(u32, 0), ink(try drawn(alloc, invisible, null)));
+    try std.testing.expectEqual(@as(u32, 0), ink(try drawn(alloc, invisible, false)));
 }
 
 test "fonts are kept from page to page, and let go of whole when their memory fills" {
@@ -684,7 +683,7 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
     const pdf = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
     // Drawn twice with room to keep the font: the second time from what was kept
-    var roomy = try Fonts.init(alloc, null);
+    var roomy = try Fonts.init(alloc, false);
     const first = try drawn_with(alloc, pdf, &roomy);
     const kept = roomy.used();
     try std.testing.expect(kept > roomy.fonts_from + ttf.len); // The program, copied
@@ -692,7 +691,7 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     try std.testing.expectEqual(kept, roomy.used()); // Nothing read again
     // Room for the table alone: each page reads the font in its own memory, the same
     const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64)); // And alignment
-    var cramped = try Fonts.init_in(table_only, try .init(alloc), null);
+    var cramped = try Fonts.init_in(table_only, try .init(alloc), false);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
     try std.testing.expect(cramped.full);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
@@ -724,9 +723,9 @@ test "a font that can't be kept is read once a page however often the page sets 
         });
         var doc = try Document.open(alloc, pdf, "");
         // Room for the fonts' table alone: each font this page's
-        const roomy = try Fonts.init(alloc, null);
+        const roomy = try Fonts.init(alloc, false);
         const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64));
-        var fonts = try Fonts.init_in(table_only, try .init(alloc), null);
+        var fonts = try Fonts.init_in(table_only, try .init(alloc), false);
         const pixels = try alloc.alloc(u8, 100 * 60);
         const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
         var shape_raster = try Raster.init(alloc, target.width, target.height);
@@ -752,7 +751,7 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
         "/FontDescriptor 6 0 R >>";
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
     const pdf = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
-    const want = try drawn(alloc, pdf, null);
+    const want = try drawn(alloc, pdf, false);
     var doc = try Document.open(alloc, pdf, "");
     const pixels = try alloc.alloc(u8, 100 * 60);
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
@@ -761,7 +760,7 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
     // The page's memory runs out at each of its requests in turn, its font kept and
     // its letters drawn anew each time: once, a letter was kept before it was traced,
     // and when tracing ran out it stayed kept blank, missing from every page after
-    var fonts = try Fonts.init(alloc, null);
+    var fonts = try Fonts.init(alloc, false);
     try draw(&doc, alloc, 0, target, device, &fonts, &shape_raster, null);
     var failures: u32 = 0;
     for (0..1 << 12) |fail_index| {
@@ -802,8 +801,6 @@ test "the characters collected as a page is drawn are the page's text's, to the 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
-    const face = truetype.init(ttf).?;
     // Drawn small and large, turned and moved, as a device may place a page: what's
     // collected is in the page's own units whatever the device
     const devices = [_]Matrix{
@@ -841,7 +838,7 @@ test "the characters collected as a page is drawn are the page's text's, to the 
         const plain = try alloc.alloc(u8, pixels.len);
         const plain_target: Page = .{ .buf = plain, .width = 300, .height = 400, .stride = 300 };
         var shape_raster = try Raster.init(alloc, target.width, raster_rows);
-        var fonts = try Fonts.init(alloc, face);
+        var fonts = try Fonts.init(alloc, true);
         for (doc.pages, 0..) |page, i| {
             const want = try pdf_text.chars(&doc, alloc, page);
             counted += want.len;
@@ -951,7 +948,7 @@ const CaseTools = struct {
         comptime assert(case_width <= raster_rows * raster_rows); // A raster holds a row
         comptime assert(case_height > 0);
         return .{
-            .fonts = try Fonts.init(alloc, null),
+            .fonts = try Fonts.init(alloc, false),
             .shape_raster = try Raster.init(alloc, case_width, raster_rows),
             .budget = .{ .left = page_work_max },
         };
@@ -1410,7 +1407,7 @@ fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet)
     const target: Page = .{ .buf = pixels, .width = width, .height = height, .stride = width };
     const memory = try alloc.alloc(u8, page_work.page_work_bytes);
     var fixed = std.heap.FixedBufferAllocator.init(memory);
-    var fonts = try Fonts.init(alloc, null);
+    var fonts = try Fonts.init(alloc, false);
     var shape_raster = try Raster.init(alloc, width, raster_rows);
     var budget: raster.Budget = .{ .left = page_work_max };
     const lent: Lent = .{ .fonts = &fonts, .shape_raster = &shape_raster, .budget = &budget };

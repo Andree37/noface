@@ -179,12 +179,11 @@ pub fn child(
     } else |err| {
         report.parse_error = @errorName(err);
     }
-    const stand_in = try stand_in_face(ctx);
     var pages = try memory.Region.reserve("pages", .bump, core.setup.region_bytes.pages);
     var budget: memory.Budget = .{ .name = "pdf page", .region = &pages, .limit = pages.bytes.len };
     try stage(ctx, out, "book", 0);
     const area = pdf.place.device_area();
-    var view = try View.open(alloc, doc, stand_in, ink, null, area, &budget);
+    var view = try View.open(alloc, doc, true, ink, null, area, &budget);
     if (view.book == null) view.find_book(&budget);
     try draw_pages(ctx, &view, &budget, out, &report);
     const paths: Paths = .{ .file = file, .out = out, .program = program };
@@ -213,15 +212,6 @@ fn refused(ctx: *const common.Context, paths: Paths, err: anyerror) !void {
 
 fn said(ctx: *const common.Context, comptime format: []const u8, args: anytype) ![]const u8 {
     return std.fmt.allocPrint(ctx.gpa, format, args);
-}
-
-/// The face text in fonts a PDF doesn't carry is drawn in, as the reader's book face.
-fn stand_in_face(ctx: *const common.Context) !@FieldType(core.font.Font, "info") {
-    assert(ctx.font.len > 0);
-    const ttf = try std.Io.Dir.cwd().readFileAlloc(ctx.io, ctx.font, ctx.gpa, .limited(16 << 20));
-    const face = try core.font.Font.init(ttf, core.settings.sizes[0], 1);
-    assert(face.scale > 0);
-    return face.info;
 }
 
 /// Writes where the child is (`stage`, and the page), for the parent to read when it

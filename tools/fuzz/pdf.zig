@@ -196,7 +196,7 @@ fn open_view(f: *Format, alloc: std.mem.Allocator, input: []const u8) !pdf.view.
     assert(f.scratch.empty());
     const area = pdf.place.device_area();
     const ink = opened_book.book.page_ink;
-    return pdf.view.View.open(alloc, opened_book.doc, null, ink, null, area, &f.pages_budget);
+    return pdf.view.View.open(alloc, opened_book.doc, true, ink, null, area, &f.pages_budget);
 }
 
 /// Page `index`'s text read, then shown on the device's screen as the reader shows it,

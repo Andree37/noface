@@ -183,7 +183,8 @@ pub fn child(
     var pages = try memory.Region.reserve("pages", .bump, core.setup.region_bytes.pages);
     var budget: memory.Budget = .{ .name = "pdf page", .region = &pages, .limit = pages.bytes.len };
     try stage(ctx, out, "book", 0);
-    var view = try View.open(alloc, doc, stand_in, ink, null, device_area(), &budget);
+    const area = pdf.place.device_area();
+    var view = try View.open(alloc, doc, stand_in, ink, null, area, &budget);
     if (view.book == null) view.find_book(&budget);
     try draw_pages(ctx, &view, &budget, out, &report);
     const paths: Paths = .{ .file = file, .out = out, .program = program };
@@ -232,16 +233,6 @@ fn stage(ctx: *const common.Context, out: []const u8, name: []const u8, page: u3
     const text = try std.fmt.bufPrint(&buffer, "{s} {d}", .{ name, page });
     const path = try std.fmt.allocPrint(ctx.gpa, "{s}/stage", .{out});
     try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = text });
-}
-
-/// The reader's area for a page on the device the build is laid out for
-/// (render/view.zig `Area`).
-fn device_area() pdf.view.Area {
-    const screen = core.device.screen(core.device.target);
-    const area = pdf.place.area(screen.width_px, screen.height_px);
-    assert(area.width == screen.width_px);
-    assert(area.height < screen.height_px);
-    return area;
 }
 
 /// Each page shown as the reader shows it, its words found, each in `budget`.

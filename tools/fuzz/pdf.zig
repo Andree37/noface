@@ -194,8 +194,7 @@ fn open_view(f: *Format, alloc: std.mem.Allocator, input: []const u8) !pdf.view.
     assert(f.book.empty());
     const opened_book = try pdf.format.parse_open(alloc, &f.scratch, input, "");
     assert(f.scratch.empty());
-    const screen = core.device.screen(core.device.target);
-    const area = pdf.place.area(screen.width_px, screen.height_px);
+    const area = pdf.place.device_area();
     const ink = opened_book.book.page_ink;
     return pdf.view.View.open(alloc, opened_book.doc, null, ink, null, area, &f.pages_budget);
 }

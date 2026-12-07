@@ -5,6 +5,7 @@
 //! benchmark, the conformance tool and the PDF fuzzer show pages in the one area.
 const std = @import("std");
 const assert = std.debug.assert;
+const device = @import("../../model/device.zig");
 const settings_model = @import("../../model/settings.zig");
 const style = @import("../../ui/style.zig");
 const view = @import("../../render/view.zig");
@@ -22,4 +23,15 @@ pub fn area(width: u32, height: u32) view.Area {
         .side = side,
         .top = style.reading.top,
     };
+}
+
+/// The area a page is shown in on the screen of the device the build is laid out for:
+/// the tools' (the benchmark, the conformance tool, the fuzzer), which draw with no
+/// display to ask.
+pub fn device_area() view.Area {
+    const screen = device.screen(device.target);
+    const shown = area(screen.width_px, screen.height_px);
+    assert(shown.width == screen.width_px);
+    assert(shown.height < screen.height_px);
+    return shown;
 }

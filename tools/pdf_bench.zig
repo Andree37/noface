@@ -91,15 +91,6 @@ const Stat = struct {
 const Area = pdf.view.Area;
 const View = pdf.view.View;
 
-/// The reader's area for a page on the device the build is laid out for.
-fn device_area() Area {
-    const screen = core.device.screen(core.device.target);
-    const area = pdf.place.area(screen.width_px, screen.height_px);
-    assert(area.width == screen.width_px);
-    assert(area.height < screen.height_px);
-    return area;
-}
-
 /// Everything timed, and the pages the slowest were.
 const Results = struct {
     pages: u32 = 0,
@@ -321,7 +312,7 @@ fn time_pages(
         _ = try pdf.text.page_text(budget.allocator(), chars);
         results.text.add(core.os.now_us() - t0, @intCast(i));
     }
-    const area = device_area();
+    const area = pdf.place.device_area();
     // The screen's buffer, as the display's slot is: not the page budget's
     const screen = try arena.allocator().alloc(u8, area.width * area.height);
     const t0 = core.os.now_us();
@@ -409,20 +400,16 @@ fn place_column(
     results.column.scale[index] = @abs(device.a);
 }
 
-/// The median of `values` of pages of parity `parity` (or all, for null), NaN left out,
-/// sorted in `buffer`; NaN for none.
+/// The median of `values` of pages of parity `parity` (or all, for null), NaN left out
+/// as the crop leaves out a page unmeasured (`crop.measured_of`), gathered and sorted in
+/// `buffer`; NaN for none.
 fn median_of(values: []const f32, parity: ?u32, buffer: []f32) f32 {
     assert(buffer.len >= values.len);
-    if (parity) |p| assert(p < 2);
-    var n: u32 = 0;
-    for (values, 0..) |v, i| {
-        if (std.math.isNan(v)) continue;
-        if (parity) |p| if (i % 2 != p) continue;
-        buffer[n] = v;
-        n += 1;
-    }
-    if (n == 0) return std.math.nan(f32);
-    return pdf.crop.median(buffer[0..n]);
+    const copied = buffer[0..values.len];
+    @memcpy(copied, values);
+    const measured = pdf.crop.measured_of(copied, parity);
+    if (measured.len == 0) return std.math.nan(f32);
+    return pdf.crop.median(measured);
 }
 
 /// The text column on screen: bare beside it on each side's pages, the pages where it
@@ -541,7 +528,7 @@ fn print_once(w: *std.Io.Writer, name: []const u8, us: u64) !void {
 fn print_results(w: *std.Io.Writer, results: *const Results, path: []const u8) !void {
     assert(path.len > 0);
     assert(results.pages > 0);
-    const area = device_area();
+    const area = pdf.place.device_area();
     const small = area.measured();
     try w.print("pdf_bench {s}\n", .{path});
     try w.print("{d} pages, {d} KB, area {d}x{d}, measured at {d}x{d}\n\n", .{

@@ -203,14 +203,34 @@ fn gather(
     parity: ?u32,
 ) []f32 {
     assert(values.len == shapes.len);
+    const none = std.math.nan(f32);
+    for (values, shapes) |*page_value, shape| {
+        const page_shape = shape orelse {
+            page_value.* = none;
+            continue;
+        };
+        page_value.* = value(book, page_shape, what) orelse none;
+    }
+    return measured_of(values, parity);
+}
+
+/// The pages' `values` that were measured, not NaN, of those at indexes of parity
+/// `parity` when it's given, moved to its start in their order: those, the rest of
+/// `values` left as it may be.
+pub fn measured_of(values: []f32, parity: ?u32) []f32 {
+    if (parity) |parity_given| assert(parity_given < 2);
     var count: u32 = 0;
-    for (shapes, 0..) |shape, i| {
-        const page_shape = shape orelse continue;
+    for (0..values.len) |i| {
+        const page_value = values[i];
+        if (std.math.isNan(page_value)) continue;
         if (parity) |parity_given| if (i % 2 != parity_given) continue;
-        values[count] = value(book, page_shape, what) orelse continue;
+        // Never past the page read: each kept takes the place of one before or its own
+        assert(count <= i);
+        values[count] = page_value;
         count += 1;
     }
     assert(count <= values.len);
+    for (values[0..count]) |kept| assert(!std.math.isNan(kept));
     return values[0..count];
 }
 

@@ -235,61 +235,219 @@ pub fn read_end(path: [*:0]const u8, buf: []u8) []const u8 {
     return read[first + 1 ..];
 }
 
-/// Writes beside the real file and renames, so a crash or a power cut can't lose the old
-/// contents. Whether the new contents are the file's now, whole on the drive.
+/// Writes a file from start to end through `buffer`, the caller's. A write that fails
+/// is remembered, and `finish` reports it, so the caller checks once, at the end.
+pub const Writer = struct {
+    fd: ?i32, // Null once closed, by `finish` or `close_unfinished`
+    buffer: []u8,
+    used: u32 = 0,
+    size: u64 = 0, // Bytes written so far, those still in the buffer included
+    broken: bool = false,
+
+    /// The file at `path`, kept as it is, to write on at its end.
+    pub fn append(path: [*:0]const u8, buffer: []u8) error{CantWrite}!Writer {
+        assert(path[0] != 0);
+        assert(buffer.len > 0);
+        const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0);
+        if (failed(rc)) return error.CantWrite;
+        const fd: i32 = @intCast(rc);
+        const facts = linux.facts(fd) orelse {
+            _ = linux.close(fd); // Ignored: nothing was written
+            return error.CantWrite;
+        };
+        return .{ .fd = fd, .buffer = buffer, .size = facts.size };
+    }
+
+    pub fn write(w: *Writer, bytes: []const u8) void {
+        assert(w.fd != null); // Never after `finish`
+        assert(w.used <= w.buffer.len);
+        if (bytes.len > w.buffer.len - w.used) w.flush();
+        if (bytes.len > w.buffer.len) {
+            // Larger than the buffer: straight through, after what was buffered
+            if (!write_all(w.fd.?, bytes)) w.broken = true;
+        } else {
+            @memcpy(w.buffer[w.used..][0..bytes.len], bytes);
+            w.used += @intCast(bytes.len);
+        }
+        w.size += bytes.len;
+        assert(w.used <= w.buffer.len);
+    }
+
+    pub fn write_int(w: *Writer, comptime T: type, value: T) void {
+        comptime assert(@typeInfo(T) == .int);
+        var bytes: [@sizeOf(T)]u8 = undefined;
+        std.mem.writeInt(T, &bytes, value, .little);
+        const size_before = w.size;
+        w.write(&bytes);
+        assert(w.size == size_before + @sizeOf(T));
+    }
+
+    fn flush(w: *Writer) void {
+        assert(w.used <= w.buffer.len);
+        if (w.used > 0 and !write_all(w.fd.?, w.buffer[0..w.used])) w.broken = true;
+        w.used = 0;
+    }
+
+    /// Writes what's left, onto the drive, and closes the file, whether or not that
+    /// fails: its size, or an error if any write failed, leaving it partial.
+    pub fn finish(w: *Writer) error{CantWrite}!u64 {
+        const fd = w.fd.?; // Finished once
+        assert(w.used <= w.buffer.len);
+        w.flush();
+        // On the drive before anything renames it over an old file: renamed first, a
+        // power cut could leave the name over contents never written, and the old gone
+        if (!w.broken and failed(linux.fsync(fd))) w.broken = true;
+        // A file that can't be closed may be short
+        if (failed(linux.close(fd))) w.broken = true;
+        w.fd = null;
+        if (w.broken) return error.CantWrite;
+        assert(w.used == 0);
+        return w.size;
+    }
+
+    /// Closes a file given up on before `finish`.
+    fn close_unfinished(w: *Writer) void {
+        assert(w.used <= w.buffer.len);
+        _ = linux.close(w.fd.?); // Ignored: the file is removed, whole or not
+        w.fd = null;
+    }
+};
+
+/// A file written whole beside the one it replaces ("<path>.tmp"), onto the drive, and
+/// renamed over it only then, so neither a crash nor a power cut can lose the old one,
+/// and a reader holding the old one keeps reading the old one. Written through
+/// `writer`; `finish` puts it on the drive and `replace` puts it in place: two steps, so
+/// a caller writing several has all of them whole before any is in place. Given up on
+/// at any step (`abandon`, which may be deferred over the whole of it), nothing is left
+/// beside the old file. Made in place (`create`), as it holds its own paths.
+pub const Beside = struct {
+    writer: Writer,
+    step: Step,
+    target_buffer: [path_bytes_max]u8,
+    target_len: u32,
+    beside_buffer: [path_bytes_max + suffix.len]u8,
+    beside_len: u32,
+
+    const suffix = ".tmp";
+    const Step = enum { writing, finished, placed, abandoned };
+
+    pub const Error = error{ PathTooLong, CantWrite, CantReplace };
+
+    /// A new, empty file beside `path`, written through `buffer`.
+    pub fn create(b: *Beside, path: [*:0]const u8, buffer: []u8) Error!void {
+        assert(path[0] != 0);
+        assert(buffer.len > 0);
+        const name = std.mem.sliceTo(path, 0);
+        const target_path = std.fmt.bufPrintSentinel(&b.target_buffer, "{s}", .{name}, 0) catch
+            return error.PathTooLong;
+        const format = "{s}" ++ suffix;
+        const beside_path = std.fmt.bufPrintSentinel(&b.beside_buffer, format, .{name}, 0) catch
+            return error.PathTooLong;
+        assert(std.mem.endsWith(u8, beside_path, suffix)); // Beside the real file, never it
+        const flags: linux.O = .{
+            .ACCMODE = .WRONLY,
+            .CREAT = true,
+            .TRUNC = true,
+            .CLOEXEC = true,
+        };
+        const rc = linux.open(beside_path, flags, 0o644);
+        if (failed(rc)) return error.CantWrite;
+        b.writer = .{ .fd = @intCast(rc), .buffer = buffer };
+        b.step = .writing;
+        b.target_len = @intCast(target_path.len);
+        b.beside_len = @intCast(beside_path.len);
+    }
+
+    /// The file it replaces.
+    fn target(b: *const Beside) [:0]const u8 {
+        return b.target_buffer[0..b.target_len :0];
+    }
+
+    fn beside(b: *const Beside) [:0]const u8 {
+        return b.beside_buffer[0..b.beside_len :0];
+    }
+
+    /// What was written, onto the drive and closed: its size. On an error it's removed,
+    /// and the old file stays.
+    pub fn finish(b: *Beside) Error!u64 {
+        assert(b.step == .writing);
+        const size = b.writer.finish() catch |err| {
+            b.step = .finished; // Closed, by `Writer.finish`
+            b.abandon();
+            return err;
+        };
+        b.step = .finished;
+        assert(b.writer.fd == null);
+        return size;
+    }
+
+    /// Puts the finished file in place of the old one, in one step. On an error it's
+    /// removed, and the old file stays.
+    pub fn replace(b: *Beside) Error!void {
+        assert(b.step == .finished);
+        if (failed(linux.rename(b.beside(), b.target()))) {
+            b.abandon();
+            return error.CantReplace;
+        }
+        b.step = .placed;
+    }
+
+    /// Gives it up unless it's in place: closed if open, and removed.
+    pub fn abandon(b: *Beside) void {
+        switch (b.step) {
+            .writing => b.writer.close_unfinished(),
+            .finished => {},
+            .placed, .abandoned => return,
+        }
+        // Ignored: one left over is only space, written over next time
+        _ = linux.unlink(b.beside());
+        b.step = .abandoned;
+        assert(b.writer.fd == null);
+    }
+};
+
+/// Writes `data` as the file's whole text, as `write_parts`.
 pub fn write_small(path: [*:0]const u8, data: []const u8) bool {
     assert(path[0] != 0);
     assert(data.len <= std.math.maxInt(u32));
     return write_parts(path, &.{data});
 }
 
-/// Writes `parts`, one after another, beside the real file and renames, as
-/// `write_small`. The old file stays as it was unless the new one is whole on the drive.
-/// Whether it is: false leaves the old one, and says nothing was saved.
+/// A buffer gathering a small file's small parts; a larger one is written straight
+/// through (`Writer.write`).
+const parts_buffer_bytes = 4096;
+
+/// Writes `parts`, one after another, as the file's whole text, written `Beside` it.
+/// Never an empty file in place of the old one. Whether the new text is the file's now,
+/// whole on the drive: false leaves the old one, and the log says why nothing was saved.
 pub fn write_parts(path: [*:0]const u8, parts: []const []const u8) bool {
     assert(path[0] != 0);
     assert(parts.len > 0);
-    var tmp: [path_bytes_max + ".tmp".len]u8 = undefined;
     const name = std.mem.sliceTo(path, 0);
-    const tmp_path = std.fmt.bufPrintSentinel(&tmp, "{s}.tmp", .{name}, 0) catch {
-        log.info("not saved, its path is too long: {s}", .{name});
-        return false;
-    };
-    assert(std.mem.endsWith(u8, tmp_path, ".tmp")); // Beside the real file, never it
-    const rc = linux.open(
-        tmp_path,
-        .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true },
-        0o644,
-    );
-    if (failed(rc)) {
-        log.info("not saved, its new copy couldn't be made: {s}", .{name});
+    var total: u64 = 0;
+    for (parts) |part| total += part.len;
+    if (total == 0) {
+        log.info("not saved, it was empty: {s}", .{name});
         return false;
     }
-    const fd: i32 = @intCast(rc);
-    var total: u64 = 0;
-    const whole = for (parts) |part| {
-        if (!write_all(fd, part)) break false;
-        total += part.len;
-    } else true;
-    // On the drive before the rename: renamed first, a power cut could leave the new
-    // name over contents never written, and the old contents gone
-    const synced = whole and !failed(linux.fsync(fd));
-    // A failed close may mean a short file: the rename below needs it whole
-    const closed = !failed(linux.close(fd));
-    // Each way it can fail said, so a save lost leaves a line in the log. Never an
-    // empty file in place of the old one
-    const why: []const u8 = why: {
-        if (!whole) break :why "the drive didn't take all of it";
-        if (!synced) break :why "the drive didn't take it";
-        if (!closed) break :why "its new copy didn't close";
-        if (total == 0) break :why "it was empty";
-        if (failed(linux.rename(tmp_path, path))) break :why "its new copy couldn't take its place";
-        return true;
+    var buffer: [parts_buffer_bytes]u8 = undefined;
+    var out: Beside = undefined;
+    out.create(path, &buffer) catch |err| {
+        log.info("not saved ({s}): {s}", .{ @errorName(err), name });
+        return false;
     };
-    log.info("not saved, {s}: {s}", .{ why, name });
-    // Not renamed: the old file stays, whole, and the partial new one goes
-    _ = linux.unlink(tmp_path); // Ignored: one left over is only space, written over next time
-    return false;
+    defer out.abandon();
+    for (parts) |part| out.writer.write(part);
+    const size = out.finish() catch |err| {
+        log.info("not saved ({s}): {s}", .{ @errorName(err), name });
+        return false;
+    };
+    assert(size == total);
+    out.replace() catch |err| {
+        log.info("not saved ({s}): {s}", .{ @errorName(err), name });
+        return false;
+    };
+    return true;
 }
 
 /// Writes all of `data` to `fd`, however many writes it takes. False when one fails.
@@ -312,49 +470,48 @@ const copy_chunk_bytes = 1 << 16;
 
 comptime {
     assert(copy_bytes_max % copy_chunk_bytes == 0);
+    assert(parts_buffer_bytes < copy_chunk_bytes); // A whole chunk goes straight through
 }
 
-/// Copies the file at `source` to `target`, replacing it: written beside it, onto the
-/// drive, and renamed over, as `write_parts`, so a crash or a power cut leaves either
-/// the old target or the whole copy, never part of one. False when it wasn't copied.
+/// Copies the file at `source` to `target`, replacing it, written `Beside` it, so a crash
+/// or a power cut leaves either the old target or the whole copy, never part of one.
+/// False when it wasn't copied.
 pub fn copy_file(source: [*:0]const u8, target: [*:0]const u8) bool {
     assert(source[0] == '/');
     assert(target[0] == '/');
-    var tmp: [path_bytes_max + ".tmp".len]u8 = undefined;
-    const name = std.mem.sliceTo(target, 0);
-    const tmp_path = std.fmt.bufPrintSentinel(&tmp, "{s}.tmp", .{name}, 0) catch {
-        return false; // Too long a path to have a file beside it
-    };
-    assert(std.mem.endsWith(u8, tmp_path, ".tmp")); // Beside the target, never it
     const in_rc = linux.open(source, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failed(in_rc)) return false;
     const in: i32 = @intCast(in_rc);
     defer _ = linux.close(in); // Ignored: only read, nothing is lost if closing fails
-    const out_flags: linux.O = .{
-        .ACCMODE = .WRONLY,
-        .CREAT = true,
-        .TRUNC = true,
-        .CLOEXEC = true,
-    };
-    const out_rc = linux.open(tmp_path, out_flags, 0o644);
-    if (failed(out_rc)) return false;
-    const out: i32 = @intCast(out_rc);
+    var buffer: [parts_buffer_bytes]u8 = undefined;
+    var out: Beside = undefined;
+    out.create(target, &buffer) catch return false;
+    defer out.abandon();
     var chunk: [copy_chunk_bytes]u8 = undefined;
-    var copied: u64 = 0;
     const whole = for (0..copy_bytes_max / copy_chunk_bytes) |_| {
         const got = linux.read(in, &chunk, chunk.len);
         if (failed(got)) break false;
         if (got == 0) break true;
-        if (!write_all(out, chunk[0..got])) break false;
-        copied += got;
+        out.writer.write(chunk[0..got]);
     } else false; // Larger than any file copied
-    // On the drive before the rename, as `write_parts`
-    const synced = whole and !failed(linux.fsync(out));
-    const closed = !failed(linux.close(out)); // A copy that can't be closed may be short
-    assert(copied <= copy_bytes_max);
-    if (synced and closed and !failed(linux.rename(tmp_path, target))) return true;
-    _ = linux.unlink(tmp_path); // Ignored: one left over is only space, written over next time
-    return false;
+    if (!whole) return false;
+    const size = out.finish() catch return false;
+    assert(size <= copy_bytes_max);
+    out.replace() catch return false;
+    return true;
+}
+
+/// Puts what another program wrote to the file at `path` onto the drive, before it's
+/// renamed over another: renamed first, a power cut could leave the name over contents
+/// never written, and the old gone. Whether it's on the drive.
+pub fn sync(path: [*:0]const u8) bool {
+    assert(path[0] == '/');
+    const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (failed(rc)) return false;
+    const fd: i32 = @intCast(rc);
+    const synced = !failed(linux.fsync(fd));
+    _ = linux.close(fd); // Ignored: only read here; what was written is on the drive
+    return synced;
 }
 
 /// Whether there's a file at a path: there, not there, or not known (it couldn't be

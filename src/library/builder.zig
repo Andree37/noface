@@ -185,8 +185,8 @@ const Build = struct {
     buffers: *const Buffers,
     scratch: *memory.Budget,
     places: Places,
-    records: files.Writer,
-    text: files.Writer,
+    records: file.Beside,
+    text: file.Beside,
     last: ?LastBuild, // What the last build kept of each book
     /// The paths the device's list gave that its walk would find too, sorted once the
     /// list is read: its books, never listed twice.
@@ -215,13 +215,13 @@ const Build = struct {
             return;
         }
         const len = index.write_blob(b.buffers.blob, e);
-        if (b.text.size + len > index.text_file_bytes_max) {
+        if (b.text.writer.size + len > index.text_file_bytes_max) {
             b.past_text_max += 1;
             return;
         }
-        const r = index.record_of(e, b.text.size, len);
-        b.text.write(b.buffers.blob[0..len]);
-        b.records.write(std.mem.asBytes(&r));
+        const r = index.record_of(e, b.text.writer.size, len);
+        b.text.writer.write(b.buffers.blob[0..len]);
+        b.records.writer.write(std.mem.asBytes(&r));
         b.count += 1;
         if (e.is_local()) b.local += 1;
         if (e.availability == .downloading) b.downloading += 1;
@@ -270,29 +270,27 @@ pub fn build(
     // or on the way out if the build fails first: null once closed
     var last_open = last;
     defer if (last_open) |ix| ix.close();
-    b.records = try create_data(places.dir, "records.new", generation, buffers.records);
-    errdefer abandon_data(places.dir, "records.new", &b.records);
-    b.text = try create_data(places.dir, "text.new", generation, buffers.text);
-    errdefer abandon_data(places.dir, "text.new", &b.text);
+    // A build that fails leaves no part of a new file (up to a gigabyte and more) on
+    // the drive
+    try create_data(&b.records, places.dir, "records", generation, buffers.records);
+    defer b.records.abandon();
+    try create_data(&b.text, places.dir, "text", generation, buffers.text);
+    defer b.text.abandon();
     const listed = add_books(&b);
     assert(b.count >= listed);
     b.log_left_out();
     _ = try b.records.finish();
-    _ = try b.text.finish();
+    const text_size = try b.text.finish();
     if (last_open) |ix| ix.close();
     last_open = null;
-    for ([_][]const u8{ "records", "text" }) |name| {
-        var from: [files.path_bytes_max]u8 = undefined;
-        var to: [files.path_bytes_max]u8 = undefined;
-        const new = try std.fmt.bufPrintSentinel(&from, "{s}/{s}.new", .{ places.dir, name }, 0);
-        try files.replace(new, try files.path_in(&to, places.dir, name));
-    }
+    try b.records.replace();
+    try b.text.replace();
     const built: index.Header.Built = .{
         .count = listed,
         .local = b.local,
         .downloading = b.downloading,
         .hidden = b.count - listed,
-        .text_size = b.text.size,
+        .text_size = text_size,
     };
     // Built from less than is there: never matches, so the next load builds again
     const built_from = if (b.incomplete) never_matching(sources) else sources;
@@ -318,27 +316,20 @@ fn never_matching(sources: index.Sources) index.Sources {
     return changed;
 }
 
-/// A new data file given up on, and removed: a build that failed leaves no part of
-/// one (up to a gigabyte and more) on the drive.
-fn abandon_data(folder: []const u8, name: []const u8, w: *files.Writer) void {
-    assert(name.len > 0);
-    assert(folder.len > 0);
-    w.abandon();
-    var path_buffer: [files.path_bytes_max]u8 = undefined;
-    // Ignored: a path that can't be made is one that was never made either
-    const path = files.path_in(&path_buffer, folder, name) catch return;
-    files.remove(path);
-}
-
-/// A new data file, its head written.
-fn create_data(folder: []const u8, name: []const u8, generation: u64, buffer: []u8) !files.Writer {
+/// A new data file beside the one named `name` in `folder`, its head written.
+fn create_data(
+    out: *file.Beside,
+    folder: []const u8,
+    name: []const u8,
+    generation: u64,
+    buffer: []u8,
+) !void {
     assert(generation != 0);
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    var w = try files.Writer.create(try files.path_in(&path_buffer, folder, name), buffer);
+    try out.create(try files.path_in(&path_buffer, folder, name), buffer);
     const head = index.file_format.head(generation);
-    w.write(std.mem.asBytes(&head));
-    assert(w.size == index.file_head_bytes);
-    return w;
+    out.writer.write(std.mem.asBytes(&head));
+    assert(out.writer.size == index.file_head_bytes);
 }
 
 /// Every book, as ids: the device's listed, then the EPUBs and PDFs walked to, then the
@@ -1189,7 +1180,7 @@ fn set_series(
             return;
         }
         var path_buffer: [files.path_bytes_max]u8 = undefined;
-        var text = try files.Writer.append(
+        var text = try file.Writer.append(
             try files.path_in(&path_buffer, ix.dir, "text"),
             buffers.text,
         );

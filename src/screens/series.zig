@@ -13,6 +13,7 @@ const search_sheet = @import("../ui/search_sheet.zig");
 const draw_ui = @import("../ui/draw.zig");
 const Font = @import("../gfx/font.zig").Font;
 const style = @import("../ui/style.zig");
+const file = @import("../sys/file.zig");
 const files = @import("../library/files.zig");
 const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
@@ -525,17 +526,15 @@ fn save(target: [:0]const u8, book: []const u8, place: Place) bool {
 fn save_file(target: [:0]const u8, book: []const u8, place: Place) !void {
     assert(book.len > 0);
     if (place) |p| assert(p.index >= 0);
-    var new_buffer: [files.path_bytes_max + 4]u8 = undefined;
-    const fresh = try std.fmt.bufPrintSentinel(&new_buffer, "{s}.new", .{target}, 0);
     var write_buffer: [4096]u8 = undefined;
-    var out = try files.Writer.create(fresh, &write_buffer);
-    errdefer files.remove(fresh);
-    errdefer out.abandon();
-    try save_others(&out, target, book);
+    var out: file.Beside = undefined;
+    try out.create(target, &write_buffer);
+    defer out.abandon(); // Left beside, unless put in place
+    try save_others(&out.writer, target, book);
     var line_buffer: [line_bytes_max]u8 = undefined;
-    out.write(try overrides.format_line(&line_buffer, book, place));
+    out.writer.write(try overrides.format_line(&line_buffer, book, place));
     _ = try out.finish();
-    try files.replace(fresh, target);
+    try out.replace();
     if (place) |p| {
         log.info("series set: {s} #{d}", .{ p.name, p.index });
     } else {
@@ -548,7 +547,7 @@ const line_bytes_max = files.path_bytes_max + 512;
 
 /// Copies every line of the overrides file at `target` but `book`'s into `out`. An error
 /// when the file is there but can't be read: written over, every other book's would go.
-fn save_others(out: *files.Writer, target: [*:0]const u8, book: []const u8) !void {
+fn save_others(out: *file.Writer, target: [*:0]const u8, book: []const u8) !void {
     assert(book.len > 0);
     var read_buffer: [line_bytes_max]u8 = undefined;
     const reader = files.Reader.open(target, &read_buffer) catch |err| switch (err) {
@@ -597,6 +596,6 @@ test "a series saved keeps every other book's, and one unreadable is never writt
     // Still the link: nothing was renamed over it, and nothing left beside it
     try std.testing.expectError(error.CantRead, files.Reader.open(target, &read_buffer));
     var fresh_buffer: [80]u8 = undefined;
-    const fresh = try std.fmt.bufPrintSentinel(&fresh_buffer, "{s}.new", .{target}, 0);
+    const fresh = try std.fmt.bufPrintSentinel(&fresh_buffer, "{s}.tmp", .{target}, 0);
     try std.testing.expectError(error.NotFound, files.Reader.open(fresh, &read_buffer));
 }

@@ -131,19 +131,15 @@ pub const NoteStore = union(enum) {
         const old = file.map(path) catch return; // None, or none to read: nothing to do
         defer file.unmap(old);
         if (numbered_now(old)) return;
-        var fresh_buffer: [files.path_bytes_max + 4]u8 = undefined;
-        const fresh = std.fmt.bufPrintSentinel(&fresh_buffer, "{s}.new", .{path}, 0) catch
-            return;
         var write_buffer: [4096]u8 = undefined;
-        var out = files.Writer.create(fresh, &write_buffer) catch return;
-        out.write(numbering_line);
+        var out: file.Beside = undefined;
+        out.create(path, &write_buffer) catch return;
+        defer out.abandon(); // Left beside, unless put in place
+        out.writer.write(numbering_line);
         var lines = std.mem.tokenizeScalar(u8, old, '\n');
-        while (lines.next()) |text| renumber_line(&out, text, paragraphs);
-        _ = out.finish() catch {
-            files.remove(fresh);
-            return;
-        };
-        files.replace(fresh, path) catch files.remove(fresh);
+        while (lines.next()) |text| renumber_line(&out.writer, text, paragraphs);
+        _ = out.finish() catch return;
+        out.replace() catch return;
         log.info("notes renumbered as now, from 0.2.0's", .{});
     }
 
@@ -231,16 +227,13 @@ fn read_file(
     return try out.toOwnedSlice(alloc);
 }
 
-/// Writes every note but `id`'s, then `line` if any, into "<path>.new" and renames it
+/// Writes every note but `id`'s, then `line` if any, beside `path` and renames it
 /// over the old file, so a crash leaves the old notes whole. False, and nothing written,
 /// when the old file is there but can't be read: written over, its notes would be lost.
 fn rewrite(path: [:0]const u8, id: []const u8, line: ?Line) bool {
     // Ids are made here or read back from this file a word at a time: each is one word
     assert(std.mem.indexOfAny(u8, id, " \n") == null);
-    var fresh_buffer: [files.path_bytes_max + 4]u8 = undefined;
-    const fresh = std.fmt.bufPrintSentinel(&fresh_buffer, "{s}.new", .{path}, 0) catch
-        return false;
-    assert(std.mem.endsWith(u8, fresh, ".new")); // Beside the real file, never over it
+    assert(path[0] == '/'); // The book's own state folder's, never relative
     const old: ?[]const u8 = file.map(path) catch |err| switch (err) {
         // None written yet, or every one removed (which leaves the file empty)
         error.NotFound, error.EmptyFile => null,
@@ -248,37 +241,31 @@ fn rewrite(path: [:0]const u8, id: []const u8, line: ?Line) bool {
     };
     defer if (old) |o| file.unmap(o);
     var write_buffer: [4096]u8 = undefined;
-    var out = files.Writer.create(fresh, &write_buffer) catch return false;
+    var out: file.Beside = undefined;
+    out.create(path, &write_buffer) catch return false;
+    defer out.abandon(); // Left beside, unless put in place
     // Numbered as now (a 0.2.0 file was renumbered as its book opened, `renumber`),
     // said over notes only: with none left, the file is empty
     const others = if (old) |o| others_remain(o, id) else false;
-    if (others or line != null) out.write(numbering_line);
-    if (old) |o| copy_others(&out, o, id);
+    if (others or line != null) out.writer.write(numbering_line);
+    if (old) |o| copy_others(&out.writer, o, id);
     if (line) |l| {
         var text: [line_bytes_max]u8 = undefined;
         const word = l.kind.file_word();
         const format = "{s} {s} {d} {d}\n";
-        out.write(std.fmt.bufPrint(&text, format, .{ word, id, l.start, l.end }) catch {
-            out.abandon();
-            files.remove(fresh);
+        const written = std.fmt.bufPrint(&text, format, .{ word, id, l.start, l.end }) catch
             return false;
-        });
+        out.writer.write(written);
     }
-    _ = out.finish() catch {
-        files.remove(fresh);
-        return false;
-    };
-    files.replace(fresh, path) catch {
-        files.remove(fresh);
-        return false;
-    };
+    _ = out.finish() catch return false;
+    out.replace() catch return false;
     return true;
 }
 
 /// One line of a 0.2.0 notes file into `out`, its places as now; one that isn't a note
 /// is dropped, as `copy_others` drops it.
 fn renumber_line(
-    out: *files.Writer,
+    out: *file.Writer,
     text: []const u8,
     paragraphs: []const book_model.Paragraph,
 ) void {
@@ -314,7 +301,7 @@ fn others_remain(old: []const u8, id: []const u8) bool {
 }
 
 /// Copies `old`'s lines but `id`'s note into `out`.
-fn copy_others(out: *files.Writer, old: []const u8, id: []const u8) void {
+fn copy_others(out: *file.Writer, old: []const u8, id: []const u8) void {
     assert(id.len > 0);
     assert(old.len > 0); // file.map maps no empty file
     var lines = std.mem.tokenizeScalar(u8, old, '\n');
@@ -406,7 +393,7 @@ test "notes that are there but can't be read open as none, and are never written
     // Still the link: nothing was renamed over it
     try std.testing.expectError(error.OpenFailed, file.map(path));
     var fresh_buffer: [160]u8 = undefined;
-    const fresh = try std.fmt.bufPrintSentinel(&fresh_buffer, "{s}.new", .{path}, 0);
+    const fresh = try std.fmt.bufPrintSentinel(&fresh_buffer, "{s}.tmp", .{path}, 0);
     try std.testing.expect(!file.exists(fresh));
 }
 

@@ -1,9 +1,10 @@
-//! The files the library keeps on the user drive, read and written through buffers of
-//! fixed size the caller owns: never a whole file in memory, however many books.
+//! The files the library keeps on the user drive, read through buffers of fixed size
+//! the caller owns: never a whole file in memory, however many books.
 //!
 //! The user drive is a slow FUSE file system, so a file is written once, start to end,
-//! beside the one it replaces, and renamed over it when whole. A file in use is never
-//! cut short: it's replaced, so a reader holding the old one keeps reading the old one.
+//! beside the one it replaces, and renamed over it when whole (sys/file.zig `Beside`).
+//! A file in use is never cut short: it's replaced, so a reader holding the old one
+//! keeps reading the old one.
 const std = @import("std");
 const assert = std.debug.assert;
 const calls = @import("../sys/calls.zig");
@@ -13,99 +14,6 @@ const failed = os.failed;
 
 /// The longest path the library names: the one limit sys/ writes and maps paths by.
 pub const path_bytes_max = file.path_bytes_max;
-
-/// Writes a file from start to end through `buffer`. A write that fails is remembered,
-/// and `finish` reports it, so the caller checks once, at the end.
-pub const Writer = struct {
-    fd: ?i32, // Null once closed, by `finish` or `abandon`
-    buffer: []u8,
-    used: u32 = 0,
-    size: u64 = 0, // Bytes written so far, those still in the buffer included
-    broken: bool = false,
-
-    /// A new, empty file at `path`, replacing any there.
-    pub fn create(path: [*:0]const u8, buffer: []u8) !Writer {
-        assert(path[0] != 0);
-        assert(buffer.len > 0);
-        const rc = calls.open(
-            path,
-            .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true },
-            0o644,
-        );
-        if (failed(rc)) return error.CantWrite;
-        return .{ .fd = @intCast(rc), .buffer = buffer };
-    }
-
-    /// The file at `path`, kept as it is, to write on at its end.
-    pub fn append(path: [*:0]const u8, buffer: []u8) !Writer {
-        assert(path[0] != 0);
-        assert(buffer.len > 0);
-        const rc = calls.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0);
-        if (failed(rc)) return error.CantWrite;
-        const fd: i32 = @intCast(rc);
-        const facts = calls.facts(fd) orelse {
-            _ = calls.close(fd); // Ignored: nothing was written
-            return error.CantWrite;
-        };
-        return .{ .fd = fd, .buffer = buffer, .size = facts.size };
-    }
-
-    pub fn write(w: *Writer, bytes: []const u8) void {
-        assert(w.used <= w.buffer.len);
-        if (bytes.len > w.buffer.len - w.used) w.flush();
-        if (bytes.len > w.buffer.len) {
-            // Larger than the buffer: straight through, after what was buffered
-            if (!file.write_all(w.fd.?, bytes)) w.broken = true;
-        } else {
-            @memcpy(w.buffer[w.used..][0..bytes.len], bytes);
-            w.used += @intCast(bytes.len);
-        }
-        w.size += bytes.len;
-        assert(w.used <= w.buffer.len);
-    }
-
-    pub fn write_int(w: *Writer, comptime T: type, value: T) void {
-        comptime assert(@typeInfo(T) == .int);
-        var bytes: [@sizeOf(T)]u8 = undefined;
-        std.mem.writeInt(T, &bytes, value, .little);
-        const size_before = w.size;
-        w.write(&bytes);
-        assert(w.size == size_before + @sizeOf(T));
-    }
-
-    fn flush(w: *Writer) void {
-        assert(w.used <= w.buffer.len);
-        if (w.used > 0 and !file.write_all(w.fd.?, w.buffer[0..w.used])) w.broken = true;
-        w.used = 0;
-    }
-
-    /// Writes what's left, onto the drive, and closes the file: its size, or an error if
-    /// any write failed, in which case the file is partial and the caller removes it.
-    pub fn finish(w: *Writer) !u64 {
-        const fd = w.fd.?; // Finished once
-        assert(w.used <= w.buffer.len);
-        w.flush();
-        // On the drive before the caller renames it over the old file: renamed first, a
-        // power cut could leave the name over contents never written, and the old gone
-        if (!w.broken and failed(calls.fsync(fd))) w.broken = true;
-        // A file that can't be closed may be short
-        if (failed(calls.close(fd))) w.broken = true;
-        w.fd = null;
-        if (w.broken) return error.CantWrite;
-        assert(w.used == 0);
-        return w.size;
-    }
-
-    /// After an error, closes the file unless `finish` already has (it closes it
-    /// whether or not it fails), so it can be deferred over the whole of a write: the
-    /// caller removes the file.
-    pub fn abandon(w: *Writer) void {
-        const fd = w.fd orelse return; // Closed by `finish`
-        assert(w.used <= w.buffer.len);
-        _ = calls.close(fd); // Ignored: the file is removed, whole or not
-        w.fd = null;
-    }
-};
 
 /// Reads a file through `buffer`: a range the buffer holds is served from it, and any
 /// other is read in, starting where it starts. Reading on through a file, each part is
@@ -240,13 +148,6 @@ pub fn path_in(buffer: []u8, dir: []const u8, name: []const u8) ![:0]u8 {
     return path;
 }
 
-/// Replaces the file at `target` with the one at `source`, whole, in one step.
-pub fn replace(source: [*:0]const u8, target: [*:0]const u8) !void {
-    assert(source[0] != 0);
-    assert(target[0] != 0);
-    if (failed(calls.rename(source, target))) return error.CantReplace;
-}
-
 /// Removes the file at `path`, if there is one.
 pub fn remove(path: [*:0]const u8) void {
     assert(path[0] != 0);
@@ -261,11 +162,13 @@ test "a file written through a small buffer reads back through another" {
     }, 0);
     defer remove(path);
     var write_buffer: [7]u8 = undefined;
-    var w = try Writer.create(path, &write_buffer);
-    for (0..1000) |i| w.write_int(u32, @intCast(i));
+    var out: file.Beside = undefined;
+    try out.create(path, &write_buffer);
+    for (0..1000) |i| out.writer.write_int(u32, @intCast(i));
     const large: [20]u8 = @splat(0xaa);
-    w.write(&large); // Larger than the buffer
-    try std.testing.expectEqual(@as(u64, 4020), try w.finish());
+    out.writer.write(&large); // Larger than the buffer
+    try std.testing.expectEqual(@as(u64, 4020), try out.finish());
+    try out.replace();
     var read_buffer: [64]u8 = undefined;
     var r = try Reader.open(path, &read_buffer);
     defer r.close();
@@ -301,12 +204,9 @@ test "lines longer than the buffer, one after another, are passed over to the en
         calls.getpid(),
     }, 0);
     defer remove(path);
-    var write_buffer: [64]u8 = undefined;
-    var w = try Writer.create(path, &write_buffer);
     // Each line exactly the buffer's size: its break is found a pass later, a byte on,
     // so one call passes over all three in more passes than the file has buffers
-    w.write("aaaa\nbbbb\ncccc\n");
-    _ = try w.finish();
+    try std.testing.expect(file.write_small(path, "aaaa\nbbbb\ncccc\n"));
     var read_buffer: [4]u8 = undefined;
     var lines: Lines = .{ .reader = try Reader.open(path, &read_buffer) };
     defer lines.close();

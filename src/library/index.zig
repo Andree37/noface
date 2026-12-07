@@ -536,19 +536,16 @@ pub const Index = struct {
 pub fn write_header_to(dir: []const u8, header: *Header) !void {
     assert(dir.len > 0);
     header.seal();
-    var new_buffer: [files.path_bytes_max]u8 = undefined;
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    const new = try files.path_in(&new_buffer, dir, "header.new");
     const path = try files.path_in(&path_buffer, dir, "header");
     var buffer: [@sizeOf(Header)]u8 = undefined;
-    var w = try files.Writer.create(new, &buffer);
-    w.write(std.mem.asBytes(header));
-    const size = w.finish() catch |err| {
-        files.remove(new);
-        return err;
-    };
+    var out: file.Beside = undefined;
+    try out.create(path, &buffer);
+    defer out.abandon();
+    out.writer.write(std.mem.asBytes(header));
+    const size = try out.finish();
     assert(size == @sizeOf(Header));
-    try files.replace(new, path);
+    try out.replace();
 }
 
 fn read_header(dir: []const u8) !Header {
@@ -902,10 +899,8 @@ test "a text file that didn't grow as written leaves the index as it was, and it
     var paths: [2][:0]const u8 = undefined;
     for ([_][]const u8{ "records", "text" }, &buffers, &paths) |name, *buffer, *path| {
         path.* = try files.path_in(buffer, dir, name);
-        var head_buffer: [file_head_bytes]u8 = undefined;
-        var w = try files.Writer.create(path.*, &head_buffer);
-        w.write(std.mem.asBytes(&file_format.head(generation)));
-        _ = try w.finish();
+        const head = file_format.head(generation);
+        try std.testing.expect(file.write_small(path.*, std.mem.asBytes(&head)));
     }
     defer for (paths) |path| files.remove(path);
     const text_path = paths[1];
@@ -923,7 +918,7 @@ test "a text file that didn't grow as written leaves the index as it was, and it
     try std.testing.expectEqual(@as(usize, file_head_bytes), ix.text_file.len);
     // Grown as written, it's mapped at its new size
     var append_buffer: [8]u8 = undefined;
-    var w = try files.Writer.append(text_path, &append_buffer);
+    var w = try file.Writer.append(text_path, &append_buffer);
     w.write("12345");
     const size = try w.finish();
     try ix.grow_text(size);

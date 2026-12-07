@@ -186,6 +186,12 @@ pub fn run() void {
         _ = calls.unlink(library_tmp); // Ignored: the next export replaces it
         return;
     }
+    // On the drive before it's renamed over the old list, as sys/file.zig's `Beside`
+    if (!file.sync(library_tmp)) {
+        std.debug.print("export: couldn't put {s} on the drive\n", .{library_tmp});
+        _ = calls.unlink(library_tmp); // Ignored: the next export replaces it
+        return;
+    }
     if (failed(calls.rename(library_tmp, library_path))) {
         std.debug.print("export: couldn't replace {s}\n", .{library_path});
     }

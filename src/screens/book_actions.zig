@@ -162,31 +162,18 @@ fn unhide(a: *const app.App, e: *const catalog.Entry) bool {
     const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
     var name_buffer: [hidden.name_bytes_max(catalog.id_bytes_max)]u8 = undefined;
     const book = hidden.name(&name_buffer, e.key, e.kind) catch return false;
-    var new_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const new = std.fmt.bufPrintSentinel(&new_buffer, "{s}.new", .{path}, 0) catch return false;
     var read_buffer: [line_buffer_bytes]u8 = undefined;
     const reader = files.Reader.open(path, &read_buffer) catch return false;
     var lines: files.Lines = .{ .reader = reader };
     defer lines.close();
     var write_buffer: [line_buffer_bytes]u8 = undefined;
-    var w = files.Writer.create(new, &write_buffer) catch return false;
-    defer w.abandon(); // Closed by `finish`, unless left before it
-    const kept = copy_others(&lines, &w, book) catch {
-        files.remove(new);
-        return false;
-    };
-    _ = w.finish() catch {
-        files.remove(new);
-        return false;
-    };
-    if (kept == 0) {
-        files.remove(new);
-        return !os.failed(calls.unlink(path));
-    }
-    files.replace(new, path) catch {
-        files.remove(new);
-        return false;
-    };
+    var out: file.Beside = undefined;
+    out.create(path, &write_buffer) catch return false;
+    defer out.abandon(); // Left beside, unless put in place
+    const kept = copy_others(&lines, &out.writer, book) catch return false;
+    _ = out.finish() catch return false;
+    if (kept == 0) return !os.failed(calls.unlink(path));
+    out.replace() catch return false;
     return true;
 }
 
@@ -198,7 +185,7 @@ comptime {
 }
 
 /// Writes every book `lines` names but `book` to `w`, a line each: how many.
-fn copy_others(lines: *files.Lines, w: *files.Writer, book: []const u8) !u32 {
+fn copy_others(lines: *files.Lines, w: *file.Writer, book: []const u8) !u32 {
     assert(book.len > 0);
     assert(lines.at == 0);
     var kept: u32 = 0;

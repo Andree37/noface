@@ -82,14 +82,6 @@ pub fn read_info(fd: i32) error{ VScreenInfo, FScreenInfo }!Info {
     };
 }
 
-/// The screen's grayscale mode as its driver keeps it (`Info.grayscale`): null when it
-/// can't be read.
-pub fn grayscale(fd: i32) ?u32 {
-    assert(fd >= 0);
-    const info = read_info(fd) catch return null;
-    return info.grayscale;
-}
-
 fn field(bytes: []const u8, comptime at: u32) u32 {
     comptime assert(at % 4 == 0); // Each a whole u32 of the kernel's struct
     return std.mem.readInt(u32, bytes[at..][0..4], .little);

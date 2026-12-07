@@ -289,9 +289,9 @@ fn collect_waited(fd: i32) ?u32 {
 /// can't be read is taken as keeping them, as the driver does by default.
 pub fn keeps_done(fd: i32) bool {
     assert(fd >= 0);
-    if (fb.grayscale(fd)) |mode| {
-        if (mode == grayscale_inverted) return false;
-    }
+    if (fb.read_info(fd)) |info| {
+        if (info.grayscale == grayscale_inverted) return false;
+    } else |_| {} // Ignored: a mode that can't be read is the driver's default, above
     var flags: u32 = 0;
     const rc = linux.ioctl(fd, ioctl_update_flags, @intFromPtr(&flags));
     if (failed(rc)) return true;

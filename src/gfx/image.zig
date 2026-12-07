@@ -8,6 +8,7 @@ const check = @import("../base/check.zig");
 const file = @import("../sys/file.zig");
 const inflate = @import("../base/inflate.zig");
 const Page = @import("page.zig").Page;
+const Rect = @import("../base/geometry.zig").Rect;
 const decoder_memory = @import("decoder_memory.zig");
 const decoded = @import("decoded.zig");
 const jpeg_decoder = @import("jpeg.zig");
@@ -433,31 +434,27 @@ fn memory_error(work: *const workspace.Workspace) Error {
     return if (work.limit_reached) error.Undecodable else error.OutOfMemory;
 }
 
-/// Where a picture goes on a page: its top left corner, and its size.
-pub const Box = struct { x: u32, y: u32, size: Size };
-
 /// What stands where a picture can't be drawn: a light rounded box filling the
-/// picture's own box, so the page around it is laid out as with the picture, its
-/// corners rounded as the interface's shapes are, by up to `corner_max` pixels.
-pub fn placeholder(page: Page, box: Box, corner_max: u32) void {
+/// picture's own box on the screen, so the page around it is laid out as with the
+/// picture, its corners rounded as the interface's shapes are, by up to `corner_max`
+/// pixels.
+pub fn placeholder(page: Page, box: Rect, corner_max: u32) void {
     assert(page.holds_rows());
-    assert(box.size.width > 0);
-    const width = box.size.width;
-    const height = box.size.height;
-    if (height == 0 or box.x + width > page.width or box.y + height > page.height) return;
-    const corner: f32 = @floatFromInt(@min(corner_max, @min(width, height) / 2));
-    page.round_rect(box.x, box.y, width, height, corner, decoded.placeholder_gray);
+    assert(box.w > 0);
+    if (box.h == 0 or box.x + box.w > page.width or box.y + box.h > page.height) return;
+    const corner: f32 = @floatFromInt(@min(corner_max, @min(box.w, box.h) / 2));
+    page.round_rect(box.x, box.y, box.w, box.h, corner, decoded.placeholder_gray);
 }
 
-/// Copies a prepared picture into a box on a page.
-pub fn blit(page: Page, ready: []const u8, box: Box) void {
+/// Copies a prepared picture into its box on the screen.
+pub fn blit(page: Page, ready: []const u8, box: Rect) void {
     check.thatf(
-        ready.len == @as(u64, box.size.width) * box.size.height,
+        ready.len == @as(u64, box.w) * box.h,
         "picture of {d} bytes fills a {d}x{d} box",
-        .{ ready.len, box.size.width, box.size.height },
+        .{ ready.len, box.w, box.h },
     );
     assert(page.holds_rows());
-    page.copy_image(box.x, box.y, ready, box.size.width, box.size.height);
+    page.copy_image(box.x, box.y, ready, box.w, box.h);
 }
 
 /// Returns a grayscale cover at `size`, or null if it can't be read or decoded: its

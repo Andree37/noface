@@ -201,7 +201,7 @@ pub const App = struct {
         // Only apply_settings installs this, with the App as its context
         assert(a.layout.images != null);
         assert(a.layout.images.?.ctx == ctx);
-        const box = cover.Box{ .x = x, .y = y, .size = .{ .width = w, .height = h } };
+        const box: style.Rect = .{ .x = x, .y = y, .w = w, .h = h };
         const ready = a.pictures.get(image.data.ptr, w, h) orelse blk: {
             var made: ?[]u8 = null;
             if (image.inflate_to == null and formats.device_picture(image.data)) {

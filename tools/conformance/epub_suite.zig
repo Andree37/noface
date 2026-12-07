@@ -316,14 +316,14 @@ const Pictures = struct {
             .inflate_to = image.inflate_to,
         };
         const size = core.cover.Size{ .width = w, .height = h };
+        const box: core.style.Rect = .{ .x = x, .y = y, .w = w, .h = h };
         const ready = core.cover.prepare_from(p.alloc, encoded, size) catch {
             p.failed += 1;
-            const box = core.cover.Box{ .x = x, .y = y, .size = size };
             core.cover.placeholder(page, box, core.style.button_corner);
             return;
         };
         p.drawn += 1;
-        core.cover.blit(page, ready, .{ .x = x, .y = y, .size = size });
+        core.cover.blit(page, ready, box);
         assert(p.drawn > 0);
     }
 };

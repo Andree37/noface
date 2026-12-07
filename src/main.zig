@@ -22,6 +22,7 @@ const file = @import("sys/file.zig");
 const platform = @import("platform.zig");
 const input_mod = @import("input/input.zig");
 const heartbeat = @import("sys/heartbeat.zig");
+const zone = @import("sys/zone.zig");
 const app = @import("app.zig");
 const library_screen = @import("screens/library.zig");
 const doctor = @import("doctor.zig");
@@ -233,6 +234,8 @@ fn main_reader_configure(
     shared.input.panel.says_idle_in_log(test_run(init));
     shared.dictionary_base = init.environ.getPosix("NOFACE_DICT_URL") orelse
         dict_download.default_base;
+    // The clock's zone, as the C library takes it: the one named here, else the system's
+    zone.named_by_environment = init.environ.getPosix("TZ");
     shared.apply_settings() catch {
         shared.user.settings = .{};
         try shared.apply_settings();

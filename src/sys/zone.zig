@@ -33,6 +33,11 @@ comptime {
     assert(offset_s_max < change_s_max);
 }
 
+/// The zone noface's environment names (`TZ`), null when it names none: set once as
+/// noface starts (main.zig), as the C library reads it from the environment, which
+/// noface has without the C library everywhere it runs (the launcher has none).
+pub var named_by_environment: ?[]const u8 = null;
+
 /// Seconds east of UTC at `unix_s`, as the C library would say them now; null when
 /// its zone can't be read here (a file missing, damaged, or longer than read), for
 /// the caller to keep what it had.
@@ -40,8 +45,7 @@ comptime {
 pub fn offset_now(unix_s: i64) ?i64 {
     var buffer: [zone_bytes_max]u8 = undefined;
     // The pretend device's environment names no zone
-    const variable: ?[*:0]const u8 = if (process.fake == null) std.c.getenv("TZ") else null;
-    const named = if (variable) |value| std.mem.span(value) else null;
+    const named = if (process.fake == null) named_by_environment else null;
     const offset = offset_named(named, unix_s, &buffer) orelse return null;
     assert(@abs(offset) <= offset_s_max);
     return offset;

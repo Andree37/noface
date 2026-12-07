@@ -5,11 +5,12 @@
 //! unit square onto the page, sampled at each pixel's centre, inside the clip. One of
 //! more samples than a page's grays hold is sampled down as it's unpacked; one damaged,
 //! past what a picture may unpack to or past the page's budget is passed over, the rest
-//! of the page drawn. Memory running out isn't the picture's: it goes up, as it does
-//! from every part of a page, so a page short of memory is known to be (a library's
-//! cover tried again later, a page measured not cropped), never taken for one drawn
-//! whole without its picture. JPX, CCITT and JBIG2 come later; until then they're
-//! passed over.
+//! of the page drawn. Memory running out isn't the picture's: `draw` lets it go up, as
+//! it does from every part of a page, so a page short of memory is known to be (a
+//! library's cover tried again later, a page measured not cropped), never taken for one
+//! drawn whole without its picture; `draw_or_box`, for a page shown to read, stands a
+//! box of the placeholder's gray where the picture goes and the page goes on. JPX, CCITT
+//! and JBIG2 come later; until then they're passed over.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -18,6 +19,7 @@ const pdf_object = @import("../pdf/object.zig");
 const image = @import("../gfx/image.zig");
 const Page = @import("../gfx/page.zig").Page;
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
+const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
 const color = @import("color.zig");
 const painter_mod = @import("painter.zig");
 const xref = @import("../pdf/xref.zig");
@@ -71,8 +73,12 @@ const picture_work_least = 1 << 11;
 
 /// A page's pictures' grays, made once a page however often the page draws each: by
 /// where its data is, and the most grays it was made for (a JPEG drawn at another size is
-/// made again at that one). Null for one that couldn't be made, passed over each time.
-pub const Made = std.AutoHashMapUnmanaged(MadeKey, ?Gray);
+/// made again at that one).
+pub const Made = std.AutoHashMapUnmanaged(MadeKey, Making);
+
+/// What making a picture's grays came to: made; passed over each time it's drawn; or
+/// short of the page's memory, as each drawing of it after is too.
+const Making = union(enum) { made: Gray, passed_over, short_of_memory };
 
 const MadeKey = struct {
     /// The data's address: one stream's or inline picture's, for the page.
@@ -85,11 +91,55 @@ const decoded_per_drawn = 4;
 /// The values a byte sample may take.
 const byte_values = std.math.maxInt(u8) + 1;
 
-/// Draws the picture `Do` named, its stream `stream`, through `ctm` in `paint`'s clip;
-/// what it reads, read into the painter's work memory. One whose data can't be read,
-/// or is past what a picture may unpack to or what's left of the page's budget, is
-/// passed over and the rest of the page drawn. Memory running out goes up.
-pub fn draw_image(
+/// A picture to draw: an XObject's stream `Do` named, or an inline picture, its data
+/// already decrypted with the content stream.
+pub const Source = union(enum) { stream: xref.Stream, inline_image: pdf_content.Inline };
+
+/// What drawing a picture can fail with, memory running out aside: `draw_or_box`'s
+/// errors, whose exhaustive switch on `draw`'s says they're all of the rest.
+pub const BoxedError = error{ Malformed, Unsupported, TooLarge };
+
+/// Draws a picture through `ctm` in `paint`'s clip; what it reads, read into the
+/// painter's work memory. One whose data can't be read, or is past what a picture may
+/// unpack to or what's left of the page's budget, is passed over and the rest of the page
+/// drawn. Drawn whole, or memory running out goes up: never a page without its picture.
+pub fn draw(
+    painter: *Painter,
+    made: *Made,
+    doc: *Document,
+    ctm: Matrix,
+    paint: *const Paint,
+    resources: Dict,
+    source: Source,
+) Error!void {
+    switch (source) {
+        .stream => |stream| try draw_image(painter, made, doc, ctm, paint, resources, stream),
+        .inline_image => |inline_image| {
+            try draw_inline(painter, doc, ctm, paint, resources, inline_image);
+        },
+    }
+}
+
+/// `draw`, but every picture appears: one the page's memory can't hold stands as a box
+/// of the placeholder's gray where it goes (`placeholder`), so the page goes on. Its
+/// errors have no memory running out.
+pub fn draw_or_box(
+    painter: *Painter,
+    made: *Made,
+    doc: *Document,
+    ctm: Matrix,
+    paint: *const Paint,
+    resources: Dict,
+    source: Source,
+) BoxedError!void {
+    draw(painter, made, doc, ctm, paint, resources, source) catch |err| switch (err) {
+        error.OutOfMemory => placeholder(painter, ctm, paint),
+        error.Malformed, error.Unsupported, error.TooLarge => |damaged| return damaged,
+    };
+}
+
+/// Draws the picture `Do` named, its stream `stream`, its grays made once a page.
+fn draw_image(
     painter: *Painter,
     made: *Made,
     doc: *Document,
@@ -103,22 +153,39 @@ pub fn draw_image(
     const key: MadeKey = .{ .data = @intFromPtr(stream.data.ptr), .wanted = wanted_of(ctm) };
     const found = try made.getOrPut(painter.work, key);
     if (!found.found_existing) {
-        // Passed over until it's made: none half made, whatever stops its making
-        found.value_ptr.* = null;
-        const limit = unpacked_limit(painter) orelse return;
-        const unpacked = doc.decoded(painter.work, stream, limit) catch |err| {
-            try pdf_document.pass_over(err); // Damaged, or too large to unpack
-            return;
-        };
-        found.value_ptr.* = try gray_of(painter, info, unpacked, key.wanted);
+        // Short of memory until it's made: none half made, and memory running out as
+        // it's made is what each drawing of it after meets too
+        found.value_ptr.* = .short_of_memory;
+        found.value_ptr.* = try making_of(painter, doc, info, stream, key.wanted);
     }
-    const gray = found.value_ptr.* orelse return;
-    try blit(painter, ctm, paint, info, gray);
+    switch (found.value_ptr.*) {
+        .made => |gray| try blit(painter, ctm, paint, info, gray),
+        .passed_over => {},
+        .short_of_memory => return error.OutOfMemory,
+    }
+}
+
+/// An XObject picture's grays made, or passed over: damaged, too large to unpack, or
+/// past the page's budget. Memory running out goes up.
+fn making_of(
+    painter: *Painter,
+    doc: *Document,
+    info: Info,
+    stream: xref.Stream,
+    wanted: u64,
+) Error!Making {
+    const limit = unpacked_limit(painter) orelse return .passed_over;
+    const unpacked = doc.decoded(painter.work, stream, limit) catch |err| {
+        try pdf_document.pass_over(err); // Damaged, or too large to unpack
+        return .passed_over;
+    };
+    const gray = try gray_of(painter, info, unpacked, wanted) orelse return .passed_over;
+    return .{ .made = gray };
 }
 
 /// Draws an inline picture, its data already decrypted with the content stream.
 // Assertions: it only reads the file's own picture; Info.of and draw check what's ours.
-pub fn draw_inline(
+fn draw_inline(
     painter: *Painter,
     doc: *Document,
     ctm: Matrix,
@@ -508,8 +575,44 @@ fn blit(
     assert(gray.width > 0);
     assert(gray.height > 0);
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
+    const placed = placed_of(painter, ctm, paint.clip) orelse return;
+    // Inside the clip's rectangle, opaque and not a stencil: nothing to blend
+    const clip = paint.clip;
+    const stored = paint.fill_alpha == 1 and clip.mask == null and info.samples != .stencil;
+    if (stored and ctm.b == 0 and ctm.c == 0) {
+        return blit_upright(painter, placed.inverse, gray, placed.held);
+    }
+    blit_each(painter, paint, info, gray, placed);
+}
+
+/// What stands where a picture the page's memory can't hold goes: its unit square
+/// through `ctm`, clipped as the picture would be, in the gray an EPUB's picture that
+/// can't be drawn stands in (image.zig `placeholder`). Placed and blended as a picture
+/// of that one gray is, through the same steps, in none of the page's memory.
+fn placeholder(painter: *Painter, ctm: Matrix, paint: *const Paint) void {
+    const placed = placed_of(painter, ctm, paint.clip) orelse return;
+    const gray: Gray = .{ .pixels = &placeholder_pixels, .width = 1, .height = 1 };
+    blit_each(painter, paint, placeholder_info, gray, placed);
+}
+
+/// The placeholder as a picture: one sample of its gray.
+const placeholder_pixels = [1]u8{placeholder_gray};
+const placeholder_info: Info = .{
+    .width = placeholder_pixels.len,
+    .height = 1,
+    .samples = .{ .colour = .{ .space = .gray, .bits = 8 } },
+    .inverted = false,
+};
+
+/// Where a picture placed by `ctm` lands: the pixels inside its clip's rectangle its
+/// unit square's corners bound, and the transform back from the page into its square.
+const Placed = struct { inverse: Matrix, held: raster.Box };
+
+/// Where a picture placed by `ctm` lands, its pixels' work paid from the page's budget.
+/// Null when it lands on none, is squashed to nothing, or the page's time is spent.
+fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
     const determinant = ctm.a * ctm.d - ctm.b * ctm.c;
-    if (!(@abs(determinant) > squashed_area)) return; // Squashed to nothing: none drawn
+    if (!(@abs(determinant) > squashed_area)) return null; // Squashed to nothing: none drawn
     const inverse = ctm.inverted().?; // Not flat, as just checked
     const inf = std.math.inf(f32);
     var bounds = [4]f32{ inf, inf, -inf, -inf };
@@ -520,7 +623,6 @@ fn blit(
             @max(bounds[2], point[0]), @max(bounds[3], point[1]),
         };
     }
-    const clip = paint.clip;
     const width = painter.page.width;
     const height = painter.page.height;
     const held: raster.Box = .{
@@ -529,15 +631,23 @@ fn blit(
         .x1 = @min(clip.x1, raster.whole_pixel(bounds[2], width, .down) + 1),
         .y1 = @min(clip.y1, raster.whole_pixel(bounds[3], height, .down) + 1),
     };
-    if (held.x0 >= held.x1 or held.y0 >= held.y1) return;
+    if (held.x0 >= held.x1 or held.y0 >= held.y1) return null;
     const area = @as(u64, held.x1 - held.x0) * (held.y1 - held.y0);
-    if (!painter.budget.spend(area * blit_work)) return; // The page's time spent
-    // Inside the clip's rectangle, opaque and not a stencil: nothing to blend
-    const stored = paint.fill_alpha == 1 and clip.mask == null and info.samples != .stencil;
-    if (stored and ctm.b == 0 and ctm.c == 0) return blit_upright(painter, inverse, gray, held);
+    if (!painter.budget.spend(area * blit_work)) return null; // The page's time spent
+    assert(held.x1 <= width);
+    assert(held.y1 <= height);
+    return .{ .inverse = inverse, .held = held };
+}
+
+/// The picture onto the pixels it lands on, each sampled through the inverse at its
+/// centre and blended into the clip.
+fn blit_each(painter: *Painter, paint: *const Paint, info: Info, gray: Gray, placed: Placed) void {
+    const held = placed.held;
+    assert(held.x1 <= painter.page.width);
+    assert(held.y1 <= painter.page.height);
     for (held.y0..held.y1) |y| {
         for (held.x0..held.x1) |x| {
-            const across = inverse.apply(centre(@intCast(x)), centre(@intCast(y)));
+            const across = placed.inverse.apply(centre(@intCast(x)), centre(@intCast(y)));
             const column = column_at(gray, across[0]) orelse continue;
             const row = row_at(gray, across[1]) orelse continue;
             const value = gray.pixels[row * gray.width + column];

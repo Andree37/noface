@@ -344,7 +344,8 @@ fn draw_page(view: *View, index: u32, page: Page) !u32 {
     const target = pdf.place.target_of(page, h, device);
     var collector: pdf.text.Collector = .{ .alloc = work };
     const into = target.page;
-    try pdf.render.draw(doc, work, index, into, target.device, view.fonts, view.raster, &collector);
+    const at = target.device;
+    try pdf.render.draw_shown(doc, work, index, into, at, view.fonts, view.raster, &collector);
     const found = try work.alloc(pdf.text.Word, words_max);
     const words = pdf.text.words(collector.list.items, found);
     assert(words <= found.len);
@@ -403,8 +404,9 @@ fn compare_page(
     };
     const device = pdf.fit.into(p, page.width, page.height);
     const work = view.budget.allocator();
+    const fonts = view.fonts;
     // Ignored: a page not drawn whole was counted as it was drawn at the device's size
-    pdf.render.draw(view.doc, work, index, page, device, view.fonts, view.raster, null) catch {};
+    pdf.render.draw_shown(view.doc, work, index, page, device, fonts, view.raster, null) catch {};
     const theirs = try reference_page(ctx, paths, index, height, report) orelse return null;
     const blocks = reference.compare_blocks(pixels, &theirs);
     if (looks_wrong(&blocks)) try keep_pictures(ctx, paths.out, index, page, &theirs);

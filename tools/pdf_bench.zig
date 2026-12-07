@@ -568,7 +568,7 @@ fn draw_held(
     const fonts = &view.fonts;
     var collector: pdf.text.Collector = .{ .alloc = work };
     const r = &view.raster;
-    pdf.render.draw(doc, work, index, into, device_held, fonts, r, &collector) catch |err| {
+    pdf.render.draw_shown(doc, work, index, into, device_held, fonts, r, &collector) catch |err| {
         std.debug.print("page {d} not drawn whole: {s}\n", .{ index + 1, @errorName(err) });
         return null;
     };

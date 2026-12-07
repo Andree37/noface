@@ -151,29 +151,10 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
     try std.testing.expectError(error.NotAPicture, not_one);
 }
 
-/// A one-page PDF whose page is a picture of `width` by `height` samples, `components`
-/// a sample (gray or RGB), 8 bits each, Flate-compressed, filling the page: each row
-/// the same random bytes, as a scanned book's first page compresses well and unpacks
-/// to megabytes.
+/// A one-page PDF whose page is a picture of `width` by `height` samples, filling it
+/// (page.zig `test_picture_stream`).
 pub fn test_picture_pdf(alloc: std.mem.Allocator, width: u32, height: u32, components: u32) ![]u8 {
-    assert(width > 0);
-    assert(components == 1 or components == 3);
-    const row = try alloc.alloc(u8, width * components);
-    var prng = std.Random.DefaultPrng.init(1);
-    prng.random().bytes(row);
-    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress: std.compress.flate.Compress =
-        try .init(&compressed.writer, &window, .zlib, .fastest);
-    for (0..height) |_| try compress.writer.writeAll(row);
-    try compress.writer.flush();
-    try compress.finish();
-    const space = if (components == 1) "/DeviceGray" else "/DeviceRGB";
-    const picture = try std.fmt.allocPrint(alloc, "<< /Type /XObject /Subtype /Image " ++
-        "/Width {d} /Height {d} /ColorSpace {s} /BitsPerComponent 8 /Filter /FlateDecode " ++
-        "/Length {d} >>\nstream\n{s}\nendstream", .{
-        width, height, space, compressed.written().len, compressed.written(),
-    });
+    const picture = try render.test_picture_stream(alloc, width, height, components);
     const content = "q 612 0 0 792 0 0 cm /Im1 Do Q";
     return pdf_document.test_pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",

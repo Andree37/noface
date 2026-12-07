@@ -30,6 +30,7 @@ const Point = raster.Point;
 const Painter = painter_mod.Painter;
 const Paint = painter_mod.Paint;
 const Clip = painter_mod.Clip;
+const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
 
 pub const Error = pdf_document.Error;
 
@@ -76,7 +77,9 @@ pub const State = walk.Graphics(text_draw.Font, Paint);
 /// Shapes are made in `shape_raster`'s rooms and filled in its raster, which must hold a
 /// row of the target's width, and is left empty again for the next draw. The page's
 /// characters are put in `collector`, when given, by the walk `pdf_text.chars` reads
-/// them by: all of them once it returns, some of them when it fails.
+/// them by: all of them once it returns, some of them when it fails. Drawn whole, its
+/// pictures too, or memory running out goes up: never a page without a picture it has,
+/// as a library's cover, made again later, and a page measured for its margins need.
 pub fn draw(
     doc: *Document,
     work: std.mem.Allocator,
@@ -91,7 +94,27 @@ pub fn draw(
     // What the page's drawing may do in its time (raster.zig): past it, passed over
     var budget: raster.Budget = .{};
     const lent: Lent = .{ .fonts = fonts, .shape_raster = shape_raster, .budget = &budget };
-    try draw_lent(doc, work, page_index, target, device, lent, collector);
+    try draw_lent(Whole, doc, work, page_index, target, device, lent, collector);
+    assert(budget.left <= raster.page_work_max);
+}
+
+/// `draw`, for a page shown to read: every picture appears, as itself or, where the
+/// page's memory can't hold it, as a box of the placeholder's gray, and the page goes
+/// on past it (picture.zig `draw_or_box`).
+pub fn draw_shown(
+    doc: *Document,
+    work: std.mem.Allocator,
+    page_index: u32,
+    target: Page,
+    device: Matrix,
+    fonts: *text_draw.Fonts,
+    shape_raster: *Raster,
+    collector: ?*walk.Collector,
+) Error!void {
+    assert(page_index < doc.pages.len);
+    var budget: raster.Budget = .{};
+    const lent: Lent = .{ .fonts = fonts, .shape_raster = shape_raster, .budget = &budget };
+    try draw_lent(Shown, doc, work, page_index, target, device, lent, collector);
     assert(budget.left <= raster.page_work_max);
 }
 
@@ -103,8 +126,10 @@ const Lent = struct {
     budget: *raster.Budget,
 };
 
-/// `draw`, its work charged to what's left of `lent.budget`.
+/// `draw` or `draw_shown`, as `PageSink` draws pictures, its work charged to what's
+/// left of `lent.budget`.
 fn draw_lent(
+    comptime PageSink: type,
     doc: *Document,
     work: std.mem.Allocator,
     page_index: u32,
@@ -124,20 +149,53 @@ fn draw_lent(
     // Every shape drawn whole, as `Raster.draw` draws them: empty for the next draw
     defer assert(shape_raster.raster.between_shapes());
     const rooms = &shape_raster.rooms;
-    var drawing: Drawing = .{
+    var sink: PageSink = .{ .drawing = .{
         .doc = doc,
         .painter = try .init(target, &shape_raster.raster, rooms, work, lent.budget),
         .fonts = fonts,
-    };
+    } };
     const page = doc.pages[page_index];
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = target.width, .y1 = target.height };
     const stream = try walk.page_contents(doc, work, page);
     const graphics: State = .{ .ctm = device, .paint = .{ .clip = whole } };
-    try walk.walk(doc, work, &drawing, collector, stream, page.resources, graphics);
+    try walk.walk(doc, work, &sink, collector, stream, page.resources, graphics);
 }
 
-/// The walk's sink (pdf/walk.zig) as a page is drawn: its fonts, and what it paints
-/// through.
+/// The walk's sinks (pdf/walk.zig): for a page drawn whole, its pictures too, or failing
+/// (`draw`), and for one shown to read, its pictures boxed where memory can't hold them
+/// (`draw_shown`). Each is a `Drawing` but for how it draws pictures.
+const Whole = Sink(picture.draw);
+const Shown = Sink(picture.draw_or_box);
+
+/// The walk's sink: its pictures drawn by `draw_picture`, the rest as `Drawing` draws it.
+// Assertions: a type whose methods hand on to `Drawing`'s, which check what they're given.
+fn Sink(comptime draw_picture: anytype) type {
+    return struct {
+        const Self = @This();
+
+        drawing: Drawing,
+
+        pub fn font(sink: *Self, named: Object) Error!?*text_draw.Font {
+            return sink.drawing.font(named);
+        }
+
+        pub fn glyph(sink: *Self, graphics: *const State, placed: text_state.Placed) Error!void {
+            return sink.drawing.glyph(graphics, placed);
+        }
+
+        // Assertions: handed on to `Drawing.command`, which checks the raster around it.
+        pub fn command(
+            sink: *Self,
+            graphics: *State,
+            resources: Dict,
+            walked: walk.Command,
+        ) Error!void {
+            return sink.drawing.command(draw_picture, graphics, resources, walked);
+        }
+    };
+}
+
+/// What a page is drawn with as the walk reads it: its fonts, and what it paints through.
 const Drawing = struct {
     doc: *Document,
     painter: Painter,
@@ -149,7 +207,7 @@ const Drawing = struct {
     pictures: picture.Made = .empty,
 
     /// The font `named` gives, read the first time it's asked for: kept, or this page's.
-    pub fn font(drawing: *Drawing, named: Object) Error!?*text_draw.Font {
+    fn font(drawing: *Drawing, named: Object) Error!?*text_draw.Font {
         const name = walk.FontName.of(named) orelse return null;
         if (drawing.page_fonts.get(name)) |page_font| return page_font;
         const read_font = try drawing.fonts.get(drawing.doc, drawing.painter.work, named) orelse
@@ -159,11 +217,28 @@ const Drawing = struct {
             .page => try drawing.page_fonts.putNoClobber(drawing.painter.work, name, read_font),
         }
         assert(read_font.program.em > 0);
+        if (read_font.lifetime == .page) assert(drawing.page_fonts.get(name).? == read_font);
         return read_font;
     }
 
+    /// A picture, drawn by `draw_picture` (`Sink`), its grays made once a page.
+    fn draw_image(
+        drawing: *Drawing,
+        comptime draw_picture: anytype,
+        graphics: *const State,
+        resources: Dict,
+        source: picture.Source,
+    ) Error!void {
+        const painter = &drawing.painter;
+        assert(painter.raster.between_shapes()); // A picture is no shape
+        const made = &drawing.pictures;
+        const ctm = graphics.ctm;
+        try draw_picture(painter, made, drawing.doc, ctm, &graphics.paint, resources, source);
+        assert(painter.raster.between_shapes());
+    }
+
     /// A glyph placed, drawn in its font; nothing with no font set.
-    pub fn glyph(drawing: *Drawing, graphics: *const State, placed: text_state.Placed) Error!void {
+    fn glyph(drawing: *Drawing, graphics: *const State, placed: text_state.Placed) Error!void {
         const set_in = graphics.font orelse return;
         assert(graphics.text.mode <= text_state.mode_invisible_clip); // The last mode
         assert(set_in.program.em > 0); // As its program is read
@@ -176,9 +251,11 @@ const Drawing = struct {
         try text_draw.draw(&drawing.painter, drawing.fonts, set, placed);
     }
 
-    /// What the content asks drawn or set, each command whole.
-    pub fn command(
+    /// What the content asks drawn or set, each command whole, its pictures by
+    /// `draw_picture` (`Sink`).
+    fn command(
         drawing: *Drawing,
+        comptime draw_picture: anytype,
         graphics: *State,
         resources: Dict,
         walk_command: walk.Command,
@@ -206,14 +283,15 @@ const Drawing = struct {
             .graphics_state => |name| try ext_state(drawing.doc, state, resources, name),
             .color => |set| set_color(state, set),
             .color_space => |set| {
-                try set_color_space(drawing, state, resources, set.target, set.name);
+                const doc = drawing.doc;
+                try set_color_space(doc, painter.work, state, resources, set.target, set.name);
             },
             .image => |stream| {
-                const made = &drawing.pictures;
-                try picture.draw_image(painter, made, drawing.doc, ctm, state, resources, stream);
+                try drawing.draw_image(draw_picture, graphics, resources, .{ .stream = stream });
             },
             .inline_image => |image| {
-                try picture.draw_inline(painter, drawing.doc, ctm, state, resources, image);
+                const source: picture.Source = .{ .inline_image = image };
+                try drawing.draw_image(draw_picture, graphics, resources, source);
             },
         }
         assert(painter.raster.between_shapes());
@@ -335,13 +413,14 @@ fn set_color(state: *Paint, set: walk.Color) void {
 /// `cs` and `CS` (8.6.8): the space the resources name, or a device space by name, its
 /// initial colour with it.
 fn set_color_space(
-    drawing: *Drawing,
+    doc: *Document,
+    work: std.mem.Allocator,
     state: *Paint,
     resources: Dict,
     target: walk.Target,
     name: Object,
 ) Error!void {
-    const space = try color.named(drawing.doc, drawing.painter.work, resources, name);
+    const space = try color.named(doc, work, resources, name);
     assert(space.components() >= 1);
     assert(space.components() <= color.components_max);
     switch (target) {
@@ -858,9 +937,10 @@ fn case_pdf(
 /// What drawing a case's page made: its pixels, and its error when it failed.
 const CaseDrawn = struct { pixels: []u8, failed: ?Error };
 
-/// Page `index` of `doc` drawn at a pixel a unit, in `fonts` and `shape_raster`, its
-/// memory `work`, its budget `budget_left`.
+/// Page `index` of `doc` drawn at a pixel a unit by `PageSink`, in `fonts` and
+/// `shape_raster`, its memory `work`, its budget `budget_left`.
 fn case_draw(
+    comptime PageSink: type,
     alloc: std.mem.Allocator,
     doc: *Document,
     work: std.mem.Allocator,
@@ -877,7 +957,7 @@ fn case_draw(
         .stride = case_width,
     };
     const device: Matrix = .{ .d = -1, .f = case_height };
-    draw_lent(doc, work, index, target, device, lent, null) catch |err| {
+    draw_lent(PageSink, doc, work, index, target, device, lent, null) catch |err| {
         return .{ .pixels = pixels, .failed = err };
     };
     return .{ .pixels = pixels, .failed = null };
@@ -922,13 +1002,13 @@ test "a page whose budget runs out keeps no letter it didn't draw, for pages aft
     const pdf = try case_pdf(alloc, &.{ case_text, case_text }, null);
     var doc = try Document.open(alloc, pdf, "");
     var fresh = try CaseTools.init(alloc);
-    const alone = try case_draw(alloc, &doc, alloc, 1, fresh.lent(raster.page_work_max));
+    const alone = try case_draw(Whole, alloc, &doc, alloc, 1, fresh.lent(raster.page_work_max));
     try std.testing.expect(ink(alone.pixels) > 0);
     // Once, a letter past the budget was kept undrawn: blank on every page after
     var tools = try CaseTools.init(alloc);
-    const spent = try case_draw(alloc, &doc, alloc, 0, tools.lent(0));
+    const spent = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(0));
     try std.testing.expectEqual(@as(u32, 0), ink(spent.pixels));
-    const after = try case_draw(alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    const after = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
     try std.testing.expectEqualSlices(u8, alone.pixels, after.pixels);
 }
 
@@ -952,8 +1032,8 @@ test "a clip of more edges than a shape holds clips as its shape filled draws" {
     const pdf = try case_pdf(alloc, &.{ clipped, filled }, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const by_clip = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
-    const by_fill = try case_draw(alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    const by_clip = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const by_fill = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
     try std.testing.expect(ink(by_fill.pixels) > 0);
     try std.testing.expectEqualSlices(u8, by_fill.pixels, by_clip.pixels);
 }
@@ -985,11 +1065,18 @@ test "subpaths of no length stroke a dot with round caps alone, a move alone not
     var tools = try CaseTools.init(alloc);
     for (cases, 0..) |case, index| {
         const lent = tools.lent(raster.page_work_max);
-        const drawn_case = try case_draw(alloc, &doc, alloc, @intCast(index), lent);
+        const drawn_case = try case_draw(Whole, alloc, &doc, alloc, @intCast(index), lent);
         try std.testing.expectEqual(case.inked, ink(drawn_case.pixels) > 0);
     }
     // The line from the second move, not the first
-    const line = try case_draw(alloc, &doc, alloc, cases.len - 2, tools.lent(raster.page_work_max));
+    const line = try case_draw(
+        Whole,
+        alloc,
+        &doc,
+        alloc,
+        cases.len - 2,
+        tools.lent(raster.page_work_max),
+    );
     try std.testing.expectEqual(@as(u8, 255), pixel_at_case(line.pixels, 30, 60));
     try std.testing.expectEqual(@as(u8, 0), pixel_at_case(line.pixels, 80, 60));
 }
@@ -1003,7 +1090,7 @@ test "a dash of no length with square caps faces the way its path runs" {
     const pdf = try case_pdf(alloc, &.{"2 J 20 w [0 40] 0 d 20 10 m 120 110 l S"}, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const dots = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const dots = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
     // The first dot at (20, 10), y up: its centre inked, the corner a square lying
     // square to the page would have, 9 units each way, not; its diamond's tip, past
     // where that square's side would be, is
@@ -1023,8 +1110,8 @@ test "a dash turning a corner turns it, joined, never cutting across" {
     const pdf = try case_pdf(alloc, &.{ dashed, solid }, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const by_dash = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
-    const by_line = try case_draw(alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    const by_dash = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const by_line = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
     try std.testing.expectEqual(@as(u8, 255), pixel_at_case(by_dash.pixels, 100, 60));
     try std.testing.expectEqualSlices(u8, by_line.pixels, by_dash.pixels);
 }
@@ -1053,8 +1140,8 @@ test "a stroke of more edges than a shape holds is drawn whole, as one line at a
     const pdf = try case_pdf(alloc, &.{ one.items, each.items }, null);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const together = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
-    const apart = try case_draw(alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
+    const together = try case_draw(Whole, alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const apart = try case_draw(Whole, alloc, &doc, alloc, 1, tools.lent(raster.page_work_max));
     try std.testing.expect(ink(apart.pixels) > 0);
     try std.testing.expectEqual(ink(apart.pixels), ink(together.pixels));
 }
@@ -1076,10 +1163,17 @@ test "clips in thousands of saves take the memory of one, their masks let go at 
     const memory_bytes = 1 << 20; // Room for a few masks, not hundreds
     const buffer = try alloc.alloc(u8, memory_bytes);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
-    const once = try case_draw(alloc, &doc, fixed.allocator(), 0, tools.lent(raster.page_work_max));
+    const once = try case_draw(
+        Whole,
+        alloc,
+        &doc,
+        fixed.allocator(),
+        0,
+        tools.lent(raster.page_work_max),
+    );
     fixed.reset();
     const lent = tools.lent(raster.page_work_max);
-    const repeated = try case_draw(alloc, &doc, fixed.allocator(), 1, lent);
+    const repeated = try case_draw(Whole, alloc, &doc, fixed.allocator(), 1, lent);
     try std.testing.expect(repeated.failed == null);
     try std.testing.expect(ink(once.pixels) < case_width * case_height); // Half, clipped
     try std.testing.expectEqualSlices(u8, once.pixels, repeated.pixels);
@@ -1102,11 +1196,18 @@ test "a picture of more samples than a page's memory holds is sampled down, the 
     const pdf = try case_pdf(alloc, &.{ text, shown }, image_stream);
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
-    const text_alone = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const text_alone = try case_draw(
+        Whole,
+        alloc,
+        &doc,
+        alloc,
+        0,
+        tools.lent(raster.page_work_max),
+    );
     const buffer = try alloc.alloc(u8, raster.page_work_bytes);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
     const lent = tools.lent(raster.page_work_max);
-    const with_picture = try case_draw(alloc, &doc, fixed.allocator(), 1, lent);
+    const with_picture = try case_draw(Whole, alloc, &doc, fixed.allocator(), 1, lent);
     try std.testing.expect(with_picture.failed == null);
     // The text right of the picture as it is alone
     for (100..case_width) |x| {
@@ -1118,6 +1219,90 @@ test "a picture of more samples than a page's memory holds is sampled down, the 
     try std.testing.expect(ink(text_alone.pixels) > 0);
     const middle_row = (case_height / 2) * case_width;
     try std.testing.expect(ink(with_picture.pixels[middle_row..][0..100]) > 0); // Picture
+}
+
+/// A picture XObject of `width` by `height` samples, `components` a sample (gray or
+/// RGB), 8 bits each, Flate-compressed: each row the same random bytes, as a scanned
+/// page compresses well and unpacks to megabytes.
+pub fn test_picture_stream(
+    alloc: std.mem.Allocator,
+    width: u32,
+    height: u32,
+    components: u32,
+) ![]u8 {
+    assert(width > 0);
+    assert(components == 1 or components == 3);
+    const row = try alloc.alloc(u8, width * components);
+    var prng = std.Random.DefaultPrng.init(1);
+    prng.random().bytes(row);
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var compress: std.compress.flate.Compress =
+        try .init(&compressed.writer, &window, .zlib, .fastest);
+    for (0..height) |_| try compress.writer.writeAll(row);
+    try compress.writer.flush();
+    try compress.finish();
+    const space = if (components == 1) "/DeviceGray" else "/DeviceRGB";
+    return std.fmt.allocPrint(alloc, "<< /Type /XObject /Subtype /Image " ++
+        "/Width {d} /Height {d} /ColorSpace {s} /BitsPerComponent 8 /Filter /FlateDecode " ++
+        "/Length {d} >>\nstream\n{s}\nendstream", .{
+        width, height, space, compressed.written().len, compressed.written(),
+    });
+}
+
+test "a picture the page's memory can't hold is a gray box where it's shown, the rest drawn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // 15 MB of samples, within what a picture may unpack to, past the page's memory here
+    const scan = try test_picture_stream(alloc, 3400, 4600, 1);
+    const text = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET "; // Right of the picture
+    const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text;
+    const pdf = try case_pdf(alloc, &.{ text, shown }, scan);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    const text_alone = try case_draw(
+        Whole,
+        alloc,
+        &doc,
+        alloc,
+        0,
+        tools.lent(raster.page_work_max),
+    );
+    try std.testing.expect(ink(text_alone.pixels) > 0);
+    const memory = try alloc.alloc(u8, 4 << 20);
+    var fixed = std.heap.FixedBufferAllocator.init(memory);
+    const lent = tools.lent(raster.page_work_max);
+    const boxed = try case_draw(Shown, alloc, &doc, fixed.allocator(), 1, lent);
+    try std.testing.expect(boxed.failed == null);
+    // The text right of the picture as it is alone
+    for (0..case_height) |y| {
+        const at = y * case_width;
+        const right = 100;
+        const want = text_alone.pixels[at + right ..][0 .. case_width - right];
+        try std.testing.expectEqualSlices(u8, want, boxed.pixels[at + right ..][0..want.len]);
+    }
+    // The picture's square, the bottom 100 rows' left 100 columns, all the placeholder's
+    for (case_height - 100..case_height) |y| {
+        for (boxed.pixels[y * case_width ..][0..100]) |pixel| {
+            try std.testing.expectEqual(placeholder_gray, pixel);
+        }
+    }
+    // Above it, the page's white
+    for (boxed.pixels[0 .. (case_height - 100) * case_width][0..100]) |pixel| {
+        try std.testing.expectEqual(@as(u8, 255), pixel);
+    }
+    // Drawn whole or not at all, the same page is short of memory
+    fixed.reset();
+    const whole = try case_draw(
+        Whole,
+        alloc,
+        &doc,
+        fixed.allocator(),
+        1,
+        tools.lent(raster.page_work_max),
+    );
+    try std.testing.expectEqual(@as(?Error, error.OutOfMemory), whole.failed);
 }
 
 fn pixel_at_case(pixels: []const u8, x: u32, y_up: u32) u8 {
@@ -1177,7 +1362,14 @@ test "a damaged glyph of more points than a letter's shape holds is read once, d
     var doc = try Document.open(alloc, pdf, "");
     var tools = try CaseTools.init(alloc);
     const started = now_ms();
-    const drawn_case = try case_draw(alloc, &doc, alloc, 0, tools.lent(raster.page_work_max));
+    const drawn_case = try case_draw(
+        Whole,
+        alloc,
+        &doc,
+        alloc,
+        0,
+        tools.lent(raster.page_work_max),
+    );
     const took = now_ms() - started;
     try std.testing.expectEqual(@as(u32, 0), ink(drawn_case.pixels));
     try std.testing.expect(took < device_profile.page_draw_ms_max(device_profile.target));
@@ -1253,7 +1445,7 @@ fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet)
     const lent: Lent = .{ .fonts = &fonts, .shape_raster = &shape_raster, .budget = &budget };
     const scale: f32 = @floatFromInt(sheet.pixels_per_unit);
     const device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(height) };
-    draw_lent(&doc, fixed.allocator(), 0, target, device, lent, null) catch |err| {
+    draw_lent(Whole, &doc, fixed.allocator(), 0, target, device, lent, null) catch |err| {
         return .{ .pixels = pixels, .failed = err, .left = budget.left };
     };
     assert(budget.left <= raster.page_work_max);
@@ -1424,7 +1616,7 @@ test "text in a clipping mode clips what's drawn after its text object to its gl
     var inked: [cases.len]u32 = undefined;
     for (&inked, 0..) |*count, index| {
         const lent = tools.lent(raster.page_work_max);
-        const drawn_case = try case_draw(alloc, &doc, alloc, @intCast(index), lent);
+        const drawn_case = try case_draw(Whole, alloc, &doc, alloc, @intCast(index), lent);
         try std.testing.expect(drawn_case.failed == null);
         count.* = ink(drawn_case.pixels);
         // Right of the letters, nothing clipped in: white

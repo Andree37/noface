@@ -225,7 +225,7 @@ fn draw_page(f: *Format, doc: *Document, fonts: *pdf.render.Fonts, index: u32) O
     const into = target.page;
     const at = target.device;
     f.drawn = .{ .page = into, .chars = chars };
-    pdf.render.draw(doc, work, index, into, at, fonts, &f.raster, &collector) catch |err| {
+    pdf.render.draw_shown(doc, work, index, into, at, fonts, &f.raster, &collector) catch |err| {
         return of_error(err);
     };
     // The page's characters as it's drawn are its text's, to the bit (pdf/walk.zig)

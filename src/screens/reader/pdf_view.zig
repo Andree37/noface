@@ -139,7 +139,7 @@ fn draw_held(
     const doc = &view.doc;
     const into = target.page;
     const at = target.device;
-    render.draw(doc, work, index, into, at, fonts, shape_raster, &collector) catch |err| {
+    render.draw_shown(doc, work, index, into, at, fonts, shape_raster, &collector) catch |err| {
         // A page that can't be drawn whole shows as far as it got: the rest of the
         // book still opens
         const said = "pdf: page {d} not drawn whole: {s}\n";

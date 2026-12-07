@@ -379,10 +379,8 @@ const Drawing = struct {
         const given = named.get(name.as_name() orelse return) orelse return;
         const ctm = graphics.ctm;
         const shaded = try drawing.shaded_of(given, ctm, false) orelse return;
-        const painter = &drawing.painter;
-        const reach = device_reach(shaded.shading, ctm, painter.page);
         const state = &graphics.paint;
-        painter.paint_shading(&shaded, state.fill_alpha, state.clip, reach);
+        drawing.painter.paint_shading(&shaded, state.fill_alpha, state.clip);
     }
 
     /// The shading `given` as painted through `to_device`, as a `pattern`'s or `sh`'s,
@@ -394,7 +392,7 @@ const Drawing = struct {
         to_device: Matrix,
         pattern: bool,
     ) Error!?shading.Shaded {
-        const to_shading = to_device.inverted() orelse return null;
+        if (to_device.inverted() == null) return null; // Squashed flat: nowhere
         // Device pixels to a unit of shading space, as a mesh is cut by
         const scale = @sqrt(@abs(to_device.a * to_device.d - to_device.b * to_device.c));
         const painter = &drawing.painter;
@@ -406,12 +404,7 @@ const Drawing = struct {
         const read = try shading.kept(doc, work, spaces, shadings, given, scale, budget) orelse
             return null;
         assert(read.work >= 1);
-        return .{
-            .shading = read,
-            .to_shading = to_shading,
-            .pattern = pattern,
-            .budget = budget,
-        };
+        return .of(read, to_device, pattern, budget, painter.page);
     }
 };
 
@@ -507,32 +500,6 @@ fn stroke_of(
     };
     assert(stroke.width >= 1); // A hairline is a pixel wide
     return stroke;
-}
-
-/// The pixels a shading painted through `to_device` may reach on `page`: those the
-/// corners of its reach bound, or the whole page for one that reaches without end.
-fn device_reach(read: *const shading.Shading, to_device: Matrix, page: Page) raster.Box {
-    const whole: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
-    const box = read.reach() orelse return whole;
-    var low: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) };
-    var high: [2]f32 = .{ -std.math.inf(f32), -std.math.inf(f32) };
-    const corners = [_][2]f32{
-        .{ box.x0, box.y0 }, .{ box.x1, box.y0 }, .{ box.x0, box.y1 }, .{ box.x1, box.y1 },
-    };
-    for (corners) |corner| {
-        const at = to_device.apply(corner[0], corner[1]);
-        low = .{ @min(low[0], at[0]), @min(low[1], at[1]) };
-        high = .{ @max(high[0], at[0]), @max(high[1], at[1]) };
-    }
-    const reach: raster.Box = .{
-        .x0 = raster.whole_pixel(low[0], page.width, .down),
-        .y0 = raster.whole_pixel(low[1], page.height, .down),
-        .x1 = raster.whole_pixel(high[0] + 1, page.width, .down),
-        .y1 = raster.whole_pixel(high[1] + 1, page.height, .down),
-    };
-    assert(reach.x1 <= page.width);
-    assert(reach.y1 <= page.height);
-    return reach;
 }
 
 /// `cs` and `CS` (8.6.8): the space the resources name, or a device space by name, its
@@ -1820,4 +1787,40 @@ test "a shading is painted over the clip by sh, and fills a shape as a pattern" 
     try std.testing.expectEqual(@as(f32, 255), gray(pixels, 70, 50)); // Past the clip
     try std.testing.expectApproxEqAbs(@as(f32, 192), gray(pixels, 75, 15), 2);
     try std.testing.expectEqual(@as(f32, 255), gray(pixels, 25, 15)); // The broken one's
+}
+
+test "a page filling shapes many times with a small mesh's pattern is still drawn whole" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // A plot's thousands of pattern fills of the whole page, each a mesh of a triangle
+    // in its corner, as a 3D plot draws its facets: once, each was charged for every
+    // pixel of the page it covers, though its mesh paints a handful, and the page's
+    // time ran out before the square drawn after them
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "/Pattern cs /P scn ");
+    for (0..4000) |_| try content.appendSlice(alloc, "0 0 100 60 re f ");
+    // Then the same mesh with a black background filling the top left: black where
+    // the mesh isn't, as a pattern's background is painted, however small its mesh
+    try content.appendSlice(alloc, "0 g 90 0 10 10 re f /Pattern cs /B scn 0 50 10 10 re f");
+    // Flag, x, y and gray of each vertex, a byte each: a white triangle two units wide
+    const triangle = "\x00\x00\x00\xff\x00\x02\x00\xff\x00\x00\x02\xff";
+    const mesh_dict = "/ShadingType 4 /ColorSpace /DeviceGray " ++
+        "/BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 255 0 255 0 1]";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Pattern << /P 5 0 R /B 7 0 R >> >> >>",
+        try test_files.stream(alloc, "", content.items),
+        "<< /PatternType 2 /Shading 6 0 R >>",
+        try test_files.stream(alloc, mesh_dict, triangle),
+        "<< /PatternType 2 /Shading 8 0 R >>",
+        try test_files.stream(alloc, mesh_dict ++ " /Background [0]", triangle),
+    });
+    const pixels = try drawn(alloc, pdf, false);
+    const width = 100;
+    try std.testing.expectEqual(@as(u8, 0), pixels[55 * width + 95]); // The square, drawn
+    try std.testing.expectEqual(@as(u8, 255), pixels[30 * width + 50]); // No mesh there
+    try std.testing.expectEqual(@as(u8, 0), pixels[5 * width + 5]); // The background
 }

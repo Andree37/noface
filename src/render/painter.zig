@@ -73,6 +73,19 @@ pub const Ink = union(enum) {
             .nothing => null,
         };
     }
+
+    /// The pixels of `page` it may paint: all of them for a gray, those a shading
+    /// reaches, none for nothing.
+    fn reach(ink: *const Ink, page: Page) raster.Box {
+        const box: raster.Box = switch (ink.*) {
+            .gray => .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height },
+            .shaded => |*shaded| shaded.reach,
+            .nothing => .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 },
+        };
+        assert(box.x1 <= page.width);
+        assert(box.y1 <= page.height);
+        return box;
+    }
 };
 
 /// The part of the graphics state only painting reads: colours, lines and the clip.
@@ -153,45 +166,103 @@ pub const Sink = struct {
     ink: Ink,
     alpha: f32,
     clip: Clip,
+    /// The pixels it may put: the clip's rectangle, within those the ink reaches.
+    box: raster.Box,
+    /// A gray ink's gray, every pixel's the same; null for a shading's, each its own.
+    flat: ?u8,
+    /// The gray a run covered whole is set to at once: a gray ink's, opaque and clipped
+    /// by a rectangle alone; null when each pixel is put alone. Chosen once, by the ink.
+    solid: ?u8,
 
-    /// Pixels `x0` to `x1` of row `y`, all `coverage`: wholly covered in a gray, opaque
-    /// and clipped by a rectangle alone, each takes the gray as it is, set at once.
+    /// A sink putting `ink`, `alpha` of it, onto `page` inside `clip`.
+    pub fn of(page: Page, ink: Ink, alpha: f32, clip: Clip) Sink {
+        assert(!(alpha < 0));
+        const opaque_rectangle = alpha >= 1 and clip.mask == null;
+        const flat: ?u8 = switch (ink) {
+            .gray => |gray| gray,
+            .shaded, .nothing => null,
+        };
+        const sink: Sink = .{
+            .page = page,
+            .ink = ink,
+            .alpha = alpha,
+            .clip = clip,
+            .box = narrowed(clip, ink.reach(page)).box(),
+            .flat = flat,
+            .solid = if (opaque_rectangle) flat else null,
+        };
+        assert(sink.box.x1 <= page.width);
+        return sink;
+    }
+
+    /// Pixels `x0` to `x1` of row `y`, all `coverage`: wholly covered by a solid gray,
+    /// set at once within its box; each in a flat gray blended as the clip covers it;
+    /// each in a shading's gray there, those in its box alone.
     pub fn run(sink: *Sink, x0: u32, x1: u32, y: u32, coverage: f32) void {
         assert(x0 < x1);
         assert(x1 <= sink.page.width);
         if (!(coverage > 0)) return;
-        const clip = sink.clip;
-        if (coverage >= 1 and sink.area_work() == .stored) {
-            if (y < clip.y0 or y >= clip.y1) return;
-            const from = @max(x0, clip.x0);
-            const to = @min(x1, clip.x1);
-            if (from < to) @memset(sink.page.buf[y * sink.page.stride ..][from..to], sink.ink.gray);
+        if (coverage >= 1) {
+            if (sink.solid) |gray| {
+                const clip = sink.clip; // A gray's box, all the page within the clip
+                if (y < clip.y0 or y >= clip.y1) return;
+                const from = @max(x0, clip.x0);
+                const to = @min(x1, clip.x1);
+                if (from < to) @memset(sink.page.buf[y * sink.page.stride ..][from..to], gray);
+                return;
+            }
+        }
+        if (sink.flat) |gray| {
+            for (x0..x1) |x| sink.blend(@intCast(x), y, coverage, gray);
             return;
         }
-        for (x0..x1) |x| sink.pixel(@intCast(x), y, coverage);
+        sink.shaded_run(x0, x1, y, coverage);
     }
 
-    /// How it puts a shape's pixels: those covered whole stored a run at once when it's
-    /// a gray, opaque and clipped by a rectangle alone, as `run` does, else each blended.
+    /// Pixels `x0` to `x1` of row `y`, those in its box, each in the shading's gray
+    /// there. Kept out of `run`, which a gray's runs pass through many times a glyph,
+    /// so it stays small enough to be inlined where they're made: measured, a page of
+    /// text drew a tenth slower with this in it.
+    noinline fn shaded_run(sink: *Sink, x0: u32, x1: u32, y: u32, coverage: f32) void {
+        assert(sink.flat == null);
+        const box = sink.box;
+        if (y < box.y0 or y >= box.y1) return;
+        const from = @max(x0, box.x0);
+        const to = @min(x1, box.x1);
+        for (from..@max(from, to)) |x| sink.shaded_pixel(@intCast(x), y, coverage);
+    }
+
+    /// How a shape's pixels are charged: those covered whole as a run stored at once
+    /// when it's opaque and clipped by a rectangle alone, as `run` sets a gray's, or
+    /// as it passes a shading's on, each charged its own gray's work by the shading
+    /// (shading.zig `Shaded.gray_at`); else each blended.
     pub fn area_work(sink: *const Sink) raster.AreaWork {
         assert(!(sink.alpha < 0));
-        if (sink.ink != .gray) return .blended; // Each pixel's gray its own
         return if (sink.alpha >= 1 and sink.clip.mask == null) .stored else .blended;
     }
 
-    fn pixel(sink: *Sink, x: u32, y: u32, coverage: f32) void {
+    /// Pixel `x`, `y`, `coverage` of it, moved toward `gray` by its share.
+    fn blend(sink: *Sink, x: u32, y: u32, coverage: f32, gray: u8) void {
         assert(x < sink.page.width);
         assert(y < sink.page.height);
         // Each share at most 1, as is their product
         const share = coverage * sink.alpha * sink.clip.coverage(x, y);
         if (!(share > 0)) return;
         assert(share <= 1);
-        const inked = sink.ink.at(x, y) orelse return; // A shading painting nothing there
         const at = y * sink.page.stride + x;
         const below: f32 = @floatFromInt(sink.page.buf[at]);
-        const gray: f32 = @floatFromInt(inked);
+        const toward: f32 = @floatFromInt(gray);
         // Between the two grays, so not below 0
-        sink.page.buf[at] = @intCast(raster.round_whole(below + (gray - below) * share));
+        sink.page.buf[at] = @intCast(raster.round_whole(below + (toward - below) * share));
+    }
+
+    /// Pixel `x`, `y`, `coverage` of it, in the ink's gray there: none where a shading
+    /// paints nothing, or where nothing of it would show, its gray not worked out.
+    fn shaded_pixel(sink: *Sink, x: u32, y: u32, coverage: f32) void {
+        assert(sink.flat == null);
+        if (!(coverage * sink.alpha * sink.clip.coverage(x, y) > 0)) return;
+        const gray = sink.ink.at(x, y) orelse return;
+        sink.blend(x, y, coverage, gray);
     }
 };
 
@@ -208,7 +279,7 @@ pub const TextSink = struct {
         };
         if (ink == .gray) assert(ink.gray <= paint.fill.gray);
         const alpha = paint.fill_alpha;
-        const sink: Sink = .{ .page = page, .ink = ink, .alpha = alpha, .clip = paint.clip };
+        const sink: Sink = .of(page, ink, alpha, paint.clip);
         return .{ .sink = sink };
     }
 
@@ -481,7 +552,7 @@ pub const Painter = struct {
         clip: Clip,
     ) void {
         assert(!(alpha < 0));
-        var sink: Sink = .{ .page = painter.page, .ink = ink.*, .alpha = alpha, .clip = clip };
+        var sink: Sink = .of(painter.page, ink.*, alpha, clip);
         const area = sink.area_work();
         _ = painter.draw_path(painter.path, .fill, rule, area, &sink);
         assert(painter.raster.between_shapes());
@@ -496,7 +567,7 @@ pub const Painter = struct {
         clip: Clip,
     ) void {
         assert(style.width > 0);
-        var sink: Sink = .{ .page = painter.page, .ink = ink.*, .alpha = alpha, .clip = clip };
+        var sink: Sink = .of(painter.page, ink.*, alpha, clip);
         const outline: Outline = .{ .stroke = style };
         const area = sink.area_work();
         _ = painter.draw_path(painter.path, outline, .nonzero, area, &sink);
@@ -504,18 +575,16 @@ pub const Painter = struct {
     }
 
     /// `sh` (8.7.4.2): the shading painted, `alpha` of it, over each pixel of `clip`
-    /// within `reach`, the pixels it may paint, where it paints.
+    /// it reaches, where it paints.
     pub fn paint_shading(
         painter: *Painter,
         shaded: *const shading.Shaded,
         alpha: f32,
         clip: Clip,
-        reach: raster.Box,
     ) void {
         assert(!(alpha < 0));
-        const ink: Ink = .{ .shaded = shaded.* };
-        var sink: Sink = .{ .page = painter.page, .ink = ink, .alpha = alpha, .clip = clip };
-        const box = narrowed(clip, reach).box();
+        var sink: Sink = .of(painter.page, .{ .shaded = shaded.* }, alpha, clip);
+        const box = sink.box;
         if (box.x0 == box.x1) return; // Nothing of it in the clip
         for (box.y0..box.y1) |y| sink.run(box.x0, box.x1, @intCast(y), 1);
         assert(box.x1 <= painter.page.width);

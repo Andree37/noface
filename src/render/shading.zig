@@ -15,6 +15,7 @@ const function = @import("../pdf/function.zig");
 const raster = @import("../gfx/raster.zig");
 const color = @import("color.zig");
 const page_work = @import("page_work.zig");
+const Page = @import("../gfx/page.zig").Page;
 const mesh = @import("mesh.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 const Document = pdf_document.Document;
@@ -60,14 +61,17 @@ pub const Shading = struct {
         };
     }
 
-    /// Where it may paint in shading space: its bounding box, its mesh's, or both;
-    /// null where it reaches without end, as an axial shading extended does.
-    pub fn reach(shading: *const Shading) ?mesh.Box {
+    /// Where it may paint in shading space, as a `pattern`'s or as `sh`'s: a pattern's
+    /// its mesh's box, or everywhere when it has a background, which it paints where
+    /// the shading doesn't; `sh`'s its mesh's box, its bounding box, or where they
+    /// meet. Null where it reaches without end, as an extended axial one does.
+    fn reach(shading: *const Shading, pattern: bool) ?mesh.Box {
         assert(shading.work >= 1);
         const own: ?mesh.Box = switch (shading.kind) {
             .mesh => |meshed| meshed.mesh.box,
             .function_based, .axial, .radial => null,
         };
+        if (pattern) return if (shading.background == null) own else null;
         const box = shading.bbox orelse return own;
         const other = own orelse return box;
         const both: mesh.Box = .{
@@ -97,6 +101,30 @@ pub const Shaded = struct {
     to_shading: Matrix,
     pattern: bool,
     budget: *raster.Budget,
+    /// The pixels of the page it may paint: those the corners of its reach bound
+    /// through the transform, or every one for a shading that reaches without end.
+    reach: raster.Box,
+
+    /// `shading` painted through `to_device`, which undoes, onto `page`: as a
+    /// `pattern`'s or as `sh`'s, its grays charged to `budget`.
+    pub fn of(
+        shading: *const Shading,
+        to_device: Matrix,
+        pattern: bool,
+        budget: *raster.Budget,
+        page: Page,
+    ) Shaded {
+        const shaded: Shaded = .{
+            .shading = shading,
+            .to_shading = to_device.inverted().?, // As whoever places it checks
+            .pattern = pattern,
+            .budget = budget,
+            .reach = device_box(shading.reach(pattern), to_device, page),
+        };
+        assert(shaded.reach.x1 <= page.width);
+        assert(shaded.reach.y1 <= page.height);
+        return shaded;
+    }
 
     /// The gray at pixel `x`, `y`, at its centre: null where nothing's painted, and
     /// once the page's time is spent.
@@ -114,6 +142,32 @@ pub const Shaded = struct {
         return shading.at(at[0], at[1]);
     }
 };
+
+/// The pixels of `page` the corners of `box` in shading space bound through
+/// `to_device`: every one for none.
+fn device_box(box_given: ?mesh.Box, to_device: Matrix, page: Page) raster.Box {
+    const whole: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
+    const box = box_given orelse return whole;
+    var low: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) };
+    var high: [2]f32 = .{ -std.math.inf(f32), -std.math.inf(f32) };
+    const corners = [_][2]f32{
+        .{ box.x0, box.y0 }, .{ box.x1, box.y0 }, .{ box.x0, box.y1 }, .{ box.x1, box.y1 },
+    };
+    for (corners) |corner| {
+        const at = to_device.apply(corner[0], corner[1]);
+        low = .{ @min(low[0], at[0]), @min(low[1], at[1]) };
+        high = .{ @max(high[0], at[0]), @max(high[1], at[1]) };
+    }
+    const reach: raster.Box = .{
+        .x0 = raster.whole_pixel(low[0], page.width, .down),
+        .y0 = raster.whole_pixel(low[1], page.height, .down),
+        .x1 = raster.whole_pixel(high[0] + 1, page.width, .down),
+        .y1 = raster.whole_pixel(high[1] + 1, page.height, .down),
+    };
+    assert(reach.x1 <= page.width);
+    assert(reach.y1 <= page.height);
+    return reach;
+}
 
 /// The shadings a page has read, each once however often it's painted, by the object
 /// that gives it: null for one that can't be read.

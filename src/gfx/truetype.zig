@@ -13,6 +13,7 @@ const cff = @import("cff.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const outline = @import("outline.zig");
 const raster = @import("raster.zig");
+const mac_glyph_names = @import("mac_glyph_names.zig");
 const Vertex = outline.Vertex;
 
 pub const Error = error{OutOfMemory};
@@ -104,10 +105,15 @@ const Outlines = union(enum) {
 const Glyf = struct {
     glyf: u32,
     loca: u32,
-    /// From head: 0 for loca's offsets as halved 16-bit ones, 1 for 32-bit ones. Any
-    /// other is a damaged font, whose glyphs are all empty, as stb_truetype drew them.
+    /// From head: `loca_short` for loca's offsets as halved 16-bit ones, `loca_long`
+    /// for 32-bit ones. A font naming any other is refused (`find_outlines`).
     loc_format: u16,
 };
+
+/// The head table's indexToLocFormat (OpenType, 'head'): where it is, and its formats.
+const head_index_to_loc_format_at = 50;
+const loca_short = 0;
+const loca_long = 1;
 
 /// A font's table directory: version, table count and search hints, then a record a
 /// table: its tag, checksum, offset and length.
@@ -263,6 +269,90 @@ pub fn find_map(info: *const Info, platform: u16, encoding: u16) ?u32 {
     return null;
 }
 
+/// The font's Unicode character map: Microsoft's (3 1), else the first of platform 0,
+/// Unicode's own, whatever its version (0 1 is Unicode 1.1, 0 3 the BMP); null for
+/// none.
+pub fn find_unicode_map(info: *const Info) ?u32 {
+    if (find_map(info, 3, 1)) |map| return map;
+    const cmap = find_table(info.data, info.start, "cmap") orelse return null;
+    const tables = ushort(info.data, @as(i64, cmap) + 2);
+    for (0..tables) |i| {
+        const record = @as(i64, cmap) + 4 + 8 * @as(i64, @intCast(i));
+        if (ushort(info.data, record) != 0) continue;
+        const map = cmap +% ulong(info.data, record + 4);
+        if (map != 0) return map;
+    }
+    return null;
+}
+
+/// The post table's formats (Apple TrueType Reference Manual, 'post'), as its version
+/// in 16.16: 1 names the glyphs Mac's standard names in order, 2 names each by number,
+/// a standard name or one of its own; 3 names none.
+const post_names_standard = 0x00010000;
+const post_names_numbered = 0x00020000;
+/// Where a format 2 table's glyph count is, past its header.
+const post_header_size = 32;
+
+/// Each glyph's name as the post table gives it, by glyph number, read into `alloc`:
+/// "" for a glyph it names none, all of them for a table without names (format 3), or
+/// no table. The names are the font's bytes, or Mac's standard ones.
+pub fn glyph_names(alloc: std.mem.Allocator, info: *const Info) Error![]const []const u8 {
+    assert(info.glyph_count <= glyphs_max);
+    const names = try alloc.alloc([]const u8, info.glyph_count);
+    @memset(names, "");
+    const post = find_table(info.data, info.start, "post") orelse return names;
+    switch (ulong(info.data, post)) {
+        post_names_standard => {
+            const count = @min(names.len, mac_glyph_names.names.len);
+            @memcpy(names[0..count], mac_glyph_names.names[0..count]);
+        },
+        post_names_numbered => {
+            const own = try own_names(alloc, info.data, @as(i64, post) + post_header_size);
+            numbered_names(info.data, @as(i64, post) + post_header_size, own, names);
+        },
+        else => {}, // Format 3, or one of no names that's kept
+    }
+    assert(names.len == info.glyph_count);
+    return names;
+}
+
+/// A format 2 post table's own names (at `at`, its glyph count): the Pascal strings
+/// after its glyphs' numbers, read into `alloc`, as many as there are, at most a name
+/// a glyph number.
+fn own_names(alloc: std.mem.Allocator, data: []const u8, at: i64) Error![]const []const u8 {
+    assert(data.len <= std.math.maxInt(u32));
+    const own = try alloc.alloc([]const u8, ushort(data, at)); // A name a glyph, at most
+    var count: u32 = 0;
+    var string = at + 2 + 2 * @as(i64, ushort(data, at));
+    for (own) |*name| {
+        if (string >= data.len) break;
+        const start: u32 = @intCast(string);
+        const len = @min(data[start], data.len - start - 1);
+        name.* = data[start + 1 ..][0..len];
+        count += 1;
+        string += 1 + @as(i64, data[start]);
+    }
+    assert(count <= own.len);
+    return own[0..count];
+}
+
+/// A format 2 post table's names (at `at`, its glyph count) into `names`: each glyph's
+/// number below 258 a standard name, and past that one of its `own`.
+fn numbered_names(data: []const u8, at: i64, own: []const []const u8, names: [][]const u8) void {
+    assert(names.len <= glyphs_max);
+    assert(own.len <= glyphs_max);
+    const standard = mac_glyph_names.names.len;
+    const count = @min(names.len, ushort(data, at));
+    for (names[0..count], 0..) |*name, glyph| {
+        const number = ushort(data, at + 2 + 2 * @as(i64, @intCast(glyph)));
+        if (number < standard) {
+            name.* = mac_glyph_names.names[number];
+        } else if (number - standard < own.len) {
+            name.* = own[number - standard];
+        } // Else past its strings: a damaged table's, named none
+    }
+}
+
 /// How many font units make an em: what a glyph's outline is scaled by.
 pub fn units_per_em(info: *const Info) u16 {
     assert(info.head != 0);
@@ -271,14 +361,17 @@ pub fn units_per_em(info: *const Info) u16 {
 }
 
 /// The font's outlines: TrueType's when it has a glyf table, else CFF's. Null for a
-/// font with neither, or with glyf but no loca to find its glyphs by.
+/// font with neither, or with glyf but no loca to find its glyphs by, or a loca of a
+/// format head doesn't name (a damaged font, none of whose glyphs can be found).
 // Assertions: it reads a font, outside data: what it can't use gives null.
 fn find_outlines(data: []const u8, start: u32, head: u32) ?Outlines {
     if (find_table(data, start, "glyf")) |glyf| {
+        const loc_format = ushort(data, @as(i64, head) + head_index_to_loc_format_at);
+        if (loc_format > loca_long) return null;
         return .{ .truetype = .{
             .glyf = glyf,
             .loca = find_table(data, start, "loca") orelse return null,
-            .loc_format = ushort(data, @as(i64, head) + 50),
+            .loc_format = loc_format,
         } };
     }
     const table = find_table(data, start, "CFF ") orelse return null;
@@ -347,25 +440,28 @@ fn mapped_glyph(info: *const Info, map_at: u32, code_point: u32) u32 {
     }
 }
 
+/// The most halvings a search of a format 4 map's segments takes: its count of 16 bits
+/// needs 16, and one more ends it.
+const segments_search_steps = 17;
+
 /// Format 4: a binary search of segments, the usual map for the Basic Multilingual Plane.
 fn glyph_index_segments(data: []const u8, map: i64, code_point: u32) u32 {
     assert(map >= 0);
     if (code_point > 0xffff) return 0;
     const segment_count: i64 = ushort(data, map + 6) >> 1;
-    var search_range: i64 = ushort(data, map + 8) >> 1;
-    const entry_selector = ushort(data, map + 10);
-    const range_shift: i64 = ushort(data, map + 12) >> 1;
     const end_count = map + 14;
-    var search = end_count;
-    if (code_point >= ushort(data, search + range_shift * 2)) search += range_shift * 2;
-    search -= 2;
-    for (0..entry_selector) |_| {
-        search_range >>= 1;
-        const end = ushort(data, search + search_range * 2);
-        if (code_point > end) search += search_range * 2;
+    // The first segment ending at or past it, by halves of the sorted ends: the search
+    // hints the table also gives aren't read, as a damaged font's mislead
+    var low: i64 = 0;
+    var high: i64 = segment_count;
+    for (0..segments_search_steps) |_| {
+        if (low >= high) break;
+        const middle = low + ((high - low) >> 1);
+        if (ushort(data, end_count + 2 * middle) < code_point) low = middle + 1 else high = middle;
     }
-    search += 2;
-    const item: i64 = @as(u16, @truncate(@as(u64, @bitCast(search - end_count)) >> 1));
+    assert(low == high); // A count of 16 bits halved 17 times is always found
+    if (low >= segment_count) return 0;
+    const item = low;
     const start = ushort(data, map + 14 + segment_count * 2 + 2 + 2 * item);
     const last = ushort(data, end_count + 2 * item);
     if (code_point < start or code_point > last) return 0;
@@ -651,13 +747,13 @@ fn glyf_offset(info: *const Info, tables: *const Glyf, glyph: u32) ?i64 {
     assert(tables.glyf != 0);
     assert(tables.loca != 0);
     if (glyph >= info.glyph_count) return null;
-    if (tables.loc_format >= 2) return null;
+    assert(tables.loc_format <= loca_long); // Another is refused as the font is read
     const loca: i64 = tables.loca;
     const glyf: i64 = tables.glyf;
     const g: i64 = glyph;
     var g1: i64 = undefined;
     var g2: i64 = undefined;
-    if (tables.loc_format == 0) {
+    if (tables.loc_format == loca_short) {
         g1 = glyf + @as(i64, ushort(info.data, loca + g * 2)) * 2;
         g2 = glyf + @as(i64, ushort(info.data, loca + g * 2 + 2)) * 2;
     } else {
@@ -1479,4 +1575,48 @@ test "a font without a maxp table may have every glyph a Glyph names, the last t
     info.glyph_count = count;
     const last = glyph_index_in(&info, map_at, 'A');
     try std.testing.expectEqual(@as(Glyph, std.math.maxInt(Glyph)), last);
+}
+
+test "a format 4 map finds its segments by their ends, whatever search hints it gives" {
+    // Segments 'A'-'C' to glyphs 1-3 and the closing 0xFFFF, the hints wrong on purpose
+    const map_at = 4;
+    const map = [_]u16{
+        4, 40, 0, 4, 20, 3, 65534, // Format, length, language, 2 x segments, hints
+        'C', 0xFFFF, 0, 'A', 0xFFFF, // Ends, the pad, starts
+        @bitCast(@as(i16, 1 - 'A')), 1, 0, 0, // Deltas, offsets
+    };
+    var data: [map_at + map.len * 2]u8 = @splat(0);
+    for (map, 0..) |value, index| {
+        std.mem.writeInt(u16, data[map_at + 2 * index ..][0..2], value, .big);
+    }
+    var info: Info = undefined;
+    info.data = &data;
+    info.glyph_count = 10;
+    try std.testing.expectEqual(@as(Glyph, 1), glyph_index_in(&info, map_at, 'A'));
+    try std.testing.expectEqual(@as(Glyph, 3), glyph_index_in(&info, map_at, 'C'));
+    try std.testing.expectEqual(@as(Glyph, 0), glyph_index_in(&info, map_at, 'D'));
+    try std.testing.expectEqual(@as(Glyph, 0), glyph_index_in(&info, map_at, '@'));
+}
+
+test "a font whose head names no loca format is refused" {
+    const alloc = std.testing.allocator;
+    const data = try test_font(alloc, &.{ "", "" });
+    defer alloc.free(data);
+    try std.testing.expect(init_embedded(data) != null);
+    const head = find_table(data, 0, "head").?;
+    std.mem.writeInt(u16, data[head + head_index_to_loc_format_at ..][0..2], 256, .big);
+    try std.testing.expect(init_embedded(data) == null);
+}
+
+test "a font's glyphs are named by its post table, and its Unicode map is found" {
+    const go = @embedFile("../testdata/fonts/Go-Regular.ttf");
+    const info = init(go).?;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const names = try glyph_names(arena.allocator(), &info);
+    try std.testing.expectEqual(info.glyph_count, @as(u32, @intCast(names.len)));
+    try std.testing.expectEqualStrings(".notdef", names[0]);
+    try std.testing.expectEqualStrings("A", names[glyph_index(&info, 'A')]);
+    try std.testing.expectEqualStrings("adieresis", names[glyph_index(&info, 0xE4)]);
+    try std.testing.expect(find_unicode_map(&info) != null);
 }

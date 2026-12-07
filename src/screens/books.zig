@@ -1136,7 +1136,7 @@ const TestLibrary = struct {
 
     /// A path in the test library's data folder.
     fn data_path(t: *const TestLibrary, buffer: []u8, name: []const u8) ![:0]const u8 {
-        return std.fmt.bufPrintSentinel(buffer, "{s}/{s}", .{ t.sources.state_dir, name }, 0);
+        return file.path_in(buffer, t.sources.state_dir, name);
     }
 };
 
@@ -1177,7 +1177,7 @@ test "hundreds of EPUBs list in memory that doesn't grow with them, read once" {
     var name_buffer: [32]u8 = undefined;
     for (0..epubs) |i| {
         const name = try std.fmt.bufPrint(&name_buffer, "documents/Book {d}.epub", .{i});
-        const path = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/{s}", .{ root, name }, 0);
+        const path = try file.path_in(&path_buffer, root, name);
         _ = std.c.chmod(path, 0); // Ignored: a book still readable is read again, and listed
     }
     const extra = try test_epub(std.testing.allocator, "Extra", 1 << 10, null);

@@ -22,8 +22,7 @@ pub const NotePath = struct {
     pub fn in(dir: []const u8) error{PathTooLong}!NotePath {
         assert(dir.len > 0);
         var note: NotePath = .{ .buffer = undefined, .len = 0 };
-        const format = "{s}/" ++ own_paths.data.wifi_paused;
-        const made = std.fmt.bufPrintSentinel(&note.buffer, format, .{dir}, 0) catch
+        const made = file.path_in(&note.buffer, dir, own_paths.data.wifi_paused) catch
             return error.PathTooLong;
         note.len = @intCast(made.len);
         note.invariants();

@@ -21,6 +21,15 @@ comptime {
     assert(own_path_bytes_max < path_bytes_max);
 }
 
+/// "<dir>/<name>" in `buffer`: the path of file `name` in folder `dir`.
+pub fn path_in(buffer: []u8, dir: []const u8, name: []const u8) ![:0]u8 {
+    assert(dir.len > 0);
+    assert(name.len > 0);
+    const path = try std.fmt.bufPrintSentinel(buffer, "{s}/{s}", .{ dir, name }, 0);
+    assert(std.mem.endsWith(u8, path, name));
+    return path;
+}
+
 /// Why a file couldn't be mapped. Only `NotFound` and `EmptyFile` say there's nothing in
 /// it; the others mean it may hold something that couldn't be read this time, which a
 /// caller about to write over it must not take for nothing.

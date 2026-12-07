@@ -500,7 +500,7 @@ pub const Index = struct {
         r.seal();
         r.invariants(); // Noface's own, checked before it goes to the drive
         var path_buffer: [files.path_bytes_max]u8 = undefined;
-        const path = try files.path_in(&path_buffer, ix.dir, "records");
+        const path = try file.path_in(&path_buffer, ix.dir, "records");
         const offset = file_head_bytes + @as(u64, id) * @sizeOf(Record);
         if (!files.write_at(path, offset, std.mem.asBytes(r))) return error.CantWrite;
         // The mapping showing a write made through another handle is the drive's
@@ -537,7 +537,7 @@ pub fn write_header_to(dir: []const u8, header: *Header) !void {
     assert(dir.len > 0);
     header.seal();
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    const path = try files.path_in(&path_buffer, dir, "header");
+    const path = try file.path_in(&path_buffer, dir, "header");
     var buffer: [@sizeOf(Header)]u8 = undefined;
     var out: file.Beside = undefined;
     try out.create(path, &buffer);
@@ -551,7 +551,7 @@ pub fn write_header_to(dir: []const u8, header: *Header) !void {
 fn read_header(dir: []const u8) !Header {
     assert(dir.len > 0);
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    const path = try files.path_in(&path_buffer, dir, "header");
+    const path = try file.path_in(&path_buffer, dir, "header");
     var buffer: [@sizeOf(Header) + 1]u8 = undefined;
     const bytes = file.read_system(path, &buffer);
     if (bytes.len != @sizeOf(Header)) return error.Damaged;
@@ -564,7 +564,7 @@ fn read_header(dir: []const u8) !Header {
 fn map_data(dir: []const u8, name: []const u8, generation: u64) ![]const u8 {
     assert(generation != 0);
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    const data = try file.map(try files.path_in(&path_buffer, dir, name));
+    const data = try file.map(try file.path_in(&path_buffer, dir, name));
     errdefer file.unmap(data);
     // Another version's, or another build's
     if (!file_format.holds(data, generation)) return error.Damaged;
@@ -895,7 +895,7 @@ test "a text file that didn't grow as written leaves the index as it was, and it
     var buffers: [2][80]u8 = undefined;
     var paths: [2][:0]const u8 = undefined;
     for ([_][]const u8{ "records", "text" }, &buffers, &paths) |name, *buffer, *path| {
-        path.* = try files.path_in(buffer, dir, name);
+        path.* = try file.path_in(buffer, dir, name);
         const head = file_format.head(generation);
         try std.testing.expect(file.write_small(path.*, std.mem.asBytes(&head)));
     }

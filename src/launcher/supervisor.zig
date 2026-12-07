@@ -40,15 +40,9 @@ const Paths = struct {
         assert(folders.data.len > 0);
         const b = &p.buffers;
         const names = own_paths.data;
-        p.log = try std.fmt.bufPrintSentinel(&b[0], "{s}/" ++ names.log, .{folders.data}, 0);
-        p.log_old =
-            try std.fmt.bufPrintSentinel(&b[1], "{s}/" ++ names.log_old, .{folders.data}, 0);
-        p.attempts = try std.fmt.bufPrintSentinel(
-            &b[2],
-            "{s}/" ++ own_paths.data.boot_attempts,
-            .{folders.data},
-            0,
-        );
+        p.log = try file.path_in(&b[0], folders.data, names.log);
+        p.log_old = try file.path_in(&b[1], folders.data, names.log_old);
+        p.attempts = try file.path_in(&b[2], folders.data, names.boot_attempts);
         p.library = try std.fmt.bufPrintSentinel(&b[3], "{s}", .{folders.library}, 0);
         p.data = try std.fmt.bufPrintSentinel(&b[4], "{s}", .{folders.data}, 0);
         if (folders.documents) |d| {

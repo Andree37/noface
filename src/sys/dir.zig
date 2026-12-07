@@ -54,7 +54,7 @@ pub fn walk(
         const name = top.folders.items[top.folder_next];
         top.folder_next += 1;
         var path_buffer: [file.path_bytes_max]u8 = undefined;
-        const path = std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ top.path, name }) catch
+        const path = file.path_in(&path_buffer, top.path, name) catch
             continue; // Longer than Linux opens: it can't hold a book either
         assert(stack.items.len <= depth_max); // Each level adds to a path that fits
         const frame = Frame.open(alloc, path, suffixes, &walked, context, each) catch {
@@ -156,11 +156,8 @@ const Frame = struct {
                 }
                 if (!ends_with_one(name, l.suffixes)) return;
                 var path_buffer: [file.path_bytes_max]u8 = undefined;
-                const format = "{s}/{s}";
-                const path = std.fmt.bufPrintSentinel(&path_buffer, format, .{
-                    l.frame.path,
-                    name,
-                }, 0) catch return; // Longer than Linux opens
+                // Longer than Linux opens
+                const path = file.path_in(&path_buffer, l.frame.path, name) catch return;
                 l.walked.files += 1;
                 each(l.context, path);
             }

@@ -1034,7 +1034,7 @@ pub fn play_on_run(a: *app.App, world: World, book_path: [:0]const u8, dir: []co
         _ = linux.close(saved_stderr);
     }
     var log_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
+    const log_path = try file.path_in(&log_buffer, dir, app_log);
     const flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true };
     const quiet = linux.open(log_path, flags, 0o644);
     if (!os.failed(quiet)) {
@@ -1077,7 +1077,7 @@ pub const Ran = struct {
 fn app_log_mapped(dir: []const u8) !?[]const u8 {
     assert(dir.len > 0);
     var log_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
+    const log_path = try file.path_in(&log_buffer, dir, app_log);
     const text = file.map(log_path) catch |err| switch (err) {
         error.EmptyFile => return null,
         else => return err,

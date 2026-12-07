@@ -330,7 +330,7 @@ fn create_data(
 ) !void {
     assert(generation != 0);
     var path_buffer: [files.path_bytes_max]u8 = undefined;
-    try out.create(try files.path_in(&path_buffer, folder, name), buffer);
+    try out.create(try file.path_in(&path_buffer, folder, name), buffer);
     const head = index.file_format.head(generation);
     out.writer.write(std.mem.asBytes(&head));
     assert(out.writer.size == index.file_head_bytes);
@@ -1198,7 +1198,7 @@ fn set_series(
         }
         var path_buffer: [files.path_bytes_max]u8 = undefined;
         var text = try file.Writer.append(
-            try files.path_in(&path_buffer, ix.dir, "text"),
+            try file.path_in(&path_buffer, ix.dir, "text"),
             buffers.text,
         );
         const offset = text.size;
@@ -1751,7 +1751,7 @@ const TestBuild = struct {
         }
         for (test_books) |book| {
             var path: [files.path_bytes_max]u8 = undefined;
-            const at = try std.fmt.bufPrintSentinel(&path, "{s}/{s}", .{ made[1], book[0] }, 0);
+            const at = try file.path_in(&path, made[1], book[0]);
             if (!file.write_small(at, book[1])) return error.CantWrite;
         }
         const source: catalog.Source = .{

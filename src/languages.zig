@@ -69,8 +69,7 @@ pub const Languages = struct {
         if (slot.* == null) {
             var buf: [file.own_path_bytes_max]u8 = undefined;
             const name = dictionary_file(which);
-            const fields = .{ l.dir, name };
-            const path = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", fields, 0) catch return null;
+            const path = file.path_in(&buf, l.dir, name) catch return null;
             const data = file.map(path) catch return null;
             assert(data.len > 0); // An empty file is an error from file.map
             slot.* = dictionary.Dictionary.open(data) orelse {

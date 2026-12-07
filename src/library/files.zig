@@ -140,15 +140,6 @@ pub fn write_at(path: [*:0]const u8, offset: u64, bytes: []const u8) bool {
     return closed and !failed(wrote) and wrote == bytes.len;
 }
 
-/// "<dir>/<name>" in `buffer`.
-pub fn path_in(buffer: []u8, dir: []const u8, name: []const u8) ![:0]u8 {
-    assert(dir.len > 0);
-    assert(name.len > 0);
-    const path = try std.fmt.bufPrintSentinel(buffer, "{s}/{s}", .{ dir, name }, 0);
-    assert(std.mem.endsWith(u8, path, name));
-    return path;
-}
-
 /// Removes the file at `path`, if there is one.
 pub fn remove(path: [*:0]const u8) void {
     assert(path[0] != 0);

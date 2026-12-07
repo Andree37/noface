@@ -218,6 +218,8 @@ pub fn begin(
 
 pub const Series = struct {
     pub const Result = bool; // Whether anything changed
+    /// Never in front, nor drawn: what it opens is (screen.zig `host`).
+    pub const host = true;
     a: *app.App,
     books: LocalBooks, // Every book on the device, read from the library as needed
     e: *const catalog.Entry,
@@ -250,17 +252,6 @@ pub const Series = struct {
 
     /// The series being put together, and where each book of the library stands in it.
     const Managing = struct { name: []const u8, places: []Place };
-
-    /// Never shown itself: what it opens is.
-    pub fn draw(s: *Series, part: screen.Part) !void {
-        assert(part == .all);
-        assert(s.phase == .choosing);
-    }
-
-    pub fn on_tap(s: *Series, _: screen.Tap) !screen.Step(bool) {
-        assert(s.phase == .choosing);
-        unreachable; // Never in front: a list or the keyboard always is
-    }
 
     /// The first list: the library's series, a new one, or none.
     pub fn on_open(s: *Series) !screen.Step(bool) {

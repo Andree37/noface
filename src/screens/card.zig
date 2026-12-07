@@ -48,6 +48,18 @@ pub fn closed_quietly(a: *app.App, background: display.Backdrop) void {
     a.display.put_back(background);
 }
 
+/// The option a card of `options`, a row each, ended with (`Card`'s ending): the row
+/// tapped, or null when it closed without one, by a tap above it or interrupted.
+pub fn picked(comptime Option: type, ending: screen.Ending(u32), options: []const Option) ?Option {
+    assert(options.len <= card.rows_longest); // A card's rows, on the screen
+    const index = switch (ending) {
+        .done => |index| index,
+        .closed, .interrupted => return null,
+    };
+    assert(index < options.len); // A row of the card, a row an option
+    return options[index];
+}
+
 /// A card of rows over a dimmed screen: the row tapped, or closed by a tap above it.
 pub const Card = struct {
     a: *app.App,

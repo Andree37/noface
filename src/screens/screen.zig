@@ -30,6 +30,10 @@
 //!     that only leads to others (a book's actions, setting a series): it opens its
 //!     first at once.
 //!   - `fn on_resume(s) !Step(Result)` the screen it opened over itself has ended.
+//!   - `pub const host = true;` for a screen that only leads to others (a book's
+//!     actions, setting a series): never in front, as its `on_open` and its
+//!     `on_resume` each open another or end it, so it has neither `draw` nor `on_tap`,
+//!     nor any other hook an action or a tick would reach.
 //!
 //! Anything else `pub` on it, or a name spelled wrong (`onTik`), doesn't compile, nor
 //! does a tick without `on_tick`: a screen can't quietly miss what it meant to handle.
@@ -84,6 +88,7 @@ const hooks_said = said: {
 
 const hooks = [_][]const u8{
     "Result",
+    "host",
     "touches",
     "tick_us",
     "takes",
@@ -152,6 +157,7 @@ pub const Frame = struct {
         /// Its own touches, or null to keep those of the screen it opens over.
         touches: ?input_modes.Modes,
         tick_us: ?u64, // Null: no ticks
+
         resumes: bool, // It has `on_resume`, so it may open others
         opens: bool, // It has `on_open`, called once it's drawn as it opens
         call: *const fn (screen: *anyopaque, ending: *anyopaque, c: Call) anyerror!Turn,
@@ -201,11 +207,14 @@ fn Kinds(comptime S: type) type {
             .takes = if (@hasDecl(S, "takes")) S.takes else .{},
             .touches = if (@hasDecl(S, "touches")) S.touches else null,
             .tick_us = if (@hasDecl(S, "tick_us")) S.tick_us else null,
+
             .resumes = @hasDecl(S, "on_resume"),
             .opens = @hasDecl(S, "on_open"),
             .call = call,
             .setting = if (@hasDecl(S, "setting")) setting else null,
         };
+
+        const is_host = @hasDecl(S, "host");
 
         /// Calls the hook for `c`, and keeps how the screen ended, if it did, where the
         /// screen under it reads it.
@@ -216,10 +225,11 @@ fn Kinds(comptime S: type) type {
             assert(e.* == null);
             const step: Step(R) = switch (c) {
                 .draw => |part| {
-                    try s.draw(part);
+                    try draw_screen(S, s, part);
                     return .stay;
                 },
-                .act => |action| try call_act(S, s, action),
+                // A host is never in front, so no action reaches it: what it opens is
+                .act => |action| if (is_host) unreachable else try call_act(S, s, action),
                 .@"resume" => if (@hasDecl(S, "on_resume")) try s.on_resume() else unreachable,
                 .open => if (@hasDecl(S, "on_open")) try s.on_open() else unreachable,
                 .interrupt => |action| {
@@ -228,6 +238,8 @@ fn Kinds(comptime S: type) type {
                     return .end;
                 },
             };
+            // A host opens another or ends at every step, so it's never left in front
+            if (is_host) assert(step == .push or step == .done or step == .close);
             switch (step) {
                 .stay => return .stay,
                 .redraw => |p| return .{ .redraw = p },
@@ -253,6 +265,16 @@ fn Kinds(comptime S: type) type {
             return scope;
         }
     };
+}
+
+/// Draws screen `s`, for `Kinds.call`: a host, never in front, shows nothing of its
+/// own, only what it opens, and is "drawn" once, whole, as it opens.
+fn draw_screen(comptime S: type, s: *S, part: Part) !void {
+    if (@hasDecl(S, "host")) {
+        assert(part == .all);
+    } else {
+        try s.draw(part);
+    }
 }
 
 /// Hands `action` to screen `s`'s hook for it, for `Kinds.call`: taps and ticks to
@@ -324,6 +346,7 @@ fn check(comptime S: type) void {
         } else @compileError(name ++ ": a screen has no `" ++ decl ++ "` (it may have " ++
             hooks_said ++ "); make a helper private");
     }
+    if (@hasDecl(S, "host")) return check_host(S);
     for ([_][]const u8{ "Result", "draw", "on_tap" }) |needed| {
         if (!@hasDecl(S, needed)) {
             @compileError(name ++ ": a screen needs a pub `" ++ needed ++ "`");
@@ -343,6 +366,26 @@ fn check(comptime S: type) void {
     // A screen that sets its input itself says it all there
     if (@hasDecl(S, "setting") and (@hasDecl(S, "touches") or @hasDecl(S, "tick_us"))) {
         @compileError(name ++ ": `setting` says the touches and the tick itself");
+    }
+}
+
+/// Fails the build when `S`, a host, isn't one: it opens its first screen as it opens
+/// and hears how each ends, and has nothing an action, a tick or a drawing would reach.
+fn check_host(comptime S: type) void {
+    const name = @typeName(S);
+    if (@TypeOf(S.host) != bool or !S.host) @compileError(name ++ ": `host` is `true`");
+    for ([_][]const u8{ "Result", "on_open", "on_resume" }) |needed| {
+        if (!@hasDecl(S, needed)) {
+            @compileError(name ++ ": a host needs a pub `" ++ needed ++ "`");
+        }
+    }
+    const never = [_][]const u8{
+        "draw", "on_tap", "on_tick", "on_action", "tick_us", "setting", "takes",
+    };
+    for (never) |hook| {
+        if (@hasDecl(S, hook)) {
+            @compileError(name ++ ": a host, never in front, has no `" ++ hook ++ "`");
+        }
     }
 }
 

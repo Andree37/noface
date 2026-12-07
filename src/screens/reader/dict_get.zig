@@ -113,6 +113,8 @@ pub fn begin(g: *Getting, a: *app.App, background: display.Backdrop, lang: hyphe
 
 pub const Getting = struct {
     pub const Result = bool; // In place and ready
+    /// Never in front, nor drawn: its cards are (screen.zig `host`).
+    pub const host = true;
     a: *app.App,
     background: display.Backdrop,
     lang: hyphen.Lang,
@@ -125,17 +127,6 @@ pub const Getting = struct {
     progress_ending: ?screen.Ending(Waited) = null,
     told: card_screen.Card = undefined,
     told_ending: ?screen.Ending(u32) = null,
-
-    /// Never shown itself: its cards are.
-    pub fn draw(g: *Getting, part: screen.Part) !void {
-        assert(part == .all);
-        assert(g.phase == .starting);
-    }
-
-    pub fn on_tap(g: *Getting, _: screen.Tap) !screen.Step(bool) {
-        assert(g.phase == .starting);
-        unreachable; // Never in front: one of its cards always is
-    }
 
     /// Up to half a minute to connect, then the download, each shown on the card.
     pub fn on_open(g: *Getting) !screen.Step(bool) {

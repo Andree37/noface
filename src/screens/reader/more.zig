@@ -94,6 +94,8 @@ pub fn begin(
 
 pub const More = struct {
     pub const Result = Outcome;
+    /// Never in front, nor drawn: its card is (screen.zig `host`).
+    pub const host = true;
     a: *app.App,
     s: *sess.Session,
     entry: *const catalog.Entry,
@@ -113,19 +115,9 @@ pub const More = struct {
     counts_buffer: [96]u8 = undefined,
     details_rows: [4]card.Row = undefined,
 
-    /// Never shown itself: its card is.
-    pub fn draw(m: *More, part: screen.Part) !void {
-        assert(part == .all);
-        assert(m.phase == .menu);
-    }
-
-    pub fn on_tap(m: *More, _: screen.Tap) !screen.Step(Outcome) {
-        assert(m.phase == .menu);
-        unreachable; // Never in front: its card or the keyboard always is
-    }
-
     pub fn on_open(m: *More) !screen.Step(Outcome) {
         assert(m.phase == .menu);
+        assert(m.card_ending == null); // Its card not opened yet
         return m.show_card(&m.rows, m.entry.title, m.entry.author);
     }
 
@@ -142,18 +134,14 @@ pub const More = struct {
     }
 
     pub fn on_resume(m: *More) !screen.Step(Outcome) {
+        assert(m.background.holds(&m.a.display)); // What its cards sit over
         switch (m.phase) {
             .menu => {
-                const picked = switch (m.card_ending.?) {
-                    .done => |picked| picked,
-                    .closed, .interrupted => {
-                        // The reader draws the toolbar and its page whole next
-                        card_screen.closed_quietly(m.a, m.background);
-                        return .{ .done = .stay };
-                    },
+                const option = card_screen.picked(Option, m.card_ending.?, &m.list) orelse {
+                    // The reader draws the toolbar and its page whole next
+                    card_screen.closed_quietly(m.a, m.background);
+                    return .{ .done = .stay };
                 };
-                assert(picked < m.list.len);
-                const option = m.list[picked];
                 // Go to page opens its keys over part of the screen: the rest shown first.
                 // Every other choice ends in the reader drawing the screen whole, or in a
                 // card drawn whole over the same page

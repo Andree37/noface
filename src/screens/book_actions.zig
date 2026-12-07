@@ -222,6 +222,8 @@ pub fn begin_sheet(
 
 pub const Sheet = struct {
     pub const Result = Change;
+    /// Never in front, nor drawn: its card is (screen.zig `host`).
+    pub const host = true;
     /// Taken by the series lists and keyboard it opens, so a row or key pressed a little
     /// long acts as it lands, never as a hold the library's touches would make of it.
     pub const touches = input_modes.Modes.sheet;
@@ -240,17 +242,6 @@ pub const Sheet = struct {
     card_ending: ?screen.Ending(u32) = null,
     series: series_screen.Series = undefined,
     series_ending: ?screen.Ending(bool) = null,
-
-    /// Never shown itself: its card is.
-    pub fn draw(s: *Sheet, part: screen.Part) !void {
-        assert(part == .all);
-        assert(s.round == 0);
-    }
-
-    pub fn on_tap(s: *Sheet, _: screen.Tap) !screen.Step(Change) {
-        assert(s.round < sheet_rounds_max);
-        unreachable; // Never in front: its card or the series lists always are
-    }
 
     pub fn on_open(s: *Sheet) !screen.Step(Change) {
         std.debug.print("sheet: {s}\n", .{s.e.title});
@@ -278,15 +269,11 @@ pub const Sheet = struct {
         assert(s.background.holds(&s.a.display)); // What its cards sit over
         switch (s.phase) {
             .card => {
-                const picked = switch (s.card_ending.?) {
-                    .done => |picked| picked,
-                    .closed, .interrupted => {
-                        try card_screen.closed(s.a, s.background);
-                        return .{ .done = .none };
-                    },
+                const ending = s.card_ending.?;
+                const option = card_screen.picked(book_actions.Option, ending, s.list) orelse {
+                    try card_screen.closed(s.a, s.background);
+                    return .{ .done = .none };
                 };
-                assert(picked < s.list.len);
-                const option = s.list[picked];
                 // Shown again only when nothing else is drawn after: every other choice
                 // opens a card or a screen, or has the library drawn afresh
                 if (option == .cancel) {

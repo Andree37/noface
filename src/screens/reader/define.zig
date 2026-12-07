@@ -117,6 +117,8 @@ pub fn begin(
 
 pub const Define = struct {
     pub const Result = Choice;
+    /// Never in front, nor drawn: the sheet and the cards are (screen.zig `host`).
+    pub const host = true;
     a: *app.App,
     s: *const sess.Session,
     word: book_model.Word,
@@ -135,17 +137,6 @@ pub const Define = struct {
     /// The page as it was, its own copy, for the cards over it.
     fn under(d: *const Define) display.Backdrop {
         return .{ .pixels = d.page_copy };
-    }
-
-    /// Never shown itself: the sheet and the cards are.
-    pub fn draw(d: *Define, part: screen.Part) !void {
-        assert(part == .all);
-        assert(d.phase == .asking);
-    }
-
-    pub fn on_tap(d: *Define, _: screen.Tap) !screen.Step(Choice) {
-        assert(d.phase == .asking);
-        unreachable; // Never in front: the sheet or a card always is
     }
 
     /// Without the dictionary, the first time, asks whether to get it; after "Not now"

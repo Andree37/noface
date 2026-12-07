@@ -66,7 +66,8 @@ const saved_file = @import("../../base/saved_file.zig");
 /// 15 has its breaks made again, and 0.5.0's (12) are still laid out once.
 /// 17: an EPUB's spine item or picture noface can't read is read by its manifest
 /// fallbacks, a picture in the spine is a page, and a picture the manifest doesn't list
-/// isn't drawn (epub/epub.zig `spine_content`, `listed_picture`).
+/// isn't drawn (epub/epub.zig `spine_content`, `listed_picture`); and a data URL's
+/// JPEG or PNG is drawn (`data_picture`).
 const layout_version: u32 = 17;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).

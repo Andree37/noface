@@ -724,12 +724,18 @@ const Builder = struct {
         assert(b.waiting_anchors.items.len == 0);
     }
 
-    /// The picture the markup names by `src`, from `dir`, where the manifest lists it.
+    /// The picture the markup names by `src`: a data URL's, or the file's at `src` from
+    /// `dir`, where the manifest lists it.
     fn add_picture(b: *Builder, dir: []const u8, src: []const u8) !void {
         assert(b.in_body);
         assert(b.skipping == null); // A picture in <head> or <script> isn't the book's
         const at = b.scratch.mark();
         defer b.scratch.rewind(at);
+        if (std.ascii.startsWithIgnoreCase(src, data_scheme)) {
+            const url = try decode_attribute(b.scratch.allocator(), src);
+            const image = try data_picture(b.alloc, b.scratch.allocator(), url) orelse return;
+            return b.add_image(image, true); // 0.2.0 drew no data URL's picture
+        }
         const path = try resolve(b.scratch.allocator(), dir, src);
         const image = try b.listed_picture(path) orelse return;
         // Missed by 0.2.0 with its chapter, or by itself
@@ -1102,6 +1108,104 @@ fn fragment_of(href: []const u8) ?[]const u8 {
     const hash = std.mem.indexOfScalar(u8, href, '#') orelse return null;
     assert(hash < href.len);
     return href[hash + 1 ..];
+}
+
+/// What starts a data URL (RFC 2397): its scheme, matched in any case as a URL's is.
+const data_scheme = "data:";
+/// What ends a data URL's media type when its data is base64 (RFC 2397, 3).
+const base64_marker = ";base64";
+/// The bits each base64 character holds (RFC 4648, 4).
+const base64_bits = 6;
+/// The most '=' a base64 text ends with (RFC 4648, 4).
+const base64_padding_max = 2;
+/// The characters of a whole base64 group (RFC 4648, 4).
+const base64_group = 4;
+/// The bytes a whole base64 group decodes to.
+const base64_group_bytes = base64_group * base64_bits / @bitSizeOf(u8);
+
+comptime {
+    assert(std.base64.standard_alphabet_chars.len == 1 << base64_bits);
+    assert(base64_group * base64_bits % @bitSizeOf(u8) == 0); // A group is whole bytes
+    assert(base64_group_bytes == 3);
+}
+
+/// The picture a data URL holds (RFC 2397), its bytes decoded into `alloc`, which the
+/// book keeps them in, `scratch` for what's worked out on the way. A data URL is no
+/// publication resource of its own (EPUB 3.3, 3.7 Data URLs), so no manifest lists it.
+/// Null, its bytes given back, for one that isn't a JPEG or PNG; whatever its size,
+/// its bytes are fewer than the markup's that held them.
+fn data_picture(
+    alloc: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+    url: []const u8,
+) !?book.Image {
+    assert(std.ascii.startsWithIgnoreCase(url, data_scheme));
+    const bytes = try data_url_bytes(alloc, scratch, url) orelse return null;
+    assert(bytes.len <= url.len);
+    if (picture.of_bytes(bytes)) |image| return image;
+    alloc.free(bytes); // The last made in `alloc`, so taken back whole
+    return null;
+}
+
+/// A data URL's bytes, as the URL Standard's data: URL processor reads them: what
+/// follows its first comma, percent-decoded, then decoded as base64 when what's
+/// before the comma ends ";base64". Null for one without a comma, or whose base64 is
+/// damaged.
+fn data_url_bytes(
+    alloc: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+    url: []const u8,
+) !?[]u8 {
+    assert(std.ascii.startsWithIgnoreCase(url, data_scheme));
+    const comma = std.mem.indexOfScalar(u8, url, ',') orelse return null;
+    const head = std.mem.trimEnd(u8, url[data_scheme.len..comma], ascii_whitespace);
+    const body = try unescape(scratch, url[comma + 1 ..]);
+    assert(body.len < url.len);
+    if (std.ascii.endsWithIgnoreCase(head, base64_marker)) return base64_bytes(alloc, body);
+    return try alloc.dupe(u8, body);
+}
+
+/// `text` decoded as Infra's forgiving-base64, into `alloc`: its ASCII whitespace
+/// passed over, and up to two '=' at its end. Null when a character isn't base64's,
+/// one follows an '=', or the last group is one character, short of a byte.
+fn base64_bytes(alloc: std.mem.Allocator, text: []const u8) !?[]u8 {
+    const index_of = &std.base64.standard.Decoder.char_to_index;
+    const byte_bits = @bitSizeOf(u8);
+    // Whole bytes for each whole group, and one fewer at most for a last one cut short
+    const out_max = text.len / base64_group * base64_group_bytes + base64_group_bytes - 1;
+    const out = try alloc.alloc(u8, out_max);
+    var bits: u32 = 0;
+    var bits_held: u5 = 0;
+    var written: u32 = 0;
+    var characters: u32 = 0;
+    var padding: u32 = 0;
+    const damaged = for (text) |c| {
+        if (std.mem.indexOfScalar(u8, ascii_whitespace, c) != null) continue;
+        if (c == '=') {
+            padding += 1;
+            continue;
+        }
+        if (padding > 0) break true;
+        const value = index_of[c];
+        if (value >= std.base64.standard_alphabet_chars.len) break true;
+        bits = (bits << base64_bits) | value;
+        bits_held += base64_bits;
+        characters += 1;
+        if (bits_held >= byte_bits) {
+            bits_held -= byte_bits;
+            out[written] = @truncate(bits >> bits_held);
+            written += 1;
+            bits &= (@as(u32, 1) << bits_held) - 1;
+        }
+    } else characters % base64_group == 1 or padding > base64_padding_max or
+        (padding > 0 and (characters + padding) % base64_group != 0);
+    if (damaged) {
+        alloc.free(out);
+        return null;
+    }
+    assert(bits_held < byte_bits);
+    assert(written <= out.len);
+    return try alloc.realloc(out, written);
 }
 
 /// The picture the archive's file at `path` holds, as the book keeps it, its header
@@ -1934,6 +2038,54 @@ test "a spine item read by its manifest fallbacks, a picture in the spine a page
     try std.testing.expect(page.image != null);
     try std.testing.expect(page.page_start);
     try std.testing.expectEqual(@as(u32, 2), page.section);
+}
+
+test "a data URL's picture is drawn, base64 or percent-encoded, and anything else isn't" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const jpeg = &picture.test_jpeg;
+    var encoded: [std.base64.standard.Encoder.calcSize(jpeg.len)]u8 = undefined;
+    const base64 = std.base64.standard.Encoder.encode(&encoded, jpeg);
+    var percent: std.ArrayList(u8) = .empty;
+    for (jpeg) |byte| try percent.print(alloc, "%{X:0>2}", .{byte});
+    // Whitespace in base64 passed over, as forgiving-base64 has it
+    const spaced = try std.fmt.allocPrint(alloc, "{s}\n  {s}", .{ base64[0..8], base64[8..] });
+    const urls = [_][]const u8{
+        try std.fmt.allocPrint(alloc, "data:image/jpeg;base64,{s}", .{base64}),
+        try std.fmt.allocPrint(alloc, "DATA:image/jpeg;BASE64,{s}", .{spaced}),
+        try std.fmt.allocPrint(alloc, "data:image/jpeg,{s}", .{percent.items}),
+    };
+    for (urls) |url| {
+        const image = (try data_picture(alloc, alloc, url)).?;
+        try std.testing.expectEqualSlices(u8, jpeg, image.data);
+        try std.testing.expectEqual(@as(u32, 80), image.width);
+    }
+    const refused = [_][]const u8{
+        "data:image/jpeg;base64", // No comma
+        "data:image/jpeg;base64,/9j@", // Not base64
+        "data:image/jpeg;base64,/9j/4=A", // Data after its padding
+        "data:image/jpeg;base64,/9j/4", // A group of one
+        "data:image/svg+xml,%3Csvg%3E%3C/svg%3E", // No picture noface draws
+    };
+    for (refused) |url| try std.testing.expect(try data_picture(alloc, alloc, url) == null);
+    // In a chapter, where the manifest lists nothing
+    var test_scratch: TestScratch = undefined;
+    try test_scratch.init();
+    defer test_scratch.deinit();
+    var b = Builder{
+        .alloc = alloc,
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
+    const html = try std.fmt.allocPrint(alloc, "<html><body><p>See:</p><img src=\"{s}\"/>" ++
+        "</body></html>", .{urls[0]});
+    try b.chapter("c.xhtml", html);
+    const paragraphs = try b.made.join(alloc);
+    try std.testing.expectEqual(@as(usize, 2), paragraphs.len);
+    try std.testing.expect(paragraphs[1].skipped_by_0_2);
+    try std.testing.expectEqualSlices(u8, jpeg, paragraphs[1].image.?.data);
 }
 
 test "a fallback chain ends at an item met again, or one not listed" {

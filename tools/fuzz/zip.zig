@@ -7,7 +7,6 @@
 //! deflated one must read exactly as the standard library inflates its data, whenever
 //! that inflates to its size, and never read when that doesn't.
 const std = @import("std");
-const builtin = @import("builtin");
 const assert = std.debug.assert;
 const core = @import("core");
 const common = @import("common.zig");
@@ -133,7 +132,7 @@ fn edited(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8
         edit_field(EndRecord, random, data[end_at..][0..@sizeOf(EndRecord)]);
         return data;
     }
-    const end = read_record(EndRecord, data[end_at..]);
+    const end = core.record.read(EndRecord, data[end_at..], .little);
     var at: u64 = end.central_directory_offset;
     const headers = @min(end.record_count_total, entries_max);
     const chosen = random.uintLessThan(u32, @max(headers, 1));
@@ -141,7 +140,7 @@ fn edited(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8
     for (0..headers) |index| {
         if (at + @sizeOf(CentralHeader) > data.len) return data;
         const start: u32 = @intCast(at);
-        const header = read_record(CentralHeader, data[start..]);
+        const header = core.record.read(CentralHeader, data[start..], .little);
         if (index == chosen) {
             if (random.boolean()) {
                 edit_field(CentralHeader, random, data[start..][0..@sizeOf(CentralHeader)]);
@@ -179,20 +178,6 @@ fn edit_field(comptime Record: type, random: *std.Random, bytes: *[@sizeOf(Recor
             assert(at + size <= bytes.len);
         }
     }
-}
-
-/// A record of the archive's, its numbers little-endian, at the start of `bytes`.
-fn read_record(comptime Record: type, bytes: []const u8) Record {
-    var record = std.mem.bytesToValue(Record, bytes[0..@sizeOf(Record)]);
-    if (comptime builtin.cpu.arch.endian() == .big) std.mem.byteSwapAllFields(Record, &record);
-    return record;
-}
-
-/// The record's bytes, its numbers little-endian.
-fn record_bytes(comptime Record: type, record: Record) [@sizeOf(Record)]u8 {
-    var copy = record;
-    if (comptime builtin.cpu.arch.endian() == .big) std.mem.byteSwapAllFields(Record, &copy);
-    return std.mem.toBytes(copy);
 }
 
 /// A file of an archive written: its name and contents, and how it's kept: stored,
@@ -251,12 +236,12 @@ pub fn written(
         const method: std.zip.CompressionMethod = if (file.deflated) .deflate else .store;
         const flags: u16 = if (sizes_after) flag_sizes_after else 0;
         const local = local_header(method, flags, @intCast(file.name.len), sizes, sizes_after);
-        try out.appendSlice(alloc, &record_bytes(LocalHeader, local));
+        try out.appendSlice(alloc, &core.record.bytes_of(LocalHeader, local, .little));
         try out.appendSlice(alloc, file.name);
         try out.appendSlice(alloc, data.items);
         if (sizes_after) try append_sizes(alloc, &out, sizes);
         const central = central_header(method, flags, @intCast(file.name.len), sizes, offset);
-        try directory.appendSlice(alloc, &record_bytes(CentralHeader, central));
+        try directory.appendSlice(alloc, &core.record.bytes_of(CentralHeader, central, .little));
         try directory.appendSlice(alloc, file.name);
     }
     try append_end(alloc, &out, directory.items, @intCast(list.len));
@@ -354,7 +339,7 @@ fn append_end(alloc: Allocator, out: *std.ArrayList(u8), directory: []const u8, 
         .central_directory_offset = offset,
         .comment_len = 0,
     };
-    try out.appendSlice(alloc, &record_bytes(EndRecord, end));
+    try out.appendSlice(alloc, &core.record.bytes_of(EndRecord, end, .little));
     assert(out.items.len == offset + directory.len + @sizeOf(EndRecord));
 }
 

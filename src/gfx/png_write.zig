@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 const flate = std.compress.flate;
 const Page = @import("page.zig").Page;
 const png = @import("png.zig");
+const records = @import("../base/record.zig");
 const rows = @import("rows.zig");
 
 pub const Error = error{OutOfMemory};
@@ -36,7 +37,7 @@ fn write_png(alloc: std.mem.Allocator, writer: *std.Io.Writer, page: Page) !void
     assert(page.holds_rows());
     try writer.writeAll(png.signature);
     // The decoder's own IHDR, as it reads it: 8-bit gray, its only methods, no interlace
-    const header = png.record_bytes(png.HeaderChunk, .{
+    const header = records.bytes_of(png.HeaderChunk, .{
         .width = page.width,
         .height = page.height,
         .depth = bit_depth,
@@ -44,7 +45,7 @@ fn write_png(alloc: std.mem.Allocator, writer: *std.Io.Writer, page: Page) !void
         .compression = png.method_only,
         .filter = png.method_only,
         .interlace = png.interlace_none,
-    });
+    }, .big);
     try chunk(writer, "IHDR", &header);
     const rows_deflated = try deflated(alloc, page);
     defer alloc.free(rows_deflated);

@@ -6,9 +6,9 @@
 //! error, never a crash. Rows are inflated, unfiltered and handed on one at a time, so
 //! a picture of any size takes a few rows' memory.
 const std = @import("std");
-const builtin = @import("builtin");
 const assert = std.debug.assert;
 const flate = std.compress.flate;
+const records = @import("../base/record.zig");
 const decoded = @import("decoded.zig");
 const scaler = @import("rows.zig");
 
@@ -87,25 +87,6 @@ fn chunk_type(comptime name: *const [4]u8) u32 {
     return std.mem.readInt(u32, name, .big);
 }
 
-/// A record of the file's, its numbers big-endian, at the start of `bytes`.
-fn read_record(comptime Record: type, bytes: []const u8) Record {
-    assert(bytes.len >= @sizeOf(Record));
-    var record = std.mem.bytesToValue(Record, bytes[0..@sizeOf(Record)]);
-    if (comptime builtin.cpu.arch.endian() == .little) std.mem.byteSwapAllFields(Record, &record);
-    return record;
-}
-
-/// `record` as a file keeps it, big-endian: `read_record`'s inverse, for a PNG written.
-pub fn record_bytes(comptime Record: type, record: Record) [@sizeOf(Record)]u8 {
-    var file_order = record;
-    if (comptime builtin.cpu.arch.endian() == .little) {
-        std.mem.byteSwapAllFields(Record, &file_order);
-    }
-    const bytes = std.mem.toBytes(file_order);
-    assert(std.meta.eql(read_record(Record, &bytes), record)); // Read back as it was
-    return bytes;
-}
-
 /// What the IHDR chunk says the picture is.
 const Ihdr = struct {
     width: u32,
@@ -149,7 +130,7 @@ pub fn header_size(data: []const u8) ?scaler.Size {
     var at: u32 = signature.len;
     // Every chunk takes at least its header, so the loop ends
     while (at + chunk_header_size <= data.len) {
-        const chunk = read_record(ChunkHeader, data[at..]);
+        const chunk = records.read(ChunkHeader, data[at..], .big);
         const length = chunk.length;
         const kind = chunk.kind;
         const start = at + chunk_header_size;
@@ -175,7 +156,7 @@ fn read_chunks(data: []const u8, header: *Header) Error!Ihdr {
     var at: u32 = signature.len;
     // Every chunk takes at least its header, so the loop ends.
     while (at + chunk_header_size <= data.len) {
-        const chunk = read_record(ChunkHeader, data[at..]);
+        const chunk = records.read(ChunkHeader, data[at..], .big);
         const length = chunk.length;
         const kind = chunk.kind;
         const start = at + chunk_header_size;
@@ -240,7 +221,7 @@ fn read_chunk(header: *Header, kind: u32, body: []const u8) Error!void {
 fn read_header(header: *Header, body: []const u8) Error!void {
     if (header.ihdr != null) return error.BadPng;
     if (body.len != header_chunk_size) return error.BadPng;
-    const chunk = read_record(HeaderChunk, body);
+    const chunk = records.read(HeaderChunk, body, .big);
     const colour = chunk.colour;
     const colour_channels: u8 = if (colour.colour) 3 else 1;
     const alpha_channels: u8 = if (colour.alpha) 1 else 0;
@@ -378,7 +359,7 @@ const Idat = struct {
         assert(idat.at <= idat.data.len);
         // Every chunk takes at least its header, so the loop ends
         while (idat.at + chunk_header_size <= idat.data.len) {
-            const chunk = read_record(ChunkHeader, idat.data[idat.at..]);
+            const chunk = records.read(ChunkHeader, idat.data[idat.at..], .big);
             const length = chunk.length;
             const kind = chunk.kind;
             if (kind == chunk_type("IEND")) return false;

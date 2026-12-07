@@ -1,8 +1,8 @@
 //! Reading files out of a zip archive held in memory, as an EPUB is.
 //! Only what EPUBs use: stored and deflated files, no encryption, no zip64.
 const std = @import("std");
-const builtin = @import("builtin");
 const inflate = @import("../base/inflate.zig");
+const records = @import("../base/record.zig");
 const assert = std.debug.assert;
 
 pub const Entry = struct {
@@ -33,14 +33,6 @@ comptime {
     assert(@sizeOf(LocalHeader) == 30);
 }
 
-/// A record of the archive's, its numbers little-endian, at the start of `bytes`.
-fn read_record(comptime Record: type, bytes: []const u8) Record {
-    assert(bytes.len >= @sizeOf(Record));
-    var record = std.mem.bytesToValue(Record, bytes[0..@sizeOf(Record)]);
-    if (comptime builtin.cpu.arch.endian() == .big) std.mem.byteSwapAllFields(Record, &record);
-    return record;
-}
-
 /// The end-of-archive record: maybe followed by a comment of up to 64 KB, so it's
 /// searched for from the end. Its signature's bytes can stand in a comment, a whole
 /// record's too, and some archives carry bytes past their record (a line feed, a
@@ -60,7 +52,7 @@ fn end_record(data: []const u8) ?EndRecord {
         const at = highest - back;
         assert(at >= lowest);
         if (!std.mem.eql(u8, data[at..][0..4], &std.zip.end_record_sig)) continue;
-        const record = read_record(EndRecord, data[at..]);
+        const record = records.read(EndRecord, data[at..], .little);
         const ends = at + @sizeOf(EndRecord) + @as(u64, record.comment_len) == data.len;
         if (places_directory(data, at, &record)) {
             if (ends) return record;
@@ -125,7 +117,7 @@ pub fn entries(alloc: std.mem.Allocator, data: []const u8) ![]Entry {
     var rest = dir.bytes;
     for (0..dir.count) |_| {
         if (rest.len < @sizeOf(CentralHeader)) return error.Truncated;
-        const header = read_record(CentralHeader, rest);
+        const header = records.read(CentralHeader, rest, .little);
         if (!std.mem.eql(u8, &header.signature, &std.zip.central_file_header_sig)) {
             return error.Truncated;
         }
@@ -160,7 +152,7 @@ fn entries_stored(data: []const u8, local: u32, compressed: u32) ?[]const u8 {
     // In 64 bits: `local` comes from the file, and on a 32-bit device an offset
     // near 4 GB plus the header would overflow
     if (@as(u64, local) + @sizeOf(LocalHeader) > data.len) return null;
-    const header = read_record(LocalHeader, data[local..]);
+    const header = records.read(LocalHeader, data[local..], .little);
     if (!std.mem.eql(u8, &header.signature, &std.zip.local_file_header_sig)) return null;
     const start = @as(u64, local) + @sizeOf(LocalHeader) + header.filename_len +
         header.extra_len;

@@ -97,4 +97,5 @@ pub const rows = @import("gfx/rows.zig");
 pub const workspace = @import("gfx/workspace.zig");
 pub const zip = @import("epub/zip.zig");
 pub const inflate = @import("base/inflate.zig");
+pub const record = @import("base/record.zig");
 pub const fuzz_corpus = @import("testdata/fuzz.zig");

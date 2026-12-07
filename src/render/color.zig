@@ -19,17 +19,6 @@ const index_max = 256;
 /// The most components a colour has: a DeviceN space's, its names held to this many
 /// (the most a PDF's implementation limits give, annex C).
 pub const components_max = 32;
-/// Red's, green's and blue's shares of a colour's lightness, a decoded picture's
-/// (gfx/decoded.zig `luma_weights`): also a PDF picture's samples' (picture.zig), read
-/// without `of`. A CMYK colour's inks are weighed by them too.
-pub const rgb_weights: [3]f64 = weights: {
-    var shares: [3]f64 = undefined;
-    for (&shares, decoded.luma_weights) |*share, weight| {
-        share.* = @as(f64, weight) / decoded.luma_whole;
-    }
-    break :weights shares;
-};
-
 /// A space an indexed one's table may be given in (8.6.6.3): any but another indexed
 /// space or a pattern, so reading one never comes back to an indexed space.
 pub const Base = union(enum) {
@@ -99,13 +88,20 @@ pub fn of(space: Space, values: []const Object) u8 {
     for (values[0..given], channels[0..given]) |item, *channel| channel.* = unit(item);
     const lum: f64 = switch (space) {
         .gray => channels[0],
-        .rgb => rgb_weights[0] * channels[0] + rgb_weights[1] * channels[1] +
-            rgb_weights[2] * channels[2],
-        .cmyk => cmyk: {
-            const lit = rgb_weights[0] * channels[0] + rgb_weights[1] * channels[1] +
-                rgb_weights[2] * channels[2];
-            break :cmyk 1 - @min(1, lit + channels[3]);
-        },
+        // Each component a byte, made gray as a picture's bytes are, so a colour drawn and
+        // a picture's pixel of it are the one gray
+        .rgb => return decoded.luma(
+            gray_of(channels[0]),
+            gray_of(channels[1]),
+            gray_of(channels[2]),
+        ),
+        // Each ink's light, what it leaves of the paper
+        .cmyk => return decoded.cmyk_gray(.{
+            gray_of(1 - channels[0]),
+            gray_of(1 - channels[1]),
+            gray_of(1 - channels[2]),
+            gray_of(1 - channels[3]),
+        }),
         .lab => std.math.clamp(first / 100, 0, 1),
         .tint => |count| tint: {
             // The darkest of its inks shows: a DeviceN has as many as its names
@@ -261,11 +257,18 @@ test "colours of each space come out as the gray the panel shows" {
     try std.testing.expectEqual(@as(u8, 255), of(.gray, &one));
     try std.testing.expectEqual(@as(u8, 128), of(.gray, &half));
     const red = [_]Object{ .{ .integer = 1 }, .{ .integer = 0 }, .{ .integer = 0 } };
-    try std.testing.expectEqual(@as(u8, 77), of(.rgb, &red));
+    // Red's 77 out of 256 of white, its fraction dropped, as a picture's red pixel
+    try std.testing.expectEqual(@as(u8, 76), of(.rgb, &red));
+    try std.testing.expectEqual(decoded.luma(255, 0, 0), of(.rgb, &red));
     const black_ink = [_]Object{
         .{ .integer = 0 }, .{ .integer = 0 }, .{ .integer = 0 }, .{ .integer = 1 },
     };
     try std.testing.expectEqual(@as(u8, 0), of(.cmyk, &black_ink));
+    // Half of every ink, multiplied: a dark gray, a CMYK JPEG's pixel of it, where adding
+    // the inks made it black
+    const half_inks: [4]Object = @splat(.{ .real = 0.5 });
+    try std.testing.expectEqual(@as(u8, 64), of(.cmyk, &half_inks));
+    try std.testing.expectEqual(decoded.cmyk_gray(@splat(128)), of(.cmyk, &half_inks));
     try std.testing.expectEqual(@as(u8, 0), of(.{ .tint = 1 }, &one));
     try std.testing.expectEqual(@as(u8, pattern_gray), of(.pattern, &one));
     // A DeviceN's sixth ink shows as its first does: every tint is read

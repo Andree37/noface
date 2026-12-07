@@ -2658,16 +2658,8 @@ fn resample_generic(out: []u8, near: []const u8, width: u32, factor: u8) []const
     return out;
 }
 
-/// Ink times ink, rounded to the nearest of 255ths: how two inks over each other darken.
-fn blinn(x: u8, y: u8) u8 {
-    const product = @as(u32, x) * y + 128;
-    const result = (product + (product >> 8)) >> 8;
-    assert(result <= 255);
-    return @intCast(result);
-}
-
 /// A row of gray from its components' rows, each sample turned round by `flip` (an
-/// exclusive or, `flip_of`) first.
+/// exclusive or, `flip_of`) first: CMYK's inks to their lights.
 fn gray_row(gray_from: GrayFrom, flip: u8, rows: []const []const u8, out: []u8) void {
     assert(rows.len == gray_from.count());
     assert(rows[0].len >= out.len);
@@ -2679,14 +2671,17 @@ fn gray_row(gray_from: GrayFrom, flip: u8, rows: []const []const u8, out: []u8) 
             pixel.* = decoded.luma(rows[0][i] ^ flip, rows[1][i] ^ flip, rows[2][i] ^ flip);
         },
         .cmyk => for (out, 0..) |*pixel, i| {
-            const k = rows[3][i] ^ flip;
-            const red = blinn(rows[0][i] ^ flip, k);
-            pixel.* = decoded.luma(red, blinn(rows[1][i] ^ flip, k), blinn(rows[2][i] ^ flip, k));
+            pixel.* = decoded.cmyk_gray(.{
+                rows[0][i] ^ flip,
+                rows[1][i] ^ flip,
+                rows[2][i] ^ flip,
+                rows[3][i] ^ flip,
+            });
         },
         // The gray of the three inks made of Y alone, as stb_image made it: turned
         // round, as an ink's is, when the inks are read as stored turned round
         .ycck => for (out, 0..) |*pixel, i| {
-            pixel.* = blinn(rows[0][i] ^ ~flip, rows[3][i] ^ flip);
+            pixel.* = decoded.under_black(rows[0][i] ^ ~flip, rows[3][i] ^ flip);
         },
     }
 }

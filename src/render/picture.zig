@@ -19,6 +19,7 @@ const pdf_object = @import("../pdf/object.zig");
 const image = @import("../gfx/image.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Page = @import("../gfx/page.zig").Page;
+const luma = @import("../gfx/decoded.zig").luma;
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
 const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
 const color = @import("color.zig");
@@ -492,19 +493,14 @@ fn through_table(out: []u8, bytes: []const u8, table: *const [byte_values]u8) vo
     for (out, bytes) |*gray, value| gray.* = table[value];
 }
 
-/// RGB byte samples, three a pixel: each component's share of the gray from a table,
-/// summed and rounded as `color.of` sums and rounds them.
+/// RGB byte samples, three a pixel, each pixel's gray its `luma`, as `color.of` makes
+/// an RGB colour's.
 fn rgb_bytes(out: []u8, bytes: []const u8) void {
     assert(out.len * 3 == bytes.len);
-    var shares: [3][byte_values]f64 = undefined;
-    for (&shares, color.rgb_weights) |*share, weight| {
-        for (share, 0..) |*part, value| part.* = weight * byte_unit(@intCast(value));
-    }
     for (out, 0..) |*gray, index| {
         const rgb = bytes[index * 3 ..][0..3];
-        gray.* = color.gray_of(shares[0][rgb[0]] + shares[1][rgb[1]] + shares[2][rgb[2]]);
+        gray.* = luma(rgb[0], rgb[1], rgb[2]);
     }
-    assert(shares[0][0] == 0);
 }
 
 /// Samples of any depth and colour space, every `unpacking.step`th of every so many

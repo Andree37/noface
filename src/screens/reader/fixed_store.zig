@@ -84,14 +84,21 @@ const saved_file = @import("../../base/saved_file.zig");
 /// coloured page's grays move by a level at most, and its ink measure can with them;
 /// every PDF measured once again. The test PDFs' print moves with the header alone, as
 /// they're black on white.
-const version: u32 = 11;
+/// 12: a PDF's CMYK made gray by inks that multiply, its colours and its pictures'
+/// samples as its JPEGs' (gfx/decoded.zig `cmyk_gray`), where they added them; and an
+/// RGB colour's gray its fraction dropped (`luma`), as a JPEG's was, where it was
+/// rounded; so a page in colour can measure its ink otherwise. Raised, not
+/// folded into 11, which never shipped either (0.5.0 wrote 5): a file 11 wrote reads
+/// as another version's, never misread. The test PDFs' print moves with the header
+/// alone, as they're black on white.
+const version: u32 = 12;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0x23bbda9523df3bab;
+const made_by_print: u64 = 0x1d7cd9360b851d29;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in face its pages
 /// are measured in today (`face_print`), how many of its pages the file on the drive

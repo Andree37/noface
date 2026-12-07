@@ -76,7 +76,8 @@ comptime {
     assert(luma_weights[0] + luma_weights[1] + luma_weights[2] == luma_whole);
 }
 
-/// The gray of a colour.
+/// The gray of a colour, its fraction dropped as stb_image dropped it: the one gray
+/// every colour noface shows takes, a picture's samples and a PDF page's colours alike.
 pub fn luma(red: u8, green: u8, blue: u8) u8 {
     const sum = @as(u32, red) * luma_weights[0] + @as(u32, green) * luma_weights[1] +
         @as(u32, blue) * luma_weights[2];
@@ -91,4 +92,34 @@ pub fn luma16(red: u16, green: u16, blue: u16) u16 {
         @as(u32, blue) * luma_weights[2];
     assert(sum >> luma_shift <= std.math.maxInt(u16));
     return @intCast(sum >> luma_shift);
+}
+
+/// The gray of a CMYK colour from its inks' lights, each 255 less its ink (as an Adobe
+/// JPEG stores them): cyan's, magenta's and yellow's each under black's
+/// (`under_black`), made gray as red, green and blue, as stb_image made it. A JPEG's
+/// samples, a PDF picture's and a PDF page's colours alike.
+///
+/// Inks that multiply, not ISO 32000's sum (10.3.5: gray = 1 - min(1, 0.3c + 0.59m +
+/// 0.11y + k)): pdf.js draws DeviceCMYK, its pictures and colours alike, through a
+/// polynomial fitted to a press's inks, as CoreGraphics does through its profile, and
+/// the product is near them (a mean of 12 grays from pdf.js's, where the sum is 33
+/// off): the sum makes half of each ink black, where pdf.js shows a dark gray.
+pub fn cmyk_gray(lights: [4]u8) u8 {
+    const black = lights[3];
+    const red = under_black(lights[0], black);
+    const shown = luma(red, under_black(lights[1], black), under_black(lights[2], black));
+    assert(shown <= black);
+    return shown;
+}
+
+/// A colour's light under black ink's, how ink over ink darkens: their product, over
+/// 255 and rounded to the nearest.
+pub fn under_black(light: u8, black_light: u8) u8 {
+    // As Blinn divides by 255: by 256, after adding a 256th of the product and a half
+    const byte_shift = @bitSizeOf(u8);
+    const product = @as(u32, light) * black_light + (1 << (byte_shift - 1));
+    const shown = (product + (product >> byte_shift)) >> byte_shift;
+    assert(shown <= light);
+    assert(shown <= black_light);
+    return @intCast(shown);
 }

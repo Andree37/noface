@@ -341,8 +341,12 @@ const SfntMaps = struct {
     /// or that character's Mac Roman code in the Mac map; its code in the symbol map,
     /// as 0xF000 more (where a symbol font's codes are) or as itself; its name in the
     /// post table; its `ToUnicode` character in the Unicode map, for a name the maps
-    /// don't know; its code in the Mac map. Else its code is its glyph, as in a subset
-    /// made for a PDF with no map for its codes. 0 for none.
+    /// don't know; its code in the Mac map. Else its code is its glyph: not one of the
+    /// spec's ways, but the mapping of a reader's own choice it allows for a code none
+    /// of them maps (9.6.6.4, its last paragraph), and the one a subset made for a PDF
+    /// numbering its glyphs by its codes needs (pdf.js corpus: issue5701, whose (3 1)
+    /// map gives each code itself; issue5501, a (0 0) map the same; issue13107). 0 for
+    /// none.
     // Assertions: past its code, it reads the font's own maps, data from outside the code.
     fn glyph(maps: *const SfntMaps, wanted: *const Wanted) u32 {
         assert(maps.info.glyph_count <= cff.glyphs_max);

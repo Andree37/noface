@@ -80,7 +80,7 @@ fn runs(work: std.mem.Allocator, grid: Grid, chars: []const text.Char) ![]const 
     var count: u32 = 0;
     var run: ?text.Char = null;
     for (chars) |char| {
-        if (blank(char)) continue;
+        if (text.is_space(char.code_point)) continue;
         if (run) |*current| {
             // Along the same line, further right: the run goes on
             if (current.y0 == char.y0 and current.y1 == char.y1 and char.x0 >= current.x0) {
@@ -100,12 +100,6 @@ fn runs(work: std.mem.Allocator, grid: Grid, chars: []const text.Char) ![]const 
     };
     assert(count <= chars.len);
     return boxes[0..count];
-}
-
-/// Whether letter `char` is a space, which has no ink.
-fn blank(char: text.Char) bool {
-    if (char.code_point < 0x80) return std.ascii.isWhitespace(@intCast(char.code_point));
-    return char.code_point == 0xa0; // A space that doesn't break
 }
 
 /// Adds `by` to `counts` from `from` to before `to`, as a step up at `from` and down at

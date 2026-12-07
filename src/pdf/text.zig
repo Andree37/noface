@@ -12,6 +12,7 @@ const text_font = @import("text_font.zig");
 const text_state = @import("text_state.zig");
 const walk = @import("walk.zig");
 const matrix = @import("matrix.zig");
+const unicode = @import("../text/unicode.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -182,8 +183,11 @@ fn put(out: []Word, count: u32, word: Word) u32 {
     return count + 1;
 }
 
-fn is_space(code_point: u21) bool {
-    return code_point == ' ' or code_point == '\t' or code_point == 0xA0;
+/// Whether a page's character `code_point` is a space, which ends a word and has no ink:
+/// ASCII's white space, and the space that doesn't break.
+pub fn is_space(code_point: u21) bool {
+    if (code_point < 0x80) return std.ascii.isWhitespace(@intCast(code_point));
+    return code_point == 0xa0;
 }
 
 /// Joins a page's characters one at a time as its text: what goes before each, and
@@ -206,7 +210,8 @@ const Joiner = struct {
     fn next(joiner: *Joiner, char: Char) ?Joined {
         assert(joiner.bytes <= std.math.maxInt(u32) - 8); // Room for a gap and a character
         var joined: Joined = .{ .gap = "", .encoded = undefined, .len = 0 };
-        joined.len = std.unicode.utf8Encode(char.code_point, &joined.encoded) catch return null;
+        const encoded = unicode.encode(char.code_point, &joined.encoded) orelse return null;
+        joined.len = @intCast(encoded.len);
         assert(joined.len >= 1);
         if (joiner.previous) |previous| joined.gap = separator(previous, char);
         joiner.previous = char;

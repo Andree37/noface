@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const file = @import("file.zig");
 const os = @import("os.zig");
 const calls = @import("calls.zig");
+const test_paths = @import("test_paths.zig");
 const paths = @import("paths.zig");
 
 /// Where the beat is written: in RAM, as a write every beat to the user drive would wear
@@ -74,10 +75,7 @@ test "noface is stuck only once its beat is past stale" {
 
 test "a long job beats once a beat's interval has passed, and not while the clock stands" {
     var path_buffer: [64]u8 = undefined;
-    const at = try std.fmt.bufPrintSentinel(&path_buffer, "/tmp/noface-beat-{d}", .{
-        calls.getpid(),
-    }, 0);
-    _ = calls.unlink(at); // Ignored: none there is as good
+    const at = try test_paths.file_path(&path_buffer, "beat");
     defer _ = calls.unlink(at); // Ignored: only /tmp is left fuller
     const clock_was = os.fake_us;
     defer os.fake_us = clock_was;

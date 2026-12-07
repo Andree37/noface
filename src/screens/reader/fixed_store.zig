@@ -33,6 +33,7 @@ const crop = @import("../../render/crop.zig");
 const file = @import("../../sys/file.zig");
 const state = @import("../../sys/state.zig");
 const calls = @import("../../sys/calls.zig");
+const test_paths = @import("../../sys/test_paths.zig");
 const memory = @import("../../base/memory.zig");
 const pdf_format = @import("../../pdf/format.zig");
 const pdf_document = @import("../../pdf/document.zig");
@@ -581,9 +582,7 @@ test "saved and read back through the drive; a store saves only what it lacks" {
     defer arena.deinit();
     const alloc = arena.allocator();
     var path_buffer: [64]u8 = undefined;
-    const format = "/tmp/noface-fixed-{d}";
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, format, .{calls.getpid()}, 0);
-    _ = calls.unlink(path); // Ignored: only there after a run that stopped
+    const path = try test_paths.file_path(&path_buffer, "fixed");
     defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
     const data = test_pdfs[1];
     const fresh = try read_as_reader(alloc, data);
@@ -689,9 +688,7 @@ test "a store saving pages measured in the stand-in says so, and keeps saying so
     defer arena.deinit();
     const alloc = arena.allocator();
     var path_buffer: [64]u8 = undefined;
-    const format = "/tmp/noface-fixed-face-{d}";
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, format, .{calls.getpid()}, 0);
-    _ = calls.unlink(path); // Ignored: only there after a run that stopped
+    const path = try test_paths.file_path(&path_buffer, "fixed-face");
     defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
     const data = test_pdfs[1];
     const fresh = try read_as_reader(alloc, data);

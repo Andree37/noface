@@ -19,6 +19,7 @@ const file = @import("../../sys/file.zig");
 const os = @import("../../sys/os.zig");
 const files = @import("../../library/files.zig");
 const calls = @import("../../sys/calls.zig");
+const test_paths = @import("../../sys/test_paths.zig");
 /// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
 const log = std.log.scoped(.notes);
 
@@ -316,13 +317,9 @@ fn copy_others(out: *file.Writer, old: []const u8, id: []const u8) void {
 }
 
 fn test_store(buffer: []u8, name: []const u8) !NoteStore {
-    const pid = calls.getpid();
-    const format = "/tmp/noface-notes-{d}-{s}";
-    const path = try std.fmt.bufPrintSentinel(buffer, format, .{ pid, name }, 0);
-    assert(std.mem.startsWith(u8, path, "/tmp/noface-notes-"));
-    assert(std.mem.endsWith(u8, path, name)); // Each test its own file
-    files.remove(path);
-    return .{ .own_file = path };
+    var name_buffer: [32]u8 = undefined;
+    const named = try std.fmt.bufPrint(&name_buffer, "notes-{s}", .{name}); // Each its own
+    return .{ .own_file = try test_paths.file_path(buffer, named) };
 }
 
 fn point(short: u32) notes_model.Point {

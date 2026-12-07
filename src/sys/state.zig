@@ -3,6 +3,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("file.zig");
 const calls = @import("calls.zig");
+const test_paths = @import("test_paths.zig");
 const os = @import("os.zig");
 
 pub const State = struct {
@@ -488,8 +489,7 @@ test "files are written by name and read back" {
 
 test "the longest state there can be is saved whole" {
     var buf: [file.own_path_bytes_max]u8 = undefined;
-    const format = "/tmp/noface-state-test-{d}";
-    const path = try std.fmt.bufPrintSentinel(&buf, format, .{calls.getpid()}, 0);
+    const path = try test_paths.file_path(&buf, "state-test");
     defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
     // Every value at its longest, whatever values a state has
     var longest: State = .{};

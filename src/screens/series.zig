@@ -14,6 +14,7 @@ const draw_ui = @import("../ui/draw.zig");
 const Font = @import("../gfx/font.zig").Font;
 const style = @import("../ui/style.zig");
 const file = @import("../sys/file.zig");
+const test_paths = @import("../sys/test_paths.zig");
 const files = @import("../library/files.zig");
 const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
@@ -567,17 +568,9 @@ fn save_others(out: *file.Writer, target: [*:0]const u8, book: []const u8) !void
     }
 }
 
-/// "/tmp/noface-series-<pid>-<name>" in `buffer`, gone from before.
-fn test_path(buffer: []u8, name: []const u8) ![:0]u8 {
-    const format = "/tmp/noface-series-{d}-{s}";
-    const target = try std.fmt.bufPrintSentinel(buffer, format, .{ calls.getpid(), name }, 0);
-    files.remove(target);
-    return target;
-}
-
 test "a series saved keeps every other book's, and one unreadable is never written over" {
     var buffer: [64]u8 = undefined;
-    const target = try test_path(&buffer, "overrides");
+    const target = try test_paths.file_path(&buffer, "series-overrides");
     defer files.remove(target);
     const dune: Place = .{ .name = "Dune", .index = 1 };
     try std.testing.expect(save(target, "/mnt/us/documents/a.epub", dune));

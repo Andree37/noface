@@ -10,6 +10,7 @@ const running_model = @import("model/running.zig");
 const journal_model = @import("model/journal.zig");
 const file = @import("sys/file.zig");
 const calls = @import("sys/calls.zig");
+const test_paths = @import("sys/test_paths.zig");
 const os = @import("sys/os.zig");
 /// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
 const log = std.log.scoped(.user_data);
@@ -170,17 +171,9 @@ pub fn save_journal_to(kept: *const file.Kept, journal: *const journal_model.Jou
     if (!kept.write(&parts)) log.info("journal not saved", .{});
 }
 
-/// A path in /tmp for a test's file, "/tmp/noface-<name>-<pid>", none there yet.
-fn test_path(buffer: []u8, name: []const u8) ![:0]u8 {
-    const fields = .{ name, calls.getpid() };
-    const path = try std.fmt.bufPrintSentinel(buffer, "/tmp/noface-{s}-{d}", fields, 0);
-    _ = calls.unlink(path); // Ignored: only there after a run that stopped
-    return path;
-}
-
 test "a journal that's there but can't be read is never written over" {
     var path_buffer: [64]u8 = undefined;
-    const path = try test_path(&path_buffer, "journal-unreadable");
+    const path = try test_paths.file_path(&path_buffer, "journal-unreadable");
     defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
     var journal: journal_model.Journal = .{};
     journal.add(20_000, 600, 3);
@@ -210,7 +203,7 @@ test "a journal that's there but can't be read is never written over" {
 
 test "the longest typeface name a setting holds saves and comes back" {
     var path_buffer: [64]u8 = undefined;
-    const path = try test_path(&path_buffer, "settings-test");
+    const path = try test_paths.file_path(&path_buffer, "settings-test");
     defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
     // The longest a font file's name can make one: 255 characters, three bytes each
     const long: [255 * 3]u8 = comptime blk: {
@@ -230,7 +223,7 @@ test "the longest typeface name a setting holds saves and comes back" {
 
 test "the speed and the running pace save and come back" {
     var path_buffer: [64]u8 = undefined;
-    const path = try test_path(&path_buffer, "speed-test");
+    const path = try test_paths.file_path(&path_buffer, "speed-test");
     defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
     // Values the files hold to their decimals exactly, at a speed and pace in bounds
     const speeds: Speeds = .{
@@ -248,11 +241,11 @@ test "the speed and the running pace save and come back" {
 
 test "settings and a speed there but unreadable are never written over" {
     var settings_buffer: [64]u8 = undefined;
-    const settings_path = try test_path(&settings_buffer, "settings-unreadable");
+    const settings_path = try test_paths.file_path(&settings_buffer, "settings-unreadable");
     var speed_buffer: [64]u8 = undefined;
-    const speed_path = try test_path(&speed_buffer, "speed-unreadable");
+    const speed_path = try test_paths.file_path(&speed_buffer, "speed-unreadable");
     var journal_buffer: [64]u8 = undefined;
-    const journal_path = try test_path(&journal_buffer, "journal-beside");
+    const journal_path = try test_paths.file_path(&journal_buffer, "journal-beside");
     // Links to themselves are there but can't be opened, as on a drive failing a read
     for ([_][:0]const u8{ settings_path, speed_path }) |path| {
         try std.testing.expect(!os.failed(calls.symlink(path, path)));

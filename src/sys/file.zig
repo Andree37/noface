@@ -8,6 +8,7 @@ const log = std.log.scoped(.file);
 const linux = @import("calls.zig");
 const os = @import("os.zig");
 const failed = os.failed;
+const test_paths = @import("test_paths.zig");
 
 /// The longest path noface names, as Linux's PATH_MAX.
 pub const path_bytes_max: u32 = 4096;
@@ -570,21 +571,10 @@ pub fn append_file(path: [*:0]const u8, text: []const u8) void {
     _ = linux.close(fd); // Ignored: likewise
 }
 
-/// "/tmp<between>/noface-file-<pid>-<name>" in `buffer`, gone from before.
-fn test_path(buffer: []u8, between: []const u8, name: []const u8) ![:0]u8 {
-    const format = "/tmp{s}/noface-file-{d}-{s}";
-    const fields = .{ between, linux.getpid(), name };
-    const path = try std.fmt.bufPrintSentinel(buffer, format, fields, 0);
-    _ = linux.unlink(path); // Ignored: only there after a run that stopped
-    return path;
-}
-
 test "a kept file there but unreadable is never written over; a missing one is new" {
     var buffer: [8]u8 = undefined;
     var path_buffer: [64]u8 = undefined;
-    const format = "/tmp/noface-kept-{d}";
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, format, .{linux.getpid()}, 0);
-    _ = linux.unlink(path); // Ignored: none there is what's wanted
+    const path = try test_paths.file_path(&path_buffer, "kept");
     var missing = Kept.at(path);
     try std.testing.expectEqualStrings("", missing.read(&buffer));
     try std.testing.expect(missing.known); // None there: a new one, written freely
@@ -601,9 +591,7 @@ test "a kept file there but unreadable is never written over; a missing one is n
 test "a small file missing and one there but unreadable are told apart" {
     var buffer: [8]u8 = undefined;
     var path_buffer: [64]u8 = undefined;
-    const format = "/tmp/noface-read-small-{d}";
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, format, .{linux.getpid()}, 0);
-    _ = linux.unlink(path); // Ignored: none there is what's wanted
+    const path = try test_paths.file_path(&path_buffer, "read-small");
     try std.testing.expectError(error.NotFound, read_small(path, &buffer));
     // A link to itself is there but can't be opened, as on a drive failing a read
     try std.testing.expect(!failed(linux.symlink(path, path)));
@@ -613,7 +601,7 @@ test "a small file missing and one there but unreadable are told apart" {
 
 test "only a file that isn't there, or is empty, maps as nothing in it" {
     var buffer: [64]u8 = undefined;
-    const path = try test_path(&buffer, "", "map");
+    const path = try test_paths.file_path(&buffer, "map");
     try std.testing.expectError(error.NotFound, map(path));
     try std.testing.expect(!write_small(path, "")); // Never an empty file in place
     try std.testing.expectError(error.NotFound, map(path));
@@ -630,7 +618,7 @@ test "only a file that isn't there, or is empty, maps as nothing in it" {
 
 test "a whole file is read back as written; a missing or empty one reads as none" {
     var buffer: [64]u8 = undefined;
-    const path = try test_path(&buffer, "", "whole");
+    const path = try test_paths.file_path(&buffer, "whole");
     const alloc = std.testing.allocator;
     try std.testing.expectError(error.NotFound, read_whole(alloc, path));
     try std.testing.expect(write_parts(path, &.{ "two ", "parts" }));
@@ -647,7 +635,7 @@ test "a whole file is read back as written; a missing or empty one reads as none
 
 test "a save that can't be written leaves the old file as it was" {
     var buffer: [64]u8 = undefined;
-    const path = try test_path(&buffer, "", "save");
+    const path = try test_paths.file_path(&buffer, "save");
     defer _ = linux.unlink(path);
     try std.testing.expect(write_small(path, "old"));
     var tmp_buffer: [64]u8 = undefined;
@@ -669,7 +657,11 @@ test "a save to a long path is written, and leaves nothing beside it" {
         for (0..200) |i| steps[i * 2 ..][0..2].* = "/.".*;
         break :blk steps;
     };
-    const path = try test_path(&buffer, &between, "long");
+    // Under /tmp's own "." again and again
+    const pid = linux.getpid();
+    const format = "/tmp{s}/noface-long-{d}";
+    const path = try std.fmt.bufPrintSentinel(&buffer, format, .{ between, pid }, 0);
+    _ = linux.unlink(path); // Ignored: only there after a run that stopped
     try std.testing.expect(path.len > 400);
     defer _ = linux.unlink(path);
     try std.testing.expect(write_parts(path, &.{ "a", "b" }));

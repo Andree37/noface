@@ -10,6 +10,7 @@ const assert = std.debug.assert;
 const calls = @import("../sys/calls.zig");
 const file = @import("../sys/file.zig");
 const os = @import("../sys/os.zig");
+const test_paths = @import("../sys/test_paths.zig");
 const failed = os.failed;
 
 /// The longest path the library names: the one limit sys/ writes and maps paths by.
@@ -157,9 +158,7 @@ pub fn remove(path: [*:0]const u8) void {
 
 test "a file written through a small buffer reads back through another" {
     var path_buffer: [64]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, "/tmp/noface-files-{d}", .{
-        calls.getpid(),
-    }, 0);
+    const path = try test_paths.file_path(&path_buffer, "files");
     defer remove(path);
     var write_buffer: [7]u8 = undefined;
     var out: file.Beside = undefined;
@@ -186,9 +185,7 @@ test "a file written through a small buffer reads back through another" {
 
 test "only a file that isn't there opens as not found" {
     var path_buffer: [64]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, "/tmp/noface-files-open-{d}", .{
-        calls.getpid(),
-    }, 0);
+    const path = try test_paths.file_path(&path_buffer, "files-open");
     remove(path);
     var read_buffer: [8]u8 = undefined;
     try std.testing.expectError(error.NotFound, Reader.open(path, &read_buffer));
@@ -200,9 +197,7 @@ test "only a file that isn't there opens as not found" {
 
 test "lines longer than the buffer, one after another, are passed over to the end" {
     var path_buffer: [64]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, "/tmp/noface-files-lines-{d}", .{
-        calls.getpid(),
-    }, 0);
+    const path = try test_paths.file_path(&path_buffer, "files-lines");
     defer remove(path);
     // Each line exactly the buffer's size: its break is found a pass later, a byte on,
     // so one call passes over all three in more passes than the file has buffers

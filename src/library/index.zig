@@ -20,9 +20,9 @@ const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
 const catalog = @import("../model/catalog.zig");
-const calls = @import("../sys/calls.zig");
 const file = @import("../sys/file.zig");
 const files = @import("files.zig");
+const test_paths = @import("../sys/test_paths.zig");
 const saved_file = @import("../base/saved_file.zig");
 
 /// The most books the library takes: the physical limit of mapping the index whole in
@@ -889,11 +889,8 @@ test "a text whose path is longer than any kept reads as damage, built again, no
 
 test "a text file that didn't grow as written leaves the index as it was, and it closes" {
     var dir_buffer: [64]u8 = undefined;
-    const dir = try std.fmt.bufPrintSentinel(&dir_buffer, "/tmp/noface-index-{d}", .{
-        calls.getpid(),
-    }, 0);
-    _ = calls.mkdir(dir, 0o755); // Ignored: the files written below say if it's missing
-    defer _ = std.c.rmdir(dir); // Ignored: only /tmp is left fuller
+    const dir = try test_paths.folder_path(&dir_buffer, "index");
+    defer test_paths.remove_folder(dir);
     const generation = 7;
     var buffers: [2][80]u8 = undefined;
     var paths: [2][:0]const u8 = undefined;

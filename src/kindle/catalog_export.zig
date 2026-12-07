@@ -11,6 +11,7 @@ const own_paths = @import("../sys/paths.zig");
 const service = @import("../sys/service.zig");
 const calls = @import("../sys/calls.zig");
 const file = @import("../sys/file.zig");
+const test_paths = @import("../sys/test_paths.zig");
 const os = @import("../sys/os.zig");
 
 const failed = os.failed;
@@ -362,8 +363,7 @@ fn test_export(out: []u8, comptime insert: []const u8) ![]const u8 {
         if (file.exists(place)) break place;
     } else return error.SkipZigTest;
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const db_format = "/tmp/noface-catalog-test-{d}";
-    const db = try std.fmt.bufPrintSentinel(&path_buffer, db_format, .{calls.getpid()}, 0);
+    const db = try test_paths.file_path(&path_buffer, "catalog-test");
     defer _ = calls.unlink(db); // Ignored: only /tmp is left fuller
     const schema = "create table Entries (p_location, p_titles_0_nominal, j_credits, " ++
         "p_percentFinished, p_lastAccess, p_readState, p_thumbnail, p_modificationTime, " ++

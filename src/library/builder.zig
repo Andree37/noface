@@ -16,6 +16,7 @@ const overrides = @import("../model/series_override.zig");
 const hidden = @import("../model/hidden.zig");
 const memory = @import("../base/memory.zig");
 const calls = @import("../sys/calls.zig");
+const test_paths = @import("../sys/test_paths.zig");
 const file = @import("../sys/file.zig");
 const os = @import("../sys/os.zig");
 const state = @import("../sys/state.zig");
@@ -1603,7 +1604,7 @@ test "an index is written as its version's recorded print" {
     // a PDF and a book listed by its name; what moves with where and when it's built
     // (its folder, its files' times, the build) is left out
     var root_buffer: [64]u8 = undefined;
-    const root = try std.fmt.bufPrint(&root_buffer, "/tmp/noface-print-{d}", .{calls.getpid()});
+    const root = try test_paths.folder_path(&root_buffer, "print");
     var t: TestBuild = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1627,9 +1628,8 @@ test "a PDF's cover short of memory for its picture is made later, never saved b
     defer arena.deinit();
     const alloc = arena.allocator();
     var paths: [2][64]u8 = undefined;
-    const pid = calls.getpid();
-    const book = try std.fmt.bufPrintSentinel(&paths[0], "/tmp/noface-scan-{d}.pdf", .{pid}, 0);
-    const cover = try std.fmt.bufPrintSentinel(&paths[1], "/tmp/noface-scan-{d}.png", .{pid}, 0);
+    const book = try test_paths.file_path(&paths[0], "scan-book");
+    const cover = try test_paths.file_path(&paths[1], "scan-cover");
     const scanned = try pdf_cover.test_picture_pdf(alloc, 3400, 4600, 1);
     try std.testing.expect(file.write_small(book, scanned));
     defer files.remove(book);
@@ -1731,10 +1731,11 @@ const TestBuild = struct {
     paths: [folders.len][files.path_bytes_max]u8,
     places: Places,
 
-    /// Its folders, under its root, each made before those under it.
+    /// Its folders, under its root (`test_paths.folder_path`), each made before those
+    /// under it.
     const folders = [_][]const u8{ "", "/documents", "/state", "/state/library" };
 
-    fn init(t: *TestBuild, root: []const u8) !void {
+    fn init(t: *TestBuild, root: [:0]const u8) !void {
         assert(root.len > 0);
         const unit = memory.unit_bytes;
         const bytes: u32 = @intCast(std.mem.alignForward(u64, Buffers.bytes_max, unit));
@@ -1774,26 +1775,9 @@ const TestBuild = struct {
     }
 
     fn deinit(t: *TestBuild) void {
-        // Ignored, each: only /tmp is left fuller
-        for ([_][]const u8{ "header", "records", "text" }) |name| {
-            var path: [files.path_bytes_max]u8 = undefined;
-            // A path that can't be made is one that was never made either
-            const at = files.path_in(&path, t.places.dir, name) catch continue;
-            _ = calls.unlink(at); // Ignored: only /tmp is left fuller
-        }
-        for (test_books) |book| {
-            var path: [files.path_bytes_max]u8 = undefined;
-            const documents = t.places.documents;
-            // A path that can't be made is one that was never made either
-            const at = std.fmt.bufPrintSentinel(&path, "{s}/{s}", .{ documents, book[0] }, 0) catch
-                continue;
-            _ = calls.unlink(at); // Ignored: only /tmp is left fuller
-        }
-        // Those under first
-        var left: u32 = folders.len;
-        while (left > 0) : (left -= 1) {
-            _ = std.c.rmdir(@ptrCast(&t.paths[left - 1])); // Ignored: only /tmp is left fuller
-        }
+        assert(folders[0].len == 0); // The first is the root
+        const root = std.mem.sliceTo(&t.paths[0], 0);
+        test_paths.remove_folder(t.paths[0][0..root.len :0]);
         t.scratch.release();
         t.region.release();
     }

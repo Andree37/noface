@@ -17,6 +17,7 @@ const file = @import("../sys/file.zig");
 const calls = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const process = @import("../sys/process.zig");
+const test_paths = @import("../sys/test_paths.zig");
 const state = @import("../sys/state.zig");
 const platform = @import("../platform.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
@@ -1005,15 +1006,12 @@ fn test_write(path: [*:0]const u8, data: []const u8) !void {
 }
 
 /// A test library's folder in /tmp: its catalog with `kindle_rows` Kindle books, and
-/// `epubs` EPUBs with covers of `cover_bytes`. Removed by `test_folder_remove`.
+/// `epubs` EPUBs with covers of `cover_bytes`. Removed by `test_paths.remove_folder`.
 fn test_folder(buffer: []u8, kindle_rows: u32, epubs: u32, cover_bytes: u32) ![:0]const u8 {
     assert(buffer.len >= 64);
     const alloc = std.testing.allocator;
-    const root = try std.fmt.bufPrintSentinel(buffer, "/tmp/noface-library-test-{d}", .{
-        calls.getpid(),
-    }, 0);
+    const root = try test_paths.folder_path(buffer, "library-test");
     var path: [file.own_path_bytes_max]u8 = undefined;
-    _ = calls.mkdir(root, 0o755); // Ignored: the writes below say if it's missing
     // Ignored: the writes below say if it's missing
     _ = calls.mkdir(try std.fmt.bufPrintSentinel(&path, "{s}/documents", .{root}, 0), 0o755);
     // Ignored: the writes below say if it's missing
@@ -1037,15 +1035,6 @@ fn test_folder(buffer: []u8, kindle_rows: u32, epubs: u32, cover_bytes: u32) ![:
     }
     assert(std.mem.startsWith(u8, root, "/tmp/noface-library-test-"));
     return root;
-}
-
-fn test_folder_remove(root: [:0]const u8) void {
-    // Never anything but a test library's own folder: this removes it whole
-    assert(std.mem.startsWith(u8, root, "/tmp/noface-library-test-"));
-    assert(std.mem.indexOf(u8, root, "..") == null);
-    var out: [64]u8 = undefined;
-    const argv = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", root };
-    _ = process.run(&argv, &out); // Ignored: only /tmp is left fuller
 }
 
 /// A line of the lists the tests write, read into a book: the leading columns of the
@@ -1174,7 +1163,7 @@ test "hundreds of EPUBs list in memory that doesn't grow with them, read once" {
     const epubs = 300;
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, epubs, 256 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1216,7 +1205,7 @@ test "hundreds of EPUBs list in memory that doesn't grow with them, read once" {
 test "a build beats the watchdog only once a beat's interval has passed since it started" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 20, 3, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1235,7 +1224,7 @@ test "a build beats the watchdog only once a beat's interval has passed since it
 test "an EPUB whose cover can't be saved for now stays to be made, put off, then made" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1298,7 +1287,7 @@ fn test_cover_state(library: *Library, title: []const u8) catalog.CoverState {
 test "a PDF is listed by its own title or its file's name, its cover made as it's first shown" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1346,7 +1335,7 @@ test "a PDF is listed by its own title or its file's name, its cover made as it'
 test "a build keeps each cover as made while its file is the same, but one removed since" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1383,7 +1372,7 @@ test "a build keeps each cover as made while its file is the same, but one remov
 test "a book replaced under the same name shows its own cover, made again, not the old one" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1448,7 +1437,7 @@ fn test_own_title(library: *Library, other: []const u8) []const u8 {
 test "a book the walk finds that can't be read whole is listed by its name, never dropped" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1516,7 +1505,7 @@ fn test_touch(path: [:0]const u8) !void {
 test "a book listed by its name is read again at the next build, till it reads whole" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1562,7 +1551,7 @@ fn test_add_epub(root: []const u8, title: []const u8) !void {
 test "an EPUB is added when its file was put here, for the newest first" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1582,7 +1571,7 @@ test "an EPUB is added when its file was put here, for the newest first" {
 test "an EPUB's cover is saved at the library's size as it's first shown, over one larger" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1641,7 +1630,7 @@ test "a page's books have the hero on the first page alone, and none while searc
     var buffer: [64]u8 = undefined;
     // Books past a first page, one of them in progress: the book to continue
     const root = try test_folder(&buffer, 2 * library_ui.page_books_max, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1669,7 +1658,7 @@ test "a page's books have the hero on the first page alone, and none while searc
 test "a book's place is read from its state file, found by one listing of the folder" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 3, 2, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1694,7 +1683,7 @@ test "a book's place is read from its state file, found by one listing of the fo
 test "files an older noface named by a book's file name move to its whole path's, once" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
     // Two books of one file name in two folders, and another
     const dune = "/mnt/us/documents/Dune.azw3";
@@ -1748,7 +1737,7 @@ test "files an older noface named by a book's file name move to its whole path's
 test "0.2.0's shared files stay for a book of the same name still downloading, and its cover goes" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
     const here = "/mnt/us/documents/A/Vol 1.azw3";
     const coming = "/mnt/us/documents/B/Vol 1.azw3";
@@ -1791,7 +1780,7 @@ test "0.2.0's shared files stay for a book of the same name still downloading, a
 test "a folder of books that can't be listed builds the library once, not at every load" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1825,7 +1814,7 @@ test "a folder of books that can't be listed builds the library once, not at eve
 test "a catalog that couldn't be read is read again at the next load, unchanged" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 3, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1853,7 +1842,7 @@ fn test_chmod(mode: [:0]const u8, path: [:0]const u8) !void {
 test "a move of a book's files cut short goes on at the next load, from what's left" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
     const dune = "/mnt/us/documents/Dune.azw3";
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n";
@@ -1880,7 +1869,7 @@ test "a move of a book's files cut short goes on at the next load, from what's l
 test "a place there but unreadable leaves the book's record as it was, never shown unread" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
     const dune = "/mnt/us/documents/Dune.azw3";
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n";
@@ -1907,7 +1896,7 @@ test "a place there but unreadable leaves the book's record as it was, never sho
 test "an EPUB whose place can't be read keeps how far it was through a rebuild" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
     var t: TestLibrary = undefined;
     try t.init(root);
@@ -1938,7 +1927,7 @@ test "an EPUB whose place can't be read keeps how far it was through a rebuild" 
 test "a listed book whose place can't be read keeps how far it was through a rebuild" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
     const dune = "/mnt/us/documents/Dune.azw3";
     // And a book in the cloud, which has no file, so no path
@@ -1973,7 +1962,7 @@ test "a listed book whose place can't be read keeps how far it was through a reb
 test "a cloud book hidden from its card is left out, and back for good once on the device" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
     const catalog_path = try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0);
     // Two in the cloud, by their keys
@@ -2064,7 +2053,7 @@ fn test_old_file(dir: []const u8, kind: state.Kind, book: []const u8, text: []co
 test "a book read and saved moves up, and keeps its place through a reload" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 30, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -2097,7 +2086,7 @@ test "a book read and saved moves up, and keeps its place through a reload" {
 test "a book with a long path is listed, where one past 320 bytes was silently dropped" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -2119,7 +2108,7 @@ test "a book with a long path is listed, where one past 320 bytes was silently d
 test "an EPUB's own series is listed when its package is stored, not deflated" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -2142,7 +2131,7 @@ test "an EPUB's own series is listed when its package is stored, not deflated" {
 test "a download is watched by its own file, not by reading the whole catalog again" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -2166,7 +2155,7 @@ test "a download is watched by its own file, not by reading the whole catalog ag
 test "an EPUB the device's list gives is listed once, as the device's, not found again" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 2, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -2189,7 +2178,7 @@ test "a walked EPUB whose path shares its key with one the device lists is liste
     const alloc = std.testing.allocator;
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     // Two names whose paths share a key: among a few hundred thousand, some do
     const Named = struct { key: u32, number: u32 };
     const candidates_count = 1 << 18;
@@ -2234,7 +2223,7 @@ test "a walked EPUB whose path shares its key with one the device lists is liste
 test "an index torn, damaged or cut short is built again as it's loaded" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 50, 3, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -2279,7 +2268,7 @@ test "an index torn, damaged or cut short is built again as it's loaded" {
 test "a build whose files can't be put in place leaves the library empty, not crashed" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 5, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -2310,7 +2299,7 @@ test "a build whose files can't be put in place leaves the library empty, not cr
 test "every order lists the books as the catalog sorts the same books in a list" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
-    defer test_folder_remove(root);
+    defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -2371,7 +2360,7 @@ test "a large library takes the same memory as a small one, and is looked throug
     for ([_]u32{ 1000, 20_000 }, &sizes) |books, *live| {
         var buffer: [64]u8 = undefined;
         const root = try test_folder(&buffer, books, 0, 1 << 10);
-        defer test_folder_remove(root);
+        defer test_paths.remove_folder(root);
         var t: TestLibrary = undefined;
         try t.init(root);
         defer t.deinit();

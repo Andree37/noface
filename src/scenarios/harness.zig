@@ -6,7 +6,8 @@ const layout = @import("layout");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
 const font_files = @import("../font_files.zig");
-const process = @import("../sys/process.zig");
+
+const test_paths = @import("../sys/test_paths.zig");
 const image = @import("../gfx/image.zig");
 const pgm = @import("../base/pgm.zig");
 const library_ui = @import("../ui/library.zig");
@@ -750,21 +751,16 @@ pub fn play_on_sealed(
     return run;
 }
 
-/// A new folder for a scenario under /tmp, named for this process and run.
+/// A new folder for a scenario under /tmp, named for this run and process.
 pub fn play_on_dir(buffer: []u8) ![:0]const u8 {
     const runs_before = run_counter;
     run_counter += 1;
-    const dir = try std.fmt.bufPrintSentinel(
-        buffer,
-        "/tmp/noface-scenarios-{d}-{d}",
-        .{ linux.getpid(), run_counter },
-        0,
-    );
+    var name_buffer: [32]u8 = undefined;
+    const name = try std.fmt.bufPrint(&name_buffer, "scenarios-{d}", .{run_counter});
     // A new folder for each run: one that couldn't be made would run on what's left
-    const made = linux.mkdir(dir, 0o755);
-    if (os.failed(made)) return error.CantMakeFolder;
+    const dir = try test_paths.folder_path(buffer, name);
     assert(run_counter > runs_before); // A name no other run has used
-    assert(std.mem.startsWith(u8, dir, "/tmp/noface-scenarios-")); // As clean_up removes
+    assert(std.mem.indexOf(u8, dir, name) != null);
     return dir;
 }
 
@@ -1352,15 +1348,11 @@ pub fn write_file(path: [*:0]const u8, data: []const u8) !void {
     if (linux.write(fd, data.ptr, data.len) != data.len) return error.CantWrite;
 }
 
-/// Removes a scenario's folder and what's in it (one level: it holds only files).
+/// Removes a scenario's folder (`play_on_dir`) and what's in it.
 pub fn clean_up(dir: [:0]const u8) void {
-    // Never anything but a scenario's own folder: this removes it whole
-    assert(std.mem.startsWith(u8, dir, "/tmp/noface-scenarios-"));
-    assert(std.mem.indexOf(u8, dir, "..") == null);
-    var out: [64]u8 = undefined;
-    const argv = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", dir };
-    // Ignored: its output says nothing; whether the folder's gone is looked at below
-    _ = process.run(&argv, &out);
+    assert(dir.len > 0);
+    assert(dir[0] == '/'); // Never relative to where the tests run
+    test_paths.remove_folder(dir);
     // Left over, it takes room in /tmp, which on the device is small: said, so it's seen
     if (file.presence(dir) != .absent) std.debug.print("not removed: {s}\n", .{dir});
 }

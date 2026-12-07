@@ -5,6 +5,7 @@ const sys = @import("calls.zig");
 const file = @import("file.zig");
 const os = @import("os.zig");
 const process = @import("process.zig");
+const test_paths = @import("test_paths.zig");
 
 /// How deep below the root folders are walked: as deep as a path can go, each folder
 /// adding at least "/x". A folder past it couldn't be opened, so none is missed.
@@ -195,14 +196,12 @@ const Frame = struct {
 test "files are found however deep their folders are, past the six levels once walked" {
     const linux = sys;
     var root_buffer: [64]u8 = undefined;
-    const root = try std.fmt.bufPrintSentinel(&root_buffer, "/tmp/noface-dir-test-{d}", .{
-        linux.getpid(),
-    }, 0);
+    const root = try test_paths.folder_path(&root_buffer, "dir-test");
+    defer test_paths.remove_folder(root);
     var path_buffer: [file.path_bytes_max]u8 = undefined;
     @memcpy(path_buffer[0..root.len], root);
     var len: u32 = @intCast(root.len);
     path_buffer[len] = 0;
-    _ = linux.mkdir(path_buffer[0..len :0], 0o755); // Ignored: the walk below says
     // Twenty folders deep, an EPUB at each level
     for (0..20) |level| {
         const name = try std.fmt.bufPrintSentinel(path_buffer[len..], "/b{d}.epub", .{level}, 0);
@@ -220,23 +219,16 @@ test "files are found however deep their folders are, past the six levels once w
     defer arena.deinit();
     const found = try find_files(arena.allocator(), root, ".EPUB");
     try std.testing.expectEqual(@as(usize, 20), found.len);
-    const argv = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", root };
-    var out: [64]u8 = undefined;
-    _ = process.run(&argv, &out); // Ignored: only /tmp is left fuller
 }
 
 test "a folder that can't be read is unreadable, not a walk cut short to try again" {
     var root_buffer: [64]u8 = undefined;
-    const root = try std.fmt.bufPrintSentinel(&root_buffer, "/tmp/noface-dir-closed-{d}", .{
-        sys.getpid(),
-    }, 0);
+    const root = try test_paths.folder_path(&root_buffer, "dir-closed");
+    defer test_paths.remove_folder(root);
     var path_buffer: [file.path_bytes_max]u8 = undefined;
-    _ = sys.mkdir(root, 0o755); // Ignored: the walk below says
     const closed = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/closed", .{root}, 0);
     _ = sys.mkdir(closed, 0o000); // Ignored: the walk below says
     var out: [64]u8 = undefined;
-    const remove = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", root };
-    defer _ = process.run(&remove, &out); // Ignored: only /tmp is left fuller
     const open_again = [_:null]?[*:0]const u8{ "/bin/chmod", "755", closed };
     defer _ = process.run(&open_again, &out); // Ignored: rm says if it can't remove it
     var found: Found = .{ .alloc = std.testing.allocator };

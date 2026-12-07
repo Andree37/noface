@@ -15,6 +15,7 @@ const render_view = @import("../../render/view.zig");
 const Words = @import("words.zig").Words;
 const file = @import("../../sys/file.zig");
 const calls = @import("../../sys/calls.zig");
+const test_paths = @import("../../sys/test_paths.zig");
 
 /// Page breaks laid out or used and not yet saved: the key they're saved under (the
 /// book's and the settings' they were laid out with), and the breaks.
@@ -126,8 +127,7 @@ pub const Pagination = struct {
 test "a flowing book's breaks are saved once where the reader stops; a fixed one never lays out" {
     const alloc = std.testing.allocator;
     var path_buffer: [64]u8 = undefined;
-    const format = "/tmp/noface-pagination-test-{d}";
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, format, .{calls.getpid()}, 0);
+    const path = try test_paths.file_path(&path_buffer, "pagination-test");
     defer _ = calls.unlink(path); // Ignored: only /tmp is left fuller
     const paragraphs = [_]book_model.Paragraph{ .{ .text = "one two" }, .{ .text = "three" } };
     const before = [_]u64{ 0, 2, 3 };

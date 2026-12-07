@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
+const test_paths = @import("test_paths.zig");
 const linux = std.os.linux;
 const c = std.c;
 const os = @import("os.zig");
@@ -168,9 +169,7 @@ fn statx_facts(fd: i32, path: [*:0]const u8, flags: u32) ?Facts {
 
 test "a file's size and change time" {
     var path_buffer: [64]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, "/tmp/noface-facts-{d}", .{
-        getpid(),
-    }, 0);
+    const path = try test_paths.file_path(&path_buffer, "facts");
     const rc = open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644);
     try std.testing.expect(!failed(rc));
     const fd: i32 = @intCast(rc);
@@ -225,9 +224,7 @@ test "a folder gone, not one, or not readable is unreadable; one that ran out is
     const missing = each_entry("/nonexistent-noface-folder", &unused, Nothing.entry);
     try std.testing.expectEqual(Listing.unreadable, missing);
     var path_buffer: [64]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buffer, "/tmp/noface-listing-{d}", .{
-        getpid(),
-    }, 0);
+    const path = try test_paths.file_path(&path_buffer, "listing");
     const rc = open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644);
     try std.testing.expect(!failed(rc));
     _ = close(@intCast(rc));

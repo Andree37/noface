@@ -54,8 +54,7 @@ pub const Footnote = struct {
         assert(s.current < s.paging.pages.len);
         std.debug.print("note closed\n", .{});
         @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
-        try s.show_band(f.top, a.display.screen.height - f.top);
-        try a.display.screen.settle();
+        try a.display.show_band(f.top, a.display.screen.height - f.top);
         f.* = .{};
     }
 
@@ -85,8 +84,7 @@ pub const Footnote = struct {
         };
         try notes.render(font, a.ui, panel, parts, start, fitted.next != null);
         a.display.put_composed();
-        try s.show_band(top, fitted.height);
-        try a.display.screen.settle();
+        try a.display.show_band(top, fitted.height);
         f.top = top;
         f.next = fitted.next;
         std.debug.print(

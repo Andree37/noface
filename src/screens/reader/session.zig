@@ -385,15 +385,6 @@ pub const Session = struct {
         return bookmarks.any_on_page(marks, s.paging.pages[index], s.page_end(index));
     }
 
-    /// Starts showing a full-width band of the screen where the page on screen is put
-    /// back or covered (the toolbar's bars, a note's panel): in flight until settled.
-    pub fn show_band(s: *const Session, top: u32, height: u32) !void {
-        const a = s.app;
-        assert(height > 0);
-        assert(top + height <= a.display.screen.height);
-        return a.display.screen.show_region(0, top, a.display.screen.width, height, .page);
-    }
-
     /// Every move to another page comes through here, so reading time stays right. A
     /// move to the page on screen (running stopped on it, a refresh, Go To's row for
     /// it) is none: its time on screen goes on.

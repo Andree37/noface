@@ -81,8 +81,8 @@ pub fn close_toolbar(a: *app.App, s: *sess.Session) !void {
 /// the driver. Where nothing changed between them, the panel leaves it be.
 fn show_bars(a: *app.App, s: *const sess.Session) !void {
     assert(toolbar.bottom_top < a.display.screen.height);
-    try s.show_band(0, a.display.screen.height);
-    try a.display.screen.settle();
+    assert(s.current < s.paging.pages.len); // The page under the bars is the book's
+    try a.display.show_band(0, a.display.screen.height);
 }
 
 /// What the toolbar's controls opened over the book, kept while it's open: the page

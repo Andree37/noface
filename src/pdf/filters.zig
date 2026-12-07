@@ -213,8 +213,8 @@ fn kept(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) Error![]u8 {
     return bytes;
 }
 
-/// Rows undone through their predictor: PNG's, each row's own, or TIFF's for 8-bit
-/// samples. None (1) leaves the data as it is.
+/// Rows undone through their predictor: PNG's, each row's own, or TIFF's. None (1)
+/// leaves the data as it is.
 fn predicted(data: []u8, params: Params) Error![]u8 {
     if (params.predictor == 1) return data;
     if (params.colors == 0 or params.colors > colors_max or params.columns == 0) {
@@ -236,17 +236,66 @@ fn predicted(data: []u8, params: Params) Error![]u8 {
     return error.Unsupported;
 }
 
-/// TIFF predictor 2 for 8-bit samples: each byte added to the one a pixel to its left.
-fn tiff(data: []u8, row: u32, params: Params) Error![]u8 {
+/// TIFF predictor 2 (7.4.4.4, table 8; TIFF 6.0, section 14): each sample but a row's
+/// first pixel's added to the same component's a pixel to its left, within its depth
+/// (modulo 2 to the `bits`), at each depth a predictor takes: 1, 2, 4, 8 or 16 bits.
+fn tiff(data: []u8, row: u32, params: Params) []u8 {
     assert(row > 0);
-    if (params.bits != 8) return error.Unsupported; // Other depths are rare in PDFs
+    assert(params.bits >= 1);
+    assert(params.bits <= sample_bits_max);
+    const bits = params.bits;
+    const most = (@as(u32, 1) << @intCast(bits)) - 1;
+    const row_samples = params.colors * params.columns;
+    assert(div_ceil(u64, @as(u64, row_samples) * bits, 8) == row);
     const rows = data.len / row;
     for (0..rows) |row_index| {
         const line = data[row_index * row ..][0..row];
-        for (params.colors..row) |i| line[i] +%= line[i - params.colors];
+        for (params.colors..row_samples) |index| {
+            const at = @as(u64, index) * bits;
+            const left = sample(line, at - @as(u64, params.colors) * bits, bits);
+            put_sample(line, at, bits, (sample(line, at, bits) + left) & most);
+        }
     }
     assert(rows * row <= data.len);
     return data;
+}
+
+/// The most bits a sample has, a picture's or a predictor's (8.9.5.1, table 8).
+pub const sample_bits_max = 16;
+
+/// The `bits`-wide sample starting at bit `at` of `row`, high bits first, as pictures'
+/// and predictors' rows pack them (8.9.3).
+pub fn sample(row: []const u8, at: u64, bits: u32) u32 {
+    assert(bits >= 1);
+    assert(bits <= sample_bits_max);
+    assert(at + bits <= @as(u64, row.len) * 8);
+    if (bits == 8) return row[@intCast(at / 8)];
+    if (bits == 16) return @as(u32, row[@intCast(at / 8)]) << 8 | row[@intCast(at / 8 + 1)];
+    var value: u32 = 0;
+    for (0..bits) |index| {
+        const bit = at + index;
+        value = value << 1 | (row[@intCast(bit / 8)] >> @intCast(7 - bit % 8) & 1);
+    }
+    return value;
+}
+
+/// `value` written as the `bits`-wide sample at bit `at` of `row`: `sample`'s other way.
+fn put_sample(row: []u8, at: u64, bits: u32, value: u32) void {
+    assert(at + bits <= @as(u64, row.len) * 8);
+    assert(value >> @intCast(bits) == 0);
+    const byte_at: u32 = @intCast(at / 8);
+    if (bits == 8) {
+        row[byte_at] = @intCast(value);
+    } else if (bits == 16) {
+        row[byte_at] = @intCast(value >> 8);
+        row[byte_at + 1] = @truncate(value);
+    } else for (0..bits) |index| {
+        const bit = at + index;
+        const shift: u3 = @intCast(7 - bit % 8);
+        const set: u8 = @intCast(value >> @intCast(bits - 1 - index) & 1);
+        const byte = &row[@intCast(bit / 8)];
+        byte.* = byte.* & ~(@as(u8, 1) << shift) | set << shift;
+    }
 }
 
 /// PNG predictors: each row starts with its filter byte, the row above starting zero.
@@ -628,6 +677,43 @@ test "a Flate stream cut short or damaged keeps what it made before the damage" 
     const part = try decode(alloc, cut, .flate, .{}, 1 << 20, window, &made);
     try std.testing.expect(part.len > 0);
     try std.testing.expectEqualSlices(u8, xs[0..part.len], part);
+}
+
+test "TIFF's predictor is undone at every depth it takes, each component to its own left" {
+    // Once only 8-bit samples were: a 1-bit scan predicted so was passed over whole
+    var prng = std.Random.DefaultPrng.init(0x74696666);
+    const colors = 3;
+    const columns = 7;
+    const rows = 4;
+    for ([_]u32{ 1, 2, 4, 8, 16 }) |bits| {
+        const most = (@as(u32, 1) << @intCast(bits)) - 1;
+        const row: u32 = @intCast(div_ceil(u32, colors * columns * bits, 8));
+        var plain: [rows * colors * columns]u32 = undefined;
+        for (&plain) |*value| value.* = prng.random().int(u32) & most;
+        var data: [rows * colors * columns * 2]u8 = @splat(0);
+        for (0..rows) |y| {
+            const line = data[y * row ..][0..row];
+            const values = plain[y * colors * columns ..][0 .. colors * columns];
+            for (values, 0..) |value, index| {
+                const left = if (index < colors) 0 else values[index - colors];
+                put_sample(line, index * bits, bits, (value -% left) & most);
+            }
+        }
+        const params: Params = .{
+            .predictor = 2,
+            .colors = colors,
+            .bits = bits,
+            .columns = columns,
+        };
+        const out = try predicted(data[0 .. rows * row], params);
+        for (0..rows) |y| {
+            const values = plain[y * colors * columns ..][0 .. colors * columns];
+            for (values, 0..) |value, index| {
+                const read = sample(out[y * row ..][0..row], index * bits, bits);
+                try std.testing.expectEqual(value, read);
+            }
+        }
+    }
 }
 
 test "a run of ASCII85's z past the most is refused as it grows" {

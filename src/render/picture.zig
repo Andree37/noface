@@ -16,6 +16,8 @@ const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
+const pdf_filters = @import("../pdf/filters.zig");
+const sample = pdf_filters.sample;
 const image = @import("../gfx/image.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Page = @import("../gfx/page.zig").Page;
@@ -236,7 +238,7 @@ const Samples = union(enum) {
 const Colour = struct { space: color.Space, bits: u32 };
 
 /// The most bits a sample may have (8.9.5.1).
-const bits_max = 16;
+const bits_max = pdf_filters.sample_bits_max;
 
 /// What the dictionary says of the samples, full keys or an inline picture's short ones.
 const Info = struct {
@@ -543,21 +545,6 @@ fn any_samples(
             };
         }
     }
-}
-
-/// The `bits`-wide sample starting at bit `at` of `row`, high bits first.
-fn sample(row: []const u8, at: u64, bits: u32) u32 {
-    assert(bits >= 1);
-    assert(bits <= bits_max);
-    assert(at + bits <= @as(u64, row.len) * 8);
-    if (bits == 8) return row[@intCast(at / 8)];
-    if (bits == 16) return @as(u32, row[@intCast(at / 8)]) << 8 | row[@intCast(at / 8 + 1)];
-    var value: u32 = 0;
-    for (0..bits) |index| {
-        const bit = at + index;
-        value = value << 1 | (row[@intCast(bit / 8)] >> @intCast(7 - bit % 8) & 1);
-    }
-    return value;
 }
 
 /// The picture drawn through the transform: its unit square's corners bound the pixels

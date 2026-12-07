@@ -12,9 +12,9 @@
 //! width, with caps, joins and dashes, each dash a polyline of its own turning corners
 //! as the path does, and hands those.
 //!
-//! A path's points and contours are held in room made once, at its full size, when the
-//! page starts (painter.zig): a path giving more than its room holds is over, drawn as
-//! nothing, and it never takes more memory than that.
+//! A path's points and contours are held in room made once, at its full size, by
+//! whoever draws pages, and lent to each (painter.zig `Rooms`): a path giving more than
+//! its room holds is over, drawn as nothing, and it never takes more memory than that.
 const std = @import("std");
 const assert = std.debug.assert;
 const raster = @import("raster.zig");

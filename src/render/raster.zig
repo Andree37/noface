@@ -5,7 +5,8 @@
 //! clipping masks; rows are cleared as they're read, so it's ready again after.
 //!
 //! A shape is its edges, worked out once (`Shape`, which path.zig flattens fills,
-//! strokes and dashes into) and kept in room made once for the page, those above or
+//! strokes and dashes into) and kept in room made once beside the raster by whoever
+//! draws pages (painter.zig `Rooms`), apart from any page's memory, those above or
 //! below it left out. The buffer holds a band of rows, not a page's: a shape is drawn band by
 //! band down the rows it reaches (`Raster.draw`), as a row's coverage comes from that
 //! row's cells alone. Each edge is stepped down from where it starts, and each band
@@ -88,13 +89,15 @@ const edge_work_made = 16;
 const edge_work_passed = 1;
 /// The work stepping an edge down a row takes, three times a pixel's blending, measured.
 const row_work = 3;
-/// The memory one shape's edges take: a sixteenth of the page's work memory, made once
-/// for the page as it first draws a shape (painter.zig, which with its paths keeps five
-/// sixteenths), the rest left for its content, fonts and pictures. A shape of more is
+/// The memory one shape's edges take: a sixteenth of a page's work memory, sized
+/// against it though apart from it, made once beside the raster by whoever draws pages
+/// (painter.zig `Rooms`, which with its paths takes five sixteenths), so the page's
+/// own memory is left whole for its content, fonts and pictures. A shape of more is
 /// drawn in windows of rows.
 pub const shape_edges_bytes: u32 = page_work_bytes / 16;
 /// The memory one page's drawing is given (setup.zig's `pages` region, which checks it
-/// holds this): its content unpacked, its fonts and pictures, its shapes' edges.
+/// holds this): its content unpacked, its fonts and pictures. Its shapes' edges and
+/// paths are made apart from it (painter.zig `Rooms`).
 pub const page_work_bytes: u32 = 32 << 20;
 /// The most edges one shape holds in the rows it's made for: past it, it's made again
 /// in windows of rows each holding no more (`window_from`), so a map's coastline of a

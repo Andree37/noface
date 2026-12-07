@@ -115,6 +115,7 @@ pub const BoxedError = error{ Malformed, Unsupported, TooLarge };
 pub fn draw(
     painter: *Painter,
     made: *Made,
+    spaces: *color.Spaces,
     doc: *Document,
     ctm: Matrix,
     paint: *const Paint,
@@ -122,9 +123,11 @@ pub fn draw(
     source: Source,
 ) Error!void {
     switch (source) {
-        .stream => |stream| try draw_image(painter, made, doc, ctm, paint, resources, stream),
+        .stream => |stream| {
+            try draw_image(painter, made, spaces, doc, ctm, paint, resources, stream);
+        },
         .inline_image => |inline_image| {
-            try draw_inline(painter, doc, ctm, paint, resources, inline_image);
+            try draw_inline(painter, spaces, doc, ctm, paint, resources, inline_image);
         },
     }
 }
@@ -135,13 +138,14 @@ pub fn draw(
 pub fn draw_or_box(
     painter: *Painter,
     made: *Made,
+    spaces: *color.Spaces,
     doc: *Document,
     ctm: Matrix,
     paint: *const Paint,
     resources: Dict,
     source: Source,
 ) BoxedError!void {
-    draw(painter, made, doc, ctm, paint, resources, source) catch |err| switch (err) {
+    draw(painter, made, spaces, doc, ctm, paint, resources, source) catch |err| switch (err) {
         error.OutOfMemory => placeholder(painter, ctm, paint),
         error.Malformed, error.Unsupported, error.TooLarge => |damaged| return damaged,
     };
@@ -153,6 +157,7 @@ pub fn draw_or_box(
 fn draw_image(
     painter: *Painter,
     made: *Made,
+    spaces: *color.Spaces,
     doc: *Document,
     ctm: Matrix,
     paint: *const Paint,
@@ -160,10 +165,15 @@ fn draw_image(
     stream: xref.Stream,
 ) Error!void {
     assert(stream.dict.get("Subtype") != null); // An image, as the walk read it
-    const info = try Info.of(doc, painter.work, stream.dict, resources);
+    const info = try Info.of(doc, painter.work, spaces, stream.dict, resources);
     const wanted = wanted_of(ctm);
     const gray = try made_gray(painter, made, doc, info, stream, wanted) orelse return;
-    const masked: Masked = .{ .doc = doc, .resources = resources, .wanted = wanted };
+    const masked: Masked = .{
+        .doc = doc,
+        .spaces = spaces,
+        .resources = resources,
+        .wanted = wanted,
+    };
     switch (try masking_of(painter, made, &masked, stream.dict, info)) {
         .none => try blit(painter, ctm, paint, info, gray, null),
         .alpha => |*alpha| try blit(painter, ctm, paint, info, gray, alpha),
@@ -212,9 +222,15 @@ fn made_for(codec: ?pdf_filters.Codec, wanted: u64) u64 {
     };
 }
 
-/// What a picture's own mask is read with: the document, the resources its picture
-/// was named in, and the most grays the picture was made into.
-const Masked = struct { doc: *Document, resources: Dict, wanted: u64 };
+/// What a picture's own mask is read with: the document, the colour spaces the page has
+/// read, the resources its picture was named in, and the most grays the picture was
+/// made into.
+const Masked = struct {
+    doc: *Document,
+    spaces: *color.Spaces,
+    resources: Dict,
+    wanted: u64,
+};
 
 /// How much of each of a picture's pixels covers what's below, as its own mask gives
 /// it (8.9.6): a gray a pixel of the mask, which has its own size, read across the
@@ -276,14 +292,14 @@ fn masking_of(
     const doc = masked.doc;
     const work = painter.work;
     if (try mask_stream(doc, work, dict, "SMask")) |soft| {
-        const soft_info = try Info.of(doc, work, soft.dict, masked.resources);
+        const soft_info = try Info.of(doc, work, masked.spaces, soft.dict, masked.resources);
         const gray = try made_gray(painter, made, doc, soft_info, soft, masked.wanted) orelse
             return .passed_over;
         const matte = try matte_of(doc, soft.dict, info);
         return .{ .alpha = .{ .gray = gray, .kind = .soft, .matte = matte } };
     }
     const image_mask = try mask_stream(doc, work, dict, "Mask") orelse return .none;
-    const mask_info = try Info.of(doc, work, image_mask.dict, masked.resources);
+    const mask_info = try Info.of(doc, work, masked.spaces, image_mask.dict, masked.resources);
     if (mask_info.samples != .stencil) return .none; // Not an image mask
     const gray = try made_gray(painter, made, doc, mask_info, image_mask, masked.wanted) orelse
         return .passed_over;
@@ -344,13 +360,14 @@ fn making_of(
 // Assertions: it only reads the file's own picture; Info.of and draw check what's ours.
 fn draw_inline(
     painter: *Painter,
+    spaces: *color.Spaces,
     doc: *Document,
     ctm: Matrix,
     paint: *const Paint,
     resources: Dict,
     inline_image: pdf_content.Inline,
 ) Error!void {
-    const info = try Info.of(doc, painter.work, inline_image.dict, resources);
+    const info = try Info.of(doc, painter.work, spaces, inline_image.dict, resources);
     const limit = unpacked_limit(painter) orelse return;
     const data = inline_image.data;
     const unpacked = doc.unfiltered(painter.work, inline_image.dict, data, limit) catch |err| {
@@ -401,7 +418,13 @@ const Info = struct {
     /// index from the last, a JPEG's samples as stored as much as any.
     inverted: bool,
 
-    fn of(doc: *Document, work: std.mem.Allocator, dict: Dict, resources: Dict) Error!Info {
+    fn of(
+        doc: *Document,
+        work: std.mem.Allocator,
+        spaces: *color.Spaces,
+        dict: Dict,
+        resources: Dict,
+    ) Error!Info {
         const width = (try doc.deref(entry_of(dict, "Width", "W"))).number() orelse 0;
         const height = (try doc.deref(entry_of(dict, "Height", "H"))).number() orelse 0;
         const mask = (try doc.deref(entry_of(dict, "ImageMask", "IM")));
@@ -412,7 +435,7 @@ const Info = struct {
         const read: Samples = if (stencil)
             .stencil
         else
-            .{ .colour = try colour_of(doc, work, dict, resources) };
+            .{ .colour = try colour_of(doc, work, spaces, dict, resources) };
         const info: Info = .{
             .width = if (width >= 1 and width <= side_max) @intFromFloat(width) else 0,
             .height = if (height >= 1 and height <= side_max) @intFromFloat(height) else 0,
@@ -448,15 +471,16 @@ const Info = struct {
 fn colour_of(
     doc: *Document,
     work: std.mem.Allocator,
+    spaces: *color.Spaces,
     dict: Dict,
     resources: Dict,
 ) Error!Colour {
     const bits = (try doc.deref(entry_of(dict, "BitsPerComponent", "BPC"))).number() orelse 8;
     const named = try doc.deref(entry_of(dict, "ColorSpace", "CS"));
     const space: color.Space = if (named == .name)
-        try color.named(doc, work, resources, inline_space(named))
+        try color.named(doc, work, spaces, resources, inline_space(named))
     else
-        try color.space_of(doc, work, named);
+        try color.space_of(doc, work, spaces, named);
     const colour: Colour = .{
         .space = space,
         .bits = if (bits >= 1 and bits <= bits_max) @intFromFloat(bits) else 8,
@@ -595,53 +619,66 @@ fn samples(painter: *Painter, info: Info, bytes: []const u8) error{OutOfMemory}!
     if (row_bytes * info.height > bytes.len) return null; // Short data: not drawn
     const unpacking: Unpacking = .of(info);
     const count = @as(u64, unpacking.width) * unpacking.height;
-    if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
+    // Every sample a byte, every one read: a byte a component, a pixel's gray found by
+    // its bytes as the space makes it, read through a table when a pixel is one byte
+    const bytewise = info.bits() == 8 and !info.inverted and unpacking.step == 1;
+    const read = reading_of(info.samples, bytewise);
+    const making = switch (read) {
+        .table, .rgb => 0,
+        .each => |space| color.work_of(space),
+    };
+    // The page's time spent
+    if (!painter.budget.spend(count * (gray_work + making))) return null;
     const out = try painter.work.alloc(u8, @intCast(count));
     const gray: Gray = .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
-    const space = switch (info.samples) {
-        .stencil => {
-            any_samples(out, info, unpacking, row_bytes, bytes);
-            return gray;
-        },
-        .colour => |colour| colour.space,
-    };
-    const bytewise = info.bits() == 8 and !info.inverted and unpacking.step == 1;
-    if (!bytewise) {
-        any_samples(out, info, unpacking, row_bytes, bytes);
-        return gray;
-    }
-    // Every sample a byte, every one read: as many bytes as components
-    const all = bytes[0 .. out.len * per];
-    switch (space) {
-        .gray => through_table(out, all, &gray_table()),
-        .indexed => |table| through_table(out, all, table),
-        .rgb => rgb_bytes(out, all),
-        .cmyk, .lab, .tint, .pattern => any_samples(out, info, unpacking, row_bytes, bytes),
+    switch (read) {
+        .table => |space| through_table(out, bytes[0..out.len], &byte_table(space)),
+        .rgb => rgb_bytes(out, bytes[0 .. out.len * 3]),
+        .each => any_samples(out, info, unpacking, row_bytes, bytes),
     }
     assert(out.len == @as(u64, gray.width) * gray.height);
+    assert(per >= 1);
     return gray;
 }
 
-/// What an 8-bit sample is read as by `any_samples`: its share of the most it can be.
-fn byte_unit(value: u8) f64 {
-    const most: f64 = std.math.maxInt(u8);
-    return @as(f64, @floatFromInt(value)) / most;
+/// How a picture's samples are made grays: through a table of each byte's gray, as
+/// bytes of RGB, or each pixel read and made a gray by its space.
+const Reading = union(enum) { table: color.Space, rgb, each: color.Space };
+
+/// How samples are read, `bytewise` when every one is a byte and each is read: a
+/// stencil's and those of any other depth each, a pixel of one byte through a table.
+fn reading_of(read: Samples, bytewise: bool) Reading {
+    const space = switch (read) {
+        .stencil => return .{ .each = .gray },
+        .colour => |colour| colour.space,
+    };
+    if (!bytewise) return .{ .each = space };
+    if (space == .rgb) return .rgb;
+    const reading: Reading = if (space.components() == 1) .{ .table = space } else .{
+        .each = space,
+    };
+    if (reading == .table) assert(space.components() == 1);
+    return reading;
 }
 
-/// Each gray byte sample's gray, as `color.of` makes it from what `any_samples` reads.
-fn gray_table() [byte_values]u8 {
+/// The gray of each byte sample of a space of one component, as `any_samples` makes it:
+/// an index its table's, any other its share of its range.
+fn byte_table(space: color.Space) [byte_values]u8 {
+    assert(space.components() == 1);
+    if (space == .indexed) return space.indexed.*;
     var table: [byte_values]u8 = undefined;
+    const span = space.range(0);
+    const most: f64 = std.math.maxInt(u8);
     for (&table, 0..) |*gray, value| {
-        gray.* = color.of(.gray, &.{.{ .real = byte_unit(@intCast(value)) }});
+        const share = @as(f64, @floatFromInt(value)) / most;
+        gray.* = color.of_numbers(space, &.{span[0] + share * (span[1] - span[0])});
     }
-    assert(table[0] == 0);
-    assert(table[byte_values - 1] == std.math.maxInt(u8));
+    if (space == .gray) assert(table[0] == 0);
     return table;
 }
 
 /// Byte samples of one component, rows packed with nothing between, each the gray
-/// `table` gives it: a gray's, or an indexed space's own table, which `color.of` reads
-/// the same index from.
+/// `table` gives it.
 fn through_table(out: []u8, bytes: []const u8, table: *const [byte_values]u8) void {
     assert(out.len == bytes.len);
     assert(out.len > 0);
@@ -660,8 +697,8 @@ fn rgb_bytes(out: []u8, bytes: []const u8) void {
 
 /// Samples of any depth and colour space, every `unpacking.step`th of every so many
 /// rows, each component read at its depth, made a share of the most it can be (or
-/// the other way round, under `/Decode [1 0]`, an index counted from the last), and
-/// the pixel's components made a gray by the space.
+/// the other way round, under `/Decode [1 0]`, an index counted from the last) across
+/// its range in the space, and the pixel's components made a gray by the space.
 fn any_samples(
     out: []u8,
     info: Info,
@@ -675,11 +712,16 @@ fn any_samples(
     const bits = info.bits();
     const most_value = (@as(u32, 1) << @intCast(bits)) - 1;
     const most: f64 = @floatFromInt(most_value);
-    const indexed = switch (info.samples) {
-        .stencil => false,
-        .colour => |colour| colour.space == .indexed,
-    };
-    var components: [color.components_max]Object = undefined;
+    // Each component's range: an index's its own bits' (8.9.5.2), a stencil's 0 to 1
+    var spans: [color.components_max][2]f64 = @splat(.{ 0, 1 });
+    switch (info.samples) {
+        .stencil => {},
+        .colour => |colour| for (spans[0..per], 0..) |*span, k| {
+            const space = colour.space;
+            span.* = if (space == .indexed) .{ 0, most } else space.range(@intCast(k));
+        },
+    }
+    var components: [color.components_max]f64 = undefined;
     for (0..unpacking.height) |out_y| {
         const y = out_y * unpacking.step;
         const row = bytes[@intCast(y * row_bytes)..][0..@intCast(row_bytes)];
@@ -689,11 +731,11 @@ fn any_samples(
                 const stored = sample(row, (x * per + k) * bits, bits);
                 const value = if (info.inverted) most_value - stored else stored;
                 const unit = @as(f64, @floatFromInt(value)) / most;
-                components[k] = if (indexed) .{ .integer = value } else .{ .real = unit };
+                components[k] = spans[k][0] + unit * (spans[k][1] - spans[k][0]);
             }
             out[out_y * unpacking.width + out_x] = switch (info.samples) {
-                .stencil => if (components[0].real == 0) 0 else std.math.maxInt(u8),
-                .colour => |colour| color.of(colour.space, components[0..per]),
+                .stencil => if (components[0] == 0) 0 else std.math.maxInt(u8),
+                .colour => |colour| color.of_numbers(colour.space, components[0..per]),
             };
         }
     }

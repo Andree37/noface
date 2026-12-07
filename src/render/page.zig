@@ -204,7 +204,9 @@ fn Sink(comptime draw_picture: anytype) type {
             assert(painter.raster.between_shapes()); // A picture is no shape
             const ctm = graphics.ctm;
             const made = &drawing.pictures;
-            try draw_picture(painter, made, drawing.doc, ctm, &graphics.paint, resources, source);
+            const spaces = &drawing.spaces;
+            const doc = drawing.doc;
+            try draw_picture(painter, made, spaces, doc, ctm, &graphics.paint, resources, source);
             assert(painter.raster.between_shapes());
         }
     };
@@ -220,6 +222,8 @@ const Drawing = struct {
     page_fonts: std.AutoHashMapUnmanaged(walk.FontName, *text_draw.Font) = .empty,
     /// The page's pictures' grays, each made once however often it's drawn.
     pictures: picture.Made = .empty,
+    /// The colour spaces the page has read, each once however often it's set.
+    spaces: color.Spaces = .empty,
 
     /// The font `named` gives, read the first time it's asked for: kept, or this page's.
     fn font(drawing: *Drawing, named: Object) Error!?*text_draw.Font {
@@ -287,8 +291,7 @@ const Drawing = struct {
             .graphics_state => |name| try ext_state(drawing.doc, state, resources, name),
             .color => |set| set_color(state, set),
             .color_space => |set| {
-                const doc = drawing.doc;
-                try set_color_space(doc, painter.work, state, resources, set.target, set.name);
+                try set_color_space(drawing, state, resources, set.target, set.name);
             },
             .image => |stream| return .{ .stream = stream },
             .inline_image => |image| return .{ .inline_image = image },
@@ -413,14 +416,14 @@ fn set_color(state: *Paint, set: walk.Color) void {
 /// `cs` and `CS` (8.6.8): the space the resources name, or a device space by name, its
 /// initial colour with it.
 fn set_color_space(
-    doc: *Document,
-    work: std.mem.Allocator,
+    drawing: *Drawing,
     state: *Paint,
     resources: Dict,
     target: walk.Target,
     name: Object,
 ) Error!void {
-    const space = try color.named(doc, work, resources, name);
+    const work = drawing.painter.work;
+    const space = try color.named(drawing.doc, work, &drawing.spaces, resources, name);
     assert(space.components() >= 1);
     assert(space.components() <= color.components_max);
     switch (target) {

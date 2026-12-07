@@ -43,13 +43,16 @@ pub fn size(data: []const u8) ?Size {
 pub fn image(scratch: std.mem.Allocator, entry: *const zip.Entry) error{OutOfMemory}!?book.Image {
     if (zip.stored_bytes(entry)) |data| {
         const found = size(data) orelse return null;
+        assert(data.ptr == entry.data.ptr); // The archive's own bytes, never a copy
         return .{ .data = data, .width = found.width, .height = found.height };
     }
     if (!zip.deflated(entry)) return null;
     if (entry.size == 0) return null;
     const head = try scratch.alloc(u8, @min(entry.size, head_size_max));
     defer scratch.free(head);
+    assert(head.len > 0);
     const found = deflated_size(entry.data, head) orelse return null;
+    assert(found.width > 0);
     return .{
         .data = entry.data,
         .width = found.width,
@@ -91,12 +94,14 @@ const test_png = test_png_with("IHDR".*);
 /// A PNG's start whose first chunk is of type `kind`, as `test_png`'s otherwise.
 fn test_png_with(kind: [4]u8) [head_size_first + 4]u8 {
     var png: [head_size_first + 4]u8 = @splat(0);
+    comptime assert(png.len == 8 + 8 + 13 + 4); // Its signature, IHDR and its checksum
     @memcpy(png[0..8], "\x89PNG\r\n\x1a\n");
     std.mem.writeInt(u32, png[8..12], 13, .big);
     png[12..16].* = kind;
     std.mem.writeInt(u32, png[16..20], 300, .big);
     std.mem.writeInt(u32, png[20..24], 200, .big);
     png[24] = 8; // Bit depth
+    assert(std.mem.eql(u8, png[12..16], &kind));
     return png;
 }
 

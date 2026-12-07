@@ -69,7 +69,8 @@ fn size_past_inflating(alloc: Allocator) error{OutOfMemory}![]const u8 {
     var random = std.Random.DefaultPrng.init(0);
     const written = try zip.written(alloc, random.random(), &files, false);
     const archive = try alloc.dupe(u8, written);
-    const directory = core.zip.directory(archive) catch unreachable; // Written whole above
+    // Ignored: written whole just above, so its directory is there
+    const directory = core.zip.directory(archive) catch unreachable;
     const second_at = directory.start + @sizeOf(CentralHeader) + files[0].name.len;
     const size_at = second_at + @offsetOf(CentralHeader, "uncompressed_size");
     std.mem.writeInt(u32, archive[size_at..][0..4], said_size, .little);

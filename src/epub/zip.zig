@@ -75,6 +75,7 @@ fn end_record(data: []const u8) ?EndRecord {
 /// Whether the end record at `at` places its directory as an archive's own does: ending
 /// where the record starts, and starting with a file's header. An archive of no files
 /// holds no book, and its record would be one a comment could hold whole.
+// usize: an index into the archive's bytes, as `end_record` finds it
 fn places_directory(data: []const u8, at: usize, record: *const EndRecord) bool {
     assert(at + @sizeOf(EndRecord) <= data.len);
     assert(std.mem.eql(u8, data[at..][0..4], &std.zip.end_record_sig));
@@ -101,6 +102,7 @@ pub const Directory = struct { start: u32, bytes: []const u8, count: u16 };
 pub fn directory(data: []const u8) error{ NotZip, Truncated }!Directory {
     if (data.len > archive_size_max) return error.NotZip;
     const end = end_record(data) orelse return error.NotZip;
+    assert(data.len >= @sizeOf(EndRecord));
     const count = end.record_count_total;
     const size = end.central_directory_size;
     const start = end.central_directory_offset;
@@ -108,6 +110,7 @@ pub fn directory(data: []const u8) error{ NotZip, Truncated }!Directory {
     if (size > data.len - start) return error.Truncated;
     const bytes = data[start..][0..size];
     assert(bytes.len == size);
+    assert(@as(u64, start) + size <= data.len);
     return .{ .start = start, .bytes = bytes, .count = count };
 }
 
@@ -116,6 +119,7 @@ pub fn directory(data: []const u8) error{ NotZip, Truncated }!Directory {
 /// hashes), which they must fill exactly.
 pub fn entries(alloc: std.mem.Allocator, data: []const u8) ![]Entry {
     const dir = try directory(data);
+    assert(dir.bytes.len <= data.len);
     var out: std.ArrayList(Entry) = .empty;
     errdefer out.deinit(alloc);
     var rest = dir.bytes;
@@ -251,15 +255,19 @@ fn test_commented(
     @memcpy(copy[0..sample.len], sample);
     @memcpy(copy[sample.len..], comment);
     std.mem.writeInt(u16, copy[sample_comment_length_at..][0..2], comment_length, .little);
+    assert(std.mem.eql(u8, copy[0..sample_comment_length_at], sample[0..sample_comment_length_at]));
+    assert(std.mem.eql(u8, copy[sample.len..], comment));
     return copy;
 }
 
 /// Reads the archive's three files, as the sample holds them.
 fn test_read_whole(data: []const u8) !void {
+    assert(data.len >= sample.len);
     const alloc = std.testing.allocator;
     const list = try entries(alloc, data);
     defer alloc.free(list);
-    try std.testing.expectEqual(@as(usize, 3), list.len);
+    assert(list.len <= data.len / @sizeOf(CentralHeader));
+    try std.testing.expectEqual(3, list.len);
     const text = try read(alloc, &find(list, "OEBPS/a.txt").?);
     defer alloc.free(text);
     try std.testing.expect(std.mem.startsWith(u8, text, "hello hello"));

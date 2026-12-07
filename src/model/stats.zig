@@ -526,6 +526,9 @@ pub fn plausible(time: u64, now: u64) bool {
     return time >= earliest_plausible and time <= now +| std.time.s_per_day;
 }
 
+/// The longest `ago` says: the largest count there is of its longest unit.
+pub const ago_bytes_max = std.fmt.count("{d} {s} ago", .{ std.math.maxInt(i64), "months" });
+
 const Unit = struct { days: i64, name: []const u8, most: i64 };
 // Largest first. A unit is used from two of it up, so no "1 weeks"; months stop at
 // 23 so they never read as "24 months" before turning into "2 years".
@@ -541,6 +544,7 @@ const units = [_]Unit{
 /// "yesterday" by morning. Null for a time that can't be right: before 2001, or more
 /// than a day ahead of `now`, as after the clock is set back.
 pub fn ago(buf: []u8, then: u64, now: u64, utc_offset: i64) ?[]const u8 {
+    assert(buf.len >= ago_bytes_max); // Whatever it says fits
     if (!plausible(then, now)) return null;
     const day_then = @divFloor(@as(i64, @intCast(then)) + utc_offset, std.time.s_per_day);
     const day_now = @divFloor(@as(i64, @intCast(now)) + utc_offset, std.time.s_per_day);
@@ -560,7 +564,7 @@ pub fn ago(buf: []u8, then: u64, now: u64, utc_offset: i64) ?[]const u8 {
 }
 
 test "time since counts calendar days in local time" {
-    var buf: [24]u8 = undefined;
+    var buf: [ago_bytes_max]u8 = undefined;
     const midnight: u64 = 1_800_000_000 - (1_800_000_000 % 86400); // A UTC midnight
     const morning = midnight + 7 * 3600;
     // Read at 23:30, looked at 07:00 next day: yesterday, though under 24 hours
@@ -574,7 +578,7 @@ test "time since counts calendar days in local time" {
 }
 
 test "time since steps through units at their edges" {
-    var buf: [24]u8 = undefined;
+    var buf: [ago_bytes_max]u8 = undefined;
     const now: u64 = 1_800_000_000 - (1_800_000_000 % 86400) + 43200; // Midday
     const day: u64 = 86400;
     const cases = [_]struct { days: u64, want: []const u8 }{
@@ -590,7 +594,7 @@ test "time since steps through units at their edges" {
 }
 
 test "impossible times say nothing" {
-    var buf: [24]u8 = undefined;
+    var buf: [ago_bytes_max]u8 = undefined;
     try std.testing.expect(ago(&buf, 1, 1_800_000_000, 0) == null);
     try std.testing.expect(ago(&buf, 1_800_000_000 + 3 * 86400, 1_800_000_000, 0) == null);
 }

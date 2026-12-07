@@ -608,7 +608,7 @@ fn draw_hero(
     // book really opened, as stock also dates downloads, and only clear of the bar.
     const line_y = if (has_byline) author_y + hero_text.line_step else author_y;
     if (e.was_opened() and line_y < bar_y - hero_text.bar_clear) {
-        var when_buf: [24]u8 = undefined;
+        var when_buf: [stats.ago_bytes_max]u8 = undefined;
         if (stats.ago(&when_buf, e.last, today.start_unix, today.utc_offset)) |when| {
             try draw_hero_last_read(fonts, page, e, when, left_px, line_y, avail);
         }
@@ -1012,8 +1012,9 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     digest.add(&h, view.query);
     digest.add(&h, view.hidden);
     digest.add(&h, view.notice);
-    // Only the hero says when: every other page is the same past midnight
-    if (view.draws_hero()) digest.add(&h, view.today);
+    // Only the hero says when: every other page, and the first without a book to lead
+    // it, is the same past midnight
+    if (books.hero != null) digest.add(&h, view.today);
     digest.add(&h, books.count);
     digest.add(&h, books.hero_time_left);
     digest.add(&h, books.hero != null);

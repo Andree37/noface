@@ -288,7 +288,7 @@ pub const Reader = struct {
         return null;
     }
 
-    /// `BI`, its dictionary as keys and values up to `ID`, one white space, then its
+    /// `BI`, its dictionary as keys and values up to `ID`, its white space, then its
     /// bytes up to the `EI` that ends them: the first `EI` standing alone between white
     /// spaces, as other readers find it, in the part `ID` is in or a part after it.
     fn inline_image(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
@@ -306,7 +306,8 @@ pub const Reader = struct {
             try items.append(alloc, .{ .key = key, .value = value });
         } else return null;
         const dict: object.Dict = .{ .entries = items.items };
-        const begin = reader.lexer.at + 1; // One white space after ID
+        const space = id_space(reader.lexer.data, reader.lexer.at);
+        const begin = reader.lexer.at + space;
         if (begin <= reader.lexer.data.len) {
             if (inline_end(reader.lexer.data, begin, begin)) |end| {
                 assert(end >= begin);
@@ -320,7 +321,7 @@ pub const Reader = struct {
             }
         }
         // Its `EI` in a part after: its bytes joined, as the parts are one stream
-        const data = try reader.inline_joined(alloc) orelse return null;
+        const data = try reader.inline_joined(alloc, space) orelse return null;
         return .{ .operator = .BI, .operands = &.{}, .inline_image = .{
             .dict = dict,
             .data = data,
@@ -332,11 +333,17 @@ pub const Reader = struct {
     /// `alloc`, the room its operator is read into, until one holds its `EI`; the reader
     /// moved past it. So they're held to the most an operator's operands take
     /// (`operands_bytes_max`), past which the stream ends there, as for any operator
-    /// too large. Null for one whose `EI` no part holds.
-    fn inline_joined(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?[]const u8 {
+    /// too large. Null for one whose `EI` no part holds. `space`: the white space after
+    /// `ID`'s bytes (`id_space`).
+    fn inline_joined(
+        reader: *Reader,
+        alloc: std.mem.Allocator,
+        space: u32,
+    ) error{OutOfMemory}!?[]const u8 {
         assert(reader.lexer.at <= reader.lexer.data.len);
+        assert(space >= 1);
         var joined: std.ArrayList(u8) = .empty;
-        var space_left: u32 = 1; // The white space after `ID`, not the picture's
+        var space_left: u32 = space; // The white space after `ID`, not the picture's
         const rest = reader.lexer.data[reader.lexer.at..];
         const following = reader.lexer.following;
         // Each turn joins a part: the rest of the one `ID` is in, then those after it
@@ -348,13 +355,22 @@ pub const Reader = struct {
             try joined.appendSlice(alloc, part[skipped..]);
             const end = inline_end(joined.items, 0, searched_from) orelse continue;
             // Past the white space after `ID`, the bytes, the white space and the `EI`
-            reader.lexer.skip_bytes(1 + @as(u64, end) + 3);
+            reader.lexer.skip_bytes(space + @as(u64, end) + 3);
             assert(end <= joined.items.len);
             return joined.items[0..end];
         }
         return null;
     }
 };
+
+/// The white space after an inline picture's `ID`, which `at` in `data` is just past:
+/// one byte (8.9.7), or a carriage return and a line feed, which are one end of line
+/// (7.2.3), so a picture's bytes after a CR LF don't start with the LF.
+fn id_space(data: []const u8, at: u32) u32 {
+    assert(at <= data.len);
+    const end_of_line = std.mem.startsWith(u8, data[at..], "\r\n");
+    return if (end_of_line) 2 else 1;
+}
 
 /// The end of a stream that can't be read on, as a damaged one ends where it breaks:
 /// unless memory ran out, which isn't the stream's.
@@ -445,6 +461,10 @@ test "an inline picture running into the parts after its ID's is joined, those a
             .parts = &.{ "q BI /W 3 /H 1 ID \x01", "\x02", "\x03\n", "EI 1 0 0 RG" },
             .data = "\x01\x02\x03",
         },
+        // A CR LF after `ID`, one end of line: once its LF was taken as the picture's
+        // first byte, and a JPEG's start marker never found
+        .{ .parts = &.{"q BI /W 1 /H 1 ID\r\n\xff\xd8\n EI 1 0 0 RG"}, .data = "\xff\xd8\n" },
+        .{ .parts = &.{ "q BI /W 1 /H 1 ID\r\n\xff", "\xd8\n EI 1 0 0 RG" }, .data = "\xff\xd8\n" },
     };
     for (cases) |case| {
         var reader = Reader.init_streams(case.parts);

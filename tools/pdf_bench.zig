@@ -12,11 +12,11 @@
 //! zig-out/bin/pdf_bench for the device. Reads the book; writes only its saved file,
 //! `saved_path` in the folder it's run in, and removes it after.
 //!
-//! A page is placed by the reader's own placement (screens/reader/pdf_place.zig), which
-//! its view places pages by: what's timed here is what the reader draws. Fonts noface can't
-//! draw are left out (no stand-in face is loaded), as the library's cover leaves them.
-//! Shapes are filled in one raster as wide as the screen, a band of its rows at a time,
-//! and text drawn in fonts kept from page to page, as the view keeps them.
+//! A page is shown through the reader's own view (render/view.zig), in the reader's area
+//! (screens/reader/pdf_place.zig): what's timed here is what the reader draws. Fonts
+//! noface can't draw are left out (no stand-in face is loaded), as the library's cover
+//! leaves them. A book's sample pages measured for its box are timed with the box, not
+//! among the pages measured as they're shown.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -29,10 +29,10 @@ const pdf = struct {
     const render = core.pdf_render;
     const crop = core.pdf_crop;
     const ink = core.page_ink;
-    const fit = core.pdf_fit;
     const cover = core.pdf_cover;
     const store = core.pdf_store;
     const place = core.pdf_place;
+    const view = core.pdf_view;
 };
 const Document = pdf.document.Document;
 const Matrix = pdf.render.Matrix;
@@ -87,13 +87,14 @@ const Stat = struct {
     }
 };
 
-/// The reader's area for a page (pdf_place.zig `Area`).
-const Area = pdf.place.Area;
+/// The reader's area for a page (render/view.zig `Area`).
+const Area = pdf.view.Area;
+const View = pdf.view.View;
 
 /// The reader's area for a page on the device the build is laid out for.
 fn device_area() Area {
     const screen = core.device.screen(core.device.target);
-    const area = Area.of_screen(screen.width_px, screen.height_px);
+    const area = pdf.place.area(screen.width_px, screen.height_px);
     assert(area.width == screen.width_px);
     assert(area.height < screen.height_px);
     return area;
@@ -153,13 +154,6 @@ const Column = struct {
 /// is counted as moved: what an eye notices turning the page.
 const moved_px = 2;
 
-/// What pdf_view.zig's View keeps while the book is open, made as it makes them: the
-/// raster every page is filled in and the fonts every page is drawn in.
-const Kept = struct {
-    raster: pdf.render.Raster,
-    fonts: pdf.render.Fonts,
-};
-
 pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
@@ -197,9 +191,7 @@ pub fn main(init: std.process.Init) !void {
     @memset(results.column.left, std.math.nan(f32));
     @memset(results.column.right, std.math.nan(f32));
     @memset(results.column.scale, std.math.nan(f32));
-    const measured = try book_memory.allocator().alloc(?pdf.crop.Measured, results.pages);
-    @memset(measured, null);
-    try time_pages(&results, &pages, data, asked, ink, measured);
+    const measured = try time_pages(&results, &pages, book_memory.allocator(), data, asked, ink);
     time_cover(&results, data);
     try time_saved(&results, data, book, measured);
     var buffer: [1 << 12]u8 = undefined;
@@ -303,18 +295,18 @@ fn time_saved(
 }
 
 /// Each page's text read on its own (`format.parse`'s loop, timed page by page), then
-/// the book's box found from `ink`, its pages' ink, or measured, then each page shown
-/// as the reader shows it.
+/// the book's view opened, its box found from `ink`, its pages' ink, or measured, then
+/// each page shown as the reader shows it. Each page as measured, in `kept`.
 fn time_pages(
     results: *Results,
     region: *memory.Region,
+    kept: std.mem.Allocator,
     data: []const u8,
     asked: ?u32,
     ink: []const ?pdf.ink.Shape,
-    measured: []?pdf.crop.Measured,
-) !void {
+) ![]const ?pdf.crop.Measured {
     assert(results.pages > 0);
-    assert(measured.len == results.pages);
+    assert(ink.len == results.pages);
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     var doc = try Document.open(arena.allocator(), data, "");
@@ -332,98 +324,36 @@ fn time_pages(
     const area = device_area();
     // The screen's buffer, as the display's slot is: not the page budget's
     const screen = try arena.allocator().alloc(u8, area.width * area.height);
-    // The view's raster and fonts, made as pdf_view.zig `View.open` makes them
-    const kept = arena.allocator();
-    var view: Kept = .{
-        .raster = try .init(kept, core.style.screen_width, pdf.render.raster_rows),
-        .fonts = try .init(kept, null),
-    };
     const t0 = core.os.now_us();
-    if (try pdf.place.book_from_text(&budget, ink)) |b| {
-        results.book = b;
-        results.book_from_text = true;
-    } else {
-        results.book = measure_book(results, &doc, &budget, &view, measured, area.measured());
-    }
+    var view = try View.open(arena.allocator(), doc, null, ink, null, area, &budget);
+    results.book_from_text = view.book != null;
+    if (view.book == null) view.find_book(&budget);
+    results.book = view.book.?;
     results.samples_us = core.os.now_us() - t0;
-    for (0..count) |i| {
-        try time_view(results, &doc, &budget, &view, measured, screen, @intCast(i));
-    }
+    for (0..count) |i| try time_view(results, &view, &budget, screen, @intCast(i));
     results.work_peak = budget.peak;
     assert(results.view.count == count);
+    return kept.dupe(?pdf.crop.Measured, view.measured);
 }
 
-/// Page `index` measured once, as the reader measures it, in `budget`: timed the one
-/// time it is.
-fn measure_page(
-    results: *Results,
-    doc: *Document,
-    budget: *memory.Budget,
-    view: *Kept,
-    measured: []?pdf.crop.Measured,
-    small: Area,
-    index: u32,
-) pdf.crop.Measured {
-    assert(index < measured.len);
-    assert(measured.len == doc.pages.len);
-    if (measured[index]) |m| return m;
-    budget.reset(.keep);
-    const t0 = core.os.now_us();
-    const work = budget.allocator();
-    const fonts = &view.fonts;
-    const m = pdf.crop.measure(doc, work, index, small.width, small.height, fonts, &view.raster);
-    results.measure.add(core.os.now_us() - t0, index);
-    budget.reset(.keep);
-    measured[index] = m;
-    return m;
-}
-
-/// The book's box from its sample pages drawn, each measured and timed here, then
-/// worked out as the reader's view does (pdf_place.zig `book_from_samples`).
-fn measure_book(
-    results: *Results,
-    doc: *Document,
-    budget: *memory.Budget,
-    view: *Kept,
-    measured: []?pdf.crop.Measured,
-    small: Area,
-) pdf.crop.Book {
-    assert(doc.pages.len > 0);
-    assert(measured.len == doc.pages.len);
-    const pages: u32 = @intCast(doc.pages.len);
-    const count = @min(pages, pdf.crop.samples_max);
-    for (0..count) |k| {
-        const index = pdf.crop.sample_page(@intCast(k), count, pages);
-        _ = measure_page(results, doc, budget, view, measured, small, index);
-    }
-    return pdf.place.book_from_samples(budget, measured);
-}
-
-/// Page `index` shown as the reader shows it: measured (once), cropped, drawn within
-/// what it may draw on, and its words found.
+/// Page `index` shown as the reader shows it: measured (once, timed the one time it
+/// is), cropped, drawn within what it may draw on, and its words found.
 fn time_view(
     results: *Results,
-    doc: *Document,
+    view: *View,
     budget: *memory.Budget,
-    view: *Kept,
-    measured: []?pdf.crop.Measured,
     screen: []u8,
     index: u32,
 ) !void {
-    assert(index < doc.pages.len);
-    const area = device_area();
+    assert(index < view.doc.pages.len);
+    const area = view.area;
     assert(screen.len == area.width * area.height);
     const t0 = core.os.now_us();
-    const small = area.measured();
-    const m = measure_page(results, doc, budget, view, measured, small, index);
-    if (index == 0) results.first_measure_us = core.os.now_us() - t0;
-    budget.reset(.keep);
-    const work = budget.allocator();
-    const p = doc.pages[index];
-    const how = pdf.crop.shown(results.book, index, m, p, pdf.place.crop_area(area));
-    const shown = how.margins.cropped(p);
-    const device = pdf.place.placed(shown, area);
-    place_column(results, index, p, device, area);
+    const unmeasured = view.measured[index] == null;
+    _ = view.measure(budget, index);
+    const measured_us = core.os.now_us() - t0;
+    if (unmeasured) results.measure.add(measured_us, index);
+    if (index == 0) results.first_measure_us = measured_us;
     const page: Page = .{
         .buf = screen,
         .width = area.width,
@@ -431,14 +361,19 @@ fn time_view(
         .stride = area.width,
     };
     const t1 = core.os.now_us();
-    const clipped = pdf.place.clip(device, how.drawn.cropped(p), shown, area);
-    const h = clipped orelse return error.NothingShown;
-    pdf.place.fill_around(page, h); // Paper all round, as the reader fills it
-    const drawn = draw_held(doc, work, view, index, page, h, device);
+    const showing = view.show(budget, index, page);
     const t2 = core.os.now_us();
+    const p = view.doc.pages[index];
+    place_column(results, index, p, showing.device, area);
+    if (showing.held == null) return error.NothingShown;
     results.fonts_peak = @max(results.fonts_peak, view.fonts.used());
     results.letters_peak = @max(results.letters_peak, view.fonts.letters.used());
-    const chars = drawn orelse try pdf.text.chars(doc, work, p);
+    const drawn = showing.drawn.? catch |err| drawn: {
+        std.debug.print("page {d} not drawn whole: {s}\n", .{ index + 1, @errorName(err) });
+        break :drawn null;
+    };
+    const work = budget.allocator();
+    const chars = drawn orelse try pdf.text.chars(&view.doc, work, p);
     const found = try work.alloc(pdf.text.Word, words_max);
     std.mem.doNotOptimizeAway(pdf.text.words(chars, found));
     const t3 = core.os.now_us();
@@ -546,33 +481,6 @@ fn note_slow(results: *Results, index: u32, us: u64) void {
         if (slow.us > s.us) std.mem.swap(Slow, s, &slow);
     }
     assert(results.slowest[0].us >= results.slowest[slowest_max - 1].us);
-}
-
-/// Page `index` drawn within `h` alone (pdf_place.zig `target_of`), its characters
-/// collected as it's drawn, null when it isn't drawn whole, as the reader's view
-/// draws it (pdf_view.zig `draw_held`).
-fn draw_held(
-    doc: *Document,
-    work: std.mem.Allocator,
-    view: *Kept,
-    index: u32,
-    page: Page,
-    h: pdf.place.Held,
-    device: Matrix,
-) ?[]const pdf.text.Char {
-    assert(h.x0 < h.x1);
-    assert(h.y0 < h.y1);
-    const target = pdf.place.target_of(page, h, device);
-    const into = target.page;
-    const device_held = target.device;
-    const fonts = &view.fonts;
-    var collector: pdf.text.Collector = .{ .alloc = work };
-    const r = &view.raster;
-    pdf.render.draw_shown(doc, work, index, into, device_held, fonts, r, &collector) catch |err| {
-        std.debug.print("page {d} not drawn whole: {s}\n", .{ index + 1, @errorName(err) });
-        return null;
-    };
-    return collector.list.items;
 }
 
 /// The library's cover drawn and written as a PNG, as its build does the first time it

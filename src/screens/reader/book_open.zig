@@ -18,7 +18,8 @@ const note_store = @import("note_store.zig");
 const paginate = @import("paginate.zig");
 const sess = @import("session.zig");
 const pagination = @import("pagination.zig");
-const pdf_view = @import("pdf_view.zig");
+const render_view = @import("../../render/view.zig");
+const pdf_place = @import("pdf_place.zig");
 const page_ink = @import("../../model/page_ink.zig");
 const Words = @import("words.zig").Words;
 const hl = @import("highlight.zig");
@@ -313,10 +314,12 @@ fn fixed_pages(
     assert(fixed.ink.len == paragraphs.len);
     const pages = try alloc.alloc(book_model.Pos, paragraphs.len);
     for (pages, 0..) |*page, i| page.* = .{ .para = @intCast(i), .byte = 0 };
-    const view = try alloc.create(pdf_view.View);
+    const view = try alloc.create(render_view.View);
     const budget = &a.regions.pages_budget;
     const info = a.body.info;
-    view.* = try pdf_view.View.open(alloc, fixed.document, info, fixed.ink, fixed.measured, budget);
+    const area = pdf_place.area(a.display.screen.width, a.display.screen.height);
+    const measured = fixed.measured;
+    view.* = try .open(alloc, fixed.document, info, fixed.ink, measured, area, budget);
     const paging: pagination.Pagination = .{ .pages = pages, .kind = .{ .fixed = .{
         .view = view,
         .store = fixed.store,

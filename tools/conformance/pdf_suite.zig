@@ -2,9 +2,9 @@
 //! the PDFs in the repository and a sample of those it links to, each opened through
 //! noface's own code as the reader opens a book: the document opened, every page's
 //! text read (render/../pdf/format.zig `parse`, what the reader's open does), then
-//! every page measured, cropped and placed on the device's screen as the reader places
-//! it (screens/reader/pdf_place.zig), drawn and its words found (render/page.zig
-//! `draw`, pdf/text.zig `words`). Its first pages are drawn again at
+//! every page shown on the device's screen through the reader's own view
+//! (render/view.zig): measured, cropped, placed and drawn, and its words found
+//! (pdf/text.zig `words`). Its first pages are drawn again at
 //! a fixed width and compared with CoreGraphics' drawing of them (reference.zig);
 //! one that differs much is flagged as looking wrong. What the file uses that noface
 //! doesn't draw yet (JBIG2, CCITT, JPX, Type 3 fonts, shadings, blend modes and the
@@ -21,11 +21,12 @@ const pdf = struct {
     const format = core.pdf_format;
     const text = core.pdf_text;
     const render = core.pdf_render;
-    const crop = core.pdf_crop;
     const fit = core.pdf_fit;
     const place = core.pdf_place;
+    const view = core.pdf_view;
 };
 const Document = pdf.document.Document;
+const View = pdf.view.View;
 /// A PDF's dictionary and object, by the types the document's table holds them as.
 const Dict = @FieldType(@FieldType(Document, "table"), "trailer");
 const Object = @FieldType(@typeInfo(@FieldType(Dict, "entries")).pointer.child, "value");
@@ -159,7 +160,7 @@ pub fn child(
     var book_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     const alloc = book_memory.allocator();
     var report: Report = .{ .started_us = core.os.now_us() };
-    var doc = Document.open(alloc, data, "") catch |err| {
+    const doc = Document.open(alloc, data, "") catch |err| {
         if (err == error.NeedsPassword) {
             return common.print_result(.out_of_scope, "encrypted", "needs a password");
         }
@@ -168,33 +169,27 @@ pub fn child(
     report.pages = @intCast(doc.pages.len);
     var scratch = try memory.Region.reserve("scratch", .bump, core.setup.region_bytes.scratch);
     try stage(ctx, out, "parse", 0);
-    // Its pages' ink as their text lays it out, which the book's box is found from
-    var ink: []const ?core.page_ink.Shape = &.{};
+    // Its pages' ink as their text lays it out, which the book's box is found from:
+    // none when its text can't be read
+    const none = try alloc.alloc(?core.page_ink.Shape, doc.pages.len);
+    @memset(none, null);
+    var ink: []const ?core.page_ink.Shape = none;
     if (pdf.format.parse(alloc, &scratch, data)) |parsed| {
         ink = parsed.page_ink;
     } else |err| {
         report.parse_error = @errorName(err);
     }
     const stand_in = try stand_in_face(ctx);
-    var fonts = try pdf.render.Fonts.init(alloc, stand_in);
-    var raster = try pdf.render.Raster.init(alloc, core.style.screen_width, pdf.render.raster_rows);
     var pages = try memory.Region.reserve("pages", .bump, core.setup.region_bytes.pages);
     var budget: memory.Budget = .{ .name = "pdf page", .region = &pages, .limit = pages.bytes.len };
-    var view: View = .{
-        .doc = &doc,
-        .budget = &budget,
-        .fonts = &fonts,
-        .raster = &raster,
-        .measured = try alloc.alloc(?pdf.crop.Measured, doc.pages.len),
-        .book = .{},
-    };
-    @memset(view.measured, null);
     try stage(ctx, out, "book", 0);
-    view.book = try book_of(&view, ink);
-    try draw_pages(ctx, &view, out, &report);
-    try compare_pages(ctx, &view, .{ .file = file, .out = out, .program = program }, &report);
+    var view = try View.open(alloc, doc, stand_in, ink, null, device_area(), &budget);
+    if (view.book == null) view.find_book(&budget);
+    try draw_pages(ctx, &view, &budget, out, &report);
+    const paths: Paths = .{ .file = file, .out = out, .program = program };
+    try compare_pages(ctx, &view, &budget, paths, &report);
     try stage(ctx, out, "scan", 0);
-    report.features = scan(&doc);
+    report.features = scan(&view.doc);
     try finish(ctx, &report);
 }
 
@@ -239,76 +234,36 @@ fn stage(ctx: *const common.Context, out: []const u8, name: []const u8, page: u3
     try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = text });
 }
 
-/// The document and what drawing it keeps between pages, as the reader's view keeps
-/// them (screens/reader/pdf_view.zig `View`): its fonts and raster, a budget each
-/// page's work is made in and let go of after, each page as measured, and the book's
-/// box its pages are cropped by.
-const View = struct {
-    doc: *Document,
-    budget: *memory.Budget,
-    fonts: *pdf.render.Fonts,
-    raster: *pdf.render.Raster,
-    measured: []?pdf.crop.Measured,
-    book: pdf.crop.Book,
-};
-
 /// The reader's area for a page on the device the build is laid out for
-/// (pdf_place.zig `Area`).
-fn device_area() pdf.place.Area {
+/// (render/view.zig `Area`).
+fn device_area() pdf.view.Area {
     const screen = core.device.screen(core.device.target);
-    const area = pdf.place.Area.of_screen(screen.width_px, screen.height_px);
+    const area = pdf.place.area(screen.width_px, screen.height_px);
     assert(area.width == screen.width_px);
     assert(area.height < screen.height_px);
     return area;
 }
 
-/// The book's box, as the reader's view finds it: from `ink`, its pages' ink as their
-/// text lays it out, or, with too little text, from its sample pages measured.
-fn book_of(view: *View, ink: []const ?core.page_ink.Shape) !pdf.crop.Book {
-    assert(view.measured.len == view.doc.pages.len);
-    assert(ink.len == 0 or ink.len == view.doc.pages.len);
-    if (try pdf.place.book_from_text(view.budget, ink)) |book| return book;
-    const pages: u32 = @intCast(view.doc.pages.len);
-    const count = @min(pages, pdf.crop.samples_max);
-    for (0..count) |k| _ = measure_page(view, pdf.crop.sample_page(@intCast(k), count, pages));
-    return pdf.place.book_from_samples(view.budget, view.measured);
-}
-
-/// Page `index` as measured, once, as the reader's view measures it, in the view's
-/// budget, emptied after.
-fn measure_page(view: *View, index: u32) pdf.crop.Measured {
-    assert(index < view.measured.len);
-    if (view.measured[index]) |m| return m;
-    view.budget.reset(.keep);
-    const small = device_area().measured();
-    const work = view.budget.allocator();
-    const doc = view.doc;
-    const fonts = view.fonts;
-    const m = pdf.crop.measure(doc, work, index, small.width, small.height, fonts, view.raster);
-    view.budget.reset(.keep);
-    view.measured[index] = m;
-    return m;
-}
-
+/// Each page shown as the reader shows it, its words found, each in `budget`.
 fn draw_pages(
     ctx: *const common.Context,
     view: *View,
+    budget: *memory.Budget,
     out: []const u8,
     report: *Report,
 ) !void {
     assert(report.pages == view.doc.pages.len);
-    const area = device_area();
+    const area = view.area;
     const screen = try ctx.gpa.alloc(u8, area.width * area.height);
     for (0..report.pages) |index| {
         try stage(ctx, out, "page", @intCast(index + 1));
-        view.budget.reset(.keep);
         const page: Page = .{
             .buf = screen,
             .width = area.width,
             .height = area.height,
             .stride = area.width,
         };
-        if (draw_page(view, @intCast(index), page)) |words| {
+        if (draw_page(view, budget, @intCast(index), page)) |words| {
             report.drawn += 1;
             report.words += words;
         } else |err| {
@@ -319,35 +274,20 @@ fn draw_pages(
             report.failed += 1;
         }
     }
-    view.budget.reset(.keep);
+    budget.reset(.keep);
     assert(report.drawn + report.failed == report.pages);
 }
 
-/// Page `index` measured for its margins, cropped by the book's box, placed on `page`
-/// and drawn within what it may draw on with its characters collected, and its words
-/// found: what the reader does for a page (pdf_view.zig `View.draw`). The count of
-/// words, 0 for a page of which nothing is shown.
-fn draw_page(view: *View, index: u32, page: Page) !u32 {
+/// Page `index` shown on `page` as the reader shows it (render/view.zig `View.show`),
+/// and its words found: the count of words, 0 for a page of which nothing is shown.
+fn draw_page(view: *View, budget: *memory.Budget, index: u32, page: Page) !u32 {
     assert(index < view.doc.pages.len);
     assert(page.holds_rows());
-    const m = measure_page(view, index);
-    const work = view.budget.allocator();
-    const doc = view.doc;
-    const area: pdf.place.Area = .{ .width = page.width, .height = page.height };
-    const p = doc.pages[index];
-    const how = pdf.crop.shown(view.book, index, m, p, pdf.place.crop_area(area));
-    const shown = how.margins.cropped(p);
-    const device = pdf.place.placed(shown, area);
-    const held = pdf.place.clip(device, how.drawn.cropped(p), shown, area);
-    pdf.place.fill_around(page, held);
-    const h = held orelse return 0; // Nothing of it on the screen
-    const target = pdf.place.target_of(page, h, device);
-    var collector: pdf.text.Collector = .{ .alloc = work };
-    const into = target.page;
-    const at = target.device;
-    try pdf.render.draw_shown(doc, work, index, into, at, view.fonts, view.raster, &collector);
-    const found = try work.alloc(pdf.text.Word, words_max);
-    const words = pdf.text.words(collector.list.items, found);
+    const showing = view.show(budget, index, page);
+    if (showing.held == null) return 0; // Nothing of it on the screen
+    const chars = try showing.drawn.?;
+    const found = try budget.allocator().alloc(pdf.text.Word, words_max);
+    const words = pdf.text.words(chars, found);
     assert(words <= found.len);
     return words;
 }
@@ -358,7 +298,8 @@ const Paths = struct { file: []const u8, out: []const u8, program: []const u8 };
 
 fn compare_pages(
     ctx: *const common.Context,
-    view: *const View,
+    view: *View,
+    budget: *memory.Budget,
     paths: Paths,
     report: *Report,
 ) !void {
@@ -367,17 +308,19 @@ fn compare_pages(
     const count = @min(compared_pages, report.pages);
     for (0..count) |index| {
         try stage(ctx, paths.out, "compare", @intCast(index + 1));
-        view.budget.reset(.keep);
-        report.compared[index] = try compare_page(ctx, view, paths, @intCast(index), report);
+        budget.reset(.keep);
+        const work = budget.allocator();
+        report.compared[index] = try compare_page(ctx, view, work, paths, @intCast(index), report);
     }
-    view.budget.reset(.keep);
+    budget.reset(.keep);
 }
 
 /// Page `index` drawn upright at `compare_width` and compared with the reference's
 /// drawing of it, both kept as PNGs when they differ much. Null when it can't be.
 fn compare_page(
     ctx: *const common.Context,
-    view: *const View,
+    view: *View,
+    work: std.mem.Allocator,
     paths: Paths,
     index: u32,
     report: *Report,
@@ -403,10 +346,10 @@ fn compare_page(
         .stride = compare_width,
     };
     const device = pdf.fit.into(p, page.width, page.height);
-    const work = view.budget.allocator();
-    const fonts = view.fonts;
+    const doc = &view.doc;
+    const fonts = &view.fonts;
     // Ignored: a page not drawn whole was counted as it was drawn at the device's size
-    pdf.render.draw_shown(view.doc, work, index, page, device, fonts, view.raster, null) catch {};
+    pdf.render.draw_shown(doc, work, index, page, device, fonts, &view.raster, null) catch {};
     const theirs = try reference_page(ctx, paths, index, height, report) orelse return null;
     const blocks = reference.compare_blocks(pixels, &theirs);
     if (looks_wrong(&blocks)) try keep_pictures(ctx, paths.out, index, page, &theirs);

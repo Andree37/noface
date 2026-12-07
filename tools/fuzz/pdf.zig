@@ -2,7 +2,8 @@
 //! with the memory it has there: the library's reading of a book's title and author at
 //! every start (`info.about`), its objects alone (`Document.open_objects`), the book
 //! opened as the reader opens it, every page's text read (`format.parse_open`), and its
-//! first pages' text read and drawn at the device's size (`text.chars`, `render.draw`).
+//! first pages' text read, then shown as the reader shows them, measured, cropped and
+//! drawn on the device's screen (`text.chars`, render/view.zig `View.show`).
 //! A file of any bytes must come out of each opened or refused, never crash or hang.
 //!
 //! Inputs are made by pdf_make.zig: whole PDFs of every part noface reads, written as
@@ -23,8 +24,8 @@ const pdf = struct {
     const format = core.pdf_format;
     const info = core.pdf_info;
     const text = core.pdf_text;
-    const render = core.pdf_render;
     const place = core.pdf_place;
+    const view = core.pdf_view;
 };
 const memory = core.memory;
 const Document = pdf.document.Document;
@@ -52,12 +53,11 @@ pub const Format = struct {
     book_budget: memory.Budget,
     pages_budget: memory.Budget,
     library_budget: memory.Budget,
-    raster: pdf.render.Raster,
     screen: []u8,
     /// A page's text as `text.chars` reads it, kept while the page is drawn.
     text_arena: std.heap.ArenaAllocator,
-    /// The page drawn last, for a test to look at: where on the screen it is, and its
-    /// characters as its text read them, in `text_arena`.
+    /// The page drawn last, for a test to look at: where on the screen it was held to,
+    /// and its characters as its text read them, in `text_arena`.
     drawn: ?Drawn = null,
     /// The decoders' budget the pages' pictures and glyphs are decoded in: every input
     /// gives back all it took, as a leak is a finding too.
@@ -82,7 +82,6 @@ pub const Format = struct {
             .book_budget = undefined,
             .pages_budget = undefined,
             .library_budget = undefined,
-            .raster = try .init(gpa, width, pdf.render.raster_rows),
             .screen = try gpa.alloc(u8, width * height),
             .text_arena = .init(gpa),
             .decoders = decoders,
@@ -176,29 +175,38 @@ fn objects(f: *Format, input: []const u8) Outcome {
     return .read;
 }
 
-/// The book opened as the reader opens it, then its first pages read and drawn.
+/// The book opened as the reader opens it, its view opened as the reader's is, then its
+/// first pages read and shown.
 fn opened(f: *Format, input: []const u8) Outcome {
     assert(f.book.empty());
     defer f.book_budget.reset(.keep);
     if (!pdf.format.sniff(input)) return .refused;
     const alloc = f.book_budget.allocator();
-    var book = pdf.format.parse_open(alloc, &f.scratch, input, "") catch |err| {
-        return of_error(err);
-    };
-    assert(f.scratch.empty());
-    var fonts = pdf.render.Fonts.init(alloc, null) catch return .out_of_memory;
-    const count = @min(book.doc.pages.len, pages_drawn_max);
-    for (0..count) |index| f.note(.page, draw_page(f, &book.doc, &fonts, @intCast(index)));
+    var view = open_view(f, alloc, input) catch |err| return of_error(err);
+    const count = @min(view.doc.pages.len, pages_drawn_max);
+    for (0..count) |index| f.note(.page, draw_page(f, &view, @intCast(index)));
     return .read;
 }
 
-/// Page `index`'s text read, then drawn on the device's screen as the reader draws it,
+/// `input` parsed as the reader parses a book, in `alloc`, and its view opened there,
+/// in the device's area, with no stand-in face.
+fn open_view(f: *Format, alloc: std.mem.Allocator, input: []const u8) !pdf.view.View {
+    assert(f.book.empty());
+    const opened_book = try pdf.format.parse_open(alloc, &f.scratch, input, "");
+    assert(f.scratch.empty());
+    const screen = core.device.screen(core.device.target);
+    const area = pdf.place.area(screen.width_px, screen.height_px);
+    const ink = opened_book.book.page_ink;
+    return pdf.view.View.open(alloc, opened_book.doc, null, ink, null, area, &f.pages_budget);
+}
+
+/// Page `index`'s text read, then shown on the device's screen as the reader shows it,
 /// each in the page's memory, the characters collected as it's drawn checked against
 /// its text's.
-fn draw_page(f: *Format, doc: *Document, fonts: *pdf.render.Fonts, index: u32) Outcome {
-    assert(index < doc.pages.len);
-    const page = doc.pages[index];
-    const read = pdf.text.chars(doc, f.pages_budget.allocator(), page) catch |err| {
+fn draw_page(f: *Format, view: *pdf.view.View, index: u32) Outcome {
+    assert(index < view.doc.pages.len);
+    const page = view.doc.pages[index];
+    const read = pdf.text.chars(&view.doc, f.pages_budget.allocator(), page) catch |err| {
         f.pages_budget.reset(.keep);
         return of_error(err);
     };
@@ -209,28 +217,18 @@ fn draw_page(f: *Format, doc: *Document, fonts: *pdf.render.Fonts, index: u32) O
     };
     f.pages_budget.reset(.keep);
     defer f.pages_budget.reset(.keep);
-    const work = f.pages_budget.allocator();
-    const screen = core.device.screen(core.device.target);
-    const area = pdf.place.Area.of_screen(screen.width_px, screen.height_px);
-    const device = pdf.place.placed(page, area);
-    const held = pdf.place.clip(device, page, page, area) orelse return .read;
     const whole: core.page.Page = .{
         .buf = f.screen,
-        .width = area.width,
-        .height = area.height,
-        .stride = area.width,
+        .width = view.area.width,
+        .height = view.area.height,
+        .stride = view.area.width,
     };
-    const target = pdf.place.target_of(whole, held, device);
-    var collector: pdf.text.Collector = .{ .alloc = work };
-    const into = target.page;
-    const at = target.device;
-    f.drawn = .{ .page = into, .chars = chars };
-    pdf.render.draw_shown(doc, work, index, into, at, fonts, &f.raster, &collector) catch |err| {
-        return of_error(err);
-    };
+    const showing = view.show(&f.pages_budget, index, whole);
+    const held = showing.held orelse return .read;
+    f.drawn = .{ .held = held, .chars = chars };
+    const drawn = showing.drawn.? catch |err| return of_error(err);
     // The page's characters as it's drawn are its text's, to the bit (pdf/walk.zig)
-    const drawn = std.mem.sliceAsBytes(collector.list.items);
-    assert(std.mem.eql(u8, drawn, std.mem.sliceAsBytes(chars)));
+    assert(std.mem.eql(u8, std.mem.sliceAsBytes(drawn), std.mem.sliceAsBytes(chars)));
     return .read;
 }
 
@@ -268,38 +266,39 @@ pub fn replay(input: []const u8) common.Error!void {
     assert(f.book.empty());
 }
 
-/// A page `draw_page` drew: where on the screen, and its characters.
-const Drawn = struct { page: core.page.Page, chars: []const pdf.text.Char };
+/// A page `draw_page` drew: what of the screen it was held to, and its characters.
+const Drawn = struct { held: pdf.view.Held, chars: []const pdf.text.Char };
 
 /// An input's first page as the reader shows it: how its drawing came out, its text as
 /// it's drawn, the share of the page inked, and a row's share of it.
 const FirstPage = struct { outcome: Outcome, text: []const u8, ink_share: f64, row_share: f64 };
 
-/// `input` opened as a book and its first page drawn on a white screen, each with the
-/// device's memory, as `opened` and `draw_page` do; its text made in `alloc`.
+/// `input` opened as a book and its first page shown, each with the device's memory,
+/// as `opened` and `draw_page` do; its text made in `alloc`, its ink that of what of
+/// the screen it was held to.
 fn first_page(f: *Format, alloc: std.mem.Allocator, input: []const u8) !FirstPage {
     assert(f.book.empty());
     defer f.book_budget.reset(.keep);
-    const book_alloc = f.book_budget.allocator();
-    var book = try pdf.format.parse_open(book_alloc, &f.scratch, input, "");
-    var fonts = try pdf.render.Fonts.init(book_alloc, null);
-    @memset(f.screen, std.math.maxInt(u8));
+    var view = try open_view(f, f.book_budget.allocator(), input);
     f.drawn = null;
-    const outcome = draw_page(f, &book.doc, &fonts, 0);
+    const outcome = draw_page(f, &view, 0);
     const drawn = f.drawn orelse
         return .{ .outcome = outcome, .text = "", .ink_share = 0, .row_share = 1 };
-    const page = drawn.page;
+    const held = drawn.held;
+    const stride = view.area.width;
     var ink: u64 = 0;
-    for (0..page.height) |y| {
-        for (page.buf[y * page.stride ..][0..page.width]) |gray| ink += 255 - gray;
+    for (held.y0..held.y1) |y| {
+        for (f.screen[y * stride ..][held.x0..held.x1]) |gray| ink += 255 - gray;
     }
-    const most: f64 = @floatFromInt(@as(u64, 255) * page.width * page.height);
+    const width = held.x1 - held.x0;
+    const height = held.y1 - held.y0;
+    const most: f64 = @floatFromInt(@as(u64, 255) * width * height);
     assert(@as(f64, @floatFromInt(ink)) <= most);
     return .{
         .outcome = outcome,
         .text = try pdf.text.page_text(alloc, drawn.chars),
         .ink_share = @as(f64, @floatFromInt(ink)) / most,
-        .row_share = 1 / @as(f64, @floatFromInt(page.height)),
+        .row_share = 1 / @as(f64, @floatFromInt(height)),
     };
 }
 

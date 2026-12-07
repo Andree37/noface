@@ -3,7 +3,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../../text/line.zig").of;
 const page_store = @import("page_store.zig");
-const pdf_place = @import("pdf_place.zig");
+const pdf_view = @import("pdf_view.zig");
 const hyphen = @import("../../layout/hyphen.zig");
 const paginate = @import("paginate.zig");
 const check = @import("../../base/check.zig");
@@ -38,7 +38,7 @@ const touch_zones = @import("../../input/touch.zig");
 const counter_left_of_middle_px = style.space.wide;
 /// The footer: the page number and time left, repainted alone when the count arrives.
 /// The band under a page: its counter, the time left. A PDF's page is placed above it
-/// (pdf_place.zig `Area.of_screen`).
+/// (pdf_place.zig `area`).
 pub const footer_height_px = style.space.band;
 const footer_baseline_above_bottom_px = style.space.wider;
 
@@ -489,9 +489,8 @@ pub const Session = struct {
         layout.stop = s.page_end(index);
         switch (s.paging.kind) {
             .fixed => |f| {
-                const area = pdf_place.Area.of_screen(page.width, a.display.screen.height);
                 const para = s.paging.pages[index].para;
-                try f.view.draw(a, para, page, area, hits, layout.marks, layout.underline);
+                pdf_view.draw(f.view, a, para, page, hits, layout.marks, layout.underline);
             },
             .flowing => {
                 const at = s.paging.pages[index];

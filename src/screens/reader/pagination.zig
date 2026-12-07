@@ -11,7 +11,7 @@ const page_ink = @import("../../model/page_ink.zig");
 const page_store = @import("page_store.zig");
 const fixed_store = @import("fixed_store.zig");
 const paginate = @import("paginate.zig");
-const pdf_view = @import("pdf_view.zig");
+const render_view = @import("../../render/view.zig");
 const Words = @import("words.zig").Words;
 const file = @import("../../sys/file.zig");
 const calls = @import("../../sys/calls.zig");
@@ -55,7 +55,7 @@ pub const Flowing = struct {
 /// A book laid out by its file (a PDF): its pages drawn by the page renderer through
 /// its view, a paragraph each, never laid out by noface.
 pub const Fixed = struct {
-    view: *pdf_view.View,
+    view: *render_view.View,
     /// Where what its pages were read to hold is saved, and how much of it is
     /// (fixed_store.zig): null for a book opened with a password, never saved.
     store: ?fixed_store.Store,

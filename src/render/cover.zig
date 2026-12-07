@@ -32,7 +32,8 @@ const png = @import("../gfx/png.zig");
 ///    font's glyphs drawn by their descriptions, not the stand-in face (pdf/walk.zig);
 ///    shadings and shading patterns drawn, separation, DeviceN and Lab colours made
 ///    gray through their own functions (render/shading.zig, render/color.zig), and a
-///    form clipped to its box.
+///    form clipped to its box;
+///    text a composite font sets down drawn down (pdf/text_state.zig).
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

@@ -18,10 +18,20 @@ const spaces_max = 16;
 /// One code read from a string: its value and how many bytes it took.
 pub const Code = struct { value: u32, len: u8 };
 
+/// Which way a CMap's glyphs are set (9.7.4.3, its `/WMode`): across, each advancing by
+/// its width, or down, by its vertical metrics. Four bytes wide, as wide as the numbers
+/// beside it in a page's characters (walk.zig `Char`): they're compared by their bytes,
+/// which padding after a narrower one would leave undefined.
+pub const Writing = enum(u32) { horizontal, vertical };
+
+/// The `/WMode` that sets a CMap's glyphs down (9.7.5.3, table 120); 0, across, else.
+const wmode_vertical = 1;
+
 pub const Cmap = struct {
     spaces: [spaces_max]Space = undefined,
     spaces_count: u32 = 0,
     cids: Cids,
+    writing: Writing = .horizontal,
 
     /// Codes to CIDs: each its own, or by the ranges an embedded CMap gives.
     pub const Cids = union(enum) {
@@ -145,7 +155,8 @@ fn starts_by(code: u32, range: CidRange) bool {
 
 /// The CMap a stream embeds (9.7.5.3): its codespace ranges and its CIDs, from `cidrange`
 /// and `cidchar`, in `alloc`, the first `ranges.ranges_max` of them, where they overlap
-/// each code the last's. The identity when it names no codespace.
+/// each code the last's, and the way it sets its glyphs (`/WMode`). The identity when it
+/// names no codespace, set the way it says.
 pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap {
     assert(data.len <= lexer.file_size_max);
     var cmap: Cmap = .{ .cids = .identity };
@@ -154,10 +165,13 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap 
     var mode: Mode = .none;
     var held: [3]lexer.Token = undefined;
     var count: u32 = 0;
+    var after_wmode = false; // The token before was the name `/WMode`
     // Each turn takes a token, and a stream has no more tokens than bytes
     for (0..data.len) |_| {
         if (ranges.items.len == ranges_mod.ranges_max) break;
         const token = (tokens.next() catch break) orelse break;
+        if (after_wmode) cmap.writing = writing_of(token);
+        after_wmode = token == .name and std.mem.eql(u8, token.name, "WMode");
         if (token == .keyword) {
             mode = mode_of(token.keyword) orelse mode;
             count = 0;
@@ -180,13 +194,24 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap 
             },
         }
     }
-    if (cmap.spaces_count == 0) return .identity;
+    if (cmap.spaces_count == 0) {
+        var identity: Cmap = .identity;
+        identity.writing = cmap.writing;
+        return identity;
+    }
     if (ranges.items.len > 0) {
         cmap.cids = .{ .ranges = try ranges_mod.disjoint(CidRange, alloc, ranges.items) };
     }
     assert(cmap.spaces_count <= spaces_max);
     assert(ranges.items.len <= ranges_mod.ranges_max);
     return cmap;
+}
+
+/// The way `/WMode`'s value `token` sets a CMap's glyphs: down for 1, else across.
+fn writing_of(token: lexer.Token) Writing {
+    const bounds: lexer.Bounds = .{ .min = 0, .max = wmode_vertical };
+    const wmode = token.int_in(u32, bounds) orelse return .horizontal;
+    return if (wmode == wmode_vertical) .vertical else .horizontal;
 }
 
 /// What a CMap's entries are, by the section they're in.
@@ -239,6 +264,19 @@ test "an embedded CMap's codespaces split a string into codes of their own lengt
     // The identity: two bytes a code, each its own CID
     const code = Cmap.identity.next("AB").?;
     try std.testing.expectEqual(@as(u32, 0x4142), Cmap.identity.cid(code.value));
+    try std.testing.expectEqual(Writing.horizontal, cmap.writing);
+}
+
+test "a CMap's /WMode 1 sets its glyphs down, any other value across" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const down = try read(alloc, "/WMode 1 def begincodespacerange <00> <ff> endcodespacerange");
+    try std.testing.expectEqual(Writing.vertical, down.writing);
+    try std.testing.expectEqual(1, down.spaces[0].len);
+    try std.testing.expectEqual(Writing.vertical, (try read(alloc, "/WMode 1 def")).writing);
+    try std.testing.expectEqual(Writing.horizontal, (try read(alloc, "/WMode 7 def")).writing);
+    try std.testing.expectEqual(Writing.horizontal, (try read(alloc, "/WMode /x")).writing);
 }
 
 test "overlapping CID ranges give each code the last range's that holds it" {

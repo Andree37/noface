@@ -59,7 +59,8 @@ const below_share = 0.2;
 const line_width_default = 1;
 const miter_limit_default = 10;
 
-/// One character placed on the page: its box in page units, y up.
+/// One character placed on the page: its box in page units, y up, and the way its font
+/// sets it, which its text is read along.
 pub const Char = struct {
     code_point: u21,
     x0: f32,
@@ -67,6 +68,7 @@ pub const Char = struct {
     x1: f32,
     y1: f32,
     size: f32, // Its height on the page, the font size as drawn
+    writing: text_font.Writing = .horizontal,
 };
 
 /// A page's characters, collected as the walk places its glyphs, in the order its
@@ -968,8 +970,9 @@ fn font_named(doc: *Document, resources: Dict, name: Object) error{OutOfMemory}!
     return fonts.get(key);
 }
 
-/// The glyph's characters, its box from its origin to its advance, from a little below
-/// the baseline to the font's height above it.
+/// The glyph's characters, its box along the way its font sets it, from where it's set
+/// to its advance's end: across, from a little below the baseline to the font's height
+/// above it; down, the font's height centred on where it's set (9.7.4.3).
 fn place(
     alloc: std.mem.Allocator,
     out: *std.ArrayList(Char),
@@ -979,24 +982,45 @@ fn place(
 ) !void {
     const height = @sqrt(trm.c * trm.c + trm.d * trm.d);
     if (!(height > 0)) return; // Drawn at no size, or at none a number gives: nothing to read
-    const x0 = trm.e;
-    const x1 = end.e;
-    const y = trm.f;
+    const metrics = glyph.metrics;
+    const thousandths = text_state.thousandths;
+    // Where it's set from: its origin moved back by its position vector
+    const set = trm.apply(metrics.origin[0] / thousandths, metrics.origin[1] / thousandths);
+    // From where it's set to its advance's end, and where it's set across that
+    const from: f32, const to: f32, const middle: f32 = switch (metrics.writing) {
+        .horizontal => .{ trm.e, end.e, trm.f },
+        .vertical => .{ set[1], end.f, set[0] },
+    };
     const count = glyph.chars.len;
     assert(count <= text_font.chars_max);
     assert(height > 0); // As checked above, NaN included
     for (glyph.chars.slice(), 0..) |code_point, i| {
         // A ligature's letters share its box, each a slice of it
-        const share = (x1 - x0) / @as(f32, @floatFromInt(count));
-        const left = x0 + share * @as(f32, @floatFromInt(i));
-        try out.append(alloc, .{
-            .code_point = code_point,
-            .x0 = @min(left, left + share),
-            .x1 = @max(left, left + share),
-            .y0 = y - height * below_share,
-            .y1 = y + height * (1 - below_share),
-            .size = height,
-        });
+        const share = (to - from) / @as(f32, @floatFromInt(count));
+        const start = from + share * @as(f32, @floatFromInt(i));
+        const low = @min(start, start + share);
+        const high = @max(start, start + share);
+        const char: Char = switch (metrics.writing) {
+            .horizontal => .{
+                .code_point = code_point,
+                .x0 = low,
+                .x1 = high,
+                .y0 = middle - height * below_share,
+                .y1 = middle + height * (1 - below_share),
+                .size = height,
+                .writing = .horizontal,
+            },
+            .vertical => .{
+                .code_point = code_point,
+                .x0 = middle - height / 2,
+                .x1 = middle + height / 2,
+                .y0 = low,
+                .y1 = high,
+                .size = height,
+                .writing = .vertical,
+            },
+        };
+        try out.append(alloc, char);
     }
 }
 

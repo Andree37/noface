@@ -230,16 +230,33 @@ const Joiner = struct {
 
 /// What goes between two characters drawn one after the other: a line end when the
 /// baseline moved, a space for a word's gap, else nothing (one already drawn counts).
+/// Lines run the way their characters are set: across or down (9.7.4.3), so text set in
+/// columns is read down each.
 fn separator(before: Char, after: Char) []const u8 {
     const size = @max(before.size, after.size);
     assert(before.size >= 0);
     assert(after.size >= 0);
     if (size == 0) return "";
-    if (@abs(after.y0 - before.y0) > size * line_gap) return "\n";
+    if (before.writing != after.writing) return "\n"; // A line of the other way
+    const previous = course(before);
+    const next = course(after);
+    if (@abs(next.line - previous.line) > size * line_gap) return "\n";
     if (before.code_point == ' ' or after.code_point == ' ') return "";
-    if (after.x0 - before.x1 > size * space_gap) return " ";
-    if (after.x1 < before.x0) return " "; // Moved back on the same line: a new run of words
+    if (next.start - previous.end > size * space_gap) return " ";
+    if (next.end < previous.start) return " "; // Moved back on the same line: a new run of words
     return "";
+}
+
+/// Where a character is on its line, read the way it's set: from its start to its end
+/// along it, as reading goes on (right across, down when set down), and the line's place
+/// across it.
+const Course = struct { start: f32, end: f32, line: f32 };
+
+fn course(char: Char) Course {
+    return switch (char.writing) {
+        .horizontal => .{ .start = char.x0, .end = char.x1, .line = char.y0 },
+        .vertical => .{ .start = -char.y1, .end = -char.y0, .line = char.x0 },
+    };
 }
 
 fn text_of(alloc: std.mem.Allocator, page_content: []const u8) ![]const u8 {
@@ -271,6 +288,33 @@ test "a page's text comes out in words and lines, with kerning and forms" {
         "[(Ke) -20 (rned) -1000 (gap)] TJ T* ET q 1 0 0 1 300 300 cm /X1 Do Q";
     const text = try text_of(alloc, lines);
     try std.testing.expectEqualStrings("Hello world\nKerned gap\nform", text);
+}
+
+test "text set down is read down each column, a column a line" {
+    // Identity-V: once each glyph went on across, and read as a line of its own
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const show = "BT /F1 10 Tf 100 700 Td <00410042> Tj 0 -30 Td <0043> Tj " ++
+        "-20 10 Td <0044> Tj ET";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
+            show.len, show,
+        }),
+        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-V /ToUnicode /Identity-V " ++
+            "/DescendantFonts [6 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType2 >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const page_chars = try chars(&doc, alloc, doc.pages[0]);
+    try std.testing.expectEqualStrings("AB C\nD", try page_text(alloc, page_chars));
+    // Each a font size under the last, from where it's set
+    try std.testing.expectEqual(page_chars[0].y0 - 10, page_chars[1].y0);
+    try std.testing.expectEqual(page_chars[0].x0, page_chars[1].x0);
+    try std.testing.expectEqual(@as(f32, 700), page_chars[0].y1);
 }
 
 test "a page's words are where its text has them, each boxed round its characters" {

@@ -28,7 +28,7 @@ comptime {
 }
 /// Glyph widths and `TJ`'s adjustments are in thousandths of a unit of text space
 /// (9.2.4, 9.4.3); `Tz` is a percentage (9.3.4).
-const thousandths = 1000;
+pub const thousandths = 1000;
 const percent = 100;
 
 /// What text is drawn with, saved and restored with the graphics state (9.3.1).
@@ -175,8 +175,7 @@ pub const Machine = struct {
             const item = show.items[show.index];
             show.index += 1;
             if (item.number()) |adjust| {
-                const tx: f32 = @floatCast(-adjust / thousandths * state.size * state.scale);
-                machine.tm = (Matrix{ .e = tx }).then(machine.tm);
+                machine.tm = adjusted(state, adjust).then(machine.tm);
             } else if (item == .string) {
                 // Text with no font set draws nothing
                 if (state.font) |font| show.glyphs = font.glyphs(item.string);
@@ -185,13 +184,28 @@ pub const Machine = struct {
         unreachable; // Each item taken once, a turn each, and one turn to end
     }
 
-    /// `glyph` placed where the text matrix is, which moves past its advance.
+    /// `glyph` placed where the text matrix is, its origin moved by its position vector,
+    /// and the text matrix moved past its advance, the way its font sets it (9.4.4).
     fn placed(machine: *Machine, state: State, glyph: text_font.Glyph) Placed {
         assert(glyph.chars.len <= text_font.chars_max);
-        const size: Matrix = .{ .a = state.size * state.scale, .d = state.size, .f = state.rise };
-        const advance = (glyph.width / thousandths * state.size + state.char_spacing +
-            if (glyph.space) state.word_spacing else 0) * state.scale;
-        const step: Matrix = .{ .e = advance };
+        const metrics = glyph.metrics;
+        if (metrics.writing == .horizontal) { // Set from the origin it's drawn at
+            assert(metrics.origin[0] == 0);
+            assert(metrics.origin[1] == 0);
+        }
+        const size: Matrix = .{
+            .a = state.size * state.scale,
+            .d = state.size,
+            .e = -metrics.origin[0] / thousandths * state.size * state.scale,
+            .f = state.rise - metrics.origin[1] / thousandths * state.size,
+        };
+        const moved = metrics.advance / thousandths * state.size + state.char_spacing +
+            if (glyph.space) state.word_spacing else 0;
+        // Across, horizontal scaling widens the advance; down, it doesn't (9.4.4)
+        const step: Matrix = switch (metrics.writing) {
+            .horizontal => .{ .e = moved * state.scale },
+            .vertical => .{ .f = moved },
+        };
         const glyph_placed: Placed = .{
             .glyph = glyph,
             .at = size.then(machine.tm),
@@ -206,6 +220,18 @@ pub const Machine = struct {
         machine.tm = machine.tlm;
     }
 };
+
+/// The text matrix's move for `TJ`'s number `adjust`, in thousandths of the font size
+/// (9.4.3), taken from the coordinate the font sets its glyphs along: a positive one
+/// moves the next glyph back across, or down, horizontal scaling taken only across
+/// (9.4.4).
+fn adjusted(state: State, adjust: f64) Matrix {
+    const moved = -adjust / thousandths * state.size;
+    return switch (if (state.font) |font| font.writing() else .horizontal) {
+        .horizontal => .{ .e = @floatCast(moved * state.scale) },
+        .vertical => .{ .f = @floatCast(moved) },
+    };
+}
 
 /// A text state operator's one number (9.3); null for any other operands.
 fn one(operands: []const Object) ?f64 {

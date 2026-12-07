@@ -57,15 +57,29 @@ pub const Chars = struct {
     }
 };
 
-/// One code read from a string: what it says, its width in thousandths of the font
-/// size, and whether it is the single-byte space, which word spacing (`Tw`) widens.
+/// Which way a font's glyphs are set: its CMap's for a composite font, across for any
+/// other (9.7.4.3).
+pub const Writing = cmap_mod.Writing;
+
+/// How a glyph moves the text on (9.7.4.3), in thousandths of the font size: its
+/// displacement along the way it's set (its width across; down, its vertical
+/// displacement, below 0), and its position vector, from the origin its program draws
+/// it at to the one it's set from: none across.
+pub const Metrics = struct {
+    writing: Writing,
+    advance: f32,
+    origin: [2]f32,
+};
+
+/// One code read from a string: what it says, how it moves the text on, and whether it
+/// is the single-byte space, which word spacing (`Tw`) widens.
 pub const Glyph = struct {
     code: u32,
     /// The glyph the code selects in a composite font's program: its CID, by the
     /// font's CMap. A simple font's code selects its glyph itself: the code again.
     cid: u32,
     chars: Chars,
-    width: f32,
+    metrics: Metrics,
     space: bool,
 };
 
@@ -91,10 +105,48 @@ pub const Font = struct {
         widths: [simple_codes]f32,
     };
 
+    /// A composite font: its CMap, and its descendant's metrics by CID (9.7.4.3), each
+    /// with the default for a CID they don't give: its widths (`/W`, `/DW`), and set
+    /// down, its vertical displacements and position vectors (`/W2`, `/DW2`).
     pub const Composite = struct {
         cmap: cmap_mod.Cmap,
-        widths: CidWidths,
+        widths: CidMetrics(1) = .{},
+        width_default: f32 = width_default,
+        verticals: CidMetrics(3) = .{},
+        /// `/DW2`: the position vector's height and the vertical displacement; its
+        /// width is half the glyph's own.
+        vertical_default: [2]f32 = vertical_default,
+
+        /// How the glyph `cid` selects moves the text on, the way the CMap sets it.
+        fn metrics(composite: *const Composite, cid: u32) Metrics {
+            const given_width = composite.widths.of(cid);
+            const width = if (given_width) |given| given[0] else composite.width_default;
+            const set: Metrics = switch (composite.cmap.writing) {
+                .horizontal => .{ .writing = .horizontal, .advance = width, .origin = @splat(0) },
+                .vertical => vertical: {
+                    const given = composite.verticals.of(cid) orelse [3]f32{
+                        composite.vertical_default[1],
+                        width / 2,
+                        composite.vertical_default[0],
+                    };
+                    const origin: [2]f32 = .{ given[1], given[2] };
+                    const advance = given[0];
+                    break :vertical .{ .writing = .vertical, .advance = advance, .origin = origin };
+                },
+            };
+            assert(set.writing == composite.cmap.writing);
+            if (set.writing == .horizontal) assert(set.advance == width);
+            return set;
+        }
     };
+
+    /// Which way the font's glyphs are set.
+    pub fn writing(font: *const Font) Writing {
+        return switch (font.kind) {
+            .simple => .horizontal,
+            .composite => |composite| composite.cmap.writing,
+        };
+    }
 
     /// The font `dict` describes, its maps read from `doc` into `work`, the page's
     /// memory (`copy` keeps it past the page). A map that can't be read (its stream
@@ -105,10 +157,7 @@ pub const Font = struct {
         const subtype_object: Object = dict.get("Subtype") orelse .null;
         const subtype = subtype_object.as_name() orelse "";
         var font: Font = .{ .kind = if (std.mem.eql(u8, subtype, "Type0")) .{
-            .composite = .{
-                .cmap = try encoding_cmap(doc, work, dict),
-                .widths = try CidWidths.read(doc, work, dict),
-            },
+            .composite = try read_composite(doc, work, dict),
         } else .{ .simple = try read_simple(doc, dict) } };
         assert(font.to_unicode.count() == 0);
         const named = try doc.deref(dict.get("ToUnicode") orelse .null);
@@ -129,6 +178,9 @@ pub const Font = struct {
             .composite => |composite| kept.kind = .{ .composite = .{
                 .cmap = try composite.cmap.copy(alloc),
                 .widths = try composite.widths.copy(alloc),
+                .width_default = composite.width_default,
+                .verticals = try composite.verticals.copy(alloc),
+                .vertical_default = composite.vertical_default,
             } },
         }
         kept.to_unicode = try font.to_unicode.clone(alloc);
@@ -166,7 +218,11 @@ pub const Font = struct {
                 .cid = code,
                 .chars = text orelse
                     if (simple.chars[code] != 0) Chars.one(simple.chars[code]) else .{},
-                .width = simple.widths[code],
+                .metrics = .{
+                    .writing = .horizontal,
+                    .advance = simple.widths[code],
+                    .origin = @splat(0),
+                },
                 .space = code == ' ',
             },
             .composite => |composite| composite: {
@@ -175,7 +231,7 @@ pub const Font = struct {
                     .code = code,
                     .cid = cid,
                     .chars = text orelse .{},
-                    .width = composite.widths.of(cid),
+                    .metrics = composite.metrics(cid),
                     // Word spacing widens a one-byte 32 alone, in any font (9.3.3)
                     .space = len == 1 and code == ' ',
                 };
@@ -205,19 +261,58 @@ pub const Glyphs = struct {
 /// The most a font's CMap stream may hold once unpacked: past any real font's.
 const cmap_size_max = 1 << 24;
 
+/// The end of a predefined CMap's name that sets its glyphs down, as `Identity-V` and
+/// each vertical CJK CMap is named (9.7.5.2, table 118).
+const vertical_name_end = "-V";
+
 /// A composite font's `/Encoding`: `Identity-H` or `-V` by name, or an embedded CMap.
-/// A predefined CJK CMap by name is read as the identity (cmap.zig).
+/// A predefined CJK CMap by name is read as the identity (cmap.zig), set down when its
+/// name says so.
 fn encoding_cmap(
     doc: *Document,
     work: std.mem.Allocator,
     dict: Dict,
 ) error{OutOfMemory}!cmap_mod.Cmap {
-    // A name: the identity, or one noface can't read
-    const data = try optional_stream(doc, work, dict.get("Encoding")) orelse return .identity;
+    const data = try optional_stream(doc, work, dict.get("Encoding")) orelse {
+        // A name: the identity, or one noface can't read
+        var named: cmap_mod.Cmap = .identity;
+        const name = (try doc.deref(dict.get("Encoding") orelse .null)).as_name() orelse "";
+        if (std.mem.endsWith(u8, name, vertical_name_end)) named.writing = .vertical;
+        return named;
+    };
     assert(data.len <= cmap_size_max);
     const cmap = try cmap_mod.read(work, data);
     assert(cmap.spaces_count > 0); // The identity's when it names none
     return cmap;
+}
+
+/// A composite font's CMap and its descendant's metrics (9.7.4.3), read into `work`.
+fn read_composite(
+    doc: *Document,
+    work: std.mem.Allocator,
+    dict: Dict,
+) error{OutOfMemory}!Font.Composite {
+    var composite: Font.Composite = .{ .cmap = try encoding_cmap(doc, work, dict) };
+    const kids = try doc.deref(dict.get("DescendantFonts") orelse return composite);
+    if (kids != .array or kids.array.len == 0) return composite;
+    const descendant = try doc.dict_of(kids.array[0]) orelse return composite;
+    const dw = try doc.deref(descendant.get("DW") orelse .null);
+    if (dw.number()) |given| composite.width_default = @floatCast(given);
+    const dw2 = try doc.deref(descendant.get("DW2") orelse .null);
+    if (dw2 == .array and dw2.array.len == composite.vertical_default.len) {
+        for (&composite.vertical_default, dw2.array) |*value, item| {
+            value.* = @floatCast((try doc.deref(item)).number() orelse value.*);
+        }
+    }
+    const widths = try doc.deref(descendant.get("W") orelse .null);
+    composite.widths = try read_cid_metrics(1, doc, work, widths, .{composite.width_default});
+    const verticals = try doc.deref(descendant.get("W2") orelse .null);
+    const defaults = composite.vertical_default;
+    const fallback: [3]f32 = .{ defaults[1], 0, defaults[0] };
+    composite.verticals = try read_cid_metrics(3, doc, work, verticals, fallback);
+    assert(composite.cmap.spaces_count > 0);
+    assert(composite.widths.runs.len <= 2 * ranges_mod.ranges_max);
+    return composite;
 }
 
 /// Whether `given` names an identity CMap (9.7.5.2): `Identity-H` or `Identity-V`.
@@ -287,112 +382,176 @@ fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
     return simple;
 }
 
-/// A composite font's widths (9.7.4.3): its runs of CIDs from `/W`, made disjoint and
-/// sorted (ranges.zig), each found by halves, and the default `/DW` for a CID none gives.
-const CidWidths = struct {
-    runs: []const Run = &.{},
-    widths: []const f32 = &.{},
-    default: f32 = 1000,
+/// The width a composite font's glyph has when neither `/W` nor `/DW` gives one
+/// (9.7.4.3, table 117).
+const width_default = 1000;
+/// `/DW2`'s default (9.7.4.3, table 117): the position vector's height and the vertical
+/// displacement, a glyph set down an em below the last, its origin 880 above its own.
+const vertical_default: [2]f32 = .{ 880, -1000 };
 
-    /// CIDs `first` to `last`: one width each from `widths[at..]` (`c [w1 w2 ...]`), or
-    /// the one at `at` for all (`first last w`).
-    const Run = struct {
-        first: u32,
-        last: u32,
-        at: u32,
-        each: bool,
+/// CIDs `first` to `last`: one metric each from `values[at..]` (`c [m1 m2 ...]`), or
+/// the one at `at` for all (`first last m`).
+const CidRun = struct {
+    first: u32,
+    last: u32,
+    at: u32,
+    each: bool,
 
-        /// Its CIDs from `first` to `last`, with their widths (ranges.zig).
-        pub fn part(run: Run, first: u32, last: u32) Run {
-            assert(run.first <= first);
-            assert(last <= run.last);
-            const at = if (run.each) run.at + (first - run.first) else run.at;
-            return .{ .first = first, .last = last, .at = at, .each = run.each };
-        }
-    };
-
-    fn of(cid_widths: *const CidWidths, cid: u32) f32 {
-        // The runs starting at or before it, the last of them the one that may hold it
-        const before = std.sort.partitionPoint(Run, cid_widths.runs, cid, starts_by);
-        assert(before <= cid_widths.runs.len);
-        if (before == 0) return cid_widths.default;
-        const run = cid_widths.runs[before - 1];
-        assert(run.first <= cid);
-        if (cid > run.last) return cid_widths.default;
-        return cid_widths.widths[if (run.each) run.at + (cid - run.first) else run.at];
-    }
-
-    fn copy(cid_widths: *const CidWidths, alloc: std.mem.Allocator) error{OutOfMemory}!CidWidths {
-        const kept: CidWidths = .{
-            .runs = try alloc.dupe(Run, cid_widths.runs),
-            .widths = try alloc.dupe(f32, cid_widths.widths),
-            .default = cid_widths.default,
-        };
-        assert(kept.runs.len == cid_widths.runs.len);
-        assert(kept.widths.len == cid_widths.widths.len);
-        return kept;
-    }
-
-    /// `/W` and `/DW` of the font's descendant, read into `work`: its first
-    /// `ranges.ranges_max` runs, where they overlap each CID the last's.
-    fn read(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemory}!CidWidths {
-        var cid_widths: CidWidths = .{};
-        const kids = try doc.deref(dict.get("DescendantFonts") orelse return cid_widths);
-        if (kids != .array or kids.array.len == 0) return cid_widths;
-        const descendant = try doc.dict_of(kids.array[0]) orelse return cid_widths;
-        const dw = try doc.deref(descendant.get("DW") orelse .null);
-        if (dw.number()) |given| cid_widths.default = @floatCast(given);
-        const list = try doc.deref(descendant.get("W") orelse return cid_widths);
-        if (list != .array) return cid_widths;
-        var runs: std.ArrayList(Run) = .empty;
-        var widths: std.ArrayList(f32) = .empty;
-        var index: u32 = 0;
-        // Each turn takes two or three of its items
-        for (0..list.array.len) |_| {
-            if (index + 1 >= list.array.len) break;
-            if (runs.items.len == ranges_mod.ranges_max) break;
-            const first = (try doc.deref(list.array[index])).number() orelse break;
-            const second = try doc.deref(list.array[index + 1]);
-            if (second == .array) {
-                index += 2;
-                const first_cid = cid_of(first) orelse continue;
-                if (second.array.len == 0) continue;
-                const at: u32 = @intCast(widths.items.len);
-                for (second.array) |item| {
-                    const width = (try doc.deref(item)).number() orelse cid_widths.default;
-                    try widths.append(work, @floatCast(width));
-                }
-                const count = @min(second.array.len, cid_max + 1 - first_cid);
-                const last: u32 = first_cid + @as(u32, @intCast(count)) - 1;
-                try runs.append(work, .{
-                    .first = first_cid,
-                    .last = last,
-                    .at = at,
-                    .each = true,
-                });
-            } else {
-                if (index + 2 >= list.array.len) break;
-                const last = second.number() orelse break;
-                const width = (try doc.deref(list.array[index + 2])).number() orelse break;
-                index += 3;
-                const low = cid_of(first) orelse 0;
-                const high = cid_of(last) orelse 0;
-                if (high < low) continue; // A range of none
-                const at: u32 = @intCast(widths.items.len);
-                try widths.append(work, @floatCast(width));
-                try runs.append(work, .{ .first = low, .last = high, .at = at, .each = false });
-            }
-        }
-        for (runs.items) |run| assert(run.at < widths.items.len);
-        cid_widths.runs = try ranges_mod.disjoint(Run, work, runs.items);
-        cid_widths.widths = widths.items;
-        assert(cid_widths.runs.len <= 2 * runs.items.len);
-        return cid_widths;
+    /// Its CIDs from `first` to `last`, with their metrics (ranges.zig).
+    pub fn part(run: CidRun, first: u32, last: u32) CidRun {
+        assert(run.first <= first);
+        assert(last <= run.last);
+        const at = if (run.each) run.at + (first - run.first) else run.at;
+        return .{ .first = first, .last = last, .at = at, .each = run.each };
     }
 };
 
+/// A composite font's metrics by CID (9.7.4.3), `count` numbers each: a width (`/W`),
+/// or a vertical displacement and position vector (`/W2`). Its runs of CIDs made
+/// disjoint and sorted (ranges.zig), each found by halves.
+fn CidMetrics(comptime count: u32) type {
+    comptime assert(count > 0);
+    return struct {
+        runs: []const CidRun = &.{},
+        values: []const Metric = &.{},
+
+        const Table = @This();
+        pub const Metric = [count]f32;
+
+        /// The metric the font gives CID `cid`; null for one it gives none.
+        fn of(table: *const Table, cid: u32) ?Metric {
+            // The runs starting at or before it, the last of them the one that may hold it
+            const before = std.sort.partitionPoint(CidRun, table.runs, cid, starts_by);
+            assert(before <= table.runs.len);
+            if (before == 0) return null;
+            const run = table.runs[before - 1];
+            assert(run.first <= cid);
+            if (cid > run.last) return null;
+            return table.values[if (run.each) run.at + (cid - run.first) else run.at];
+        }
+
+        fn copy(table: *const Table, alloc: std.mem.Allocator) error{OutOfMemory}!Table {
+            const kept: Table = .{
+                .runs = try alloc.dupe(CidRun, table.runs),
+                .values = try alloc.dupe(Metric, table.values),
+            };
+            assert(kept.runs.len == table.runs.len);
+            assert(kept.values.len == table.values.len);
+            return kept;
+        }
+    };
+}
+
+/// The CID metrics, `count` numbers each, that array `list` gives (`/W` or `/W2`), read
+/// into `work`: its first `ranges.ranges_max` runs, where they overlap each CID the
+/// last's; a number in a run that isn't one taken as `fallback`'s.
+fn read_cid_metrics(
+    comptime count: u32,
+    doc: *Document,
+    work: std.mem.Allocator,
+    list: Object,
+    fallback: [count]f32,
+) error{OutOfMemory}!CidMetrics(count) {
+    if (list != .array) return .{};
+    const items = list.array;
+    var runs: std.ArrayList(CidRun) = .empty;
+    var values: std.ArrayList([count]f32) = .empty;
+    var index: u32 = 0;
+    // Each turn takes two items, or a run's two CIDs and its metric
+    for (0..items.len) |_| {
+        if (index + 1 >= items.len) break;
+        if (runs.items.len == ranges_mod.ranges_max) break;
+        const first = (try doc.deref(items[index])).number() orelse break;
+        const second = try doc.deref(items[index + 1]);
+        if (second == .array) {
+            index += 2;
+            const first_cid = cid_of(first) orelse continue;
+            const array = second.array;
+            const run = try read_each(count, doc, work, &values, first_cid, array, fallback);
+            try runs.append(work, run orelse continue);
+        } else {
+            if (index + 1 + count >= items.len) break;
+            const last = second.number() orelse break;
+            const numbers = items[index + 2 ..][0..count];
+            const metric = try metric_numbers(count, doc, numbers) orelse break;
+            index += 2 + count;
+            const low = cid_of(first) orelse 0;
+            const high = cid_of(last) orelse 0;
+            if (high < low) continue; // A range of none
+            const at: u32 = @intCast(values.items.len);
+            try values.append(work, metric);
+            try runs.append(work, .{ .first = low, .last = high, .at = at, .each = false });
+        }
+    }
+    for (runs.items) |run| assert(run.at < values.items.len);
+    const kept: CidMetrics(count) = .{
+        .runs = try ranges_mod.disjoint(CidRun, work, runs.items),
+        .values = values.items,
+    };
+    assert(kept.runs.len <= 2 * runs.items.len);
+    return kept;
+}
+
+/// The run of CIDs from `first_cid` that `array` gives a metric each, those
+/// metrics added to `values`; null for an array of none.
+fn read_each(
+    comptime count: u32,
+    doc: *Document,
+    work: std.mem.Allocator,
+    values: *std.ArrayList([count]f32),
+    first_cid: u32,
+    array: []const Object,
+    fallback: [count]f32,
+) error{OutOfMemory}!?CidRun {
+    assert(first_cid <= cid_max);
+    const given: u32 = @intCast(array.len / count);
+    if (given == 0) return null;
+    const at: u32 = @intCast(values.items.len);
+    for (0..given) |entry| {
+        const numbers = array[entry * count ..][0..count];
+        try values.append(work, try metric_of(count, doc, numbers, fallback));
+    }
+    const each = @min(given, cid_max + 1 - first_cid);
+    const last = first_cid + each - 1;
+    const run: CidRun = .{ .first = first_cid, .last = last, .at = at, .each = true };
+    assert(values.items.len == at + given);
+    assert(run.last <= cid_max);
+    return run;
+}
+
+/// A run's metric from `numbers`, each that isn't a number `fallback`'s.
+// Assertions: a reading of the file's numbers, any of which may be anything.
+fn metric_of(
+    comptime count: u32,
+    doc: *Document,
+    numbers: []const Object,
+    fallback: [count]f32,
+) error{OutOfMemory}![count]f32 {
+    assert(numbers.len == count);
+    var metric: [count]f32 = undefined;
+    for (&metric, numbers, fallback) |*value, item, otherwise| {
+        value.* = @floatCast((try doc.deref(item)).number() orelse otherwise);
+    }
+    return metric;
+}
+
+/// A range's metric from `numbers`; null when one isn't a number.
+// Assertions: a reading of the file's numbers, any of which may be anything.
+fn metric_numbers(
+    comptime count: u32,
+    doc: *Document,
+    numbers: []const Object,
+) error{OutOfMemory}!?[count]f32 {
+    assert(numbers.len == count);
+    var metric: [count]f32 = undefined;
+    for (&metric, numbers) |*value, item| {
+        value.* = @floatCast((try doc.deref(item)).number() orelse return null);
+    }
+    return metric;
+}
+
 /// Whether `run` starts at or before `cid`: true for a sorted list's first ones.
-fn starts_by(cid: u32, run: CidWidths.Run) bool {
+fn starts_by(cid: u32, run: CidRun) bool {
     return run.first <= cid;
 }
 
@@ -767,7 +926,7 @@ test "a simple font's encoding with differences, and its widths" {
     var glyphs = font.glyphs("AB \x80");
     const first = glyphs.next().?;
     try std.testing.expectEqual(@as(u21, 'A'), first.chars.slice()[0]);
-    try std.testing.expectEqual(@as(f32, 700), first.width);
+    try std.testing.expectEqual(@as(f32, 700), first.metrics.advance);
     try std.testing.expectEqual(@as(u21, 0xFB01), glyphs.next().?.chars.slice()[0]);
     try std.testing.expect(glyphs.next().?.space);
     try std.testing.expectEqual(@as(u21, 0x20AC), glyphs.next().?.chars.slice()[0]);
@@ -846,8 +1005,9 @@ test "a Type 3 font's widths are in its glyph space, a code they don't cover non
     const dict = (try doc.dict_of(fonts.get("F1"))).?;
     const font = try Font.of(&doc, alloc, dict);
     var glyphs = font.glyphs("a b");
-    try std.testing.expectEqual(@as(f32, 500), glyphs.next().?.width); // 50 of a hundredth
-    try std.testing.expectEqual(@as(f32, 0), glyphs.next().?.width);
+    // 50 of a hundredth
+    try std.testing.expectEqual(@as(f32, 500), glyphs.next().?.metrics.advance);
+    try std.testing.expectEqual(@as(f32, 0), glyphs.next().?.metrics.advance);
     // Its codes read by the names its encoding gives, as any simple font's
     const names = (try Encoding.of(&doc, dict)).differences;
     try std.testing.expectEqualStrings("square", names['a'].?);
@@ -885,15 +1045,51 @@ test "a composite font's codes are split by its own CMap, each width by its CID"
     const first = glyphs.next().?;
     try std.testing.expectEqual(@as(u21, 'A'), first.chars.slice()[0]);
     try std.testing.expectEqual(@as(u32, 'A' - 0x20 + 1), first.cid);
-    try std.testing.expectEqual(@as(f32, 700), first.width);
-    try std.testing.expectEqual(@as(f32, 710), glyphs.next().?.width);
+    try std.testing.expectEqual(@as(f32, 700), first.metrics.advance);
+    try std.testing.expectEqual(@as(f32, 710), glyphs.next().?.metrics.advance);
     const space = glyphs.next().?;
     try std.testing.expect(space.space); // A one-byte 32: word spacing widens it
     try std.testing.expect(glyphs.next() == null);
     // Each run found by its CID, a CID no run gives the default
-    const widths = font.kind.composite.widths;
+    const composite = &font.kind.composite;
     const want = [_][2]f32{ .{ 2, 200 }, .{ 7, 300 }, .{ 4, 1000 }, .{ 35, 710 }, .{ 99, 1000 } };
-    for (want) |pair| try std.testing.expectEqual(pair[1], widths.of(@intFromFloat(pair[0])));
+    for (want) |pair| {
+        const set = composite.metrics(@intFromFloat(pair[0]));
+        try std.testing.expectEqual(pair[1], set.advance);
+        try std.testing.expectEqual(Writing.horizontal, set.writing);
+        try std.testing.expectEqual([2]f32{ 0, 0 }, set.origin);
+    }
+}
+
+test "a font set down advances by its vertical metrics, its origin moved by their vector" {
+    // Identity-V by name: once every glyph was set across, a column of text laid out
+    // as a row
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-V /DescendantFonts [5 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType2 /DW 800 /W [1 [600]] " ++
+            "/W2 [2 [-900 300 700] 3 4 -500 250 600] >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const font = try Font.of(&doc, alloc, (try doc.dict_of(.{ .ref = .{ .num = 4, .gen = 0 } })).?);
+    try std.testing.expectEqual(Writing.vertical, font.writing());
+    const composite = &font.kind.composite;
+    // None given: `/DW2`'s default, the vector's width half the glyph's own
+    const one = composite.metrics(1);
+    try std.testing.expectEqual(@as(f32, -1000), one.advance);
+    try std.testing.expectEqual([2]f32{ 300, 880 }, one.origin);
+    try std.testing.expectEqual([2]f32{ 400, 880 }, composite.metrics(9).origin);
+    // `/W2`'s own, by a CID's list and by a range
+    const two = composite.metrics(2);
+    try std.testing.expectEqual(@as(f32, -900), two.advance);
+    try std.testing.expectEqual([2]f32{ 300, 700 }, two.origin);
+    try std.testing.expectEqual(@as(f32, -500), composite.metrics(4).advance);
+    try std.testing.expectEqual([2]f32{ 250, 600 }, composite.metrics(3).origin);
 }
 
 test "a standard font with no widths given takes its own, by character" {

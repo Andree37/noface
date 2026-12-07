@@ -107,7 +107,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// an unfiltered inline picture as long as its dictionary says; shadings and shading
 /// patterns drawn, separation, DeviceN and Lab colours made gray through their own
 /// functions (render/shading.zig, render/color.zig), and a form clipped to its box
-/// (pdf/walk.zig): so a book's pages, their text and their ink measures can differ;
+/// (pdf/walk.zig);
+/// text a composite font sets down placed and read down (pdf/text_state.zig,
+/// pdf/text.zig): so a book's pages, their text and their ink measures can differ;
 /// every PDF read and measured once again. The test PDFs' print moves with the header
 /// alone, as they have none of these.
 const version: u32 = 13;

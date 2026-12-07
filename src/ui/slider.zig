@@ -50,7 +50,7 @@ pub fn changed(s: Slider, from: u32, to: u32) style.Rect {
         .w = right - x,
         .h = 2 * knob_reach + 1,
     };
-    assert(rect.x + rect.w <= style.screen_width);
+    assert(rect.within(style.screen_width, style.screen_height));
     return rect;
 }
 

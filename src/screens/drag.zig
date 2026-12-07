@@ -81,8 +81,7 @@ fn show(a: *app.App, stage: Page, area: style.Rect, refresh: Refresh) !void {
     const panel = a.display.screen;
     assert(area.w > 0);
     assert(area.h > 0);
-    assert(area.x + area.w <= panel.width);
-    assert(area.y + area.h <= panel.height);
+    assert(area.within(panel.width, panel.height));
     assert(stage.buf.len == panel.pixels.len);
     for (area.y..area.y + area.h) |y| {
         const row = y * panel.stride + area.x;

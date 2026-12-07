@@ -35,6 +35,7 @@ pub fn ignores(in: *const Touch, x: i32, y: i32) bool {
     if (in.grip_exempt) |zone| {
         assert(zone.w > 0);
         assert(zone.h > 0);
+        assert(zone.within(@intCast(in.width), @intCast(in.height)));
         if (zone.contains(x, y)) return false;
     }
     return true;

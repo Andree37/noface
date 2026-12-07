@@ -158,8 +158,7 @@ pub const Display = struct {
         // The outline's four bars lie inside the book, and the book on the screen
         assert(r.w >= t);
         assert(r.h >= t);
-        assert(r.x + r.w <= d.screen.width);
-        assert(r.y + r.h <= d.screen.height);
+        assert(r.within(d.screen.width, d.screen.height));
         target.fill_rect(r.x, r.y, r.w, t, 0x00);
         target.fill_rect(r.x, r.y + r.h - t, r.w, t, 0x00);
         target.fill_rect(r.x, r.y, t, r.h, 0x00);

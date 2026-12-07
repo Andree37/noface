@@ -393,7 +393,15 @@ pub fn place(h: Hit) style.Point {
 
 /// Screen area of the hero, for tap feedback.
 pub fn hero_rect(width: u32) Rect {
-    return .{ .x = margin, .y = hero_top, .w = width - 2 * margin, .h = style.cover.hero_height };
+    assert(width > 2 * margin);
+    const r: Rect = .{
+        .x = margin,
+        .y = hero_top,
+        .w = width - 2 * margin,
+        .h = style.cover.hero_height,
+    };
+    assert(r.within(style.screen_width, style.screen_height));
+    return r;
 }
 
 /// Where the `slot`th cover on a page of the grid sits (counting along rows).
@@ -412,7 +420,9 @@ pub fn book_rect(index: u32, page: u32) Rect {
     const first = first_book(page);
     assert(index >= first);
     const at = cell_origin(index - first, page == 0);
-    return .{ .x = at.x, .y = at.y, .w = style.cover.width, .h = style.cover.height };
+    const r: Rect = .{ .x = at.x, .y = at.y, .w = style.cover.width, .h = style.cover.height };
+    assert(r.within(style.screen_width, style.screen_height));
+    return r;
 }
 
 /// A thin gray track with a thick rounded black fill. Any progress at all shows as

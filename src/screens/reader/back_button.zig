@@ -32,7 +32,8 @@ comptime {
     assert(turns_max > 0);
     // The button and its fingertip margin stay on the screen
     assert(x_px >= reach_px);
-    assert(above_bottom_px > height_px);
+    assert(reach_px > 0);
+    assert(above_bottom_px >= height_px + reach_px);
     assert(x_px + width_px + clear_right_px < style.screen.width_px);
     assert(arrow_inset_px < label_inset_px);
     assert(label_inset_px < width_px);
@@ -107,12 +108,14 @@ pub const Back = struct {
         const r = rect(screen_height);
         assert(r.x >= reach_px);
         assert(r.y >= reach_px);
-        return .{
+        const z: style.Rect = .{
             .x = r.x - reach_px,
             .y = r.y - reach_px,
             .w = r.w + 2 * reach_px,
             .h = r.h + 2 * reach_px,
         };
+        assert(z.within(style.screen_width, screen_height));
+        return z;
     }
 
     /// Whether a touch at x, y is on the button, a fingertip's margin around it counted.

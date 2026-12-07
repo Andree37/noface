@@ -114,6 +114,7 @@ pub fn draw_delete_bubble(
     // The bubble's: never empty, so a word touching it is found
     assert(clear.w > 0);
     assert(clear.h > 0);
+    assert(clear.within(screen_page.width, screen_page.height));
     // Words it would cut across go whole, so no line shows through half its height
     for (words) |w| {
         const word_box = word_rect(w);
@@ -298,7 +299,9 @@ fn covered(target: Page, old: selection.Band, now: selection.Band) style.Rect {
     const top = if (old.height == 0) now.top else @min(old.top, now.top);
     const bottom = @min(@max(old.top + old.height, now.top + now.height), target.height);
     assert(top < bottom);
-    return .{ .x = 0, .y = top, .w = target.width, .h = bottom - top };
+    const r: style.Rect = .{ .x = 0, .y = top, .w = target.width, .h = bottom - top };
+    assert(r.within(target.width, target.height));
+    return r;
 }
 
 /// The words a press and hold covered: the one held, and the one it reached.

@@ -20,17 +20,20 @@ pub fn in_span(at: i64, start: i64, length: i64) bool {
 }
 
 /// A rectangle of the screen: from its top left corner (`x`, `y`), `w` across and `h`
-/// down. Wholly on the screen, so never at a negative place.
+/// down. Wholly on the screen, so never at a negative place: asserted (`within`)
+/// wherever the screen's size is known.
 pub const Rect = struct {
     x: u32,
     y: u32,
     w: u32,
     h: u32,
 
-    /// The smallest rectangle holding both.
+    /// The smallest rectangle holding both, each holding a pixel at least.
     pub fn joined(r: Rect, other: Rect) Rect {
         assert(r.w > 0);
+        assert(r.h > 0);
         assert(other.w > 0);
+        assert(other.h > 0);
         const left = @min(r.x, other.x);
         const top = @min(r.y, other.y);
         const right = @max(r.x + r.w, other.x + other.w);
@@ -45,6 +48,13 @@ pub const Rect = struct {
     /// taking in its right and bottom edges. A place off the screen falls in none.
     pub fn contains(r: Rect, x: i32, y: i32) bool {
         return in_span(x, r.x, r.w) and in_span(y, r.y, r.h);
+    }
+
+    /// Whether it lies wholly on a screen `width` by `height` pixels, as every one does.
+    pub fn within(r: Rect, width: u32, height: u32) bool {
+        assert(width > 0);
+        assert(height > 0);
+        return r.x + r.w <= width and r.y + r.h <= height;
     }
 
     /// Whether the two share a pixel.
@@ -74,4 +84,7 @@ test "rectangles touching at an edge don't overlap; joined, they hold both" {
     try std.testing.expect(a.overlaps(.{ .x = 3, .y = 3, .w = 1, .h = 1 }));
     const both = a.joined(b);
     try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 8, .h = 6 }, both);
+    try std.testing.expect(both.within(8, 6));
+    try std.testing.expect(!both.within(7, 6));
+    try std.testing.expect(!both.within(8, 5));
 }

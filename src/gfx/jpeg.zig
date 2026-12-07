@@ -2411,9 +2411,24 @@ fn resample_row(resample: *Resample, component: *const Component) []const u8 {
     return row;
 }
 
+/// What a sum of four weights' worth, or of sixteen, is shifted by to be a sample again:
+/// a mix three to one, or two such mixes one over the other.
+const quarter_shift = 2;
+const sixteenth_shift = 4;
+
+comptime {
+    assert(1 << quarter_shift == 3 + 1);
+    assert(1 << sixteenth_shift == (3 + 1) * (3 + 1));
+}
+
 /// A sum of four weights' worth, back to a sample.
-fn quarter(x: u32) u8 {
-    return @intCast(x >> 2);
+fn quarter(sum: u32) u8 {
+    return @intCast(sum >> quarter_shift);
+}
+
+/// A sum of sixteen weights' worth, back to a sample.
+fn sixteenth(sum: u32) u8 {
+    return @intCast(sum >> sixteenth_shift);
 }
 
 fn resample_vertical(out: []u8, near: []const u8, far: []const u8, width: u32) []const u8 {
@@ -2457,8 +2472,8 @@ fn resample_both(out: []u8, near: []const u8, far: []const u8, width: u32) []con
     for (1..width) |i| {
         const before = after;
         after = 3 * @as(u32, near[i]) + far[i];
-        out[i * 2 - 1] = @intCast((3 * before + after + 8) >> 4);
-        out[i * 2] = @intCast((3 * after + before + 8) >> 4);
+        out[i * 2 - 1] = sixteenth(3 * before + after + 8);
+        out[i * 2] = sixteenth(3 * after + before + 8);
     }
     out[width * 2 - 1] = quarter(after + 2);
     return out;

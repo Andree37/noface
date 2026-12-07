@@ -55,13 +55,13 @@ pub fn fitted(picture: Size, box: Size) Size {
     assert(picture.height > 0);
     assert(box.width > 0);
     assert(box.height > 0);
-    const w: u64 = picture.width;
-    const h: u64 = picture.height;
+    const width: u64 = picture.width;
+    const height: u64 = picture.height;
     var fit: Size = undefined;
-    if (w * box.height > h * box.width) {
-        fit = .{ .width = box.width, .height = @intCast(@max(1, h * box.width / w)) };
+    if (width * box.height > height * box.width) {
+        fit = .{ .width = box.width, .height = @intCast(@max(1, height * box.width / width)) };
     } else {
-        fit = .{ .width = @intCast(@max(1, w * box.height / h)), .height = box.height };
+        fit = .{ .width = @intCast(@max(1, width * box.height / height)), .height = box.height };
     }
     assert(fit.width <= box.width);
     assert(fit.height <= box.height);
@@ -491,9 +491,9 @@ fn test_scaled(source: []const u8, source_size: Size, size: Size, order: Order) 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try sink.begin(arena.allocator(), source_size, order);
-    const w = source_size.width;
+    const width = source_size.width;
     if (order == .rows) {
-        for (0..source_size.height) |y| sink.put_row(source[y * w ..][0..w]);
+        for (0..source_size.height) |y| sink.put_row(source[y * width ..][0..width]);
         return sink.finish();
     }
     // Adam7's passes, as a PNG's come
@@ -509,8 +509,8 @@ fn test_scaled(source: []const u8, source_size: Size, size: Size, order: Order) 
         while (y < source_size.height) : (y += step[1]) {
             var count: u32 = 0;
             var x: u32 = start[0];
-            while (x < w) : (x += step[0]) {
-                values[count] = source[y * w + x];
+            while (x < width) : (x += step[0]) {
+                values[count] = source[y * width + x];
                 count += 1;
             }
             sink.put_pass_row(y, start[0], step[0], values[0..count]);

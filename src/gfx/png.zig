@@ -542,17 +542,18 @@ fn unfilter_row(filter: Filter, raw: []const u8, current: []u8, prior: []const u
 
 /// The Paeth predictor, as stb_image wrote it (the same as the PNG standard's).
 fn paeth(left: u8, above: u8, above_left: u8) u8 {
-    const a: i32 = left;
-    const b: i32 = above;
-    const c: i32 = above_left;
-    const threshold = c * 3 - (a + b);
-    const low = @min(a, b);
-    const high = @max(a, b);
-    const t0 = if (high <= threshold) low else c;
-    const t1 = if (threshold <= low) high else t0;
-    assert(t1 >= 0);
-    assert(t1 <= 255);
-    return @intCast(t1);
+    // Signed, as the sums below may go below zero
+    const left_signed: i32 = left;
+    const above_signed: i32 = above;
+    const corner_signed: i32 = above_left;
+    const threshold = corner_signed * 3 - (left_signed + above_signed);
+    const low = @min(left_signed, above_signed);
+    const high = @max(left_signed, above_signed);
+    const unless_low = if (high <= threshold) low else corner_signed;
+    const predicted = if (threshold <= low) high else unless_low;
+    assert(predicted >= 0);
+    assert(predicted <= std.math.maxInt(u8));
+    return @intCast(predicted);
 }
 
 /// Turns one unfiltered row into gray pixels.

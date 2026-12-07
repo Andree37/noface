@@ -65,56 +65,56 @@ pub const Workspace = struct {
 
     /// An allocator whose blocks come back by `rewind` and `reset`, not `free`. A block
     /// isn't zeroed or filled: the decoders set what they read.
-    pub fn allocator(w: *Workspace) Allocator {
-        assert(w.used <= w.limit);
-        assert(w.count <= blocks_max);
-        return .{ .ptr = w, .vtable = &vtable };
+    pub fn allocator(work: *Workspace) Allocator {
+        assert(work.used <= work.limit);
+        assert(work.count <= blocks_max);
+        return .{ .ptr = work, .vtable = &vtable };
     }
 
-    pub fn mark(w: *const Workspace) Mark {
-        assert(w.count <= blocks_max);
-        assert(w.used <= w.limit);
-        return .{ .count = w.count, .used = w.used };
+    pub fn mark(work: *const Workspace) Mark {
+        assert(work.count <= blocks_max);
+        assert(work.used <= work.limit);
+        return .{ .count = work.count, .used = work.used };
     }
 
     /// Hands back every block taken since `at`, the last first.
-    pub fn rewind(w: *Workspace, at: Mark) void {
-        assert(at.count <= w.count);
-        assert(at.used <= w.used);
-        for (0..w.count - at.count) |_| {
-            w.count -= 1;
-            const block = w.blocks[w.count];
-            w.parent.rawFree(block.memory, block.alignment, @returnAddress());
+    pub fn rewind(work: *Workspace, at: Mark) void {
+        assert(at.count <= work.count);
+        assert(at.used <= work.used);
+        for (0..work.count - at.count) |_| {
+            work.count -= 1;
+            const block = work.blocks[work.count];
+            work.parent.rawFree(block.memory, block.alignment, @returnAddress());
         }
-        w.used = at.used;
-        w.limit_reached = false;
-        assert(w.count == at.count);
+        work.used = at.used;
+        work.limit_reached = false;
+        assert(work.count == at.count);
     }
 
     /// Hands back every block.
-    pub fn reset(w: *Workspace) void {
-        w.rewind(.{ .count = 0, .used = 0 });
-        assert(w.count == 0);
-        assert(w.used == 0);
+    pub fn reset(work: *Workspace) void {
+        work.rewind(.{ .count = 0, .used = 0 });
+        assert(work.count == 0);
+        assert(work.used == 0);
     }
 
     // usize: std.mem.Allocator's interface
     fn alloc(context: *anyopaque, len: usize, alignment: Alignment, return_address: usize) ?[*]u8 {
-        const w: *Workspace = @ptrCast(@alignCast(context));
-        assert(w.used <= w.limit);
+        const work: *Workspace = @ptrCast(@alignCast(context));
+        assert(work.used <= work.limit);
         // Every block a decoder takes is counted: one more is a bug
-        assert(w.count < blocks_max);
-        if (len > w.limit - w.used) {
-            w.limit_reached = true;
+        assert(work.count < blocks_max);
+        if (len > work.limit - work.used) {
+            work.limit_reached = true;
             return null;
         }
         // The parent counts it too: a picture shows in the decoders' budget
-        const pointer = w.parent.rawAlloc(len, alignment, return_address) orelse return null;
-        w.blocks[w.count] = .{ .memory = pointer[0..len], .alignment = alignment };
-        w.count += 1;
-        w.used += len;
-        w.peak = @max(w.peak, w.used);
-        assert(w.used <= w.limit);
+        const pointer = work.parent.rawAlloc(len, alignment, return_address) orelse return null;
+        work.blocks[work.count] = .{ .memory = pointer[0..len], .alignment = alignment };
+        work.count += 1;
+        work.used += len;
+        work.peak = @max(work.peak, work.used);
+        assert(work.used <= work.limit);
         return pointer;
     }
 
@@ -122,47 +122,47 @@ pub const Workspace = struct {
     /// for `rewind` or `reset`.
     // usize: std.mem.Allocator's interface
     fn free(context: *anyopaque, memory: []u8, alignment: Alignment, return_address: usize) void {
-        const w: *Workspace = @ptrCast(@alignCast(context));
-        assert(w.count > 0); // Only blocks this workspace handed out come back
-        assert(memory.len <= w.used);
-        const last = w.blocks[w.count - 1];
+        const work: *Workspace = @ptrCast(@alignCast(context));
+        assert(work.count > 0); // Only blocks this workspace handed out come back
+        assert(memory.len <= work.used);
+        const last = work.blocks[work.count - 1];
         if (last.memory.ptr != memory.ptr) return;
         assert(last.memory.len == memory.len);
-        w.count -= 1;
-        w.used -= memory.len;
-        w.parent.rawFree(last.memory, alignment, return_address);
+        work.count -= 1;
+        work.used -= memory.len;
+        work.parent.rawFree(last.memory, alignment, return_address);
     }
 };
 
 test "a workspace hands its blocks back at once, and keeps to its limit" {
-    var w = Workspace.init(std.testing.allocator, 1000);
-    const alloc = w.allocator();
+    var work = Workspace.init(std.testing.allocator, 1000);
+    const alloc = work.allocator();
     const first = try alloc.alloc(u8, 400);
-    const kept = w.mark();
+    const kept = work.mark();
     _ = try alloc.alloc(u32, 100);
-    try std.testing.expect(!w.limit_reached);
+    try std.testing.expect(!work.limit_reached);
     try std.testing.expectError(error.OutOfMemory, alloc.alloc(u8, 300));
-    try std.testing.expect(w.limit_reached);
-    try std.testing.expectEqual(@as(u64, 800), w.used);
-    w.rewind(kept);
-    try std.testing.expect(!w.limit_reached);
-    try std.testing.expectEqual(@as(u64, 400), w.used);
+    try std.testing.expect(work.limit_reached);
+    try std.testing.expectEqual(@as(u64, 800), work.used);
+    work.rewind(kept);
+    try std.testing.expect(!work.limit_reached);
+    try std.testing.expectEqual(@as(u64, 400), work.used);
     const last = try alloc.alloc(u8, 600);
     alloc.free(first); // Not the last: waits for the reset
     alloc.free(last); // The last block comes back at once
-    try std.testing.expectEqual(@as(u64, 400), w.used);
-    try std.testing.expectEqual(@as(u64, 1000), w.peak);
-    w.reset();
-    try std.testing.expectEqual(@as(u32, 0), w.count);
+    try std.testing.expectEqual(@as(u64, 400), work.used);
+    try std.testing.expectEqual(@as(u64, 1000), work.peak);
+    work.reset();
+    try std.testing.expectEqual(@as(u32, 0), work.count);
 }
 
 test "a workspace tells its own limit from the parent's memory running out" {
     var parent = std.heap.FixedBufferAllocator.init(&.{});
-    var w = Workspace.init(parent.allocator(), 1000);
+    var work = Workspace.init(parent.allocator(), 1000);
     // Within the limit, but the parent has nothing: it may have room later
-    try std.testing.expectError(error.OutOfMemory, w.allocator().alloc(u8, 10));
-    try std.testing.expect(!w.limit_reached);
-    try std.testing.expectError(error.OutOfMemory, w.allocator().alloc(u8, 1001));
-    try std.testing.expect(w.limit_reached);
-    w.reset();
+    try std.testing.expectError(error.OutOfMemory, work.allocator().alloc(u8, 10));
+    try std.testing.expect(!work.limit_reached);
+    try std.testing.expectError(error.OutOfMemory, work.allocator().alloc(u8, 1001));
+    try std.testing.expect(work.limit_reached);
+    work.reset();
 }

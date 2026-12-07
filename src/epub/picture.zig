@@ -137,7 +137,8 @@ test "a deflated picture's size comes from inflating its header alone" {
     var picture: [70_000]u8 = @splat(0);
     @memcpy(picture[0..4], test_jpeg[0..4]);
     std.mem.writeInt(u16, picture[4..6], 60_000, .big);
-    @memcpy(picture[60_004..][0 .. test_jpeg.len - test_jpeg_frame_at], test_jpeg[test_jpeg_frame_at..]);
+    const frame = test_jpeg[test_jpeg_frame_at..];
+    @memcpy(picture[60_004..][0..frame.len], frame);
     const deflated = try test_stored_blocks(alloc, &picture);
     defer alloc.free(deflated);
     const entry = zip.Entry{

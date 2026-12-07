@@ -1046,6 +1046,20 @@ test "a page's own resources are put over its ancestors' kind by kind, not whole
     try std.testing.expect(doc.pages[1].resources.get("Font") != null);
 }
 
+test "a table whose numbers start one too high is repaired whole, its first object found" {
+    // Once its catalog, listed as free, was lost, and the file refused, or its first
+    // page's picture, object 1, never found
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &three_pages);
+    const shifted = try std.mem.replaceOwned(u8, alloc, pdf, "xref\n0 7\n", "xref\n1 7\n");
+    try std.testing.expect(!std.mem.eql(u8, pdf, shifted));
+    var doc = try Document.open(alloc, shifted, "");
+    try std.testing.expectEqual(3, doc.pages.len);
+    try std.testing.expect((try doc.value(.{ .num = 1, .gen = 0 })).dict.get("Pages") != null);
+}
+
 test "a file whose header is lost opens by its table at its end, as other readers open it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

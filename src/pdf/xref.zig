@@ -521,7 +521,10 @@ fn scan(alloc: std.mem.Allocator, data: []const u8, root: *?Object) Error!Table 
 
 /// `table` with each entry whose offset doesn't hold its object's head put where a
 /// scan of the file finds that object. One the scan finds nowhere is left as the table
-/// gives it: the object's own head damaged, what's there is the best guess of it.
+/// gives it: the object's own head damaged, what's there is the best guess of it. A
+/// table found wrong so is wrong about which objects there are too (a section whose
+/// numbers start one too high, its first line object 0's, lists each object as the
+/// next one's and the first as free): each the scan finds that it lacks is added.
 fn repaired(alloc: std.mem.Allocator, data: []const u8, table: Table) Error!Table {
     assert(table.nums.len == table.entries.len);
     const wrong = for (table.nums, table.entries) |num, entry| {
@@ -536,7 +539,45 @@ fn repaired(alloc: std.mem.Allocator, data: []const u8, table: Table) Error!Tabl
         if (scanned.find(num)) |index| entry.* = scanned.entries[index];
     }
     assert(entries.len == table.nums.len);
-    return .{ .nums = table.nums, .entries = entries, .trailer = table.trailer };
+    const fixed: Table = .{ .nums = table.nums, .entries = entries, .trailer = table.trailer };
+    return with_lacking(alloc, &fixed, &scanned);
+}
+
+/// `table`'s entries, and those of `scanned` for the objects `table` lacks: both in
+/// order of their numbers, as `find` searches them.
+fn with_lacking(
+    alloc: std.mem.Allocator,
+    table: *const Table,
+    scanned: *const Table,
+) error{OutOfMemory}!Table {
+    const most = table.nums.len + scanned.nums.len;
+    const nums = try alloc.alloc(u32, most);
+    const entries = try alloc.alloc(Entry, most);
+    var from_table: u32 = 0;
+    var from_scan: u32 = 0;
+    var count: u32 = 0;
+    // Each turn takes the lower numbered of the two lists' next, the table's for a tie
+    for (0..most) |_| {
+        const table_left = from_table < table.nums.len;
+        const scan_left = from_scan < scanned.nums.len;
+        if (!table_left and !scan_left) break;
+        const table_next = if (table_left) table.nums[from_table] else objects_max;
+        const scan_next = if (scan_left) scanned.nums[from_scan] else objects_max;
+        if (table_next <= scan_next) {
+            if (scan_next == table_next) from_scan += 1; // The table's own, repaired
+            nums[count] = table_next;
+            entries[count] = table.entries[from_table];
+            from_table += 1;
+        } else {
+            nums[count] = scan_next;
+            entries[count] = scanned.entries[from_scan];
+            from_scan += 1;
+        }
+        count += 1;
+    }
+    assert(from_table == table.nums.len);
+    assert(from_scan == scanned.nums.len);
+    return .{ .nums = nums[0..count], .entries = entries[0..count], .trailer = table.trailer };
 }
 
 /// Whether `entry` of object `num` is in an object stream, or at an offset holding

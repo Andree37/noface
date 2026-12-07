@@ -49,8 +49,14 @@ const index_map_bytes_max: u64 = address_space_bytes / 2;
 pub const text_bytes_max: u32 = 256;
 /// The texts of a book: two paths, six other texts, their lengths, and a 0 after each.
 pub const blob_bytes_max: u32 = 8 * 2 + 2 * (files.path_bytes_max + 1) + 6 * (text_bytes_max + 1);
-/// How long the text file may grow, mapped whole beside the records.
-pub const text_file_bytes_max: u64 = 1 << 30;
+/// How long the text file may grow, mapped whole beside the records: two thirds of the
+/// index's share of the address space (`index_map_bytes_max`), the records the third
+/// left. A book's texts are its paths, title, author and a few ids, a few hundred bytes
+/// for most, so the two fill together: at `books_max` books, each has room for a text
+/// field's most (`text_bytes_max`). A library of longer texts fills the text file
+/// first, and a build lists the books it holds and says in the log how many it left
+/// out (builder.zig `Build.add`).
+pub const text_file_bytes_max: u64 = index_map_bytes_max / 3 * 2;
 
 pub const Record = extern struct {
     last: u64,
@@ -185,7 +191,12 @@ comptime {
     assert(@sizeOf(Record.Flags) == 1);
     assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
     assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= index_map_bytes_max);
-    // The count it's always been: moving the cap is a decision of its own
+    // The text file and the records fill together, as `text_file_bytes_max` says
+    assert(text_file_bytes_max / books_max == text_bytes_max);
+    // The count it's always been. It's worked out from the address space's split and a
+    // record's size, so a change to either would move how many books a library can
+    // hold, which the reader sees: it fails here, to be decided on its own, never moved
+    // by the way
     assert(books_max == 1 << 22);
     assert(blob_bytes_max < std.math.maxInt(u16) * 8);
 }

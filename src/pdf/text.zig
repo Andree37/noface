@@ -36,11 +36,25 @@ pub fn chars(
 ) document.Error![]const Char {
     assert(doc.pages.len > 0);
     var collector: Collector = .{ .alloc = work };
-    var reading: Reading = .{ .doc = doc, .work = work };
-    const contents = try walk.page_contents(doc, work, page);
-    try walk.walk(doc, work, &reading, &collector, contents, page.resources, Reading.start);
+    try collect(doc, work, page, &collector);
     assert(collector.list.items.len <= std.math.maxInt(u32));
     return collector.list.items;
+}
+
+/// The page's characters put in `collector`, as `chars` reads them: all of them once it
+/// returns, some of them when it fails, and the bytes walked for them counted either
+/// way.
+pub fn collect(
+    doc: *Document,
+    work: std.mem.Allocator,
+    page: document.Page,
+    collector: *Collector,
+) document.Error!void {
+    assert(doc.pages.len > 0);
+    assert(collector.list.items.len == 0);
+    var reading: Reading = .{ .doc = doc, .work = work };
+    const contents = try walk.page_contents(doc, work, page);
+    try walk.walk(doc, work, &reading, collector, contents, page.resources, Reading.start);
 }
 
 /// The walk's sink for a page's text: it reads the fonts' text and draws nothing, the

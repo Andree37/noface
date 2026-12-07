@@ -64,6 +64,10 @@ pub const Char = struct {
 pub const Collector = struct {
     alloc: std.mem.Allocator,
     list: std.ArrayList(Char) = .empty,
+    /// The bytes of content the walk read to place them, counted as it starts each:
+    /// its page's, and each form's each time it's drawn. What a page's text cost to
+    /// read, so a book's open can bound what reading all of them costs.
+    bytes_walked: u64 = 0,
 
     /// Glyph `placed`'s characters, `ctm` taking its user space to the page's own
     /// units: the current transformation of a walk that starts at none.
@@ -294,6 +298,7 @@ pub fn walk(
     var frames: [forms_depth_max]F = undefined;
     const reader: content.Reader = .init_streams(streams);
     frames[0] = .{ .reader = reader, .resources = resources, .form = null, .gs = gs };
+    if (collector) |c| c.bytes_walked += reader.l.bytes_left();
     var depth: u32 = 1;
     var xobjects: XObjects = .empty;
     var operands: content.Operands = .{ .work = work };
@@ -480,6 +485,7 @@ fn xobject(comptime F: type, w: anytype, frames: []F, o: []const Object) documen
             }
             if (form.bytes.len > w.forms_left) return null;
             w.forms_left -= form.bytes.len;
+            if (w.collector) |c| c.bytes_walked += form.bytes.len;
             return .{ .num = ref.num, .form = form };
         },
         .other => {},

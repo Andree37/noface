@@ -17,6 +17,15 @@ const Document = document.Document;
 /// What opening a PDF can fail with: the document's own, a password included.
 pub const ParseError = document.OpenError;
 
+/// The most bytes of content a book's open walks reading its pages' text: this at
+/// least, a few seconds' reading on the device, and `walked_per_file_byte` times the
+/// file's size, as a real file's content unpacks to a few times its bytes and a form
+/// drawn on every page is walked on each. Past it the rest of the pages are read as
+/// none, still drawn: so pages sharing one content stream, or forms, many times over
+/// can't make a book's open last minutes.
+const walked_min = 256 << 20;
+const walked_per_file_byte = 16;
+
 /// Whether `data` is a PDF: `%PDF-` in its first kilobyte, as readers allow.
 pub fn sniff(data: []const u8) bool {
     return document.sniff(data);
@@ -71,6 +80,20 @@ pub fn parse_document(
     scratch: *memory.Region,
     opened: Document,
 ) ParseError!Opened {
+    assert(opened.pages.len > 0);
+    assert(opened.data.len <= std.math.maxInt(u32)); // So its bound can't overflow
+    const walked_max = @max(walked_min, @as(u64, opened.data.len) * walked_per_file_byte);
+    return read_pages(alloc, scratch, opened, walked_max);
+}
+
+/// `parse_document`, its pages' text read until `walked_max` bytes of content are
+/// walked, the rest read as none.
+fn read_pages(
+    alloc: std.mem.Allocator,
+    scratch: *memory.Region,
+    opened: Document,
+    walked_max: u64,
+) ParseError!Opened {
     assert(scratch.kind == .bump);
     assert(opened.pages.len > 0);
     const found_end = scratch.end;
@@ -79,10 +102,14 @@ pub fn parse_document(
     var doc = opened;
     const paragraphs = try alloc.alloc(book.Paragraph, doc.pages.len);
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
+    var walked: u64 = 0;
     for (paragraphs, ink, 0..) |*p, *shape, i| {
         const at = work.mark();
         defer work.rewind(at);
-        const read = try read_page_kept(alloc, &doc, &work, @intCast(i));
+        const read = if (walked < walked_max)
+            try read_page_kept(alloc, &doc, &work, @intCast(i), &walked)
+        else
+            unread;
         p.* = .{ .text = read.text };
         shape.* = read.ink;
     }
@@ -106,10 +133,11 @@ fn read_page_kept(
     doc: *Document,
     work: *memory.Budget,
     i: u32,
+    walked: *u64,
 ) error{OutOfMemory}!Read {
     assert(i < doc.pages.len);
     const refused = work.refused;
-    const read = read_page(doc, work, i) catch |err| switch (err) {
+    const read = read_page(doc, work, i, walked) catch |err| switch (err) {
         error.OutOfMemory => {
             if (work.refused > refused) return unread; // The page's: too large
             return err; // The book's
@@ -119,14 +147,23 @@ fn read_page_kept(
     return .{ .text = try alloc.dupe(u8, read.text), .ink = read.ink };
 }
 
-/// Page `i` read, its text and ink found in `work`, the text left there.
-fn read_page(doc: *Document, work: *memory.Budget, i: u32) error{OutOfMemory}!Read {
+/// Page `i` read, its text and ink found in `work`, the text left there; the bytes of
+/// content walked for it added to `walked`, whether it's read or not.
+fn read_page(
+    doc: *Document,
+    work: *memory.Budget,
+    i: u32,
+    walked: *u64,
+) error{OutOfMemory}!Read {
     assert(i < doc.pages.len);
     const page = doc.pages[i];
-    const chars = text.chars(doc, work.allocator(), page) catch |err| {
+    var collector: text.Collector = .{ .alloc = work.allocator() };
+    defer walked.* += collector.bytes_walked;
+    text.collect(doc, work.allocator(), page, &collector) catch |err| {
         try document.pass_over(err);
         return unread; // A damaged page: drawn as far as it goes
     };
+    const chars = collector.list.items;
     const joined = try text.page_text(work.allocator(), chars);
     const ink = try text_ink.shape(work.allocator(), page, chars);
     assert(joined.len == 0 or chars.len > 0);
@@ -211,6 +248,51 @@ test "a page of content most of the page's memory has its text read as the book 
     });
     const b = try parse(alloc, &region, pdf);
     try std.testing.expectEqualStrings("end", b.paragraphs[0].text);
+}
+
+test "pages sharing one content stream are read to a bound on the open, the rest drawn" {
+    // Pages each drawing the same content: once each page's text was read whole, and
+    // two thousand pages sharing four megabytes took minutes on the device. Now the
+    // open walks the most it may, the rest of the pages read as none: here a bound of
+    // a few pages' content, as the open's own would take a while to reach in a test
+    var region = try memory.Region.reserve("pdf test", .bump, 8 << 20);
+    defer region.release();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const content_bytes = 64 << 10;
+    const walked_max = 16 * content_bytes;
+    const page_count = walked_max / content_bytes + 8; // Past the bound by a few pages
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "BT /F1 12 Tf (end) Tj ET ");
+    for (0..(content_bytes - content.items.len) / "q Q\n".len) |_| {
+        try content.appendSlice(alloc, "q Q\n");
+    }
+    var kids: std.ArrayList(u8) = .empty;
+    for (0..page_count) |page| try kids.print(alloc, "{d} 0 R ", .{6 + page});
+    var bodies: std.ArrayList([]const u8) = .empty;
+    try bodies.appendSlice(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        try std.fmt.allocPrint(alloc, "<< /Type /Pages /Kids [{s}] /Count {d} >>", .{
+            kids.items, page_count,
+        }),
+        "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >>",
+        try test_stream(alloc, "", content.items),
+        "null",
+    });
+    const page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 3 0 R >>";
+    for (0..page_count) |_| try bodies.append(alloc, page);
+    const doc = try Document.open(alloc, try document.test_pdf(alloc, bodies.items), "");
+    const b = (try read_pages(alloc, &region, doc, walked_max)).book;
+    try std.testing.expectEqual(page_count, b.paragraphs.len);
+    var read: u32 = 0;
+    for (b.paragraphs) |p| {
+        if (p.text.len > 0) read += 1;
+    }
+    // The pages up to the bound read, each its own text, those past it none
+    try std.testing.expectEqual(try std.math.divCeil(u64, walked_max, content.items.len), read);
+    try std.testing.expectEqualStrings("end", b.paragraphs[0].text);
+    try std.testing.expectEqualStrings("", b.paragraphs[page_count - 1].text);
 }
 
 test "forms drawing forms many times over are read to a bound, the book opened" {

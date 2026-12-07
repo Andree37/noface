@@ -330,26 +330,37 @@ fn word85(group: [5]u8, n: u32) [4]u8 {
     return .{ @truncate(w >> 24), @truncate(w >> 16), @truncate(w >> 8), @truncate(w) };
 }
 
-/// A length byte then that many bytes (0–127: n + 1 of them as they are) or one byte
-/// repeated (129–255: 257 − n times), up to 128.
+/// Run length's length byte (7.4.5): below `run_end`, a run of that many bytes and one
+/// more, as they are; `run_end` itself the data's end; above it, one byte repeated, as
+/// many times as the length is below `run_repeated_from` (257: 2 to 128 times).
+const run_end = 128;
+const run_repeated_from = 2 * run_end + 1;
+
+comptime {
+    assert(run_repeated_from - std.math.maxInt(u8) == 2); // The fewest a byte repeats
+    assert(run_repeated_from - (run_end + 1) == run_end); // The most: a literal run's
+}
+
+/// A length byte then that many bytes and one more, as they are, or one byte repeated
+/// (see `run_end`), each run at most `run_end` bytes.
 fn run_length(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
     assert(size_max > 0);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    var i: u32 = 0;
-    while (i < data.len) {
-        const n = data[i];
-        i += 1;
-        if (n == 128) break;
-        if (n < 128) {
-            const end = i + @as(u32, n) + 1;
+    var at: u32 = 0;
+    while (at < data.len) {
+        const length = data[at];
+        at += 1;
+        if (length == run_end) break;
+        if (length < run_end) {
+            const end = at + @as(u32, length) + 1;
             if (end > data.len) return error.Malformed;
-            try out.appendSlice(alloc, data[i..end]);
-            i = end;
+            try out.appendSlice(alloc, data[at..end]);
+            at = end;
         } else {
-            if (i >= data.len) return error.Malformed;
-            try out.appendNTimes(alloc, data[i], 257 - @as(u32, n));
-            i += 1;
+            if (at >= data.len) return error.Malformed;
+            try out.appendNTimes(alloc, data[at], run_repeated_from - @as(u32, length));
+            at += 1;
         }
         if (out.items.len > size_max) return error.TooLarge;
     }

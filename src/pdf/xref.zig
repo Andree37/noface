@@ -83,8 +83,7 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window)
 /// file's order. A free entry (null) is kept as one too, hiding what it replaced.
 const Builder = struct {
     keep: enum { first, last },
-    /// The most entries taken: one for each byte of the file at most, as each object
-    /// takes a byte of it at least, its own or its share of a compressed stream's. So a
+    /// The most entries taken: one for each `given_bytes_min` of the file's bytes. So a
     /// small stream declaring millions of rows is refused, not given memory for each.
     given_max: u32,
     given: std.ArrayList(Given) = .empty,
@@ -93,7 +92,7 @@ const Builder = struct {
 
     fn of(keep: @FieldType(Builder, "keep"), data: []const u8) Builder {
         assert(data.len <= lexer.file_size_max);
-        const given_max: u32 = @intCast(@min(objects_max, data.len));
+        const given_max: u32 = @intCast(@min(objects_max, data.len / given_bytes_min));
         return .{ .keep = keep, .given_max = given_max };
     }
 
@@ -141,6 +140,12 @@ const Builder = struct {
         return .{ .nums = nums.items, .entries = entries.items, .trailer = trailer };
     }
 };
+
+/// The fewest bytes of a file an entry its sections give takes: a classic table's line
+/// takes 20, and a stream's row its object's share of the file, which in the pdf.js
+/// corpus's densest file is 23 bytes. A table giving more is damaged, and the file is
+/// scanned for its objects instead.
+const given_bytes_min = 4;
 
 /// The sections from `startxref` back through each `/Prev`.
 fn read_sections(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window) Error!Table {

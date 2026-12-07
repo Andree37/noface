@@ -11,6 +11,7 @@ const flate = std.compress.flate;
 const records = @import("../base/record.zig");
 const decoded = @import("decoded.zig");
 const scaler = @import("rows.zig");
+const png_filter = @import("../base/png_filter.zig");
 
 pub const Error = error{ BadPng, OutOfMemory };
 
@@ -515,11 +516,12 @@ fn unfilter_pass(
         const line = work.line[0 .. size_in_row + 1];
         inflated.readSliceAll(line) catch return error.BadPng;
         // The file's byte (outside data) as a filter once: past the five, it isn't a PNG
-        if (line[0] > @backingInt(Filter.paeth)) return error.BadPng;
-        var filter: Filter = @fromBackingInt(line[0]);
-        // The first row has no row above: stb_image's equivalents that don't look at it
-        if (row == 0) filter = first_row_filter[line[0]];
-        unfilter_row(filter, line[1..], current, prior, filter_bytes);
+        const filter = png_filter.Filter.of(line[0]) orelse return error.BadPng;
+        if (row == 0) {
+            png_filter.unfilter_first_row(filter, line[1..], current, filter_bytes);
+        } else {
+            png_filter.unfilter_row(filter, line[1..], current, prior, filter_bytes);
+        }
         const gray = work.gray_row[0..size.width];
         row_to_gray(ihdr, palette_gray, current, work.samples, gray);
         if (ihdr.interlaced) {
@@ -529,75 +531,6 @@ fn unfilter_pass(
             sink.put_row(gray);
         }
     }
-}
-
-/// A row's filter, the PNG format's five by their numbers, and one of noface's own:
-/// average on the first row, where the row above counts as zeros.
-const Filter = enum(u8) { none, sub, up, average, paeth, average_first };
-const first_row_filter = [_]Filter{
-    .none,
-    .sub,
-    .none, // Up from zeros is none
-    .average_first,
-    .sub, // Paeth with nothing above is sub
-};
-
-comptime {
-    // One for each of the format's own, which come first, by their numbers
-    assert(first_row_filter.len == @backingInt(Filter.paeth) + 1);
-}
-
-/// Undoes one row's filter. A hot loop: plain arguments, one switch per row.
-fn unfilter_row(filter: Filter, raw: []const u8, current: []u8, prior: []const u8, step: u32) void {
-    assert(raw.len == current.len);
-    assert(prior.len == current.len);
-    assert(step >= 1);
-    const length = current.len;
-    const first = @min(step, length);
-    switch (filter) {
-        .none => @memcpy(current, raw),
-        .sub => {
-            @memcpy(current[0..first], raw[0..first]);
-            for (first..length) |index| current[index] = raw[index] +% current[index - step];
-        },
-        .up => for (0..length) |index| {
-            current[index] = raw[index] +% prior[index];
-        },
-        .average => {
-            for (0..first) |index| current[index] = raw[index] +% (prior[index] >> 1);
-            for (first..length) |index| {
-                const sum = @as(u32, prior[index]) + current[index - step];
-                current[index] = raw[index] +% @as(u8, @intCast(sum >> 1));
-            }
-        },
-        .paeth => {
-            for (0..first) |index| current[index] = raw[index] +% prior[index];
-            for (first..length) |index| {
-                const predicted = paeth(current[index - step], prior[index], prior[index - step]);
-                current[index] = raw[index] +% predicted;
-            }
-        },
-        .average_first => {
-            @memcpy(current[0..first], raw[0..first]);
-            for (first..length) |index| current[index] = raw[index] +% (current[index - step] >> 1);
-        },
-    }
-}
-
-/// The Paeth predictor, as stb_image wrote it (the same as the PNG standard's).
-fn paeth(left: u8, above: u8, above_left: u8) u8 {
-    // Signed, as the sums below may go below zero
-    const left_signed: i32 = left;
-    const above_signed: i32 = above;
-    const corner_signed: i32 = above_left;
-    const threshold = corner_signed * 3 - (left_signed + above_signed);
-    const low = @min(left_signed, above_signed);
-    const high = @max(left_signed, above_signed);
-    const unless_low = if (high <= threshold) low else corner_signed;
-    const predicted = if (threshold <= low) high else unless_low;
-    assert(predicted >= 0);
-    assert(predicted <= std.math.maxInt(u8));
-    return @intCast(predicted);
 }
 
 /// Turns one unfiltered row into gray pixels.

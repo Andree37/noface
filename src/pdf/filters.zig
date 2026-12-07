@@ -10,6 +10,7 @@ const flate = std.compress.flate;
 const lexer = @import("lexer.zig");
 const object = @import("object.zig");
 const hex = @import("hex.zig");
+const png_filter = @import("../base/png_filter.zig");
 
 pub const Error = error{ Malformed, Unsupported, TooLarge, OutOfMemory };
 
@@ -110,8 +111,6 @@ const row_bytes_max = 1 << 20;
 /// The most colour components a predictor's pixel is read with (`/Colors`): past
 /// DeviceN's most, 32 (annex C).
 const colors_max = 32;
-/// A byte's most, and the most two bytes' difference reaches either way: Paeth's bound.
-const byte_max = std.math.maxInt(u8);
 
 /// `data` undone through `filter` into `alloc`, no more than `size_max` bytes; Flate
 /// inflated through `window`, which holds nothing once it returns. The bytes it makes
@@ -251,44 +250,16 @@ fn png(data: []u8, row: u32, pixel: u32) Error![]u8 {
     for (0..rows) |row_index| {
         const in = data[row_index * (row + 1) ..][0 .. row + 1];
         const line = data[row_index * row ..][0..row];
-        const above: ?[]const u8 = if (row_index == 0)
-            null
-        else
-            data[(row_index - 1) * row ..][0..row];
-        try unfilter(in[0], in[1..], line, above, pixel);
+        const filter = png_filter.Filter.of(in[0]) orelse return error.Malformed;
+        if (row_index == 0) {
+            png_filter.unfilter_first_row(filter, in[1..], line, pixel);
+        } else {
+            const above = data[(row_index - 1) * row ..][0..row];
+            png_filter.unfilter_row(filter, in[1..], line, above, pixel);
+        }
     }
     assert(rows * row <= data.len);
     return data[0 .. rows * row];
-}
-
-fn unfilter(kind: u8, in: []const u8, line: []u8, above: ?[]const u8, pixel: u32) Error!void {
-    assert(in.len == line.len);
-    assert(pixel > 0);
-    for (line, in, 0..) |*out, filtered, i| {
-        const left: u8 = if (i >= pixel) line[i - pixel] else 0;
-        const up: u8 = if (above) |above_row| above_row[i] else 0;
-        const up_left: u8 = if (above != null and i >= pixel) above.?[i - pixel] else 0;
-        out.* = switch (kind) {
-            0 => filtered,
-            1 => filtered +% left,
-            2 => filtered +% up,
-            3 => filtered +% @as(u8, @intCast((@as(u16, left) + up) / 2)),
-            4 => filtered +% paeth(left, up, up_left),
-            else => return error.Malformed,
-        };
-    }
-}
-
-fn paeth(a: u8, b: u8, c: u8) u8 {
-    const p: i16 = @as(i16, a) + b - c;
-    const pa = @abs(p - a);
-    const pb = @abs(p - b);
-    const pc = @abs(p - c);
-    assert(pa <= 2 * byte_max);
-    assert(pb <= 2 * byte_max);
-    if (pa <= pb and pa <= pc) return a;
-    if (pb <= pc) return b;
-    return c;
 }
 
 /// Hex digits up to `>`, as hex.zig decodes them: half the data at most, so refused

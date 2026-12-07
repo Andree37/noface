@@ -20,8 +20,8 @@ const picture_bytes_max = 64 << 20;
 /// The reference program. A PNG's samples are read as the file holds them, before any
 /// colour management, as noface reads them: gray from colour by 77, 150 and 29 out of
 /// 256, 16 bits taken to 8 by their high byte, alpha dropped. A PDF's page is drawn
-/// whole in RGB on white and made gray by 0.3, 0.59 and 0.11, as noface makes colour
-/// gray (render/color.zig `rgb_weights`).
+/// whole in RGB on white and made gray by the same 77, 150 and 29 out of 256, as noface
+/// makes a page's colour gray (render/color.zig `rgb_weights`), rounded.
 const swift_source =
     \\import Foundation
     \\import CoreGraphics
@@ -126,7 +126,7 @@ const swift_source =
     \\    var pixels = [UInt8](repeating: 0, count: w * h * 2)
     \\    for i in 0..<(w * h) {
     \\        let r = Double(p[i * 4]), g = Double(p[i * 4 + 1]), b = Double(p[i * 4 + 2])
-    \\        pixels[i * 2] = UInt8(min(255.0, (0.3 * r + 0.59 * g + 0.11 * b).rounded()))
+    \\        pixels[i * 2] = UInt8(min(255.0, ((r * 77 + g * 150 + b * 29) / 256).rounded()))
     \\        pixels[i * 2 + 1] = 1
     \\    }
     \\    save(output, w, h, pixels)

@@ -77,14 +77,19 @@ const saved_file = @import("../../base/saved_file.zig");
 /// and following curves, subpaths of no length drawn as the spec says (render/), so a
 /// page's ink measure can differ; every PDF measured once again. The test PDFs' print
 /// moves with the header alone, as they have none of these.
-const version: u32 = 10;
+/// 11: a PDF's colours made gray by a picture's weights (gfx/decoded.zig
+/// `luma_weights`, 77, 150 and 29 out of 256) where they were 0.3, 0.59 and 0.11, so a
+/// coloured page's grays move by a level at most, and its ink measure can with them;
+/// every PDF measured once again. The test PDFs' print moves with the header alone, as
+/// they're black on white.
+const version: u32 = 11;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0x72c430f5f6633945;
+const made_by_print: u64 = 0x23bbda9523df3bab;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in face its pages
 /// are measured in today (`face_print`), how many of its pages the file on the drive

@@ -6,6 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_object = @import("../pdf/object.zig");
+const decoded = @import("../gfx/decoded.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
@@ -17,9 +18,16 @@ const index_max = 256;
 /// The most components a colour has: a DeviceN space's, its names held to this many
 /// (the most a PDF's implementation limits give, annex C).
 pub const components_max = 32;
-/// Red's, green's and blue's shares of a colour's lightness (NTSC luminance), as other
-/// readers make RGB gray: also a picture's samples' (picture.zig), read without `of`.
-pub const rgb_weights = [3]f64{ 0.3, 0.59, 0.11 };
+/// Red's, green's and blue's shares of a colour's lightness, a decoded picture's
+/// (gfx/decoded.zig `luma_weights`): also a PDF picture's samples' (picture.zig), read
+/// without `of`. A CMYK colour's inks are weighed by them too.
+pub const rgb_weights: [3]f64 = weights: {
+    var shares: [3]f64 = undefined;
+    for (&shares, decoded.luma_weights) |*share, weight| {
+        share.* = @as(f64, weight) / decoded.luma_whole;
+    }
+    break :weights shares;
+};
 
 /// A space an indexed one's table may be given in (8.6.6.3): any but another indexed
 /// space or a pattern, so reading one never comes back to an indexed space.

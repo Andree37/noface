@@ -64,20 +64,31 @@ comptime {
     for (std.enums.values(Scale)) |scale| assert(scale.side() * scale.divisor() == block_side);
 }
 
-/// The gray of a colour, with the weights stb_image used (77, 150 and 29 out of 256).
+/// Red's, green's and blue's shares of a colour's gray, out of `luma_whole`: the
+/// weights stb_image used, near NTSC's luminance (0.3, 0.59, 0.11). Every colour noface
+/// makes gray is made gray by them, a picture's and a PDF page's alike.
+pub const luma_weights = [3]u32{ 77, 150, 29 };
+const luma_shift = 8;
+pub const luma_whole = 1 << luma_shift;
+
+comptime {
+    // The weights add up to the whole, so the gray of white is white
+    assert(luma_weights[0] + luma_weights[1] + luma_weights[2] == luma_whole);
+}
+
+/// The gray of a colour.
 pub fn luma(red: u8, green: u8, blue: u8) u8 {
-    const sum = @as(u32, red) * 77 + @as(u32, green) * 150 + @as(u32, blue) * 29;
-    // The weights add up to 256, so the gray of white is white
-    assert(sum >> 8 <= 255);
-    comptime assert(77 + 150 + 29 == 256);
-    return @intCast(sum >> 8);
+    const sum = @as(u32, red) * luma_weights[0] + @as(u32, green) * luma_weights[1] +
+        @as(u32, blue) * luma_weights[2];
+    assert(sum >> luma_shift <= std.math.maxInt(u8));
+    return @intCast(sum >> luma_shift);
 }
 
 /// The same for 16-bit samples, kept in 16 bits as stb_image did before dropping the
 /// low byte.
 pub fn luma16(red: u16, green: u16, blue: u16) u16 {
-    const sum = @as(u32, red) * 77 + @as(u32, green) * 150 + @as(u32, blue) * 29;
-    assert(sum >> 8 <= std.math.maxInt(u16));
-    comptime assert(77 + 150 + 29 == 256);
-    return @intCast(sum >> 8);
+    const sum = @as(u32, red) * luma_weights[0] + @as(u32, green) * luma_weights[1] +
+        @as(u32, blue) * luma_weights[2];
+    assert(sum >> luma_shift <= std.math.maxInt(u16));
+    return @intCast(sum >> luma_shift);
 }

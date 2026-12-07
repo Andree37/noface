@@ -536,8 +536,9 @@ pub const Context = struct {
     }
 };
 
-/// A coordinate to whole units, toward zero as C converts, held to 32 bits.
-fn to_int(x: f32) i32 {
+/// A coordinate to whole units, toward zero as C converts, held to 32 bits: NaN is 0.
+/// The TrueType reader converts its coordinates through it too.
+pub fn to_int(x: f32) i32 {
     if (!(x > -2147483648.0)) return if (x < 0) std.math.minInt(i32) else 0;
     if (!(x < 2147483648.0)) return std.math.maxInt(i32);
     const result: i32 = @intFromFloat(x);

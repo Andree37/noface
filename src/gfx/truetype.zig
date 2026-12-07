@@ -884,7 +884,7 @@ fn transform(vertices: []Vertex, frame: *const Frame) void {
 
 /// A coordinate to 16 bits, toward zero as C converts, wrapping as C's short did.
 fn to_short(value: f32) i16 {
-    const whole = to_int(@trunc(value));
+    const whole = cff.to_int(value);
     assert(@abs(@as(f64, @floatFromInt(whole))) <= @abs(@as(f64, value)) or std.math.isNan(value));
     return @truncate(whole);
 }
@@ -1186,13 +1186,6 @@ pub fn glyph_bitmap_box(info: *const Info, scale: f32, glyph: Glyph) Bitmap {
 /// than `bitmap_side_max` (or isn't a number), where no glyph of a working font reaches.
 fn pixel_side(whole: f32) ?i32 {
     if (!(@abs(whole) <= bitmap_side_max)) return null;
-    return @intFromFloat(whole);
-}
-
-/// A whole number to 32 bits, held to its range (a damaged font's huge transform).
-fn to_int(whole: f32) i32 {
-    if (!(whole > -2147483648.0)) return if (whole < 0) std.math.minInt(i32) else 0;
-    if (!(whole < 2147483648.0)) return std.math.maxInt(i32);
     return @intFromFloat(whole);
 }
 

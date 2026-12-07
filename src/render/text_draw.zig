@@ -3,19 +3,22 @@
 //! outline filled through that placement in the fill colour. Invisible text (mode 3,
 //! a scan's OCR layer) is read but never drawn; stroked text is filled, as thin text
 //! reads best on e-ink that way. Text in a clipping mode (4 to 7) is gathered for the
-//! clip as well, which the text object's end narrows (9.3.6).
+//! clip as well, which the text object's end narrows (9.3.6). A Type 3 glyph is drawn
+//! by its description, which the walk runs (9.6.5).
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_font = @import("../pdf/text_font.zig");
 const text_state = @import("../pdf/text_state.zig");
+const walk = @import("../pdf/walk.zig");
 const Vertex = @import("../gfx/outline.zig").Vertex;
 const glyphs = @import("glyphs.zig");
 const painter_mod = @import("painter.zig");
 const path_mod = @import("path.zig");
 const raster = @import("../gfx/raster.zig");
 const letters_mod = @import("letters.zig");
+const page_work = @import("page_work.zig");
 const memory = @import("../base/memory.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
@@ -292,34 +295,58 @@ const Uses = struct {
 /// Draws glyph `placed`, which the walk placed (pdf/walk.zig), as `set` says, through
 /// `painter`, its font's outlines and letters kept in `fonts`: from its letter when it's
 /// upright, else traced and filled where it's set; and adds it to text's clip when its
-/// mode clips.
+/// mode clips. A Type 3 glyph's description is handed back instead, for the walk to
+/// run whatever the mode: it says itself how the glyph is painted, and the mode has no
+/// effect on it (9.3.6), as CoreGraphics draws one too.
 pub fn draw(
     painter: *Painter,
     fonts: *Fonts,
     set: Setting,
     placed: text_state.Placed,
-) pdf_document.Error!void {
+) pdf_document.Error!?walk.GlyphDescription {
+    const font = set.font;
+    switch (font.program.outlines) {
+        .procs => |*procs| {
+            return described(painter, procs, font.program.glyph(placed.glyph, &font.text));
+        },
+        .sfnt, .cff, .stand_in, .none => {},
+    }
     const uses: Uses = .of(set.mode);
-    if (!uses.fills and !uses.clips) return; // Invisible: a scan's OCR layer
+    if (!uses.fills and !uses.clips) return null; // Invisible: a scan's OCR layer
     // Set in a clipping mode, the text object clips, to nothing if no glyph covers
     if (uses.clips) try painter.text_clip_begin();
-    if (painter.budget.left == 0) return; // The page's time spent: nothing more drawn
-    const font = set.font;
+    if (painter.budget.left == 0) return null; // The page's time spent: nothing more drawn
     const glyph = font.program.glyph(placed.glyph, &font.text);
-    if (glyph == 0) return; // `.notdef`, or a glyph the font hasn't: nothing drawn
+    if (glyph == 0) return null; // `.notdef`, or a glyph the font hasn't: nothing drawn
     assert(font.program.em > 0); // As `glyphs.Program.of` makes it
     const em = 1 / font.program.em;
     const matrix = (Matrix{ .a = em, .d = em }).then(placed.through(set.ctm).trm);
     // Upright, as body text is: drawn once at its size and quarter-pixel place
     if (matrix.b == 0 and matrix.c == 0) {
-        if (try letter(painter, fonts, set, glyph, matrix)) return;
+        if (try letter(painter, fonts, set, glyph, matrix)) return null;
     }
     const outline = try fonts.outline(font, painter.work, glyph);
-    if (outline.len == 0) return;
+    if (outline.len == 0) return null;
     trace(painter.glyph_path, outline, matrix);
     if (uses.fills) painter.paint_glyph(set.paint);
     if (uses.clips) painter.clip_glyph();
     painter.glyph_path.clear();
+    return null;
+}
+
+/// Type 3 glyph `glyph` of `procs`: its description, which the walk runs, its drawing
+/// charged to the page's work like any; none when the page's time is spent, or the
+/// font has no such glyph.
+fn described(
+    painter: *const Painter,
+    procs: *const glyphs.Procs,
+    glyph: u32,
+) ?walk.GlyphDescription {
+    assert(glyph <= procs.char_procs.entries.len);
+    assert(painter.budget.left <= page_work.page_work_max);
+    if (painter.budget.left == 0) return null; // The page's time spent: nothing more drawn
+    if (glyph == 0) return null; // `.notdef`, or a code its encoding names no glyph for
+    return procs.description(glyph);
 }
 
 /// Glyph `glyph` set by `matrix` painted from its letter, drawn the first time it's set at

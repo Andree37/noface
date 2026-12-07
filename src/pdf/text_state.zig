@@ -68,6 +68,14 @@ pub const Setting = enum { BT, Tc, Tw, Tz, TL, Ts, Tr, Td, TD, Tm, @"T*" };
 /// The text-showing operators (9.4.3).
 pub const Showing = enum { Tj, @"'", @"\"", TJ };
 
+/// A text-showing operator being shown, a glyph at a time: its strings and `TJ`'s
+/// adjustments, the next of them, and the glyphs of the string being shown.
+pub const Show = struct {
+    items: []const Object,
+    index: u32 = 0,
+    glyphs: ?text_font.Glyphs = null,
+};
+
 /// The text object's matrices: the text matrix and the start of its line.
 pub const Machine = struct {
     tm: Matrix = .{},
@@ -120,66 +128,82 @@ pub const Machine = struct {
         assert(state.mode <= mode_invisible_clip);
     }
 
-    /// Applies text-showing operator `operator` with its `operands`, calling
-    /// `sink.glyph` for each glyph it places; one with the wrong operands shows nothing.
-    pub fn show_op(
+    /// Begins text-showing operator `operator` with its `operands`: a new line first
+    /// for `'` and `"`, `"`'s spacings set, and its glyphs to be placed one at a time
+    /// (`show_next`), as a Type 3 glyph's description is run before the next is placed
+    /// (9.6.5). One with the wrong operands shows nothing.
+    pub fn show_begin(
         machine: *Machine,
         state: *State,
         operator: Showing,
         operands: []const Object,
-        sink: anytype,
-    ) !void {
+    ) Show {
         assert(operands.len <= content.operands_max);
         assert(state.mode <= mode_invisible_clip);
-        switch (operator) {
-            .Tj => if (operands.len == 1) try machine.show(state.*, operands[0], sink),
-            .@"'" => if (operands.len == 1) {
+        const shown: []const Object = switch (operator) {
+            .Tj => if (operands.len == 1) operands else &.{},
+            .@"'" => if (operands.len == 1) shown: {
                 machine.next_line(state.*);
-                try machine.show(state.*, operands[0], sink);
-            },
-            .@"\"" => if (operands.len == 3) {
+                break :shown operands;
+            } else &.{},
+            .@"\"" => if (operands.len == 3) shown: {
                 state.word_spacing = @floatCast(operands[0].number() orelse 0);
                 state.char_spacing = @floatCast(operands[1].number() orelse 0);
                 machine.next_line(state.*);
-                try machine.show(state.*, operands[2], sink);
-            },
-            .TJ => if (operands.len == 1 and operands[0] == .array) {
-                for (operands[0].array) |item| {
-                    if (item.number()) |adjust| {
-                        const tx: f32 =
-                            @floatCast(-adjust / thousandths * state.size * state.scale);
-                        machine.tm = (Matrix{ .e = tx }).then(machine.tm);
-                    } else try machine.show(state.*, item, sink);
-                }
-            },
+                break :shown operands[2..];
+            } else &.{},
+            .TJ => if (operands.len == 1 and operands[0] == .array) operands[0].array else &.{},
+        };
+        // One string shown, but by `TJ`'s array
+        if (operator != .TJ) assert(shown.len <= 1);
+        return .{ .items = shown };
+    }
+
+    /// The next glyph `show` places, the text matrix moved past it, `TJ`'s adjustments
+    /// before it applied; null once it has placed them all. `state` is the text state
+    /// it began in.
+    pub fn show_next(machine: *Machine, state: State, show: *Show) ?Placed {
+        assert(show.index <= show.items.len);
+        assert(state.mode <= mode_invisible_clip);
+        // Each turn places a glyph, or takes the next item: a string or an adjustment
+        for (0..show.items.len + 1) |_| {
+            if (show.glyphs) |*glyphs| {
+                if (glyphs.next()) |glyph| return machine.placed(state, glyph);
+                show.glyphs = null;
+            }
+            if (show.index == show.items.len) return null;
+            const item = show.items[show.index];
+            show.index += 1;
+            if (item.number()) |adjust| {
+                const tx: f32 = @floatCast(-adjust / thousandths * state.size * state.scale);
+                machine.tm = (Matrix{ .e = tx }).then(machine.tm);
+            } else if (item == .string) {
+                // Text with no font set draws nothing
+                if (state.font) |font| show.glyphs = font.glyphs(item.string);
+            }
         }
+        unreachable; // Each item taken once, a turn each, and one turn to end
+    }
+
+    /// `glyph` placed where the text matrix is, which moves past its advance.
+    fn placed(machine: *Machine, state: State, glyph: text_font.Glyph) Placed {
+        assert(glyph.chars.len <= text_font.chars_max);
+        const size: Matrix = .{ .a = state.size * state.scale, .d = state.size, .f = state.rise };
+        const advance = (glyph.width / thousandths * state.size + state.char_spacing +
+            if (glyph.space) state.word_spacing else 0) * state.scale;
+        const step: Matrix = .{ .e = advance };
+        const glyph_placed: Placed = .{
+            .glyph = glyph,
+            .at = size.then(machine.tm),
+            .end = step.then(machine.tm),
+        };
+        machine.tm = glyph_placed.end;
+        return glyph_placed;
     }
 
     fn next_line(machine: *Machine, state: State) void {
         machine.tlm = (Matrix{ .f = -state.leading }).then(machine.tlm);
         machine.tm = machine.tlm;
-    }
-
-    /// A string's glyphs placed in turn, the text matrix moved past each.
-    fn show(machine: *Machine, state: State, string: Object, sink: anytype) !void {
-        if (string != .string) return;
-        const font = state.font orelse return; // Text with no font set draws nothing
-        assert(state.mode <= mode_invisible_clip);
-        var glyphs = font.glyphs(string.string);
-        const size: Matrix = .{ .a = state.size * state.scale, .d = state.size, .f = state.rise };
-        for (0..string.string.len) |_| {
-            const glyph = glyphs.next() orelse break;
-            assert(glyph.chars.len <= text_font.chars_max);
-            const advance = (glyph.width / thousandths * state.size + state.char_spacing +
-                if (glyph.space) state.word_spacing else 0) * state.scale;
-            const step: Matrix = .{ .e = advance };
-            try sink.glyph(.{
-                .glyph = glyph,
-                .at = size.then(machine.tm),
-                .end = step.then(machine.tm),
-            });
-            machine.tm = step.then(machine.tm);
-        }
     }
 };
 

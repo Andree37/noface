@@ -28,7 +28,8 @@ const png = @import("../gfx/png.zig");
 /// 1: the first saved with it: masks drawn as masks, not black boxes; text drawn by the
 ///    one rasterizer, its outline whole; a bare CFF font's codes found by its
 ///    encoding's glyph names, its em by its matrix and its accented glyphs drawn, and a
-///    TrueType font's codes found through all its maps (render/glyphs.zig).
+///    TrueType font's codes found through all its maps (render/glyphs.zig); a Type 3
+///    font's glyphs drawn by their descriptions, not the stand-in face (pdf/walk.zig).
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

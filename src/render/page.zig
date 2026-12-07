@@ -182,7 +182,11 @@ fn Sink(comptime draw_picture: anytype) type {
             return sink.drawing.font(named);
         }
 
-        pub fn glyph(sink: *Self, graphics: *const State, placed: text_state.Placed) Error!void {
+        pub fn glyph(
+            sink: *Self,
+            graphics: *const State,
+            placed: text_state.Placed,
+        ) Error!?walk.GlyphDescription {
             return sink.drawing.glyph(graphics, placed);
         }
 
@@ -232,9 +236,14 @@ const Drawing = struct {
         return read_font;
     }
 
-    /// A glyph placed, drawn in its font; nothing with no font set.
-    fn glyph(drawing: *Drawing, graphics: *const State, placed: text_state.Placed) Error!void {
-        const set_in = graphics.font orelse return;
+    /// A glyph placed, drawn in its font, or its Type 3 description handed back for the
+    /// walk to run; nothing with no font set.
+    fn glyph(
+        drawing: *Drawing,
+        graphics: *const State,
+        placed: text_state.Placed,
+    ) Error!?walk.GlyphDescription {
+        const set_in = graphics.font orelse return null;
         assert(graphics.text.mode <= text_state.mode_invisible_clip); // The last mode
         assert(set_in.program.em > 0); // As its program is read
         const set: text_draw.Setting = .{
@@ -243,7 +252,7 @@ const Drawing = struct {
             .ctm = graphics.ctm,
             .paint = &graphics.paint,
         };
-        try text_draw.draw(&drawing.painter, drawing.fonts, set, placed);
+        return text_draw.draw(&drawing.painter, drawing.fonts, set, placed);
     }
 
     /// What the content asks drawn or set, each command whole: null once it's done, or
@@ -640,6 +649,35 @@ fn drawn_with(alloc: std.mem.Allocator, pdf: []const u8, fonts: *Fonts) ![]u8 {
     try draw(&doc, alloc, 0, target, .{ .d = -1, .f = 60 }, fonts, &shape_raster, null);
     assert(shape_raster.raster.between_shapes()); // Left empty, as the next draw needs it
     return pixels;
+}
+
+test "a Type 3 font's glyphs are drawn by their descriptions, in any mode" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // `H` a square its em wide: a coloured glyph's own gray, or an uncoloured one's
+    // white passed over for the text's black
+    const Case = struct { description: []const u8, gray: u8 };
+    const cases = [_]Case{
+        .{ .description = "1000 0 0 0 1000 1000 d1 1 g 0 0 1000 1000 re f", .gray = 0 },
+        .{ .description = "1000 0 d0 0.5 g 0 0 1000 1000 re f", .gray = 128 },
+    };
+    const font = "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] " ++
+        "/FirstChar 72 /Widths [1000] /CharProcs << /square 6 0 R >> " ++
+        "/Encoding << /Differences [72 /square] >> >>";
+    for (cases) |case| {
+        const description = try test_files.stream(alloc, "", case.description);
+        // Filled or invisible alike: the mode has no effect on a Type 3 glyph (9.3.6)
+        for ([_]u8{ text_state.mode_fill, text_state.mode_invisible }) |mode| {
+            const pdf = try text_page(alloc, mode, font, &.{description});
+            const pixels = try drawn(alloc, pdf, false);
+            // Each `H` 40 units square from (5, 10) on, the next after it, y flipped
+            try std.testing.expectEqual(case.gray, pixels[(60 - 30) * 100 + 25]);
+            try std.testing.expectEqual(case.gray, pixels[(60 - 30) * 100 + 65]);
+            try std.testing.expectEqual(@as(u8, 255), pixels[(60 - 30) * 100 + 95]);
+            try std.testing.expectEqual(@as(u8, 255), pixels[(60 - 55) * 100 + 25]);
+        }
+    }
 }
 
 test "text is drawn from its embedded TrueType font, or the stand-in face, invisible text not" {

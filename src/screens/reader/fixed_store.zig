@@ -101,7 +101,10 @@ const saved_file = @import("../../base/saved_file.zig");
 /// (bare CFF and TrueType fonts, render/glyphs.zig), a CFF font's em by its matrix and
 /// its accented glyphs drawn, a composite font naming an identity `ToUnicode` read as
 /// UTF-16 text (pdf/text_font.zig), and fonts a PDF leaves out drawn in noface's own
-/// stand-in faces (render/stand_in.zig), not the reader's book face: so a book's pages,
+/// stand-in faces (render/stand_in.zig), not the reader's book face; a Type 3 font's
+/// glyphs drawn by their descriptions (pdf/walk.zig), its widths read in its glyph
+/// space, a code a simple font's widths don't cover as wide as its `/MissingWidth`,
+/// and an unfiltered inline picture as long as its dictionary says: so a book's pages,
 /// their text and their ink measures can differ; every PDF read and measured once
 /// again. The test PDFs' print moves with the header alone, as they have none of these.
 const version: u32 = 13;

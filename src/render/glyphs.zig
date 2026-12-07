@@ -3,11 +3,14 @@
 //! rules a font of each kind follows. A font with no program noface draws (a Type 1, or
 //! one not embedded) is drawn in a stand-in face chosen for it (stand_in.zig), by the
 //! characters its codes stand for.
+//! A Type 3 font's glyphs are content streams (9.6.5), each code's found by its glyph
+//! name, which the page's walk runs (pdf/walk.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_object = @import("../pdf/object.zig");
 const text_font = @import("../pdf/text_font.zig");
+const walk = @import("../pdf/walk.zig");
 const truetype = @import("../gfx/truetype.zig");
 const cff = @import("../gfx/cff.zig");
 const cff_strings = @import("../gfx/cff_strings.zig");
@@ -18,6 +21,7 @@ const Vertex = @import("../gfx/outline.zig").Vertex;
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
+const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// The most a font program may hold once unpacked.
 const program_size_max = 16 << 20;
@@ -30,7 +34,29 @@ pub const Outlines = union(enum) {
     /// The stand-in face chosen for a font with no program noface draws: its glyphs
     /// found by the characters the codes stand for. noface's own, never copied.
     stand_in: truetype.Info,
+    /// A Type 3 font's glyph descriptions, run by the walk rather than traced.
+    procs: Procs,
     none,
+};
+
+/// A Type 3 font's glyphs (9.6.5): its `/CharProcs`, each glyph a content stream, a code's
+/// glyph the place of its entry there, one past it so that none is 0 (`Program.by_code`);
+/// its glyph space; and its own resources, null for none. All the document's own,
+/// read into its memory, so kept fonts keep them as they are.
+pub const Procs = struct {
+    char_procs: Dict,
+    matrix: Matrix,
+    resources: ?Dict,
+
+    /// Glyph `glyph`'s description, for the walk to run; null for an entry that names
+    /// no stream.
+    pub fn description(procs: *const Procs, glyph: u32) ?walk.GlyphDescription {
+        assert(glyph > 0); // `.notdef`, 0, has none
+        assert(glyph <= procs.char_procs.entries.len);
+        const given = procs.char_procs.entries[glyph - 1].value;
+        if (given != .ref) return null; // A stream is given by reference alone
+        return .{ .ref = given.ref, .matrix = procs.matrix, .resources = procs.resources };
+    }
 };
 
 pub const Program = struct {
@@ -60,7 +86,9 @@ pub const Program = struct {
         const descriptor = try doc.dict_of(holder.get("FontDescriptor"));
         const composite = read_font.kind == .composite;
         var font_program: Program = .{ .outlines = .none, .em = 1000, .composite = composite };
-        if (descriptor) |font_descriptor| {
+        if (try procs_of(doc, dict)) |procs| {
+            font_program.outlines = .{ .procs = procs };
+        } else if (descriptor) |font_descriptor| {
             font_program.outlines = try embedded(doc, work, font_descriptor);
         }
         if (font_program.outlines == .none) {
@@ -71,7 +99,7 @@ pub const Program = struct {
         font_program.em = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| @floatFromInt(truetype.units_per_em(info)),
             .cff => |*font| cff.units_per_em(font),
-            .none => 1000,
+            .procs, .none => 1000,
         };
         const symbolic = if (descriptor) |font_descriptor|
             flags(doc, font_descriptor) & flag_symbolic != 0
@@ -105,7 +133,7 @@ pub const Program = struct {
             .cff => |font| kept.outlines = .{
                 .cff = cff.moved_to(font, font.cff.data, try alloc.dupe(u8, font.cff.data)),
             },
-            .stand_in, .none => {},
+            .stand_in, .procs, .none => {},
         }
         assert(std.meta.activeTag(kept.outlines) == std.meta.activeTag(font_program.outlines));
         assert(kept.em == font_program.em);
@@ -149,6 +177,7 @@ pub const Program = struct {
                 vertices_max,
             ),
             .cff => |*font| cff_shape(font, alloc, glyph_index, vertices_max),
+            .procs => unreachable, // Run by the walk, never traced (text_draw.zig `draw`)
             .none => unreachable, // Of no glyphs, as just checked
         };
     }
@@ -158,6 +187,8 @@ pub const Program = struct {
         const count = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| info.glyph_count,
             .cff => |*font| cff.glyphs_of(font).count,
+            // One past each entry, as `by_code` gives them: as many as a code may name
+            .procs => |*procs| @min(procs.char_procs.entries.len + 1, cff.glyphs_max),
             .none => 0,
         };
         assert(count <= cff.glyphs_max); // Counted in 16 bits by every kind
@@ -170,6 +201,7 @@ pub const Program = struct {
     /// character the code's glyph name stands for, else by its `ToUnicode` character:
     /// the encoding names the glyph the font draws, where `ToUnicode` only says what it
     /// means as text, which may be another letter altogether.
+    /// A Type 3 font's by the name its encoding gives the code (9.6.5).
     fn simple_map(
         font_program: *Program,
         alloc: std.mem.Allocator,
@@ -197,6 +229,11 @@ pub const Program = struct {
                     wanted.char
                 else if (wanted.text != 0) wanted.text else guess;
                 slot.* = if (char == 0) 0 else truetype.glyph_index(face, char);
+            },
+            .procs => |*procs| {
+                for (&font_program.by_code, encoding.differences) |*slot, name| {
+                    slot.* = if (name) |named| procs_glyph(procs, named) else 0;
+                }
             },
             .none => {},
         }
@@ -226,6 +263,33 @@ fn stand_in_cid_char(
     }
     if (glyph_number >= mac_glyph_names.names.len) return 0;
     return text_font.from_glyph_name(mac_glyph_names.names[glyph_number]);
+}
+
+/// Type 3 font `dict`'s glyphs, null for a font of any other kind: its `/CharProcs`,
+/// which it must have to be drawn (9.6.5, table 112), its matrix and its resources.
+// Assertions: it reads the file's own dictionary, whatever it holds.
+fn procs_of(doc: *Document, dict: Dict) error{OutOfMemory}!?Procs {
+    const matrix = try text_font.type3_matrix(doc, dict) orelse return null;
+    const char_procs = try doc.dict_of(dict.get("CharProcs")) orelse return null;
+    return .{
+        .char_procs = char_procs,
+        .matrix = matrix,
+        .resources = try doc.dict_of(dict.get("Resources")),
+    };
+}
+
+/// The glyph `name` names in `procs`: one past the place of its entry in
+/// `/CharProcs`, 0 (`.notdef`, drawn as nothing) for none.
+fn procs_glyph(procs: *const Procs, name: []const u8) u32 {
+    const entries = procs.char_procs.entries;
+    // As many as a glyph, past them, may number: 16 bits, as the font's count is
+    const count = @min(entries.len, cff.glyphs_max - 1);
+    assert(count < cff.glyphs_max);
+    assert(count <= entries.len);
+    for (entries[0..count], 1..) |entry, glyph| {
+        if (std.mem.eql(u8, entry.key, name)) return @intCast(glyph);
+    }
+    return 0;
 }
 
 /// Whether composite font `descendant`'s CIDs are glyph numbers of a TrueType program
@@ -525,7 +589,7 @@ fn cid_map(
             }
             return map;
         },
-        .none => return null,
+        .procs, .none => return null,
     }
 }
 

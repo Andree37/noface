@@ -11,7 +11,9 @@
 //! A walk keeps a `Graphics(Font, Paint)`: `Font` how its sink sets text, its text's font
 //! as its `text`, and `Paint` the sink's own part of the state. Its sink has:
 //!   `font(sink, named) !?*Font`: the font the resources name, `named` as they give it;
-//!   `glyph(sink, gs, placed) !void`: a glyph placed, its characters already collected;
+//!   `glyph(sink, gs, placed) !?GlyphDescription`: a glyph placed, its characters
+//!     already collected: drawn by the sink, or a Type 3 glyph's description handed back,
+//!     which the walk runs as it runs a form (9.6.5), before the next glyph is placed;
 //!   `command(sink, gs, resources, command) !void`: what the content asks drawn, each
 //!     operator's operands read into a `Command` of its own.
 const std = @import("std");
@@ -29,7 +31,8 @@ const Object = object.Object;
 const Dict = object.Dict;
 const Matrix = matrix.Matrix;
 
-/// Forms drawn inside forms this deep at most: deeper ones are passed over.
+/// Forms and Type 3 glyphs drawn inside each other this deep at most: deeper ones are
+/// passed over.
 const forms_depth_max = 8;
 /// Graphics states saved (`q`) at once, at most; past it a `q` saves nothing.
 const saved_max = 64;
@@ -40,8 +43,14 @@ pub const content_size_max = 32 << 20;
 /// symbol drawn a thousand times is a few hundred kilobytes). Past it a form isn't
 /// drawn, so a few small forms each drawing the next many times can't make a page's
 /// work their product, a page read in seconds on the device; every operator the walk
-/// reads is one of these bytes or the page's own.
+/// reads is one of these bytes, a glyph description's or the page's own.
 const forms_walked_max = content_size_max / 8;
+/// The most bytes of Type 3 glyph descriptions a page's walk reads, each counted each
+/// time it's run: half of what one content stream holds, a dense page's ten thousand
+/// glyphs of a kilobyte and a half each (a page set in a font of outlines runs about
+/// 6000 of 1.2 KB), so a page of text in a Type 3 font is drawn whole. Past it a glyph
+/// isn't drawn. Apart from the forms', so neither leaves the other none.
+const glyphs_walked_max = content_size_max / 2;
 /// A character's box reaches this share of its font's height below the baseline, the
 /// rest above it: a descender's room.
 const below_share = 0.2;
@@ -266,6 +275,18 @@ pub fn page_contents(
     return streams[0..count];
 }
 
+/// A Type 3 glyph's description (9.6.5), as a sink hands it back to be run: its content
+/// stream, by reference, the matrix from its glyph space to text space, and the font's
+/// own resources, null for none, when it takes those of the content showing it.
+pub const GlyphDescription = struct {
+    ref: object.Ref,
+    matrix: Matrix,
+    resources: ?Dict,
+};
+
+/// What a frame reads: the page's content, a form's, or a Type 3 glyph's description.
+const Source = enum { page, form, glyph };
+
 /// A content stream being read: its operators, resources and the states `q` saved.
 fn Frame(comptime State: type) type {
     // The state a walk keeps, its sink's in it
@@ -277,23 +298,34 @@ fn Frame(comptime State: type) type {
     return struct {
         reader: content.Reader,
         resources: Dict,
-        /// The form object it reads, by number; null for the page's own content.
-        form: ?u32,
+        source: Source,
+        /// The stream it reads, a form's or a glyph's, by object number; null for the
+        /// page's own content.
+        stream: ?u32,
+        /// It reads a glyph's description, or is drawn inside one: the text it places is
+        /// the glyph's drawing, none of it the page's characters.
+        in_glyph: bool,
+        /// It reads an uncoloured glyph's description (`d1`), or is drawn inside one:
+        /// a shape painted in the colour the glyph is shown in, its own colour
+        /// operators ignored (9.6.5).
+        uncolored: bool,
         gs: State,
         saved: [saved_max]State = undefined,
         depth: u32 = 0,
         machine: text_state.Machine = .{},
+        /// The text-showing operator whose glyphs are being placed, one a turn.
+        show: ?text_state.Show = null,
     };
 }
 
-/// A form's content unpacked, and its dictionary.
-const Form = struct { bytes: []const u8, dict: Dict };
+/// A form's or a glyph's content unpacked, and its stream's dictionary.
+const Content = struct { bytes: []const u8, dict: Dict };
 
-/// What an XObject a page draws is, read once a page however often it's drawn: a
-/// form, a picture, or anything else, passed over.
-const XObject = union(enum) { form: Form, image: xref.Stream, other };
+/// What a stream a page draws is, read once a page however often it's drawn: content
+/// (a form's or a Type 3 glyph's), a picture, or anything else, passed over.
+const XObject = union(enum) { content: Content, image: xref.Stream, other };
 
-/// The XObjects a page's walk has read, by object number.
+/// The streams a page's walk has read to draw, by object number.
 const XObjects = std.AutoHashMapUnmanaged(u32, XObject);
 
 /// Walks the content `streams`, one after another as one (`page_contents`), with
@@ -313,11 +345,21 @@ pub fn walk(
     const WalkFrame = Frame(@TypeOf(gs));
     var frames: [forms_depth_max]WalkFrame = undefined;
     const reader: content.Reader = .init_streams(streams);
-    frames[0] = .{ .reader = reader, .resources = resources, .form = null, .gs = gs };
+    frames[0] = .{
+        .reader = reader,
+        .resources = resources,
+        .source = .page,
+        .stream = null,
+        .in_glyph = false,
+        .uncolored = false,
+        .gs = gs,
+    };
     if (collector) |counting| counting.bytes_walked += reader.lexer.bytes_left();
     var depth: u32 = 1;
     var xobjects: XObjects = .empty;
-    var operands: content.Operands = .{ .work = work };
+    // Each depth's own: a frame's operands, a string being shown, are still read while
+    // the glyph descriptions it shows are run in the frames above it
+    var operands: [forms_depth_max]content.Operands = @splat(.{ .work = work });
     assert(gs.text.mode <= text_state.mode_invisible_clip);
     const Reading = Walk(@TypeOf(sink));
     var reading: Reading = .{
@@ -327,40 +369,56 @@ pub fn walk(
         .collector = collector,
         .xobjects = &xobjects,
     };
-    // Each turn reads an operator, a byte of the page's or a form's at least, or leaves
-    // a form, entered by one of them
-    const turns_max = 2 * (reader.lexer.bytes_left() + forms_walked_max + 1);
+    // Each turn reads an operator, a byte of the content's or a form's or a glyph's at
+    // least, or places a glyph, a byte of a string at least, or leaves a frame, entered
+    // by one of them
+    const turns_max = 2 * (reader.lexer.bytes_left() + forms_walked_max + glyphs_walked_max + 1);
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
         if (depth == 0) break;
         const frame = &frames[depth - 1];
-        const op = try frame.reader.next(&operands) orelse {
-            if (frame.form != null) try form_ended(WalkFrame, sink, frame);
-            depth -= 1;
-            continue;
+        const entered = if (frame.show != null)
+            try shown_next(WalkFrame, &reading, frames[0..depth])
+        else entered: {
+            const op = try frame.reader.next(&operands[depth - 1]) orelse {
+                if (frame.source != .page) try frame_ended(WalkFrame, sink, frame);
+                depth -= 1;
+                continue;
+            };
+            break :entered try operate(WalkFrame, &reading, frames[0..depth], op);
         };
         assert(depth <= forms_depth_max);
-        if (try operate(WalkFrame, &reading, frames[0..depth], op)) |next| {
-            const form = &frames[depth];
-            try form_frame(WalkFrame, doc, &frames[depth - 1], form, next);
+        if (entered) |next| {
+            const into = &frames[depth];
+            frame_entered(WalkFrame, frame, into, next);
             depth += 1;
-            try sink.command(&form.gs, form.resources, .save); // As a form is drawn
+            try sink.command(&into.gs, into.resources, .save); // As a form is drawn
         }
-    } else unreachable; // Each operator a byte, of the page's or of those drawn from forms
+    } else unreachable; // Each operator or glyph a byte, of the content or one it draws
     assert(reading.forms_left <= forms_walked_max);
+    assert(reading.glyphs_left <= glyphs_walked_max);
 }
 
-/// The form frame `frame` read to its end: the state its `Do` saved put back, and each its
-/// content saved and didn't put back.
-fn form_ended(comptime WalkFrame: type, sink: anytype, frame: *WalkFrame) document.Error!void {
-    assert(frame.form != null);
+/// The form or glyph frame `frame` read to its end: the state saved as it was entered
+/// put back, and each its content saved and didn't put back.
+fn frame_ended(comptime WalkFrame: type, sink: anytype, frame: *WalkFrame) document.Error!void {
+    assert(frame.source != .page);
+    assert(frame.stream != null);
     const unrestored = @min(frame.depth, saved_max);
     for (0..unrestored + 1) |_| try sink.command(&frame.gs, frame.resources, .restore);
 }
 
-/// The form a `Do` names, read next: by its object's number, which no frame under it
-/// may be reading. Small, so each operator hands back no frame of its own.
-const Next = struct { num: u32, form: Form };
+/// The content read next, a form's or a Type 3 glyph's: by its object's number, which
+/// no frame under it may be reading, with the space it's drawn in and its resources.
+const Next = struct {
+    num: u32,
+    source: Source,
+    content: Content,
+    /// Its space to the user space of the frame that draws it: a form's matrix, or a
+    /// glyph's matrix on to where it's placed.
+    transform: Matrix,
+    resources: Dict,
+};
 
 /// What a walk reads its operators with, beside the frames it reads them from.
 fn Walk(comptime SinkPointer: type) type {
@@ -375,6 +433,8 @@ fn Walk(comptime SinkPointer: type) type {
         xobjects: *XObjects,
         /// The bytes of forms the walk may still read (`forms_walked_max`).
         forms_left: u64 = forms_walked_max,
+        /// The bytes of glyph descriptions it may still read (`glyphs_walked_max`).
+        glyphs_left: u64 = glyphs_walked_max,
     };
 }
 
@@ -394,11 +454,12 @@ const Group = union(enum) {
     color_space: enum { cs, CS },
     inline_image: enum { BI },
     text_end: enum { ET },
-    // Marked content, compatibility sections, rendering intents, flatness and Type 3
-    // glyph widths say nothing of where things are drawn; shadings aren't drawn yet;
-    // `ID` and `EI` come inside `BI`'s operator; and a word no PDF names is a later
-    // PDF's: all passed over
-    passed: enum { BMC, BDC, EMC, MP, DP, BX, EX, ri, i, d0, d1, sh, ID, EI, unknown },
+    /// A Type 3 glyph's width and whether it's coloured (9.6.5).
+    glyph_width: enum { d0, d1 },
+    // Marked content, compatibility sections, rendering intents and flatness say nothing
+    // of where things are drawn; shadings aren't drawn yet; `ID` and `EI` come inside
+    // `BI`'s operator; and a word no PDF names is a later PDF's: all passed over
+    passed: enum { BMC, BDC, EMC, MP, DP, BX, EX, ri, i, sh, ID, EI, unknown },
 };
 
 /// The path operators (8.5.2).
@@ -411,8 +472,8 @@ const Line = enum { w, J, j, M, d, gs };
 const Colors = enum { g, G, rg, RG, k, K, sc, SC, scn, SCN };
 
 /// One operator of the top frame of `frames`, read by `reading` (a `*Walk`): the state
-/// this reads, the glyphs a text-showing one places, the sink's command for what's
-/// drawn; the frame of the form a `Do` names, to be read next.
+/// this reads, the text-showing one begun, its glyphs placed in the turns after, the
+/// sink's command for what's drawn; the frame of the form a `Do` names, to be read next.
 fn operate(
     comptime WalkFrame: type,
     reading: anytype,
@@ -437,7 +498,9 @@ fn operate(
         },
         .font => if (operands.len == 2) try set_font(WalkFrame, reading, frame, operands),
         .text_setting => |setting| frame.machine.apply(&frame.gs.text, setting, operands),
-        .text_showing => |showing| try show_text(WalkFrame, reading, frame, showing, operands),
+        .text_showing => |showing| {
+            frame.show = frame.machine.show_begin(&frame.gs.text, showing, operands);
+        },
         .xobject => return xobject(WalkFrame, reading, frames, operands),
         .path => |path| if (path_command(path, operands)) |command| {
             try sink.command(&frame.gs, frame.resources, command);
@@ -449,10 +512,11 @@ fn operate(
         .line => |line| if (line_command(line, operands)) |command| {
             try sink.command(&frame.gs, frame.resources, command);
         },
-        .color => |color| {
+        // An uncoloured glyph's colour is the one it's shown in: its own ignored (9.6.5)
+        .color => |color| if (!frame.uncolored) {
             try sink.command(&frame.gs, frame.resources, color_command(color, operands));
         },
-        .color_space => |space| if (operands.len == 1) {
+        .color_space => |space| if (operands.len == 1 and !frame.uncolored) {
             const target: Target = switch (space) {
                 .cs => .fill,
                 .CS => .stroke,
@@ -464,28 +528,47 @@ fn operate(
             try sink.command(&frame.gs, frame.resources, .{ .inline_image = image });
         },
         .text_end => try sink.command(&frame.gs, frame.resources, .text_end),
+        // `d1` begins an uncoloured glyph's description; anywhere else it says nothing
+        .glyph_width => |width| if (width == .d1 and frame.source == .glyph) {
+            frame.uncolored = true;
+        },
         .passed => {},
     }
     return null;
 }
 
-/// A text-showing operator, applied by the text object, each glyph it shows handed on.
-fn show_text(
+/// The next glyph the top frame of `frames` shows, placed by its text object: its
+/// characters collected, but for a glyph drawn inside a glyph, whose text is that
+/// glyph's drawing, and handed to the sink; the frame of the Type 3 glyph description
+/// the sink hands back, to be run next. The showing ends once it has placed them all.
+fn shown_next(
     comptime WalkFrame: type,
     reading: anytype,
-    frame: *WalkFrame,
-    operator: text_state.Showing,
-    operands: []const Object,
-) document.Error!void {
-    assert(operands.len <= content.operands_max);
-    const GlyphPlacer = Placer(@TypeOf(reading.sink), @TypeOf(frame.gs));
-    var placer: GlyphPlacer = .{
-        .sink = reading.sink,
-        .gs = &frame.gs,
-        .collector = reading.collector,
-    };
-    try frame.machine.show_op(&frame.gs.text, operator, operands, &placer);
+    frames: []WalkFrame,
+) document.Error!?Next {
+    const frame = &frames[frames.len - 1];
+    assert(frame.show != null);
     assert(frame.gs.text.mode <= text_state.mode_invisible_clip);
+    const placed = frame.machine.show_next(frame.gs.text, &frame.show.?) orelse {
+        frame.show = null;
+        return null;
+    };
+    if (!frame.in_glyph) {
+        if (reading.collector) |collector| try collector.add(placed, frame.gs.page_ctm);
+    }
+    const description = try reading.sink.glyph(&frame.gs, placed) orelse return null;
+    const ref = description.ref;
+    const read = try stream_read(reading, ref, .content, reading.glyphs_left) orelse return null;
+    if (read != .content) return null; // A picture's stream, as a form names it
+    const left = &reading.glyphs_left;
+    if (!enterable(WalkFrame, frames, ref.num, read.content, left)) return null;
+    return .{
+        .num = ref.num,
+        .source = .glyph,
+        .content = read.content,
+        .transform = description.matrix.then(placed.at),
+        .resources = description.resources orelse frame.resources,
+    };
 }
 
 /// `Tf`: the font its name gives and its size, the sink's font and its text's together.
@@ -504,9 +587,7 @@ fn set_font(
 }
 
 /// `Do` with its `operands`: a picture handed to the sink, or the frame of the form it
-/// names, read once a page; null for anything else, for a form already being read in
-/// `frames`, which would draw itself without end, one too deep, or one longer than the
-/// bytes of forms the page may still read (`forms_walked_max`).
+/// names, read once a page; null for anything else, or a form `enterable` refuses.
 fn xobject(
     comptime WalkFrame: type,
     reading: anytype,
@@ -517,29 +598,68 @@ fn xobject(
     assert(reading.forms_left <= forms_walked_max);
     const frame = &frames[frames.len - 1];
     const ref = try xobject_named(reading.doc, frame.resources, operands) orelse return null;
-    const found = try reading.xobjects.getOrPut(reading.work, ref.num);
-    if (!found.found_existing) {
-        // Nothing until it's read, so memory running out leaves none half read
-        found.value_ptr.* = .other;
-        found.value_ptr.* = try xobject_read(reading.doc, reading.work, ref, reading.forms_left);
-    }
-    switch (found.value_ptr.*) {
+    const read = try stream_read(reading, ref, .xobject, reading.forms_left) orelse return null;
+    switch (read) {
         .image => |image| {
             try reading.sink.command(&frame.gs, frame.resources, .{ .image = image });
         },
-        .form => |form| {
-            if (frames.len == forms_depth_max) return null; // Too deep: passed over
-            for (frames) |under| {
-                if (under.form == ref.num) return null; // Inside itself
-            }
-            if (form.bytes.len > reading.forms_left) return null;
-            reading.forms_left -= form.bytes.len;
+        .content => |form| {
+            if (!enterable(WalkFrame, frames, ref.num, form, &reading.forms_left)) return null;
             if (reading.collector) |counting| counting.bytes_walked += form.bytes.len;
-            return .{ .num = ref.num, .form = form };
+            return try form_next(reading.doc, frame.resources, ref.num, form);
         },
         .other => {},
     }
     return null;
+}
+
+/// How a stream is read the first time it's drawn: as an XObject `Do` names, by its
+/// subtype, or as a Type 3 glyph's description, content whatever it says.
+const ReadAs = enum { xobject, content };
+
+/// Stream `ref`, as `reading` (a `*Walk`) has it, read once a page as `as` reads it,
+/// content unpacked to `left` bytes at most, what the walk may still read of its kind.
+fn stream_read(
+    reading: anytype,
+    ref: object.Ref,
+    as: ReadAs,
+    left: u64,
+) error{OutOfMemory}!?XObject {
+    assert(left <= @max(forms_walked_max, glyphs_walked_max));
+    const found = try reading.xobjects.getOrPut(reading.work, ref.num);
+    if (!found.found_existing) {
+        // Nothing until it's read, so memory running out leaves none half read
+        found.value_ptr.* = .other;
+        const doc = reading.doc;
+        found.value_ptr.* = switch (as) {
+            .xobject => try xobject_read(doc, reading.work, ref, left),
+            .content => try content_read(doc, reading.work, ref, left),
+        };
+    }
+    assert(reading.xobjects.contains(ref.num));
+    return found.value_ptr.*;
+}
+
+/// Whether content `num` may be drawn from the top frame of `frames`, its bytes then
+/// charged to `left`, what the page's walk may still read of its kind: not one too
+/// deep, one already being read in `frames`, which would draw itself without end, or
+/// one longer than the bytes left (`forms_walked_max`, `glyphs_walked_max`).
+fn enterable(
+    comptime WalkFrame: type,
+    frames: []const WalkFrame,
+    num: u32,
+    read: Content,
+    left: *u64,
+) bool {
+    assert(frames.len > 0);
+    assert(left.* <= @max(forms_walked_max, glyphs_walked_max));
+    if (frames.len == forms_depth_max) return false; // Too deep: passed over
+    for (frames) |under| {
+        if (under.stream == num) return false; // Inside itself
+    }
+    if (read.bytes.len > left.*) return false;
+    left.* -= read.bytes.len;
+    return true;
 }
 
 /// `q`: the graphics state saved, past the most saved counted all the same, so each
@@ -579,57 +699,94 @@ fn xobject_named(
 }
 
 /// XObject `ref` read into `work` once a page: a picture's stream, kept to be decoded
-/// as it's drawn, a form's content unpacked, or another kind, or a form whose content
-/// can't be read. A form is unpacked to `forms_left` bytes at most, what the page's
-/// walk may still read of forms (`forms_walked_max`): one longer couldn't be drawn, so
-/// its unpacking would only take the page's memory.
+/// as it's drawn, a form's content (`content_read`), or another kind.
+// Assertions: it reads the file's own dictionary; `content_read` checks what it unpacks.
 fn xobject_read(
     doc: *Document,
     work: std.mem.Allocator,
     ref: object.Ref,
-    forms_left: u64,
+    left: u64,
 ) error{OutOfMemory}!XObject {
-    assert(forms_left <= forms_walked_max);
     const stream = try doc.stream(work, ref) orelse return .other;
     const subtype_given = stream.dict.get("Subtype") orelse return .other;
     const subtype = subtype_given.as_name() orelse return .other;
     if (std.mem.eql(u8, subtype, "Image")) return .{ .image = stream };
     if (!std.mem.eql(u8, subtype, "Form")) return .other;
-    if (forms_left == 0) return .other; // No form can be drawn any more
-    const size_max: u32 = @intCast(@min(content_size_max, forms_left));
+    return content_read(doc, work, ref, left);
+}
+
+/// Content stream `ref`, a form's or a Type 3 glyph's, unpacked into `work` once a page;
+/// another kind for one that can't be read. Unpacked to `left` bytes at most, what the
+/// page's walk may still read of its kind: one longer couldn't be drawn, so its
+/// unpacking would only take the page's memory.
+fn content_read(
+    doc: *Document,
+    work: std.mem.Allocator,
+    ref: object.Ref,
+    left: u64,
+) error{OutOfMemory}!XObject {
+    assert(left <= @max(forms_walked_max, glyphs_walked_max));
+    if (left == 0) return .other; // No content can be drawn any more
+    const stream = try doc.stream(work, ref) orelse return .other;
+    const size_max: u32 = @intCast(@min(content_size_max, left));
     const unpacked = doc.decoded(work, stream, size_max) catch |err| {
         try document.pass_over(err); // Damaged, or longer than can be drawn
         return .other;
     };
     if (unpacked.undecoded != null) return .other; // A picture codec's bytes are no content
     assert(unpacked.bytes.len <= @max(size_max, stream.data.len)); // Unfiltered, the file's own
-    return .{ .form = .{ .bytes = unpacked.bytes, .dict = stream.dict } };
+    return .{ .content = .{ .bytes = unpacked.bytes, .dict = stream.dict } };
 }
 
-/// Form `next` as a frame, made in `into`, drawn from the state of `frame`, which draws it:
-/// with its own resources, else `frame`'s, and its matrix on the transformations.
-fn form_frame(
-    comptime WalkFrame: type,
+/// Form `num`, its content `form`, read next from a frame of `resources`: through its
+/// matrix, with its own resources, else those.
+fn form_next(
     doc: *Document,
-    frame: *const WalkFrame,
-    into: *WalkFrame,
-    next: Next,
-) error{OutOfMemory}!void {
-    const form = next.form;
-    assert(frame.form != next.num); // Never inside itself, as `xobject` checks
-    assert(frame != into);
-    var gs = frame.gs;
+    resources: Dict,
+    num: u32,
+    form: Content,
+) error{OutOfMemory}!Next {
+    assert(form.bytes.len <= content_size_max);
+    var transform: Matrix = .{};
     if (form.dict.get("Matrix")) |given| {
         const value = try doc.deref(given);
         const read: ?Matrix = if (value == .array) Matrix.of(value.array) else null;
-        if (read) |form_matrix| {
-            gs.ctm = form_matrix.then(gs.ctm);
-            gs.page_ctm = form_matrix.then(gs.page_ctm);
-        }
+        if (read) |form_matrix| transform = form_matrix;
     }
-    const resources = try doc.dict_of(form.dict.get("Resources")) orelse frame.resources;
-    assert(form.bytes.len <= content_size_max);
-    into.* = .{ .reader = .init(form.bytes), .resources = resources, .form = next.num, .gs = gs };
+    const next: Next = .{
+        .num = num,
+        .source = .form,
+        .content = form,
+        .transform = transform,
+        .resources = try doc.dict_of(form.dict.get("Resources")) orelse resources,
+    };
+    assert(next.content.bytes.len == form.bytes.len);
+    return next;
+}
+
+/// Content `next` as a frame, made in `into`, drawn from the state of `frame`, which
+/// draws it: through its transform, inside a glyph when `frame` is or it is one.
+fn frame_entered(
+    comptime WalkFrame: type,
+    frame: *const WalkFrame,
+    into: *WalkFrame,
+    next: Next,
+) void {
+    assert(frame.stream != next.num); // Never inside itself, as `enterable` checks
+    assert(frame != into);
+    assert(next.source != .page);
+    var gs = frame.gs;
+    gs.ctm = next.transform.then(gs.ctm);
+    gs.page_ctm = next.transform.then(gs.page_ctm);
+    into.* = .{
+        .reader = .init(next.content.bytes),
+        .resources = next.resources,
+        .source = next.source,
+        .stream = next.num,
+        .in_glyph = frame.in_glyph or next.source == .glyph,
+        .uncolored = frame.uncolored,
+        .gs = gs,
+    };
 }
 
 /// The path operators (8.5.2), their `operands` read: null for one with the wrong count.
@@ -766,23 +923,6 @@ fn font_named(doc: *Document, resources: Dict, name: Object) error{OutOfMemory}!
     return fonts.get(key);
 }
 
-/// Hands each glyph the text state places to the sink, its characters collected first.
-fn Placer(comptime SinkPointer: type, comptime State: type) type {
-    // The sink handed by pointer, as what it's handed changes it: fonts read, pages drawn
-    comptime assert(@typeInfo(SinkPointer).pointer.size == .one);
-    comptime assert(!@typeInfo(SinkPointer).pointer.attrs.@"const");
-    return struct {
-        sink: SinkPointer,
-        gs: *const State,
-        collector: ?*Collector,
-
-        pub fn glyph(placer: *@This(), placed: text_state.Placed) document.Error!void {
-            if (placer.collector) |collector| try collector.add(placed, placer.gs.page_ctm);
-            try placer.sink.glyph(placer.gs, placed);
-        }
-    };
-}
-
 /// The glyph's characters, its box from its origin to its advance, from a little below
 /// the baseline to the font's height above it.
 fn place(
@@ -824,6 +964,8 @@ const Recorder = struct {
     commands: std.ArrayList(u8) = .empty,
     glyphs: std.ArrayList(Seen) = .empty,
     images: u32 = 0,
+    /// The description handed back for every glyph, as a Type 3 font's.
+    description: ?GlyphDescription = null,
 
     const Seen = struct { code_point: u21, width: f32, x: f32 };
     const Font = struct { text: text_font.Font };
@@ -841,11 +983,12 @@ const Recorder = struct {
         recorder: *Recorder,
         gs: *const State,
         placed: text_state.Placed,
-    ) document.Error!void {
+    ) document.Error!?GlyphDescription {
         const code_point = placed.glyph.chars.slice()[0];
         const x = gs.page_ctm.apply(placed.at.e, placed.at.f)[0];
         const seen: Seen = .{ .code_point = code_point, .width = gs.paint.width, .x = x };
         try recorder.glyphs.append(recorder.work, seen);
+        return recorder.description;
     }
 
     pub fn command(recorder: *Recorder, gs: *State, _: Dict, given: Command) document.Error!void {
@@ -980,6 +1123,43 @@ test "a sink is handed what the walk doesn't read, its own state saved and resto
     for (want, collector.list.items) |wanted, got| {
         try std.testing.expectEqual(wanted.code_point, got.code_point);
     }
+}
+
+test "a Type 3 glyph's description runs as it's shown, never inside itself, uncoloured" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Each glyph's description: uncoloured (`d1`), so its colour is the text's, and
+    // showing a glyph itself, whose description is its own, not run again inside it
+    const description = "0 0 0 0 1 1 d1 1 0 0 rg 0 0 m BT /F1 1 Tf (c) Tj ET";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
+            "/Resources << /Font << /F1 5 0 R >> >> >>",
+        try stream_of(alloc, "", "BT /F1 10 Tf (ab) Tj ET 0 g"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        try stream_of(alloc, "", description),
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    var recorder: Recorder = .{ .doc = &doc, .work = alloc };
+    recorder.description = .{ .ref = .{ .num = 6, .gen = 0 }, .matrix = .{}, .resources = null };
+    var collector: Collector = .{ .alloc = alloc };
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, alloc, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    // Each glyph's drawing saved and put back, its colour passed over, the page's not
+    try std.testing.expectEqualStrings("save move_to text_end restore " ++
+        "save move_to text_end restore text_end color ", recorder.commands.items);
+    // The glyphs inside each shown too, at the place its glyph space puts them
+    const seen = recorder.glyphs.items;
+    try std.testing.expectEqual(4, seen.len);
+    for (seen, "acbc") |glyph, char| try std.testing.expectEqual(@as(u21, char), glyph.code_point);
+    try std.testing.expectEqual(seen[0].x, seen[1].x);
+    // The page's characters its own glyphs', none of those its glyphs draw
+    try std.testing.expectEqual(2, collector.list.items.len);
+    try std.testing.expectEqual(@as(u21, 'b'), collector.list.items[1].code_point);
 }
 
 test "each painting operator closes, fills and strokes as the spec says" {

@@ -90,8 +90,15 @@ const Reading = struct {
         return made;
     }
 
-    /// The walk has collected the glyph's characters, all that's read of it.
-    pub fn glyph(_: *Reading, _: *const State, _: text_state.Placed) document.Error!void {}
+    /// The walk has collected the glyph's characters, all that's read of it: a Type 3
+    /// glyph's description draws, so isn't run.
+    pub fn glyph(
+        _: *Reading,
+        _: *const State,
+        _: text_state.Placed,
+    ) document.Error!?walk.GlyphDescription {
+        return null;
+    }
 
     /// Paths, colours and pictures are the renderer's: passed over.
     pub fn command(_: *Reading, _: *State, _: Dict, _: walk.Command) document.Error!void {}

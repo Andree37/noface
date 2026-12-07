@@ -124,8 +124,8 @@ pub fn decode(
     assert(size_max > 0);
     assert(filter.codec() == null); // Taken as they are, never here
     const out = switch (filter) {
-        .flate => try predicted(alloc, try inflate(alloc, data, size_max, window), params),
-        .lzw => try predicted(alloc, try lzw(alloc, data, params, size_max), params),
+        .flate => try predicted(try inflate(alloc, data, size_max, window), params),
+        .lzw => try predicted(try lzw(alloc, data, params, size_max), params),
         .ascii_hex => try ascii_hex(alloc, data, size_max),
         .ascii85 => try ascii85(alloc, data, size_max),
         .run_length => try run_length(alloc, data, size_max),
@@ -136,7 +136,9 @@ pub fn decode(
 }
 
 /// The Flate stream's bytes, zlib-wrapped as PDFs keep them: what came out before any
-/// damage, as a damaged stream is common and its start still worth showing.
+/// damage, as a damaged stream is common and its start still worth showing. Grown
+/// where it is (`grown`), as nothing else is made meanwhile, and kept at its length
+/// (`kept`).
 fn inflate(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -148,22 +150,54 @@ fn inflate(
     var in: std.Io.Reader = .fixed(data);
     var d: flate.Decompress = .init(&in, .zlib, window);
     var out: std.ArrayList(u8) = .empty;
-    // Read to its end, however its blocks come: one byte past the most is too much
-    assert(size_max < std.math.maxInt(u32));
-    d.reader.appendRemaining(alloc, &out, .limited(size_max + 1)) catch |err| {
-        switch (err) {
-            error.ReadFailed => {}, // Damaged past here: what came out stands
-            error.StreamTooLong => return error.TooLarge,
-            error.OutOfMemory => return error.OutOfMemory,
-        }
-    };
+    errdefer out.deinit(alloc);
+    // Each turn takes what inflating made, a byte at least, to one past the most
+    const turns_max = @as(u64, size_max) + 2;
+    var turn: u64 = 0;
+    while (turn < turns_max) : (turn += 1) {
+        const made = d.reader.peekGreedy(1) catch |err| switch (err) {
+            error.EndOfStream => break,
+            error.ReadFailed => break, // Damaged past here: what came out stands
+        };
+        assert(made.len > 0);
+        assert(out.items.len <= size_max);
+        if (made.len > size_max - out.items.len) return error.TooLarge;
+        try grown(alloc, &out, @intCast(made.len), size_max);
+        out.appendSliceAssumeCapacity(made);
+        d.reader.toss(made.len);
+    } else unreachable; // Past the most, it returned
     assert(out.items.len <= size_max);
-    return out.items;
+    return kept(alloc, &out);
+}
+
+/// Room in `out` for `more` bytes after its own, `size_max` at most: twice what it
+/// holds, so it's grown a few times, or what's needed when memory can't give that, so
+/// a stream that fits a page's memory is unpacked though its doubling wouldn't fit.
+fn grown(alloc: std.mem.Allocator, out: *std.ArrayList(u8), more: u32, size_max: u32) Error!void {
+    const needed = out.items.len + more;
+    assert(needed <= size_max);
+    if (needed <= out.capacity) return;
+    const doubled = @min(@max(needed, 2 * out.capacity), size_max);
+    out.ensureTotalCapacityPrecise(alloc, doubled) catch |err| switch (err) {
+        error.OutOfMemory => try out.ensureTotalCapacityPrecise(alloc, needed),
+    };
+    assert(out.capacity >= needed);
+}
+
+/// What `out` was grown to hold, at its length: the room it was grown past that given
+/// back, which a page's region takes back from its last block, so a stream unpacked
+/// in it costs its bytes, not the room its growth reached.
+fn kept(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) Error![]u8 {
+    const len = out.items.len;
+    const bytes = try out.toOwnedSlice(alloc);
+    assert(bytes.len == len);
+    assert(out.capacity == 0);
+    return bytes;
 }
 
 /// Rows undone through their predictor: PNG's, each row's own, or TIFF's for 8-bit
 /// samples. None (1) leaves the data as it is.
-fn predicted(alloc: std.mem.Allocator, data: []u8, p: Params) Error![]u8 {
+fn predicted(data: []u8, p: Params) Error![]u8 {
     if (p.predictor == 1) return data;
     if (p.colors == 0 or p.colors > colors_max or p.columns == 0) return error.Malformed;
     if (p.bits != 1 and p.bits != 2 and p.bits != 4 and p.bits != 8 and p.bits != 16) {
@@ -176,7 +210,7 @@ fn predicted(alloc: std.mem.Allocator, data: []u8, p: Params) Error![]u8 {
     assert(row > 0);
     assert(pixel <= row or p.columns == 0);
     if (p.predictor == 2) return tiff(data, row, p);
-    if (p.predictor >= 10 and p.predictor <= 15) return png(alloc, data, row, pixel);
+    if (p.predictor >= 10 and p.predictor <= 15) return png(data, row, pixel);
     return error.Unsupported;
 }
 
@@ -194,19 +228,20 @@ fn tiff(data: []u8, row: u32, p: Params) Error![]u8 {
 }
 
 /// PNG predictors: each row starts with its filter byte, the row above starting zero.
-fn png(alloc: std.mem.Allocator, data: []const u8, row: u32, pixel: u32) Error![]u8 {
+/// Undone where the rows are, each row's bytes written before where its own are read
+/// from (`r * row + i` before `r * (row + 1) + 1 + i`), so no copy is made of them.
+fn png(data: []u8, row: u32, pixel: u32) Error![]u8 {
     assert(row > 0);
     assert(pixel > 0);
     const rows = data.len / (row + 1);
-    const out = try alloc.alloc(u8, rows * row);
     for (0..rows) |r| {
         const in = data[r * (row + 1) ..][0 .. row + 1];
-        const line = out[r * row ..][0..row];
-        const above: ?[]const u8 = if (r == 0) null else out[(r - 1) * row ..][0..row];
+        const line = data[r * row ..][0..row];
+        const above: ?[]const u8 = if (r == 0) null else data[(r - 1) * row ..][0..row];
         try unfilter(in[0], in[1..], line, above, pixel);
     }
-    assert(out.len == rows * row);
-    return out;
+    assert(rows * row <= data.len);
+    return data[0 .. rows * row];
 }
 
 fn unfilter(kind: u8, in: []const u8, line: []u8, above: ?[]const u8, pixel: u32) Error!void {
@@ -256,6 +291,7 @@ fn ascii_hex(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]
 fn ascii85(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
     assert(size_max > 0);
     var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
     var group: [5]u8 = undefined;
     var n: u32 = 0;
     for (data) |c| {
@@ -282,7 +318,7 @@ fn ascii85(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8
         try out.appendSlice(alloc, word85(group, n)[0 .. n - 1]);
     }
     if (out.items.len > size_max) return error.TooLarge;
-    return out.items;
+    return kept(alloc, &out);
 }
 
 fn word85(group: [5]u8, n: u32) [4]u8 {
@@ -299,6 +335,7 @@ fn word85(group: [5]u8, n: u32) [4]u8 {
 fn run_length(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
     assert(size_max > 0);
     var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
     var i: u32 = 0;
     while (i < data.len) {
         const n = data[i];
@@ -317,7 +354,7 @@ fn run_length(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![
         if (out.items.len > size_max) return error.TooLarge;
     }
     assert(out.items.len <= size_max);
-    return out.items;
+    return kept(alloc, &out);
 }
 
 /// LZW's codes (7.4.4.2): the 256 bytes, then `lzw_clear`, which empties the table,
@@ -342,6 +379,7 @@ fn lzw(alloc: std.mem.Allocator, data: []const u8, p: Params, size_max: u32) Err
     const early: u32 = if (p.early_change == 0) 0 else 1;
     var table: Lzw = .{};
     var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
     var bits: Bits = .{ .data = data };
     var previous: ?u16 = null;
     // Each turn takes at least the narrowest code's bits
@@ -358,7 +396,7 @@ fn lzw(alloc: std.mem.Allocator, data: []const u8, p: Params, size_max: u32) Err
         if (out.items.len > size_max) return error.TooLarge;
     }
     assert(out.items.len <= size_max);
-    return out.items;
+    return kept(alloc, &out);
 }
 
 /// LZW's table of strings, each a code's string before it plus one byte.
@@ -479,6 +517,28 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 2, 3, 4 }, out);
     const small = decode(alloc, compressed.written(), .flate, .{}, 4, inflating);
     try std.testing.expectError(error.TooLarge, small);
+}
+
+test "a Flate stream near its memory's size is unpacked whole, its memory its length" {
+    // Six megabytes of zeros unpacked in seven: once its room was grown by half again
+    // each time, past the seven, and kept grown, so a stream that fit was refused, and
+    // one unpacked held the room it reached
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const zeros = try arena.allocator().alloc(u8, 6 << 20);
+    @memset(zeros, 0);
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(arena.allocator(), 1 << 16);
+    var window: Window = undefined;
+    var c: flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
+    try c.writer.writeAll(zeros);
+    try c.writer.flush();
+    try c.finish();
+    const buffer = try arena.allocator().alloc(u8, 7 << 20);
+    var fixed = std.heap.FixedBufferAllocator.init(buffer);
+    const size_max = 32 << 20; // A page's content's most, past the memory given
+    const out = try decode(fixed.allocator(), compressed.written(), .flate, .{}, size_max, &window);
+    try std.testing.expectEqualSlices(u8, zeros, out);
+    try std.testing.expectEqual(zeros.len, fixed.end_index);
 }
 
 test "Flate's stored blocks are read to the end, however many there are" {

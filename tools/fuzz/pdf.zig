@@ -56,8 +56,9 @@ pub const Format = struct {
     screen: []u8,
     /// A page's text as `text.chars` reads it, kept while the page is drawn.
     text_arena: std.heap.ArenaAllocator,
-    /// Where on the screen the page drawn last is, for a test to look at.
-    drawn: ?core.page.Page = null,
+    /// The page drawn last, for a test to look at: where on the screen it is, and its
+    /// characters as its text read them, in `text_arena`.
+    drawn: ?Drawn = null,
     /// The decoders' budget the pages' pictures and glyphs are decoded in: every input
     /// gives back all it took, as a leak is a finding too.
     decoders: *memory.Budget,
@@ -223,7 +224,7 @@ fn draw_page(f: *Format, doc: *Document, fonts: *pdf.render.Fonts, index: u32) O
     var collector: pdf.text.Collector = .{ .alloc = work };
     const into = target.page;
     const at = target.device;
-    f.drawn = into;
+    f.drawn = .{ .page = into, .chars = chars };
     pdf.render.draw(doc, work, index, into, at, fonts, &f.raster, &collector) catch |err| {
         return of_error(err);
     };
@@ -267,32 +268,36 @@ pub fn replay(input: []const u8) common.Error!void {
     assert(f.book.empty());
 }
 
-/// An input's first page as the reader shows it: how its drawing came out, the text
-/// the book's open read of it, the share of the page inked, and a row's share of it.
+/// A page `draw_page` drew: where on the screen, and its characters.
+const Drawn = struct { page: core.page.Page, chars: []const pdf.text.Char };
+
+/// An input's first page as the reader shows it: how its drawing came out, its text as
+/// it's drawn, the share of the page inked, and a row's share of it.
 const FirstPage = struct { outcome: Outcome, text: []const u8, ink_share: f64, row_share: f64 };
 
 /// `input` opened as a book and its first page drawn on a white screen, each with the
-/// device's memory, as `opened` and `draw_page` do; its text kept in `alloc`.
+/// device's memory, as `opened` and `draw_page` do; its text made in `alloc`.
 fn first_page(f: *Format, alloc: std.mem.Allocator, input: []const u8) !FirstPage {
     assert(f.book.empty());
     defer f.book_budget.reset(.keep);
     const book_alloc = f.book_budget.allocator();
     var book = try pdf.format.parse_open(book_alloc, &f.scratch, input, "");
-    const text = try alloc.dupe(u8, book.book.paragraphs[0].text);
     var fonts = try pdf.render.Fonts.init(book_alloc, null);
     @memset(f.screen, std.math.maxInt(u8));
     f.drawn = null;
     const outcome = draw_page(f, &book.doc, &fonts, 0);
-    const page = f.drawn orelse
-        return .{ .outcome = outcome, .text = text, .ink_share = 0, .row_share = 1 };
+    const drawn = f.drawn orelse
+        return .{ .outcome = outcome, .text = "", .ink_share = 0, .row_share = 1 };
+    const page = drawn.page;
     var ink: u64 = 0;
     for (0..page.height) |y| {
         for (page.buf[y * page.stride ..][0..page.width]) |gray| ink += 255 - gray;
     }
     const most: f64 = @floatFromInt(@as(u64, 255) * page.width * page.height);
+    assert(@as(f64, @floatFromInt(ink)) <= most);
     return .{
         .outcome = outcome,
-        .text = text,
+        .text = try pdf.text.page_text(alloc, drawn.chars),
         .ink_share = @as(f64, @floatFromInt(ink)) / most,
         .row_share = 1 / @as(f64, @floatFromInt(page.height)),
     };

@@ -50,8 +50,15 @@ pub fn bounded(comptime T: type, value: i64, bounds: Bounds) ?T {
 }
 
 pub const Lexer = struct {
+    /// The bytes being read, and where in them.
     data: []const u8,
     at: u32 = 0,
+    /// The bytes read after `data`, each in turn, as if one with it: a page's content
+    /// streams (7.8.2), divided between tokens, never inside one. So they're read
+    /// without being joined into a copy. None for anything else.
+    following: []const []const u8 = &.{},
+    /// The bytes `following` holds.
+    following_bytes: u64 = 0,
 
     pub fn init(data: []const u8, at: u32) Lexer {
         assert(data.len <= file_size_max);
@@ -59,11 +66,41 @@ pub const Lexer = struct {
         return .{ .data = data, .at = at };
     }
 
-    /// The next token, or null at the end of the data.
+    /// A lexer reading `first`, then each of `following` in turn.
+    pub fn init_following(first: []const u8, following: []const []const u8) Lexer {
+        assert(first.len <= file_size_max);
+        var bytes: u64 = 0;
+        for (following) |part| {
+            assert(part.len <= file_size_max);
+            bytes += part.len;
+        }
+        return .{ .data = first, .following = following, .following_bytes = bytes };
+    }
+
+    /// The bytes left to read, in `data` and those following it: as no token is
+    /// shorter than a byte, the most tokens left.
+    pub fn bytes_left(l: *const Lexer) u64 {
+        assert(l.at <= l.data.len);
+        return l.data.len - l.at + l.following_bytes;
+    }
+
+    /// The next token, or null at the end of the data and of those following it.
     pub fn next(l: *Lexer) Error!?Token {
         assert(l.at <= l.data.len);
         l.skip_space();
-        if (l.at == l.data.len) return null;
+        // Each turn moves to the next part, its space skipped: at most one a part
+        for (0..l.following.len) |_| {
+            if (l.at < l.data.len) break;
+            l.data = l.following[0];
+            l.following = l.following[1..];
+            l.following_bytes -= l.data.len;
+            l.at = 0;
+            l.skip_space();
+        }
+        if (l.at == l.data.len) {
+            assert(l.following.len == 0); // Every part read
+            return null;
+        }
         const c = l.data[l.at];
         const token: Token = switch (c) {
             '[' => l.one(.array_open),
@@ -286,6 +323,20 @@ test "a number is digits and a sign alone: an underscore or a base makes a keywo
     try std.testing.expectEqual(@as(i64, 7), out[3].integer);
     try std.testing.expectEqual(@as(f64, 9223372036854775808), out[4].real);
     try std.testing.expectEqualStrings("1_0.5", out[5].keyword);
+}
+
+test "parts read one after another are one, divided between tokens" {
+    // A page's content streams, read without being joined: a comment ends with its
+    // part, a part may be empty or all space, and a word at a part's end ends there
+    var l = Lexer.init_following("1 2", &.{ "", "3 % note", "  ", "[4", "5]" });
+    try std.testing.expectEqual(@as(u64, "1 23 % note  [45]".len), l.bytes_left());
+    const want = [_]Token{
+        .{ .integer = 1 }, .{ .integer = 2 }, .{ .integer = 3 }, .array_open,
+        .{ .integer = 4 }, .{ .integer = 5 }, .array_close,
+    };
+    for (want) |w| try std.testing.expectEqualDeep(w, (try l.next()).?);
+    try std.testing.expect(try l.next() == null);
+    try std.testing.expectEqual(@as(u64, 0), l.bytes_left());
 }
 
 test "unclosed and stray brackets are malformed, never a crash" {

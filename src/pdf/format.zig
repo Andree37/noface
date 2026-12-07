@@ -184,6 +184,35 @@ test "a page too large for the page's memory is read as empty, the book opened" 
     try std.testing.expectEqualStrings("small", b.paragraphs[1].text);
 }
 
+test "a page of content most of the page's memory has its text read as the book opens" {
+    // Six megabytes of content read in eight, the scratch the reader opens a book with:
+    // once its streams were copied whole to join them, and its unpacking kept the room
+    // it had grown to, so a page past a third of the memory was read as empty
+    var region = try memory.Region.reserve("pdf test", .bump, 8 << 20);
+    defer region.release();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var content: std.ArrayList(u8) = .empty;
+    for (0..(6 << 20) / "q Q\n".len) |_| try content.appendSlice(alloc, "q Q\n");
+    try content.appendSlice(alloc, "BT /F1 12 Tf (end) Tj ET");
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var c: std.compress.flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
+    try c.writer.writeAll(content.items);
+    try c.writer.flush();
+    try c.finish();
+    const pdf = try document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 " ++
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >>",
+        try test_stream(alloc, "/Filter /FlateDecode", compressed.written()),
+    });
+    const b = try parse(alloc, &region, pdf);
+    try std.testing.expectEqualStrings("end", b.paragraphs[0].text);
+}
+
 test "forms drawing forms many times over are read to a bound, the book opened" {
     // Seven forms each drawing the next ten times: ten million drawings, once run out
     // of a 64 MB page memory, the book refused

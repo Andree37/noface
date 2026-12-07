@@ -102,7 +102,9 @@ pub fn parse_from(
     var depth: u32 = 0;
     var token = first;
     // Each turn takes a token, and a file has no more tokens than bytes
-    for (0..l.data.len + 1) |_| {
+    const turns_max = l.bytes_left() + 1;
+    var turn: u64 = 0;
+    while (turn < turns_max) : (turn += 1) {
         // A value, or none for a bracket that opens one
         const read: ?Object = switch (token) {
             .array_open, .dict_open => opened: {

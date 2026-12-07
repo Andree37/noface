@@ -213,21 +213,23 @@ pub const Command = union(enum) {
     restore,
 };
 
-/// The page's content streams, joined in `work`: `/Contents` may be one stream or an
-/// array.
+/// The page's content streams, each unpacked into `work`, in order: `/Contents` may be
+/// one stream or an array of them, which the walk reads one after another as one
+/// (7.8.2), never joined into a copy.
 pub fn page_contents(
     doc: *Document,
     work: std.mem.Allocator,
     page: document.Page,
-) error{OutOfMemory}![]const u8 {
-    const c = page.dict.get("Contents") orelse return "";
-    const refs: []const Object = switch (c) {
-        .ref => &.{c},
+) error{OutOfMemory}![]const []const u8 {
+    const c = page.dict.get("Contents") orelse return &.{};
+    const given = try doc.deref(c); // An array may be given by reference too
+    const refs: []const Object = switch (given) {
         .array => |a| a,
-        .null, .boolean, .integer, .real, .name, .string, .dict => return "", // No stream
+        .dict => &.{c}, // A stream's dictionary: the stream `c` refers to
+        .null, .boolean, .integer, .real, .name, .string, .ref => return &.{}, // No stream
     };
-    var joined: std.ArrayList(u8) = .empty;
-    assert(refs.len <= std.math.maxInt(u32));
+    const streams = try work.alloc([]const u8, refs.len);
+    var count: u32 = 0;
     for (refs) |r| {
         if (r != .ref) continue;
         const s = try doc.stream(work, r.ref) orelse continue;
@@ -236,11 +238,11 @@ pub fn page_contents(
             continue; // A broken part: the rest
         };
         if (d.undecoded != null) continue;
-        try joined.appendSlice(work, d.bytes);
-        try joined.append(work, '\n'); // Streams join between tokens, never inside one
-        assert(joined.items[joined.items.len - 1] == '\n');
+        streams[count] = d.bytes;
+        count += 1;
     }
-    return joined.items;
+    assert(count <= refs.len);
+    return streams[0..count];
 }
 
 /// A content stream being read: its operators, resources and the states `q` saved.
@@ -273,23 +275,24 @@ const XObject = union(enum) { form: Form, image: xref.Stream, other };
 /// The XObjects a page's walk has read, by object number.
 const XObjects = std.AutoHashMapUnmanaged(u32, XObject);
 
-/// Walks the content `stream` with `resources` from state `gs`, forms inside it read in
-/// turn on a stack of fixed depth, through `sink`, each glyph's characters put in
-/// `collector` when given: all of them once it returns, some of them when it fails.
-/// What the walk reads, its XObjects and the room for an operator's operands, lives in
-/// `work`, the page's memory.
+/// Walks the content `streams`, one after another as one (`page_contents`), with
+/// `resources` from state `gs`, forms inside it read in turn on a stack of fixed depth,
+/// through `sink`, each glyph's characters put in `collector` when given: all of them
+/// once it returns, some of them when it fails. What the walk reads, its XObjects and
+/// the room for an operator's operands, lives in `work`, the page's memory.
 pub fn walk(
     doc: *Document,
     work: std.mem.Allocator,
     sink: anytype,
     collector: ?*Collector,
-    stream: []const u8,
+    streams: []const []const u8,
     resources: Dict,
     gs: anytype,
 ) document.Error!void {
     const F = Frame(@TypeOf(gs));
     var frames: [forms_depth_max]F = undefined;
-    frames[0] = .{ .reader = .init(stream), .resources = resources, .form = null, .gs = gs };
+    const reader: content.Reader = .init_streams(streams);
+    frames[0] = .{ .reader = reader, .resources = resources, .form = null, .gs = gs };
     var depth: u32 = 1;
     var xobjects: XObjects = .empty;
     var operands: content.Operands = .{ .work = work };
@@ -304,7 +307,7 @@ pub fn walk(
     };
     // Each turn reads an operator, a byte of the page's or a form's at least, or leaves
     // a form, entered by one of them
-    const turns_max = 2 * (@as(u64, stream.len) + forms_walked_max + 1);
+    const turns_max = 2 * (reader.l.bytes_left() + forms_walked_max + 1);
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
         if (depth == 0) break;

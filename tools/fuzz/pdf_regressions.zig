@@ -31,13 +31,14 @@ pub fn all(alloc: Allocator) error{OutOfMemory}![]const []const u8 {
 const Maker = *const fn (Allocator) error{OutOfMemory}![]const u8;
 
 /// A regression that once lost its page whole, though only a part of it was broken or
-/// large, and text the page must now read.
+/// large, and text the page must now read besides `tail_text`.
 pub const Whole = struct { make: Maker, text: []const u8 };
 
 /// The regressions that once lost a page whole: each draws `tail` after the part that
 /// lost it, so its test (fuzz/pdf.zig) sees the rest of the page drawn and read.
 pub const wholes = [_]Whole{
     .{ .make = to_unicode_object_unreadable, .text = "abc" },
+    .{ .make = content_large, .text = "" },
 };
 
 /// What each of `wholes` draws after the part that lost its page: the page's lower half
@@ -69,6 +70,17 @@ fn to_unicode_object_unreadable(alloc: Allocator) error{OutOfMemory}![]const u8 
     const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
     const content = "BT /F1 24 Tf 72 600 Td (abc) Tj ET";
     return whole_page(alloc, content, &.{ font, "<< /Unclosed" });
+}
+
+/// Fourteen megabytes of content, `q Q` over and over, under half the most a page's
+/// content may hold: copied whole to join it with none, and its unpacking grown past
+/// it, the page ran out of its memory.
+fn content_large(alloc: Allocator) error{OutOfMemory}![]const u8 {
+    const saves = "q Q\n";
+    const bytes = 14 << 20;
+    const content = try alloc.alloc(u8, bytes);
+    for (0..bytes / saves.len) |i| @memcpy(content[i * saves.len ..][0..saves.len], saves);
+    return whole_page(alloc, content, &.{"null"});
 }
 
 /// A page's catalog and page tree, with `rest` after them as objects 3 on.

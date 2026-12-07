@@ -194,6 +194,16 @@ pub const Reader = struct {
         return .{ .l = Lexer.init(stream, 0) };
     }
 
+    /// A reader of `streams` one after another, as one: a page's `/Contents` (7.8.2),
+    /// whose division falls between tokens, an operator's operands perhaps in the
+    /// stream before it. None for a page of no content.
+    pub fn init_streams(streams: []const []const u8) Reader {
+        if (streams.len == 0) return .init("");
+        const r: Reader = .{ .l = Lexer.init_following(streams[0], streams[1..]) };
+        assert(r.l.following.len + 1 == streams.len);
+        return r;
+    }
+
     /// The next operator, its operands in `operands` until the next call of any reader
     /// it's handed to; null at the end of the stream or where it can't be read on.
     /// `OutOfMemory` when the page's memory can't make room for them.
@@ -221,7 +231,9 @@ pub const Reader = struct {
         assert(r.l.at <= r.l.data.len);
         var count: u32 = 0;
         // Each turn takes a token: no more turns than bytes left
-        for (0..r.l.data.len - r.l.at + 1) |_| {
+        const turns_max = r.l.bytes_left() + 1;
+        var turn: u64 = 0;
+        while (turn < turns_max) : (turn += 1) {
             const token = (r.l.next() catch return null) orelse return null;
             if (token == .keyword and !is_value_keyword(token.keyword)) {
                 const operator = Operator.of(token.keyword);
@@ -321,6 +333,24 @@ test "operators come with their operands, an inline picture with its bytes" {
         }
     }
     try std.testing.expect(try r.next(&operands) == null);
+}
+
+test "a page's streams are read as one: an operator's operands, an array, across them" {
+    // Once they were copied into one, a page of a single large stream copied whole
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var operands: Operands = .{ .work = arena.allocator() };
+    var r = Reader.init_streams(&.{ "BT 72 700", "Td [(a)", "-50 (b)] TJ", "ET" });
+    const names = [_][]const u8{ "BT", "Td", "TJ", "ET" };
+    const counts = [_]usize{ 0, 2, 1, 0 };
+    for (names, counts) |name, count| {
+        const op = (try r.next(&operands)).?;
+        try std.testing.expectEqualStrings(name, @tagName(op.operator));
+        try std.testing.expectEqual(count, op.operands.len);
+    }
+    try std.testing.expect(try r.next(&operands) == null);
+    var none = Reader.init_streams(&.{});
+    try std.testing.expect(try none.next(&operands) == null);
 }
 
 test "an operator is read by its name, another word as unknown, and a number is no reference" {

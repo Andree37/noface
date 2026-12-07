@@ -18,15 +18,25 @@ const utf16 = @import("utf16.zig");
 const cmap_mod = @import("cmap.zig");
 const standard_widths = @import("standard_widths.zig");
 const ranges_mod = @import("ranges.zig");
+const matrix_mod = @import("matrix.zig");
 const Document = document.Document;
 const Object = object.Object;
 const Dict = object.Dict;
 const Lexer = lexer.Lexer;
+const Matrix = matrix_mod.Matrix;
 
 /// The most characters one code stands for: a ligature's letters.
 pub const chars_max = 4;
 /// The width a glyph is given when its font says none: half an em.
 const width_unknown = 500;
+/// The width of a code a simple font's `/Widths` doesn't cover when its descriptor gives
+/// no `/MissingWidth` (9.8.1, table 122).
+const missing_width_default = 0;
+/// Widths are in thousandths of a unit of text space (9.2.4).
+const thousandths = 1000;
+/// A Type 3 font's glyph space when it gives none that can be read: the thousandth of
+/// a unit of text space other fonts' glyphs are in (9.6.5, table 112).
+const font_matrix_default: Matrix = .{ .a = 0.001, .d = 0.001 };
 
 /// A `ToUnicode` map: code to characters.
 const Map = std.AutoHashMapUnmanaged(u32, Chars);
@@ -260,12 +270,18 @@ fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
         return simple;
     }
     const first = first_object.int_in(u32, simple_code_bounds) orelse return simple;
-    if (try missing_width(doc, dict)) |missing| simple.widths = @splat(missing);
+    // A Type 3 font's widths are in its glyph space (9.6.5), the others' in thousandths
+    const glyph_space = try type3_matrix(doc, dict) orelse font_matrix_default;
+    const scale = glyph_space.a * thousandths;
+    // A code the list doesn't cover is as wide as `/MissingWidth` says, 0 when it says
+    // none (9.6.2.1, table 122), not half an em: the font gives its widths
+    const missing = try missing_width(doc, dict) orelse missing_width_default;
+    simple.widths = @splat(missing * scale);
     assert(first < simple_codes);
     const count = @min(list.array.len, simple_codes - first);
     for (list.array[0..count], first..) |item, code| {
         const width = (try doc.deref(item)).number() orelse continue;
-        simple.widths[code] = @floatCast(width);
+        simple.widths[code] = @as(f32, @floatCast(width)) * scale;
     }
     assert(first + count <= simple_codes);
     return simple;
@@ -513,6 +529,19 @@ pub fn without_subset_tag(name: []const u8) []const u8 {
     const plus = std.mem.indexOfScalar(u8, name, '+') orelse return name;
     assert(plus < name.len);
     return name[plus + 1 ..];
+}
+
+/// A Type 3 font's `/FontMatrix`, from its glyph space to text space (9.6.5): the
+/// default's for one that can't be read, null for a font of any other kind.
+// Assertions: it reads the file's own dictionary, whatever it holds.
+pub fn type3_matrix(doc: *Document, dict: Dict) error{OutOfMemory}!?Matrix {
+    const subtype: Object = try doc.deref(dict.get("Subtype") orelse .null);
+    if (!std.mem.eql(u8, subtype.as_name() orelse "", "Type3")) return null;
+    const given = try doc.deref(dict.get("FontMatrix") orelse .null);
+    if (given != .array) return font_matrix_default;
+    const read = Matrix.of(given.array) orelse return font_matrix_default;
+    // One that squashes the plane flat draws nothing anyone could see, nor any width
+    return if (read.inverted() == null) font_matrix_default else read;
 }
 
 fn base_named(name: []const u8) ?Encoding.Base {
@@ -796,6 +825,37 @@ test "the standard Symbol font's codes are its own encoding's Greek and signs" {
     // A base encoding named is the font's, whatever its own
     const named = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F2"))).?);
     try std.testing.expectEqual(@as(u21, 'a'), named.kind.simple.chars['a']);
+}
+
+test "a Type 3 font's widths are in its glyph space, a code they don't cover none wide" {
+    // Its widths were taken as thousandths whatever its matrix, and a code past them as
+    // half an em: a space it gives no width set its words half an em apart
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 97 " ++
+            "/Widths [50] /CharProcs << /square 5 0 R >> " ++
+            "/Encoding << /Differences [97 /square /eacute] >> >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
+    const dict = (try doc.dict_of(fonts.get("F1"))).?;
+    const font = try Font.of(&doc, alloc, dict);
+    var glyphs = font.glyphs("a b");
+    try std.testing.expectEqual(@as(f32, 500), glyphs.next().?.width); // 50 of a hundredth
+    try std.testing.expectEqual(@as(f32, 0), glyphs.next().?.width);
+    // Its codes read by the names its encoding gives, as any simple font's
+    const names = (try Encoding.of(&doc, dict)).differences;
+    try std.testing.expectEqualStrings("square", names['a'].?);
+    try std.testing.expectEqualStrings("eacute", names['b'].?);
+    try std.testing.expect(names['c'] == null);
+    try std.testing.expectEqual(@as(u21, 0xE9), font.kind.simple.chars['b']);
+    const matrix = (try type3_matrix(&doc, dict)).?;
+    try std.testing.expectEqual(@as(f32, 0.01), matrix.a);
 }
 
 test "a composite font's codes are split by its own CMap, each width by its CID" {

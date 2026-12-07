@@ -30,7 +30,9 @@
 //!           model.
 //!   panels  Each panel driver: how a refresh is sent to it. Reached, like a family's
 //!           folder, only through platform.zig. Imports panels, epd, sys and model.
-//!   epub    The open EPUB format, read into our model. Imports epub and model.
+//!   epub    The open EPUB format, read into our model. Imports epub, model and gfx,
+//!           whose picture readers give a book's pictures their sizes, so a picture is
+//!           laid out exactly when it can be drawn.
 //!   pdf     PDF documents: their objects, streams and pages, read into our model.
 //!           Imports pdf and model.
 //!   render  A PDF page drawn into pixels: its paths, text and pictures. Imports
@@ -102,7 +104,7 @@ const fixed_rules = [_]Rule{
     .{ .folder = "launcher", .allowed = &.{ "launcher", "sys", "model" } },
     .{ .folder = "epd", .allowed = &.{ "epd", "sys", "model" } },
     .{ .folder = "panels", .allowed = &.{ "panels", "epd", "sys", "model" } },
-    .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
+    .{ .folder = "epub", .allowed = &.{ "epub", "model", "gfx" } },
     .{ .folder = "pdf", .allowed = &.{ "pdf", "model" } },
     .{ .folder = "render", .allowed = &.{ "render", "pdf", "gfx", "model" } },
     .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub", "pdf", "render" } },

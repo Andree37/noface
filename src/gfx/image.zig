@@ -215,6 +215,22 @@ pub fn decode_gray(alloc: std.mem.Allocator, encoded: []const u8) ?Gray {
     return decode_gray_from(alloc, .{ .bytes = encoded }, decoded.pixels_max);
 }
 
+/// A JPEG's or PNG's size from its header alone, read by its own decoder's reader, as
+/// decoding reads it: null for data that isn't one, or whose header the decoder turns
+/// down. The data may be the picture's start alone: a size read from it is the whole
+/// picture's, and null may mean the header goes on past it.
+pub fn header_size(data: []const u8) ?Size {
+    inline for (formats) |Format| {
+        if (Format.sniff(data)) {
+            const size = Format.header_size(data) orelse return null;
+            assert(size.width > 0);
+            assert(size.height > 0);
+            return size;
+        }
+    }
+    return null;
+}
+
 /// The size a picture is decoded to.
 const Target = union(enum) {
     /// This size, whatever the picture's shape.

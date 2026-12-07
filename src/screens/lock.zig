@@ -329,14 +329,18 @@ fn draw_title(a: *app.App, entry: ?*const catalog.Entry, target: []u8) void {
 }
 
 test "a cover and a picture of another shape tell apart" {
-    // PNG headers with only a size: 600x800 and 1200x1600 match, 800x600 doesn't
+    // PNG starts, their signature and 8-bit gray IHDR alone: 600x800 and 1200x1600
+    // match, 800x600 doesn't
     const png = struct {
-        fn of(w: u32, h: u32) [24]u8 {
-            var b: [24]u8 = @splat(0);
-            @memcpy(b[0..8], "\x89PNG\r\n\x1a\n");
-            std.mem.writeInt(u32, b[16..20], w, .big);
-            std.mem.writeInt(u32, b[20..24], h, .big);
-            return b;
+        fn of(width: u32, height: u32) [33]u8 {
+            var bytes: [33]u8 = @splat(0);
+            @memcpy(bytes[0..8], "\x89PNG\r\n\x1a\n");
+            std.mem.writeInt(u32, bytes[8..12], 13, .big); // IHDR's length
+            bytes[12..16].* = "IHDR".*;
+            std.mem.writeInt(u32, bytes[16..20], width, .big);
+            std.mem.writeInt(u32, bytes[20..24], height, .big);
+            bytes[24] = 8; // Bit depth
+            return bytes;
         }
     }.of;
     const cover_small = png(600, 800);

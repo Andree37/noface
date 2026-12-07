@@ -646,7 +646,7 @@ const Builder = struct {
         const entry = zip.find(b.files, path) orelse return;
         // The book's own bytes, read only as far as their size: only JPEG and PNG
         // can be drawn
-        const image = picture.image(&entry) orelse return;
+        const image = try picture.image(b.scratch.allocator(), &entry) orelse return;
         assert(image.data.ptr == entry.data.ptr); // Never a copy
         try b.flush();
         // Missed by 0.2.0 with its chapter, or by itself

@@ -34,7 +34,6 @@ const var_grayscale_at = 28;
 const fix_info_bytes = 68;
 const fix_smem_len_at = 20;
 const fix_line_length_at = 44;
-const VarInfo = [var_info_bytes]u8;
 
 comptime {
     // Every field read lies inside the struct it's read from
@@ -43,20 +42,52 @@ comptime {
     assert(fix_line_length_at + 4 <= fix_info_bytes);
 }
 
-/// The screen's variable information (its size and where the page shown starts).
-fn read_var_info(fd: i32, out: *align(4) VarInfo) bool {
+/// What the framebuffer's driver says of its screen and memory, as its two ioctls give
+/// it, as they are: nothing checked.
+pub const Info = struct {
+    /// The visible screen, in pixels.
+    width: u32,
+    height: u32,
+    /// The row the page shown starts at: a driver may flip between two pages.
+    yoffset: u32,
+    bits_per_pixel: u32,
+    /// The grayscale mode the driver keeps, which a panel driver may read for a mode of
+    /// its own (an inverted night mode, say).
+    grayscale: u32,
+    /// Bytes from one row to the next, and the size of the memory the rows are in.
+    stride: u32,
+    memory_size: u32,
+};
+
+/// The framebuffer `fd`'s variable then its fixed information, read anew each time, as
+/// the page shown may move: the first that can't be read says which.
+pub fn read_info(fd: i32) error{ VScreenInfo, FScreenInfo }!Info {
     assert(fd >= 0);
-    return !failed(linux.ioctl(fd, fbioget_vscreeninfo, @intFromPtr(out)));
+    var variable: [var_info_bytes]u8 align(4) = undefined;
+    if (failed(linux.ioctl(fd, fbioget_vscreeninfo, @intFromPtr(&variable)))) {
+        return error.VScreenInfo;
+    }
+    var fixed: [fix_info_bytes]u8 align(4) = undefined;
+    if (failed(linux.ioctl(fd, fbioget_fscreeninfo, @intFromPtr(&fixed)))) {
+        return error.FScreenInfo;
+    }
+    return .{
+        .width = field(&variable, var_xres_at),
+        .height = field(&variable, var_yres_at),
+        .yoffset = field(&variable, var_yoffset_at),
+        .bits_per_pixel = field(&variable, var_bits_per_pixel_at),
+        .grayscale = field(&variable, var_grayscale_at),
+        .stride = field(&fixed, fix_line_length_at),
+        .memory_size = field(&fixed, fix_smem_len_at),
+    };
 }
 
-/// The screen's grayscale mode as its driver keeps it (fb_var_screeninfo's), which a
-/// panel driver may read for a mode of its own (an inverted night mode, say): null when
-/// it can't be read.
+/// The screen's grayscale mode as its driver keeps it (`Info.grayscale`): null when it
+/// can't be read.
 pub fn grayscale(fd: i32) ?u32 {
     assert(fd >= 0);
-    var variable: VarInfo align(4) = undefined;
-    if (!read_var_info(fd, &variable)) return null;
-    return field(&variable, var_grayscale_at);
+    const info = read_info(fd) catch return null;
+    return info.grayscale;
 }
 
 fn field(bytes: []const u8, comptime at: u32) u32 {
@@ -79,9 +110,8 @@ pub fn read_size() ?Size {
     if (failed(rc)) return null;
     const fd: i32 = @intCast(rc);
     defer _ = linux.close(fd); // Ignored: only read from: a close that fails loses nothing
-    var variable: VarInfo align(4) = undefined;
-    if (!read_var_info(fd, &variable)) return null;
-    return .{ .width = field(&variable, var_xres_at), .height = field(&variable, var_yres_at) };
+    const info = read_info(fd) catch return null;
+    return .{ .width = info.width, .height = info.height };
 }
 
 /// The framebuffer opened and mapped: its device, its memory, and the visible page in it.
@@ -118,19 +148,13 @@ pub fn open(accepts: *const fn ([]const u8) bool) OpenError!Mapped {
     // A screen it can't drive is let go of: the launcher opens one at every restore
     errdefer _ = linux.close(fd); // Ignored: nothing was drawn through it, so nothing is lost
 
-    var variable: VarInfo align(4) = undefined;
-    var fixed: [fix_info_bytes]u8 align(4) = undefined;
-    if (!read_var_info(fd, &variable)) return error.VScreenInfo;
-    const fixed_rc = linux.ioctl(fd, fbioget_fscreeninfo, @intFromPtr(&fixed));
-    if (failed(fixed_rc)) return error.FScreenInfo;
-
-    const width = field(&variable, var_xres_at);
-    const height = field(&variable, var_yres_at);
-    const yoffset = field(&variable, var_yoffset_at);
-    const bpp = field(&variable, var_bits_per_pixel_at);
-    const smem_len = field(&fixed, fix_smem_len_at);
-    const stride = field(&fixed, fix_line_length_at);
-    if (bpp != 8) return error.UnexpectedDepth;
+    const info = try read_info(fd);
+    const width = info.width;
+    const height = info.height;
+    const yoffset = info.yoffset;
+    const smem_len = info.memory_size;
+    const stride = info.stride;
+    if (info.bits_per_pixel != 8) return error.UnexpectedDepth;
     if (!supported_size(width, height)) return error.UnsupportedScreenSize;
     // The visible page, as the driver says where it is, lies in the memory it maps
     if (stride < width) return error.UnexpectedStride;

@@ -51,16 +51,6 @@ const linux = std.os.linux;
 const now_us = core.os.now_us;
 const sleep_ms = core.os.sleep_ms;
 
-const fbioget_vscreeninfo: u32 = 0x4600;
-const fbioget_fscreeninfo: u32 = 0x4602;
-/// The kernel's `fb_var_screeninfo`, read whole; only the first fields matter here.
-const screen_info_size = 160;
-const xres_offset = 0;
-const yres_offset = 4;
-const yoffset_offset = 20;
-/// And its `fb_fix_screeninfo`, as a 32-bit Kindle lays it out: only the row length.
-const fixed_info_size = 68;
-const line_length_offset = 44;
 /// The widest row read, in bytes: a row buffer for `Screen.read_row` is this long.
 pub const row_size_max = 2048;
 /// Rows read to tell one screen from another: every `sample_step`-th, so a sample takes
@@ -79,12 +69,11 @@ const log_read_max = 256 << 10;
 const drag_move_ms = 10;
 /// Moves in a drag, at the fewest: enough for noface to see a quick swipe's path.
 const drag_steps_min = 20;
+/// The longest drag: as many moves as touchsim's drag counts, one each `drag_move_ms`.
+const drag_ms_max = std.math.maxInt(u16) * drag_move_ms;
 const lipc_set: [*:0]const u8 = "/usr/bin/lipc-set-prop";
 
 comptime {
-    assert(xres_offset + 4 <= yres_offset);
-    assert(yoffset_offset + 4 <= screen_info_size);
-    assert(line_length_offset + 4 <= fixed_info_size);
     // A row of the panel noface is laid out for fits
     assert(row_size_max >= core.style.screen.width_px);
     assert(still_ms > poll_ms);
@@ -103,24 +92,20 @@ pub const Screen = struct {
         if (core.os.failed(rc)) return error.NoFramebuffer;
         const fd: i32 = @intCast(rc);
         errdefer _ = linux.close(fd); // Ignored: only read from
-        var info: [screen_info_size]u8 align(4) = undefined;
-        if (core.os.failed(linux.ioctl(fd, fbioget_vscreeninfo, @intFromPtr(&info)))) {
-            return error.NoFramebuffer;
-        }
-        var fixed: [fixed_info_size]u8 align(4) = undefined;
-        if (core.os.failed(linux.ioctl(fd, fbioget_fscreeninfo, @intFromPtr(&fixed)))) {
-            return error.NoFramebuffer;
-        }
+        const info = core.fb.read_info(fd) catch return error.NoFramebuffer;
+        // Read a byte a pixel, as noface draws it
+        if (info.bits_per_pixel != 8) return error.UnexpectedDepth;
         const screen = Screen{
             .fd = fd,
-            .width = std.mem.readInt(u32, info[xres_offset..][0..4], .little),
-            .height = std.mem.readInt(u32, info[yres_offset..][0..4], .little),
-            .stride = std.mem.readInt(u32, fixed[line_length_offset..][0..4], .little),
+            .width = info.width,
+            .height = info.height,
+            .stride = info.stride,
         };
         if (screen.width > row_size_max) return error.ScreenTooWide;
         if (screen.stride < screen.width) return error.UnexpectedStride;
         assert(screen.fd >= 0);
         assert(screen.width <= row_size_max);
+        assert(screen.stride >= screen.width);
         return screen;
     }
 
@@ -133,12 +118,9 @@ pub const Screen = struct {
     /// Where the shown screen starts in the framebuffer: it may flip between two.
     pub fn top(screen: *const Screen) u32 {
         assert(screen.fd >= 0);
-        var info: [screen_info_size]u8 align(4) = undefined;
         // Failed: the first screen, where noface always draws on the Kindle
-        if (core.os.failed(linux.ioctl(screen.fd, fbioget_vscreeninfo, @intFromPtr(&info)))) {
-            return 0;
-        }
-        return std.mem.readInt(u32, info[yoffset_offset..][0..4], .little);
+        const info = core.fb.read_info(screen.fd) catch return 0;
+        return info.yoffset;
     }
 
     /// A number standing for what's on screen: two screens that differ give two. Null
@@ -808,6 +790,7 @@ fn parse_touch(verb: []const u8, words: *Words) Failure!?Touch {
         const from = try target(words);
         const to = try target(words);
         const ms = try number(words);
+        if (ms > drag_ms_max) return error.Usage;
         // A hold first, for selecting: a word that isn't a number is a mistake, not none
         const hold_ms: u32 = if (words.peek() != null) try number(words) else 0;
         return .{ .drag = .{ .from = from, .to = to, .ms = ms, .hold_ms = hold_ms } };
@@ -842,25 +825,21 @@ fn touch(run: *Run, t: Touch) Failure!void {
 /// at `from` for `hold_ms` first.
 fn drag(run: *Run, from: Point, to: Point, total_ms: u32, hold_ms: u32) Failure!void {
     assert(!run.panel.finger_down);
-    try run.panel.down(from.x, from.y);
-    // A move that fails lifts the finger, never leaves it down for the next step
-    errdefer run.panel.up() catch {}; // Ignored: the first failure is the one reported
-    sleep_ms(hold_ms);
-    var x = from.x;
-    var y = from.y;
     const steps: u32 = @max(drag_steps_min, total_ms / drag_move_ms);
-    const each: i32 = @intCast(steps);
-    for (1..steps + 1) |index| {
-        sleep_ms(total_ms / steps);
-        const i: i32 = @intCast(index);
-        x = from.x + @divTrunc((to.x - from.x) * i, each);
-        y = from.y + @divTrunc((to.y - from.y) * i, each);
-        try run.panel.move(x, y);
-    }
-    // The last step lands where the drag ends
-    assert(x == to.x);
-    assert(y == to.y);
+    assert(steps >= drag_steps_min);
+    assert(steps <= std.math.maxInt(u16)); // Its time read no longer than `drag_ms_max`
+    try run.panel.drag(.{
+        .x0 = @intCast(from.x),
+        .y0 = @intCast(from.y),
+        .x1 = @intCast(to.x),
+        .y1 = @intCast(to.y),
+        .steps = @intCast(steps),
+        .delay_ms = total_ms / steps,
+        .hold_ms = hold_ms,
+    });
+    assert(run.panel.finger_down);
     try run.lift();
+    assert(!run.panel.finger_down);
 }
 
 /// Waits for the screen to change from how it was before the last touch, and returns

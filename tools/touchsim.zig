@@ -105,6 +105,30 @@ pub const Panel = struct {
         try panel.send(ev_key, btn_touch, 0);
         try panel.send(ev_syn, 0, 0);
     }
+
+    /// A finger pressed at the start and held there `hold_ms`, then moved in `steps`
+    /// even steps, `delay_ms` apart, to the end, where it's left down: lifting it is the
+    /// caller's. A move that fails lifts it.
+    pub fn drag(panel: *Panel, asked: Drag) error{TouchNotSent}!void {
+        assert(!panel.finger_down);
+        try panel.down(asked.x0, asked.y0);
+        // A move that fails lifts the finger, never leaves it down for the next command
+        errdefer panel.up() catch {}; // Ignored: the first failure is the one reported
+        // Press before moving, to start a hold
+        sleep_ms(asked.hold_ms);
+        var x: i32 = asked.x0;
+        var y: i32 = asked.y0;
+        for (1..@as(u32, asked.steps) + 1) |step| {
+            sleep_ms(asked.delay_ms);
+            x = along(asked.x0, asked.x1, @intCast(step), asked.steps);
+            y = along(asked.y0, asked.y1, @intCast(step), asked.steps);
+            try panel.move(x, y);
+        }
+        // The last step lands where the drag ends
+        if (asked.steps > 0) assert(x == asked.x1);
+        if (asked.steps > 0) assert(y == asked.y1);
+        assert(panel.finger_down);
+    }
 };
 
 /// What the command line asks for, read whole before a finger lands: a word that isn't a
@@ -114,7 +138,7 @@ const Gesture = union(enum) {
     drag: Drag,
 };
 
-const Drag = struct {
+pub const Drag = struct {
     x0: u16,
     y0: u16,
     x1: u16,
@@ -139,7 +163,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
             std.debug.print("touch {d} {d}\n", .{ down_us, core.os.now_us() });
         },
         .drag => |drag_asked| {
-            try drag(&panel, drag_asked);
+            try panel.drag(drag_asked);
+            sleep_ms(drag_asked.delay_ms);
+            try panel.up();
             std.debug.print("lift {d}\n", .{core.os.now_us()});
         },
     }
@@ -173,30 +199,6 @@ fn parse(words: []const [*:0]const u8) error{Usage}!Gesture {
 /// wider or taller than a u16), or a count or time, which is never negative.
 fn number(comptime T: type, word: [*:0]const u8) error{Usage}!T {
     return std.fmt.parseInt(T, std.mem.sliceTo(word, 0), 10) catch error.Usage;
-}
-
-/// A finger pressed at the start, moved in `steps` even steps, and lifted at the end.
-fn drag(panel: *Panel, asked: Drag) error{TouchNotSent}!void {
-    assert(!panel.finger_down);
-    try panel.down(asked.x0, asked.y0);
-    // A move that fails lifts the finger, never leaves it down for the next command
-    errdefer panel.up() catch {}; // Ignored: the first failure is the one reported
-    // Press before moving, to start a hold
-    sleep_ms(asked.hold_ms);
-    var x: i32 = asked.x0;
-    var y: i32 = asked.y0;
-    var step: u32 = 1;
-    while (step <= asked.steps) : (step += 1) {
-        sleep_ms(asked.delay_ms);
-        x = along(asked.x0, asked.x1, step, asked.steps);
-        y = along(asked.y0, asked.y1, step, asked.steps);
-        try panel.move(x, y);
-    }
-    // The last step lands where the drag ends.
-    if (asked.steps > 0) assert(x == asked.x1);
-    if (asked.steps > 0) assert(y == asked.y1);
-    sleep_ms(asked.delay_ms);
-    try panel.up();
 }
 
 /// Step `step` of `steps` on the way from `from` to `to`. In 64 bits: a whole screen's

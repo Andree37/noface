@@ -117,22 +117,13 @@ const Drawing = struct {
     /// The fonts lent by whoever draws, kept from page to page.
     fonts: *text_draw.Fonts,
     /// The fonts this page reads that aren't kept, in its memory: each read once a page.
-    page_fonts: std.AutoHashMapUnmanaged(FontName, *text_draw.Font) = .empty,
+    page_fonts: std.AutoHashMapUnmanaged(walk.FontName, *text_draw.Font) = .empty,
     /// The page's pictures' grays, each made once however often it's drawn.
     pictures: picture.Made = .empty,
 
-    /// How a page's resources name a font: by reference, or by the address of the
-    /// dictionary given in place, which the page reads once.
-    const FontName = union(enum) { ref: u32, dict: usize }; // usize: an address
-
     /// The font `named` gives, read the first time it's asked for: kept, or this page's.
     pub fn font(drawing: *Drawing, named: Object) Error!?*text_draw.Font {
-        const name: FontName = switch (named) {
-            .ref => |reference| .{ .ref = reference.num },
-            .dict => |dict| .{ .dict = @intFromPtr(dict.entries.ptr) },
-            .null, .boolean, .integer, .real, .name, .string, .array => return null, // No font
-        };
-        assert(name != .dict or name.dict != 0);
+        const name = walk.FontName.of(named) orelse return null;
         if (drawing.page_fonts.get(name)) |page_font| return page_font;
         const read_font = try drawing.fonts.get(drawing.doc, drawing.painter.work, named) orelse
             return null;

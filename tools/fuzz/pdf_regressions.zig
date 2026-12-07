@@ -39,6 +39,7 @@ pub const Whole = struct { make: Maker, text: []const u8 };
 pub const wholes = [_]Whole{
     .{ .make = to_unicode_object_unreadable, .text = "abc" },
     .{ .make = content_large, .text = "" },
+    .{ .make = font_in_place_set_often, .text = "" },
 };
 
 /// What each of `wholes` draws after the part that lost its page: the page's lower half
@@ -50,18 +51,33 @@ pub const tail_ink_share = 0.5;
 /// The `/Tail` font's entry in a page's `/Font` resources.
 const tail_font = "/Tail << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
 
-/// A page of `content`, then `tail`, its fonts `/F1` (object 5) and `/Tail`, with `rest`
-/// as objects 5 on.
-fn whole_page(alloc: Allocator, content: []const u8, rest: []const []const u8) ![]u8 {
-    assert(rest.len <= 3); // Objects 5 to 7: `with_page` takes four after the page
-    const page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
-        "/Resources << /Font << /F1 5 0 R " ++ tail_font ++ " >> >> >>";
-    const joined = try std.mem.concat(alloc, u8, &.{ content, tail });
-    const shown = try stream(alloc, "/Filter /FlateDecode", try deflate(alloc, joined));
-    var objects: std.ArrayList([]const u8) = .empty;
-    try objects.append(alloc, shown);
-    try objects.appendSlice(alloc, rest);
-    return with_page(alloc, page, objects.items);
+/// One of `wholes`' pages: its content, before `tail`; its `/F1` font's entry in its
+/// resources and its `/XObject` entries; and the objects 5 on.
+const WholePage = struct {
+    content: []const u8,
+    font: []const u8 = "5 0 R",
+    xobjects: []const u8 = "",
+    objects: []const []const u8,
+};
+
+/// The PDF of `page`, its content and `tail` in one stream, object 4, deflated.
+fn whole_page(alloc: Allocator, page: WholePage) ![]u8 {
+    assert(page.content.len > 0);
+    const dict = try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
+        "/Resources << /Font << /F1 {s} {s} >> /XObject << {s} >> >> >>", .{
+        page.font, tail_font, page.xobjects,
+    });
+    const joined = try std.mem.concat(alloc, u8, &.{ page.content, tail });
+    var bodies: std.ArrayList([]const u8) = .empty;
+    try bodies.appendSlice(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        dict,
+        try stream(alloc, "/Filter /FlateDecode", try deflate(alloc, joined)),
+    });
+    try bodies.appendSlice(alloc, page.objects);
+    assert(bodies.items.len == 4 + page.objects.len);
+    return test_pdf(alloc, bodies.items);
 }
 
 /// A font's `/ToUnicode` naming an object that can't be read: the page lost whole, as
@@ -69,7 +85,7 @@ fn whole_page(alloc: Allocator, content: []const u8, rest: []const []const u8) !
 fn to_unicode_object_unreadable(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
     const content = "BT /F1 24 Tf 72 600 Td (abc) Tj ET";
-    return whole_page(alloc, content, &.{ font, "<< /Unclosed" });
+    return whole_page(alloc, .{ .content = content, .objects = &.{ font, "<< /Unclosed" } });
 }
 
 /// Fourteen megabytes of content, `q Q` over and over, under half the most a page's
@@ -80,7 +96,28 @@ fn content_large(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const bytes = 14 << 20;
     const content = try alloc.alloc(u8, bytes);
     for (0..bytes / saves.len) |i| @memcpy(content[i * saves.len ..][0..saves.len], saves);
-    return whole_page(alloc, content, &.{"null"});
+    return whole_page(alloc, .{ .content = content, .objects = &.{"null"} });
+}
+
+/// Twenty thousand `Tf`s setting a font given in place, not by reference, its map read
+/// each time: the text of each kept in the page's memory, the page ran out of it.
+// Assertions: it writes a fixed input, the same each time, nothing of ours to check.
+fn font_in_place_set_often(alloc: Allocator) error{OutOfMemory}![]const u8 {
+    const count = 20_000;
+    const shown = "/F1 12 Tf (a) Tj\n";
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "BT 72 600 Td\n");
+    for (0..count) |_| try content.appendSlice(alloc, shown);
+    try content.appendSlice(alloc, "ET");
+    const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 5 0 R >>";
+    const map = "begincmap 1 begincodespacerange <00> <FF> endcodespacerange " ++
+        "1 beginbfrange <00> <FF> <0041> endbfrange endcmap";
+    const page: WholePage = .{
+        .content = content.items,
+        .font = font,
+        .objects = &.{try stream(alloc, "", map)},
+    };
+    return whole_page(alloc, page);
 }
 
 /// A page's catalog and page tree, with `rest` after them as objects 3 on.

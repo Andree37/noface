@@ -49,8 +49,8 @@ const Reading = struct {
     doc: *Document,
     /// The page's memory, its fonts read into it.
     work: std.mem.Allocator,
-    /// Each font the page names, made once.
-    fonts: std.AutoHashMapUnmanaged(u32, *Font) = .empty,
+    /// Each font the page names, made once, by reference or in place alike.
+    fonts: std.AutoHashMapUnmanaged(walk.FontName, *Font) = .empty,
 
     /// A font as text is read in: its text's alone.
     const Font = struct { text: text_font.Font };
@@ -60,19 +60,17 @@ const Reading = struct {
     /// leaves them as they are.
     const start: State = .{ .ctm = .{}, .paint = {} };
 
-    /// The font `named` gives, made the first time a reference to it is read.
+    /// The font `named` gives, made the first time it's named: once a page, however
+    /// many `Tf`s name it, as each made would be kept in the page's memory.
     pub fn font(r: *Reading, named: Object) document.Error!?*Font {
         assert(r.fonts.count() <= std.math.maxInt(u32));
-        if (named == .ref) {
-            if (r.fonts.get(named.ref.num)) |f| return f;
-        }
+        const name = walk.FontName.of(named) orelse return null;
+        if (r.fonts.get(name)) |f| return f;
         const dict = try r.doc.dict_of(named) orelse return null;
         const f = try r.work.create(Font);
         f.* = .{ .text = try text_font.Font.of(r.doc, r.work, dict) };
-        if (named == .ref) {
-            assert(!r.fonts.contains(named.ref.num)); // Made once, else found above
-            try r.fonts.put(r.work, named.ref.num, f);
-        }
+        assert(!r.fonts.contains(name)); // Made once, else found above
+        try r.fonts.putNoClobber(r.work, name, f);
         return f;
     }
 

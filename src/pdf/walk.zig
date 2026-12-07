@@ -238,6 +238,7 @@ pub fn page_contents(
             continue; // A broken part: the rest
         };
         if (d.undecoded != null) continue;
+        assert(d.bytes.len <= @max(content_size_max, s.data.len)); // Unfiltered: the file's
         streams[count] = d.bytes;
         count += 1;
     }
@@ -667,6 +668,26 @@ fn point(x: Object, y: Object) Point {
 fn number_or(o: Object, otherwise: f64) f32 {
     return @floatCast(o.number() orelse otherwise);
 }
+
+/// How a page's resources name a font, as a sink keeps the fonts it reads by: a
+/// reference, or the address of the dictionary given in place, which the document or
+/// the page reads once, so each `Tf` naming it finds it at the same address.
+pub const FontName = union(enum) {
+    ref: u32,
+    dict: usize, // usize: an address
+
+    /// How `named`, as the resources give it, names a font; null for anything else.
+    // Assertions: it reads the file's own object, whatever it holds.
+    pub fn of(named: Object) ?FontName {
+        const name: FontName = switch (named) {
+            .ref => |reference| .{ .ref = reference.num },
+            .dict => |dict| .{ .dict = @intFromPtr(dict.entries.ptr) },
+            .null, .boolean, .integer, .real, .name, .string, .array => return null, // No font
+        };
+        assert(name != .dict or name.dict != 0);
+        return name;
+    }
+};
 
 /// The font `name` names in `resources`, as they give it: a reference or the font's
 /// dictionary itself. Null for none, or for a name that isn't one.

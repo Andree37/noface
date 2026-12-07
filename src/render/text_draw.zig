@@ -2,7 +2,8 @@
 //! placed by the text state (pdf/text_state.zig, as text extraction places it) and its
 //! outline filled through that placement in the fill colour. Invisible text (mode 3,
 //! a scan's OCR layer) is read but never drawn; stroked text is filled, as thin text
-//! reads best on e-ink that way.
+//! reads best on e-ink that way. Text in a clipping mode (4 to 7) is gathered for the
+//! clip as well, which the text object's end narrows (9.3.6).
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -263,11 +264,6 @@ pub const Fonts = struct {
 /// (painter.zig). Past it, a damaged font's: drawn as none.
 pub const outline_points_max = painter_mod.outline_points_max;
 
-/// Text rendering modes (9.3.6) that draw nothing: invisible, and invisible but adding
-/// to the clip, the last mode. A scan's OCR layer is set so: read, never drawn.
-const mode_invisible = 3;
-const mode_invisible_clip = text_state.mode_invisible_clip;
-
 /// What a glyph is set with: its font, the text's rendering mode, the transformation to
 /// the device, and the fill it's painted in.
 pub const Setting = struct {
@@ -277,17 +273,36 @@ pub const Setting = struct {
     paint: *const painter_mod.Paint,
 };
 
+/// What a text rendering mode (9.3.6) does with a glyph: fills it, as every mode that
+/// draws it does here, and adds it to the clip, as the modes from 4 do.
+const Uses = struct {
+    fills: bool,
+    clips: bool,
+
+    fn of(mode: u8) Uses {
+        assert(mode <= text_state.mode_invisible_clip);
+        const drawn = mode % text_state.mode_clip_from;
+        return .{
+            .fills = drawn != text_state.mode_invisible,
+            .clips = mode >= text_state.mode_clip_from,
+        };
+    }
+};
+
 /// Draws glyph `placed`, which the walk placed (pdf/walk.zig), as `set` says, through
 /// `painter`, its font's outlines and letters kept in `fonts`: from its letter when it's
-/// upright, else traced and filled where it's set.
+/// upright, else traced and filled where it's set; and adds it to text's clip when its
+/// mode clips.
 pub fn draw(
     painter: *Painter,
     fonts: *Fonts,
     set: Setting,
     placed: text_state.Placed,
 ) pdf_document.Error!void {
-    if (set.mode == mode_invisible or set.mode == mode_invisible_clip) return;
-    assert(set.mode <= mode_invisible_clip);
+    const uses: Uses = .of(set.mode);
+    if (!uses.fills and !uses.clips) return; // Invisible: a scan's OCR layer
+    // Set in a clipping mode, the text object clips, to nothing if no glyph covers
+    if (uses.clips) try painter.text_clip_begin();
     if (painter.budget.left == 0) return; // The page's time spent: nothing more drawn
     const font = set.font;
     const glyph = font.program.glyph(placed.glyph, &font.text);
@@ -302,16 +317,17 @@ pub fn draw(
     const outline = try fonts.outline(font, painter.work, glyph);
     if (outline.len == 0) return;
     trace(painter.glyph_path, outline, matrix);
-    painter.paint_glyph(set.paint);
+    if (uses.fills) painter.paint_glyph(set.paint);
+    if (uses.clips) painter.clip_glyph();
     painter.glyph_path.clear();
 }
 
 /// Glyph `glyph` set by `matrix` painted from its letter, drawn the first time it's set at
-/// its size and quarter-pixel place: false for one too large to keep, too far off the
-/// page or of more edges than a shape holds, traced and filled where it's set instead.
-/// A font read in the page's memory has its letters drawn in the letters' scratch, never
-/// kept, as its address may be another font's next page; they're drawn the same either
-/// way.
+/// its size and quarter-pixel place, and added to text's clip when its mode clips: false
+/// for one too large to keep, too far off the page or of more edges than a shape holds,
+/// traced and filled where it's set instead. A font read in the page's memory has its
+/// letters drawn in the letters' scratch, never kept, as its address may be another
+/// font's next page; they're drawn the same either way.
 fn letter(
     painter: *Painter,
     fonts: *Fonts,
@@ -378,8 +394,9 @@ fn letter(
     return true;
 }
 
-/// A letter's coverage painted where `place` sets it, a piece of work for each of its
-/// pixels, past the page's budget passed over.
+/// A letter's coverage put where `place` sets it: painted when its mode fills, added to
+/// text's clip when it clips. Each is a piece of work for each of its pixels, past the
+/// page's budget passed over.
 fn put_letter(
     painter: *Painter,
     set: Setting,
@@ -387,11 +404,14 @@ fn put_letter(
     place: letters_mod.Place,
 ) void {
     assert(coverage.bytes.len == coverage.width * coverage.height);
-    assert(set.mode != mode_invisible); // Drawn
+    const uses: Uses = .of(set.mode);
+    assert(uses.fills or uses.clips); // Drawn somewhere
     const x = place.x + coverage.x;
     const y = place.y + coverage.y;
-    if (!painter.budget.spend(coverage.bytes.len)) return; // The page's time spent
-    painter.paint_letter(set.paint, coverage, x, y);
+    const uses_count = @as(u64, @intFromBool(uses.fills)) + @intFromBool(uses.clips);
+    if (!painter.budget.spend(coverage.bytes.len * uses_count)) return; // Time spent
+    if (uses.fills) painter.paint_letter(set.paint, coverage, x, y);
+    if (uses.clips) painter.clip_letter(coverage, x, y);
 }
 
 /// The whole pixels `outline` through `matrix` may touch, its control points' too, as the

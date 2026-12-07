@@ -200,6 +200,7 @@ const Drawing = struct {
             .line_join => |join| state.join = join_of(join),
             .miter_limit => |limit| state.miter_limit = limit,
             .dash => |dash| set_dash(state, dash),
+            .text_end => state.clip = try painter.text_clip_end(state.clip),
             .save => painter.masks.save(),
             .restore => painter.masks.restore(),
             .graphics_state => |name| try ext_state(drawing.doc, state, resources, name),
@@ -1398,6 +1399,50 @@ test "a font of huge damaged glyphs takes none of a page's memory, its text afte
     try std.testing.expectEqual(@as(?Error, null), drawn_damaged.failed);
     try std.testing.expect(ink(drawn_alone.pixels) > 0);
     try std.testing.expectEqualSlices(u8, drawn_alone.pixels, drawn_damaged.pixels);
+}
+
+test "text in a clipping mode clips what's drawn after its text object to its glyphs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // ISO 32000-1, 9.3.6: modes 4 to 7 add the glyphs to the clip at `ET`, 7 drawing
+    // nothing. Once, mode 7 was passed over as invisible text, and a page filling its
+    // whole box after it, as a picture behind words does, was painted black
+    const fill = "0 g 0 0 200 120 re f";
+    const cases = [_][]const u8{
+        "0 g BT /F1 40 Tf 5 60 Td (HH) Tj ET", // The text, filled
+        "BT /F1 40 Tf 7 Tr 5 60 Td (HH) Tj ET " ++ fill, // Clipped to it, then filled
+        "BT /F1 40 Tf 4 Tr 5 60 Td (HH) Tj ET " ++ fill, // Filled and clipped
+        "BT /F1 40 Tf 3 Tr 5 60 Td (HH) Tj ET " ++ fill, // Invisible: no clip
+        "q BT /F1 40 Tf 7 Tr 5 60 Td (HH) Tj ET Q " ++ fill, // Its clip put back by `Q`
+        "BT /F1 40 Tf 7 Tr 5 60 Td ET " ++ fill, // No glyph set: no clip
+        "BT /F1 40 Tf 7 Tr 5 60 Td ( ) Tj ET " ++ fill, // A space: clipped to nothing
+    };
+    const pdf = try case_pdf(alloc, &cases, null);
+    var doc = try Document.open(alloc, pdf, "");
+    var tools = try CaseTools.init(alloc);
+    var inked: [cases.len]u32 = undefined;
+    for (&inked, 0..) |*count, index| {
+        const lent = tools.lent(raster.page_work_max);
+        const drawn_case = try case_draw(alloc, &doc, alloc, @intCast(index), lent);
+        try std.testing.expect(drawn_case.failed == null);
+        count.* = ink(drawn_case.pixels);
+        // Right of the letters, nothing clipped in: white
+        if (index == 1) {
+            try std.testing.expectEqual(@as(u8, 255), pixel_at_case(drawn_case.pixels, 150, 20));
+        }
+    }
+    const page = case_width * case_height;
+    try std.testing.expect(inked[0] > 0);
+    // The glyphs' pixels, a little more or less of their edges than text's contrast gives
+    try std.testing.expect(inked[1] * 10 >= inked[0] * 9);
+    try std.testing.expect(inked[1] * 9 <= inked[0] * 10);
+    try std.testing.expect(inked[2] * 10 >= inked[0] * 9);
+    try std.testing.expect(inked[2] * 9 <= inked[0] * 10);
+    try std.testing.expectEqual(page, inked[3]);
+    try std.testing.expectEqual(page, inked[4]);
+    try std.testing.expectEqual(page, inked[5]);
+    try std.testing.expectEqual(@as(u32, 0), inked[6]);
 }
 
 test "a clip whose points lie near the largest number a float holds clips as one near the page" {

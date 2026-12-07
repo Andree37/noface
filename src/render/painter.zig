@@ -385,7 +385,8 @@ pub const Rooms = struct {
 
 /// Everything one page's painting shares: the target, the raster and the rooms lent,
 /// the page's memory and budget, the shape paths and letters are made into, the path
-/// being built and the clip it asks for, and the clips' masks.
+/// being built and the clip it asks for, the clips' masks, and the glyphs gathered for
+/// text's clip.
 pub const Painter = struct {
     page: Page,
     /// The raster lent by whoever draws: every cell nothing between shapes.
@@ -408,6 +409,13 @@ pub const Painter = struct {
     /// The path a glyph is traced into, in the rooms lent.
     glyph_path: *path_mod.Path,
     masks: Masks = .{},
+    /// Text set in a clipping mode (`Tr` 4 to 7) since `BT`: the pixels its glyphs
+    /// cover, applied to the clip at `ET` (`text_clip_end`). Null while none is set.
+    text_clip: ?raster.Box = null,
+    /// The coverage of the glyphs gathered for text's clip, a byte a pixel of the page,
+    /// made the first time text clips and kept for the page: nothing between text
+    /// objects.
+    text_clip_bytes: []u8 = &.{},
 
     /// Painting onto `page`, its shapes filled in `raster_lent`, set to the page's size,
     /// and made in `rooms`, both lent by whoever draws the page, what the page makes kept
@@ -613,6 +621,82 @@ pub const Painter = struct {
         sink.letter(coverage, x, y);
     }
 
+    /// Text set in a clipping mode begins gathering its glyphs for the clip, when it
+    /// hasn't since `BT`: the gathered coverage's memory made the first time on a page.
+    pub fn text_clip_begin(painter: *Painter) error{OutOfMemory}!void {
+        if (painter.text_clip != null) return;
+        const size = painter.page.width * painter.page.height;
+        if (painter.text_clip_bytes.len == 0) {
+            painter.text_clip_bytes = try painter.work.alloc(u8, size);
+            @memset(painter.text_clip_bytes, 0);
+        }
+        assert(painter.text_clip_bytes.len == size);
+        // None reached yet: from past the page's far corner to its first
+        const width = painter.page.width;
+        painter.text_clip = .{ .x0 = width, .y0 = painter.page.height, .x1 = 0, .y1 = 0 };
+    }
+
+    /// The glyph traced into `glyph_path` added to text's clip.
+    pub fn clip_glyph(painter: *Painter) void {
+        assert(painter.text_clip != null);
+        var sink: TextClipSink = .{ .painter = painter };
+        _ = painter.draw_path(painter.glyph_path, .fill, .nonzero, .blended, &sink);
+        assert(painter.raster.between_shapes());
+    }
+
+    /// A kept letter's coverage, its top left corner at `x`, `y`, added to text's clip:
+    /// what falls off the page is left off.
+    pub fn clip_letter(painter: *Painter, coverage: letters.Coverage, x: i32, y: i32) void {
+        assert(painter.text_clip != null);
+        assert(coverage.bytes.len == coverage.width * coverage.height);
+        var sink: TextClipSink = .{ .painter = painter };
+        const rows = on_page(y, coverage.height, painter.page.height);
+        const columns = on_page(x, coverage.width, painter.page.width);
+        for (rows[0]..rows[1]) |row| {
+            const line = coverage.bytes[row * coverage.width ..][0..coverage.width];
+            const on_y: u32 = @intCast(y + @as(i32, @intCast(row)));
+            for (columns[0]..columns[1]) |column| {
+                if (line[column] == 0) continue;
+                const on_x: u32 = @intCast(x + @as(i32, @intCast(column)));
+                sink.byte(on_x, on_y, line[column]);
+            }
+        }
+    }
+
+    /// The text object ended (`ET`): the clip `within` narrowed to the glyphs set in a
+    /// clipping mode since it began, their union, a mask over the pixels they cover;
+    /// `within` as it was when none was set, or when the page's budget can't pay for it,
+    /// as nothing after it is drawn. The gathered coverage is left nothing again.
+    pub fn text_clip_end(painter: *Painter, within: Clip) error{OutOfMemory}!Clip {
+        const reach = painter.text_clip orelse return within;
+        painter.text_clip = null;
+        const width = painter.page.width;
+        const gathered = painter.text_clip_bytes;
+        // Left nothing for the next text object, whatever becomes of this one
+        defer for (reach.y0..@max(reach.y0, reach.y1)) |y| {
+            @memset(gathered[y * width ..][reach.x0..@max(reach.x0, reach.x1)], 0);
+        };
+        const none: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 };
+        var clip = narrowed(within, if (reach.x0 < reach.x1) reach else none);
+        const box = clip.box();
+        const size = (box.x1 - box.x0) * (box.y1 - box.y0);
+        if (size == 0) return clip; // Narrowed to nothing: no mask to keep
+        if (!painter.budget.spend(size)) return within;
+        const bytes = try painter.masks.take(painter.work, size);
+        const mask_width = box.x1 - box.x0;
+        for (box.y0..box.y1) |y| {
+            for (box.x0..box.x1) |x| {
+                const at = (y - box.y0) * mask_width + (x - box.x0);
+                const covered = @as(f32, @floatFromInt(gathered[y * width + x])) / byte_full;
+                const kept = covered * within.coverage(@intCast(x), @intCast(y));
+                bytes[at] = @intCast(raster.round_whole(kept * byte_full));
+            }
+        }
+        painter.masks.keep(bytes, within);
+        clip.mask = .{ .bytes = bytes, .x0 = box.x0, .y0 = box.y0, .width = mask_width };
+        return clip;
+    }
+
     /// The clip `within` narrowed by the path: to a rectangle of whole pixels when the
     /// path is a rectangle `re` made lying square to the page, else to a mask of its
     /// coverage by `rule` over the pixels its edges reach, drawn once. One the page's
@@ -693,6 +777,36 @@ fn narrowed(within: Clip, box: raster.Box) Clip {
     assert(clip.y0 <= clip.y1);
     return clip;
 }
+
+/// Gathers glyphs' coverage for text's clip (`Painter.text_clip`): each pixel the most
+/// any glyph covers it, their union, and the pixels they reach.
+const TextClipSink = struct {
+    painter: *Painter,
+
+    pub fn run(sink: *TextClipSink, x0: u32, x1: u32, y: u32, coverage: f32) void {
+        assert(x0 < x1);
+        assert(coverage <= 1);
+        const covered: u8 = @intCast(raster.round_whole(coverage * byte_full));
+        if (covered == 0) return;
+        for (x0..x1) |x| sink.byte(@intCast(x), y, covered);
+    }
+
+    /// Pixel `x`, `y` covered `covered` of 255 by a glyph.
+    fn byte(sink: *TextClipSink, x: u32, y: u32, covered: u8) void {
+        const painter = sink.painter;
+        assert(x < painter.page.width);
+        assert(y < painter.page.height);
+        const at = &painter.text_clip_bytes[y * painter.page.width + x];
+        at.* = @max(at.*, covered);
+        const reach = &painter.text_clip.?;
+        reach.* = .{
+            .x0 = @min(reach.x0, x),
+            .y0 = @min(reach.y0, y),
+            .x1 = @max(reach.x1, x + 1),
+            .y1 = @max(reach.y1, y + 1),
+        };
+    }
+};
 
 /// Writes a mask's coverage: the clip being made, over the pixels of its rectangle,
 /// `box`, inside the clip it narrows. The clip is that rectangle and the mask within

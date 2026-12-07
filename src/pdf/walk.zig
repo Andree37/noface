@@ -215,6 +215,9 @@ pub const Command = union(enum) {
     image: xref.Stream,
     /// `BI`: an inline picture.
     inline_image: content.Inline,
+    /// `ET`: the text object ended, where the glyphs set in a clipping mode since `BT`
+    /// are added to the clip (9.3.6, 9.4.1).
+    text_end,
     /// `q`, or a form begun: the graphics state saved, the sink's part with it.
     save,
     /// `Q`, or a form ended: the state saved last put back, as each `save` is once.
@@ -382,11 +385,12 @@ const Group = union(enum) {
     color: Colors,
     color_space: enum { cs, CS },
     inline_image: enum { BI },
-    // Ending a text object changes nothing read here. Marked content, compatibility
-    // sections, rendering intents, flatness and Type 3 glyph widths say nothing of
-    // where things are drawn; shadings aren't drawn yet; `ID` and `EI` come inside
-    // `BI`'s operator; and a word no PDF names is a later PDF's: all passed over
-    passed: enum { ET, BMC, BDC, EMC, MP, DP, BX, EX, ri, i, d0, d1, sh, ID, EI, unknown },
+    text_end: enum { ET },
+    // Marked content, compatibility sections, rendering intents, flatness and Type 3
+    // glyph widths say nothing of where things are drawn; shadings aren't drawn yet;
+    // `ID` and `EI` come inside `BI`'s operator; and a word no PDF names is a later
+    // PDF's: all passed over
+    passed: enum { BMC, BDC, EMC, MP, DP, BX, EX, ri, i, d0, d1, sh, ID, EI, unknown },
 };
 
 /// The path operators (8.5.2).
@@ -451,6 +455,7 @@ fn operate(
         .inline_image => if (op.inline_image) |image| {
             try sink.command(&frame.gs, frame.resources, .{ .inline_image = image });
         },
+        .text_end => try sink.command(&frame.gs, frame.resources, .text_end),
         .passed => {},
     }
     return null;
@@ -920,9 +925,10 @@ test "a sink is handed what the walk doesn't read, its own state saved and resto
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
     try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
-    // The walk reads `cm`, `BT`, `ET`, `Tf`, `Tj` and `Do` itself: the sink is handed the
-    // rest, each as its command, `q` and `Q` and a form's bounds as saves and restores
-    try std.testing.expectEqualStrings("save line_width restore save line_width restore " ++
+    // The walk reads `cm`, `BT`, `Tf`, `Tj` and `Do` itself: the sink is handed the rest,
+    // each as its command, `q` and `Q` and a form's bounds as saves and restores
+    try std.testing.expectEqualStrings("save line_width text_end restore text_end " ++
+        "save line_width text_end restore text_end text_end text_end " ++
         "image image move_to line_to " ++
         "curve_to curve_to curve_to rectangle close clip painting color color color_space " ++
         "dash graphics_state line_cap line_join miter_limit painting ", recorder.commands.items);

@@ -222,13 +222,16 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// it; and a book the walk listed by its name alone is kept so
 /// (`catalog.Format.by_name`), read again at the next build, where 13 kept it as read.
 /// 13 and 14 never shipped (0.5.0 wrote 12), and the record's layout is the same, so
-/// the second change is folded into 14, not a version of its own.
-pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 14 };
+/// the second change is folded into 14, not a version of its own. 15: a PDF's own
+/// information found where a damaged file keeps it (pdf/: a wrong table's missing
+/// objects found, a file without its header read), so a PDF's title, author and
+/// whether it's read at all can differ; every book read again.
+pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 15 };
 
 /// The print of what the test "an index is written as its version's recorded print"
 /// (builder.zig) builds from its folder of books, recorded with `file_format`'s version
 /// and raised with it.
-pub const made_by_print: u64 = 0x5c94e98010ecebbf;
+pub const made_by_print: u64 = 0xddd11bdf44216b0e;
 
 pub const file_head_bytes: u32 = saved_file.head_bytes;
 

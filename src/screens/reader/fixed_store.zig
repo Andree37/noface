@@ -91,14 +91,22 @@ const saved_file = @import("../../base/saved_file.zig");
 /// folded into 11, which never shipped either (0.5.0 wrote 5): a file 11 wrote reads
 /// as another version's, never misread. The test PDFs' print moves with the header
 /// alone, as they're black on white.
-const version: u32 = 12;
+/// 13: a PDF's pictures drawn under their own soft or image masks, a damaged page tree
+/// read for every page it reaches, a content stream read on past what it can't read
+/// (each operator its last operands), a damaged Flate stream's last bytes kept, a
+/// page's resources put over its ancestors' kind by kind, TIFF predictors at every
+/// depth, an inline picture after a CR LF, and a wrong table's missing objects found
+/// (pdf/, render/picture.zig): so a book's pages, their text and their ink measures
+/// can differ; every PDF read and measured once again. The test PDFs' print moves with
+/// the header alone, as they have none of these.
+const version: u32 = 13;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0x1d7cd9360b851d29;
+const made_by_print: u64 = 0xf73477393c8bed27;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in face its pages
 /// are measured in today (`face_print`), how many of its pages the file on the drive

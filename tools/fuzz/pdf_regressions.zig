@@ -40,6 +40,7 @@ pub const wholes = [_]Whole{
     .{ .make = to_unicode_object_unreadable, .text = "abc" },
     .{ .make = content_large, .text = "" },
     .{ .make = font_in_place_set_often, .text = "" },
+    .{ .make = forms_past_the_walk, .text = "" },
 };
 
 /// What each of `wholes` draws after the part that lost its page: the page's lower half
@@ -97,6 +98,37 @@ fn content_large(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const content = try alloc.alloc(u8, bytes);
     for (0..bytes / saves.len) |i| @memcpy(content[i * saves.len ..][0..saves.len], saves);
     return whole_page(alloc, .{ .content = content, .objects = &.{"null"} });
+}
+
+/// Twelve forms of three megabytes each, drawn once each: each unpacked whole before
+/// it was found longer than the bytes of forms the page may still read, the page ran
+/// out of its memory.
+// Assertions: it writes a fixed input, the same each time, nothing of ours to check.
+fn forms_past_the_walk(alloc: Allocator) error{OutOfMemory}![]const u8 {
+    const count = 12;
+    const saves = "q Q\n";
+    const form_bytes = 3 << 20;
+    const form_content = try alloc.alloc(u8, form_bytes);
+    for (0..form_bytes / saves.len) |i| {
+        @memcpy(form_content[i * saves.len ..][0..saves.len], saves);
+    }
+    const form = try stream(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 612 792] " ++
+        "/Filter /FlateDecode", try deflate(alloc, form_content));
+    var content: std.ArrayList(u8) = .empty;
+    var xobjects: std.ArrayList(u8) = .empty;
+    const objects = try alloc.alloc([]const u8, count + 1);
+    objects[0] = "null"; // `/F1`, unused
+    for (0..count) |i| {
+        try content.print(alloc, "/X{d} Do ", .{i});
+        try xobjects.print(alloc, "/X{d} {d} 0 R ", .{ i, 6 + i });
+        objects[1 + i] = form;
+    }
+    const page: WholePage = .{
+        .content = content.items,
+        .xobjects = xobjects.items,
+        .objects = objects,
+    };
+    return whole_page(alloc, page);
 }
 
 /// Twenty thousand `Tf`s setting a font given in place, not by reference, its map read

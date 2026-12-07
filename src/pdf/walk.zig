@@ -469,7 +469,7 @@ fn xobject(comptime F: type, w: anytype, frames: []F, o: []const Object) documen
     if (!found.found_existing) {
         // Nothing until it's read, so memory running out leaves none half read
         found.value_ptr.* = .other;
-        found.value_ptr.* = try xobject_read(w.doc, w.work, ref);
+        found.value_ptr.* = try xobject_read(w.doc, w.work, ref, w.forms_left);
     }
     switch (found.value_ptr.*) {
         .image => |s| try w.sink.command(&f.gs, f.resources, .{ .image = s }),
@@ -525,23 +525,28 @@ fn xobject_named(
 
 /// XObject `ref` read into `work` once a page: a picture's stream, kept to be decoded
 /// as it's drawn, a form's content unpacked, or another kind, or a form whose content
-/// can't be read.
-// Assertions: it reads the file's own object, whatever it holds.
+/// can't be read. A form is unpacked to `forms_left` bytes at most, what the page's
+/// walk may still read of forms (`forms_walked_max`): one longer couldn't be drawn, so
+/// its unpacking would only take the page's memory.
 fn xobject_read(
     doc: *Document,
     work: std.mem.Allocator,
     ref: object.Ref,
+    forms_left: u64,
 ) error{OutOfMemory}!XObject {
+    assert(forms_left <= forms_walked_max);
     const s = try doc.stream(work, ref) orelse return .other;
     const subtype = (s.dict.get("Subtype") orelse return .other).as_name() orelse return .other;
     if (std.mem.eql(u8, subtype, "Image")) return .{ .image = s };
     if (!std.mem.eql(u8, subtype, "Form")) return .other;
-    const d = doc.decoded(work, s, content_size_max) catch |err| {
-        try document.pass_over(err);
+    if (forms_left == 0) return .other; // No form can be drawn any more
+    const size_max: u32 = @intCast(@min(content_size_max, forms_left));
+    const d = doc.decoded(work, s, size_max) catch |err| {
+        try document.pass_over(err); // Damaged, or longer than can be drawn
         return .other;
     };
     if (d.undecoded != null) return .other; // A picture codec's bytes are no content
-    assert(d.bytes.len <= content_size_max);
+    assert(d.bytes.len <= @max(size_max, s.data.len)); // Unfiltered, the file's own
     return .{ .form = .{ .bytes = d.bytes, .dict = s.dict } };
 }
 

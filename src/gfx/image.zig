@@ -18,9 +18,8 @@ const workspace = @import("workspace.zig");
 /// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
 const log = std.log.scoped(.image);
 
-/// The panel shows this many grays, black to white, evenly apart: steps of this.
-const panel_grays = 16;
-const panel_gray_step = std.math.maxInt(u8) / (panel_grays - 1);
+/// The panel's grays (decoded.zig).
+const panel_gray_step = decoded.panel_gray_step;
 /// The scaler's blending weights, whole numbers out of this, and two multiplied.
 const weight_bits = 8;
 const weight_whole: u32 = 1 << weight_bits;
@@ -28,10 +27,6 @@ const weight_squared: u32 = weight_whole * weight_whole;
 /// The widest view `zoomed` draws: its column tables are this long, wider than any
 /// model's screen (screens/reader/picture.zig checks it against each).
 pub const view_width_max = 2048;
-
-comptime {
-    assert(panel_gray_step * (panel_grays - 1) == std.math.maxInt(u8)); // White a step
-}
 
 /// A size in pixels.
 pub const Size = scaler.Size;
@@ -437,13 +432,6 @@ fn memory_error(work: *const workspace.Workspace) Error {
     return if (work.limit_reached) error.Undecodable else error.OutOfMemory;
 }
 
-/// The gray of a picture's place when it can't be drawn: one of the panel's own, light.
-const placeholder_gray = 14 * panel_gray_step;
-comptime {
-    assert(placeholder_gray < 255);
-    assert(placeholder_gray % panel_gray_step == 0);
-}
-
 /// Where a picture goes on a page: its top left corner, and its size.
 pub const Box = struct { x: u32, y: u32, size: Size };
 
@@ -457,7 +445,7 @@ pub fn placeholder(page: Page, box: Box, corner_max: u32) void {
     const height = box.size.height;
     if (height == 0 or box.x + width > page.width or box.y + height > page.height) return;
     const corner: f32 = @floatFromInt(@min(corner_max, @min(width, height) / 2));
-    page.round_rect(box.x, box.y, width, height, corner, placeholder_gray);
+    page.round_rect(box.x, box.y, width, height, corner, decoded.placeholder_gray);
 }
 
 /// Copies a prepared picture into a box on a page.
@@ -911,15 +899,62 @@ test "pictures decode to the grays stb_image gave" {
     }
 }
 
-test "pictures cut short are turned down" {
+test "PNGs cut short are turned down" {
     inline for (test_pictures) |case| {
         const data = test_picture(case[0]);
-        // A PNG may lose its last checksum, a JPEG its end marker: the picture is all
-        // there, and stb_image showed it
-        const kept: u32 = if (png_decoder.is_png(data)) 4 else 2;
-        for (0..data.len - kept) |length| {
-            try std.testing.expect(test_decode(std.testing.allocator, data[0..length]) == null);
+        // A PNG may lose its last checksum: the picture is all there, and stb_image
+        // showed it. A JPEG cut off shows what's there (jpeg.zig)
+        if (png_decoder.is_png(data)) {
+            for (0..data.len - 4) |length| {
+                try std.testing.expect(test_decode(std.testing.allocator, data[0..length]) == null);
+            }
         }
+    }
+}
+
+test "a JPEG cut off is prepared, fitted and decoded as far as its data goes, gray below" {
+    const alloc = std.testing.allocator;
+    var decoders = test_decoder_memory(alloc);
+    decoder_memory.use(&decoders);
+    defer decoder_memory.stop_using(&decoders);
+    const data = test_picture("baseline420.jpg");
+    const size = header_size(data).?;
+    const whole = Encoded{ .bytes = data };
+    const prepared = try prepare_from(alloc, whole, size);
+    defer alloc.free(prepared);
+    const fitted_whole = try decode_fitted(alloc, whole, size);
+    defer alloc.free(fitted_whole.pixels);
+    // The first cut that keeps a row of MCUs and not all of them
+    const row_bytes = size.width;
+    const cut = for (0..data.len) |length| {
+        const tried = Encoded{ .bytes = data[0..length] };
+        const fitted_cut = decode_fitted(alloc, tried, size) catch continue;
+        defer alloc.free(fitted_cut.pixels);
+        const last_row = fitted_cut.pixels[fitted_cut.pixels.len - row_bytes ..];
+        const first_row = fitted_cut.pixels[0..row_bytes];
+        if (std.mem.indexOfNone(u8, last_row, &.{decoded.placeholder_gray}) != null) continue;
+        if (!std.mem.eql(u8, first_row, fitted_whole.pixels[0..row_bytes])) continue;
+        break tried;
+    } else return error.NeverCut;
+    // Fitted and at its own size: its rows as whole down to a row of MCUs, gray below
+    const fitted_cut = try decode_fitted(alloc, cut, size);
+    defer alloc.free(fitted_cut.pixels);
+    const own = try decode_gray_from(alloc, cut, decoded.pixels_max);
+    defer alloc.free(own.pixels);
+    try std.testing.expectEqualSlices(u8, fitted_cut.pixels, own.pixels);
+    const kept = std.mem.indexOfDiff(u8, fitted_whole.pixels, fitted_cut.pixels).?;
+    try std.testing.expect(kept > 0);
+    const kept_rows = kept / row_bytes;
+    const gray_from = kept_rows * row_bytes;
+    for (fitted_cut.pixels[gray_from..]) |pixel| {
+        try std.testing.expectEqual(decoded.placeholder_gray, pixel);
+    }
+    // Prepared: dithered the same down to there, and the gray a panel gray, kept as it is
+    const prepared_cut = try prepare_from(alloc, cut, size);
+    defer alloc.free(prepared_cut);
+    try std.testing.expectEqualSlices(u8, prepared[0..gray_from], prepared_cut[0..gray_from]);
+    for (prepared_cut[gray_from..]) |pixel| {
+        try std.testing.expectEqual(decoded.placeholder_gray, pixel);
     }
 }
 

@@ -257,6 +257,54 @@ pub const Sink = struct {
         assert(sink.rows_out <= height);
     }
 
+    /// Every row still to come, in order, all of it `gray`: the same pixels as each row
+    /// put, but written straight, the target row under way finished from one pass over
+    /// its sums and each after it filled, so a picture whose data ran out early is done
+    /// in the time of its target's rows, however many source rows it's missing.
+    pub fn fill_rest(sink: *Sink, gray: u8) void {
+        assert(sink.rows_in <= sink.source.height);
+        const width = sink.size.width;
+        switch (sink.mode) {
+            .copy => {
+                @memset(sink.pixels[sink.rows_in * width ..], gray);
+                sink.rows_out = sink.size.height;
+            },
+            .box => |*boxes| switch (boxes.*) {
+                .narrow => |*box| sink.fill_rest_box(u32, box, gray),
+                .wide => |*box| sink.fill_rest_box(u64, box, gray),
+            },
+            .waiting, .scatter, .cells, .done => unreachable, // Rows come in order
+        }
+        sink.rows_in = sink.source.height;
+        assert(sink.rows_out == sink.size.height);
+    }
+
+    /// `fill_rest` for rows summed into boxes.
+    fn fill_rest_box(sink: *Sink, comptime Sum: type, box: *Box(Sum), gray: u8) void {
+        assert(sink.mode == .box);
+        const height = sink.size.height;
+        if (sink.rows_out == height) return; // Every row came
+        const source_width = sink.source.width;
+        const rows = span(sink.rows_out, sink.source.height, height);
+        assert(rows.to > sink.rows_in); // Its last source row is still to come
+        if (rows.from < sink.rows_in) {
+            // Begun: each column's sum gets the gray of every row it's still to come
+            const left = rows.to - sink.rows_in;
+            for (box.sums[0..source_width]) |*sum| sum.* += @as(Sum, gray) * left;
+            // Target rows end in order; growing, several end at the same source row
+            while (sink.rows_out < height) {
+                const ended = span(sink.rows_out, sink.source.height, height);
+                if (ended.to != rows.to) break;
+                const line = sink.pixels[sink.rows_out * sink.size.width ..][0..sink.size.width];
+                emit_row(Sum, line, box, ended.to - ended.from);
+                sink.rows_out += 1;
+            }
+        }
+        // Each box after it all the gray, which averages to itself
+        @memset(sink.pixels[sink.rows_out * sink.size.width ..], gray);
+        sink.rows_out = height;
+    }
+
     /// A row of an interlaced pass: `values` are the pixels of picture row `y` at
     /// columns `x_start`, `x_start + x_step`, and so on.
     pub fn put_pass_row(sink: *Sink, y: u32, x_start: u32, x_step: u32, values: []const u8) void {
@@ -542,6 +590,41 @@ test "rows scaled as they come are exactly the whole picture scaled" {
             defer std.testing.allocator.free(got);
             try std.testing.expectEqualSlices(u8, want, got);
         }
+    }
+}
+
+test "the rows left filled with one gray at once are those rows put one by one" {
+    // A picture whose data ran out is finished so, its missing rows never made one by
+    // one: the same grays, at its own size, grown or shrunk by any boxes
+    var prng = std.Random.DefaultPrng.init(0x66696c6c);
+    const random = prng.random();
+    var source: [64 * 64]u8 = undefined;
+    for (0..400) |_| {
+        const source_size = Size{
+            .width = 1 + random.uintLessThan(u32, 64),
+            .height = 1 + random.uintLessThan(u32, 64),
+        };
+        const size = if (random.boolean()) source_size else Size{
+            .width = 1 + random.uintLessThan(u32, 80),
+            .height = 1 + random.uintLessThan(u32, 80),
+        };
+        const width = source_size.width;
+        const pixels = source[0 .. width * source_size.height];
+        random.bytes(pixels);
+        const rows_put = random.uintAtMost(u32, source_size.height);
+        const gray = random.int(u8);
+        @memset(pixels[rows_put * width ..], gray);
+        const want = try test_scaled(pixels, source_size, size, .rows);
+        defer std.testing.allocator.free(want);
+        var sink = Sink{ .size = size, .out = std.testing.allocator };
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try sink.begin(arena.allocator(), source_size, .rows);
+        for (0..rows_put) |y| sink.put_row(pixels[y * width ..][0..width]);
+        sink.fill_rest(gray);
+        const got = sink.finish();
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualSlices(u8, want, got);
     }
 }
 

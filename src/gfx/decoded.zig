@@ -19,6 +19,22 @@ comptime {
     assert(@as(u64, pixels_max) * 4 <= std.math.maxInt(u32) + 1);
 }
 
+/// The panel shows this many grays, black to white, evenly apart: steps of this.
+pub const panel_grays = 16;
+pub const panel_gray_step = std.math.maxInt(u8) / (panel_grays - 1);
+
+/// The gray of a picture's place, or of the part of one, that can't be shown: one of the
+/// panel's own, light. An EPUB's picture that can't be drawn stands as a box of it
+/// (image.zig `placeholder`), a PDF's short of memory too (render/picture.zig), and a
+/// JPEG cut off is this below the rows its data reached (jpeg.zig).
+pub const placeholder_gray = 14 * panel_gray_step;
+
+comptime {
+    assert(panel_gray_step * (panel_grays - 1) == std.math.maxInt(u8)); // White a step
+    assert(placeholder_gray < std.math.maxInt(u8));
+    assert(placeholder_gray % panel_gray_step == 0);
+}
+
 /// How much smaller than its own size a picture is decoded: by a half, a quarter or an
 /// eighth each way, a side rounded up, or whole.
 pub const Scale = enum(u2) {

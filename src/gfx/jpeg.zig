@@ -8,8 +8,10 @@
 //! alone isn't read at all; a scan is read a word at a time where it has no 0xff; a
 //! block with no AC coefficients is filled with its DC's sample; and a progressive
 //! picture's refinements go through each block's mask of the coefficients that aren't
-//! zero, instead of every coefficient. A file cut short or damaged is an error, never a
-//! crash.
+//! zero, instead of every coefficient. A file cut off shows what it holds, as browsers
+//! show one: the rows of MCUs its scans reached, a progressive picture's refined as far as
+//! its scans go, and the placeholder's gray below (`finish`); one cut off before a row of
+//! MCUs, or damaged, is an error, never a crash.
 //!
 //! A file is read twice, through the same walk of its segments (`Walk`): first a survey
 //! of its frame, its colour markers and which components each scan holds, wherever in
@@ -416,7 +418,7 @@ const Walk = struct {
             switch (marker) {
                 .end => return .end,
                 .scan => {
-                    const segment = walk.segments.read(.scan) orelse return error.BadJpeg;
+                    const segment = walk.segments.read(.scan) orelse return walk.stopped();
                     walk.scan_open = true;
                     return .{ .scan = segment };
                 },
@@ -457,12 +459,11 @@ const Walk = struct {
         walk.scan_open = false;
     }
 
-    /// At a marker it couldn't read, or the end of the file, what was read is kept: a
-    /// baseline picture's scans so far are its picture. A progressive picture may be
-    /// missing its finest scans then, and is turned down.
-    fn stopped(walk: *const Walk) Error!Step {
+    /// At a marker it couldn't read, or the end of the file, what was read is kept: the
+    /// scans so far are the picture, as far as they reach (`finish`), a progressive
+    /// one's without the finer scans it's missing.
+    fn stopped(walk: *const Walk) Step {
         assert(walk.frame.count >= 1);
-        if (walk.frame.progressive) return error.BadJpeg;
         return .end;
     }
 
@@ -900,6 +901,9 @@ const Component = struct {
     stride: u32 = 0,
     /// Rows of samples transformed so far, from the top.
     rows_done: u32 = 0,
+    /// Rows of samples, at the decoder's scale, from the top, that any scan's data
+    /// reached (`reach`): all of them unless the file was cut off.
+    rows_reached: u32 = 0,
     /// A progressive picture's coefficients, if the gray is made of it, kept between
     /// scans: every one of each block, or the top-left square `scale.side()` a side.
     /// And for every block a bit per coefficient saying which aren't zero (`masks`), by
@@ -932,6 +936,11 @@ const Decoder = struct {
     /// A row of gray, when it isn't the first component's samples as they are.
     gray_line: []u8 = &.{},
     rows_out: u32 = 0,
+    /// Whether a scan's data ran out, after which none is read (`decode_scan`).
+    cut: bool = false,
+    /// The rows of gray made from samples (`finish`): every row, unless a scan's data
+    /// ran out before every component of the gray was reached.
+    rows_shown: u32 = 0,
 
     /// Whether the gray is made of the component at `index`, and so is kept.
     fn kept(decoder: *const Decoder, index: u8) bool {
@@ -952,7 +961,9 @@ const Decoder = struct {
 
 /// Decodes a JPEG into `sink`, which `begin`s once the size is known, at `scale`, its
 /// components read as `reading` says, its memory from `work`, which frees nothing until
-/// the picture is done. On an error, the sink is as it was given.
+/// the picture is done. Every row of the picture comes: those its data holds, and the
+/// placeholder's gray for those a file cut off doesn't. On an error, one cut off before
+/// its first row of MCUs or damaged, the sink is as it was given.
 pub fn decode_rows(
     work: Allocator,
     data: []const u8,
@@ -993,6 +1004,7 @@ pub fn decode_rows(
                 }
                 decoder.restart_interval = walk.restart_interval;
                 try decode_scan(&decoder, scan, walk.scan_coded());
+                if (decoder.cut) break; // Its data ran out: the picture is what came
                 walk.end_scan(decoder.reader.read());
             },
         }
@@ -1015,6 +1027,7 @@ fn size_components(decoder: *Decoder) Error!void {
         .width = divide_up(frame.width, divisor),
         .height = divide_up(frame.height, divisor),
     };
+    decoder.rows_shown = decoder.scaled.height;
     const components = decoder.components[0..frame.count];
     for (components, frame.components[0..frame.count]) |*component, sampling| {
         component.width = divide_up(frame.width * sampling.horizontal, frame.horizontal_max);
@@ -1098,15 +1111,58 @@ fn allocate_coefficients(decoder: *Decoder, component: *Component) Error!void {
     @memset(component.masks, 0);
 }
 
-/// Once every scan is read: the rows of a picture whose rows waited.
+/// Once every scan is read, or one's data ran out: the rows of gray its scans reached,
+/// those of a picture whose rows waited made now, and below them, for a picture cut
+/// off, the placeholder's gray, filled straight, never decoded.
 fn finish(decoder: *Decoder) Error!void {
     assert(decoder.sink.mode != .waiting);
+    try show_reached(decoder);
     switch (decoder.plan.mode) {
-        .streaming => {},
+        .streaming => finish_streaming(decoder),
         .planes => try finish_planes(decoder),
         .progressive => try finish_progressive(decoder),
     }
-    assert(decoder.rows_out == decoder.scaled.height);
+    assert(decoder.rows_out == decoder.rows_shown);
+    decoder.sink.fill_rest(decoded.placeholder_gray);
+    assert(decoder.sink.rows_in == decoder.scaled.height);
+}
+
+/// The rows of gray the scans reached of every component it's made of (`rows_shown`),
+/// and each of those components made to end at the last row that takes, as upsampling
+/// takes a picture's last. A picture cut off before any row is turned down. Whole, every
+/// component was reached to its end, and nothing changes.
+fn show_reached(decoder: *Decoder) Error!void {
+    const count = decoder.plan.gray_from.count();
+    const frame = decoder.frame;
+    var shown = decoder.scaled.height;
+    for (decoder.components[0..count], frame.components[0..count]) |component, sampling| {
+        // How many rows of gray each row of its samples makes
+        const factor = frame.vertical_max / sampling.vertical;
+        shown = @min(shown, component.rows_reached * factor);
+    }
+    if (shown == 0) return error.BadJpeg;
+    decoder.rows_shown = shown;
+    if (!decoder.cut) assert(shown == decoder.scaled.height);
+    for (decoder.components[0..count], frame.components[0..count]) |*component, sampling| {
+        const factor = frame.vertical_max / sampling.vertical;
+        const rows = divide_up(shown, factor);
+        assert(rows <= component.rows_reached);
+        component.scaled_height = @min(component.scaled_height, rows);
+    }
+}
+
+/// A streaming picture's rows went as its blocks were read; those held back for the row
+/// below them go now, its rows ending at the last its scan reached.
+fn finish_streaming(decoder: *Decoder) void {
+    assert(decoder.plan.mode == .streaming);
+    const count = decoder.plan.gray_from.count();
+    for (decoder.resamples[0..count], decoder.components[0..count]) |*resample, component| {
+        assert(component.scaled_height > 0);
+        const last = component.scaled_height - 1;
+        resample.line_above = @min(resample.line_above, last);
+        resample.line_below = @min(resample.line_below, last);
+    }
+    emit_rows(decoder);
 }
 
 // The bit reader.
@@ -1385,9 +1441,15 @@ fn build_fast_ac(fast_ac: *[fast_size]FastAc, huffman: *const Huffman) void {
 
 // Scans.
 
+/// Decodes a scan as far as its data goes. Where it runs out the scan stops, at the start
+/// of the MCU it runs out in or before, every MCU before it decoded: what each component
+/// it holds was reached to is noted (`reach`), and no scan after it is read
+/// (`Decoder.cut`). Decoding stops at the first MCU past the data, so a small file
+/// whose frame says hundreds of megapixels is never decoded on from zeros.
 fn decode_scan(decoder: *Decoder, scan: Scan, coded: []const u8) Error!void {
     assert(scan.count >= 1);
     assert(coded.len <= std.math.maxInt(u32));
+    assert(!decoder.cut);
     decoder.scan = scan;
     decoder.reader = .{ .coded = coded };
     restart(decoder);
@@ -1396,36 +1458,74 @@ fn decode_scan(decoder: *Decoder, scan: Scan, coded: []const u8) Error!void {
     } else {
         try decode_scan_interleaved(decoder);
     }
-    check_made_up(&decoder.reader);
-    if (decoder.reader.cut_short) return error.BadJpeg;
 }
 
-/// After each MCU: at the end of a restart interval, expects a restart marker. Only
-/// the last MCU of a scan may go without one: the scan ends there anyway.
-fn next_restart(decoder: *Decoder, last: bool) Error!void {
-    const left = decoder.restart_left orelse return; // No restart markers in this picture
-    assert(left > 0);
-    decoder.restart_left = left - 1;
-    if (left > 1) return;
-    if (decoder.reader.code_bits < grown_bits_least) grow_buffer(&decoder.reader);
-    if (decoder.reader.stop != .restart) {
-        if (last) return;
-        return error.BadJpeg;
+/// Before each MCU: at the start of a restart interval, but for the scan's first, the
+/// marker that starts it, read past. False when it isn't there because the scan's data
+/// ran out; missing anywhere else, the file is damaged.
+fn restarted(decoder: *Decoder) Error!bool {
+    const left = decoder.restart_left orelse return true; // No restart markers in this picture
+    if (left == 0) {
+        const reader = &decoder.reader;
+        if (reader.code_bits < grown_bits_least) grow_buffer(reader);
+        if (reader.stop != .restart) {
+            if (ran_out(reader)) return false;
+            return error.BadJpeg;
+        }
+        restart(decoder);
+        assert(decoder.reader.stop == .none);
     }
-    restart(decoder);
-    assert(decoder.reader.stop == .none);
+    assert(decoder.restart_left.? > 0);
+    decoder.restart_left.? -= 1;
+    return true;
 }
 
-/// After a row of blocks or MCUs: a scan whose data ran out is turned down there, not
-/// once every row after has been decoded from zeros, which a small file declaring a
-/// picture of hundreds of megapixels would take seconds to.
-fn check_row(decoder: *Decoder) Error!void {
-    check_made_up(&decoder.reader);
-    if (decoder.reader.cut_short) return error.BadJpeg;
-    assert(decoder.reader.made_up_bits <= decoder.reader.code_bits);
+/// After each MCU, `decoding` what decoding it gave: whether it came from the scan's data.
+/// False when the data ran out in it, bits made up past its end used or its decoding
+/// failing there. A failure anywhere else is damage, and turns the picture down.
+fn decoded_from_data(decoder: *Decoder, decoding: Error!void) Error!bool {
+    const reader = &decoder.reader;
+    decoding catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.BadJpeg => {
+            if (ran_out(reader)) return false;
+            return err;
+        },
+    };
+    check_made_up(reader);
+    return !reader.cut_short;
 }
 
-/// One component on its own, block by block in raster order.
+/// Whether the scan's data has run out: bits made up past its end, or past a restart
+/// marker before its interval's end, were used, or the reader is at the marker after the
+/// scan or at the file's end.
+fn ran_out(reader: *Reader) bool {
+    check_made_up(reader);
+    if (reader.cut_short) return true;
+    return switch (reader.stop) {
+        .scan_end => true,
+        .restart => false,
+        .none => reader.at == reader.coded.len,
+    };
+}
+
+/// What a scan reached of the component at `index`, kept or not: `rows` of its samples
+/// at the decoder's scale, from the top. A block any scan reached is shown, a progressive
+/// one with what the scans read give it, however few; one none reached isn't (`finish`).
+fn reach(decoder: *Decoder, index: u8, rows: u32) void {
+    assert(index < decoder.frame.count);
+    const component = &decoder.components[index];
+    component.rows_reached = @max(component.rows_reached, rows);
+}
+
+/// A scan whose data ran out: nothing after it is read.
+fn stop_scans(decoder: *Decoder) void {
+    assert(!decoder.cut);
+    decoder.cut = true;
+}
+
+/// One component on its own, block by block in raster order: a block row reached once
+/// its every block is decoded.
 fn decode_scan_single(decoder: *Decoder) Error!void {
     const index = decoder.scan.order[0];
     assert(decoder.kept(index)); // Else passed over
@@ -1435,47 +1535,79 @@ fn decode_scan_single(decoder: *Decoder) Error!void {
     assert(blocks_x <= component.coefficients_width);
     assert(blocks_y <= component.padded_height / block_side);
     const side = decoder.scale.side();
-    for (0..blocks_y) |block_y| {
+    for (0..blocks_y) |block_y_index| {
+        const block_y: u32 = @intCast(block_y_index);
         for (0..blocks_x) |block_x| {
-            try decode_block_at(decoder, index, @intCast(block_x), @intCast(block_y));
-            try next_restart(decoder, block_y + 1 == blocks_y and block_x + 1 == blocks_x);
+            if (!try mcu_decoded(decoder, @intCast(block_x), block_y)) {
+                reach(decoder, index, block_y * side);
+                return stop_scans(decoder);
+            }
         }
-        try check_row(decoder);
         switch (decoder.plan.mode) {
             .streaming => {
-                component.rows_done = @as(u32, @intCast(block_y + 1)) * side;
+                component.rows_done = (block_y + 1) * side;
                 emit_rows(decoder);
             },
             .planes, .progressive => {},
         }
     }
+    reach(decoder, index, blocks_y * side);
 }
 
-/// Several components, an MCU at a time.
+/// Several components, an MCU at a time: a row of MCUs reached once its every MCU is
+/// decoded.
 fn decode_scan_interleaved(decoder: *Decoder) Error!void {
     assert(decoder.scan.count > 1);
     assert(decoder.mcu_columns > 0);
-    const frame = decoder.frame;
-    for (0..decoder.mcu_rows) |mcu_y| {
+    for (0..decoder.mcu_rows) |mcu_y_index| {
+        const mcu_y: u32 = @intCast(mcu_y_index);
         for (0..decoder.mcu_columns) |mcu_x| {
-            for (decoder.scan.order[0..decoder.scan.count]) |index| {
-                const sampling = frame.components[index];
-                for (0..sampling.vertical) |y| {
-                    for (0..sampling.horizontal) |x| {
-                        const block_x: u32 = @intCast(mcu_x * sampling.horizontal + x);
-                        const block_y: u32 = @intCast(mcu_y * sampling.vertical + y);
-                        try decode_block_at(decoder, index, block_x, block_y);
-                    }
-                }
+            if (!try mcu_decoded(decoder, @intCast(mcu_x), mcu_y)) {
+                reach_mcu_rows(decoder, mcu_y);
+                return stop_scans(decoder);
             }
-            const last = mcu_y + 1 == decoder.mcu_rows and mcu_x + 1 == decoder.mcu_columns;
-            try next_restart(decoder, last);
         }
-        try check_row(decoder);
         switch (decoder.plan.mode) {
-            .streaming => stream_band(decoder, @intCast(mcu_y)),
+            .streaming => stream_band(decoder, mcu_y),
             .planes, .progressive => {},
         }
+    }
+    reach_mcu_rows(decoder, decoder.mcu_rows);
+}
+
+/// The scan's next MCU, at `mcu_x`, `mcu_y`, after its restart marker if one is due:
+/// whether it came from the scan's data (`decoded_from_data`).
+fn mcu_decoded(decoder: *Decoder, mcu_x: u32, mcu_y: u32) Error!bool {
+    if (!try restarted(decoder)) return false;
+    return decoded_from_data(decoder, decode_mcu(decoder, mcu_x, mcu_y));
+}
+
+/// The MCU at `mcu_x`, `mcu_y` (A.2): in a scan of one component, its block there; in
+/// one of several, every block of each component in the picture's MCU there.
+fn decode_mcu(decoder: *Decoder, mcu_x: u32, mcu_y: u32) Error!void {
+    if (decoder.scan.count == 1) {
+        return decode_block_at(decoder, decoder.scan.order[0], mcu_x, mcu_y);
+    }
+    assert(mcu_x < decoder.mcu_columns);
+    assert(mcu_y < decoder.mcu_rows);
+    const frame = decoder.frame;
+    for (decoder.scan.order[0..decoder.scan.count]) |index| {
+        const sampling = frame.components[index];
+        for (0..sampling.vertical) |y| {
+            for (0..sampling.horizontal) |x| {
+                const block_x: u32 = @intCast(mcu_x * sampling.horizontal + x);
+                const block_y: u32 = @intCast(mcu_y * sampling.vertical + y);
+                try decode_block_at(decoder, index, block_x, block_y);
+            }
+        }
+    }
+}
+
+/// What an interleaved scan reached: `mcu_rows` rows of MCUs of each component it holds.
+fn reach_mcu_rows(decoder: *Decoder, mcu_rows: u32) void {
+    assert(mcu_rows <= decoder.mcu_rows);
+    for (decoder.scan.order[0..decoder.scan.count]) |index| {
+        reach(decoder, index, mcu_rows * band_rows(decoder, index));
     }
 }
 
@@ -1955,11 +2087,15 @@ fn finish_progressive(decoder: *Decoder) Error!void {
         try allocate_samples(decoder, component, band_rows(decoder, @intCast(index)) * 2);
     }
     try begin_rows(decoder);
-    for (0..decoder.mcu_rows) |mcu_y| {
+    // Only the rows of MCUs shown: those no scan reached aren't transformed
+    const mcu_rows_scaled = @as(u32, decoder.frame.vertical_max) * decoder.scale.side();
+    const mcu_rows = divide_up(decoder.rows_shown, mcu_rows_scaled);
+    assert(mcu_rows <= decoder.mcu_rows);
+    for (0..mcu_rows) |mcu_y| {
         for (0..count) |index| transform_band(decoder, @intCast(index), @intCast(mcu_y));
         emit_rows(decoder);
     }
-    assert(decoder.rows_out == decoder.scaled.height);
+    assert(decoder.rows_out == decoder.rows_shown);
 }
 
 /// Dequantizes and transforms one row of MCUs of a component's coefficients.
@@ -2010,7 +2146,7 @@ fn finish_planes(decoder: *Decoder) Error!void {
     const count = decoder.plan.gray_from.count();
     for (decoder.components[0..count]) |*component| component.rows_done = component.sample_rows;
     emit_rows(decoder);
-    assert(decoder.rows_out == decoder.scaled.height);
+    assert(decoder.rows_out == decoder.rows_shown);
 }
 
 // The inverse DCT: the IJG's integer one (jidctint), as the decoder ported from wrote
@@ -2323,14 +2459,14 @@ fn begin_rows(decoder: *Decoder) Error!void {
 
 /// Hands the sink every row of gray whose samples are all transformed.
 fn emit_rows(decoder: *Decoder) void {
-    assert(decoder.rows_out <= decoder.scaled.height);
+    assert(decoder.rows_out <= decoder.rows_shown);
     const gray_from = decoder.plan.gray_from;
     const count = gray_from.count();
     assert(count >= 1);
     const resamples = decoder.resamples[0..count];
     const components = decoder.components[0..count];
     // Each turn hands on a row
-    while (decoder.rows_out < decoder.scaled.height) {
+    while (decoder.rows_out < decoder.rows_shown) {
         for (resamples, components) |resample, component| {
             if (resample.line_below >= component.rows_done) return;
         }
@@ -2962,51 +3098,191 @@ test "a progressive picture's colour is read past in no memory of its own" {
     try std.testing.expectEqual(gray.peak, colour.peak);
 }
 
-/// Where the middle of a scan's coded data is in the file, after its header.
-fn test_middle(data: []const u8, scan: Segment) u32 {
-    const start: u32 = @intCast(@intFromPtr(scan.body.ptr) - @intFromPtr(data.ptr) + scan.body.len);
-    const end = coded_end(data, start);
-    assert(end > start);
-    return start + (end - start) / 2;
-}
+/// A picture's scans: where each one's coded data starts and ends in the file.
+const TestScans = struct { starts: [16]u32, ends: [16]u32, count: u32 };
 
-test "a file cut short in a scan the gray needs is turned down, and only there" {
-    // Sequential: Y's scan, then each colour's. Cut in Y's, the gray isn't all there;
-    // cut in a colour's, it is, and the colour was never needed
-    const data = test_picture("sequential444.jpg");
+fn test_scans(data: []const u8) TestScans {
     var segments = Segments.init(data).?;
-    var scans: [3]Segment = undefined;
-    var count: u32 = 0;
+    var scans: TestScans = .{ .starts = undefined, .ends = undefined, .count = 0 };
     for (0..data.len) |_| {
         const marker = segments.next_marker() orelse break;
         if (marker == .end) break;
         const segment = segments.read(marker).?;
         if (marker != .scan) continue;
-        scans[count] = segment;
-        count += 1;
+        assert(scans.count < scans.starts.len);
+        scans.starts[scans.count] = segments.at;
         segments.at = coded_end(data, segments.at);
+        scans.ends[scans.count] = segments.at;
+        assert(segment.body.len > 0);
+        scans.count += 1;
     }
-    try std.testing.expectEqual(@as(u32, 3), count);
-    const y_middle = test_middle(data, scans[0]);
-    try std.testing.expectError(error.BadJpeg, test_decode_whole(data[0..y_middle]));
-    const whole = try test_decode_whole(data);
-    defer std.testing.allocator.free(whole.pixels);
-    const colour_middle = test_middle(data, scans[1]);
-    const cut = try test_decode_whole(data[0..colour_middle]);
-    defer std.testing.allocator.free(cut.pixels);
-    try std.testing.expectEqualSlices(u8, whole.pixels, cut.pixels);
-    // The same, cut short by the end marker rather than by the end of the file: the
-    // zeros read past a marker are made up as those past the end are
-    const alloc = std.testing.allocator;
+    return scans;
+}
+
+/// How many rows from the top of `cut` are `whole`'s: null unless every row after them
+/// is the placeholder's gray, as a picture cut off is below the rows its data reached.
+fn test_rows_kept(whole: []const u8, cut: []const u8, width: u32) ?u32 {
+    assert(whole.len == cut.len);
+    assert(whole.len % width == 0);
+    const height: u32 = @intCast(whole.len / width);
+    var kept: u32 = 0;
+    while (kept < height) : (kept += 1) {
+        const at = kept * width;
+        if (!std.mem.eql(u8, whole[at..][0..width], cut[at..][0..width])) break;
+    }
+    for (cut[kept * width ..]) |pixel| {
+        if (pixel != decoded.placeholder_gray) return null;
+    }
+    return kept;
+}
+
+/// `data`'s first `length` bytes and the end marker after them, in `alloc`.
+fn test_ended(alloc: Allocator, data: []const u8, length: u32) ![]u8 {
     const end_marker = [_]u8{ marker_prefix, @backingInt(Marker.end) };
-    const y_ended = try std.mem.concat(alloc, u8, &.{ data[0..y_middle], &end_marker });
-    defer alloc.free(y_ended);
-    try std.testing.expectError(error.BadJpeg, test_decode_whole(y_ended));
-    const colour_ended = try std.mem.concat(alloc, u8, &.{ data[0..colour_middle], &end_marker });
-    defer alloc.free(colour_ended);
-    const ended = try test_decode_whole(colour_ended);
-    defer alloc.free(ended.pixels);
-    try std.testing.expectEqualSlices(u8, whole.pixels, ended.pixels);
+    return std.mem.concat(alloc, u8, &.{ data[0..length], &end_marker });
+}
+
+test "a baseline picture cut off shows the rows of MCUs its data reached, gray below" {
+    // Cut at every byte of its scans: refused only before its first row of MCUs, then
+    // its rows as decoded whole down to a row of MCUs' end, gray below, never fewer as
+    // more of the file is there, all of them once every scan the gray needs is
+    const alloc = std.testing.allocator;
+    const Case = struct { data: []const u8, mcu_height: u32 };
+    const cases = [_]Case{
+        .{ .data = test_picture("gray.jpg"), .mcu_height = block_side },
+        .{ .data = test_picture("baseline420.jpg"), .mcu_height = 2 * block_side },
+        .{ .data = test_picture("restarts444.jpg"), .mcu_height = block_side },
+        .{ .data = test_picture("sequential444.jpg"), .mcu_height = block_side },
+    };
+    for (cases) |case| {
+        const data = case.data;
+        const size = frame_size(data).?;
+        const whole = try test_decode_whole(data);
+        defer alloc.free(whole.pixels);
+        const scans = test_scans(data);
+        var kept_before: u32 = 0;
+        var partly: u32 = 0;
+        for (scans.starts[0]..data.len) |length| {
+            const cut = test_decode_whole(data[0..length]) catch |err| {
+                try std.testing.expectEqual(error.BadJpeg, err);
+                try std.testing.expectEqual(@as(u32, 0), kept_before);
+                continue;
+            };
+            defer alloc.free(cut.pixels);
+            const kept = test_rows_kept(whole.pixels, cut.pixels, size.width).?;
+            try std.testing.expect(kept % case.mcu_height == 0 or kept == size.height);
+            try std.testing.expect(kept >= kept_before);
+            kept_before = kept;
+            if (kept > 0 and kept < size.height) partly += 1;
+            // Cut in a scan's coded data short by the end marker rather than by the end
+            // of the file: the zeros read past a marker are made up as those past the
+            // end are. (Its end marker in a segment's header is that header's damage.)
+            const starts = scans.starts[0..scans.count];
+            const in_coded = for (starts, scans.ends[0..scans.count]) |start, end| {
+                if (length >= start and length < end) break true;
+            } else false;
+            if (!in_coded) continue;
+            const marked = try test_ended(alloc, data, @intCast(length));
+            defer alloc.free(marked);
+            const ended = try test_decode_whole(marked);
+            defer alloc.free(ended.pixels);
+            try std.testing.expectEqualSlices(u8, cut.pixels, ended.pixels);
+        }
+        try std.testing.expectEqual(size.height, kept_before);
+        try std.testing.expect(partly > 0);
+    }
+}
+
+test "a progressive picture cut off in a scan shows what the scans so far give it" {
+    // Cut in its first scan, the rows of blocks it reached are its DC alone and the rest
+    // gray; cut in a later one, every row is shown: the blocks that scan reached refined
+    // by it, the rest as the scans before left them, one row of blocks between
+    const alloc = std.testing.allocator;
+    for ([_][]const u8{
+        test_picture("progressive444_gray.jpg"),
+        test_picture("progressive444.jpg"),
+    }) |data| {
+        const size = frame_size(data).?;
+        const band_bytes = size.width * block_side;
+        const scans = test_scans(data);
+        try std.testing.expect(scans.count > 2);
+        var partly: u32 = 0;
+        for (0..scans.count) |scan| {
+            const start = scans.starts[scan];
+            const middle = start + (scans.ends[scan] - start) / 2;
+            const after_file = try test_ended(alloc, data, scans.ends[scan]);
+            defer alloc.free(after_file);
+            const after = try test_decode_whole(after_file);
+            defer alloc.free(after.pixels);
+            const cut = test_decode_whole(data[0..middle]) catch |err| {
+                // Refused only before the first scan reached a row of blocks
+                try std.testing.expectEqual(error.BadJpeg, err);
+                try std.testing.expectEqual(@as(usize, 0), scan);
+                continue;
+            };
+            defer alloc.free(cut.pixels);
+            if (scan == 0) {
+                const kept = test_rows_kept(after.pixels, cut.pixels, size.width).?;
+                try std.testing.expect(kept % block_side == 0);
+                if (kept > 0 and kept < size.height) partly += 1;
+                continue;
+            }
+            const before_file = try test_ended(alloc, data, scans.ends[scan - 1]);
+            defer alloc.free(before_file);
+            const before = try test_decode_whole(before_file);
+            defer alloc.free(before.pixels);
+            // The rows of blocks as the scan left them down to where it ran out, then as
+            // the scans before it did, with at most one row of blocks of both between
+            var past_cut = false;
+            var mixed: u32 = 0;
+            var at: u32 = 0;
+            while (at < cut.pixels.len) : (at += band_bytes) {
+                const band = cut.pixels[at..@min(at + band_bytes, cut.pixels.len)];
+                const as_after = std.mem.eql(u8, band, after.pixels[at..][0..band.len]);
+                const as_before = std.mem.eql(u8, band, before.pixels[at..][0..band.len]);
+                if (as_after and !past_cut) continue;
+                if (as_before) {
+                    past_cut = true;
+                    continue;
+                }
+                try std.testing.expect(!past_cut);
+                mixed += 1;
+                past_cut = true;
+            }
+            try std.testing.expect(mixed <= 1);
+            if (past_cut) partly += 1;
+        }
+        try std.testing.expect(partly > 0);
+    }
+}
+
+test "a small file whose frame is huge is turned down at the first MCU its data runs out" {
+    // Once its data running out was found only after each row: a row of thousands of
+    // MCUs decoded from zeros at every scale tried, seconds of work
+    const alloc = std.testing.allocator;
+    const huge = try alloc.dupe(u8, test_picture("gray.jpg"));
+    defer alloc.free(huge);
+    var segments = Segments.init(huge).?;
+    const frame_body = for (0..huge.len) |_| {
+        const marker = segments.next_marker().?;
+        const segment = segments.read(marker).?;
+        if (is_frame(marker)) break segment.body;
+    } else unreachable;
+    const at: u32 = @intCast(@intFromPtr(frame_body.ptr) - @intFromPtr(huge.ptr));
+    std.mem.writeInt(u16, huge[at + 1 ..][0..2], 0x48e0, .big);
+    std.mem.writeInt(u16, huge[at + 3 ..][0..2], 0x8119, .big);
+    const size = frame_size(huge).?;
+    try std.testing.expectEqual(@as(u32, 0x8119), size.width);
+    var work = Workspace.init(alloc, 16 << 20);
+    defer work.reset();
+    const scale: Scale = .eighth;
+    const scaled = scaler.Size{
+        .width = divide_up(size.width, scale.divisor()),
+        .height = divide_up(size.height, scale.divisor()),
+    };
+    var sink = scaler.Sink{ .size = scaled, .out = alloc };
+    const decoding = decode_rows(work.allocator(), huge, &sink, scale, .adobe);
+    try std.testing.expectError(error.BadJpeg, decoding);
 }
 
 test "bytes between segments are passed over alike before the frame and after it" {

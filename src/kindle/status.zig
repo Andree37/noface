@@ -107,7 +107,7 @@ pub fn read(previous: quick_model.Quick) quick_model.Quick {
     // Every value at once: ten small programs side by side take about as long as one
     var argvs: [readings.len][*:null]const ?[*:0]const u8 = undefined;
     for (readings, &argvs) |reading, *argv| argv.* = reading.argv;
-    var buffers: [readings.len][40]u8 = undefined;
+    var buffers: [readings.len][reading_bytes_max]u8 = undefined;
     var outs: [readings.len][]u8 = undefined;
     for (&outs, &buffers) |*out, *buffer| out.* = buffer;
     // How much each printed, as `process.run_all` counts it
@@ -129,6 +129,30 @@ pub fn read(previous: quick_model.Quick) quick_model.Quick {
     // file decides
     if (power_supply.power()) |power| quick.plugged = power.plugged;
     return quick;
+}
+
+/// The clock and its offset from UTC alone, as `read` reads them: for the reader's
+/// page, which shows the clock and nothing else of the status, each minute, so a change
+/// of offset (daylight saving, a time zone set) shows by the next. A clock that can't
+/// be read keeps what `previous` had.
+pub fn read_clock(previous: quick_model.Quick) quick_model.Quick {
+    var buffer: [reading_bytes_max]u8 = undefined;
+    const printed = process.run_until(clock_reading.argv, &buffer, lipc.deadline()) orelse 0;
+    assert(printed <= buffer.len);
+    var quick = previous;
+    const text = std.mem.trim(u8, buffer[0..printed], " \n");
+    if (text.len > 0) clock_reading.apply(&quick, text);
+    assert(quick.clock_len <= quick.clock.len);
+    return quick;
+}
+
+/// The most a reading's answer is read of: one short value each, a number, "5/5", a
+/// state's name, or the clock as `date` prints it ("23:59 - 31 Dec 2099 +1400", 25
+/// bytes), with room to spare; one longer is cut, and read as what fits.
+const reading_bytes_max = 40;
+
+comptime {
+    assert("23:59 - 31 Dec 2099 +1400".len < reading_bytes_max);
 }
 
 /// One value the status bar and quick panel show: the command that reads it, what a
@@ -276,9 +300,13 @@ pub const readings = [_]Reading{
     },
 };
 
+/// The clock's reading, `readings`' last: read alone each minute by `read_clock`.
+const clock_reading = readings[readings.len - 1];
+
 comptime {
     // All at once, as `read` asks them
     assert(readings.len <= commands_at_once_max);
+    assert(clock_reading.apply == apply_clock);
 }
 
 /// Whether Wi-Fi has a connection. Null when wifid can't be asked.

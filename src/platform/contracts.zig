@@ -160,13 +160,16 @@ pub fn system_fonts_invariants(comptime M: type, comptime typefaces: []const []c
 
 /// What the status bar and quick panel show, as the device's own software says it:
 /// `read` gives every value at once, one that can't be read kept as `previous` had it;
-/// `network_name` the Wi-Fi network's name into the buffer, empty when not connected;
-/// `wifi_connected` null when it can't be asked. `answer_us` is as long as a reading
+/// `read_clock` the clock and its offset from UTC alone, the same way, for a screen
+/// that shows only the clock, each minute; `network_name` the Wi-Fi network's name
+/// into the buffer, empty when not connected; `wifi_connected` null when it can't be
+/// asked. `answer_us` is as long as a reading
 /// waits for its answer, which is what a setting is given to take.
 pub fn Status(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const read = fn (quick.Quick) quick.Quick;
+        pub const read_clock = fn (quick.Quick) quick.Quick;
         pub const network_name = fn ([]u8) []const u8;
         pub const wifi_connected = fn () ?bool;
         pub const answer_us = u64;

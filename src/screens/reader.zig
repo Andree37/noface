@@ -808,7 +808,10 @@ pub const Reader = struct {
             if (r.run != null and r.reading()) try r.tick_running();
             return;
         }
-        const minute = unix_time() / std.time.s_per_min;
+        // The wall clock read once, for every decision of this tick: it can step either
+        // way (the network setting it), so two readings could disagree on the minute
+        const now_s = unix_time();
+        const minute = now_s / std.time.s_per_min;
         if (minute != r.battery_minute) { // In every view
             r.battery_minute = minute;
             a.note_battery();
@@ -817,7 +820,15 @@ pub const Reader = struct {
         if (!r.reading()) return; // The rest only while the page alone is up
         if (r.run != null) try r.tick_running();
         r.pause_wifi();
-        if (unix_time() / std.time.s_per_min != a.clock_minute) try a.update_clock();
+        // Only a clock shown is kept to its minute (`App.stamp_clock_at`)
+        if (!a.user.settings.clock) return;
+        if (minute != a.clock_minute) {
+            // With the offset from UTC it's read in, so a long read across a change of
+            // it (daylight saving, a time zone set) shows the local time by the minute
+            a.quick = platform.status.read_clock(a.quick);
+            try a.update_clock_at(now_s);
+            assert(a.clock_minute == minute);
+        }
     }
 
     /// A couple of minutes into the book, and again after a dictionary's download,

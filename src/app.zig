@@ -250,14 +250,19 @@ pub const App = struct {
 
     /// Writes the time into the page on screen, without refreshing the panel.
     pub fn stamp_clock(a: *App) void {
+        a.stamp_clock_at(unix_time()); // Once: the minute drawn is the minute kept
+    }
+
+    /// Writes the time `now_s` (seconds since 1970) into the page on screen, without
+    /// refreshing the panel: for a decision that read the clock once.
+    pub fn stamp_clock_at(a: *App, now_s: u64) void {
         if (!a.user.settings.clock) return;
         assert(a.display.screen.width >= clock_width_px);
         assert(a.display.screen.height >= clock_top_px + clock_height_px);
         const target = a.display.on_screen();
         const left = (a.display.screen.width - clock_width_px) / 2;
         target.fill_rect(left, clock_top_px, clock_width_px, clock_height_px, 0xff);
-        var buf: [8]u8 = undefined;
-        const now_s = unix_time(); // Once: the minute drawn is the minute kept
+        var buf: ["HH:MM".len]u8 = undefined; // What `format_clock` writes
         const time = clock.format_clock(&buf, @intCast(now_s), a.quick.utc_offset_s);
         const center_x: f32 = @floatFromInt(a.display.screen.width / 2);
         const font = a.ui.caption;
@@ -273,8 +278,13 @@ pub const App = struct {
 
     /// Redraws just the clock, which is too small to need a flash.
     pub fn update_clock(a: *App) !void {
+        try a.update_clock_at(unix_time());
+    }
+
+    /// Redraws just the clock, at `now_s`, as `stamp_clock_at`.
+    pub fn update_clock_at(a: *App, now_s: u64) !void {
         if (!a.user.settings.clock) return;
-        a.stamp_clock();
+        a.stamp_clock_at(now_s);
         const left = (a.display.screen.width - clock_width_px) / 2;
         assert(left + clock_width_px <= a.display.screen.width);
         const eink = a.display.screen;

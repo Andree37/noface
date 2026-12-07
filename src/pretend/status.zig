@@ -14,6 +14,12 @@ pub fn read(previous: quick_model.Quick) quick_model.Quick {
     return previous;
 }
 
+/// Nothing new of the clock either: as `previous` had it.
+pub fn read_clock(previous: quick_model.Quick) quick_model.Quick {
+    assert(previous.clock_len <= previous.clock.len);
+    return previous;
+}
+
 /// No network it names: empty.
 pub fn network_name(out: []u8) []const u8 {
     assert(out.len > 0);
@@ -28,6 +34,7 @@ pub fn wifi_connected() ?bool {
 test "the pretend reader's status says nothing new" {
     const before: quick_model.Quick = .{ .battery = 50 };
     try std.testing.expectEqual(before.battery, read(before).battery);
+    try std.testing.expectEqual(before.utc_offset_s, read_clock(before).utc_offset_s);
     var name: [8]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 0), network_name(&name).len);
     try std.testing.expectEqual(@as(?bool, null), wifi_connected());

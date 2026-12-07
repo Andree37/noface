@@ -14,9 +14,12 @@ const depth_max: u32 = file.path_bytes_max / 2;
 /// names): a device holds far fewer. A walk that reaches it stops there, and says so.
 const steps_max: u32 = 1 << 24;
 
-/// What a walk found, and whether it stopped short of the end: a folder that couldn't
-/// be listed for want of memory, or past `steps_max` names.
-pub const Walked = struct { files: u32 = 0, cut_short: bool = false };
+/// What a walk found: its files; the folders that couldn't be listed whole (one that
+/// won't open, or a listing the system broke off), what was listed of them passed on,
+/// which a walk again finds the same while they stay so; and whether it stopped short
+/// of the end, for want of memory or past `steps_max` names, which a walk with more
+/// memory doesn't.
+pub const Walked = struct { files: u32 = 0, unreadable: u32 = 0, cut_short: bool = false };
 
 /// Calls `each(context, path)` for every file under `root` whose name ends with one of
 /// `suffixes` (ignoring case), as it's found. Hidden folders and the Kindle's ".sdr" sidecar
@@ -80,6 +83,9 @@ pub fn find_files(alloc: std.mem.Allocator, root: []const u8, suffix: []const u8
     if (found.failed) return error.OutOfMemory;
     // What was found is listed; that it isn't everything is said
     if (walked.cut_short) std.debug.print("walk: {s} only partly listed\n", .{root});
+    if (walked.unreadable > 0) {
+        std.debug.print("walk: {d} folders under {s} unreadable\n", .{ walked.unreadable, root });
+    }
     assert(found.list.items.len == walked.files);
     return found.list.toOwnedSlice(alloc);
 }
@@ -165,8 +171,9 @@ const Frame = struct {
             .walked = walked,
             .context = context,
         };
-        // A folder not listed whole: what's past where it stopped isn't known to be gone
-        if (!sys.each_entry(frame.path, &listing, Listing.entry)) walked.cut_short = true;
+        // A folder not listed whole: what's past where it stopped isn't known to be gone,
+        // but it is the same at every walk while the folder stays so
+        if (!sys.each_entry(frame.path, &listing, Listing.entry)) walked.unreadable += 1;
         if (listing.failed) return error.OutOfMemory;
         assert(frame.folder_next == 0);
         return frame;

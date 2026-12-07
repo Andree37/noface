@@ -116,8 +116,13 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
         dir.Walked{ .cut_short = true };
     // Each book found summed, whatever stopped the walk after
     if (!walked.cut_short) assert(hash.count == walked.files);
-    // A folder not wholly listed never matches, so the next build tries again
+    // A walk stopped for want of memory never matches, so the next build tries again.
+    // A folder that can't be listed is summed as what was listed of it, the same at
+    // every load while it stays so, so it builds again only once it can be listed
     if (walked.cut_short) hash.sum +%= os.now_us();
+    if (walked.unreadable > 0) {
+        log("library: {d} folders under {s} can't be listed\n", .{ walked.unreadable, documents });
+    }
     const sources: index.Sources = .{
         .catalog_size = if (catalog_facts) |f| f.size else 0,
         .catalog_modified = if (catalog_facts) |f| f.modified_s else 0,
@@ -552,6 +557,8 @@ fn add_walked_books(b: *Build) void {
     const alloc = b.scratch.allocator();
     const walked = dir.walk(alloc, documents, &walked_extensions, b, add_walked) catch
         dir.Walked{ .cut_short = true };
+    // For want of memory: built again at the next load, which may have it. A folder that
+    // can't be listed is built from what was listed of it, as `sources_now` sums it
     if (walked.cut_short) {
         log("library: {s} only partly listed\n", .{b.places.documents});
         b.incomplete = true;

@@ -1815,6 +1815,40 @@ test "0.2.0's shared files stay for a book of the same name still downloading, a
     try std.testing.expect(!file.exists(try test_old_path(&path, dir, .state, here)));
 }
 
+test "a folder of books that can't be listed builds the library once, not at every load" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 1, 1 << 10);
+    defer test_folder_remove(root);
+    var t: TestLibrary = undefined;
+    try t.init(root);
+    defer t.deinit();
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folder = try std.fmt.bufPrintSentinel(&folder_buffer, "{s}/documents/Shut", .{root}, 0);
+    try std.testing.expect(!os.failed(calls.mkdir(folder, 0o755)));
+    const data = try test_epub(std.testing.allocator, "Inside", 1 << 10, null);
+    defer std.testing.allocator.free(data);
+    _ = try test_write_book(root, "Shut/Inside.epub", data);
+    // There, but can't be listed: built from what can be, the book outside it
+    try test_chmod("000", folder);
+    errdefer test_chmod("755", folder) catch {}; // Ignored: only /tmp is left fuller
+    var first = try load(t.sources);
+    test_arrange(&first, .listed, .title, .all, "");
+    try std.testing.expectEqual(@as(u32, 1), test_listed(&first));
+    const generation = first.shelf().generation;
+    first.deinit();
+    // Still so: the index stands, never built again at every load
+    var again = try load(t.sources);
+    try std.testing.expectEqual(generation, again.shelf().generation);
+    again.deinit();
+    // Listed again: built again, the book in it found
+    try test_chmod("755", folder);
+    var listed = try load(t.sources);
+    defer listed.deinit();
+    test_arrange(&listed, .listed, .title, .all, "");
+    try std.testing.expect(listed.shelf().generation != generation);
+    try std.testing.expectEqual(@as(u32, 2), test_listed(&listed));
+}
+
 test "a catalog that couldn't be read is read again at the next load, unchanged" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 3, 0, 1 << 10);

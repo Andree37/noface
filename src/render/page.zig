@@ -25,7 +25,6 @@ const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
 pub const Matrix = @import("../pdf/matrix.zig").Matrix;
-pub const Raster = raster.Raster;
 pub const Fonts = text_draw.Fonts;
 const Point = raster.Point;
 const Painter = painter_mod.Painter;
@@ -40,6 +39,33 @@ pub const Error = pdf_document.Error;
 /// the same as in one band of the whole screen, which took several times the memory.
 pub const raster_rows: u32 = letters.letter_side_max;
 
+/// What a reader's pages' shapes are drawn with, lent by whoever draws them and kept
+/// from page to page: the raster that fills them (raster.zig), and the room their edges
+/// and paths are made in (painter.zig `Rooms`), each made once at its full size, apart
+/// from any page's memory.
+pub const Raster = struct {
+    raster: raster.Raster,
+    rooms: painter_mod.Rooms,
+
+    /// A raster for pages up to `width` wide, its band `rows` rows of it, and its rooms,
+    /// in `alloc`: whoever keeps them lets go of them with it, or by `deinit`.
+    pub fn init(alloc: std.mem.Allocator, width: u32, rows: u32) error{OutOfMemory}!Raster {
+        assert(width > 0);
+        assert(rows > 0);
+        var made: raster.Raster = try .init(alloc, width, rows);
+        errdefer made.deinit(alloc);
+        return .{ .raster = made, .rooms = try .init(alloc) };
+    }
+
+    /// Lets go of the raster and its rooms, made in `alloc` by `init`.
+    pub fn deinit(lent: *Raster, alloc: std.mem.Allocator) void {
+        assert(lent.raster.between_shapes());
+        lent.rooms.deinit(alloc);
+        lent.raster.deinit(alloc);
+        lent.* = undefined;
+    }
+};
+
 /// The graphics state as a page is drawn: the walk's (pdf/walk.zig), in fonts that keep
 /// their glyphs' outlines as they're first drawn, and how it paints.
 pub const State = walk.Graphics(text_draw.Font, Paint);
@@ -47,10 +73,10 @@ pub const State = walk.Graphics(text_draw.Font, Paint);
 /// Draws page `page_index` of `doc` into `target`, the page's units turned into the
 /// target's pixels by `device` (the reader's fit, zoom and rotation), on white. Text
 /// is drawn in `fonts`, those not yet kept read into the page's memory, `work`.
-/// Shapes are filled in `shape_raster`, which must hold a row of the target's width, and is left
-/// empty again for the next draw. The page's characters are put in `collector`, when
-/// given, by the walk `pdf_text.chars` reads them by: all of them once it returns,
-/// some of them when it fails.
+/// Shapes are made in `shape_raster`'s rooms and filled in its raster, which must hold a
+/// row of the target's width, and is left empty again for the next draw. The page's
+/// characters are put in `collector`, when given, by the walk `pdf_text.chars` reads
+/// them by: all of them once it returns, some of them when it fails.
 pub fn draw(
     doc: *Document,
     work: std.mem.Allocator,
@@ -58,7 +84,7 @@ pub fn draw(
     target: Page,
     device: Matrix,
     fonts: *text_draw.Fonts,
-    shape_raster: *raster.Raster,
+    shape_raster: *Raster,
     collector: ?*walk.Collector,
 ) Error!void {
     assert(page_index < doc.pages.len);
@@ -69,11 +95,11 @@ pub fn draw(
     assert(budget.left <= raster.page_work_max);
 }
 
-/// What drawing a page borrows from whoever draws it: the fonts, the raster, the
-/// page's budget of work.
+/// What drawing a page borrows from whoever draws it: the fonts, the raster and its
+/// rooms, the page's budget of work.
 const Lent = struct {
     fonts: *text_draw.Fonts,
-    shape_raster: *raster.Raster,
+    shape_raster: *Raster,
     budget: *raster.Budget,
 };
 
@@ -94,12 +120,13 @@ fn draw_lent(
     // What fonts this page reads but can't keep live in its memory, alone
     fonts.start_page();
     for (0..target.height) |y| @memset(target.buf[y * target.stride ..][0..target.width], 255);
-    shape_raster.resize(target.width, target.height);
+    shape_raster.raster.resize(target.width, target.height);
     // Every shape drawn whole, as `Raster.draw` draws them: empty for the next draw
-    defer assert(shape_raster.between_shapes());
+    defer assert(shape_raster.raster.between_shapes());
+    const rooms = &shape_raster.rooms;
     var drawing: Drawing = .{
         .doc = doc,
-        .painter = .init(target, shape_raster, work, lent.budget),
+        .painter = try .init(target, &shape_raster.raster, rooms, work, lent.budget),
         .fonts = fonts,
     };
     const page = doc.pages[page_index];
@@ -161,10 +188,10 @@ const Drawing = struct {
         const ctm = graphics.ctm;
         assert(painter.raster.between_shapes()); // The raster is left empty after each shape
         switch (walk_command) {
-            .move_to => |at| try painter.path.move_to(painter.work, in_device(ctm, at)),
-            .line_to => |at| try painter.path.line_to(painter.work, in_device(ctm, at)),
-            .curve_to => |curve| try curve_to(painter, ctm, curve),
-            .rectangle => |rect| try rectangle(painter, ctm, rect),
+            .move_to => |at| painter.path.move_to(in_device(ctm, at)),
+            .line_to => |at| painter.path.line_to(in_device(ctm, at)),
+            .curve_to => |curve| curve_to(painter, ctm, curve),
+            .rectangle => |rect| rectangle(painter, ctm, rect),
             .close => painter.path.close(),
             .clip => |rule| painter.pending_clip = rule_of(rule),
             .painting => |painting| try paint(painter, state, ctm, painting),
@@ -208,26 +235,27 @@ fn rule_of(rule: walk.Rule) raster.Rule {
 
 /// `c`, `v` and `y` (8.5.2.2): `v`'s first control point the current point, where the
 /// path is; a curve with no start begins one at its end.
-fn curve_to(painter: *Painter, ctm: Matrix, curve: walk.Curve) error{OutOfMemory}!void {
+fn curve_to(painter: *Painter, ctm: Matrix, curve: walk.Curve) void {
     const second = in_device(ctm, curve.control_second);
     const to = in_device(ctm, curve.to);
     const current = painter.path.current orelse second;
     const first = if (curve.control_first) |at| in_device(ctm, at) else current;
-    try painter.path.curve_to(painter.work, first, second, to);
+    painter.path.curve_to(first, second, to);
 }
 
 /// `re`: a closed subpath of the rectangle's corners in turn, through the transform,
 /// kept as a rectangle by the path; it takes a move alone's place, as any move does.
-fn rectangle(painter: *Painter, ctm: Matrix, rect: walk.Rectangle) error{OutOfMemory}!void {
+fn rectangle(painter: *Painter, ctm: Matrix, rect: walk.Rectangle) void {
     const count = painter.path.contours.items.len;
-    try painter.path.rectangle(painter.work, .{
+    painter.path.rectangle(.{
         in_device(ctm, .{ .x = rect.x, .y = rect.y }),
         in_device(ctm, .{ .x = rect.x + rect.width, .y = rect.y }),
         in_device(ctm, .{ .x = rect.x + rect.width, .y = rect.y + rect.height }),
         in_device(ctm, .{ .x = rect.x, .y = rect.y + rect.height }),
     });
     assert(painter.path.current != null); // Closed back to its corner
-    // A contour of its own, or in place of a move alone just before it
+    // A contour of its own, or in place of a move alone just before it, or none for a
+    // path out of room
     assert(painter.path.contours.items.len >= count);
     assert(painter.path.contours.items.len <= count + 1);
 }
@@ -242,12 +270,12 @@ fn paint(
 ) error{OutOfMemory}!void {
     if (painting.close) painter.path.close();
     if (painting.fill) |rule| {
-        try painter.fill(rule_of(rule), state.fill, state.fill_alpha, state.clip);
+        painter.fill(rule_of(rule), state.fill, state.fill_alpha, state.clip);
     }
     if (painting.stroke) {
         var dashes: [path_mod.dash_max]f32 = undefined;
         const style = stroke_of(state, ctm, &dashes);
-        try painter.stroke(style, state.stroke, state.stroke_alpha, state.clip);
+        painter.stroke(style, state.stroke, state.stroke_alpha, state.clip);
     }
     if (painter.pending_clip) |rule| state.clip = try painter.clip_to(state.clip, rule);
     painter.pending_clip = null;
@@ -542,7 +570,7 @@ fn drawn_with(alloc: std.mem.Allocator, pdf: []const u8, fonts: *Fonts) ![]u8 {
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
     var shape_raster = try Raster.init(alloc, target.width, target.height);
     try draw(&doc, alloc, 0, target, .{ .d = -1, .f = 60 }, fonts, &shape_raster, null);
-    assert(shape_raster.between_shapes()); // Left empty, as the next draw needs it
+    assert(shape_raster.raster.between_shapes()); // Left empty, as the next draw needs it
     return pixels;
 }
 
@@ -874,7 +902,7 @@ const CaseTools = struct {
     fn lent(tools: *CaseTools, budget_left: u64) Lent {
         assert(budget_left <= raster.page_work_max);
         tools.budget = .{ .left = budget_left };
-        assert(tools.shape_raster.holds(case_width));
+        assert(tools.shape_raster.raster.holds(case_width));
         return .{
             .fonts = &tools.fonts,
             .shape_raster = &tools.shape_raster,
@@ -1231,6 +1259,114 @@ fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet)
     return .{ .pixels = pixels, .failed = null, .left = budget.left };
 }
 
+test "a fill of 120,000 triangles draws in a page's memory, as their fills in parts do" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Each triangle in its own 2 by 2 cell, so filled at once or in parts each pixel is
+    // covered by one alone. Once, a shape's edges and a path's points and contours were
+    // grown by doubling in the page's memory, every outgrown copy left there: a fill of
+    // a hundred thousand triangles ran out of it, and the page was lost
+    const columns = 300;
+    const triangles = 120_000;
+    const width = 2 * columns;
+    const height = 2 * triangles / columns;
+    var whole: std.ArrayList(u8) = .empty;
+    var parts: std.ArrayList(u8) = .empty;
+    for (0..triangles) |index| {
+        const x = index % columns * 2;
+        const y = index / columns * 2;
+        const triangle = "{d} {d} m {d}.5 {d} l {d} {d}.5 l h ";
+        try whole.print(alloc, triangle, .{ x, y, x + 1, y, x, y + 1 });
+        try parts.print(alloc, triangle, .{ x, y, x + 1, y, x, y + 1 });
+        if (index % 20_000 == 19_999) try parts.appendSlice(alloc, "f ");
+    }
+    try whole.appendSlice(alloc, "f");
+    const at_once = try page_pdf(alloc, whole.items, width, height, null);
+    const in_parts = try page_pdf(alloc, parts.items, width, height, null);
+    const sheet: Sheet = .{ .width = width, .height = height };
+    const drawn_whole = try drawn_in_page_memory(alloc, at_once, sheet);
+    const drawn_parts = try drawn_in_page_memory(alloc, in_parts, sheet);
+    try std.testing.expectEqual(@as(?Error, null), drawn_parts.failed);
+    try std.testing.expectEqual(@as(?Error, null), drawn_whole.failed);
+    try std.testing.expect(ink(drawn_whole.pixels) >= triangles);
+    try std.testing.expectEqualSlices(u8, drawn_parts.pixels, drawn_whole.pixels);
+}
+
+/// A coastline of `segments` lines winding out from the middle of a page 612 by 792
+/// units, closed, and filled.
+fn coastline(alloc: std.mem.Allocator, segments: u32) ![]const u8 {
+    assert(segments > 0);
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "0.5 g 306 396 m ");
+    for (0..segments) |index| {
+        const along = @as(f64, @floatFromInt(index)) / @as(f64, @floatFromInt(segments));
+        const radius = 50 + 250 * along;
+        const angle = @as(f64, @floatFromInt(index)) * 0.05;
+        const x = 306 + radius * @cos(angle) * 0.9;
+        const y = 396 + radius * @sin(angle) * 1.2;
+        try content.print(alloc, "{d:.2} {d:.2} l ", .{ x, y });
+    }
+    try content.appendSlice(alloc, "h f");
+    assert(content.items.len > segments * "0 0 l ".len); // A line each
+    return content.items;
+}
+
+test "a coastline of 320,000 segments draws whole in the page's time, as one of 250,000" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // More edges than a shape holds, drawn at two pixels a unit, as a screen shows a
+    // page: once, the shape was made whole and charged for all its rows before it was
+    // found too large, then again for half the page, which spent the page's time with
+    // half of it drawn
+    const sheet: Sheet = .{ .width = 612, .height = 792, .pixels_per_unit = 2 };
+    const fewer = try drawn_in_page_memory(
+        alloc,
+        try page_pdf(alloc, try coastline(alloc, 250_000), sheet.width, sheet.height, null),
+        sheet,
+    );
+    const more = try drawn_in_page_memory(
+        alloc,
+        try page_pdf(alloc, try coastline(alloc, 320_000), sheet.width, sheet.height, null),
+        sheet,
+    );
+    try std.testing.expectEqual(@as(?Error, null), fewer.failed);
+    try std.testing.expectEqual(@as(?Error, null), more.failed);
+    // Within the page's time: none of its budget refused
+    try std.testing.expect(more.left > 0);
+    // Both fill the same ring, but for its winding's own pixels
+    const inked = ink(more.pixels);
+    try std.testing.expect(inked * 50 >= ink(fewer.pixels) * 49);
+    try std.testing.expect(inked * 49 <= ink(fewer.pixels) * 50);
+}
+
+test "a row of more edges than a shape holds is drawn, and the shape around it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Thousands of curves across the page within a pixel's height, then the page's
+    // rectangle below them, in one path: once, as the curves' row alone held more edges
+    // than a shape does, the whole fill was passed over
+    const width = 612;
+    const height = 792;
+    var drawn_pages: [2]Drawn = undefined;
+    for (&drawn_pages, [_]u32{ 1000, 6000 }) |*drawn_page, curves| {
+        var content: std.ArrayList(u8) = .empty;
+        try content.appendSlice(alloc, "0.5 g 0 791.2 m ");
+        const curve = "612 791.9 0 791.2 612 791.9 c 0 791.2 l ";
+        for (0..curves) |_| try content.appendSlice(alloc, curve);
+        try content.appendSlice(alloc, "0 0 m 612 0 l 612 700 l 0 700 l h f");
+        const pdf = try page_pdf(alloc, content.items, width, height, null);
+        drawn_page.* = try drawn_in_page_memory(alloc, pdf, .{ .width = width, .height = height });
+        try std.testing.expectEqual(@as(?Error, null), drawn_page.failed);
+        try std.testing.expect(drawn_page.left > 0); // Within the page's time
+    }
+    const page_rectangle = width * 700;
+    try std.testing.expect(ink(drawn_pages[1].pixels) >= page_rectangle);
+    try std.testing.expectEqualSlices(u8, drawn_pages[0].pixels, drawn_pages[1].pixels);
+}
+
 test "a font of huge damaged glyphs takes none of a page's memory, its text after drawn" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1262,4 +1398,23 @@ test "a font of huge damaged glyphs takes none of a page's memory, its text afte
     try std.testing.expectEqual(@as(?Error, null), drawn_damaged.failed);
     try std.testing.expect(ink(drawn_alone.pixels) > 0);
     try std.testing.expectEqualSlices(u8, drawn_alone.pixels, drawn_damaged.pixels);
+}
+
+test "a clip whose points lie near the largest number a float holds clips as one near the page" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // The page below its diagonal on the screen, as a triangle reaching a hundred units
+    // past it and one reaching 3 times 10^38, its sides twice that, past the largest
+    // float: once, the far one's edges overflowed as they were made, and its clip took
+    // the page to nothing. The page's y runs up, the screen's down from its 40th unit
+    const far = "300000000000000000000000000000000000000";
+    const far_clip = "-" ++ far ++ " " ++ far ++ " m " ++ far ++ " -" ++ far ++ " l -" ++ far ++
+        " -" ++ far ++ " l h W n 0 g 0 0 40 40 re f";
+    const near_clip = "-100 140 m 100 -60 l -100 -60 l h W n 0 g 0 0 40 40 re f";
+    const near = try test_draw(alloc, near_clip, 40);
+    const far_drawn = try test_draw(alloc, far_clip, 40);
+    try std.testing.expect(ink(near) >= 40 * 40 / 2);
+    try std.testing.expect(ink(near) < 40 * 40);
+    try std.testing.expectEqualSlices(u8, near, far_drawn);
 }

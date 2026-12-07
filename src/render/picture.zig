@@ -603,9 +603,11 @@ fn put(painter: *Painter, paint: *const Paint, info: Info, x: u32, y: u32, value
 }
 
 /// A painter on `page` for a test that draws no shape: no raster.
-fn test_painter(page: Page, work: std.mem.Allocator, budget: *raster.Budget) Painter {
+fn test_painter(page: Page, work: std.mem.Allocator, budget: *raster.Budget) !Painter {
     assert(page.width > 0);
-    return .init(page, undefined, work, budget);
+    const rooms = try work.create(painter_mod.Rooms);
+    rooms.* = try .init(work);
+    return .init(page, undefined, rooms, work, budget);
 }
 
 test "an upright picture's samples land as the general path puts them, flipped or not" {
@@ -639,7 +641,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
             @memset(buffer, 0x80);
             const page: Page = .{ .buf = buffer, .width = size, .height = size, .stride = size };
             var budget: raster.Budget = .{};
-            var painter = test_painter(page, alloc, &budget);
+            var painter = try test_painter(page, alloc, &budget);
             const clip: painter_mod.Clip = .{
                 .x0 = 2,
                 .y0 = 1,
@@ -678,7 +680,7 @@ test "byte samples of gray, an index and RGB read through tables as the general 
             .inverted = false,
         };
         var budget: raster.Budget = .{};
-        var painter = test_painter(page, alloc, &budget);
+        var painter = try test_painter(page, alloc, &budget);
         const fast = samples(&painter, info, bytes).?;
         const general = try alloc.alloc(u8, width * height);
         const whole: Unpacking = .{ .step = 1, .width = width, .height = height };
@@ -706,7 +708,7 @@ test "a picture of more samples than a page's grays is sampled down, never faili
     var page_pixels: [1]u8 = undefined;
     const page: Page = .{ .buf = &page_pixels, .width = 1, .height = 1, .stride = 1 };
     var budget: raster.Budget = .{};
-    var painter = test_painter(page, alloc, &budget);
+    var painter = try test_painter(page, alloc, &budget);
     const gray = samples(&painter, info, bytes).?;
     try std.testing.expect(gray.pixels.len <= grays_max);
     try std.testing.expect(gray.width < side);

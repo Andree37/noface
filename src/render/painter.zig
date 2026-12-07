@@ -193,16 +193,13 @@ pub const TextSink = struct {
     /// falls off the page is left off, as the raster leaves it.
     pub fn letter(text: *TextSink, coverage: letters.Coverage, x: i32, y: i32) void {
         assert(coverage.bytes.len == coverage.width * coverage.height);
-        const page_width: i64 = text.sink.page.width;
-        const page_height: i64 = text.sink.page.height;
         // The letter's columns and rows on the page, as offsets into it
         const width = coverage.width;
-        const height = coverage.height;
-        const column_from: u32 = @intCast(std.math.clamp(-@as(i64, x), 0, width));
-        const column_to: u32 = @intCast(std.math.clamp(page_width - x, column_from, width));
-        const row_from: u32 = @intCast(std.math.clamp(-@as(i64, y), 0, height));
-        const row_to: u32 = @intCast(std.math.clamp(page_height - y, row_from, height));
-        for (row_from..row_to) |row| {
+        const columns = on_page(x, width, text.sink.page.width);
+        const column_from = columns[0];
+        const column_to = columns[1];
+        const rows = on_page(y, coverage.height, text.sink.page.height);
+        for (rows[0]..rows[1]) |row| {
             const line = coverage.bytes[row * width ..][0..width];
             const on_y: u32 = @intCast(y + @as(i32, @intCast(row)));
             var column = column_from;
@@ -305,9 +302,90 @@ pub const Masks = struct {
     }
 };
 
-/// Everything one page's painting shares: the target, the raster, the page's memory and
-/// budget, the shapes paths and letters are made into, the path being built and the
-/// clip it asks for, and the clips' masks.
+/// The room a page's shapes and paths are made in, sized against a page's memory
+/// (`raster.page_work_bytes`) though apart from it: a shape's edges (raster.zig
+/// `shape_edges_bytes`, a sixteenth of it), the path a page builds (three sixteenths)
+/// and the path a glyph is traced into (a sixteenth). Made once at its full size by
+/// whoever draws pages, with the raster (page.zig `Raster`), and lent to each page:
+/// never grown, never more, however large what's drawn, as a path past its room is
+/// drawn as nothing and a shape past its room in windows. A page's own memory is left
+/// whole for its content, fonts and pictures.
+const path_bytes = raster.page_work_bytes / 16 * 3;
+const glyph_path_bytes = raster.page_work_bytes / 16;
+
+/// The page's path: as many points as its room holds with a contour for every two, as
+/// a path of lines drawn apart (`m` `l` over and over, a table's rules, a map's
+/// hatching) gives; one of more contours than that is a page's dots by the hundred
+/// thousand, drawn as nothing. Half a million points: a map's coastline, or thousands
+/// of curves, each cut into its lines.
+pub const path_room: path_mod.Room = room: {
+    const point_bytes = @sizeOf(raster.Point) + path_mod.contour_bytes / 2;
+    const points = path_bytes / point_bytes;
+    break :room .{ .points = points, .contours = points / 2 };
+};
+
+/// The most points a glyph's outline may have: each a curve at most, cut into at most
+/// `path_mod.curve_segments_max` lines, so the glyph's path holds all a glyph makes, with
+/// a contour for each point. Past it, a damaged font's: drawn as none.
+pub const outline_points_max: u32 = glyph_path_bytes /
+    (path_mod.curve_segments_max * @sizeOf(raster.Point) + path_mod.contour_bytes);
+
+/// The glyph's path: room for `outline_points_max` points' lines and contours.
+const glyph_path_room: path_mod.Room = .{
+    .points = outline_points_max * path_mod.curve_segments_max,
+    .contours = outline_points_max,
+};
+
+comptime {
+    assert(path_room.bytes() <= path_bytes);
+    assert(glyph_path_room.bytes() <= glyph_path_bytes);
+    assert(Rooms.bytes <= raster.page_work_bytes / 16 * 5); // Ten megabytes
+    // A path holds more than a shape: one of more edges is drawn in windows
+    assert(path_room.points > raster.shape_edges_max);
+    // Thousands of points: a CJK glyph has hundreds at most
+    assert(outline_points_max >= 1 << 11);
+}
+
+/// The room a page's shapes and paths are made in (`path_room` and those beside it),
+/// made once by whoever draws pages and lent to each page's painting.
+pub const Rooms = struct {
+    /// A shape's edges, one shape at a time (`Painter.shape`).
+    edges: []raster.Edge,
+    /// The path a page builds.
+    path: path_mod.Path,
+    /// The path a glyph is traced into, apart from the page's.
+    glyph_path: path_mod.Path,
+
+    /// The memory it takes.
+    pub const bytes: u64 = @as(u64, raster.shape_edges_max) * @sizeOf(raster.Edge) +
+        path_room.bytes() + glyph_path_room.bytes();
+
+    /// Rooms made in `alloc`, which keeps them as long as pages are drawn with them:
+    /// freed with it, or by `deinit`.
+    pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!Rooms {
+        const edges = try alloc.alloc(raster.Edge, raster.shape_edges_max);
+        errdefer alloc.free(edges);
+        var path: path_mod.Path = try .init(alloc, path_room);
+        errdefer path.deinit(alloc);
+        const glyph_path: path_mod.Path = try .init(alloc, glyph_path_room);
+        assert(path.points.capacity == path_room.points);
+        assert(glyph_path.points.capacity == glyph_path_room.points);
+        return .{ .edges = edges, .path = path, .glyph_path = glyph_path };
+    }
+
+    /// Lets go of the rooms, made in `alloc` by `init`.
+    pub fn deinit(rooms: *Rooms, alloc: std.mem.Allocator) void {
+        assert(rooms.edges.len == raster.shape_edges_max);
+        alloc.free(rooms.edges);
+        rooms.path.deinit(alloc);
+        rooms.glyph_path.deinit(alloc);
+        rooms.* = undefined;
+    }
+};
+
+/// Everything one page's painting shares: the target, the raster and the rooms lent,
+/// the page's memory and budget, the shape paths and letters are made into, the path
+/// being built and the clip it asks for, and the clips' masks.
 pub const Painter = struct {
     page: Page,
     /// The raster lent by whoever draws: every cell nothing between shapes.
@@ -317,49 +395,53 @@ pub const Painter = struct {
     work: std.mem.Allocator,
     /// The page's budget of work (raster.zig), lent by whoever draws the page.
     budget: *raster.Budget,
-    /// The edges of the page's shape being drawn, its work charged to the budget.
+    /// The shape every path, glyph and letter is made into, one at a time, its edges in
+    /// the rooms lent.
     shape: raster.Shape,
-    /// The edges of a letter being drawn to be kept, its work charged as a whole.
-    letter_shape: raster.Shape,
-    path: path_mod.Path = .{},
+    /// Each row's edges, counted for a shape of more than its room holds, in the page's
+    /// memory: a few kilobytes.
+    counts: raster.RowCounts,
+    /// The page's path, in the rooms lent.
+    path: *path_mod.Path,
     /// A clip asked for (`W`, `W*`) by the path being built, applied when it's painted.
     pending_clip: ?raster.Rule = null,
-    /// The path a glyph is traced into, apart from the page's.
-    glyph_path: path_mod.Path = .{},
+    /// The path a glyph is traced into, in the rooms lent.
+    glyph_path: *path_mod.Path,
     masks: Masks = .{},
 
     /// Painting onto `page`, its shapes filled in `raster_lent`, set to the page's size,
-    /// what the page makes kept in `work`, its work charged to `budget`.
+    /// and made in `rooms`, both lent by whoever draws the page, what the page makes kept
+    /// in `work`, its work charged to `budget`. The rooms' paths are emptied, as a page
+    /// before may have left one built.
     pub fn init(
         page: Page,
         raster_lent: *raster.Raster,
+        rooms: *Rooms,
         work: std.mem.Allocator,
         budget: *raster.Budget,
-    ) Painter {
+    ) error{OutOfMemory}!Painter {
         assert(page.width > 0);
         assert(page.height > 0);
+        rooms.path.clear();
+        rooms.glyph_path.clear();
         return .{
             .page = page,
             .raster = raster_lent,
             .work = work,
             .budget = budget,
-            .shape = .init(work, page.width, page.height, budget),
-            .letter_shape = .init(work, page.width, page.height, null),
+            .shape = .init(rooms.edges, page.width, page.height, budget),
+            .counts = try .init(work, page.height),
+            .path = &rooms.path,
+            .glyph_path = &rooms.glyph_path,
         };
     }
 
     /// Fills the path by `rule` in `gray`, `alpha` of it, inside `clip`.
-    pub fn fill(
-        painter: *Painter,
-        rule: raster.Rule,
-        gray: u8,
-        alpha: f32,
-        clip: Clip,
-    ) error{OutOfMemory}!void {
+    pub fn fill(painter: *Painter, rule: raster.Rule, gray: u8, alpha: f32, clip: Clip) void {
         assert(!(alpha < 0));
         var sink: Sink = .{ .page = painter.page, .gray = gray, .alpha = alpha, .clip = clip };
         const area = sink.area_work();
-        _ = try painter.draw_path(&painter.path, .fill, rule, area, &sink, painter.shape.whole());
+        _ = painter.draw_path(painter.path, .fill, rule, area, &sink);
         assert(painter.raster.between_shapes());
     }
 
@@ -370,20 +452,20 @@ pub const Painter = struct {
         gray: u8,
         alpha: f32,
         clip: Clip,
-    ) error{OutOfMemory}!void {
+    ) void {
         assert(style.width > 0);
         var sink: Sink = .{ .page = painter.page, .gray = gray, .alpha = alpha, .clip = clip };
         const outline: Outline = .{ .stroke = style };
         const area = sink.area_work();
-        const whole = painter.shape.whole();
-        _ = try painter.draw_path(&painter.path, outline, .nonzero, area, &sink, whole);
+        _ = painter.draw_path(painter.path, outline, .nonzero, area, &sink);
         assert(painter.raster.between_shapes());
     }
 
-    /// `path` made a shape as `outline` and drawn by `rule` into `sink`, from the rows
-    /// `first` down: at once, or, when its edges are more than a shape holds, in windows
-    /// of fewer rows, each made again of the edges crossing it alone; a row crossed by
-    /// more is passed over. False when the page's budget ran out, nothing more drawn.
+    /// `path` made a shape as `outline` and drawn by `rule` into `sink`: at once, as
+    /// nearly every shape is, or, its edges more than a shape holds, counted row by row
+    /// and drawn in the windows of rows the counts choose (`draw_windows`). A path over
+    /// its room is drawn as nothing. False when the page's budget ran out, nothing more
+    /// drawn.
     fn draw_path(
         painter: *Painter,
         path: *const path_mod.Path,
@@ -391,67 +473,129 @@ pub const Painter = struct {
         rule: raster.Rule,
         area: raster.AreaWork,
         sink: anytype,
-        first: raster.Rows,
-    ) error{OutOfMemory}!bool {
+    ) bool {
+        assert(painter.raster.between_shapes());
+        if (path.over) return true; // Another shape than it gave: drawn as nothing
         const shape = &painter.shape;
-        const height = painter.page.height;
-        assert(first.top == 0); // From the page's top
-        var window = first;
-        // Each turn moves the window down a row at least, or halves it, which it does
-        // fewer times than a height's bits
-        for (0..height + @bitSizeOf(u32)) |_| {
-            assert(window.top < window.bottom);
-            shape.begin(window);
-            try shaped(path, outline, shape);
+        shape.begin(shape.whole(), .each_edge);
+        shaped(path, outline, shape);
+        const over = shape.over orelse {
             painter.raster.draw(shape, rule, area, sink);
-            assert(painter.raster.between_shapes());
-            const over = shape.over orelse {
-                if (window.bottom == height) return true;
-                window = following(window, window.bottom - window.top, height);
-                continue;
-            };
-            switch (over) {
-                .work_spent => return false,
-                .edges_full => {
-                    const rows = window.bottom - window.top;
-                    if (rows > 1) {
-                        window.bottom = window.top + rows / 2;
-                    } else {
-                        if (window.bottom == height) return true;
-                        window = following(window, 1, height); // The row passed over
-                    }
-                },
+            return shape.over == null;
+        };
+        return switch (over) {
+            .work_spent => false,
+            .edges_full => painter.draw_windows(path, outline, rule, area, sink),
+        };
+    }
+
+    /// `path`, more edges than a shape holds, drawn as `draw_path` draws it: its edges'
+    /// rows counted in one pass, then each window of rows the counts choose made and
+    /// drawn, each holding no more than a shape does, a row alone reached by more drawn
+    /// in batches of edges (`draw_batched`). Its pixels are those it gives drawn at once,
+    /// but for each window's edges starting from where they cross its top.
+    fn draw_windows(
+        painter: *Painter,
+        path: *const path_mod.Path,
+        outline: Outline,
+        rule: raster.Rule,
+        area: raster.AreaWork,
+        sink: anytype,
+    ) bool {
+        const shape = &painter.shape;
+        // Its room holds the most a window does, as the windows are chosen for
+        assert(shape.edges.capacity == raster.shape_edges_max);
+        shape.begin_count(&painter.counts);
+        shaped(path, outline, shape);
+        if (shape.over) |over| {
+            assert(over == .work_spent); // Counting keeps no edge
+            return false;
+        }
+        painter.counts.sum();
+        var top: u32 = 0;
+        // Each window a row at least further down
+        for (0..painter.page.height + 1) |_| {
+            const band_rows = painter.raster.band_rows;
+            const window = raster.window_from(&painter.counts, top, band_rows) orelse return true;
+            if (window.edges <= raster.shape_edges_max) {
+                shape.begin(window.rows, .each_edge);
+                shaped(path, outline, shape);
+                // As counted, held, so over only for the page's budget
+                if (shape.over) |over| assert(over == .work_spent);
+                painter.raster.draw(shape, rule, area, sink);
+                if (shape.over != null) return false;
+            } else {
+                if (!painter.draw_batched(path, outline, window, rule, area, sink)) return false;
             }
-        } else unreachable; // Every row drawn within the turns
+            top = window.rows.bottom;
+        } else unreachable; // A window a row at least: no more than the rows
     }
 
-    /// The glyph traced into `glyph_path` as the shape to draw a letter from, the path
-    /// left empty, made before a letter is kept, its edges' making charged to the
-    /// page's budget as a whole: null when the budget can't pay for it, as nothing more
-    /// is drawn. Its outline's points are few enough for a shape to hold every edge they
-    /// make (text_draw.zig `outline_points_max`).
-    pub fn letter_made(painter: *Painter) error{OutOfMemory}!?*raster.Shape {
-        const shape = &painter.letter_shape;
-        shape.begin(shape.whole());
-        try path_mod.fill(&painter.glyph_path, shape);
-        painter.glyph_path.clear();
-        assert(painter.glyph_path.points.items.len == 0);
-        assert(shape.over == null); // Held, as its points are few enough
+    /// Rows of `path`, a band's, the first reached by more edges than a shape holds:
+    /// their edges made batch by batch, each as many as a shape holds, all added to the
+    /// raster's band before it's read, so the rows are drawn as one shape. False when
+    /// the page's budget ran out.
+    fn draw_batched(
+        painter: *Painter,
+        path: *const path_mod.Path,
+        outline: Outline,
+        window: raster.Window,
+        rule: raster.Rule,
+        area: raster.AreaWork,
+        sink: anytype,
+    ) bool {
+        assert(window.edges > raster.shape_edges_max);
+        assert(window.rows.bottom - window.rows.top <= painter.raster.band_rows);
+        const shape = &painter.shape;
+        // Counted in 32 bits, as no page counts more edges than its budget's pieces
+        const batches: u32 = @intCast(window.edges / raster.shape_edges_max + 1);
+        painter.raster.batch_begin(window.rows);
+        var skip: u64 = 0;
+        for (0..batches) |_| {
+            shape.begin_batch(window.rows, skip);
+            shaped(path, outline, shape);
+            if (shape.over == .work_spent) {
+                painter.raster.batch_drop(); // The page's time spent
+                return false;
+            }
+            if (!painter.raster.batch_add(shape)) return false;
+            if (shape.over == null) {
+                painter.raster.batch_read(shape, rule, area, sink);
+                return true;
+            }
+            skip += shape.edges.items.len;
+        } else unreachable; // As counted: each batch holds a shape's, the last the rest
+    }
+
+    /// The glyph traced into `glyph_path` as the shape to draw a letter from, made
+    /// before a letter is kept, its edges' making charged to the page's budget as a
+    /// whole. The path is left as it is.
+    pub fn letter_made(painter: *Painter) Letter {
+        assert(!painter.glyph_path.over); // Its outline's points are few enough
+        const shape = &painter.shape;
+        shape.begin(shape.whole(), .as_whole);
+        path_mod.fill(painter.glyph_path, shape);
+        if (shape.over) |over| {
+            assert(over == .edges_full); // Charged as a whole: never out of time here
+            return .too_many;
+        }
         const edges = shape.edges.items.len;
-        if (!painter.budget.spend(raster.edges_work(edges))) return null;
-        return shape;
+        if (!painter.budget.spend(raster.edges_work(edges))) return .spent;
+        return .{ .made = shape };
     }
 
-    /// Paints the glyph traced into `glyph_path` as text in `paint`'s fill, and leaves
-    /// the path empty.
-    pub fn paint_glyph(painter: *Painter, paint: *const Paint) error{OutOfMemory}!void {
+    /// What making a letter gave: its shape; nothing, as the page's budget can't pay
+    /// for it and nothing more is drawn; or too many edges for a shape, a damaged or
+    /// huge glyph's, traced and filled where it's set instead.
+    pub const Letter = union(enum) { made: *raster.Shape, spent, too_many };
+
+    /// Paints the glyph traced into `glyph_path` as text in `paint`'s fill.
+    pub fn paint_glyph(painter: *Painter, paint: *const Paint) void {
         assert(painter.raster.between_shapes());
         var sink: TextSink = .of(painter.page, paint);
-        const whole = painter.shape.whole();
         const area = sink.sink.area_work();
-        _ = try painter.draw_path(&painter.glyph_path, .fill, .nonzero, area, &sink, whole);
-        painter.glyph_path.clear();
-        assert(painter.glyph_path.points.items.len == 0);
+        _ = painter.draw_path(painter.glyph_path, .fill, .nonzero, area, &sink);
+        assert(painter.raster.between_shapes());
     }
 
     /// Paints a kept letter's coverage as text in `paint`'s fill, its top left corner
@@ -472,10 +616,12 @@ pub const Painter = struct {
     /// The clip `within` narrowed by the path: to a rectangle of whole pixels when the
     /// path is a rectangle `re` made lying square to the page, else to a mask of its
     /// coverage by `rule` over the pixels its edges reach, drawn once. One the page's
-    /// budget can't pay for leaves the clip as it was, as nothing after it is drawn.
+    /// budget can't pay for, or a path over its room, leaves the clip as it was, as
+    /// nothing after it is drawn or its shape is another's.
     pub fn clip_to(painter: *Painter, within: Clip, rule: raster.Rule) error{OutOfMemory}!Clip {
         assert(within.x0 <= within.x1);
         assert(within.y0 <= within.y1);
+        if (painter.path.over) return within;
         if (painter.path.rectangle_only()) |rectangle| {
             const box: raster.Box = .{
                 .x0 = raster.whole_pixel(rectangle.x0, painter.page.width, .nearest),
@@ -486,8 +632,8 @@ pub const Painter = struct {
             return narrowed(within, box);
         }
         const shape = &painter.shape;
-        shape.begin(shape.whole());
-        try path_mod.fill(&painter.path, shape);
+        shape.begin(shape.whole(), .each_edge);
+        path_mod.fill(painter.path, shape);
         // Past the pixels its edges reach its coverage is none: the clip narrowed to
         // them, or, its edges too many to make at once, to what it narrows
         const none: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 };
@@ -505,12 +651,7 @@ pub const Painter = struct {
         const drawn = if (shape.over == null) drawn: {
             painter.raster.draw(shape, rule, .blended, &sink);
             break :drawn shape.over == null;
-        } else drawn: {
-            // Too many edges for all the rows, as just made: half of them first
-            const half: raster.Rows = .{ .top = 0, .bottom = @max(1, painter.page.height / 2) };
-            const mask_path = &painter.path;
-            break :drawn try painter.draw_path(mask_path, .fill, rule, .blended, &sink, half);
-        };
+        } else painter.draw_windows(painter.path, .fill, rule, .blended, &sink);
         assert(painter.raster.between_shapes());
         if (!drawn) return within; // Its memory left free for the next
         painter.masks.keep(bytes, within);
@@ -520,24 +661,23 @@ pub const Painter = struct {
 };
 
 /// `path` made into `shape` as `outline` says.
-fn shaped(
-    path: *const path_mod.Path,
-    outline: Outline,
-    shape: *raster.Shape,
-) error{OutOfMemory}!void {
+fn shaped(path: *const path_mod.Path, outline: Outline, shape: *raster.Shape) void {
     assert(shape.over == null); // Begun afresh
     switch (outline) {
-        .fill => try path_mod.fill(path, shape),
-        .stroke => |style| try path_mod.stroke(path, style, shape),
+        .fill => path_mod.fill(path, shape),
+        .stroke => |style| path_mod.stroke(path, style, shape),
     }
     assert(shape.edges.items.len <= raster.shape_edges_max);
 }
 
-/// The window of `rows` rows after `window`, within `height`.
-fn following(window: raster.Rows, rows: u32, height: u32) raster.Rows {
-    assert(window.bottom < height);
-    assert(rows > 0);
-    return .{ .top = window.bottom, .bottom = @min(height, window.bottom + rows) };
+/// Where something `size` long placed at `at` lies on a page `page_size` long, as
+/// offsets into it: from the first on the page to one past the last.
+fn on_page(at: i32, size: u32, page_size: u32) [2]u32 {
+    const from: u32 = @intCast(std.math.clamp(-@as(i64, at), 0, size));
+    const to: u32 = @intCast(std.math.clamp(@as(i64, page_size) - at, from, size));
+    assert(from <= to);
+    assert(to <= size);
+    return .{ from, to };
 }
 
 /// Clip `within` narrowed to `box`, to nothing where they don't meet.
@@ -679,23 +819,25 @@ test "a clip's mask holds what its rectangle holds, however far a damaged path r
     const page: Page = .{ .buf = pixels, .width = width, .height = height, .stride = width };
     var shape_raster = try raster.Raster.init(work, width, letters.letter_side_max);
     shape_raster.resize(width, height);
+    const rooms = try work.create(Rooms);
+    rooms.* = try .init(work);
     for (damaged_clips) |points| {
         @memset(pixels, byte_full);
         var budget: raster.Budget = .{};
-        var painter: Painter = .init(page, &shape_raster, work, &budget);
-        try painter.path.move_to(work, points[0]);
-        for (points[1..]) |point| try painter.path.line_to(work, point);
+        var painter: Painter = try .init(page, &shape_raster, rooms, work, &budget);
+        painter.path.move_to(points[0]);
+        for (points[1..]) |point| painter.path.line_to(point);
         painter.path.close();
         const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
         const clip = try painter.clip_to(whole, .nonzero);
         // The clip is its rectangle and the mask over it: filling the page through it
         // leaves what's left of the rectangle as it was
         painter.path.clear();
-        try painter.path.rectangle(work, .{
+        painter.path.rectangle(.{
             .{ .x = 0, .y = 0 },          .{ .x = width, .y = 0 },
             .{ .x = width, .y = height }, .{ .x = 0, .y = height },
         });
-        try painter.fill(.nonzero, 0, 1, clip);
+        painter.fill(.nonzero, 0, 1, clip);
         for (0..height) |y| {
             for (0..clip.x0) |x| try std.testing.expectEqual(byte_full, pixels[y * width + x]);
         }

@@ -259,16 +259,9 @@ pub const Fonts = struct {
     }
 };
 
-/// The most points a glyph's outline may have: each a curve at most, cut into at most
-/// `path_mod.curve_segments_max` lines, so a shape holds every edge a letter makes at
-/// once (raster.zig `shape_edges_max`). Past it, a damaged font's: drawn as none.
-pub const outline_points_max = raster.shape_edges_max / path_mod.curve_segments_max;
-
-comptime {
-    assert(outline_points_max * path_mod.curve_segments_max <= raster.shape_edges_max);
-    // Thousands of points: a CJK glyph has hundreds at most
-    assert(outline_points_max >= 1 << 12);
-}
+/// The most points a glyph's outline may have, as its path holds them all
+/// (painter.zig). Past it, a damaged font's: drawn as none.
+pub const outline_points_max = painter_mod.outline_points_max;
 
 /// Text rendering modes (9.3.6) that draw nothing: invisible, and invisible but adding
 /// to the clip, the last mode. A scan's OCR layer is set so: read, never drawn.
@@ -308,15 +301,17 @@ pub fn draw(
     }
     const outline = try fonts.outline(font, painter.work, glyph);
     if (outline.len == 0) return;
-    try trace(&painter.glyph_path, painter.work, outline, matrix);
-    try painter.paint_glyph(set.paint);
+    trace(painter.glyph_path, outline, matrix);
+    painter.paint_glyph(set.paint);
+    painter.glyph_path.clear();
 }
 
 /// Glyph `glyph` set by `matrix` painted from its letter, drawn the first time it's set at
 /// its size and quarter-pixel place: false for one too large to keep, too far off the
-/// page or of too many edges, traced and filled where it's set instead. A font read in
-/// the page's memory has its letters drawn in the letters' scratch, never kept, as its
-/// address may be another font's next page; they're drawn the same either way.
+/// page or of more edges than a shape holds, traced and filled where it's set instead.
+/// A font read in the page's memory has its letters drawn in the letters' scratch, never
+/// kept, as its address may be another font's next page; they're drawn the same either
+/// way.
 fn letter(
     painter: *Painter,
     fonts: *Fonts,
@@ -332,9 +327,7 @@ fn letter(
     const key = place.key(font, glyph, matrix);
     if (font.lifetime == .kept) {
         if (letters.get(key)) |kept| {
-            // Painting it is a piece of work for each of its pixels
-            if (!painter.budget.spend(kept.bytes.len)) return true; // The page's time spent
-            painter.paint_letter(set.paint, kept, place.x + kept.x, place.y + kept.y);
+            put_letter(painter, set, kept, place);
             return true;
         }
     }
@@ -355,11 +348,17 @@ fn letter(
         .e = -@as(f32, @floatFromInt(box[0])),
         .f = -@as(f32, @floatFromInt(box[1])),
     };
-    try trace(&painter.glyph_path, painter.work, outline, snapped.then(moved));
-    const shape = try painter.letter_made() orelse return true; // The page's time spent
+    trace(painter.glyph_path, outline, snapped.then(moved));
+    const made = painter.letter_made();
+    painter.glyph_path.clear();
+    const shape = switch (made) {
+        .made => |shape| shape,
+        .spent => return true, // The page's time spent
+        .too_many => return false,
+    };
     const size = width * height;
-    // Drawing it and painting it are a piece of work for each of its pixels
-    if (!painter.budget.spend(@as(u64, size) * 2)) return true; // The page's time spent
+    // Drawing it is a piece of work for each of its pixels, putting it more (`put_letter`)
+    if (!painter.budget.spend(size)) return true; // The page's time spent
     const bytes = switch (font.lifetime) {
         .kept => letters.keep(key, width, height, box[0], box[1]),
         .page => letters.scratch[0..size],
@@ -375,8 +374,24 @@ fn letter(
         .x = box[0],
         .y = box[1],
     };
-    painter.paint_letter(set.paint, coverage, place.x + coverage.x, place.y + coverage.y);
+    put_letter(painter, set, coverage, place);
     return true;
+}
+
+/// A letter's coverage painted where `place` sets it, a piece of work for each of its
+/// pixels, past the page's budget passed over.
+fn put_letter(
+    painter: *Painter,
+    set: Setting,
+    coverage: letters_mod.Coverage,
+    place: letters_mod.Place,
+) void {
+    assert(coverage.bytes.len == coverage.width * coverage.height);
+    assert(set.mode != mode_invisible); // Drawn
+    const x = place.x + coverage.x;
+    const y = place.y + coverage.y;
+    if (!painter.budget.spend(coverage.bytes.len)) return; // The page's time spent
+    painter.paint_letter(set.paint, coverage, x, y);
 }
 
 /// The whole pixels `outline` through `matrix` may touch, its control points' too, as the
@@ -421,31 +436,25 @@ fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
 }
 
 /// A glyph's outline as a path through `matrix`, its quadratic curves made cubic, into
-/// `glyph_path`, which the glyph is drawn from and cleared after, in `work`.
-fn trace(
-    glyph_path: *path_mod.Path,
-    work: std.mem.Allocator,
-    outline: []const Vertex,
-    matrix: Matrix,
-) error{OutOfMemory}!void {
+/// `glyph_path`, which the glyph is drawn from and cleared after.
+fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix) void {
     assert(glyph_path.points.items.len == 0);
+    assert(outline.len <= outline_points_max); // Its path holds every point it makes
     for (outline) |vertex| {
         const to = at(matrix, vertex.x, vertex.y);
         switch (vertex.kind) {
-            .move => try glyph_path.move_to(work, to),
-            .line => try glyph_path.line_to(work, to),
+            .move => glyph_path.move_to(to),
+            .line => glyph_path.line_to(to),
             .curve => {
                 const control = at(matrix, vertex.cx, vertex.cy);
                 const from = glyph_path.current orelse to;
-                try glyph_path.curve_to(
-                    work,
+                glyph_path.curve_to(
                     two_thirds(from, control),
                     two_thirds(to, control),
                     to,
                 );
             },
-            .cubic => try glyph_path.curve_to(
-                work,
+            .cubic => glyph_path.curve_to(
                 at(matrix, vertex.cx, vertex.cy),
                 at(matrix, vertex.cx1, vertex.cy1),
                 to,
@@ -454,6 +463,7 @@ fn trace(
     }
     // Each vertex a point, or a curve's lines at most
     assert(glyph_path.points.items.len <= outline.len * path_mod.curve_segments_max);
+    assert(!glyph_path.over);
 }
 
 /// Two thirds of the way from `start` to `end`: a quadratic curve's control point as one of

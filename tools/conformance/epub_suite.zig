@@ -91,6 +91,8 @@ const epubcheck = "it tests EPUBCheck, not a reading system";
 /// segment zipped with Deflate alone: they hold nothing for a reader to refuse.
 const zip_comp = "its book uses only Deflate, as built and as published";
 const zip_mult = "its book is one segment, as built and as published";
+/// The owner's choice, against the tests that ask for a book of malformed XML refused.
+const lenient_xml = "noface reads a book with a malformed tag rather than refuse it";
 
 /// The tests decided here, by their identifier. Any other is left for an eye.
 const expectations = [_]Expectation{
@@ -143,12 +145,16 @@ const expectations = [_]Expectation{
         .want = "Test passes unless a failure statement follows this paragraph.",
         .refuse = "The test fails.",
     } } },
-    .{ .id = "pub-xml-names", .check = .refused },
-    .{ .id = "pub-xml-non-validating_unclosed", .check = .refused },
+    .{ .id = "pub-xml-names", .check = .{ .out = lenient_xml } },
+    .{ .id = "pub-xml-non-validating_unclosed", .check = .{ .out = lenient_xml } },
     .{ .id = "pub-xml-non-validating_comment", .check = .{ .shows_not = .{
         .want = "Test passes if the invalid navigation document is not included in the spine.",
         .refuse = "Test fails if you can see this nav document in the spine",
     } } },
+    // Neither its spine item nor its fallback is one a reader is bound to read: "If a
+    // reading system does not support any resource in the fallback chain, it MUST alert
+    // the user that it could not display the content" (EPUB 3.3 Reading Systems, 5.4)
+    .{ .id = "pub-foreign_bad-fallback", .check = .refused },
     .{ .id = "pub-foreign_image", .check = .picture },
     .{ .id = "pub-foreign_json-spine", .check = foreign_spine },
     .{ .id = "pub-foreign_xml-spine", .check = foreign_spine },

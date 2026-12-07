@@ -197,12 +197,13 @@ pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, box: Size) Error
 
 /// A picture as its book keeps it, at its own size, or at a half, a quarter or an
 /// eighth of it when it's larger than `pixels_max` pixels or than memory holds. The
-/// caller owns the pixels; null when it can't be decoded, which its callers show as
-/// none either way.
-pub fn decode_gray_from(alloc: std.mem.Allocator, source: Encoded, pixels_max: u64) ?Gray {
+/// caller owns the pixels. Running out of memory is told apart from a picture that
+/// can't be decoded, as `decode_fitted` tells them: a PDF's page short of memory for
+/// its picture is drawn again later, never kept without it.
+pub fn decode_gray_from(alloc: std.mem.Allocator, source: Encoded, pixels_max: u64) Error!Gray {
     assert(pixels_max > 0);
     const memory_in = decoder_memory.allocator();
-    const gray = decoded_into(alloc, source, .{ .own = pixels_max }, memory_in) catch return null;
+    const gray = try decoded_into(alloc, source, .{ .own = pixels_max }, memory_in);
     // Paired with `zoomed` and its helpers, which index rows by the width
     gray.invariants();
     assert(@as(u64, gray.width) * gray.height <= pixels_max);
@@ -212,7 +213,8 @@ pub fn decode_gray_from(alloc: std.mem.Allocator, source: Encoded, pixels_max: u
 /// Decodes a JPEG or PNG at full size, or smaller if it won't fit (see
 /// `decode_gray_from`). The caller owns the pixels.
 pub fn decode_gray(alloc: std.mem.Allocator, encoded: []const u8) ?Gray {
-    return decode_gray_from(alloc, .{ .bytes = encoded }, decoded.pixels_max);
+    // Either way none to show: its callers show none for both
+    return decode_gray_from(alloc, .{ .bytes = encoded }, decoded.pixels_max) catch null;
 }
 
 /// A JPEG's or PNG's size from its header alone, read by its own decoder's reader, as
@@ -977,15 +979,15 @@ test "a deflated picture draws as the same picture kept as it is" {
     const from = try prepare_from(alloc, source, drawn);
     defer alloc.free(from);
     try std.testing.expectEqualSlices(u8, plain, from);
-    const gray = decode_gray_from(alloc, source, 41 * 29).?;
+    const gray = try decode_gray_from(alloc, source, 41 * 29);
     defer alloc.free(gray.pixels);
     try std.testing.expectEqual(@as(u32, 41), gray.width);
     // Allowed fewer pixels than it has, it comes at half its size
-    const half = decode_gray_from(alloc, source, 41 * 29 - 1).?;
+    const half = try decode_gray_from(alloc, source, 41 * 29 - 1);
     defer alloc.free(half.pixels);
     try std.testing.expectEqual(@as(u32, 21), half.width);
     try std.testing.expectEqual(@as(u32, 15), half.height);
-    try std.testing.expect(decode_gray_from(alloc, source, 2) == null);
+    try std.testing.expectError(error.Undecodable, decode_gray_from(alloc, source, 2));
     const short = Encoded{ .bytes = deflated, .inflate_to = length + 1 };
     try std.testing.expectError(error.Undecodable, prepare_from(alloc, short, drawn));
     // Inflating to more than the book said is as damaged as to fewer: its start isn't

@@ -14,6 +14,7 @@ const page_ink = @import("../model/page_ink.zig");
 const Page = @import("../gfx/page.zig").Page;
 const fit = @import("fit.zig");
 const render = @import("page.zig");
+const pdf_cover = @import("cover.zig");
 
 /// A page is measured drawn this many times smaller than it's shown: its ink found to
 /// within a few pixels, which the paper kept round the crop takes in.
@@ -433,6 +434,23 @@ test "a page's margins are what its ink leaves bare, as shares of its box" {
     try std.testing.expectEqual(margin_share_max, margins.top); // Most of it, but never all
     const cut = margins.cropped(doc.pages[0]);
     try std.testing.expectApproxEqAbs(@as(f32, 240), cut.crop.width(), 1);
+}
+
+test "a page measured short of memory for its picture failed, never cropped to the rest" {
+    // Once a picture memory couldn't hold was passed over: a scanned page measured
+    // blank, and cropped as one
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const scan = try pdf_cover.test_picture_pdf(alloc, 3400, 4600, 1); // 15 MB of samples
+    var doc = try pdf_document.Document.open(alloc, scan, "");
+    var raster = try render.Raster.init(alloc, 300, 400);
+    var fonts = try render.Fonts.init(alloc, null);
+    // Far less than the picture's 15 MB of samples
+    const work = try alloc.alloc(u8, 4 << 20);
+    var fixed = std.heap.FixedBufferAllocator.init(work);
+    const measured = measure(&doc, fixed.allocator(), 0, 300, 400, &fonts, &raster);
+    try std.testing.expectEqual(Measured.failed, measured);
 }
 
 /// A page 100 points square.

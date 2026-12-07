@@ -3,9 +3,13 @@
 //! samples go through as a PDF stores them, by noface's own decoder), a stencil mask as
 //! the fill colour where it's set. Each is drawn through the transform that maps its
 //! unit square onto the page, sampled at each pixel's centre, inside the clip. One of
-//! more samples than a page's grays hold is sampled down as it's unpacked; one the
-//! page's budget or memory can't hold is passed over, the rest of the page drawn. JPX,
-//! CCITT and JBIG2 come later; until then they're passed over.
+//! more samples than a page's grays hold is sampled down as it's unpacked; one damaged,
+//! past what a picture may unpack to or past the page's budget is passed over, the rest
+//! of the page drawn. Memory running out isn't the picture's: it goes up, as it does
+//! from every part of a page, so a page short of memory is known to be (a library's
+//! cover tried again later, a page measured not cropped), never taken for one drawn
+//! whole without its picture. JPX, CCITT and JBIG2 come later; until then they're
+//! passed over.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -80,9 +84,8 @@ const byte_values = std.math.maxInt(u8) + 1;
 
 /// Draws the picture `Do` named, its stream `stream`, through `ctm` in `paint`'s clip;
 /// what it reads, read into the painter's work memory. One whose data can't be read,
-/// or doesn't fit the page's memory or what's left of its budget once unpacked, is
-/// passed over and the rest of the page drawn, as the JPEG decoder draws a picture too
-/// large for its memory smaller.
+/// or is past what a picture may unpack to or what's left of the page's budget, is
+/// passed over and the rest of the page drawn. Memory running out goes up.
 pub fn draw_image(
     painter: *Painter,
     made: *Made,
@@ -97,12 +100,14 @@ pub fn draw_image(
     const key: MadeKey = .{ .data = @intFromPtr(stream.data.ptr), .wanted = wanted_of(ctm) };
     const found = try made.getOrPut(painter.work, key);
     if (!found.found_existing) {
-        // Passed over until it's made, so memory running out leaves it passed over
+        // Passed over until it's made: none half made, whatever stops its making
         found.value_ptr.* = null;
-        // Unreadable, or too large to unpack: passed over
         const limit = unpacked_limit(painter) orelse return;
-        const unpacked = doc.decoded(painter.work, stream, limit) catch return;
-        found.value_ptr.* = gray_of(painter, info, unpacked, key.wanted);
+        const unpacked = doc.decoded(painter.work, stream, limit) catch |err| {
+            try pdf_document.pass_over(err); // Damaged, or too large to unpack
+            return;
+        };
+        found.value_ptr.* = try gray_of(painter, info, unpacked, key.wanted);
     }
     const gray = found.value_ptr.* orelse return;
     try blit(painter, ctm, paint, info, gray);
@@ -119,11 +124,13 @@ pub fn draw_inline(
     inline_image: pdf_content.Inline,
 ) Error!void {
     const info = try Info.of(doc, painter.work, inline_image.dict, resources);
-    // Unreadable, or too large to unpack: passed over, as `draw_image` passes one over
     const limit = unpacked_limit(painter) orelse return;
     const data = inline_image.data;
-    const unpacked = doc.unfiltered(painter.work, inline_image.dict, data, limit) catch return;
-    const gray = gray_of(painter, info, unpacked, wanted_of(ctm)) orelse return;
+    const unpacked = doc.unfiltered(painter.work, inline_image.dict, data, limit) catch |err| {
+        try pdf_document.pass_over(err); // As `draw_image` passes one over
+        return;
+    };
+    const gray = try gray_of(painter, info, unpacked, wanted_of(ctm)) orelse return;
     try blit(painter, ctm, paint, info, gray);
 }
 
@@ -247,22 +254,23 @@ fn inline_space(named: Object) Object {
 
 /// The picture's grays, a JPEG's `wanted` at most: its making, each byte unpacked and
 /// each gray made pieces of the page's work, asked for before. Null for one passed
-/// over: a codec not drawn yet, short data, or past the page's budget or memory.
+/// over: a codec not drawn yet, a JPEG that can't be decoded, short data, or past the
+/// page's budget.
 fn gray_of(
     painter: *Painter,
     info: Info,
     unpacked: pdf_document.Decoded,
     wanted: u64,
-) ?Gray {
+) error{OutOfMemory}!?Gray {
     assert(info.bits() >= 1);
     assert(info.components() >= 1);
     if (info.width == 0 or info.height == 0) return null;
     const cost = picture_work_least + unpacked.bytes.len;
     if (!painter.budget.spend(cost)) return null; // The page's time spent
     const gray: Gray = if (unpacked.undecoded) |codec| switch (codec) {
-        .dct => jpeg(painter, info, unpacked.bytes, wanted) orelse return null,
+        .dct => try jpeg(painter, info, unpacked.bytes, wanted) orelse return null,
         .jpx, .ccitt, .jbig2 => return null, // Not drawn yet
-    } else samples(painter, info, unpacked.bytes) orelse return null;
+    } else try samples(painter, info, unpacked.bytes) orelse return null;
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     return gray;
 }
@@ -290,8 +298,14 @@ fn drawn_pixels(ctm: Matrix) u64 {
 /// it's drawn small, as a page measured for its margins is. Its samples
 /// read as a PDF stores them (8.9.5.2): its components as they are, through `/Decode`,
 /// a CMYK picture's inks never taken as turned round unless `/Decode` says so. Each
-/// gray it makes is a piece of the page's work; past what's left, passed over.
-fn jpeg(painter: *Painter, info: Info, bytes: []const u8, wanted: u64) ?Gray {
+/// gray it makes is a piece of the page's work; past what's left, passed over, as is
+/// one that can't be decoded. One memory won't hold even made smaller goes up.
+fn jpeg(
+    painter: *Painter,
+    info: Info,
+    bytes: []const u8,
+    wanted: u64,
+) error{OutOfMemory}!?Gray {
     assert(wanted > 0);
     const affordable = painter.budget.left / gray_work;
     const most = @min(wanted, affordable);
@@ -301,7 +315,10 @@ fn jpeg(painter: *Painter, info: Info, bytes: []const u8, wanted: u64) ?Gray {
         .inflate_to = null,
         .colour = if (info.inverted) .inverted else .raw,
     };
-    const decoded = image.decode_gray_from(painter.work, source, most) orelse return null;
+    const decoded = image.decode_gray_from(painter.work, source, most) catch |err| switch (err) {
+        error.Undecodable => return null, // Damaged, or past what's decoded: passed over
+        error.OutOfMemory => return error.OutOfMemory,
+    };
     assert(decoded.pixels.len == @as(u64, decoded.width) * decoded.height);
     assert(decoded.pixels.len <= most); // So the budget holds it
     const paid = painter.budget.spend(decoded.pixels.len * gray_work);
@@ -340,9 +357,9 @@ const Unpacking = struct {
 /// and made a gray by the picture's colour space, sampled down as `Unpacking` says.
 /// Byte samples of gray, an index or RGB, read as they are (no `/Decode` turning them
 /// round), every one of them, are the most common by far, and are read a byte at a time
-/// through tables instead. Null for short data, or grays the page's budget or memory
-/// can't hold: passed over.
-fn samples(painter: *Painter, info: Info, bytes: []const u8) ?Gray {
+/// through tables instead. Null for short data, or grays past the page's budget:
+/// passed over. Grays the page's memory can't hold go up as memory run out.
+fn samples(painter: *Painter, info: Info, bytes: []const u8) error{OutOfMemory}!?Gray {
     assert(info.width > 0);
     assert(info.height > 0);
     const per = info.components();
@@ -352,8 +369,7 @@ fn samples(painter: *Painter, info: Info, bytes: []const u8) ?Gray {
     const unpacking: Unpacking = .of(info);
     const count = @as(u64, unpacking.width) * unpacking.height;
     if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
-    // As one too large to unpack, as `doc.decoded` passes it over
-    const out = painter.work.alloc(u8, @intCast(count)) catch return null;
+    const out = try painter.work.alloc(u8, @intCast(count));
     const gray: Gray = .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
     const space = switch (info.samples) {
         .stencil => {
@@ -681,7 +697,7 @@ test "byte samples of gray, an index and RGB read through tables as the general 
         };
         var budget: raster.Budget = .{};
         var painter = try test_painter(page, alloc, &budget);
-        const fast = samples(&painter, info, bytes).?;
+        const fast = (try samples(&painter, info, bytes)).?;
         const general = try alloc.alloc(u8, width * height);
         const whole: Unpacking = .{ .step = 1, .width = width, .height = height };
         any_samples(general, info, whole, width * per, bytes);
@@ -709,7 +725,7 @@ test "a picture of more samples than a page's grays is sampled down, never faili
     const page: Page = .{ .buf = &page_pixels, .width = 1, .height = 1, .stride = 1 };
     var budget: raster.Budget = .{};
     var painter = try test_painter(page, alloc, &budget);
-    const gray = samples(&painter, info, bytes).?;
+    const gray = (try samples(&painter, info, bytes)).?;
     try std.testing.expect(gray.pixels.len <= grays_max);
     try std.testing.expect(gray.width < side);
     const unpacking: Unpacking = .of(info);

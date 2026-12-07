@@ -1550,6 +1550,46 @@ test "an index is written as its version's recorded print" {
     try saved_file.expect_print("index", index.made_by_print, print);
 }
 
+test "a PDF's cover short of memory for its picture is made later, never saved blank" {
+    // Once a picture memory couldn't hold was passed over and the page drawn without
+    // it, so a scanned book's cover was saved white, never made again
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var paths: [2][64]u8 = undefined;
+    const pid = calls.getpid();
+    const book = try std.fmt.bufPrintSentinel(&paths[0], "/tmp/noface-scan-{d}.pdf", .{pid}, 0);
+    const cover = try std.fmt.bufPrintSentinel(&paths[1], "/tmp/noface-scan-{d}.png", .{pid}, 0);
+    const scanned = try pdf_cover.test_picture_pdf(alloc, 3400, 4600, 1);
+    try std.testing.expect(file.write_small(book, scanned));
+    defer files.remove(book);
+    defer files.remove(cover);
+    const size: CoverSize = .{ .width = 270, .height = 360 };
+    // Room for the cover's document, rooms and fonts, not its picture's samples
+    const half = pdf_cover.first_page_bytes / 2;
+    const short_bytes = std.mem.alignForward(u32, half, memory.unit_bytes);
+    var short = try memory.Region.reserve("library scratch", .bump, short_bytes);
+    defer short.release();
+    var short_budget: memory.Budget = .{
+        .name = "library scratch",
+        .region = &short,
+        .limit = short.bytes.len,
+    };
+    const made_short = make_cover(&short_budget, book, cover, size, test_kind);
+    try std.testing.expectEqual(Made.later, made_short);
+    try std.testing.expect(!file.exists(cover));
+    // In the room a cover's drawing takes, it's made
+    var whole = try memory.Region.reserve("library scratch", .bump, pdf_cover.first_page_bytes);
+    defer whole.release();
+    var budget: memory.Budget = .{
+        .name = "library scratch",
+        .region = &whole,
+        .limit = whole.bytes.len,
+    };
+    try std.testing.expectEqual(Made.saved, make_cover(&budget, book, cover, size, test_kind));
+    try std.testing.expect(file.exists(cover));
+}
+
 /// The books `TestBuild` puts in its documents folder, by name, with their bytes: an
 /// EPUB, a PDF, and one damaged, listed by its name.
 const test_books = [_][2][]const u8{

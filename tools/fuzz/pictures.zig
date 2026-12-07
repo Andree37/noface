@@ -159,7 +159,7 @@ fn asked(gpa: std.mem.Allocator, source: image.Encoded, ask: Ask) ?[]u8 {
             return fitted.pixels;
         },
         .own => |most| {
-            const own = image.decode_gray_from(gpa, source, most) orelse return null;
+            const own = image.decode_gray_from(gpa, source, most) catch return null;
             assert(@as(u64, own.width) * own.height <= most);
             return own.pixels;
         },

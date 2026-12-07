@@ -85,7 +85,7 @@ fn decode(alloc: std.mem.Allocator, img: book_model.Image) ?image.Gray {
         image.decode_gray_from(alloc, .{
             .bytes = img.data,
             .inflate_to = img.inflate_to,
-        }, pixels_max) orelse return null;
+        }, pixels_max) catch return null; // Either way, none shown
     if (!decodable(g.width, g.height)) return null;
     return g;
 }

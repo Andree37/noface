@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
+const xref = @import("../pdf/xref.zig");
 const Page = @import("../gfx/page.zig").Page;
 const png_write = @import("../gfx/png_write.zig");
 const image = @import("../gfx/image.zig");
@@ -13,7 +14,42 @@ const decoder_memory = @import("../gfx/decoder_memory.zig");
 const memory = @import("../base/memory.zig");
 const fit = @import("fit.zig");
 const render = @import("page.zig");
+const raster = @import("raster.zig");
+const painter = @import("painter.zig");
+const text_draw = @import("text_draw.zig");
+const letters = @import("letters.zig");
 const png = @import("../gfx/png.zig");
+
+/// The most memory drawing a PDF's cover takes (`first_page`), which the library's
+/// scratch it's drawn in holds (setup.zig): a page's own work (raster.zig
+/// `page_work_bytes`: its content, the fonts it reads, its pictures), the rooms its
+/// shapes and paths are made in (painter.zig `Rooms`), the fonts it keeps, and the
+/// document's own. Short of it, a cover with a page-sized picture is short of memory.
+pub const first_page_bytes: u32 = std.mem.alignForward(
+    u32,
+    raster.page_work_bytes + rooms_bytes + fonts_bytes + document_bytes,
+    memory.unit_bytes, // A region's size: whole units
+);
+/// The rooms a cover's page is drawn with, made once for it (`render.Raster`).
+const rooms_bytes: u32 = painter.Rooms.bytes;
+/// The fonts a cover's page keeps (`render.Fonts`): their table and programs, and the
+/// letters they draw with the one they're drawn in.
+const fonts_bytes: u32 = text_draw.kept_bytes + letters.letters_bytes + letters.letter_bytes_max;
+/// The document's own beside its page: its table, the objects its first page reads and
+/// the window it inflates through, and the cover's band, pixels and PNG, all of which
+/// last while its page is drawn. A table of a hundred thousand objects takes 1.6 MB;
+/// the most any of 1150 test PDFs' covers took, all together, left more than this of
+/// `first_page_bytes` unused.
+const document_bytes: u32 = 4 << 20;
+
+comptime {
+    // A page's work is most of it: what a cover needs past an open book's page is
+    // made once, whatever's drawn
+    assert(rooms_bytes + fonts_bytes + document_bytes < raster.page_work_bytes);
+    // A table of a hundred thousand objects, its numbers and entries, fits beside the
+    // rest of the document's own
+    assert(100_000 * (@sizeOf(u32) + @sizeOf(xref.Entry)) < document_bytes / 2);
+}
 
 /// The JPEG or PNG in `picture` as a PNG file as large as fits `width` by `height` in
 /// its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
@@ -67,10 +103,10 @@ pub fn first_page(
     const page: Page = .{ .buf = pixels, .width = size.w, .height = size.h, .stride = size.w };
     // Its own raster and fonts: a cover is drawn once, at a size no view shares, and
     // its fonts let go of with `alloc`
-    var raster = try render.Raster.init(alloc, size.w, size.h);
+    var shape_raster = try render.Raster.init(alloc, size.w, size.h);
     var fonts = try render.Fonts.init(alloc, null);
     const device = fit.into(first, size.w, size.h);
-    render.draw(&doc, alloc, 0, page, device, &fonts, &raster, null) catch |err| {
+    render.draw(&doc, alloc, 0, page, device, &fonts, &shape_raster, null) catch |err| {
         // Drawn as far as it got: still the page, and better than no cover
         if (err == error.OutOfMemory) return error.OutOfMemory;
     };
@@ -108,4 +144,86 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
     try std.testing.expectEqual(@as(u32, 160), saved.height);
     const not_one = of_picture(alloc, "not a picture", 120, 160);
     try std.testing.expectError(error.NotAPicture, not_one);
+}
+
+/// A one-page PDF whose page is a picture of `width` by `height` samples, `components`
+/// a sample (gray or RGB), 8 bits each, Flate-compressed, filling the page: each row
+/// the same random bytes, as a scanned book's first page compresses well and unpacks
+/// to megabytes.
+pub fn test_picture_pdf(alloc: std.mem.Allocator, width: u32, height: u32, components: u32) ![]u8 {
+    assert(width > 0);
+    assert(components == 1 or components == 3);
+    const row = try alloc.alloc(u8, width * components);
+    var prng = std.Random.DefaultPrng.init(1);
+    prng.random().bytes(row);
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var compress: std.compress.flate.Compress =
+        try .init(&compressed.writer, &window, .zlib, .fastest);
+    for (0..height) |_| try compress.writer.writeAll(row);
+    try compress.writer.flush();
+    try compress.finish();
+    const space = if (components == 1) "/DeviceGray" else "/DeviceRGB";
+    const picture = try std.fmt.allocPrint(alloc, "<< /Type /XObject /Subtype /Image " ++
+        "/Width {d} /Height {d} /ColorSpace {s} /BitsPerComponent 8 /Filter /FlateDecode " ++
+        "/Length {d} >>\nstream\n{s}\nendstream", .{
+        width, height, space, compressed.written().len, compressed.written(),
+    });
+    const content = "q 612 0 0 792 0 0 cm /Im1 Do Q";
+    return pdf_document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " ++
+            "/Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>",
+        picture,
+        try std.fmt.allocPrint(alloc, "<< /Length {d} >>\nstream\n{s}\nendstream", .{
+            content.len, content,
+        }),
+    });
+}
+
+test "a PDF's cover of a page-sized picture is drawn in the library's scratch, not blank" {
+    // Once the cover's raster and rooms left the library's scratch too little for a
+    // scanned first page's picture, which was passed over: the cover was saved blank,
+    // and never made again
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var decoders = memory.Budget{ .name = "decoders", .child = alloc, .limit = 16 << 20 };
+    decoder_memory.use(&decoders);
+    defer decoder_memory.stop_using(&decoders);
+    const Case = struct { width: u32, height: u32, components: u32 };
+    const cases = [_]Case{
+        .{ .width = 3400, .height = 4600, .components = 1 }, // 15 MB of gray samples
+        .{ .width = 2000, .height = 2600, .components = 3 }, // 15 MB of RGB
+    };
+    for (cases) |case| {
+        const pdf = try test_picture_pdf(alloc, case.width, case.height, case.components);
+        var region = try memory.Region.reserve("library scratch", .bump, first_page_bytes);
+        defer region.release();
+        var budget: memory.Budget = .{
+            .name = "library scratch",
+            .region = &region,
+            .limit = first_page_bytes,
+        };
+        const file = try first_page(budget.allocator(), pdf, 270, 360);
+        const saved = image.decode_gray(alloc, file).?;
+        // Random samples: about half the cover darker than mid gray, none of it if blank
+        var dark: u32 = 0;
+        for (saved.pixels) |pixel| dark += @intFromBool(pixel < 128);
+        try std.testing.expect(dark > saved.pixels.len / 4);
+    }
+}
+
+test "a PDF's cover memory can't hold its picture for is out of memory, never drawn without" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_picture_pdf(alloc, 3400, 4600, 1);
+    // Room for the document, its rooms and fonts, not the picture's 15 MB of samples
+    const short = std.mem.alignForward(u32, first_page_bytes / 2, memory.unit_bytes);
+    var region = try memory.Region.reserve("library scratch", .bump, short);
+    defer region.release();
+    var budget: memory.Budget = .{ .name = "library scratch", .region = &region, .limit = short };
+    try std.testing.expectError(error.OutOfMemory, first_page(budget.allocator(), pdf, 270, 360));
 }

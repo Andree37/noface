@@ -33,6 +33,7 @@ const style = @import("ui/style.zig");
 const settings_model = @import("model/settings.zig");
 const file = @import("sys/file.zig");
 const render_raster = @import("render/raster.zig");
+const pdf_cover = @import("render/cover.zig");
 
 /// What each memory region reserves, taken once at startup (`memory.Region`). Pages
 /// come in as they're first touched, so a region costs what's used, not its size.
@@ -70,14 +71,14 @@ pub const region_bytes = struct {
             library_slack,
         memory.unit_bytes,
     );
-    /// What an EPUB is read for while the library is found: its zip directory, its
-    /// package document and, the first time, its cover's bytes. Emptied after each
-    /// book, so it holds one book's at a time; a larger cover is left for type. Below
-    /// it, for the whole build (library/builder.zig `add_books`): the names of the
-    /// books hidden from the device's list (two of the catalog's ids each, at most) and
-    /// the device's listed paths its walk finds too, as 8-byte keys, so tens of
-    /// thousands of either leave a book's read most of the room.
-    pub const library_scratch: u32 = 32 << 20;
+    /// What the library is found and its covers made in: the larger of what finding it
+    /// takes (`library_finding`) and what drawing a PDF's first page as its cover takes
+    /// (render/cover.zig `first_page_bytes`). Emptied after each book and each cover.
+    pub const library_scratch: u32 = std.mem.alignForward(
+        u32,
+        @max(library_finding, pdf_cover.first_page_bytes),
+        memory.unit_bytes,
+    );
     /// An open book: its text, pages and pictures' bytes. 12 to 78 MB measured (the
     /// 78 from a 70 MB EPUB); kept at the old limit, so every book that opened still
     /// does. A larger one shows a notice instead of opening, as before.
@@ -117,6 +118,15 @@ const library_screen: u32 = library_screens.pages_kept * screen_bytes +
 /// A page holds at least this many bytes of a book's text, at the largest type: the
 /// pages region is sized for a book region full of text cut that finely.
 const book_bytes_per_page_min = 128;
+
+/// What an EPUB is read for while the library is found: its zip directory, its package
+/// document and, the first time, its cover's bytes. Emptied after each book, so it
+/// holds one book's at a time; a larger cover is left for type. Below it, for the whole
+/// build (library/builder.zig `add_books`): the names of the books hidden from the
+/// device's list (two of the catalog's ids each, at most) and the device's listed paths
+/// its walk finds too, as 8-byte keys, so tens of thousands of either leave a book's
+/// read most of the room.
+const library_finding: u32 = 32 << 20;
 
 /// Room in the library's region for the cover pool, and for each of its two blocks
 /// being rounded up to whole units.
@@ -158,6 +168,13 @@ comptime {
     assert(b.pages % memory.unit_bytes == 0);
     // A PDF's page is drawn in the pages region: it holds what drawing one may take
     assert(render_raster.page_work_bytes <= b.pages);
+    // A PDF's cover is drawn in the library's scratch: it holds a page's work, the
+    // rooms and fonts made for the cover alone, and its document
+    assert(pdf_cover.first_page_bytes <= b.library_scratch);
+    assert(render_raster.page_work_bytes < b.library_scratch);
+    // Free beside an open book: the library's scratch is never used with its regions,
+    // so the larger of the two is what's in use
+    assert(b.library_scratch <= book_bytes);
     // The decoders have what the stb C libraries had
     assert(b.decoders >= 128 << 20);
     // A picture's workspace leaves a quarter of the decoders' region to glyphs

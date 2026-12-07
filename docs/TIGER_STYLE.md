@@ -98,15 +98,16 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   `setup.use_glyph_cache`; the library (44 MB: 8 bytes for each book it can hold, sorted
   there, the buffers its index on the user drive is built through, a page of books
   read back, and a pool of 68 covers), what each EPUB is read for while the library is
-  found (32 MB), an open book (128 MB), its pages after a settings change (32 MB) and
-  one action's scratch (8 MB) by `setup.assemble`; ~450 MB of address space in all, of which only
-  what's touched is memory. Then `memory.seal()`, and nothing more is asked of the
+  found and a PDF's first page drawn as its cover (~49 MB), an open book (128 MB), its
+  pages after a settings change (32 MB) and one action's scratch (8 MB) by
+  `setup.assemble`; ~450 MB of address space in all, of which only what's touched is
+  memory. Then `memory.seal()`, and nothing more is asked of the
   system: a region that runs out is an error the caller handles (a book too big shows
   a notice), never a crash. The app's, the decoders' and the library's regions free
   and reuse blocks in any order; the others hand out one block after another, as
   arenas, emptied whole at a named point: the book's when it closes, the pages' before
-  each layout, the scratch after each action, the library scratch after each EPUB,
-  the glyphs' scratch before each glyph.
+  each layout, the scratch after each action, the library scratch after each EPUB and
+  each cover, the glyphs' scratch before each glyph.
   Something that lives inside one of those lifetimes goes on top of its arena and is
   rewound when it ends: the picture viewer on the book's. Pages come in as they're
   first touched, and an emptied region hands its pages back (`madvise`), still

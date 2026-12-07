@@ -10,6 +10,7 @@ const mutate = @import("mutate.zig");
 const pictures = @import("pictures.zig");
 const regressions = @import("jpeg_regressions.zig");
 const Allocator = std.mem.Allocator;
+const Reading = pictures.Reading;
 
 /// A JPEG's tables and frame are in its first few hundred bytes: half the damage goes
 /// there, where it reaches the most of the decoder.
@@ -87,21 +88,31 @@ pub fn replay(input: []const u8) common.Error!void {
     return common.replay_format(Format, input);
 }
 
-fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, scale: core.cover.Scale) bool {
-    core.jpeg.decode_rows(work, data, sink, scale, .adobe) catch return false;
+fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
+    core.jpeg.decode_rows(work, data, sink, reading.scale, reading.colour) catch return false;
     return true;
 }
 
-/// `input` decoded at a random scale, to its own size there or any other.
+/// `input` decoded at a random scale, its components read in any of the ways asked of
+/// the decoder, to its own size there or any other.
 fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
-    const scale = random.enumValue(core.cover.Scale);
+    const reading = Reading{
+        .scale = random.enumValue(core.cover.Scale),
+        .colour = random.enumValue(core.jpeg.ColourReading),
+    };
     const own = core.jpeg.frame_size(input);
-    const size = pictures.own_or_any(random, own, scale);
+    const size = pictures.own_or_any(random, own, reading.scale);
     assert(size.width > 0);
-    const pixels = pictures.decoded_at(gpa, decode, input, scale, size) orelse return .refused;
-    gpa.free(pixels);
-    // A picture decoded has the size its header gives, read the same way
-    assert(own != null);
+    const picture = pictures.decoded_at(gpa, decode, input, reading, size) orelse {
+        return .refused;
+    };
+    gpa.free(picture.pixels);
+    // A picture decoded has the size its header gives, read the same way: its rows
+    // came at that size at its scale, whatever size they were made
+    const whole = own.?;
+    const scaled = pictures.at_scale(whole, reading.scale);
+    assert(picture.source.width == scaled.width);
+    assert(picture.source.height == scaled.height);
     return .read;
 }
 

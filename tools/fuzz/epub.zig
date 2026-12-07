@@ -54,6 +54,11 @@ pub const Format = struct {
         assert(input.len <= std.math.maxInt(u32));
         f.memory.begin();
         defer f.memory.end();
+        // A book's memory comes from one arena here, as the app's from its book region:
+        // let go of whole once the book is closed, never piece by piece, so nothing
+        // freed or not inside it is a leak, and the leak check (`Memory.end`) sees the
+        // arena given back whole. What the reader takes for its chapters' markup comes
+        // from the scratch region instead, which each book must leave empty (below).
         var arena = std.heap.ArenaAllocator.init(f.memory.gpa());
         defer arena.deinit();
         const alloc = arena.allocator();

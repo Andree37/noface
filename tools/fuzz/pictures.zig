@@ -37,44 +37,67 @@ pub fn own_or_any(
     scale: core.cover.Scale,
 ) core.rows.Size {
     const whole = own orelse return any_size(random);
+    const size = at_scale(whole, scale);
+    const small = @as(u64, size.width) * size.height <= own_pixels_max;
+    return if (small and random.boolean()) size else any_size(random);
+}
+
+/// A picture's size at `scale`, as its decoder makes it: each side divided, rounded up.
+pub fn at_scale(whole: core.rows.Size, scale: core.cover.Scale) core.rows.Size {
+    assert(whole.width > 0);
+    assert(whole.height > 0);
     const size = core.rows.Size{
         .width = @intCast(core.rows.divide_up(whole.width, scale.divisor())),
         .height = @intCast(core.rows.divide_up(whole.height, scale.divisor())),
     };
     assert(size.width > 0);
-    const small = @as(u64, size.width) * size.height <= own_pixels_max;
-    return if (small and random.boolean()) size else any_size(random);
+    assert(size.height > 0);
+    return size;
 }
+
+/// How a picture is decoded straight: at a scale, its components read as a JPEG's are
+/// asked to be (a PNG's are read as they are, whatever's asked).
+pub const Reading = struct {
+    scale: core.cover.Scale,
+    colour: core.jpeg.ColourReading,
+};
 
 /// A decoder's rows, the way each format's is called.
 pub const Decode = *const fn (
     work: std.mem.Allocator,
     data: []const u8,
     sink: *core.rows.Sink,
-    scale: core.cover.Scale,
+    reading: Reading,
 ) bool;
 
-/// The picture's grays decoded straight at `scale` to `size`, its working memory in a
-/// workspace as the app's: null when it's refused, the sink then as it was given.
+/// A picture decoded straight: its grays at the size asked, and the size its decoder
+/// gave its rows at, which its header says.
+pub const Decoded = struct { pixels: []u8, source: core.rows.Size };
+
+/// The picture's grays decoded straight as `reading` says, to `size`, its working
+/// memory in a workspace as the app's: null when it's refused, the sink then as it
+/// was given.
 pub fn decoded_at(
     gpa: std.mem.Allocator,
     decode: Decode,
     data: []const u8,
-    scale: core.cover.Scale,
+    reading: Reading,
     size: core.rows.Size,
-) ?[]u8 {
+) ?Decoded {
     assert(size.width > 0);
     assert(size.height > 0);
     var work = core.workspace.Workspace.init(gpa, core.workspace.bytes_max);
     defer work.reset();
     var sink = core.rows.Sink{ .size = size, .out = gpa };
-    if (!decode(work.allocator(), data, &sink, scale)) {
+    if (!decode(work.allocator(), data, &sink, reading)) {
         assert(sink.mode == .waiting);
         return null;
     }
+    const source = sink.source;
     const pixels = sink.finish();
     assert(pixels.len == @as(u64, size.width) * size.height);
-    return pixels;
+    assert(source.width > 0);
+    return .{ .pixels = pixels, .source = source };
 }
 
 /// The ways the app asks the picture layer for a picture.
@@ -101,12 +124,18 @@ pub fn through_image(
         1 => .{ .fitted = any_size(random) },
         else => .{ .own = 1 + random.uintLessThan(u64, pixels_max) },
     };
-    const plain = asked(gpa, .{ .bytes = input }, ask);
+    // Read as a book's pictures are, or as a PDF says
+    const colour = random.enumValue(core.jpeg.ColourReading);
+    const plain = asked(gpa, .{ .bytes = input, .colour = colour }, ask);
     defer if (plain) |pixels| gpa.free(pixels);
     var deflated: std.ArrayList(u8) = .empty;
     defer deflated.deinit(gpa);
     try deflate.write(gpa, random, input, &deflated);
-    const source = image.Encoded{ .bytes = deflated.items, .inflate_to = @intCast(input.len) };
+    const source = image.Encoded{
+        .bytes = deflated.items,
+        .inflate_to = @intCast(input.len),
+        .colour = colour,
+    };
     const inflated = asked(gpa, source, ask);
     defer if (inflated) |pixels| gpa.free(pixels);
     assert((plain == null) == (inflated == null));

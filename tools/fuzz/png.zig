@@ -13,6 +13,7 @@ const deflate = @import("deflate.zig");
 const mutate = @import("mutate.zig");
 const pictures = @import("pictures.zig");
 const Allocator = std.mem.Allocator;
+const Reading = pictures.Reading;
 
 /// IHDR and PLTE come first: half the damage goes there.
 const head_bytes = 200;
@@ -103,28 +104,35 @@ pub fn replay(input: []const u8) common.Error!void {
     return common.replay_format(Format, input);
 }
 
-fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, scale: core.cover.Scale) bool {
-    assert(scale == .whole); // A PNG is decoded whole, made smaller by the sink
+fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
+    assert(reading.scale == .whole); // A PNG is decoded whole, made smaller by the sink
     core.png.decode_rows(work, data, sink) catch return false;
     return true;
 }
+
+/// A PNG is read whole, its samples as they are: no other reading is asked of it.
+const whole = Reading{ .scale = .whole, .colour = .adobe };
 
 /// `input` decoded to its own size or any other: the same grays as with its picture
 /// data written plainly, when that data is a whole zlib stream.
 fn decoded(gpa: Allocator, random: std.Random, input: []const u8) !common.Outcome {
     const own = core.png.header_size(input);
-    const size = pictures.own_or_any(random, own, .whole);
-    const pixels = pictures.decoded_at(gpa, decode, input, .whole, size);
-    defer if (pixels) |got| gpa.free(got);
-    // A picture decoded has the size its header gives, read the same way
-    if (pixels != null) assert(own != null);
-    const plain = try plainly(gpa, input) orelse return if (pixels == null) .refused else .read;
+    const size = pictures.own_or_any(random, own, whole.scale);
+    const picture = pictures.decoded_at(gpa, decode, input, whole, size);
+    defer if (picture) |got| gpa.free(got.pixels);
+    // A picture decoded has the size its header gives, read the same way: its rows
+    // came at that size, whatever size they were made
+    if (picture) |got| {
+        assert(got.source.width == own.?.width);
+        assert(got.source.height == own.?.height);
+    }
+    const plain = try plainly(gpa, input) orelse return if (picture == null) .refused else .read;
     defer gpa.free(plain);
-    const again = pictures.decoded_at(gpa, decode, plain, .whole, size);
-    defer if (again) |got| gpa.free(got);
-    assert((pixels == null) == (again == null));
-    if (pixels) |got| assert(std.mem.eql(u8, got, again.?));
-    return if (pixels == null) .refused else .read;
+    const again = pictures.decoded_at(gpa, decode, plain, whole, size);
+    defer if (again) |got| gpa.free(got.pixels);
+    assert((picture == null) == (again == null));
+    if (picture) |got| assert(std.mem.eql(u8, got.pixels, again.?.pixels));
+    return if (picture == null) .refused else .read;
 }
 
 /// A chunk of the file: its type, and all its bytes, header and checksum with them.

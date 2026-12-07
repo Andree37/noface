@@ -107,6 +107,44 @@ fn read_int(buffer: *Buffer) u32 {
     return 0;
 }
 
+/// The longest real number read, in characters: past any a real font's matrix needs.
+const real_chars_max = 32;
+
+/// A number operand, whole or real (5176, table 5); 0 for one that says none.
+fn read_number(buffer: *Buffer) f32 {
+    assert(buffer.cursor <= buffer.data.len);
+    if (buffer.peek8() != 30) return @floatFromInt(@as(i32, @bitCast(read_int(buffer))));
+    buffer.skip(1);
+    // Its nibbles as characters: digits, '.', 'E', "E-", '-'; 0xf ends it
+    var text: [real_chars_max]u8 = undefined;
+    var len: u32 = 0;
+    const spelled = "0123456789.E";
+    for (0..real_chars_max / 2) |_| {
+        const byte = buffer.get8();
+        for ([2]u8{ byte >> 4, byte & 0xf }) |nibble| {
+            if (nibble == 0xf) return std.fmt.parseFloat(f32, text[0..len]) catch 0;
+            if (len + 2 > text.len) return 0;
+            switch (nibble) {
+                0xc => {
+                    text[len..][0..2].* = "E-".*;
+                    len += 2;
+                },
+                0xd => return 0, // Reserved
+                0xe => {
+                    text[len] = '-';
+                    len += 1;
+                },
+                else => {
+                    text[len] = spelled[nibble];
+                    len += 1;
+                },
+            }
+        }
+    }
+    assert(len <= text.len);
+    return 0; // Too long to be a font's
+}
+
 fn skip_operand(buffer: *Buffer) void {
     const code = buffer.peek8();
     assert(code >= 28);
@@ -281,6 +319,11 @@ pub const glyphs_max = 1 << 16;
 const operator_charset = 15;
 const operator_encoding = 16;
 const operator_ros = 0x100 | 30;
+const operator_font_matrix = 0x100 | 7;
+/// The em a FontMatrix of default gives, and the most units to an em a font is read as
+/// having (TrueType's own most, 16384, as some converted fonts keep).
+const units_per_em_default = 1000;
+const units_per_em_max = 16384;
 /// Offsets below these name the predefined charsets and encodings (5176, 13 and 12).
 const charsets_predefined = 3;
 const encodings_predefined = 2;
@@ -317,6 +360,26 @@ pub fn glyphs_of(font: *const Font) Glyphs {
     return glyphs;
 }
 
+/// Font units to an em by the top dictionary's FontMatrix (5176, table 9), its first
+/// number the em's inverse: a font made from a TrueType one is drawn in 2048ths. Its
+/// default [0.001 0 0 0.001 0 0] gives 1000, as does a matrix of no sensible size. A
+/// CID-keyed font's matrix is shared with its font dictionaries, which aren't read for
+/// it: 1000, as nearly all are.
+pub fn units_per_em(font: *const Font) f32 {
+    assert(font.cff.data.len > 0);
+    if (font.font_dicts.data.len > 0) return units_per_em_default;
+    var top = font.top_dict;
+    var matrix = dict_get(&top, operator_font_matrix);
+    if (matrix.data.len == 0) return units_per_em_default;
+    const scale = read_number(&matrix);
+    const smallest: f32 = 1.0 / @as(f32, units_per_em_max);
+    if (!(scale >= smallest and scale <= 1)) return units_per_em_default;
+    const units = 1 / scale;
+    assert(units >= 1);
+    assert(units <= units_per_em_max);
+    return units;
+}
+
 /// Each glyph's SID (or, CID-keyed, its CID), by glyph index; glyph 0 is `.notdef`,
 /// and a glyph the charset doesn't reach is 0.
 pub fn charset(
@@ -327,32 +390,129 @@ pub fn charset(
     assert(glyphs.count <= glyphs_max);
     const sids = try alloc.alloc(u16, glyphs.count);
     @memset(sids, 0);
-    if (glyphs.charset_at < charsets_predefined) {
-        // The predefined ISOAdobe charset: glyph i is SID i (Expert ones are rare in PDFs)
-        for (sids, 0..) |*sid, i| sid.* = if (i < standard_strings.len) @intCast(i) else 0;
-        return sids;
-    }
-    var buffer = font.cff;
-    buffer.seek(glyphs.charset_at);
-    const format = buffer.get8();
-    var glyph: u32 = 1;
-    // Each turn names a glyph or a range of them: no more turns than glyphs
+    var walk: CharsetWalk = .init(font, glyphs);
+    // Each turn names one glyph
     for (0..glyphs.count) |_| {
-        if (glyph >= glyphs.count or buffer.cursor + 2 > buffer.data.len) break;
-        const first = buffer.get(2);
-        const left: u32 = switch (format) {
-            0 => 0,
-            1 => buffer.get8(),
-            else => buffer.get(2),
-        };
-        for (0..left + 1) |k| {
-            if (glyph >= glyphs.count) break;
-            sids[glyph] = @truncate(first + k);
-            glyph += 1;
-        }
+        const named = walk.next() orelse break;
+        sids[named.glyph] = named.sid;
     }
     assert(sids.len == glyphs.count);
     return sids;
+}
+
+/// The glyph the charset gives SID `sid`, 0 (`.notdef`) for none.
+pub fn glyph_of_sid(font: *const Font, glyphs: Glyphs, sid: u16) u32 {
+    assert(glyphs.count <= glyphs_max);
+    var walk: CharsetWalk = .init(font, glyphs);
+    // Each turn names one glyph
+    for (0..glyphs.count) |_| {
+        const named = walk.next() orelse return 0;
+        assert(named.glyph < glyphs.count);
+        if (named.sid == sid) return named.glyph;
+    }
+    return 0;
+}
+
+/// A charset read a glyph at a time (5176, 13): each glyph past `.notdef` with its SID
+/// (CID-keyed, its CID), from runs of consecutive SIDs. A predefined charset is read
+/// as ISOAdobe, glyph i SID i (the Expert ones are rare in PDFs).
+const CharsetWalk = struct {
+    buffer: Buffer,
+    glyphs: Glyphs,
+    format: u8,
+    glyph: u32 = 1,
+    /// The SID the next glyph of the run being read takes, and how many it has left.
+    sid: u32 = 0,
+    left: u32 = 0,
+
+    const Named = struct { glyph: u32, sid: u16 };
+
+    fn init(font: *const Font, glyphs: Glyphs) CharsetWalk {
+        assert(glyphs.count <= glyphs_max);
+        var buffer = font.cff;
+        if (glyphs.charset_at >= charsets_predefined) buffer.seek(glyphs.charset_at);
+        const format = if (glyphs.charset_at >= charsets_predefined) buffer.get8() else 0;
+        const walk: CharsetWalk = .{ .buffer = buffer, .glyphs = glyphs, .format = format };
+        assert(walk.buffer.cursor <= walk.buffer.data.len);
+        return walk;
+    }
+
+    /// The next glyph and its SID; null past the last glyph, or the charset's end.
+    fn next(walk: *CharsetWalk) ?Named {
+        assert(walk.glyph >= 1);
+        if (walk.glyph >= walk.glyphs.count) return null;
+        if (walk.glyphs.charset_at < charsets_predefined) {
+            if (walk.glyph >= standard_strings.len) return null;
+            walk.sid = walk.glyph;
+            walk.left = 1;
+        }
+        if (walk.left == 0) {
+            if (walk.buffer.cursor + 2 > walk.buffer.data.len) return null;
+            walk.sid = walk.buffer.get(2);
+            const more: u32 = switch (walk.format) {
+                0 => 0,
+                1 => walk.buffer.get8(),
+                else => walk.buffer.get(2),
+            };
+            walk.left = more + 1;
+        }
+        const named: Named = .{ .glyph = walk.glyph, .sid = @truncate(walk.sid) };
+        walk.glyph += 1;
+        walk.sid += 1;
+        walk.left -= 1;
+        assert(walk.glyph <= walk.glyphs.count);
+        return named;
+    }
+};
+
+/// CFF's Standard encoding (5176, appendix B): each code's SID, 0 for a code it leaves
+/// out. It runs through the standard strings in order, a run of codes at a time.
+pub const standard_encoding: [codes]u16 = standard: {
+    // Each run: its first code, its first SID and how many codes
+    const runs = [_][3]u16{
+        .{ 32, 1, 95 },   .{ 161, 96, 15 }, .{ 177, 111, 4 }, .{ 182, 115, 4 },
+        .{ 186, 119, 4 }, .{ 191, 123, 1 }, .{ 193, 124, 8 }, .{ 202, 132, 2 },
+        .{ 205, 134, 4 }, .{ 225, 138, 1 }, .{ 227, 139, 1 }, .{ 232, 140, 4 },
+        .{ 241, 144, 1 }, .{ 245, 145, 1 }, .{ 248, 146, 4 },
+    };
+    var table: [codes]u16 = @splat(0);
+    for (runs) |run_of| {
+        for (0..run_of[2]) |k| table[run_of[0] + k] = run_of[1] + k;
+    }
+    assert(table[255] == 0);
+    break :standard table;
+};
+
+/// CFF's Expert encoding (5176, appendix B): each code's SID, 0 for a code it leaves
+/// out. Generated from the note's table.
+pub const expert_encoding: [codes]u16 = .{
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    1,   229, 230, 0,   231, 232, 233, 234, 235, 236, 237, 238, 13,  14,  15,  99,
+    239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 27,  28,  249, 250, 251, 252,
+    0,   253, 254, 255, 256, 257, 0,   0,   0,   258, 0,   0,   259, 260, 261, 262,
+    0,   0,   263, 264, 265, 0,   266, 109, 110, 267, 268, 269, 0,   270, 271, 272,
+    273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288,
+    289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   304, 305, 306, 0,   0,   307, 308, 309, 310, 311, 0,   312, 0,   0,   313,
+    0,   0,   314, 315, 0,   0,   316, 317, 318, 0,   0,   0,   158, 155, 163, 319,
+    320, 321, 322, 323, 324, 325, 0,   0,   326, 150, 164, 169, 327, 328, 329, 330,
+    331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346,
+    347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362,
+    363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378,
+};
+
+/// A predefined encoding's SIDs by code (5176, 12): offset 0 Standard, 1 Expert. Null
+/// for a font with an encoding of its own (`encoding`).
+pub fn predefined_encoding(glyphs: Glyphs) ?*const [codes]u16 {
+    comptime assert(encodings_predefined == 2); // Standard and Expert
+    return switch (glyphs.encoding_at) {
+        0 => &standard_encoding,
+        1 => &expert_encoding,
+        else => null,
+    };
 }
 
 /// The glyph name a SID stands for: a standard string, or one of the font's own.
@@ -499,6 +659,16 @@ pub const Context = struct {
         assert(context.vertex_count - before <= 1); // A line back to the start, at most
     }
 
+    /// The point put at (x, y), a charstring's start, with no shape open to close.
+    fn start_at(context: *Context, x: f32, y: f32) void {
+        const before = context.vertex_count;
+        context.x = x;
+        context.y = y;
+        context.first_x = x;
+        context.first_y = y;
+        assert(context.vertex_count == before); // Nothing drawn by moving the start
+    }
+
     fn move_to(context: *Context, dx: f32, dy: f32) void {
         const before = context.vertex_count;
         context.close_shape();
@@ -565,31 +735,64 @@ const Machine = struct {
     charstring: Buffer, // Where it's reading: the glyph's, or a subroutine's
     returns: [subr_depth_max]Buffer = undefined,
     depth: u32 = 0,
+    /// What an `endchar` with four more operands asks for: an accented glyph.
+    accent: ?Accent = null,
 };
+
+/// An accented glyph as `endchar` gives it (5177, appendix C, the Type 1 `seac`): a
+/// base glyph and an accent glyph, each by its Standard encoding code, the accent
+/// moved by (dx, dy) from the base's origin.
+const Accent = struct { dx: f32, dy: f32, base: u8, accent: u8 };
 
 /// What one operator did: carry on (clearing the stack or not), end the glyph, or
 /// fail (a damaged charstring, which stb_truetype drew nothing for).
 const Step = enum { clear, keep, done, failed };
 
-/// Runs glyph `glyph`'s charstring into `context`. False for a damaged one.
+/// How a charstring ended: drawn, drawn as an accented glyph still to be drawn, or
+/// damaged.
+const Ending = union(enum) { done, accented: Accent, failed };
+
+/// Runs glyph `glyph`'s charstring into `context`, and for an accented glyph its base
+/// and accent glyphs'. False for a damaged one.
 pub fn run(font: *const Font, glyph: u32, context: *Context) bool {
+    const accented = switch (run_charstring(font, glyph, context)) {
+        .done => return true,
+        .failed => return false,
+        .accented => |accent| accent,
+    };
+    // Its parts are found by name: each code's Standard string, in the charset
+    const glyphs = glyphs_of(font);
+    const base = glyph_of_sid(font, glyphs, standard_encoding[accented.base]);
+    const accent = glyph_of_sid(font, glyphs, standard_encoding[accented.accent]);
+    if (base == 0 or accent == 0) return false; // Parts the font hasn't: a damaged glyph
+    assert(base < glyphs.count);
+    assert(accent < glyphs.count);
+    // A part that's accented itself is drawn as its own outline only: parts are plain
+    context.start_at(0, 0);
+    if (run_charstring(font, base, context) == .failed) return false;
+    context.start_at(accented.dx, accented.dy);
+    return run_charstring(font, accent, context) != .failed;
+}
+
+/// Runs one charstring into `context`, from wherever its point was put.
+fn run_charstring(font: *const Font, glyph: u32, context: *Context) Ending {
     var machine: Machine = .{
         .subrs = font.subrs,
         .charstring = index_get(font.charstrings, glyph),
     };
     assert(machine.sp == 0);
     for (0..operators_max) |_| {
-        if (machine.charstring.cursor >= machine.charstring.data.len) return false; // No endchar
+        if (machine.charstring.cursor >= machine.charstring.data.len) return .failed; // No endchar
         const step = run_operator(font, glyph, context, &machine);
         switch (step) {
             .clear => machine.sp = 0,
             .keep => {},
-            .done => return true,
-            .failed => return false,
+            .done => return if (machine.accent) |accent| .{ .accented = accent } else .done,
+            .failed => return .failed,
         }
         assert(machine.sp <= stack_max);
     }
-    return false;
+    return .failed;
 }
 
 fn run_operator(font: *const Font, glyph: u32, context: *Context, machine: *Machine) Step {
@@ -621,11 +824,26 @@ fn run_operator(font: *const Font, glyph: u32, context: *Context, machine: *Mach
         },
         0x0e => {
             context.close_shape();
+            machine.accent = accent_of(machine.stack[0..machine.sp]);
             return .done;
         },
         0x0c => return flex_operator(context, machine),
         else => return push_number(machine, code),
     }
+}
+
+/// The accented glyph `endchar`'s operands ask for: its last four (a width may come
+/// before them), the two codes Standard encoding's; null for an `endchar` of fewer, or
+/// of codes outside a byte.
+fn accent_of(operands: []const f32) ?Accent {
+    assert(operands.len <= stack_max);
+    if (operands.len < 4) return null;
+    const last = operands[operands.len - 4 ..][0..4];
+    const base = to_int(last[2]);
+    const accent = to_int(last[3]);
+    if (base < 0 or base >= codes) return null;
+    if (accent < 0 or accent >= codes) return null;
+    return .{ .dx = last[0], .dy = last[1], .base = @intCast(base), .accent = @intCast(accent) };
 }
 
 fn push_number(machine: *Machine, code: u8) Step {
@@ -856,4 +1074,47 @@ test "a font's charset names its glyphs, by standard strings and its own" {
     try std.testing.expectEqualStrings("comma", glyph_name(&font, sids[1]));
     try std.testing.expectEqualStrings("A", glyph_name(&font, sids[3]));
     try std.testing.expect(encoding(&font, glyphs) == null); // The standard one
+    try std.testing.expectEqual(&standard_encoding, predefined_encoding(glyphs).?);
+    // Each glyph found by its SID, as an accented glyph's parts are
+    try std.testing.expectEqual(@as(u32, 3), glyph_of_sid(&font, glyphs, sids[3]));
+    try std.testing.expectEqual(@as(u32, 0), glyph_of_sid(&font, glyphs, 390));
+    // Its FontMatrix in 2048ths, as the TrueType Go font it was made from has them
+    try std.testing.expectEqual(@as(f32, 2048), units_per_em(&font));
+}
+
+test "the predefined encodings name their codes' glyphs by standard string" {
+    try std.testing.expectEqualStrings("A", standard_strings[standard_encoding['A']]);
+    try std.testing.expectEqualStrings("Lslash", standard_strings[standard_encoding[0xE8]]);
+    try std.testing.expectEqualStrings("germandbls", standard_strings[standard_encoding[0xFB]]);
+    try std.testing.expectEqualStrings(".notdef", standard_strings[standard_encoding[0x80]]);
+    try std.testing.expectEqualStrings("Asmall", standard_strings[expert_encoding['a']]);
+    try std.testing.expectEqualStrings("ff", standard_strings[expert_encoding['V']]);
+}
+
+test "a real number operand is read by its nibbles, and a damaged one as none" {
+    // 0.001, -2.5E-3 and 1E3, each ended by a nibble 0xf
+    const reals = [_]struct { bytes: []const u8, value: f32 }{
+        .{ .bytes = &.{ 30, 0x0a, 0x00, 0x1f }, .value = 0.001 },
+        .{ .bytes = &.{ 30, 0xe2, 0xa5, 0xc3, 0xff }, .value = -2.5e-3 },
+        .{ .bytes = &.{ 30, 0x1b, 0x3f }, .value = 1e3 },
+        .{ .bytes = &.{ 30, 0x1d, 0xff }, .value = 0 }, // A reserved nibble
+        .{ .bytes = &.{ 30, 0x11, 0x11 }, .value = 0 }, // Never ended
+        .{ .bytes = &.{139 + 7}, .value = 7 }, // A whole number
+    };
+    for (reals) |real| {
+        var buffer: Buffer = .{ .data = real.bytes };
+        try std.testing.expectApproxEqRel(real.value, read_number(&buffer), 1e-6);
+    }
+}
+
+test "endchar's last four operands ask for an accented glyph by Standard codes" {
+    const accent = accent_of(&.{ 120, 25, 'u', 0xC8 }).?;
+    try std.testing.expectEqual(@as(f32, 120), accent.dx);
+    try std.testing.expectEqual(@as(u8, 'u'), accent.base);
+    const accent_name = standard_strings[standard_encoding[accent.accent]];
+    try std.testing.expectEqualStrings("dieresis", accent_name);
+    // A width before them changes nothing; fewer, or codes past a byte, ask for none
+    try std.testing.expectEqual(accent, accent_of(&.{ 500, 120, 25, 'u', 0xC8 }).?);
+    try std.testing.expect(accent_of(&.{ 25, 'u', 0xC8 }) == null);
+    try std.testing.expect(accent_of(&.{ 120, 25, 'u', 300 }) == null);
 }

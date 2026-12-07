@@ -9,6 +9,7 @@ const pdf_object = @import("../pdf/object.zig");
 const text_font = @import("../pdf/text_font.zig");
 const truetype = @import("../gfx/truetype.zig");
 const cff = @import("../gfx/cff.zig");
+const cff_strings = @import("../gfx/cff_strings.zig");
 const Vertex = @import("../gfx/outline.zig").Vertex;
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
@@ -61,7 +62,8 @@ pub const Program = struct {
         }
         font_program.em = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| @floatFromInt(truetype.units_per_em(info)),
-            .cff, .none => 1000,
+            .cff => |*font| cff.units_per_em(font),
+            .none => 1000,
         };
         const symbolic = if (descriptor) |font_descriptor|
             flags(doc, font_descriptor) & flag_symbolic != 0
@@ -71,7 +73,10 @@ pub const Program = struct {
             .composite => {
                 font_program.cid_to_gid = try cid_map(doc, work, holder, font_program.outlines);
             },
-            .simple => |*simple| try font_program.simple_map(work, simple, symbolic),
+            .simple => |*simple| {
+                const encoding = try text_font.Encoding.of(doc, dict);
+                try font_program.simple_map(work, simple, &encoding, symbolic);
+            },
         }
         assert(font_program.em > 0);
         assert(font_program.composite == composite);
@@ -156,6 +161,7 @@ pub const Program = struct {
         font_program: *Program,
         alloc: std.mem.Allocator,
         simple: *const text_font.Font.Simple,
+        encoding: *const text_font.Encoding,
         symbolic: bool,
     ) error{OutOfMemory}!void {
         assert(!font_program.composite);
@@ -163,7 +169,7 @@ pub const Program = struct {
             .sfnt => |*info| for (&font_program.by_code, 0..) |*glyph_slot, code| {
                 glyph_slot.* = sfnt_glyph(info, @intCast(code), simple.chars[code], symbolic);
             },
-            .cff => |*font| try cff_map(font_program, alloc, font, simple),
+            .cff => |*font| try cff_map(font_program, alloc, font, encoding, symbolic),
             .stand_in, .none => {}, // Found by character, or none
         }
         assert(font_program.by_code.len == 256);
@@ -192,30 +198,88 @@ fn sfnt_glyph(info: *const truetype.Info, code: u32, char: u21, symbolic: bool) 
     return if (code < info.glyph_count) code else 0; // No map: codes are glyphs, as subsets have it
 }
 
-/// A bare CFF font's code to glyph: its own encoding when it has one, else each glyph
-/// by the character its name stands for.
+/// A bare CFF font's code to glyph (9.6.6.2): its base encoding's glyph names, each
+/// found in its charset, then the names its `/Differences` give over them. The base is
+/// the one the font's dictionary names; else, for a symbolic font, the program's own
+/// encoding, and Standard for a nonsymbolic one, whose glyphs are the standard Latin
+/// set (9.8.2) that encoding names.
 fn cff_map(
     font_program: *Program,
     alloc: std.mem.Allocator,
     font: *const cff.Font,
-    simple: *const text_font.Font.Simple,
+    encoding: *const text_font.Encoding,
+    symbolic: bool,
 ) error{OutOfMemory}!void {
     assert(!font_program.composite);
     const glyph_set = cff.glyphs_of(font);
-    if (cff.encoding(font, glyph_set)) |own| {
-        for (&font_program.by_code, own) |*slot, own_glyph| slot.* = own_glyph;
-        return;
-    }
     const sids = try cff.charset(alloc, font, glyph_set);
-    for (sids, 0..) |sid, glyph_index| {
-        const char = text_font.from_glyph_name(cff.glyph_name(font, sid));
-        if (char == 0) continue;
-        for (&font_program.by_code, simple.chars) |*slot, wanted| {
-            if (wanted == char and slot.* == 0) slot.* = @intCast(glyph_index);
+    const names = try CffNames.of(alloc, font, sids);
+    const by_code = &font_program.by_code;
+    if (encoding.base) |named| {
+        // Standard's names are CFF's standard strings; the others' known by character
+        for (by_code, encoding.base_chars(), cff.standard_encoding) |*slot, char, sid| {
+            slot.* = switch (named) {
+                .standard => names.named(cff_strings.names[sid]),
+                .win_ansi, .mac_roman => names.of_char(char),
+            };
         }
+    } else if (!symbolic) {
+        for (by_code, cff.standard_encoding) |*slot, sid| {
+            slot.* = names.named(cff_strings.names[sid]);
+        }
+    } else if (cff.encoding(font, glyph_set)) |own| {
+        for (by_code, own) |*slot, own_glyph| slot.* = own_glyph;
+    } else if (cff.predefined_encoding(glyph_set)) |predefined| {
+        for (by_code, predefined) |*slot, sid| slot.* = names.named(cff_strings.names[sid]);
+    } // Else its own, past its end: a damaged font's codes have no glyphs
+    for (by_code, encoding.differences) |*slot, difference| {
+        if (difference) |name| slot.* = names.named(name);
     }
     assert(sids.len == glyph_set.count);
+    assert(by_code.len == 256);
 }
+
+/// A bare CFF font's glyphs by name, and by the character each name stands for (the
+/// Adobe Glyph List's): the first glyph of each.
+const CffNames = struct {
+    by_name: std.StringHashMapUnmanaged(u16) = .empty,
+    by_char: std.AutoHashMapUnmanaged(u21, u16) = .empty,
+
+    fn of(alloc: std.mem.Allocator, font: *const cff.Font, sids: []const u16) !CffNames {
+        assert(sids.len <= cff.glyphs_max);
+        var names: CffNames = .{};
+        const count: u32 = @intCast(sids.len);
+        try names.by_name.ensureTotalCapacity(alloc, count);
+        try names.by_char.ensureTotalCapacity(alloc, count);
+        // Glyph 0 is `.notdef`, never a code's, as is a glyph the charset doesn't name
+        for (sids[@min(1, sids.len)..], 1..) |sid, glyph| {
+            if (sid == 0) continue;
+            const name = cff.glyph_name(font, sid);
+            const at_name = names.by_name.getOrPutAssumeCapacity(name);
+            if (!at_name.found_existing) at_name.value_ptr.* = @intCast(glyph);
+            const char = text_font.from_glyph_name(name);
+            if (char == 0) continue;
+            const at_char = names.by_char.getOrPutAssumeCapacity(char);
+            if (!at_char.found_existing) at_char.value_ptr.* = @intCast(glyph);
+        }
+        assert(names.by_name.count() <= count);
+        assert(names.by_char.count() <= names.by_name.count());
+        return names;
+    }
+
+    /// The glyph named `name`, else the first whose name stands for the same character;
+    /// 0 for none.
+    fn named(names: *const CffNames, name: []const u8) u32 {
+        if (names.by_name.get(name)) |glyph| return glyph;
+        return names.of_char(text_font.from_glyph_name(name)); // `.notdef`'s is none
+    }
+
+    /// The first glyph whose name stands for `char`; 0 for none.
+    fn of_char(names: *const CffNames, char: u21) u32 {
+        if (char == 0) return 0;
+        return names.by_char.get(char) orelse 0;
+    }
+};
 
 /// A composite font's CID to glyph: its `/CIDToGIDMap` stream for TrueType, its charset
 /// inverted for a CID-keyed CFF font, the identity otherwise.

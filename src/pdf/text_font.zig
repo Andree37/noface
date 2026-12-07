@@ -218,12 +218,12 @@ fn optional_stream(
 const simple_codes = 256;
 const simple_code_bounds: lexer.Bounds = .{ .min = 0, .max = simple_codes - 1 };
 
-/// A simple font's characters, its encoding's (`simple_encoding`), and its widths: its
+/// A simple font's characters, its encoding's (`Encoding`), and its widths: its
 /// `/Widths` from `/FirstChar`, or a standard font's own by character when it gives
 /// none.
 fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
     var simple: Font.Simple = .{
-        .chars = try simple_encoding(doc, dict),
+        .chars = (try Encoding.of(doc, dict)).chars(),
         .widths = @splat(width_unknown),
     };
     const first_object = try doc.deref(dict.get("FirstChar") orelse .null);
@@ -399,46 +399,83 @@ fn missing_width(doc: *Document, dict: Dict) error{OutOfMemory}!?f32 {
     return if (missing) |width| @floatCast(width) else null;
 }
 
-/// A simple font's code to character: its base encoding (named, or Standard), with
-/// `/Differences` put over it by glyph name.
-fn simple_encoding(doc: *Document, dict: Dict) error{OutOfMemory}![simple_codes]u21 {
-    var table: [simple_codes]u21 = encodings.standard;
-    assert(table[' '] == ' ');
-    const encoding = try doc.deref(dict.get("Encoding") orelse return table);
-    const base_name: ?[]const u8 = switch (encoding) {
-        .name => |name| name,
-        .dict => |given| if (given.get("BaseEncoding")) |named| named.as_name() else null,
-        .null, .boolean, .integer, .real, .string, .array, .ref => null,
-    };
-    if (base_name) |name| {
-        table = base(name);
-        assert(table['A'] == 'A'); // Each base encoding keeps ASCII's letters
-    }
-    if (encoding != .dict) return table;
-    const differences = try doc.deref(encoding.dict.get("Differences") orelse return table);
-    if (differences != .array) return table;
-    // The next code a name is given to: one past the codes for a number that's none of
-    // them, whose names are then passed over, so no count from any number overflows
-    var code: u32 = 0;
-    for (differences.array) |item| {
-        const value = try doc.deref(item);
-        switch (value) {
-            .integer => code = value.int_in(u32, simple_code_bounds) orelse simple_codes,
-            .name => |name| {
-                if (code < simple_codes) table[code] = from_glyph_name(name);
-                code = @min(code + 1, simple_codes);
-            },
-            .null, .boolean, .real, .string, .array, .dict, .ref => {},
-        }
-    }
-    assert(code <= simple_codes);
-    return table;
-}
+/// A simple font's encoding as its dictionary gives it (9.6.6.1): the base encoding it
+/// names, if any, and the glyph names its `/Differences` put over that. With no base
+/// named, a font program's own encoding is its base, and Standard is for one without.
+/// The names are the document's, lasting while it's open.
+pub const Encoding = struct {
+    base: ?Base = null,
+    differences: [simple_codes]?[]const u8 = @splat(null),
 
-fn base(name: []const u8) [simple_codes]u21 {
-    if (std.mem.eql(u8, name, "WinAnsiEncoding")) return encodings.win_ansi;
-    if (std.mem.eql(u8, name, "MacRomanEncoding")) return encodings.mac_roman;
-    return encodings.standard;
+    /// The base encodings a font may name (annex D) whose characters are known.
+    /// MacExpertEncoding names an expert set's glyphs, which no table here gives: read
+    /// as none named, as an unknown name is.
+    pub const Base = enum { standard, win_ansi, mac_roman };
+
+    /// The encoding of simple font `dict`: its `/Encoding` name, or its dictionary's
+    /// `/BaseEncoding` and `/Differences`.
+    pub fn of(doc: *Document, dict: Dict) error{OutOfMemory}!Encoding {
+        assert(doc.pages.len > 0 or doc.table.entries.len > 0); // An open document's
+        var encoding: Encoding = .{};
+        const given = try doc.deref(dict.get("Encoding") orelse return encoding);
+        const base_name: ?[]const u8 = switch (given) {
+            .name => |name| name,
+            .dict => |d| if (d.get("BaseEncoding")) |named| named.as_name() else null,
+            .null, .boolean, .integer, .real, .string, .array, .ref => null,
+        };
+        if (base_name) |name| encoding.base = base_named(name);
+        if (given != .dict) return encoding;
+        const differences = try doc.deref(given.dict.get("Differences") orelse return encoding);
+        if (differences != .array) return encoding;
+        // The next code a name is given to: one past the codes for a number that's none
+        // of them, whose names are then passed over, so no count from any number overflows
+        var code: u32 = 0;
+        for (differences.array) |item| {
+            const value = try doc.deref(item);
+            switch (value) {
+                .integer => code = value.int_in(u32, simple_code_bounds) orelse simple_codes,
+                .name => |name| {
+                    if (code < simple_codes) encoding.differences[code] = name;
+                    code = @min(code + 1, simple_codes);
+                },
+                .null, .boolean, .real, .string, .array, .dict, .ref => {},
+            }
+        }
+        assert(code <= simple_codes);
+        return encoding;
+    }
+
+    /// The characters of the base encoding named, Standard's when none is.
+    pub fn base_chars(encoding: *const Encoding) [simple_codes]u21 {
+        const table = switch (encoding.base orelse .standard) {
+            .standard => encodings.standard,
+            .win_ansi => encodings.win_ansi,
+            .mac_roman => encodings.mac_roman,
+        };
+        assert(table[' '] == ' ');
+        assert(table['A'] == 'A'); // Each base encoding keeps ASCII's letters
+        return table;
+    }
+
+    /// Each code's character: its base's, or its difference's name read through the
+    /// Adobe Glyph List.
+    pub fn chars(encoding: *const Encoding) [simple_codes]u21 {
+        var table = encoding.base_chars();
+        for (&table, encoding.differences) |*char, name| {
+            if (name) |given| char.* = from_glyph_name(given);
+        }
+        // Every base keeps ASCII's: only a difference names another glyph there
+        assert(table[' '] == ' ' or encoding.differences[' '] != null);
+        assert(table['A'] == 'A' or encoding.differences['A'] != null);
+        return table;
+    }
+};
+
+fn base_named(name: []const u8) ?Encoding.Base {
+    if (std.mem.eql(u8, name, "StandardEncoding")) return .standard;
+    if (std.mem.eql(u8, name, "WinAnsiEncoding")) return .win_ansi;
+    if (std.mem.eql(u8, name, "MacRomanEncoding")) return .mac_roman;
+    return null;
 }
 
 /// The character a glyph name stands for: by the Adobe Glyph List, or as `uniXXXX`
@@ -662,6 +699,37 @@ test "a simple font's encoding with differences, and its widths" {
     try std.testing.expect(glyphs.next().?.space);
     try std.testing.expectEqual(@as(u21, 0x20AC), glyphs.next().?.chars.slice()[0]);
     try std.testing.expect(glyphs.next() == null);
+    // Its encoding as named: the base, and each difference's glyph name as given
+    const encoding = try Encoding.of(&doc, (try doc.dict_of(fonts.get("F1"))).?);
+    try std.testing.expectEqual(Encoding.Base.win_ansi, encoding.base.?);
+    try std.testing.expectEqualStrings("fi", encoding.differences[66].?);
+    try std.testing.expectEqualStrings("Euro", encoding.differences[128].?);
+    try std.testing.expect(encoding.differences[65] == null);
+}
+
+test "a font naming no base encoding, or one with no known table, leaves its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /Encoding << /Differences [97 /g3 /a.sc] >> >>",
+        "<< /Type /Font /Subtype /Type1 /Encoding /MacExpertEncoding >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
+    const own = try Encoding.of(&doc, (try doc.dict_of(fonts.get("F1"))).?);
+    try std.testing.expect(own.base == null);
+    try std.testing.expectEqualStrings("g3", own.differences['a'].?);
+    // As text, a name that says nothing is no character; a variant is its letter's
+    const chars = own.chars();
+    try std.testing.expectEqual(@as(u21, 0), chars['a']);
+    try std.testing.expectEqual(@as(u21, 'a'), chars['b']);
+    try std.testing.expectEqual(@as(u21, 'c'), chars['c']); // Standard's, under none
+    const expert = try Encoding.of(&doc, (try doc.dict_of(fonts.get("F2"))).?);
+    try std.testing.expect(expert.base == null);
 }
 
 test "a composite font's codes are split by its own CMap, each width by its CID" {

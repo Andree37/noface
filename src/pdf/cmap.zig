@@ -31,25 +31,27 @@ pub const Cmap = struct {
 
     /// `Identity-H` (and `-V`): two bytes a code, the code its own CID.
     pub const identity: Cmap = identity: {
-        var c: Cmap = .{ .cids = .identity };
-        c.spaces[0] = .{ .len = 2, .low = @splat(0), .high = @splat(0xff) };
-        c.spaces_count = 1;
-        break :identity c;
+        var cmap: Cmap = .{ .cids = .identity };
+        cmap.spaces[0] = .{ .len = 2, .low = @splat(0), .high = @splat(0xff) };
+        cmap.spaces_count = 1;
+        break :identity cmap;
     };
 
     /// The next code at the start of `bytes`: the shortest that falls in a codespace
     /// range of its length; one no range holds takes the shortest range's length, as
     /// other readers read past it. Null when `bytes` can't hold one.
-    pub fn next(c: *const Cmap, bytes: []const u8) ?Code {
-        assert(c.spaces_count > 0);
-        assert(c.spaces_count <= spaces_max);
+    pub fn next(cmap: *const Cmap, bytes: []const u8) ?Code {
+        assert(cmap.spaces_count > 0);
+        assert(cmap.spaces_count <= spaces_max);
         var shortest: u8 = code_bytes_max;
-        for (1..code_bytes_max + 1) |n| {
-            for (c.spaces[0..c.spaces_count]) |s| {
-                if (s.len != n) continue;
-                shortest = @min(shortest, s.len);
-                if (n > bytes.len) continue;
-                if (s.holds(bytes[0..n])) return .{ .value = value_of(bytes[0..n]), .len = s.len };
+        for (1..code_bytes_max + 1) |length| {
+            for (cmap.spaces[0..cmap.spaces_count]) |space| {
+                if (space.len != length) continue;
+                shortest = @min(shortest, space.len);
+                if (length > bytes.len) continue;
+                if (space.holds(bytes[0..length])) {
+                    return .{ .value = value_of(bytes[0..length]), .len = space.len };
+                }
             }
         }
         if (shortest > bytes.len) return null;
@@ -57,45 +59,45 @@ pub const Cmap = struct {
     }
 
     /// The CID `code` selects; 0 (`.notdef`) for one no range maps.
-    pub fn cid(c: *const Cmap, code: u32) u32 {
-        assert(c.spaces_count > 0);
-        const ranges = switch (c.cids) {
+    pub fn cid(cmap: *const Cmap, code: u32) u32 {
+        assert(cmap.spaces_count > 0);
+        const ranges = switch (cmap.cids) {
             .identity => return code,
-            .ranges => |r| r,
+            .ranges => |sorted| sorted,
         };
         // The ranges starting at or before it, the last of them the one that may hold it
         const before = std.sort.partitionPoint(CidRange, ranges, code, starts_by);
         if (before == 0) return 0;
-        const r = ranges[before - 1];
-        assert(r.first <= code);
-        return if (code <= r.last) r.cid + (code - r.first) else 0;
+        const range = ranges[before - 1];
+        assert(range.first <= code);
+        return if (code <= range.last) range.cid + (code - range.first) else 0;
     }
 
     /// The codespace range `<low> <high>`, when there's room and its ends are of one
     /// length; passed over when not.
-    fn add_space(c: *Cmap, low: lexer.Token, high: lexer.Token) void {
-        assert(c.spaces_count <= spaces_max);
-        defer assert(c.spaces_count <= spaces_max);
-        if (c.spaces_count == spaces_max) return;
+    fn add_space(cmap: *Cmap, low: lexer.Token, high: lexer.Token) void {
+        assert(cmap.spaces_count <= spaces_max);
+        defer assert(cmap.spaces_count <= spaces_max);
+        if (cmap.spaces_count == spaces_max) return;
         if (low != .hex or high != .hex) return;
-        var s: Space = .{ .len = 0, .low = undefined, .high = undefined };
-        const n = hex.decode(&s.low, low.hex) orelse return;
-        if (hex.decode(&s.high, high.hex) != n) return;
-        if (n == 0 or n > code_bytes_max) return;
-        s.len = @intCast(n);
-        c.spaces[c.spaces_count] = s;
-        c.spaces_count += 1;
+        var space: Space = .{ .len = 0, .low = undefined, .high = undefined };
+        const length = hex.decode(&space.low, low.hex) orelse return;
+        if (hex.decode(&space.high, high.hex) != length) return;
+        if (length == 0 or length > code_bytes_max) return;
+        space.len = @intCast(length);
+        cmap.spaces[cmap.spaces_count] = space;
+        cmap.spaces_count += 1;
     }
 
     /// The CMap with its ranges copied into `alloc`, to outlast the page it was read in.
-    pub fn copy(c: *const Cmap, alloc: std.mem.Allocator) error{OutOfMemory}!Cmap {
-        assert(c.spaces_count > 0);
-        var kept = c.*;
-        switch (c.cids) {
+    pub fn copy(cmap: *const Cmap, alloc: std.mem.Allocator) error{OutOfMemory}!Cmap {
+        assert(cmap.spaces_count > 0);
+        var kept = cmap.*;
+        switch (cmap.cids) {
             .identity => {},
-            .ranges => |r| kept.cids = .{ .ranges = try alloc.dupe(CidRange, r) },
+            .ranges => |ranges| kept.cids = .{ .ranges = try alloc.dupe(CidRange, ranges) },
         }
-        assert(kept.spaces_count == c.spaces_count);
+        assert(kept.spaces_count == cmap.spaces_count);
         return kept;
     }
 };
@@ -106,10 +108,10 @@ const Space = struct {
     low: [code_bytes_max]u8,
     high: [code_bytes_max]u8,
 
-    fn holds(s: Space, bytes: []const u8) bool {
-        assert(bytes.len == s.len);
-        for (bytes, s.low[0..s.len], s.high[0..s.len]) |b, lo, hi| {
-            if (b < lo or b > hi) return false;
+    fn holds(space: Space, bytes: []const u8) bool {
+        assert(bytes.len == space.len);
+        for (bytes, space.low[0..space.len], space.high[0..space.len]) |byte, low, high| {
+            if (byte < low or byte > high) return false;
         }
         return true;
     }
@@ -122,23 +124,23 @@ pub const CidRange = struct {
     cid: u32,
 
     /// Its codes from `first` to `last`, the CIDs they select with them (ranges.zig).
-    pub fn part(r: CidRange, first: u32, last: u32) CidRange {
-        assert(r.first <= first);
-        assert(last <= r.last);
-        return .{ .first = first, .last = last, .cid = r.cid + (first - r.first) };
+    pub fn part(range: CidRange, first: u32, last: u32) CidRange {
+        assert(range.first <= first);
+        assert(last <= range.last);
+        return .{ .first = first, .last = last, .cid = range.cid + (first - range.first) };
     }
 };
 
 fn value_of(bytes: []const u8) u32 {
     assert(bytes.len <= code_bytes_max);
-    var v: u32 = 0;
-    for (bytes) |b| v = v << 8 | b;
-    return v;
+    var value: u32 = 0;
+    for (bytes) |byte| value = value << 8 | byte;
+    return value;
 }
 
-/// Whether range `r` starts at or before `code`: true for a sorted list's first ones.
-fn starts_by(code: u32, r: CidRange) bool {
-    return r.first <= code;
+/// Whether `range` starts at or before `code`: true for a sorted list's first ones.
+fn starts_by(code: u32, range: CidRange) bool {
+    return range.first <= code;
 }
 
 /// The CMap a stream embeds (9.7.5.3): its codespace ranges and its CIDs, from `cidrange`
@@ -146,16 +148,16 @@ fn starts_by(code: u32, r: CidRange) bool {
 /// each code the last's. The identity when it names no codespace.
 pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap {
     assert(data.len <= lexer.file_size_max);
-    var c: Cmap = .{ .cids = .identity };
+    var cmap: Cmap = .{ .cids = .identity };
     var ranges: std.ArrayList(CidRange) = .empty;
-    var l = Lexer.init(data, 0);
+    var tokens = Lexer.init(data, 0);
     var mode: Mode = .none;
     var held: [3]lexer.Token = undefined;
     var count: u32 = 0;
     // Each turn takes a token, and a stream has no more tokens than bytes
     for (0..data.len) |_| {
         if (ranges.items.len == ranges_mod.ranges_max) break;
-        const token = (l.next() catch break) orelse break;
+        const token = (tokens.next() catch break) orelse break;
         if (token == .keyword) {
             mode = mode_of(token.keyword) orelse mode;
             count = 0;
@@ -169,18 +171,22 @@ pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap 
         count = 0;
         switch (mode) {
             .none => unreachable, // Passed over above
-            .space => c.add_space(held[0], held[1]),
-            .range => if (range_of(held[0], held[1], held[2])) |r| try ranges.append(alloc, r),
-            .char => if (range_of(held[0], held[0], held[1])) |r| try ranges.append(alloc, r),
+            .space => cmap.add_space(held[0], held[1]),
+            .range => if (range_of(held[0], held[1], held[2])) |range| {
+                try ranges.append(alloc, range);
+            },
+            .char => if (range_of(held[0], held[0], held[1])) |range| {
+                try ranges.append(alloc, range);
+            },
         }
     }
-    if (c.spaces_count == 0) return .identity;
+    if (cmap.spaces_count == 0) return .identity;
     if (ranges.items.len > 0) {
-        c.cids = .{ .ranges = try ranges_mod.disjoint(CidRange, alloc, ranges.items) };
+        cmap.cids = .{ .ranges = try ranges_mod.disjoint(CidRange, alloc, ranges.items) };
     }
-    assert(c.spaces_count <= spaces_max);
+    assert(cmap.spaces_count <= spaces_max);
     assert(ranges.items.len <= ranges_mod.ranges_max);
-    return c;
+    return cmap;
 }
 
 /// What a CMap's entries are, by the section they're in.
@@ -200,14 +206,14 @@ fn mode_of(keyword: []const u8) ?Mode {
 /// `<first> <last> cid`: codes to CIDs from `cid` on; null for entries that aren't.
 fn range_of(first: lexer.Token, last: lexer.Token, cid: lexer.Token) ?CidRange {
     if (first != .hex or last != .hex) return null;
-    const lo = hex.value(first.hex) orelse return null;
-    const hi = hex.value(last.hex) orelse return null;
-    if (hi < lo) return null;
+    const low = hex.value(first.hex) orelse return null;
+    const high = hex.value(last.hex) orelse return null;
+    if (high < low) return null;
     // Its first CID held to those left, so its last is a CID too
-    const cid_bounds: lexer.Bounds = .{ .min = 0, .max = std.math.maxInt(u32) - (hi - lo) };
+    const cid_bounds: lexer.Bounds = .{ .min = 0, .max = std.math.maxInt(u32) - (high - low) };
     const from = cid.int_in(u32, cid_bounds) orelse return null;
-    assert(lo <= hi);
-    return .{ .first = lo, .last = hi, .cid = from };
+    assert(low <= high);
+    return .{ .first = low, .last = high, .cid = from };
 }
 
 test "an embedded CMap's codespaces split a string into codes of their own lengths" {
@@ -217,22 +223,22 @@ test "an embedded CMap's codespaces split a string into codes of their own lengt
     const text = "begincmap 2 begincodespacerange <00> <80> <8140> <9ffc> endcodespacerange " ++
         "2 begincidrange <20> <7e> 1 <8140> <817e> 633 endcidrange " ++
         "1 begincidchar <8150> 700 endcidchar endcmap";
-    const c = try read(arena.allocator(), text);
-    const s = "A\x81\x41\x81\x50";
-    const first = c.next(s).?;
+    const cmap = try read(arena.allocator(), text);
+    const bytes = "A\x81\x41\x81\x50";
+    const first = cmap.next(bytes).?;
     try std.testing.expectEqual(Code{ .value = 'A', .len = 1 }, first);
-    try std.testing.expectEqual(@as(u32, 'A' - 0x20 + 1), c.cid(first.value));
-    const second = c.next(s[1..]).?;
+    try std.testing.expectEqual(@as(u32, 'A' - 0x20 + 1), cmap.cid(first.value));
+    const second = cmap.next(bytes[1..]).?;
     try std.testing.expectEqual(Code{ .value = 0x8141, .len = 2 }, second);
-    try std.testing.expectEqual(@as(u32, 634), c.cid(second.value));
-    try std.testing.expectEqual(@as(u32, 700), c.cid(c.next(s[3..]).?.value));
-    try std.testing.expectEqual(@as(u32, 0), c.cid(0x9000)); // No range maps it
+    try std.testing.expectEqual(@as(u32, 634), cmap.cid(second.value));
+    try std.testing.expectEqual(@as(u32, 700), cmap.cid(cmap.next(bytes[3..]).?.value));
+    try std.testing.expectEqual(@as(u32, 0), cmap.cid(0x9000)); // No range maps it
     // Half a code, which no range holds: read past as the shortest, so nothing stalls
-    try std.testing.expectEqual(Code{ .value = 0x81, .len = 1 }, c.next("\x81").?);
-    try std.testing.expect(c.next("") == null);
+    try std.testing.expectEqual(Code{ .value = 0x81, .len = 1 }, cmap.next("\x81").?);
+    try std.testing.expect(cmap.next("") == null);
     // The identity: two bytes a code, each its own CID
-    const ab = Cmap.identity.next("AB").?;
-    try std.testing.expectEqual(@as(u32, 0x4142), Cmap.identity.cid(ab.value));
+    const code = Cmap.identity.next("AB").?;
+    try std.testing.expectEqual(@as(u32, 0x4142), Cmap.identity.cid(code.value));
 }
 
 test "overlapping CID ranges give each code the last range's that holds it" {
@@ -242,8 +248,8 @@ test "overlapping CID ranges give each code the last range's that holds it" {
     defer arena.deinit();
     const text = "begincodespacerange <00> <ff> endcodespacerange " ++
         "2 begincidrange <00> <40> 100 <10> <1f> 500 endcidrange";
-    const c = try read(arena.allocator(), text);
-    try std.testing.expectEqual(@as(u32, 105), c.cid(5));
-    try std.testing.expectEqual(@as(u32, 505), c.cid(0x15));
-    try std.testing.expectEqual(@as(u32, 100 + 0x30), c.cid(0x30));
+    const cmap = try read(arena.allocator(), text);
+    try std.testing.expectEqual(@as(u32, 105), cmap.cid(5));
+    try std.testing.expectEqual(@as(u32, 505), cmap.cid(0x15));
+    try std.testing.expectEqual(@as(u32, 100 + 0x30), cmap.cid(0x30));
 }

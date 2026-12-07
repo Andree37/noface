@@ -11,34 +11,38 @@ const assert = std.debug.assert;
 pub const ranges_max = 1 << 16;
 
 /// `given`, the ranges a map gives in its order, as disjoint ranges sorted by `first`,
-/// in `alloc`: each code the last given range's that holds it. `R` has `first` and
-/// `last` (`u32`s, `first <= last`), and `part(r, first, last) R`, its piece from
-/// `first` to `last`, which `r` holds.
-pub fn disjoint(comptime R: type, alloc: std.mem.Allocator, given: []const R) ![]const R {
+/// in `alloc`: each code the last given range's that holds it. `Range` has `first` and
+/// `last` (`u32`s, `first <= last`), and `part(range, first, last) Range`, its piece from
+/// `first` to `last`, which `range` holds.
+pub fn disjoint(
+    comptime Range: type,
+    alloc: std.mem.Allocator,
+    given: []const Range,
+) ![]const Range {
     assert(given.len <= ranges_max);
-    for (given) |r| assert(r.first <= r.last);
+    for (given) |range| assert(range.first <= range.last);
     // Where the ranges start and end: between two of these, the same ranges hold
     var bounds = try alloc.alloc(u64, 2 * given.len);
-    for (given, 0..) |r, i| {
-        bounds[2 * i] = r.first;
-        bounds[2 * i + 1] = @as(u64, r.last) + 1;
+    for (given, 0..) |range, i| {
+        bounds[2 * i] = range.first;
+        bounds[2 * i + 1] = @as(u64, range.last) + 1;
     }
     std.sort.pdq(u64, bounds, {}, std.sort.asc(u64));
     bounds = bounds[0..unique(bounds)];
     // The ranges in the order they start, and those started so far, the last given first
     const order = try alloc.alloc(u32, given.len);
-    for (order, 0..) |*o, i| o.* = @intCast(i);
-    std.sort.pdq(u32, order, given, Order(R).starts_before);
+    for (order, 0..) |*place, i| place.* = @intCast(i);
+    std.sort.pdq(u32, order, given, Order(Range).starts_before);
     var started: Started = .initContext({});
     try started.ensureTotalCapacity(alloc, given.len);
-    var out: std.ArrayList(R) = try .initCapacity(alloc, bounds.len);
+    var out: std.ArrayList(Range) = try .initCapacity(alloc, bounds.len);
     var next: u32 = 0; // The next range in `order` to start
     var last_source: ?u32 = null; // The range `out`'s last piece is of
     for (bounds, 0..) |at, i| {
         if (i + 1 == bounds.len) break; // Past the last bound, no range holds a code
-        for (order[next..]) |r| {
-            if (given[r].first != at) break;
-            try started.push(alloc, r); // Into the room made for each above
+        for (order[next..]) |index| {
+            if (given[index].first != at) break;
+            try started.push(alloc, index); // Into the room made for each above
             next += 1;
         }
         // The last given of those started that still hold `at`; ended ones let go
@@ -52,7 +56,7 @@ pub fn disjoint(comptime R: type, alloc: std.mem.Allocator, given: []const R) ![
         };
         const piece_last: u32 = @intCast(bounds[i + 1] - 1);
         out.appendAssumeCapacity(given[top].part(@intCast(at), piece_last));
-        if (last_source == top) merge(R, &out, given[top]);
+        if (last_source == top) merge(Range, &out, given[top]);
         last_source = top;
     }
     assert(next == given.len);
@@ -67,12 +71,12 @@ fn later_first(_: void, a: u32, b: u32) std.math.Order {
     return std.math.order(b, a);
 }
 
-fn Order(comptime R: type) type {
-    comptime assert(@FieldType(R, "first") == u32);
-    comptime assert(@FieldType(R, "last") == u32);
+fn Order(comptime Range: type) type {
+    comptime assert(@FieldType(Range, "first") == u32);
+    comptime assert(@FieldType(Range, "last") == u32);
     return struct {
         /// Whether range `a` starts before `b`, or at once and is given first.
-        fn starts_before(given: []const R, a: u32, b: u32) bool {
+        fn starts_before(given: []const Range, a: u32, b: u32) bool {
             if (given[a].first != given[b].first) return given[a].first < given[b].first;
             return a < b;
         }
@@ -83,9 +87,9 @@ fn Order(comptime R: type) type {
 fn unique(values: []u64) u32 {
     assert(values.len <= 2 * ranges_max); // Each range's start and end
     var count: u32 = 0;
-    for (values) |v| {
-        if (count > 0 and values[count - 1] == v) continue;
-        values[count] = v;
+    for (values) |value| {
+        if (count > 0 and values[count - 1] == value) continue;
+        values[count] = value;
         count += 1;
     }
     assert(count <= values.len);
@@ -93,7 +97,7 @@ fn unique(values: []u64) u32 {
 }
 
 /// `out`'s last two pieces, both of `source` and one after the other, joined in one.
-fn merge(comptime R: type, out: *std.ArrayList(R), source: R) void {
+fn merge(comptime Range: type, out: *std.ArrayList(Range), source: Range) void {
     const pieces = out.items;
     assert(pieces.len >= 2);
     const before = pieces[pieces.len - 2];
@@ -109,10 +113,10 @@ const TestRange = struct {
     last: u32,
     value: u32,
 
-    fn part(r: TestRange, first: u32, last: u32) TestRange {
-        assert(r.first <= first);
-        assert(last <= r.last);
-        return .{ .first = first, .last = last, .value = r.value + (first - r.first) };
+    fn part(range: TestRange, first: u32, last: u32) TestRange {
+        assert(range.first <= first);
+        assert(last <= range.last);
+        return .{ .first = first, .last = last, .value = range.value + (first - range.first) };
     }
 };
 

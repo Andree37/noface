@@ -24,9 +24,9 @@ pub const Token = union(enum) {
     keyword: []const u8, // true, false, null, R, obj, stream, xref and the like
 
     /// The integer it is, as a `T`, when it lies within `bounds`; null for anything else.
-    pub fn int_in(t: Token, comptime T: type, bounds: Bounds) ?T {
-        return switch (t) {
-            .integer => |i| bounded(T, i, bounds),
+    pub fn int_in(token: Token, comptime T: type, bounds: Bounds) ?T {
+        return switch (token) {
+            .integer => |value| bounded(T, value, bounds),
             .real, .name, .literal, .hex, .keyword => null,
             .array_open, .array_close, .dict_open, .dict_close => null,
         };
@@ -79,90 +79,90 @@ pub const Lexer = struct {
 
     /// The bytes left to read, in `data` and those following it: as no token is
     /// shorter than a byte, the most tokens left.
-    pub fn bytes_left(l: *const Lexer) u64 {
-        assert(l.at <= l.data.len);
-        return l.data.len - l.at + l.following_bytes;
+    pub fn bytes_left(lexer: *const Lexer) u64 {
+        assert(lexer.at <= lexer.data.len);
+        return lexer.data.len - lexer.at + lexer.following_bytes;
     }
 
     /// The next token, or null at the end of the data and of those following it.
-    pub fn next(l: *Lexer) Error!?Token {
-        assert(l.at <= l.data.len);
-        l.skip_space();
+    pub fn next(lexer: *Lexer) Error!?Token {
+        assert(lexer.at <= lexer.data.len);
+        lexer.skip_space();
         // Each turn moves to the next part, its space skipped: at most one a part
-        for (0..l.following.len) |_| {
-            if (l.at < l.data.len) break;
-            l.data = l.following[0];
-            l.following = l.following[1..];
-            l.following_bytes -= l.data.len;
-            l.at = 0;
-            l.skip_space();
+        for (0..lexer.following.len) |_| {
+            if (lexer.at < lexer.data.len) break;
+            lexer.data = lexer.following[0];
+            lexer.following = lexer.following[1..];
+            lexer.following_bytes -= lexer.data.len;
+            lexer.at = 0;
+            lexer.skip_space();
         }
-        if (l.at == l.data.len) {
-            assert(l.following.len == 0); // Every part read
+        if (lexer.at == lexer.data.len) {
+            assert(lexer.following.len == 0); // Every part read
             return null;
         }
-        const c = l.data[l.at];
-        const token: Token = switch (c) {
-            '[' => l.one(.array_open),
-            ']' => l.one(.array_close),
-            '(' => .{ .literal = try l.literal() },
-            '/' => .{ .name = l.name() },
-            '<' => try l.angle_open(),
-            '>' => try l.angle_close(),
+        const byte = lexer.data[lexer.at];
+        const token: Token = switch (byte) {
+            '[' => lexer.one(.array_open),
+            ']' => lexer.one(.array_close),
+            '(' => .{ .literal = try lexer.literal() },
+            '/' => .{ .name = lexer.name() },
+            '<' => try lexer.angle_open(),
+            '>' => try lexer.angle_close(),
             ')', '{', '}' => return error.Malformed,
-            else => try l.regular(),
+            else => try lexer.regular(),
         };
-        assert(l.at <= l.data.len);
+        assert(lexer.at <= lexer.data.len);
         return token;
     }
 
     /// Skips white space and comments, which run to the line's end.
-    pub fn skip_space(l: *Lexer) void {
-        const start = l.at;
-        while (l.at < l.data.len) {
-            const c = l.data[l.at];
-            if (c == '%') {
-                l.skip_line();
-            } else if (is_space(c)) {
-                l.at += 1;
+    pub fn skip_space(lexer: *Lexer) void {
+        const start = lexer.at;
+        while (lexer.at < lexer.data.len) {
+            const byte = lexer.data[lexer.at];
+            if (byte == '%') {
+                lexer.skip_line();
+            } else if (is_space(byte)) {
+                lexer.at += 1;
             } else break;
         }
-        assert(l.at >= start);
-        assert(l.at <= l.data.len);
-        if (l.at < l.data.len) assert(!is_space(l.data[l.at]));
+        assert(lexer.at >= start);
+        assert(lexer.at <= lexer.data.len);
+        if (lexer.at < lexer.data.len) assert(!is_space(lexer.data[lexer.at]));
     }
 
-    fn skip_line(l: *Lexer) void {
-        assert(l.at < l.data.len);
-        while (l.at < l.data.len and !is_eol(l.data[l.at])) l.at += 1;
+    fn skip_line(lexer: *Lexer) void {
+        assert(lexer.at < lexer.data.len);
+        while (lexer.at < lexer.data.len and !is_eol(lexer.data[lexer.at])) lexer.at += 1;
     }
 
-    fn one(l: *Lexer, token: Token) Token {
-        assert(l.at < l.data.len);
-        l.at += 1;
+    fn one(lexer: *Lexer, token: Token) Token {
+        assert(lexer.at < lexer.data.len);
+        lexer.at += 1;
         return token;
     }
 
     /// `<<` opens a dictionary; a single `<` a hex string, to its `>`.
-    fn angle_open(l: *Lexer) Error!Token {
-        assert(l.data[l.at] == '<');
-        if (l.at + 1 < l.data.len and l.data[l.at + 1] == '<') {
-            l.at += 2;
+    fn angle_open(lexer: *Lexer) Error!Token {
+        assert(lexer.data[lexer.at] == '<');
+        if (lexer.at + 1 < lexer.data.len and lexer.data[lexer.at + 1] == '<') {
+            lexer.at += 2;
             return .dict_open;
         }
-        const start = l.at + 1;
-        const end = std.mem.indexOfScalarPos(u8, l.data, start, '>') orelse
+        const start = lexer.at + 1;
+        const end = std.mem.indexOfScalarPos(u8, lexer.data, start, '>') orelse
             return error.Malformed;
-        l.at = @intCast(end + 1);
+        lexer.at = @intCast(end + 1);
         assert(end >= start);
-        return .{ .hex = l.data[start..end] };
+        return .{ .hex = lexer.data[start..end] };
     }
 
-    fn angle_close(l: *Lexer) Error!Token {
-        assert(l.data[l.at] == '>');
-        if (l.at + 1 < l.data.len and l.data[l.at + 1] == '>') {
-            l.at += 2;
-            assert(l.at <= l.data.len);
+    fn angle_close(lexer: *Lexer) Error!Token {
+        assert(lexer.data[lexer.at] == '>');
+        if (lexer.at + 1 < lexer.data.len and lexer.data[lexer.at + 1] == '>') {
+            lexer.at += 2;
+            assert(lexer.at <= lexer.data.len);
             return .dict_close;
         }
         return error.Malformed; // A lone '>' closes nothing
@@ -170,22 +170,22 @@ pub const Lexer = struct {
 
     /// A literal string's bytes between its balanced parentheses, escapes kept: a
     /// backslash escapes the byte after it, so `\)` neither closes nor counts.
-    fn literal(l: *Lexer) Error![]const u8 {
-        assert(l.data[l.at] == '(');
-        const start = l.at + 1;
+    fn literal(lexer: *Lexer) Error![]const u8 {
+        assert(lexer.data[lexer.at] == '(');
+        const start = lexer.at + 1;
         var depth: u32 = 1;
         var i: u32 = start;
-        while (i < l.data.len) : (i += 1) {
-            switch (l.data[i]) {
+        while (i < lexer.data.len) : (i += 1) {
+            switch (lexer.data[i]) {
                 '\\' => i += 1, // The escaped byte, whatever it is
                 '(' => depth += 1,
                 ')' => {
                     assert(depth > 0); // Each `(` counted it up
                     depth -= 1;
                     if (depth == 0) {
-                        l.at = i + 1;
+                        lexer.at = i + 1;
                         assert(i >= start);
-                        return l.data[start..i];
+                        return lexer.data[start..i];
                     }
                 },
                 else => {},
@@ -195,23 +195,23 @@ pub const Lexer = struct {
     }
 
     /// A name's bytes after its '/', to the next white space or delimiter.
-    fn name(l: *Lexer) []const u8 {
-        assert(l.data[l.at] == '/');
-        l.at += 1;
-        const start = l.at;
-        while (l.at < l.data.len and is_regular(l.data[l.at])) l.at += 1;
-        assert(l.at >= start);
-        return l.data[start..l.at];
+    fn name(lexer: *Lexer) []const u8 {
+        assert(lexer.data[lexer.at] == '/');
+        lexer.at += 1;
+        const start = lexer.at;
+        while (lexer.at < lexer.data.len and is_regular(lexer.data[lexer.at])) lexer.at += 1;
+        assert(lexer.at >= start);
+        return lexer.data[start..lexer.at];
     }
 
     /// A run of regular bytes: a number when it reads as one, else a keyword.
-    fn regular(l: *Lexer) Error!Token {
-        assert(is_regular(l.data[l.at]));
-        const start = l.at;
-        while (l.at < l.data.len and is_regular(l.data[l.at])) l.at += 1;
-        const word = l.data[start..l.at];
+    fn regular(lexer: *Lexer) Error!Token {
+        assert(is_regular(lexer.data[lexer.at]));
+        const start = lexer.at;
+        while (lexer.at < lexer.data.len and is_regular(lexer.data[lexer.at])) lexer.at += 1;
+        const word = lexer.data[start..lexer.at];
         assert(word.len > 0);
-        if (number(word)) |n| return n;
+        if (number(word)) |token| return token;
         return .{ .keyword = word };
     }
 };
@@ -220,24 +220,24 @@ pub const Lexer = struct {
 /// as what a number parser also takes (an underscore, a base prefix) makes no PDF number.
 fn number(word: []const u8) ?Token {
     assert(word.len > 0);
-    const c = word[0];
-    if (!std.ascii.isDigit(c) and c != '+' and c != '-' and c != '.') return null;
-    if (integer(word)) |n| return .{ .integer = n };
+    const first = word[0];
+    if (!std.ascii.isDigit(first) and first != '+' and first != '-' and first != '.') return null;
+    if (integer(word)) |value| return .{ .integer = value };
     // Only digits, a sign first and one point make a PDF real: no exponents
     var points: u32 = 0;
     var digits: u32 = 0;
-    for (word, 0..) |b, i| {
-        if (b == '.') {
+    for (word, 0..) |byte, i| {
+        if (byte == '.') {
             points += 1;
-        } else if (std.ascii.isDigit(b)) {
+        } else if (std.ascii.isDigit(byte)) {
             digits += 1;
-        } else if (!(i == 0 and (b == '+' or b == '-'))) return null;
+        } else if (!(i == 0 and (byte == '+' or byte == '-'))) return null;
     }
     if (points > 1) return null;
-    const r = std.fmt.parseFloat(f64, word) catch return null;
-    if (!std.math.isFinite(r)) return null;
+    const real = std.fmt.parseFloat(f64, word) catch return null;
+    if (!std.math.isFinite(real)) return null;
     assert(digits > 0); // A sign or a point alone isn't read as a number
-    return .{ .real = r };
+    return .{ .real = real };
 }
 
 /// A word of digits, a sign perhaps first, as an integer (7.3.3); null for anything
@@ -247,49 +247,52 @@ fn integer(word: []const u8) ?i64 {
     const negative = word[0] == '-';
     const digits = if (word[0] == '-' or word[0] == '+') word[1..] else word;
     if (digits.len == 0) return null;
-    var n: i64 = 0;
-    for (digits) |d| {
-        if (!std.ascii.isDigit(d)) return null;
-        const times_ten = @mulWithOverflow(n, 10);
+    var value: i64 = 0;
+    for (digits) |digit| {
+        if (!std.ascii.isDigit(digit)) return null;
+        const times_ten = @mulWithOverflow(value, 10);
         if (times_ten[1] != 0) return null;
-        const sum = @addWithOverflow(times_ten[0], @as(i64, d - '0'));
+        const sum = @addWithOverflow(times_ten[0], @as(i64, digit - '0'));
         if (sum[1] != 0) return null;
-        n = sum[0];
+        value = sum[0];
     }
-    assert(n >= 0);
-    return if (negative) -n else n;
+    assert(value >= 0);
+    return if (negative) -value else value;
 }
 
-pub fn is_space(c: u8) bool {
-    return c == 0 or c == '\t' or c == '\n' or c == 0x0c or c == '\r' or c == ' ';
+pub fn is_space(byte: u8) bool {
+    return byte == 0 or byte == '\t' or byte == '\n' or byte == 0x0c or byte == '\r' or byte == ' ';
 }
 
-pub fn is_eol(c: u8) bool {
-    return c == '\n' or c == '\r';
+pub fn is_eol(byte: u8) bool {
+    return byte == '\n' or byte == '\r';
 }
 
-pub fn is_delimiter(c: u8) bool {
-    return switch (c) {
+pub fn is_delimiter(byte: u8) bool {
+    return switch (byte) {
         '(', ')', '<', '>', '[', ']', '{', '}', '/', '%' => true,
         else => false,
     };
 }
 
-pub fn is_regular(c: u8) bool {
-    return !is_space(c) and !is_delimiter(c);
+pub fn is_regular(byte: u8) bool {
+    return !is_space(byte) and !is_delimiter(byte);
 }
 
 fn all(data: []const u8, out: []Token) !u32 {
-    var l = Lexer.init(data, 0);
-    var n: u32 = 0;
-    while (try l.next()) |t| : (n += 1) out[n] = t;
-    return n;
+    var lexer = Lexer.init(data, 0);
+    var count: u32 = 0;
+    while (try lexer.next()) |token| : (count += 1) out[count] = token;
+    return count;
 }
 
 test "a file's tokens are read where they sit" {
     var out: [16]Token = undefined;
-    const n = try all("<< /Type /Page /Kids [3 0 R] /W -1.5 >> % note\n(a(b)\\)c) <4142>", &out);
-    try std.testing.expectEqual(@as(u32, 14), n);
+    const count = try all(
+        "<< /Type /Page /Kids [3 0 R] /W -1.5 >> % note\n(a(b)\\)c) <4142>",
+        &out,
+    );
+    try std.testing.expectEqual(@as(u32, 14), count);
     try std.testing.expect(out[0] == .dict_open);
     try std.testing.expect(out[11] == .dict_close);
     try std.testing.expectEqualStrings("Type", out[1].name);
@@ -302,8 +305,8 @@ test "a file's tokens are read where they sit" {
 
 test "reals have one point and no exponent; anything else is a keyword" {
     var out: [8]Token = undefined;
-    const n = try all(".5 4. 1e5 1.2.3 +7 -.25", &out);
-    try std.testing.expectEqual(@as(u32, 6), n);
+    const count = try all(".5 4. 1e5 1.2.3 +7 -.25", &out);
+    try std.testing.expectEqual(@as(u32, 6), count);
     try std.testing.expectEqual(@as(f64, 0.5), out[0].real);
     try std.testing.expectEqual(@as(f64, 4.0), out[1].real);
     try std.testing.expectEqualStrings("1e5", out[2].keyword);
@@ -315,8 +318,8 @@ test "reals have one point and no exponent; anything else is a keyword" {
 test "a number is digits and a sign alone: an underscore or a base makes a keyword" {
     // Once, numbers were read by Zig's own parser, which takes `1_000` as 1000
     var out: [6]Token = undefined;
-    const n = try all("1_000 0x10 -42 +7 9223372036854775808 1_0.5", &out);
-    try std.testing.expectEqual(@as(u32, 6), n);
+    const count = try all("1_000 0x10 -42 +7 9223372036854775808 1_0.5", &out);
+    try std.testing.expectEqual(@as(u32, 6), count);
     try std.testing.expectEqualStrings("1_000", out[0].keyword);
     try std.testing.expectEqualStrings("0x10", out[1].keyword);
     try std.testing.expectEqual(@as(i64, -42), out[2].integer);
@@ -328,31 +331,31 @@ test "a number is digits and a sign alone: an underscore or a base makes a keywo
 test "parts read one after another are one, divided between tokens" {
     // A page's content streams, read without being joined: a comment ends with its
     // part, a part may be empty or all space, and a word at a part's end ends there
-    var l = Lexer.init_following("1 2", &.{ "", "3 % note", "  ", "[4", "5]" });
-    try std.testing.expectEqual(@as(u64, "1 23 % note  [45]".len), l.bytes_left());
+    var lexer = Lexer.init_following("1 2", &.{ "", "3 % note", "  ", "[4", "5]" });
+    try std.testing.expectEqual(@as(u64, "1 23 % note  [45]".len), lexer.bytes_left());
     const want = [_]Token{
         .{ .integer = 1 }, .{ .integer = 2 }, .{ .integer = 3 }, .array_open,
         .{ .integer = 4 }, .{ .integer = 5 }, .array_close,
     };
-    for (want) |w| try std.testing.expectEqualDeep(w, (try l.next()).?);
-    try std.testing.expect(try l.next() == null);
-    try std.testing.expectEqual(@as(u64, 0), l.bytes_left());
+    for (want) |wanted| try std.testing.expectEqualDeep(wanted, (try lexer.next()).?);
+    try std.testing.expect(try lexer.next() == null);
+    try std.testing.expectEqual(@as(u64, 0), lexer.bytes_left());
 }
 
 test "unclosed and stray brackets are malformed, never a crash" {
     const broken = [_][]const u8{ "(never closed", "<414", "> x", ")", "{" };
-    for (broken) |b| {
-        var l = Lexer.init(b, 0);
-        try std.testing.expectError(error.Malformed, l.next());
+    for (broken) |text| {
+        var lexer = Lexer.init(text, 0);
+        try std.testing.expectError(error.Malformed, lexer.next());
     }
     var prng = std.Random.DefaultPrng.init(0x706466);
     var bytes: [256]u8 = undefined;
     for (0..2000) |_| {
         prng.random().bytes(&bytes);
-        var l = Lexer.init(&bytes, 0);
+        var lexer = Lexer.init(&bytes, 0);
         for (0..bytes.len) |_| {
-            const t = l.next() catch break;
-            if (t == null) break;
+            const token = lexer.next() catch break;
+            if (token == null) break;
         }
     }
 }

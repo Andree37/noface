@@ -41,12 +41,16 @@ pub fn shape(
     for (boxes) |at| step(rows, at.y0, at.y1, at.x1 - at.x0);
     total(rows);
     const split = page_ink.rows_of(rows[0..grid.height]) orelse return null;
-    const w = grid.width + 1;
-    const counts = try work.alloc(u32, 3 * w);
+    const part_length = grid.width + 1;
+    const counts = try work.alloc(u32, 3 * part_length);
     @memset(counts, 0);
-    const parts = [3][]u32{ counts[0..w], counts[w..][0..w], counts[2 * w ..] };
-    const head_end = if (split.head) |h| h.end else 0;
-    const foot_start = if (split.foot) |f| f.start else grid.height;
+    const parts = [3][]u32{
+        counts[0..part_length],
+        counts[part_length..][0..part_length],
+        counts[2 * part_length ..],
+    };
+    const head_end = if (split.head) |head| head.end else 0;
+    const foot_start = if (split.foot) |foot| foot.start else grid.height;
     for (boxes) |at| {
         // The run's rows in each part: the head's, the middle's and the foot's
         step(parts[0], at.x0, at.x1, overlap(at, 0, head_end));
@@ -75,22 +79,22 @@ fn runs(work: std.mem.Allocator, grid: Grid, chars: []const text.Char) ![]const 
     const boxes = try work.alloc(Cells, chars.len); // A run a letter at most
     var count: u32 = 0;
     var run: ?text.Char = null;
-    for (chars) |c| {
-        if (blank(c)) continue;
-        if (run) |*r| {
+    for (chars) |char| {
+        if (blank(char)) continue;
+        if (run) |*current| {
             // Along the same line, further right: the run goes on
-            if (r.y0 == c.y0 and r.y1 == c.y1 and c.x0 >= r.x0) {
-                r.x1 = @max(r.x1, c.x1);
+            if (current.y0 == char.y0 and current.y1 == char.y1 and char.x0 >= current.x0) {
+                current.x1 = @max(current.x1, char.x1);
                 continue;
             }
-            if (cells_of(grid, r.*)) |at| {
+            if (cells_of(grid, current.*)) |at| {
                 boxes[count] = at;
                 count += 1;
             }
         }
-        run = c;
+        run = char;
     }
-    if (run) |r| if (cells_of(grid, r)) |at| {
+    if (run) |last| if (cells_of(grid, last)) |at| {
         boxes[count] = at;
         count += 1;
     };
@@ -98,10 +102,10 @@ fn runs(work: std.mem.Allocator, grid: Grid, chars: []const text.Char) ![]const 
     return boxes[0..count];
 }
 
-/// Whether letter `c` is a space, which has no ink.
-fn blank(c: text.Char) bool {
-    if (c.code_point < 0x80) return std.ascii.isWhitespace(@intCast(c.code_point));
-    return c.code_point == 0xa0; // A space that doesn't break
+/// Whether letter `char` is a space, which has no ink.
+fn blank(char: text.Char) bool {
+    if (char.code_point < 0x80) return std.ascii.isWhitespace(@intCast(char.code_point));
+    return char.code_point == 0xa0; // A space that doesn't break
 }
 
 /// Adds `by` to `counts` from `from` to before `to`, as a step up at `from` and down at
@@ -118,9 +122,9 @@ fn step(counts: []u32, from: u32, to: u32, by: u32) void {
 fn total(counts: []u32) void {
     assert(counts.len > 0);
     var sum: u32 = 0;
-    for (counts) |*c| {
-        sum +%= c.*;
-        c.* = sum;
+    for (counts) |*count| {
+        sum +%= count.*;
+        count.* = sum;
     }
     assert(sum == 0); // Every step up stepped down again
 }
@@ -129,9 +133,9 @@ fn total(counts: []u32) void {
 fn overlap(at: Cells, from: u32, end: u32) u32 {
     assert(at.y0 < at.y1);
     assert(from <= end);
-    const lo = @max(at.y0, from);
-    const hi = @min(at.y1, end);
-    return if (lo < hi) hi - lo else 0;
+    const low = @max(at.y0, from);
+    const high = @min(at.y1, end);
+    return if (low < high) high - low else 0;
 }
 
 /// A grid's cells along a side `points` long: a cell a point, at least one, at most
@@ -139,22 +143,22 @@ fn overlap(at: Cells, from: u32, end: u32) u32 {
 fn cells(points: f32) u32 {
     assert(points > 0);
     const most: f32 = @floatFromInt(cells_max);
-    const n: u32 = @intFromFloat(@min(@ceil(points), most));
-    return @max(n, 1);
+    const count: u32 = @intFromFloat(@min(@ceil(points), most));
+    return @max(count, 1);
 }
 
-/// The cells letter (or run) `c` takes on `grid`: null for one off the page.
-fn cells_of(grid: Grid, c: text.Char) ?Cells {
+/// The cells letter (or run) `char` takes on `grid`: null for one off the page.
+fn cells_of(grid: Grid, char: text.Char) ?Cells {
     assert(grid.width > 0);
     assert(grid.height > 0);
-    const a = shown(grid.page, grid.size, c.x0, c.y0);
-    const b = shown(grid.page, grid.size, c.x1, c.y1);
-    const w: f32 = @floatFromInt(grid.width);
-    const h: f32 = @floatFromInt(grid.height);
-    const x0 = std.math.clamp(@floor(@min(a[0], b[0]) * w), 0, w);
-    const x1 = std.math.clamp(@ceil(@max(a[0], b[0]) * w), 0, w);
-    const y0 = std.math.clamp(@floor(@min(a[1], b[1]) * h), 0, h);
-    const y1 = std.math.clamp(@ceil(@max(a[1], b[1]) * h), 0, h);
+    const first = shown(grid.page, grid.size, char.x0, char.y0);
+    const second = shown(grid.page, grid.size, char.x1, char.y1);
+    const width: f32 = @floatFromInt(grid.width);
+    const height: f32 = @floatFromInt(grid.height);
+    const x0 = std.math.clamp(@floor(@min(first[0], second[0]) * width), 0, width);
+    const x1 = std.math.clamp(@ceil(@max(first[0], second[0]) * width), 0, width);
+    const y0 = std.math.clamp(@floor(@min(first[1], second[1]) * height), 0, height);
+    const y1 = std.math.clamp(@ceil(@max(first[1], second[1]) * height), 0, height);
     // Off the page, or a NaN: not on it
     if (!(x0 < x1 and y0 < y1)) return null;
     return .{
@@ -191,30 +195,37 @@ test "a page's text lays out its ink: a running head apart, the column past a nu
     };
     var chars: std.ArrayList(text.Char) = .empty;
     defer chars.deinit(std.testing.allocator);
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     // A head at the top, 8 points high, then 40 lines from x 100 to 400, 10 high, 14
     // apart, and a number hanging at x 70 beside one of them
-    try chars.append(a, letter(100, 572, 300, 10));
+    try chars.append(allocator, letter(100, 572, 300, 10));
     var line: u32 = 0;
     while (line < 40) : (line += 1) {
         const base = 540 - @as(f32, @floatFromInt(line)) * 14;
-        try chars.append(a, letter(100, base, 300, 10));
+        try chars.append(allocator, letter(100, base, 300, 10));
     }
-    try chars.append(a, letter(70, 540, 20, 10));
-    try chars.append(a, .{ .code_point = ' ', .x0 = 0, .y0 = 0, .x1 = 500, .y1 = 600, .size = 1 });
-    var arena = std.heap.ArenaAllocator.init(a);
+    try chars.append(allocator, letter(70, 540, 20, 10));
+    try chars.append(allocator, .{
+        .code_point = ' ',
+        .x0 = 0,
+        .y0 = 0,
+        .x1 = 500,
+        .y1 = 600,
+        .size = 1,
+    });
+    var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const s = (try shape(arena.allocator(), page, chars.items)).?;
-    try std.testing.expect(s.head != null);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.14), s.middle.x0, 0.005);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.2), s.column[0], 0.005);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.8), s.column[1], 0.005);
+    const ink = (try shape(arena.allocator(), page, chars.items)).?;
+    try std.testing.expect(ink.head != null);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.14), ink.middle.x0, 0.005);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), ink.column[0], 0.005);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.8), ink.column[1], 0.005);
     // The page turned a quarter: its text's top is at the shown page's right
     var turned = page;
     turned.rotate = .quarter;
-    const t = (try shape(arena.allocator(), turned, chars.items)).?;
-    try std.testing.expect(t.middle.x1 > 0.9);
-    try std.testing.expect(t.head == null);
+    const turned_ink = (try shape(arena.allocator(), turned, chars.items)).?;
+    try std.testing.expect(turned_ink.middle.x1 > 0.9);
+    try std.testing.expect(turned_ink.head == null);
 }
 
 /// A letter `wide` across from `x`, its baseline at `y`, `size` high, boxed as

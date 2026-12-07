@@ -41,17 +41,17 @@ pub const Filter = enum {
         };
         // Each filter by its name, all but JPX and JBIG2 by a short one too
         comptime assert(names.len == 2 * @typeInfo(Filter).@"enum".field_names.len - 2);
-        for (names) |n| {
-            assert(n[0].len > 0);
-            if (std.mem.eql(u8, n[0], name)) return n[1];
+        for (names) |entry| {
+            assert(entry[0].len > 0);
+            if (std.mem.eql(u8, entry[0], name)) return entry[1];
         }
         return null;
     }
 
     /// The picture codec it is, whose bytes go to a picture decoder as they are; null
     /// for a filter undone here.
-    pub fn codec(f: Filter) ?Codec {
-        return switch (f) {
+    pub fn codec(filter: Filter) ?Codec {
+        return switch (filter) {
             .dct => .dct,
             .jpx => .jpx,
             .ccitt => .ccitt,
@@ -74,23 +74,25 @@ pub const Params = struct {
     early_change: u32 = 1, // LZW only
 
     /// The parameters a `/DecodeParms` dictionary gives, defaults where it gives none.
-    pub fn of(o: ?object.Object) Params {
-        var p: Params = .{};
-        const d = (o orelse return p);
-        if (d != .dict) return p;
+    pub fn of(given: ?object.Object) Params {
+        var params: Params = .{};
+        const decode_parms = (given orelse return params);
+        if (decode_parms != .dict) return params;
         const fields = .{
             .{ "Predictor", "predictor" },      .{ "Colors", "colors" },
             .{ "BitsPerComponent", "bits" },    .{ "Columns", "columns" },
             .{ "EarlyChange", "early_change" },
         };
-        inline for (fields) |f| {
-            if (d.dict.get(f[0])) |v| {
-                if (v.int_in(u32, .{ .min = 0, .max = param_max })) |n| @field(p, f[1]) = n;
+        inline for (fields) |field| {
+            if (decode_parms.dict.get(field[0])) |value| {
+                if (value.int_in(u32, .{ .min = 0, .max = param_max })) |number| {
+                    @field(params, field[1]) = number;
+                }
             }
         }
-        assert(p.predictor <= param_max);
-        assert(p.columns <= param_max);
-        return p;
+        assert(params.predictor <= param_max);
+        assert(params.columns <= param_max);
+        return params;
     }
 };
 
@@ -148,14 +150,14 @@ fn inflate(
     assert(size_max > 0);
     assert(data.len <= std.math.maxInt(u32));
     var in: std.Io.Reader = .fixed(data);
-    var d: flate.Decompress = .init(&in, .zlib, window);
+    var decompress: flate.Decompress = .init(&in, .zlib, window);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     // Each turn takes what inflating made, a byte at least, to one past the most
     const turns_max = @as(u64, size_max) + 2;
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
-        const made = d.reader.peekGreedy(1) catch |err| switch (err) {
+        const made = decompress.reader.peekGreedy(1) catch |err| switch (err) {
             error.EndOfStream => break,
             error.ReadFailed => break, // Damaged past here: what came out stands
         };
@@ -164,7 +166,7 @@ fn inflate(
         if (made.len > size_max - out.items.len) return error.TooLarge;
         try grown(alloc, &out, @intCast(made.len), size_max);
         out.appendSliceAssumeCapacity(made);
-        d.reader.toss(made.len);
+        decompress.reader.toss(made.len);
     } else unreachable; // Past the most, it returned
     assert(out.items.len <= size_max);
     return kept(alloc, &out);
@@ -188,40 +190,44 @@ fn grown(alloc: std.mem.Allocator, out: *std.ArrayList(u8), more: u32, size_max:
 /// back, which a page's region takes back from its last block, so a stream unpacked
 /// in it costs its bytes, not the room its growth reached.
 fn kept(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) Error![]u8 {
-    const len = out.items.len;
+    const length = out.items.len;
     const bytes = try out.toOwnedSlice(alloc);
-    assert(bytes.len == len);
+    assert(bytes.len == length);
     assert(out.capacity == 0);
     return bytes;
 }
 
 /// Rows undone through their predictor: PNG's, each row's own, or TIFF's for 8-bit
 /// samples. None (1) leaves the data as it is.
-fn predicted(data: []u8, p: Params) Error![]u8 {
-    if (p.predictor == 1) return data;
-    if (p.colors == 0 or p.colors > colors_max or p.columns == 0) return error.Malformed;
-    if (p.bits != 1 and p.bits != 2 and p.bits != 4 and p.bits != 8 and p.bits != 16) {
+fn predicted(data: []u8, params: Params) Error![]u8 {
+    if (params.predictor == 1) return data;
+    if (params.colors == 0 or params.colors > colors_max or params.columns == 0) {
         return error.Malformed;
     }
-    const row_bits: u64 = @as(u64, p.colors) * p.bits * p.columns;
+    if (params.bits != 1 and params.bits != 2 and params.bits != 4 and params.bits != 8 and
+        params.bits != 16)
+    {
+        return error.Malformed;
+    }
+    const row_bits: u64 = @as(u64, params.colors) * params.bits * params.columns;
     if (row_bits > row_bytes_max * 8) return error.Unsupported;
     const row: u32 = @intCast((row_bits + 7) / 8);
-    const pixel: u32 = @max(1, (p.colors * p.bits + 7) / 8);
+    const pixel: u32 = @max(1, (params.colors * params.bits + 7) / 8);
     assert(row > 0);
-    assert(pixel <= row or p.columns == 0);
-    if (p.predictor == 2) return tiff(data, row, p);
-    if (p.predictor >= 10 and p.predictor <= 15) return png(data, row, pixel);
+    assert(pixel <= row or params.columns == 0);
+    if (params.predictor == 2) return tiff(data, row, params);
+    if (params.predictor >= 10 and params.predictor <= 15) return png(data, row, pixel);
     return error.Unsupported;
 }
 
 /// TIFF predictor 2 for 8-bit samples: each byte added to the one a pixel to its left.
-fn tiff(data: []u8, row: u32, p: Params) Error![]u8 {
+fn tiff(data: []u8, row: u32, params: Params) Error![]u8 {
     assert(row > 0);
-    if (p.bits != 8) return error.Unsupported; // Other depths are rare in PDFs
+    if (params.bits != 8) return error.Unsupported; // Other depths are rare in PDFs
     const rows = data.len / row;
-    for (0..rows) |r| {
-        const line = data[r * row ..][0..row];
-        for (p.colors..row) |i| line[i] +%= line[i - p.colors];
+    for (0..rows) |row_index| {
+        const line = data[row_index * row ..][0..row];
+        for (params.colors..row) |i| line[i] +%= line[i - params.colors];
     }
     assert(rows * row <= data.len);
     return data;
@@ -229,15 +235,19 @@ fn tiff(data: []u8, row: u32, p: Params) Error![]u8 {
 
 /// PNG predictors: each row starts with its filter byte, the row above starting zero.
 /// Undone where the rows are, each row's bytes written before where its own are read
-/// from (`r * row + i` before `r * (row + 1) + 1 + i`), so no copy is made of them.
+/// from (`row_index * row + i` before `row_index * (row + 1) + 1 + i`), so no copy is
+/// made of them.
 fn png(data: []u8, row: u32, pixel: u32) Error![]u8 {
     assert(row > 0);
     assert(pixel > 0);
     const rows = data.len / (row + 1);
-    for (0..rows) |r| {
-        const in = data[r * (row + 1) ..][0 .. row + 1];
-        const line = data[r * row ..][0..row];
-        const above: ?[]const u8 = if (r == 0) null else data[(r - 1) * row ..][0..row];
+    for (0..rows) |row_index| {
+        const in = data[row_index * (row + 1) ..][0 .. row + 1];
+        const line = data[row_index * row ..][0..row];
+        const above: ?[]const u8 = if (row_index == 0)
+            null
+        else
+            data[(row_index - 1) * row ..][0..row];
         try unfilter(in[0], in[1..], line, above, pixel);
     }
     assert(rows * row <= data.len);
@@ -247,16 +257,16 @@ fn png(data: []u8, row: u32, pixel: u32) Error![]u8 {
 fn unfilter(kind: u8, in: []const u8, line: []u8, above: ?[]const u8, pixel: u32) Error!void {
     assert(in.len == line.len);
     assert(pixel > 0);
-    for (line, in, 0..) |*b, x, i| {
+    for (line, in, 0..) |*out, filtered, i| {
         const left: u8 = if (i >= pixel) line[i - pixel] else 0;
-        const up: u8 = if (above) |a| a[i] else 0;
+        const up: u8 = if (above) |above_row| above_row[i] else 0;
         const up_left: u8 = if (above != null and i >= pixel) above.?[i - pixel] else 0;
-        b.* = switch (kind) {
-            0 => x,
-            1 => x +% left,
-            2 => x +% up,
-            3 => x +% @as(u8, @intCast((@as(u16, left) + up) / 2)),
-            4 => x +% paeth(left, up, up_left),
+        out.* = switch (kind) {
+            0 => filtered,
+            1 => filtered +% left,
+            2 => filtered +% up,
+            3 => filtered +% @as(u8, @intCast((@as(u16, left) + up) / 2)),
+            4 => filtered +% paeth(left, up, up_left),
             else => return error.Malformed,
         };
     }
@@ -281,9 +291,9 @@ fn ascii_hex(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]
     const digits = data[0 .. std.mem.indexOfScalar(u8, data, '>') orelse data.len];
     if (hex.decoded_max(digits) > size_max) return error.TooLarge;
     const out = try alloc.alloc(u8, hex.decoded_max(digits));
-    const n = hex.decode(out, digits) orelse return error.Malformed;
-    assert(n <= out.len);
-    return out[0..n];
+    const length = hex.decode(out, digits) orelse return error.Malformed;
+    assert(length <= out.len);
+    return out[0..length];
 }
 
 /// Base-85 groups of five characters into four bytes, `z` four zeros, up to `~>`: as
@@ -293,41 +303,46 @@ fn ascii85(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     var group: [5]u8 = undefined;
-    var n: u32 = 0;
-    for (data) |c| {
+    var filled: u32 = 0;
+    for (data) |char| {
         if (out.items.len > size_max) return error.TooLarge;
-        if (c == '~') break;
-        if (lexer.is_space(c)) continue;
-        if (c == 'z' and n == 0) {
+        if (char == '~') break;
+        if (lexer.is_space(char)) continue;
+        if (char == 'z' and filled == 0) {
             try out.appendNTimes(alloc, 0, 4);
             continue;
         }
-        if (c < '!' or c > 'u') return error.Malformed;
-        assert(n < 5);
-        group[n] = c - '!';
-        n += 1;
-        if (n == 5) {
+        if (char < '!' or char > 'u') return error.Malformed;
+        assert(filled < 5);
+        group[filled] = char - '!';
+        filled += 1;
+        if (filled == 5) {
             try out.appendSlice(alloc, &word85(group, 5));
-            n = 0;
+            filled = 0;
         }
     }
-    if (n == 1) return error.Malformed; // One character can't make a byte
-    assert(n < 5); // A full group was written as it filled
-    if (n > 1) {
-        @memset(group[n..], 84); // Padded with the highest digit, as the spec says
-        try out.appendSlice(alloc, word85(group, n)[0 .. n - 1]);
+    if (filled == 1) return error.Malformed; // One character can't make a byte
+    assert(filled < 5); // A full group was written as it filled
+    if (filled > 1) {
+        @memset(group[filled..], 84); // Padded with the highest digit, as the spec says
+        try out.appendSlice(alloc, word85(group, filled)[0 .. filled - 1]);
     }
     if (out.items.len > size_max) return error.TooLarge;
     return kept(alloc, &out);
 }
 
-fn word85(group: [5]u8, n: u32) [4]u8 {
-    assert(n >= 2);
-    assert(n <= 5);
-    var v: u64 = 0;
-    for (group) |d| v = v * 85 + d;
-    const w: u32 = @truncate(v); // An overflowed last group wraps, as other readers do
-    return .{ @truncate(w >> 24), @truncate(w >> 16), @truncate(w >> 8), @truncate(w) };
+fn word85(group: [5]u8, filled: u32) [4]u8 {
+    assert(filled >= 2);
+    assert(filled <= 5);
+    var value: u64 = 0;
+    for (group) |digit| value = value * 85 + digit;
+    const word: u32 = @truncate(value); // An overflowed last group wraps, as other readers do
+    return .{
+        @truncate(word >> 24),
+        @truncate(word >> 16),
+        @truncate(word >> 8),
+        @truncate(word),
+    };
 }
 
 /// Run length's length byte (7.4.5): below `run_end`, a run of that many bytes and one
@@ -385,9 +400,9 @@ comptime {
 }
 
 /// LZW's codes, as wide as the table needs: `lzw_clear` clears it, `lzw_end` ends.
-fn lzw(alloc: std.mem.Allocator, data: []const u8, p: Params, size_max: u32) Error![]u8 {
+fn lzw(alloc: std.mem.Allocator, data: []const u8, params: Params, size_max: u32) Error![]u8 {
     assert(size_max > 0);
-    const early: u32 = if (p.early_change == 0) 0 else 1;
+    const early: u32 = if (params.early_change == 0) 0 else 1;
     var table: Lzw = .{};
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
@@ -417,16 +432,16 @@ const Lzw = struct {
     first: [lzw_codes_max]u8 = undefined,
     count: u16 = lzw_first,
 
-    fn clear(t: *Lzw) void {
-        assert(t.count >= lzw_first);
-        assert(t.count <= lzw_codes_max);
-        t.count = lzw_first;
+    fn clear(table: *Lzw) void {
+        assert(table.count >= lzw_first);
+        assert(table.count <= lzw_codes_max);
+        table.count = lzw_first;
     }
 
     /// The width the next code is read at: the fewest bits that hold the next string
     /// the table adds, or (`early`, as most writers do) the one after it.
-    fn width(t: *const Lzw, early: u32) u4 {
-        const next = t.count + early;
+    fn width(table: *const Lzw, early: u32) u4 {
+        const next = table.count + early;
         for (lzw_width_min..lzw_width_max) |bits| {
             if (next < @as(u32, 1) << @intCast(bits)) return @intCast(bits);
         }
@@ -435,57 +450,59 @@ const Lzw = struct {
 
     /// Writes `code`'s string onto `out` and adds the string it makes with the one before.
     fn emit(
-        t: *Lzw,
+        table: *Lzw,
         alloc: std.mem.Allocator,
         out: *std.ArrayList(u8),
         code: u16,
         previous: ?u16,
     ) Error!void {
-        assert(t.count <= lzw_codes_max);
-        if (code > t.count or (code == t.count and previous == null)) return error.Malformed;
+        assert(table.count <= lzw_codes_max);
+        if (code > table.count or (code == table.count and previous == null)) {
+            return error.Malformed;
+        }
         const start = out.items.len;
-        const known = code < t.count;
+        const known = code < table.count;
         if (!known) assert(previous != null); // KwKwK follows a code, as checked above
         // The code's own string, or (KwKwK) the previous one's and its first byte
-        try t.write(alloc, out, if (known) code else previous.?);
+        try table.write(alloc, out, if (known) code else previous.?);
         if (!known) try out.append(alloc, out.items[start]);
-        const prev = previous orelse return; // The first code after a clear adds none
-        if (t.count == lzw_codes_max) return; // Full: codes stay widest until a clear
-        t.prefix[t.count] = prev;
-        t.last[t.count] = out.items[start];
-        t.first[t.count] = t.first_of(prev);
-        t.count += 1;
+        const before = previous orelse return; // The first code after a clear adds none
+        if (table.count == lzw_codes_max) return; // Full: codes stay widest until a clear
+        table.prefix[table.count] = before;
+        table.last[table.count] = out.items[start];
+        table.first[table.count] = table.first_of(before);
+        table.count += 1;
     }
 
-    fn first_of(t: *const Lzw, code: u16) u8 {
-        return if (code < lzw_literals) @intCast(code) else t.first[code];
+    fn first_of(table: *const Lzw, code: u16) u8 {
+        return if (code < lzw_literals) @intCast(code) else table.first[code];
     }
 
     /// `code`'s string, written from its end back through its prefixes.
     fn write(
-        t: *const Lzw,
+        table: *const Lzw,
         alloc: std.mem.Allocator,
         out: *std.ArrayList(u8),
         code: u16,
     ) Error!void {
         var stack: [lzw_codes_max]u8 = undefined;
-        var n: u32 = 0;
-        var c = code;
-        while (c >= lzw_literals) : (n += 1) {
-            if (c == lzw_clear or c == lzw_end or n == stack.len) return error.Malformed;
-            stack[n] = t.last[c];
-            c = t.prefix[c];
+        var length: u32 = 0;
+        var link = code;
+        while (link >= lzw_literals) : (length += 1) {
+            if (link == lzw_clear or link == lzw_end or length == stack.len) return error.Malformed;
+            stack[length] = table.last[link];
+            link = table.prefix[link];
         }
-        stack[n] = @intCast(c);
-        n += 1;
-        assert(n >= 1); // The byte the chain ends at
-        try out.ensureUnusedCapacity(alloc, n);
-        var i = n;
+        stack[length] = @intCast(link);
+        length += 1;
+        assert(length >= 1); // The byte the chain ends at
+        try out.ensureUnusedCapacity(alloc, length);
+        var i = length;
         while (i > 0) {
             i -= 1;
             out.appendAssumeCapacity(stack[i]);
         }
-        assert(n <= stack.len);
+        assert(length <= stack.len);
     }
 };
 
@@ -494,19 +511,19 @@ const Bits = struct {
     data: []const u8,
     at: u64 = 0, // In bits
 
-    fn take(b: *Bits, n: u4) ?u16 {
-        assert(n >= lzw_width_min);
-        assert(n <= lzw_width_max);
-        if (b.at + n > @as(u64, b.data.len) * bits_per_byte) return null;
-        var v: u16 = 0;
-        for (0..n) |_| {
-            const byte = b.data[@intCast(b.at / bits_per_byte)];
-            const bit_shift = bits_per_byte - 1 - b.at % bits_per_byte; // High bit first
+    fn take(bits: *Bits, width: u4) ?u16 {
+        assert(width >= lzw_width_min);
+        assert(width <= lzw_width_max);
+        if (bits.at + width > @as(u64, bits.data.len) * bits_per_byte) return null;
+        var code: u16 = 0;
+        for (0..width) |_| {
+            const byte = bits.data[@intCast(bits.at / bits_per_byte)];
+            const bit_shift = bits_per_byte - 1 - bits.at % bits_per_byte; // High bit first
             const bit: u1 = @truncate(byte >> @intCast(bit_shift));
-            v = (v << 1) | bit;
-            b.at += 1;
+            code = (code << 1) | bit;
+            bits.at += 1;
         }
-        return v;
+        return code;
     }
 };
 
@@ -518,10 +535,10 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     const rows = [_]u8{ 0, 1, 2, 3, 2, 1, 1, 1 };
     var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1024);
     var window: [flate.max_window_len]u8 = undefined;
-    var c: flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
-    try c.writer.writeAll(&rows);
-    try c.writer.flush();
-    try c.finish();
+    var compress: flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
+    try compress.writer.writeAll(&rows);
+    try compress.writer.flush();
+    try compress.finish();
     const up: Params = .{ .predictor = 12, .columns = 3 };
     const inflating = try alloc.create(Window);
     const out = try decode(alloc, compressed.written(), .flate, up, 1024, inflating);
@@ -540,10 +557,10 @@ test "a Flate stream near its memory's size is unpacked whole, its memory its le
     @memset(zeros, 0);
     var compressed: std.Io.Writer.Allocating = try .initCapacity(arena.allocator(), 1 << 16);
     var window: Window = undefined;
-    var c: flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
-    try c.writer.writeAll(zeros);
-    try c.writer.flush();
-    try c.finish();
+    var compress: flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
+    try compress.writer.writeAll(zeros);
+    try compress.writer.flush();
+    try compress.finish();
     const buffer = try arena.allocator().alloc(u8, 7 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
     const size_max = 32 << 20; // A page's content's most, past the memory given
@@ -560,23 +577,24 @@ test "Flate's stored blocks are read to the end, however many there are" {
     const alloc = arena.allocator();
     const blocks = 200;
     const block_len = 100;
-    var z: std.ArrayList(u8) = .empty;
-    try z.appendSlice(alloc, &.{ 0x78, 0x01 }); // zlib's header: deflate, no dictionary
+    var zlib: std.ArrayList(u8) = .empty;
+    try zlib.appendSlice(alloc, &.{ 0x78, 0x01 }); // zlib's header: deflate, no dictionary
     for (0..blocks) |i| {
         const final: u8 = if (i == blocks - 1) 1 else 0;
         // A stored block's header: its length, then the length's complement
-        try z.appendSlice(alloc, &.{ final, block_len, 0, 0xff - block_len, 0xff });
-        try z.appendNTimes(alloc, 'x', block_len);
+        try zlib.appendSlice(alloc, &.{ final, block_len, 0, 0xff - block_len, 0xff });
+        try zlib.appendNTimes(alloc, 'x', block_len);
     }
     const xs = try alloc.alloc(u8, blocks * block_len);
     @memset(xs, 'x');
     var adler: [4]u8 = undefined;
     std.mem.writeInt(u32, &adler, std.hash.Adler32.hash(xs), .big);
-    try z.appendSlice(alloc, &adler);
-    const w = try alloc.create(Window);
-    const out = try decode(alloc, z.items, .flate, .{}, 1 << 20, w);
+    try zlib.appendSlice(alloc, &adler);
+    const window = try alloc.create(Window);
+    const out = try decode(alloc, zlib.items, .flate, .{}, 1 << 20, window);
     try std.testing.expectEqualSlices(u8, xs, out);
-    try std.testing.expectError(error.TooLarge, decode(alloc, z.items, .flate, .{}, 19999, w));
+    const small = decode(alloc, zlib.items, .flate, .{}, 19999, window);
+    try std.testing.expectError(error.TooLarge, small);
 }
 
 test "a run of ASCII85's z past the most is refused as it grows" {
@@ -613,8 +631,8 @@ test "LZW reads its codes back, the spec's own example" {
     defer arena.deinit();
     // ISO 32000-1, 7.4.4.2: 45 45 45 45 45 65 45 45 45 66
     const encoded = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
-    const w = try arena.allocator().create(Window);
-    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, w);
+    const window = try arena.allocator().create(Window);
+    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, window);
     try std.testing.expectEqualSlices(u8, &.{ 45, 45, 45, 45, 45, 65, 45, 45, 45, 66 }, out);
 }
 
@@ -624,12 +642,13 @@ test "random data through every filter is refused or bounded, never a crash" {
     var prng = std.Random.DefaultPrng.init(0x666c74);
     var bytes: [200]u8 = undefined;
     const filters = [_]Filter{ .flate, .lzw, .ascii_hex, .ascii85, .run_length };
-    const w = try arena.allocator().create(Window);
+    const window = try arena.allocator().create(Window);
     for (0..500) |_| {
         prng.random().bytes(&bytes);
-        for (filters) |f| {
-            const p: Params = .{ .predictor = 12, .columns = 4 };
-            const out = decode(arena.allocator(), &bytes, f, p, 4096, w) catch continue;
+        for (filters) |filter| {
+            const params: Params = .{ .predictor = 12, .columns = 4 };
+            const out = decode(arena.allocator(), &bytes, filter, params, 4096, window) catch
+                continue;
             try std.testing.expect(out.len <= 4096);
         }
     }

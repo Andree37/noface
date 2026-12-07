@@ -103,14 +103,14 @@ fn read_pages(
     const paragraphs = try alloc.alloc(book.Paragraph, doc.pages.len);
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
     var walked: u64 = 0;
-    for (paragraphs, ink, 0..) |*p, *shape, i| {
+    for (paragraphs, ink, 0..) |*paragraph, *shape, i| {
         const at = work.mark();
         defer work.rewind(at);
         const read = if (walked < walked_max)
             try read_page_kept(alloc, &doc, &work, @intCast(i), &walked)
         else
             unread;
-        p.* = .{ .text = read.text };
+        paragraph.* = .{ .text = read.text };
         shape.* = read.ink;
     }
     assert(paragraphs.len == doc.pages.len);
@@ -125,19 +125,19 @@ const Read = struct { text: []const u8, ink: ?page_ink.Shape };
 /// as far as it goes, its text none.
 const unread: Read = .{ .text = "", .ink = null };
 
-/// Page `i` read as `read_page` reads it, kept in `alloc`. The page's memory, `work`,
-/// refusing it fails that page alone, as it's the page's own: it's kept empty, and the
-/// rest of the book is read. The book's memory running out goes up.
+/// Page `page_index` read as `read_page` reads it, kept in `alloc`. The page's memory,
+/// `work`, refusing it fails that page alone, as it's the page's own: it's kept empty, and
+/// the rest of the book is read. The book's memory running out goes up.
 fn read_page_kept(
     alloc: std.mem.Allocator,
     doc: *Document,
     work: *memory.Budget,
-    i: u32,
+    page_index: u32,
     walked: *u64,
 ) error{OutOfMemory}!Read {
-    assert(i < doc.pages.len);
+    assert(page_index < doc.pages.len);
     const refused = work.refused;
-    const read = read_page(doc, work, i, walked) catch |err| switch (err) {
+    const read = read_page(doc, work, page_index, walked) catch |err| switch (err) {
         error.OutOfMemory => {
             if (work.refused > refused) return unread; // The page's: too large
             return err; // The book's
@@ -147,16 +147,16 @@ fn read_page_kept(
     return .{ .text = try alloc.dupe(u8, read.text), .ink = read.ink };
 }
 
-/// Page `i` read, its text and ink found in `work`, the text left there; the bytes of
-/// content walked for it added to `walked`, whether it's read or not.
+/// Page `page_index` read, its text and ink found in `work`, the text left there; the
+/// bytes of content walked for it added to `walked`, whether it's read or not.
 fn read_page(
     doc: *Document,
     work: *memory.Budget,
-    i: u32,
+    page_index: u32,
     walked: *u64,
 ) error{OutOfMemory}!Read {
-    assert(i < doc.pages.len);
-    const page = doc.pages[i];
+    assert(page_index < doc.pages.len);
+    const page = doc.pages[page_index];
     var collector: text.Collector = .{ .alloc = work.allocator() };
     defer walked.* += collector.bytes_walked;
     text.collect(doc, work.allocator(), page, &collector) catch |err| {
@@ -175,15 +175,15 @@ test "a PDF is a book of a paragraph a page, each page's text" {
     defer region.release();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const b = try parse(arena.allocator(), &region, @embedFile("testdata/plain.pdf"));
-    try std.testing.expect(b.fixed_layout);
-    try std.testing.expectEqual(@as(usize, 1), b.paragraphs.len);
-    try std.testing.expect(b.paragraphs[0].page_start);
-    try std.testing.expectEqual(@as(?u32, 1), b.paragraphs[0].position);
-    try std.testing.expect(std.mem.indexOf(u8, b.paragraphs[0].text, "noface") != null);
+    const parsed = try parse(arena.allocator(), &region, @embedFile("testdata/plain.pdf"));
+    try std.testing.expect(parsed.fixed_layout);
+    try std.testing.expectEqual(@as(usize, 1), parsed.paragraphs.len);
+    try std.testing.expect(parsed.paragraphs[0].page_start);
+    try std.testing.expectEqual(@as(?u32, 1), parsed.paragraphs[0].position);
+    try std.testing.expect(std.mem.indexOf(u8, parsed.paragraphs[0].text, "noface") != null);
     // Its text's ink found, for the reader's crop
-    try std.testing.expectEqual(@as(usize, 1), b.page_ink.len);
-    try std.testing.expect(b.page_ink[0] != null);
+    try std.testing.expectEqual(@as(usize, 1), parsed.page_ink.len);
+    try std.testing.expect(parsed.page_ink[0] != null);
     try std.testing.expect(region.empty());
 }
 
@@ -215,10 +215,10 @@ test "a page too large for the page's memory is read as empty, the book opened" 
         try test_stream(alloc, "", "BT /F1 12 Tf (small) Tj ET"),
         "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >>",
     });
-    const b = try parse(alloc, &region, pdf);
-    try std.testing.expectEqual(2, b.paragraphs.len);
-    try std.testing.expectEqualStrings("", b.paragraphs[0].text);
-    try std.testing.expectEqualStrings("small", b.paragraphs[1].text);
+    const parsed = try parse(alloc, &region, pdf);
+    try std.testing.expectEqual(2, parsed.paragraphs.len);
+    try std.testing.expectEqualStrings("", parsed.paragraphs[0].text);
+    try std.testing.expectEqualStrings("small", parsed.paragraphs[1].text);
 }
 
 test "a page of content most of the page's memory has its text read as the book opens" {
@@ -235,10 +235,11 @@ test "a page of content most of the page's memory has its text read as the book 
     try content.appendSlice(alloc, "BT /F1 12 Tf (end) Tj ET");
     var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var c: std.compress.flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
-    try c.writer.writeAll(content.items);
-    try c.writer.flush();
-    try c.finish();
+    var compress: std.compress.flate.Compress =
+        try .init(&compressed.writer, &window, .zlib, .default);
+    try compress.writer.writeAll(content.items);
+    try compress.writer.flush();
+    try compress.finish();
     const pdf = try document.test_pdf(alloc, &.{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -246,8 +247,8 @@ test "a page of content most of the page's memory has its text read as the book 
             "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >>",
         try test_stream(alloc, "/Filter /FlateDecode", compressed.written()),
     });
-    const b = try parse(alloc, &region, pdf);
-    try std.testing.expectEqualStrings("end", b.paragraphs[0].text);
+    const parsed = try parse(alloc, &region, pdf);
+    try std.testing.expectEqualStrings("end", parsed.paragraphs[0].text);
 }
 
 test "pages sharing one content stream are read to a bound on the open, the rest drawn" {
@@ -283,16 +284,16 @@ test "pages sharing one content stream are read to a bound on the open, the rest
     const page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 3 0 R >>";
     for (0..page_count) |_| try bodies.append(alloc, page);
     const doc = try Document.open(alloc, try document.test_pdf(alloc, bodies.items), "");
-    const b = (try read_pages(alloc, &region, doc, walked_max)).book;
-    try std.testing.expectEqual(page_count, b.paragraphs.len);
+    const parsed = (try read_pages(alloc, &region, doc, walked_max)).book;
+    try std.testing.expectEqual(page_count, parsed.paragraphs.len);
     var read: u32 = 0;
-    for (b.paragraphs) |p| {
-        if (p.text.len > 0) read += 1;
+    for (parsed.paragraphs) |paragraph| {
+        if (paragraph.text.len > 0) read += 1;
     }
     // The pages up to the bound read, each its own text, those past it none
     try std.testing.expectEqual(try std.math.divCeil(u64, walked_max, content.items.len), read);
-    try std.testing.expectEqualStrings("end", b.paragraphs[0].text);
-    try std.testing.expectEqualStrings("", b.paragraphs[page_count - 1].text);
+    try std.testing.expectEqualStrings("end", parsed.paragraphs[0].text);
+    try std.testing.expectEqualStrings("", parsed.paragraphs[page_count - 1].text);
 }
 
 test "forms drawing forms many times over are read to a bound, the book opened" {
@@ -319,6 +320,6 @@ test "forms drawing forms many times over are read to a bound, the book opened" 
             "<< /XObject << /X {d} 0 R >> >>", .{5 + level + 1});
         try bodies.append(alloc, try test_stream(alloc, dict, data));
     }
-    const b = try parse(alloc, &region, try document.test_pdf(alloc, bodies.items));
-    try std.testing.expectEqualStrings("page", b.paragraphs[0].text);
+    const parsed = try parse(alloc, &region, try document.test_pdf(alloc, bodies.items));
+    try std.testing.expectEqualStrings("page", parsed.paragraphs[0].text);
 }

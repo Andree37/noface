@@ -55,23 +55,23 @@ pub const Box = struct {
     x1: f32,
     y1: f32,
 
-    /// `b`, its invariants asserted: what any box made from numbers must pass.
-    pub fn checked(b: Box) Box {
-        assert(b.x0 < b.x1);
-        assert(b.y0 < b.y1);
-        assert(std.math.isFinite(b.x1 - b.x0));
-        assert(std.math.isFinite(b.y1 - b.y0));
-        return b;
+    /// `box`, its invariants asserted: what any box made from numbers must pass.
+    pub fn checked(box: Box) Box {
+        assert(box.x0 < box.x1);
+        assert(box.y0 < box.y1);
+        assert(std.math.isFinite(box.x1 - box.x0));
+        assert(std.math.isFinite(box.y1 - box.y0));
+        return box;
     }
 
-    pub fn width(b: Box) f32 {
-        assert(b.x0 < b.x1);
-        return b.x1 - b.x0;
+    pub fn width(box: Box) f32 {
+        assert(box.x0 < box.x1);
+        return box.x1 - box.x0;
     }
 
-    pub fn height(b: Box) f32 {
-        assert(b.y0 < b.y1);
-        return b.y1 - b.y0;
+    pub fn height(box: Box) f32 {
+        assert(box.y0 < box.y1);
+        return box.y1 - box.y0;
     }
 };
 
@@ -94,32 +94,54 @@ pub const Rotation = enum(u16) {
     }
 
     /// Whether it turns the page onto its side, its width shown as its height.
-    pub fn sideways(r: Rotation) bool {
-        return switch (r) {
+    pub fn sideways(rotation: Rotation) bool {
+        return switch (rotation) {
             .none, .half => false,
             .quarter, .three_quarters => true,
         };
     }
 
-    /// The matrix taking a box `s.width` by `s.height` in the page's units, from its
-    /// lower left corner, y up, to where the page shows it turned, from its top left, y
-    /// down: `s.scale` to a unit, moved by `s.x` and `s.y`. The one place a page's
-    /// points are turned, for its drawing and its text's ink alike.
-    pub fn shown(r: Rotation, s: Shown) Matrix {
-        assert(s.width > 0);
-        assert(s.height > 0);
-        const k = s.scale;
-        return switch (r) {
-            .none => .{ .a = k, .b = 0, .c = 0, .d = -k, .e = s.x, .f = s.y + k * s.height },
-            .quarter => .{ .a = 0, .b = k, .c = k, .d = 0, .e = s.x, .f = s.y },
-            .half => .{ .a = -k, .b = 0, .c = 0, .d = k, .e = s.x + k * s.width, .f = s.y },
+    /// The matrix taking a box `placement.width` by `placement.height` in the page's
+    /// units, from its lower left corner, y up, to where the page shows it turned, from
+    /// its top left, y down: `placement.scale` to a unit, moved by `placement.x` and
+    /// `placement.y`. The one place a page's points are turned, for its drawing and its
+    /// text's ink alike.
+    pub fn shown(rotation: Rotation, placement: Shown) Matrix {
+        assert(placement.width > 0);
+        assert(placement.height > 0);
+        const scale = placement.scale;
+        return switch (rotation) {
+            .none => .{
+                .a = scale,
+                .b = 0,
+                .c = 0,
+                .d = -scale,
+                .e = placement.x,
+                .f = placement.y + scale * placement.height,
+            },
+            .quarter => .{
+                .a = 0,
+                .b = scale,
+                .c = scale,
+                .d = 0,
+                .e = placement.x,
+                .f = placement.y,
+            },
+            .half => .{
+                .a = -scale,
+                .b = 0,
+                .c = 0,
+                .d = scale,
+                .e = placement.x + scale * placement.width,
+                .f = placement.y,
+            },
             .three_quarters => .{
                 .a = 0,
-                .b = -k,
-                .c = -k,
+                .b = -scale,
+                .c = -scale,
                 .d = 0,
-                .e = s.x + k * s.height,
-                .f = s.y + k * s.width,
+                .e = placement.x + scale * placement.height,
+                .f = placement.y + scale * placement.width,
             },
         };
     }
@@ -136,12 +158,12 @@ pub const Page = struct {
     resources: Dict,
 
     /// Its width and height in its own units as it's shown, turned as `rotate` asks.
-    pub fn shown_size(p: Page) [2]f32 {
-        const w = p.crop.width();
-        const h = p.crop.height();
-        assert(w > 0);
-        assert(h > 0);
-        return if (p.rotate.sideways()) .{ h, w } else .{ w, h };
+    pub fn shown_size(page: Page) [2]f32 {
+        const width = page.crop.width();
+        const height = page.crop.height();
+        assert(width > 0);
+        assert(height > 0);
+        return if (page.rotate.sideways()) .{ height, width } else .{ width, height };
     }
 };
 
@@ -173,7 +195,7 @@ pub const Document = struct {
     /// An encrypted document's handler, and its `/Encrypt` dictionary's object, whose
     /// own strings are kept as they are.
     crypt: ?crypt.Handler = null,
-    encrypt_num: ?u32 = null,
+    encrypt_number: ?u32 = null,
 
     /// Opens the PDF in `data`: its table read, an encrypted one opened with `password`
     /// (`NeedsPassword` when that opens neither of its locks), and its pages listed.
@@ -207,16 +229,16 @@ pub const Document = struct {
             .table = table,
             .window = window,
         };
-        if (table.trailer.get("Encrypt")) |e| try doc.unlock(e, password);
+        if (table.trailer.get("Encrypt")) |encrypt| try doc.unlock(encrypt, password);
         assert(doc.nesting == 0);
         return doc;
     }
 
-    /// The handler for the `/Encrypt` entry `e`, read before any string is undone.
-    fn unlock(doc: *Document, e: Object, password: []const u8) OpenError!void {
+    /// The handler for the `/Encrypt` entry `encrypt`, read before any string is undone.
+    fn unlock(doc: *Document, encrypt: Object, password: []const u8) OpenError!void {
         assert(doc.crypt == null);
-        if (e == .ref) doc.encrypt_num = e.ref.num;
-        const dict = try doc.dict_of(e) orelse return error.Malformed;
+        if (encrypt == .ref) doc.encrypt_number = encrypt.ref.num;
+        const dict = try doc.dict_of(encrypt) orelse return error.Malformed;
         const ids = try doc.deref(doc.table.trailer.get("ID") orelse .null);
         var id: []const u8 = "";
         if (ids == .array and ids.array.len > 0) {
@@ -227,12 +249,12 @@ pub const Document = struct {
         assert(doc.crypt != null);
     }
 
-    /// `o` itself, or what it refers to: a reference to nothing is null, and so is one
+    /// `given` itself, or what it refers to: a reference to nothing is null, and so is one
     /// to an object that can't be read (7.3.10), as other readers take it, so a part of
     /// a page that names one is read as naming nothing, the rest of the page read. Only
     /// memory running out, which isn't the object's, goes up.
-    pub fn deref(doc: *Document, o: Object) error{OutOfMemory}!Object {
-        return doc.resolved(o) catch |err| switch (err) {
+    pub fn deref(doc: *Document, given: Object) error{OutOfMemory}!Object {
+        return doc.resolved(given) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.Malformed, error.Unsupported, error.TooLarge => .null,
         };
@@ -244,19 +266,19 @@ pub const Document = struct {
         return doc.deref(.{ .ref = ref });
     }
 
-    /// The dictionary `o` is or refers to; null for anything else.
-    pub fn dict_of(doc: *Document, o: ?Object) error{OutOfMemory}!?Dict {
-        const v = try doc.deref(o orelse return null);
-        return if (v == .dict) v.dict else null;
+    /// The dictionary `given` is or refers to; null for anything else.
+    pub fn dict_of(doc: *Document, given: ?Object) error{OutOfMemory}!?Dict {
+        const found = try doc.deref(given orelse return null);
+        return if (found == .dict) found.dict else null;
     }
 
-    /// `o` itself, or what it refers to, as `deref` but for an object that can't be
+    /// `given` itself, or what it refers to, as `deref` but for an object that can't be
     /// read, which fails with why: for the document's own reading of a stream's filters,
     /// where a filter that can't be read is a stream that can't be undone, not one with
     /// no filter.
-    fn resolved(doc: *Document, o: Object) Error!Object {
+    fn resolved(doc: *Document, given: Object) Error!Object {
         assert(doc.nesting <= nesting_max);
-        var current = o;
+        var current = given;
         for (0..ref_chain_max) |_| {
             if (current != .ref) return current;
             current = try doc.value_kept(current.ref);
@@ -270,10 +292,10 @@ pub const Document = struct {
     /// one than the table gives is to the one in use, as pdf.js reads it: a careless
     /// update writes an object back under the generation before.
     fn locate(doc: *const Document, ref: Ref) ?u32 {
-        const i = doc.table.find(ref.num) orelse return null;
-        if (doc.table.entries[i].gen() > ref.gen) return null;
-        assert(i < doc.table.entries.len);
-        return i;
+        const index = doc.table.find(ref.num) orelse return null;
+        if (doc.table.entries[index].gen() > ref.gen) return null;
+        assert(index < doc.table.entries.len);
+        return index;
     }
 
     /// Object `ref`'s value, read once: `.null` for one the table doesn't have in use
@@ -283,9 +305,9 @@ pub const Document = struct {
     /// the failure was memory's or the nesting's, neither of them the object's.
     fn value_kept(doc: *Document, ref: Ref) Error!Object {
         assert(doc.nesting <= nesting_max);
-        const i = doc.locate(ref) orelse return .null;
-        if (doc.objects.get(i)) |slot| switch (slot) {
-            .read => |v| return v,
+        const index = doc.locate(ref) orelse return .null;
+        if (doc.objects.get(index)) |slot| switch (slot) {
+            .read => |read| return read,
             .reading => return error.Malformed,
             .failed => |err| return err,
         };
@@ -293,37 +315,37 @@ pub const Document = struct {
             doc.nesting_refused += 1;
             return error.Malformed;
         }
-        try doc.objects.putNoClobber(doc.alloc, i, .reading);
+        try doc.objects.putNoClobber(doc.alloc, index, .reading);
         doc.nesting += 1;
         defer doc.nesting -= 1;
         const refused_before = doc.nesting_refused;
-        const v = doc.read_object(i, ref) catch |err| {
+        const read = doc.read_object(index, ref) catch |err| {
             const own = doc.nesting_refused == refused_before;
             switch (err) {
                 error.Malformed, error.Unsupported, error.TooLarge => |failure| if (own) {
-                    doc.objects.getPtr(i).?.* = .{ .failed = failure };
+                    doc.objects.getPtr(index).?.* = .{ .failed = failure };
                     return failure;
                 },
                 error.OutOfMemory => {},
             }
             // Read again when asked, as it may then fit, or be read from nearer the top
-            const removed = doc.objects.remove(i);
+            const removed = doc.objects.remove(index);
             assert(removed);
             return err;
         };
-        const slot = doc.objects.getPtr(i).?;
+        const slot = doc.objects.getPtr(index).?;
         assert(slot.* == .reading); // Nothing else read this object meanwhile
-        slot.* = .{ .read = v };
-        return v;
+        slot.* = .{ .read = read };
+        return read;
     }
 
-    /// The object at place `i` in the table, `ref` as asked for.
-    fn read_object(doc: *Document, i: u32, ref: Ref) Error!Object {
-        assert(i < doc.table.entries.len);
+    /// The object at place `index` in the table, `ref` as asked for.
+    fn read_object(doc: *Document, index: u32, ref: Ref) Error!Object {
+        assert(index < doc.table.entries.len);
         assert(doc.nesting > 0); // As `value` counts it
-        return switch (doc.table.entries[i]) {
+        return switch (doc.table.entries[index]) {
             .at => |at| try doc.read_at(at.offset, .{ .num = ref.num, .gen = at.gen }),
-            .in_stream => |s| try doc.in_stream(s.stream, s.index),
+            .in_stream => |place| try doc.in_stream(place.stream, place.index),
         };
     }
 
@@ -335,12 +357,14 @@ pub const Document = struct {
     fn read_at(doc: *Document, offset: u32, ref: Ref) Error!Object {
         assert(doc.nesting > 0); // Read for `value` alone
         const found = try xref.indirect_at(doc.alloc, doc.data, offset);
-        var v = found.value;
-        if (doc.crypt) |*h| {
-            if (doc.encrypt_num != ref.num) try decrypt_strings(doc.alloc, h, &v, ref.num, ref.gen);
+        var read = found.value;
+        if (doc.crypt) |*handler| {
+            if (doc.encrypt_number != ref.num) {
+                try decrypt_strings(doc.alloc, handler, &read, ref.num, ref.gen);
+            }
         }
         assert(found.value == .dict or found.stream == null);
-        return v;
+        return read;
     }
 
     /// Object `ref`'s stream, when it is one, as the file holds it, read into `alloc`:
@@ -352,8 +376,8 @@ pub const Document = struct {
         ref: Ref,
     ) error{OutOfMemory}!?xref.Stream {
         assert(doc.data.len <= lexer.file_size_max);
-        const i = doc.locate(ref) orelse return null;
-        const at = switch (doc.table.entries[i]) {
+        const index = doc.locate(ref) orelse return null;
+        const at = switch (doc.table.entries[index]) {
             .at => |at| at,
             .in_stream => return null, // Streams are never in object streams
         };
@@ -363,10 +387,10 @@ pub const Document = struct {
         };
         assert(found.stream == null or found.value == .dict);
         // Its key the table's number and generation, as read_at takes them
-        var s = found.stream orelse return null;
-        s.num = ref.num;
-        s.gen = at.gen;
-        return s;
+        var found_stream = found.stream orelse return null;
+        found_stream.num = ref.num;
+        found_stream.gen = at.gen;
+        return found_stream;
     }
 
     /// The stream's data with its filters undone into `alloc`, up to `size_max` bytes;
@@ -374,17 +398,17 @@ pub const Document = struct {
     pub fn decoded(
         doc: *Document,
         alloc: std.mem.Allocator,
-        s: xref.Stream,
+        given: xref.Stream,
         size_max: u32,
     ) Error!Decoded {
         assert(size_max > 0);
         assert(doc.data.len <= lexer.file_size_max);
-        const chain = try doc.filter_chain(s.dict, .stream);
-        var bytes: []const u8 = s.data;
-        if (doc.crypt) |*h| {
-            if (encrypted_stream(s.dict, h.encrypt_metadata)) {
-                const m = try h.stream_method(chain.crypt_filter);
-                bytes = try h.decrypt(alloc, bytes, s.num, s.gen, m);
+        const chain = try doc.filter_chain(given.dict, .stream);
+        var bytes: []const u8 = given.data;
+        if (doc.crypt) |*handler| {
+            if (encrypted_stream(given.dict, handler.encrypt_metadata)) {
+                const method = try handler.stream_method(chain.crypt_filter);
+                bytes = try handler.decrypt(alloc, bytes, given.num, given.gen, method);
             }
         }
         return doc.unfiltered_by(alloc, chain, bytes, size_max);
@@ -418,44 +442,44 @@ pub const Document = struct {
         assert(size_max > 0);
         assert(chain.count <= chain_max);
         var bytes: []const u8 = data;
-        for (chain.filters[0..chain.count], 0..) |f, i| {
-            if (f.codec()) |codec| {
+        for (chain.filters[0..chain.count], 0..) |filter, i| {
+            if (filter.codec()) |codec| {
                 return .{ .bytes = bytes, .undecoded = codec, .params = chain.params[i] };
             }
-            bytes = try filters.decode(alloc, bytes, f, chain.params[i], size_max, doc.window);
+            bytes = try filters.decode(alloc, bytes, filter, chain.params[i], size_max, doc.window);
         }
         assert(bytes.len <= @max(size_max, data.len));
         return .{ .bytes = bytes, .undecoded = null, .params = .{} };
     }
 
-    /// The `/Filter` a stream's dictionary `d` gives, one name or an array, each with its
+    /// The `/Filter` a stream's dictionary `dict` gives, one name or an array, each with its
     /// `/DecodeParms`; and the crypt filter a `/Crypt` one names (`/Identity` when it
     /// names none), which the document's handler undoes, never a filter of the chain.
     /// An inline picture's own keys may be abbreviated (`/F`, `/DP`); a stream's `/F` is
     /// another thing, a file the stream's data is kept in (7.3.8.2).
-    fn filter_chain(doc: *Document, d: Dict, keys: Keys) Error!Chain {
+    fn filter_chain(doc: *Document, dict: Dict, keys: Keys) Error!Chain {
         var chain: Chain = .{};
         const filter_given = switch (keys) {
-            .stream => d.get("Filter"),
-            .inline_image => d.get("Filter") orelse d.get("F"),
+            .stream => dict.get("Filter"),
+            .inline_image => dict.get("Filter") orelse dict.get("F"),
         };
         const params_given = switch (keys) {
-            .stream => d.get("DecodeParms"),
-            .inline_image => d.get("DecodeParms") orelse d.get("DP"),
+            .stream => dict.get("DecodeParms"),
+            .inline_image => dict.get("DecodeParms") orelse dict.get("DP"),
         };
-        const f = try doc.resolved(filter_given orelse return chain);
-        const p = try doc.resolved(params_given orelse .null);
-        const names: []const Object = switch (f) {
-            .name => &.{f},
-            .array => |a| a,
+        const filter_object = try doc.resolved(filter_given orelse return chain);
+        const params_object = try doc.resolved(params_given orelse .null);
+        const names: []const Object = switch (filter_object) {
+            .name => &.{filter_object},
+            .array => |array| array,
             .null, .boolean, .integer, .real, .string, .dict, .ref => return error.Malformed,
         };
         if (names.len > chain_max) return error.Unsupported;
-        for (names, 0..) |n, i| {
-            const name = (try doc.resolved(n)).as_name() orelse return error.Malformed;
-            const one: ?Object = switch (p) {
-                .array => |a| if (i < a.len) try doc.resolved(a[i]) else null,
-                .dict => p,
+        for (names, 0..) |named, i| {
+            const name = (try doc.resolved(named)).as_name() orelse return error.Malformed;
+            const one: ?Object = switch (params_object) {
+                .array => |array| if (i < array.len) try doc.resolved(array[i]) else null,
+                .dict => params_object,
                 .null, .boolean, .integer, .real, .name, .string, .ref => null,
             };
             if (std.mem.eql(u8, name, "Crypt")) {
@@ -474,15 +498,15 @@ pub const Document = struct {
 
     /// Object `index` of object stream `num` (7.5.7), unpacking the stream once.
     fn in_stream(doc: *Document, num: u32, index: u32) Error!Object {
-        const u = try doc.unpack(num);
-        assert(u.first <= u.bytes.len); // As unpack checks
-        if (index >= u.offsets.len) return .null;
-        const at = @as(u64, u.first) + u.offsets[index];
-        if (at >= u.bytes.len) return error.Malformed;
-        var l = Lexer.init(u.bytes, @intCast(at));
-        const v = try object.parse(doc.alloc, &l);
-        assert(l.at <= u.bytes.len);
-        return v;
+        const unpacked = try doc.unpack(num);
+        assert(unpacked.first <= unpacked.bytes.len); // As unpack checks
+        if (index >= unpacked.offsets.len) return .null;
+        const at = @as(u64, unpacked.first) + unpacked.offsets[index];
+        if (at >= unpacked.bytes.len) return error.Malformed;
+        var tokens = Lexer.init(unpacked.bytes, @intCast(at));
+        const read = try object.parse(doc.alloc, &tokens);
+        assert(tokens.at <= unpacked.bytes.len);
+        return read;
     }
 
     /// Object stream `num` unpacked, once: what it fails with kept as well, so a broken
@@ -491,12 +515,12 @@ pub const Document = struct {
     /// unpacked again when asked, as it may then fit, or be read from nearer the top.
     fn unpack(doc: *Document, num: u32) Error!Unpacked {
         assert(num < xref.objects_max); // As the table takes its entries (xref.zig)
-        if (doc.unpacked.get(num)) |u| switch (u) {
+        if (doc.unpacked.get(num)) |held| switch (held) {
             .unpacked => |found| return found,
             .failed => |err| return err,
         };
         const refused_before = doc.nesting_refused;
-        const u = doc.unpack_stream(num) catch |err| switch (err) {
+        const unpacked = doc.unpack_stream(num) catch |err| switch (err) {
             error.OutOfMemory => return err,
             error.Malformed, error.Unsupported, error.TooLarge => |failure| {
                 if (doc.nesting_refused != refused_before) return failure;
@@ -504,37 +528,37 @@ pub const Document = struct {
                 return failure;
             },
         };
-        try doc.unpacked.put(doc.alloc, num, .{ .unpacked = u });
-        assert(u.first <= u.bytes.len);
-        return u;
+        try doc.unpacked.put(doc.alloc, num, .{ .unpacked = unpacked });
+        assert(unpacked.first <= unpacked.bytes.len);
+        return unpacked;
     }
 
     /// Object stream `num` read and its objects' offsets found.
     fn unpack_stream(doc: *Document, num: u32) Error!Unpacked {
         // The object stream at its own generation, as the table gives it
-        const i = doc.table.find(num) orelse return error.Malformed;
-        const ref: Ref = .{ .num = num, .gen = doc.table.entries[i].gen() };
-        assert(doc.locate(ref) == i);
+        const index = doc.table.find(num) orelse return error.Malformed;
+        const ref: Ref = .{ .num = num, .gen = doc.table.entries[index].gen() };
+        assert(doc.locate(ref) == index);
         // Kept while the document is open, as its objects are read from it again
         const kept = doc.alloc;
-        const s = try doc.stream(kept, ref) orelse return error.Malformed;
-        const bytes = (try doc.decoded(kept, s, object_stream_max)).bytes;
+        const found = try doc.stream(kept, ref) orelse return error.Malformed;
+        const bytes = (try doc.decoded(kept, found, object_stream_max)).bytes;
         assert(bytes.len <= object_stream_max);
-        const n = s.dict.get("N") orelse return error.Malformed;
-        const first = s.dict.get("First") orelse return error.Malformed;
+        const count_given = found.dict.get("N") orelse return error.Malformed;
+        const first = found.dict.get("First") orelse return error.Malformed;
         // Each object's number and offset take two digits and two spaces at least, so a
         // count the bytes can't hold is refused before room is made for it
         const count_max = bytes.len / object_stream_pair_min;
-        const count = n.int_in(u32, .{ .min = 0, .max = @intCast(count_max) }) orelse
+        const count = count_given.int_in(u32, .{ .min = 0, .max = @intCast(count_max) }) orelse
             return error.Malformed;
         const within: lexer.Bounds = .{ .min = 0, .max = @intCast(bytes.len) };
         const first_at = first.int_in(u32, within) orelse return error.Malformed;
         const offsets = try doc.alloc.alloc(u32, count);
-        var l = Lexer.init(bytes, 0);
-        for (offsets) |*o| {
-            _ = try l.next() orelse return error.Malformed; // The object's number
-            const off = try l.next() orelse return error.Malformed;
-            o.* = off.int_in(u32, within) orelse return error.Malformed;
+        var tokens = Lexer.init(bytes, 0);
+        for (offsets) |*offset| {
+            _ = try tokens.next() orelse return error.Malformed; // The object's number
+            const offset_given = try tokens.next() orelse return error.Malformed;
+            offset.* = offset_given.int_in(u32, within) orelse return error.Malformed;
         }
         assert(offsets.len == count);
         return .{ .bytes = bytes, .first = first_at, .offsets = offsets };
@@ -592,25 +616,25 @@ pub const Document = struct {
     /// isn't an array, or for an array another node's kids were read from.
     fn kids(doc: *Document, node: Dict, entered: *Entered) Error![]const Object {
         const given = node.get("Kids") orelse return &.{};
-        const k = try doc.deref(given);
-        if (k != .array) return error.Malformed;
+        const found = try doc.deref(given);
+        if (found != .array) return error.Malformed;
         if (!entered.enter(given)) return error.Malformed;
-        return k.array;
+        return found.array;
     }
 
-    fn page(doc: *Document, d: Dict, inherited: Inherited) Error!Page {
+    fn page(doc: *Document, dict: Dict, inherited: Inherited) Error!Page {
         const media = (try doc.box(inherited.media)) orelse letter;
         const crop = (try doc.box(inherited.crop)) orelse media;
         const resources = try doc.dict_of(inherited.resources) orelse Dict{};
         var rotate: Rotation = .none;
-        if (inherited.rotate) |r| {
-            const v = try doc.deref(r);
-            if (v == .integer) rotate = .of_degrees(v.integer);
+        if (inherited.rotate) |given| {
+            const found = try doc.deref(given);
+            if (found == .integer) rotate = .of_degrees(found.integer);
         }
         assert(media.width() >= 1);
         assert(crop.width() > 0);
         return .{
-            .dict = d,
+            .dict = dict,
             .media = media,
             .crop = crop,
             .rotate = rotate,
@@ -618,24 +642,24 @@ pub const Document = struct {
         };
     }
 
-    /// The box `o` gives, its corners in order; null for none, for one past what 32 bits
+    /// The box `given` gives, its corners in order; null for none, for one past what 32 bits
     /// hold (taken as none given), or for one less than a unit across or down (nothing
     /// to show).
-    fn box(doc: *Document, o: ?Object) Error!?Box {
+    fn box(doc: *Document, given: ?Object) Error!?Box {
         assert(doc.nesting == 0); // Read as the pages are listed, nothing else being read
         assert(doc.pages.len == 0); // Listing them
-        const v = try doc.deref(o orelse return null);
-        if (v != .array or v.array.len != 4) return null;
-        var n: [4]f32 = undefined;
-        for (v.array, &n) |item, *out| {
-            const x = (try doc.deref(item)).number() orelse return null;
-            out.* = @floatCast(x);
+        const found = try doc.deref(given orelse return null);
+        if (found != .array or found.array.len != 4) return null;
+        var numbers: [4]f32 = undefined;
+        for (found.array, &numbers) |item, *out| {
+            const number = (try doc.deref(item)).number() orelse return null;
+            out.* = @floatCast(number);
             if (!std.math.isFinite(out.*)) return null;
         }
-        const x0 = @min(n[0], n[2]);
-        const y0 = @min(n[1], n[3]);
-        const x1 = @max(n[0], n[2]);
-        const y1 = @max(n[1], n[3]);
+        const x0 = @min(numbers[0], numbers[2]);
+        const y0 = @min(numbers[1], numbers[3]);
+        const x1 = @max(numbers[0], numbers[2]);
+        const y1 = @max(numbers[1], numbers[3]);
         // Its sides finite and a unit at least, NaN failing too
         if (!(x1 - x0 >= 1 and x1 - x0 <= std.math.floatMax(f32))) return null;
         if (!(y1 - y0 >= 1 and y1 - y0 <= std.math.floatMax(f32))) return null;
@@ -690,9 +714,9 @@ const Chain = struct {
 /// The crypt filter a `/Crypt` filter's parameters name, `/Identity` when they name
 /// none (7.4.10).
 fn crypt_filter_of(params: ?Object) []const u8 {
-    const p = params orelse return "Identity";
-    if (p != .dict) return "Identity";
-    const name = p.dict.get("Name") orelse return "Identity";
+    const given = params orelse return "Identity";
+    if (given != .dict) return "Identity";
+    const name = given.dict.get("Name") orelse return "Identity";
     return name.as_name() orelse "Identity";
 }
 
@@ -705,44 +729,52 @@ const Unpacked = struct {
 
 /// Whether a stream is encrypted: all are but cross-reference streams and, when the
 /// handler says so, the document's metadata (7.6.2).
-fn encrypted_stream(d: Dict, encrypt_metadata: bool) bool {
-    const t = (d.get("Type") orelse return true).as_name() orelse return true;
-    if (std.mem.eql(u8, t, "XRef")) return false;
-    if (std.mem.eql(u8, t, "Metadata")) return encrypt_metadata;
+fn encrypted_stream(dict: Dict, encrypt_metadata: bool) bool {
+    const kind = (dict.get("Type") orelse return true).as_name() orelse return true;
+    if (std.mem.eql(u8, kind, "XRef")) return false;
+    if (std.mem.eql(u8, kind, "Metadata")) return encrypt_metadata;
     return true;
 }
 
-/// Every string in `v`, nested ones too, undone with object `num` `gen`'s key: walked
+/// Every string in `value`, nested ones too, undone with object `number` `generation`'s key: walked
 /// with a stack of the arrays and dictionaries still to go through.
 fn decrypt_strings(
     alloc: std.mem.Allocator,
-    h: *const crypt.Handler,
-    v: *Object,
-    num: u32,
-    gen: u16,
+    handler: *const crypt.Handler,
+    value: *Object,
+    number: u32,
+    generation: u16,
 ) Error!void {
-    assert(num < xref.objects_max);
+    assert(number < xref.objects_max);
     var stack: [object.depth_max + 1]*Object = undefined;
-    stack[0] = v;
+    stack[0] = value;
     var depth: u32 = 1;
     // Each turn takes one value off; a value is put on once, so the turns are bounded
     // by the values an object can hold, which its bytes bound
     for (0..lexer.file_size_max) |_| {
         if (depth == 0) return;
         depth -= 1;
-        const o = stack[depth];
-        switch (o.*) {
-            .string => |s| o.* = .{ .string = try h.decrypt(alloc, s, num, gen, h.strings) },
-            .array => |a| for (@constCast(a)) |*item| {
+        const current = stack[depth];
+        switch (current.*) {
+            .string => |string| current.* = .{
+                .string = try handler.decrypt(
+                    alloc,
+                    string,
+                    number,
+                    generation,
+                    handler.strings,
+                ),
+            },
+            .array => |array| for (@constCast(array)) |*item| {
                 if (!contains_string(item.*)) continue;
                 if (depth == stack.len) return error.Malformed;
                 stack[depth] = item;
                 depth += 1;
             },
-            .dict => |d| for (@constCast(d.entries)) |*e| {
-                if (!contains_string(e.value)) continue;
+            .dict => |dict| for (@constCast(dict.entries)) |*entry| {
+                if (!contains_string(entry.value)) continue;
                 if (depth == stack.len) return error.Malformed;
-                stack[depth] = &e.value;
+                stack[depth] = &entry.value;
                 depth += 1;
             },
             .null, .boolean, .integer, .real, .name, .ref => {},
@@ -752,8 +784,8 @@ fn decrypt_strings(
     return error.Malformed; // More values than bytes can't be
 }
 
-fn contains_string(o: Object) bool {
-    return o == .string or o == .array or o == .dict;
+fn contains_string(value: Object) bool {
+    return value == .string or value == .array or value == .dict;
 }
 
 /// What a page takes from its ancestors when it doesn't give its own (7.7.3.4).
@@ -774,16 +806,16 @@ const Entered = struct {
         return .{ .doc = doc, .set = try .initEmpty(doc.alloc, count) };
     }
 
-    /// Whether `o`, given as the tree gives it, is met for the first time, marking it.
-    /// Only a reference can be met again: one given in place is read in one place.
-    fn enter(e: *Entered, o: Object) bool {
-        assert(e.set.bit_length == e.doc.table.entries.len);
-        if (o != .ref) return true;
+    /// Whether `reached`, given as the tree gives it, is met for the first time, marking
+    /// it. Only a reference can be met again: one given in place is read in one place.
+    fn enter(entered: *Entered, reached: Object) bool {
+        assert(entered.set.bit_length == entered.doc.table.entries.len);
+        if (reached != .ref) return true;
         // A reference the table hasn't is to nothing, which no walk enters
-        const i = e.doc.table.find(o.ref.num) orelse return true;
-        assert(i < e.set.bit_length);
-        if (e.set.isSet(i)) return false;
-        e.set.set(i);
+        const index = entered.doc.table.find(reached.ref.num) orelse return true;
+        assert(index < entered.set.bit_length);
+        if (entered.set.isSet(index)) return false;
+        entered.set.set(index);
         return true;
     }
 };
@@ -799,20 +831,20 @@ const Node = struct {
 // Assertions: it copies over what the node gives, from the file; nothing of ours to check.
 fn inherit(above: Inherited, node: Dict) Inherited {
     var out = above;
-    if (node.get("Resources")) |r| out.resources = r;
-    if (node.get("MediaBox")) |m| out.media = m;
-    if (node.get("CropBox")) |c| out.crop = c;
-    if (node.get("Rotate")) |r| out.rotate = r;
+    if (node.get("Resources")) |resources| out.resources = resources;
+    if (node.get("MediaBox")) |media| out.media = media;
+    if (node.get("CropBox")) |crop| out.crop = crop;
+    if (node.get("Rotate")) |rotate| out.rotate = rotate;
     return out;
 }
 
 /// A leaf of the page tree: `/Type /Page`, or (in a careless file) no `/Kids` at all.
-fn is_page(d: Dict) bool {
-    if (d.get("Type")) |t| {
-        if (std.mem.eql(u8, t.as_name() orelse "", "Page")) return true;
-        if (std.mem.eql(u8, t.as_name() orelse "", "Pages")) return false;
+fn is_page(dict: Dict) bool {
+    if (dict.get("Type")) |kind| {
+        if (std.mem.eql(u8, kind.as_name() orelse "", "Page")) return true;
+        if (std.mem.eql(u8, kind.as_name() orelse "", "Pages")) return false;
     }
-    return d.get("Kids") == null;
+    return dict.get("Kids") == null;
 }
 
 /// Whether `data` starts as a PDF does, `%PDF-` within its first KB (7.5.2).
@@ -828,14 +860,14 @@ pub fn test_pdf(alloc: std.mem.Allocator, bodies: []const []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(alloc, "%PDF-1.4\n");
     const offsets = try alloc.alloc(usize, bodies.len); // usize: list lengths in a test
-    for (bodies, offsets, 1..) |b, *o, n| {
-        o.* = out.items.len;
-        try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ n, b });
+    for (bodies, offsets, 1..) |body, *offset, number| {
+        offset.* = out.items.len;
+        try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ number, body });
     }
     const table_at = out.items.len;
     assert(table_at > offsets[offsets.len - 1]);
     try out.print(alloc, "xref\n0 {d}\n0000000000 65535 f \n", .{bodies.len + 1});
-    for (offsets) |o| try out.print(alloc, "{d:0>10} 00000 n \n", .{o});
+    for (offsets) |offset| try out.print(alloc, "{d:0>10} 00000 n \n", .{offset});
     try out.print(alloc, "trailer\n<< /Size {d} /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n", .{
         bodies.len + 1, table_at,
     });
@@ -881,9 +913,9 @@ test "a box past what 32 bits hold is taken as none given, so every box is finit
     const doc = try Document.open(alloc, try test_pdf(alloc, &bodies), "");
     // Past an f32: taken as none given, it's US Letter
     try std.testing.expectEqual(letter.width(), doc.pages[0].media.width());
-    for (doc.pages) |p| {
-        try std.testing.expect(std.math.isFinite(p.crop.width()));
-        try std.testing.expect(std.math.isFinite(p.shown_size()[0]));
+    for (doc.pages) |page| {
+        try std.testing.expect(std.math.isFinite(page.crop.width()));
+        try std.testing.expect(std.math.isFinite(page.shown_size()[0]));
     }
     // Its crop box as wide as two f32s: the media box shown
     try std.testing.expectEqual(doc.pages[1].media.width(), doc.pages[1].crop.width());
@@ -958,7 +990,7 @@ fn test_object_stream_pdf(
     };
     try out.print(alloc, "7 0 obj\n<< /Type /XRef /Size 8 /W [1 1 1] /Root 1 0 R /Length {d} >>" ++
         "\nstream\n", .{rows.len * 3});
-    for (rows) |r| try out.appendSlice(alloc, &r);
+    for (rows) |row| try out.appendSlice(alloc, &row);
     try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
     return out.items;
 }
@@ -1080,8 +1112,8 @@ test "an encrypted document's stream that names the Identity crypt filter is rea
         with_prev[0..prev_at], previous, with_prev[prev_at..], update_at,
     });
     var doc = try Document.open(alloc, out.items, "");
-    const s = (try doc.stream(alloc, .{ .num = 8, .gen = 0 })).?;
-    try std.testing.expectEqualStrings("hello", (try doc.decoded(alloc, s, 64)).bytes);
+    const stream = (try doc.stream(alloc, .{ .num = 8, .gen = 0 })).?;
+    try std.testing.expectEqualStrings("hello", (try doc.decoded(alloc, stream, 64)).bytes);
 }
 
 test "an encrypted document opens with either password, or none when only the owner's is set" {
@@ -1115,8 +1147,8 @@ fn expect_readable(alloc: std.mem.Allocator, pdf: []const u8, password: []const 
     const info = (try doc.dict_of(doc.table.trailer.get("Info"))).?;
     try std.testing.expectEqualStrings("Secret Title", (try doc.deref(info.get("Title").?)).string);
     const contents = doc.pages[0].dict.get("Contents").?;
-    const s = (try doc.stream(alloc, contents.ref)).?;
-    const text = (try doc.decoded(alloc, s, 1 << 20)).bytes;
+    const stream = (try doc.stream(alloc, contents.ref)).?;
+    const text = (try doc.decoded(alloc, stream, 1 << 20)).bytes;
     try std.testing.expect(std.mem.indexOf(u8, text, "(Hello noface) Tj") != null);
 }
 
@@ -1171,10 +1203,10 @@ fn test_stream_table_pdf(alloc: std.mem.Allocator, extra: []const [3]u32) ![]con
     const count = rows.items.len;
     try out.print(alloc, "{d} 0 obj\n<< /Type /XRef /Size {d} /Index [1 {d}] /Root 1 0 R " ++
         "/W [1 4 2] /Length {d} >>\nstream\n", .{ count, count + 1, count, count * 7 });
-    for (rows.items) |r| {
-        try out.append(alloc, @intCast(r[0]));
-        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u32, r[1])));
-        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u16, @intCast(r[2]))));
+    for (rows.items) |row| {
+        try out.append(alloc, @intCast(row[0]));
+        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u32, row[1])));
+        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u16, @intCast(row[2]))));
     }
     try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
     assert(out.items.len > table_at);
@@ -1223,9 +1255,9 @@ fn test_object_stream_chain(alloc: std.mem.Allocator, count: u32) ![]const u8 {
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Rotate 200000 0 R >>",
     };
-    for (plain, 1..) |b, i| {
+    for (plain, 1..) |body, i| {
         try offsets.append(alloc, @intCast(out.items.len));
-        try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ i, b });
+        try out.print(alloc, "{d} 0 obj\n{s}\nendobj\n", .{ i, body });
     }
     for (0..count) |i| {
         try offsets.append(alloc, @intCast(out.items.len));
@@ -1241,17 +1273,17 @@ fn test_object_stream_chain(alloc: std.mem.Allocator, count: u32) ![]const u8 {
     }
     const table_at: u32 = @intCast(out.items.len);
     var rows: std.ArrayList([3]u32) = .empty;
-    for (offsets.items) |o| try rows.append(alloc, .{ 1, o, 0 });
+    for (offsets.items) |offset| try rows.append(alloc, .{ 1, offset, 0 });
     for (0..count) |i| try rows.append(alloc, .{ 2, @intCast(100000 + i), 0 });
     try rows.append(alloc, .{ 1, table_at, 0 });
     try out.print(alloc, "900000 0 obj\n<< /Type /XRef /Size 900001 /Root 1 0 R /W [1 4 2] " ++
         "/Index [1 3 100000 {d} 200000 {d} 900000 1] /Length {d} >>\nstream\n", .{
         count, count, rows.items.len * 7,
     });
-    for (rows.items) |r| {
-        try out.append(alloc, @intCast(r[0]));
-        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u32, r[1])));
-        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u16, @intCast(r[2]))));
+    for (rows.items) |row| {
+        try out.append(alloc, @intCast(row[0]));
+        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u32, row[1])));
+        try out.appendSlice(alloc, &std.mem.toBytes(std.mem.nativeToBig(u16, @intCast(row[2]))));
     }
     try out.print(alloc, "\nendstream\nendobj\nstartxref\n{d}\n%%EOF\n", .{table_at});
     assert(out.items.len > table_at);
@@ -1321,10 +1353,11 @@ test "a table stream declaring more rows than its file has bytes is refused, not
     @memset(rows, 1); // In use, at offset 0: the row's other fields are none wide
     var compressed: std.Io.Writer.Allocating = try .initCapacity(arena.allocator(), 4096);
     var window: filters.Window = undefined;
-    var c: std.compress.flate.Compress = try .init(&compressed.writer, &window, .zlib, .default);
-    try c.writer.writeAll(rows);
-    try c.writer.flush();
-    try c.finish();
+    var compressor: std.compress.flate.Compress =
+        try .init(&compressed.writer, &window, .zlib, .default);
+    try compressor.writer.writeAll(rows);
+    try compressor.writer.flush();
+    try compressor.finish();
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(alloc, "%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
     try out.appendSlice(alloc, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] >>\nendobj\n");
@@ -1349,12 +1382,12 @@ test "a stream's /F is a file it's kept in, no filter; an inline picture's is it
         "<< /F (data.bin) /DP << /Predictor 12 >> /Length 5 >>\nstream\nhello\nendstream",
     };
     var doc = try Document.open(alloc, try test_pdf(alloc, &bodies), "");
-    const s = (try doc.stream(alloc, .{ .num = 7, .gen = 0 })).?;
-    try std.testing.expectEqualStrings("hello", (try doc.decoded(alloc, s, 64)).bytes);
-    var l = Lexer.init("<< /F /AHx >>", 0);
-    const inline_dict = (try object.parse(alloc, &l)).dict;
-    const d = try doc.unfiltered(alloc, inline_dict, "6869>", 64);
-    try std.testing.expectEqualStrings("hi", d.bytes);
+    const stream = (try doc.stream(alloc, .{ .num = 7, .gen = 0 })).?;
+    try std.testing.expectEqualStrings("hello", (try doc.decoded(alloc, stream, 64)).bytes);
+    var tokens = Lexer.init("<< /F /AHx >>", 0);
+    const inline_dict = (try object.parse(alloc, &tokens)).dict;
+    const unfiltered = try doc.unfiltered(alloc, inline_dict, "6869>", 64);
+    try std.testing.expectEqualStrings("hi", unfiltered.bytes);
 }
 
 test "a page tree's shared kids are read once: a page listed once, a shared array refused" {
@@ -1381,7 +1414,7 @@ test "a page tree's shared kids are read once: a page listed once, a shared arra
     try std.testing.expectError(error.Malformed, Document.open(alloc, shared, ""));
     // Each node its own array, of the same pages: each page listed once
     const own = try std.fmt.allocPrint(alloc, "<< /Type /Pages /Kids [{s}] >>", .{page_refs.items});
-    for (bodies.items[3..][0..nodes]) |*b| b.* = own;
+    for (bodies.items[3..][0..nodes]) |*body| body.* = own;
     const doc = try Document.open(alloc, try test_pdf(alloc, bodies.items), "");
     try std.testing.expectEqual(pages, doc.pages.len);
 }

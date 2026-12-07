@@ -45,14 +45,14 @@ pub fn about(alloc: std.mem.Allocator, data: []const u8, bytes_max: u32) error{O
 fn text_of(
     alloc: std.mem.Allocator,
     doc: *Document,
-    o: ?Object,
+    given: ?Object,
     bytes_max: u32,
 ) error{OutOfMemory}![]const u8 {
     assert(bytes_max > 0);
     assert(doc.pages.len == 0); // Opened for its objects alone
-    const v = try doc.deref(o orelse return "");
-    if (v != .string) return "";
-    const text = try text_string(alloc, v.string, bytes_max);
+    const value = try doc.deref(given orelse return "");
+    if (value != .string) return "";
+    const text = try text_string(alloc, value.string, bytes_max);
     return std.mem.trim(u8, text, " \t\r\n\x00");
 }
 
@@ -61,25 +61,25 @@ fn text_of(
 /// of them. UTF-8 that isn't valid is none.
 pub fn text_string(
     alloc: std.mem.Allocator,
-    s: []const u8,
+    string: []const u8,
     bytes_max: u32,
 ) error{OutOfMemory}![]const u8 {
     assert(bytes_max > 0);
     var out: Utf8 = try .init(alloc, bytes_max);
-    if (std.mem.startsWith(u8, s, "\xEF\xBB\xBF")) {
-        const rest = s[3..];
+    if (std.mem.startsWith(u8, string, "\xEF\xBB\xBF")) {
+        const rest = string[3..];
         if (!std.unicode.utf8ValidateSlice(rest)) return "";
-        var it = std.unicode.Utf8View.initUnchecked(rest).iterator();
-        while (it.nextCodepoint()) |cp| if (!out.append(cp)) break;
-    } else if (std.mem.startsWith(u8, s, "\xFE\xFF")) {
-        var d: utf16.Decoder = .{ .bytes = s[2..] };
+        var code_points = std.unicode.Utf8View.initUnchecked(rest).iterator();
+        while (code_points.nextCodepoint()) |code_point| if (!out.append(code_point)) break;
+    } else if (std.mem.startsWith(u8, string, "\xFE\xFF")) {
+        var decoder: utf16.Decoder = .{ .bytes = string[2..] };
         // Each turn reads two bytes or more
-        for (0..s.len) |_| {
-            const cp = d.next() orelse break;
-            if (!out.append(cp)) break;
+        for (0..string.len) |_| {
+            const code_point = decoder.next() orelse break;
+            if (!out.append(code_point)) break;
         }
     } else {
-        for (s) |b| if (!out.append(encodings.pdf_doc[b])) break;
+        for (string) |byte| if (!out.append(encodings.pdf_doc[byte])) break;
     }
     assert(out.list.items.len <= bytes_max);
     return out.list.items;
@@ -92,20 +92,23 @@ const Utf8 = struct {
 
     fn init(alloc: std.mem.Allocator, bytes_max: u32) error{OutOfMemory}!Utf8 {
         assert(bytes_max > 0);
-        const u: Utf8 = .{ .list = try .initCapacity(alloc, bytes_max), .bytes_max = bytes_max };
-        assert(u.list.capacity >= bytes_max);
-        return u;
+        const utf8: Utf8 = .{
+            .list = try .initCapacity(alloc, bytes_max),
+            .bytes_max = bytes_max,
+        };
+        assert(utf8.list.capacity >= bytes_max);
+        return utf8;
     }
 
-    /// `cp` written when it fits: false once it doesn't, the text ending there. A
+    /// `code_point` written when it fits: false once it doesn't, the text ending there. A
     /// character that says nothing (0, half a surrogate pair) is passed over.
-    fn append(u: *Utf8, cp: u21) bool {
-        if (cp == 0 or utf16.is_surrogate(cp)) return true;
-        var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(cp, &buf) catch return true;
-        if (u.list.items.len + n > u.bytes_max) return false;
-        u.list.appendSliceAssumeCapacity(buf[0..n]);
-        assert(u.list.items.len <= u.bytes_max);
+    fn append(utf8: *Utf8, code_point: u21) bool {
+        if (code_point == 0 or utf16.is_surrogate(code_point)) return true;
+        var encoded: [4]u8 = undefined;
+        const length = std.unicode.utf8Encode(code_point, &encoded) catch return true;
+        if (utf8.list.items.len + length > utf8.bytes_max) return false;
+        utf8.list.appendSliceAssumeCapacity(encoded[0..length]);
+        assert(utf8.list.items.len <= utf8.bytes_max);
         return true;
     }
 };

@@ -101,12 +101,12 @@ pub const Operator = enum {
 
     const names = @typeInfo(Operator).@"enum".field_names;
     /// Every operator but `unknown` by its name.
-    const by_name = std.StaticStringMap(Operator).initComptime(kvs: {
-        var kvs: [names.len - 1]struct { []const u8, Operator } = undefined;
-        for (names[0 .. names.len - 1], &kvs, 0..) |name, *kv, i| {
-            kv.* = .{ name, @fromBackingInt(i) };
+    const by_name = std.StaticStringMap(Operator).initComptime(entries: {
+        var entries: [names.len - 1]struct { []const u8, Operator } = undefined;
+        for (names[0 .. names.len - 1], &entries, 0..) |name, *entry, i| {
+            entry.* = .{ name, @fromBackingInt(i) };
         }
-        break :kvs kvs;
+        break :entries entries;
     });
     comptime {
         assert(names.len == 74); // ISO 32000-1's 73, and `unknown`
@@ -114,15 +114,15 @@ pub const Operator = enum {
     }
 };
 
-/// The group of `Groups` operator `o` is in, as that group's own enum. `Groups` is a
+/// The group of `Groups` `operator` is in, as that group's own enum. `Groups` is a
 /// tagged union, each of its fields an enum of some operators by their names: every
 /// operator in exactly one of them, as checked at compile time, so a reader of the
 /// operators switches once on the groups and each group's part on its own enum, whole,
 /// with no operator forgotten or read twice. Found through a table made once.
-pub fn group_of(comptime Groups: type, o: Operator) Groups {
+pub fn group_of(comptime Groups: type, operator: Operator) Groups {
     const table = comptime grouped(Groups);
     comptime assert(table.len == Operator.names.len);
-    return table[@backingInt(o)];
+    return table[@backingInt(operator)];
 }
 
 /// Each operator's group in `Groups`, by its number.
@@ -199,24 +199,24 @@ pub const Reader = struct {
     /// stream before it. None for a page of no content.
     pub fn init_streams(streams: []const []const u8) Reader {
         if (streams.len == 0) return .init("");
-        const r: Reader = .{ .l = Lexer.init_following(streams[0], streams[1..]) };
-        assert(r.l.following.len + 1 == streams.len);
-        return r;
+        const reader: Reader = .{ .l = Lexer.init_following(streams[0], streams[1..]) };
+        assert(reader.l.following.len + 1 == streams.len);
+        return reader;
     }
 
     /// The next operator, its operands in `operands` until the next call of any reader
     /// it's handed to; null at the end of the stream or where it can't be read on.
     /// `OutOfMemory` when the page's memory can't make room for them.
-    pub fn next(r: *Reader, operands: *Operands) error{OutOfMemory}!?Op {
-        assert(r.l.at <= r.l.data.len);
-        const start = r.l;
+    pub fn next(reader: *Reader, operands: *Operands) error{OutOfMemory}!?Op {
+        assert(reader.l.at <= reader.l.data.len);
+        const start = reader.l;
         // Each turn reads the operator, or makes twice the room for it and reads it again
         for (0..operands_growths_max + 2) |_| {
             operands.fixed.reset();
-            if (r.read(operands.fixed.allocator())) |op| {
+            if (reader.read(operands.fixed.allocator())) |op| {
                 return op;
             } else |err| switch (err) {
-                error.OutOfMemory => r.l = start,
+                error.OutOfMemory => reader.l = start,
             }
             const had: u32 = @intCast(operands.fixed.buffer.len);
             if (had == operands_bytes_max) return null; // Too large: the stream ends here
@@ -232,24 +232,24 @@ pub const Reader = struct {
     }
 
     /// The next operator, its operands in `alloc`, as `next`.
-    fn read(r: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
-        assert(r.l.at <= r.l.data.len);
+    fn read(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
+        assert(reader.l.at <= reader.l.data.len);
         var count: u32 = 0;
         // Each turn takes a token: no more turns than bytes left
-        const turns_max = r.l.bytes_left() + 1;
+        const turns_max = reader.l.bytes_left() + 1;
         var turn: u64 = 0;
         while (turn < turns_max) : (turn += 1) {
-            const token = (r.l.next() catch return null) orelse return null;
+            const token = (reader.l.next() catch return null) orelse return null;
             if (token == .keyword and !is_value_keyword(token.keyword)) {
                 const operator = Operator.of(token.keyword);
-                if (operator == .BI) return try r.inline_image(alloc);
-                return .{ .operator = operator, .operands = r.operands[0..count] };
+                if (operator == .BI) return try reader.inline_image(alloc);
+                return .{ .operator = operator, .operands = reader.operands[0..count] };
             }
-            const value = object.parse_from(alloc, &r.l, token, .content) catch |err| {
+            const value = object.parse_from(alloc, &reader.l, token, .content) catch |err| {
                 return damaged(err);
             };
             if (count == operands_max) return null; // Too many to belong to one operator
-            r.operands[count] = value;
+            reader.operands[count] = value;
             count += 1;
         }
         assert(count <= operands_max);
@@ -259,30 +259,33 @@ pub const Reader = struct {
     /// `BI`, its dictionary as keys and values up to `ID`, one white space, then its
     /// bytes up to the `EI` that ends them: the first `EI` standing alone between white
     /// spaces, as other readers find it.
-    fn inline_image(r: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
-        assert(r.l.at <= r.l.data.len);
+    fn inline_image(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
+        assert(reader.l.at <= reader.l.data.len);
         var items: std.ArrayList(object.Entry) = .empty;
         for (0..operands_max) |_| {
-            const token = (r.l.next() catch return null) orelse return null;
+            const token = (reader.l.next() catch return null) orelse return null;
             if (token == .keyword and std.mem.eql(u8, token.keyword, "ID")) break;
             if (token != .name) return null;
             const key = object.name(alloc, token.name) catch |err| return damaged(err);
-            const first = (r.l.next() catch return null) orelse return null;
-            const v = object.parse_from(alloc, &r.l, first, .content) catch |err| {
+            const first = (reader.l.next() catch return null) orelse return null;
+            const value = object.parse_from(alloc, &reader.l, first, .content) catch |err| {
                 return damaged(err);
             };
-            try items.append(alloc, .{ .key = key, .value = v });
+            try items.append(alloc, .{ .key = key, .value = value });
         } else return null;
-        const begin = r.l.at + 1; // One white space after ID
-        if (begin > r.l.data.len) return null;
-        const end = inline_end(r.l.data, begin) orelse return null;
+        const begin = reader.l.at + 1; // One white space after ID
+        if (begin > reader.l.data.len) return null;
+        const end = inline_end(reader.l.data, begin) orelse return null;
         assert(end >= begin);
-        assert(std.mem.eql(u8, r.l.data[end + 1 ..][0..2], "EI"));
-        r.l.at = end + 3; // Past the white space and the `EI`
+        assert(std.mem.eql(u8, reader.l.data[end + 1 ..][0..2], "EI"));
+        reader.l.at = end + 3; // Past the white space and the `EI`
         return .{
             .operator = .BI,
             .operands = &.{},
-            .inline_image = .{ .dict = .{ .entries = items.items }, .data = r.l.data[begin..end] },
+            .inline_image = .{
+                .dict = .{ .entries = items.items },
+                .data = reader.l.data[begin..end],
+            },
         };
     }
 };
@@ -313,31 +316,31 @@ fn inline_end(data: []const u8, begin: u32) ?u32 {
 }
 
 /// The keywords that are values, not operators.
-fn is_value_keyword(k: []const u8) bool {
-    assert(k.len > 0);
-    return std.mem.eql(u8, k, "true") or std.mem.eql(u8, k, "false") or
-        std.mem.eql(u8, k, "null");
+fn is_value_keyword(word: []const u8) bool {
+    assert(word.len > 0);
+    return std.mem.eql(u8, word, "true") or std.mem.eql(u8, word, "false") or
+        std.mem.eql(u8, word, "null");
 }
 
 test "operators come with their operands, an inline picture with its bytes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var operands: Operands = .{ .work = arena.allocator() };
-    var r = Reader.init("q 1 0 0 1 72 720 cm BT /F1 12 Tf [(He) -50 (llo)] TJ ET " ++
+    var reader = Reader.init("q 1 0 0 1 72 720 cm BT /F1 12 Tf [(He) -50 (llo)] TJ ET " ++
         "BI /W 2 /H 1 /BPC 8 /CS /G ID \x00\xff EI Q");
     const names = [_][]const u8{ "q", "cm", "BT", "Tf", "TJ", "ET", "BI", "Q" };
     const counts = [_]usize{ 0, 6, 0, 2, 1, 0, 0, 0 };
     for (names, counts) |name, count| {
-        const op = (try r.next(&operands)).?;
+        const op = (try reader.next(&operands)).?;
         try std.testing.expectEqualStrings(name, @tagName(op.operator));
         try std.testing.expectEqual(count, op.operands.len);
         if (std.mem.eql(u8, name, "TJ")) try std.testing.expectEqual(3, op.operands[0].array.len);
-        if (op.inline_image) |img| {
-            try std.testing.expectEqualSlices(u8, &.{ 0x00, 0xff }, img.data);
-            try std.testing.expectEqual(2, img.dict.get("W").?.integer);
+        if (op.inline_image) |image| {
+            try std.testing.expectEqualSlices(u8, &.{ 0x00, 0xff }, image.data);
+            try std.testing.expectEqual(2, image.dict.get("W").?.integer);
         }
     }
-    try std.testing.expect(try r.next(&operands) == null);
+    try std.testing.expect(try reader.next(&operands) == null);
 }
 
 test "a page's streams are read as one: an operator's operands, an array, across them" {
@@ -345,15 +348,15 @@ test "a page's streams are read as one: an operator's operands, an array, across
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var operands: Operands = .{ .work = arena.allocator() };
-    var r = Reader.init_streams(&.{ "BT 72 700", "Td [(a)", "-50 (b)] TJ", "ET" });
+    var reader = Reader.init_streams(&.{ "BT 72 700", "Td [(a)", "-50 (b)] TJ", "ET" });
     const names = [_][]const u8{ "BT", "Td", "TJ", "ET" };
     const counts = [_]usize{ 0, 2, 1, 0 };
     for (names, counts) |name, count| {
-        const op = (try r.next(&operands)).?;
+        const op = (try reader.next(&operands)).?;
         try std.testing.expectEqualStrings(name, @tagName(op.operator));
         try std.testing.expectEqual(count, op.operands.len);
     }
-    try std.testing.expect(try r.next(&operands) == null);
+    try std.testing.expect(try reader.next(&operands) == null);
     var none = Reader.init_streams(&.{});
     try std.testing.expect(try none.next(&operands) == null);
 }
@@ -362,13 +365,13 @@ test "an operator is read by its name, another word as unknown, and a number is 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var operands: Operands = .{ .work = arena.allocator() };
-    var r = Reader.init("1 0 R 0.5 g T* foo");
-    const unknown = (try r.next(&operands)).?;
+    var reader = Reader.init("1 0 R 0.5 g T* foo");
+    const unknown = (try reader.next(&operands)).?;
     try std.testing.expect(unknown.operator == .unknown); // `R`, which no content has
     try std.testing.expectEqual(2, unknown.operands.len);
-    try std.testing.expect((try r.next(&operands)).?.operator == .g);
-    try std.testing.expect((try r.next(&operands)).?.operator == .@"T*");
-    try std.testing.expect((try r.next(&operands)).?.operator == .unknown);
+    try std.testing.expect((try reader.next(&operands)).?.operator == .g);
+    try std.testing.expect((try reader.next(&operands)).?.operator == .@"T*");
+    try std.testing.expect((try reader.next(&operands)).?.operator == .unknown);
 }
 
 test "memory running out reading an operand goes up, not taken for the stream's end" {
@@ -377,8 +380,8 @@ test "memory running out reading an operand goes up, not taken for the stream's 
     var buffer: [16]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buffer);
     var operands: Operands = .{ .work = fixed.allocator() };
-    var r = Reader.init("[1 2 3 4 5 6 7 8] TJ");
-    try std.testing.expectError(error.OutOfMemory, r.next(&operands));
+    var reader = Reader.init("[1 2 3 4 5 6 7 8] TJ");
+    try std.testing.expectError(error.OutOfMemory, reader.next(&operands));
 }
 
 test "a stream's operands take the room of its largest operator, not of all of them" {
@@ -393,12 +396,12 @@ test "a stream's operands take the room of its largest operator, not of all of t
     const stream = try std.testing.allocator.alloc(u8, show.len * count);
     defer std.testing.allocator.free(stream);
     for (0..count) |i| @memcpy(stream[i * show.len ..][0..show.len], show);
-    var r = Reader.init(stream);
+    var reader = Reader.init(stream);
     for (0..count) |_| {
-        const op = (try r.next(&operands)).?;
+        const op = (try reader.next(&operands)).?;
         try std.testing.expectEqual(10, op.operands[0].array.len);
     }
-    try std.testing.expect(try r.next(&operands) == null);
+    try std.testing.expect(try reader.next(&operands) == null);
     // An operator past the most is the stream's end, as a damaged one: no room made for it
     const huge = try std.testing.allocator.alloc(u8, operands_bytes_max);
     defer std.testing.allocator.free(huge);
@@ -417,9 +420,9 @@ test "a damaged stream ends where it breaks, never a crash" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var operands: Operands = .{ .work = arena.allocator() };
-    var r = Reader.init("BT (unclosed Tj");
-    try std.testing.expect((try r.next(&operands)).?.operator == .BT);
-    try std.testing.expect(try r.next(&operands) == null);
+    var reader = Reader.init("BT (unclosed Tj");
+    try std.testing.expect((try reader.next(&operands)).?.operator == .BT);
+    try std.testing.expect(try reader.next(&operands) == null);
     // An inline picture's key that can't be read ends the stream there: once, it was
     // taken as an error that left the page unread
     var bad_key = Reader.init("q BI /W#zz 1 ID \x00 EI Q");
@@ -429,7 +432,7 @@ test "a damaged stream ends where it breaks, never a crash" {
     var bytes: [200]u8 = undefined;
     const alphabet = "q Q cm BT ET Tj TJ [ ] ( ) < > / 1 2 . BI ID EI";
     for (0..1000) |_| {
-        for (&bytes) |*b| b.* = alphabet[prng.random().uintLessThan(usize, alphabet.len)];
+        for (&bytes) |*byte| byte.* = alphabet[prng.random().uintLessThan(usize, alphabet.len)];
         var fuzz = Reader.init(&bytes);
         for (0..bytes.len) |_| {
             const op = fuzz.next(&operands) catch break;

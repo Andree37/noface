@@ -76,16 +76,16 @@ const Reading = struct {
 
     /// The font `named` gives, made the first time it's named: once a page, however
     /// many `Tf`s name it, as each made would be kept in the page's memory.
-    pub fn font(r: *Reading, named: Object) document.Error!?*Font {
-        assert(r.fonts.count() <= std.math.maxInt(u32));
+    pub fn font(reading: *Reading, named: Object) document.Error!?*Font {
+        assert(reading.fonts.count() <= std.math.maxInt(u32));
         const name = walk.FontName.of(named) orelse return null;
-        if (r.fonts.get(name)) |f| return f;
-        const dict = try r.doc.dict_of(named) orelse return null;
-        const f = try r.work.create(Font);
-        f.* = .{ .text = try text_font.Font.of(r.doc, r.work, dict) };
-        assert(!r.fonts.contains(name)); // Made once, else found above
-        try r.fonts.putNoClobber(r.work, name, f);
-        return f;
+        if (reading.fonts.get(name)) |found| return found;
+        const dict = try reading.doc.dict_of(named) orelse return null;
+        const made = try reading.work.create(Font);
+        made.* = .{ .text = try text_font.Font.of(reading.doc, reading.work, dict) };
+        assert(!reading.fonts.contains(name)); // Made once, else found above
+        try reading.fonts.putNoClobber(reading.work, name, made);
+        return made;
     }
 
     /// The walk has collected the glyph's characters, all that's read of it.
@@ -102,8 +102,8 @@ pub fn page_text(alloc: std.mem.Allocator, page_chars: []const Char) ![]const u8
     var out: std.ArrayList(u8) = .empty;
     var joiner: Joiner = .{};
     assert(page_chars.len <= std.math.maxInt(u32));
-    for (page_chars) |c| {
-        const joined = joiner.next(c) orelse continue;
+    for (page_chars) |char| {
+        const joined = joiner.next(char) orelse continue;
         try out.appendSlice(alloc, joined.gap);
         try out.appendSlice(alloc, joined.char());
     }
@@ -121,21 +121,29 @@ pub const Word = struct {
     x1: f32,
     y1: f32,
 
-    /// A word starting with `c`, its bytes from `start` to `end`.
-    fn of(c: Char, start: u32, end: u32) Word {
+    /// A word starting with `char`, its bytes from `start` to `end`.
+    fn of(char: Char, start: u32, end: u32) Word {
         assert(start < end);
-        return .{ .start = start, .end = end, .x0 = c.x0, .y0 = c.y0, .x1 = c.x1, .y1 = c.y1 };
+        assert(char.size > 0); // As the walk places a character, at a size
+        return .{
+            .start = start,
+            .end = end,
+            .x0 = char.x0,
+            .y0 = char.y0,
+            .x1 = char.x1,
+            .y1 = char.y1,
+        };
     }
 
-    /// The word gone on to `c`, its bytes now ending at `end`.
-    fn grow(w: *Word, c: Char, end: u32) void {
-        assert(end > w.end);
-        w.end = end;
-        w.x0 = @min(w.x0, c.x0);
-        w.y0 = @min(w.y0, c.y0);
-        w.x1 = @max(w.x1, c.x1);
-        w.y1 = @max(w.y1, c.y1);
-        assert(w.start < w.end);
+    /// The word gone on to `char`, its bytes now ending at `end`.
+    fn grow(word: *Word, char: Char, end: u32) void {
+        assert(end > word.end);
+        word.end = end;
+        word.x0 = @min(word.x0, char.x0);
+        word.y0 = @min(word.y0, char.y0);
+        word.x1 = @max(word.x1, char.x1);
+        word.y1 = @max(word.y1, char.y1);
+        assert(word.start < word.end);
     }
 };
 
@@ -146,36 +154,36 @@ pub fn words(page_chars: []const Char, out: []Word) u32 {
     var joiner: Joiner = .{};
     var count: u32 = 0;
     var open: ?Word = null; // The word being read, until a gap or a space ends it
-    for (page_chars) |c| {
-        const joined = joiner.next(c) orelse continue;
-        const ends = joined.gap.len > 0 or is_space(c.code_point);
+    for (page_chars) |char| {
+        const joined = joiner.next(char) orelse continue;
+        const ends = joined.gap.len > 0 or is_space(char.code_point);
         if (ends) {
-            if (open) |w| count = put(out, count, w);
+            if (open) |word| count = put(out, count, word);
             open = null;
         }
-        if (is_space(c.code_point)) continue;
-        if (open) |*w| {
-            w.grow(c, joiner.bytes);
+        if (is_space(char.code_point)) continue;
+        if (open) |*word| {
+            word.grow(char, joiner.bytes);
         } else {
-            open = .of(c, joiner.bytes - @as(u32, joined.len), joiner.bytes);
+            open = .of(char, joiner.bytes - @as(u32, joined.len), joiner.bytes);
         }
     }
-    if (open) |w| count = put(out, count, w);
+    if (open) |word| count = put(out, count, word);
     assert(count <= out.len);
     return count;
 }
 
-/// `out` with `w` put at `count`, when there's room: the count after.
-fn put(out: []Word, count: u32, w: Word) u32 {
+/// `out` with `word` put at `count`, when there's room: the count after.
+fn put(out: []Word, count: u32, word: Word) u32 {
     assert(count <= out.len);
-    assert(w.start < w.end);
+    assert(word.start < word.end);
     if (count == out.len) return count;
-    out[count] = w;
+    out[count] = word;
     return count + 1;
 }
 
-fn is_space(cp: u21) bool {
-    return cp == ' ' or cp == '\t' or cp == 0xA0;
+fn is_space(code_point: u21) bool {
+    return code_point == ' ' or code_point == '\t' or code_point == 0xA0;
 }
 
 /// Joins a page's characters one at a time as its text: what goes before each, and
@@ -186,38 +194,38 @@ const Joiner = struct {
 
     const Joined = struct {
         gap: []const u8,
-        buf: [4]u8,
+        encoded: [4]u8,
         len: u3,
 
-        fn char(j: *const Joined) []const u8 {
-            return j.buf[0..j.len];
+        fn char(joined: *const Joined) []const u8 {
+            return joined.encoded[0..joined.len];
         }
     };
 
-    /// What `c` adds to the text, or null for a character that can't be written.
-    fn next(j: *Joiner, c: Char) ?Joined {
-        assert(j.bytes <= std.math.maxInt(u32) - 8); // Room for a gap and a character
-        var joined: Joined = .{ .gap = "", .buf = undefined, .len = 0 };
-        joined.len = std.unicode.utf8Encode(c.code_point, &joined.buf) catch return null;
+    /// What `char` adds to the text, or null for a character that can't be written.
+    fn next(joiner: *Joiner, char: Char) ?Joined {
+        assert(joiner.bytes <= std.math.maxInt(u32) - 8); // Room for a gap and a character
+        var joined: Joined = .{ .gap = "", .encoded = undefined, .len = 0 };
+        joined.len = std.unicode.utf8Encode(char.code_point, &joined.encoded) catch return null;
         assert(joined.len >= 1);
-        if (j.previous) |p| joined.gap = separator(p, c);
-        j.previous = c;
-        j.bytes += @intCast(joined.gap.len + joined.len);
+        if (joiner.previous) |previous| joined.gap = separator(previous, char);
+        joiner.previous = char;
+        joiner.bytes += @intCast(joined.gap.len + joined.len);
         return joined;
     }
 };
 
 /// What goes between two characters drawn one after the other: a line end when the
 /// baseline moved, a space for a word's gap, else nothing (one already drawn counts).
-fn separator(a: Char, b: Char) []const u8 {
-    const size = @max(a.size, b.size);
-    assert(a.size >= 0);
-    assert(b.size >= 0);
+fn separator(before: Char, after: Char) []const u8 {
+    const size = @max(before.size, after.size);
+    assert(before.size >= 0);
+    assert(after.size >= 0);
     if (size == 0) return "";
-    if (@abs(b.y0 - a.y0) > size * line_gap) return "\n";
-    if (a.code_point == ' ' or b.code_point == ' ') return "";
-    if (b.x0 - a.x1 > size * space_gap) return " ";
-    if (b.x1 < a.x0) return " "; // Moved back on the same line: a new run of words
+    if (@abs(after.y0 - before.y0) > size * line_gap) return "\n";
+    if (before.code_point == ' ' or after.code_point == ' ') return "";
+    if (after.x0 - before.x1 > size * space_gap) return " ";
+    if (after.x1 < before.x0) return " "; // Moved back on the same line: a new run of words
     return "";
 }
 
@@ -254,8 +262,15 @@ test "a page's text comes out in words and lines, with kerning and forms" {
 
 test "a page's words are where its text has them, each boxed round its characters" {
     const at = struct {
-        fn char(cp: u21, x: f32, y: f32) Char {
-            return .{ .code_point = cp, .x0 = x, .y0 = y, .x1 = x + 6, .y1 = y + 10, .size = 10 };
+        fn char(code_point: u21, x: f32, y: f32) Char {
+            return .{
+                .code_point = code_point,
+                .x0 = x,
+                .y0 = y,
+                .x1 = x + 6,
+                .y1 = y + 10,
+                .size = 10,
+            };
         }
     }.char;
     // "ab cd" on a line, a space drawn between them, then "ef" a line under
@@ -270,8 +285,8 @@ test "a page's words are where its text has them, each boxed round its character
     const count = words(&page, &out);
     try std.testing.expectEqual(@as(u32, 3), count);
     const want = [_][]const u8{ "ab", "cd", "ef" };
-    for (out[0..count], want) |w, text| {
-        try std.testing.expectEqualStrings(text, joined[w.start..w.end]);
+    for (out[0..count], want) |word, text| {
+        try std.testing.expectEqualStrings(text, joined[word.start..word.end]);
     }
     try std.testing.expectEqual(@as(f32, 30), out[1].x1);
     try std.testing.expectEqual(@as(f32, 80), out[2].y0);

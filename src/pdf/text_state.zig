@@ -43,8 +43,8 @@ pub const Placed = struct {
     end: Matrix,
 
     /// Its rendering matrix and its advance's end (9.4.4), through `ctm`.
-    pub fn through(p: Placed, ctm: Matrix) Through {
-        return .{ .trm = p.at.then(ctm), .end = p.end.then(ctm) };
+    pub fn through(placed: Placed, ctm: Matrix) Through {
+        return .{ .trm = placed.at.then(ctm), .end = placed.end.then(ctm) };
     }
 };
 
@@ -64,112 +64,119 @@ pub const Machine = struct {
     tm: Matrix = .{},
     tlm: Matrix = .{},
 
-    /// Applies text operator `operator` with its operands `o`; one with the wrong
+    /// Applies text operator `operator` with its `operands`; one with the wrong
     /// operands changes nothing.
-    pub fn apply(m: *Machine, t: *State, operator: Setting, o: []const Object) void {
-        assert(o.len <= content.operands_max);
+    pub fn apply(
+        machine: *Machine,
+        state: *State,
+        operator: Setting,
+        operands: []const Object,
+    ) void {
+        assert(operands.len <= content.operands_max);
         switch (operator) {
-            .BT => m.* = .{},
-            .Tc => if (one(o)) |v| {
-                t.char_spacing = @floatCast(v);
+            .BT => machine.* = .{},
+            .Tc => if (one(operands)) |value| {
+                state.char_spacing = @floatCast(value);
             },
-            .Tw => if (one(o)) |v| {
-                t.word_spacing = @floatCast(v);
+            .Tw => if (one(operands)) |value| {
+                state.word_spacing = @floatCast(value);
             },
-            .Tz => if (one(o)) |v| {
-                t.scale = @floatCast(v / percent);
+            .Tz => if (one(operands)) |value| {
+                state.scale = @floatCast(value / percent);
             },
-            .TL => if (one(o)) |v| {
-                t.leading = @floatCast(v);
+            .TL => if (one(operands)) |value| {
+                state.leading = @floatCast(value);
             },
-            .Ts => if (one(o)) |v| {
-                t.rise = @floatCast(v);
+            .Ts => if (one(operands)) |value| {
+                state.rise = @floatCast(value);
             },
-            .Tr => if (one(o)) |v| {
-                const known = v >= mode_fill and v <= mode_invisible_clip; // NaN fails too
-                t.mode = if (known) @intFromFloat(v) else mode_fill;
+            .Tr => if (one(operands)) |value| {
+                // NaN fails too
+                const known = value >= mode_fill and value <= mode_invisible_clip;
+                state.mode = if (known) @intFromFloat(value) else mode_fill;
             },
-            .Td, .TD => if (o.len == 2) {
-                const tx: f32 = @floatCast(o[0].number() orelse 0);
-                const ty: f32 = @floatCast(o[1].number() orelse 0);
-                if (operator == .TD) t.leading = -ty;
-                m.tlm = (Matrix{ .e = tx, .f = ty }).then(m.tlm);
-                m.tm = m.tlm;
+            .Td, .TD => if (operands.len == 2) {
+                const tx: f32 = @floatCast(operands[0].number() orelse 0);
+                const ty: f32 = @floatCast(operands[1].number() orelse 0);
+                if (operator == .TD) state.leading = -ty;
+                machine.tlm = (Matrix{ .e = tx, .f = ty }).then(machine.tlm);
+                machine.tm = machine.tlm;
             },
-            .Tm => if (Matrix.of(o)) |given| {
-                m.tlm = given;
-                m.tm = given;
+            .Tm => if (Matrix.of(operands)) |given| {
+                machine.tlm = given;
+                machine.tm = given;
             },
-            .@"T*" => m.next_line(t.*),
+            .@"T*" => machine.next_line(state.*),
         }
-        assert(t.mode <= mode_invisible_clip);
+        assert(state.mode <= mode_invisible_clip);
     }
 
-    /// Applies text-showing operator `operator` with its operands `o`, calling
+    /// Applies text-showing operator `operator` with its `operands`, calling
     /// `sink.glyph` for each glyph it places; one with the wrong operands shows nothing.
     pub fn show_op(
-        m: *Machine,
-        t: *State,
+        machine: *Machine,
+        state: *State,
         operator: Showing,
-        o: []const Object,
+        operands: []const Object,
         sink: anytype,
     ) !void {
-        assert(o.len <= content.operands_max);
-        assert(t.mode <= mode_invisible_clip);
+        assert(operands.len <= content.operands_max);
+        assert(state.mode <= mode_invisible_clip);
         switch (operator) {
-            .Tj => if (o.len == 1) try m.show(t.*, o[0], sink),
-            .@"'" => if (o.len == 1) {
-                m.next_line(t.*);
-                try m.show(t.*, o[0], sink);
+            .Tj => if (operands.len == 1) try machine.show(state.*, operands[0], sink),
+            .@"'" => if (operands.len == 1) {
+                machine.next_line(state.*);
+                try machine.show(state.*, operands[0], sink);
             },
-            .@"\"" => if (o.len == 3) {
-                t.word_spacing = @floatCast(o[0].number() orelse 0);
-                t.char_spacing = @floatCast(o[1].number() orelse 0);
-                m.next_line(t.*);
-                try m.show(t.*, o[2], sink);
+            .@"\"" => if (operands.len == 3) {
+                state.word_spacing = @floatCast(operands[0].number() orelse 0);
+                state.char_spacing = @floatCast(operands[1].number() orelse 0);
+                machine.next_line(state.*);
+                try machine.show(state.*, operands[2], sink);
             },
-            .TJ => if (o.len == 1 and o[0] == .array) {
-                for (o[0].array) |item| {
+            .TJ => if (operands.len == 1 and operands[0] == .array) {
+                for (operands[0].array) |item| {
                     if (item.number()) |adjust| {
-                        const tx: f32 = @floatCast(-adjust / thousandths * t.size * t.scale);
-                        m.tm = (Matrix{ .e = tx }).then(m.tm);
-                    } else try m.show(t.*, item, sink);
+                        const tx: f32 =
+                            @floatCast(-adjust / thousandths * state.size * state.scale);
+                        machine.tm = (Matrix{ .e = tx }).then(machine.tm);
+                    } else try machine.show(state.*, item, sink);
                 }
             },
         }
     }
 
-    fn next_line(m: *Machine, t: State) void {
-        m.tlm = (Matrix{ .f = -t.leading }).then(m.tlm);
-        m.tm = m.tlm;
+    fn next_line(machine: *Machine, state: State) void {
+        machine.tlm = (Matrix{ .f = -state.leading }).then(machine.tlm);
+        machine.tm = machine.tlm;
     }
 
     /// A string's glyphs placed in turn, the text matrix moved past each.
-    fn show(m: *Machine, t: State, s: Object, sink: anytype) !void {
-        if (s != .string) return;
-        const font = t.font orelse return; // Text with no font set draws nothing
-        assert(t.mode <= mode_invisible_clip);
-        var glyphs = font.glyphs(s.string);
-        const size: Matrix = .{ .a = t.size * t.scale, .d = t.size, .f = t.rise };
-        for (0..s.string.len) |_| {
-            const g = glyphs.next() orelse break;
-            assert(g.chars.len <= text_font.chars_max);
-            const advance = (g.width / thousandths * t.size + t.char_spacing +
-                if (g.space) t.word_spacing else 0) * t.scale;
+    fn show(machine: *Machine, state: State, string: Object, sink: anytype) !void {
+        if (string != .string) return;
+        const font = state.font orelse return; // Text with no font set draws nothing
+        assert(state.mode <= mode_invisible_clip);
+        var glyphs = font.glyphs(string.string);
+        const size: Matrix = .{ .a = state.size * state.scale, .d = state.size, .f = state.rise };
+        for (0..string.string.len) |_| {
+            const glyph = glyphs.next() orelse break;
+            assert(glyph.chars.len <= text_font.chars_max);
+            const advance = (glyph.width / thousandths * state.size + state.char_spacing +
+                if (glyph.space) state.word_spacing else 0) * state.scale;
             const step: Matrix = .{ .e = advance };
             try sink.glyph(.{
-                .glyph = g,
-                .at = size.then(m.tm),
-                .end = step.then(m.tm),
+                .glyph = glyph,
+                .at = size.then(machine.tm),
+                .end = step.then(machine.tm),
             });
-            m.tm = step.then(m.tm);
+            machine.tm = step.then(machine.tm);
         }
     }
 };
 
 /// A text state operator's one number (9.3); null for any other operands.
-fn one(o: []const Object) ?f64 {
-    assert(o.len <= content.operands_max);
-    if (o.len != 1) return null;
-    return o[0].number();
+fn one(operands: []const Object) ?f64 {
+    assert(operands.len <= content.operands_max);
+    if (operands.len != 1) return null;
+    return operands[0].number();
 }

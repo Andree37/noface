@@ -34,15 +34,15 @@ pub const Chars = struct {
     len: u8 = 0,
     code_points: [chars_max]u21 = undefined,
 
-    pub fn slice(c: *const Chars) []const u21 {
-        assert(c.len <= chars_max);
-        return c.code_points[0..c.len];
+    pub fn slice(chars: *const Chars) []const u21 {
+        assert(chars.len <= chars_max);
+        return chars.code_points[0..chars.len];
     }
 
-    fn one(cp: u21) Chars {
-        var c: Chars = .{ .len = 1 };
-        c.code_points[0] = cp;
-        return c;
+    fn one(code_point: u21) Chars {
+        var chars: Chars = .{ .len = 1 };
+        chars.code_points[0] = code_point;
+        return chars;
     }
 };
 
@@ -89,65 +89,66 @@ pub const Font = struct {
         assert(doc.pages.len > 0 or doc.table.entries.len > 0); // An open document's
         const subtype_object: Object = dict.get("Subtype") orelse .null;
         const subtype = subtype_object.as_name() orelse "";
-        var f: Font = .{ .kind = if (std.mem.eql(u8, subtype, "Type0")) .{
+        var font: Font = .{ .kind = if (std.mem.eql(u8, subtype, "Type0")) .{
             .composite = .{
                 .cmap = try encoding_cmap(doc, work, dict),
                 .widths = try CidWidths.read(doc, work, dict),
             },
         } else .{ .simple = try read_simple(doc, dict) } };
-        assert(f.to_unicode.count() == 0);
-        const data = try optional_stream(doc, work, dict.get("ToUnicode")) orelse return f;
-        try read_cmap(work, data, &f.to_unicode);
-        assert(f.to_unicode.count() <= map_codes_max);
-        return f;
+        assert(font.to_unicode.count() == 0);
+        const data = try optional_stream(doc, work, dict.get("ToUnicode")) orelse return font;
+        try read_cmap(work, data, &font.to_unicode);
+        assert(font.to_unicode.count() <= map_codes_max);
+        return font;
     }
 
     /// The font with all it points to copied into `alloc`, so it outlasts the page's
     /// memory it was read into: its character map, and a composite font's CMap and
     /// widths.
-    pub fn copy(f: *const Font, alloc: std.mem.Allocator) error{OutOfMemory}!Font {
-        var kept = f.*;
-        switch (f.kind) {
+    pub fn copy(font: *const Font, alloc: std.mem.Allocator) error{OutOfMemory}!Font {
+        var kept = font.*;
+        switch (font.kind) {
             .simple => {},
-            .composite => |c| kept.kind = .{ .composite = .{
-                .cmap = try c.cmap.copy(alloc),
-                .widths = try c.widths.copy(alloc),
+            .composite => |composite| kept.kind = .{ .composite = .{
+                .cmap = try composite.cmap.copy(alloc),
+                .widths = try composite.widths.copy(alloc),
             } },
         }
-        kept.to_unicode = try f.to_unicode.clone(alloc);
-        assert(kept.to_unicode.count() == f.to_unicode.count());
-        assert(std.meta.activeTag(kept.kind) == std.meta.activeTag(f.kind));
+        kept.to_unicode = try font.to_unicode.clone(alloc);
+        assert(kept.to_unicode.count() == font.to_unicode.count());
+        assert(std.meta.activeTag(kept.kind) == std.meta.activeTag(font.kind));
         return kept;
     }
 
-    /// The glyphs of string `s` in turn: a byte a code for a simple font, as its CMap
+    /// The glyphs of `string` in turn: a byte a code for a simple font, as its CMap
     /// splits them for a composite one.
-    pub fn glyphs(f: *const Font, s: []const u8) Glyphs {
-        assert(s.len <= lexer.file_size_max);
-        return .{ .font = f, .s = s };
+    pub fn glyphs(font: *const Font, string: []const u8) Glyphs {
+        assert(string.len <= lexer.file_size_max);
+        return .{ .font = font, .string = string };
     }
 
     /// Code `code`, `len` bytes long, as a glyph: its characters by the `ToUnicode` map,
     /// else a simple font's encoding (a composite font's codes say nothing without one).
-    fn glyph(f: *const Font, code: u32, len: u8) Glyph {
+    fn glyph(font: *const Font, code: u32, len: u8) Glyph {
         assert(len >= 1);
         assert(len <= cmap_mod.code_bytes_max);
-        const mapped = f.to_unicode.get(code);
-        return switch (f.kind) {
-            .simple => |s| .{
+        const mapped = font.to_unicode.get(code);
+        return switch (font.kind) {
+            .simple => |simple| .{
                 .code = code,
                 .cid = code,
-                .chars = mapped orelse if (s.chars[code] != 0) Chars.one(s.chars[code]) else .{},
-                .width = s.widths[code],
+                .chars = mapped orelse
+                    if (simple.chars[code] != 0) Chars.one(simple.chars[code]) else .{},
+                .width = simple.widths[code],
                 .space = code == ' ',
             },
-            .composite => |c| composite: {
-                const cid = c.cmap.cid(code);
+            .composite => |composite| composite: {
+                const cid = composite.cmap.cid(code);
                 break :composite .{
                     .code = code,
                     .cid = cid,
                     .chars = mapped orelse .{},
-                    .width = c.widths.of(cid),
+                    .width = composite.widths.of(cid),
                     // Word spacing widens a one-byte 32 alone, in any font (9.3.3)
                     .space = len == 1 and code == ' ',
                 };
@@ -158,19 +159,19 @@ pub const Font = struct {
 
 pub const Glyphs = struct {
     font: *const Font,
-    s: []const u8,
+    string: []const u8,
     at: u32 = 0,
 
-    pub fn next(g: *Glyphs) ?Glyph {
-        assert(g.at <= g.s.len);
-        const rest = g.s[g.at..];
-        const code: cmap_mod.Code = switch (g.font.kind) {
+    pub fn next(glyphs: *Glyphs) ?Glyph {
+        assert(glyphs.at <= glyphs.string.len);
+        const rest = glyphs.string[glyphs.at..];
+        const code: cmap_mod.Code = switch (glyphs.font.kind) {
             .simple => if (rest.len > 0) .{ .value = rest[0], .len = 1 } else return null,
-            .composite => |c| c.cmap.next(rest) orelse return null,
+            .composite => |composite| composite.cmap.next(rest) orelse return null,
         };
-        g.at += code.len;
-        assert(g.at <= g.s.len);
-        return g.font.glyph(code.value, code.len);
+        glyphs.at += code.len;
+        assert(glyphs.at <= glyphs.string.len);
+        return glyphs.font.glyph(code.value, code.len);
     }
 };
 
@@ -187,9 +188,9 @@ fn encoding_cmap(
     // A name: the identity, or one noface can't read
     const data = try optional_stream(doc, work, dict.get("Encoding")) orelse return .identity;
     assert(data.len <= cmap_size_max);
-    const c = try cmap_mod.read(work, data);
-    assert(c.spaces_count > 0); // The identity's when it names none
-    return c;
+    const cmap = try cmap_mod.read(work, data);
+    assert(cmap.spaces_count > 0); // The identity's when it names none
+    return cmap;
 }
 
 /// The stream `given` refers to, a font's optional map, unpacked into `work`; null for
@@ -199,17 +200,17 @@ fn optional_stream(
     work: std.mem.Allocator,
     given: ?Object,
 ) error{OutOfMemory}!?[]const u8 {
-    const o = given orelse return null;
-    if (o != .ref) return null; // A map is a stream, which only a reference can be
-    const s = try doc.stream(work, o.ref) orelse return null;
-    assert(s.num == o.ref.num); // Its key the table's, as `stream` gives it
-    const d = doc.decoded(work, s, cmap_size_max) catch |err| {
+    const map_object = given orelse return null;
+    if (map_object != .ref) return null; // A map is a stream, which only a reference can be
+    const stream = try doc.stream(work, map_object.ref) orelse return null;
+    assert(stream.num == map_object.ref.num); // Its key the table's, as `stream` gives it
+    const decoded = doc.decoded(work, stream, cmap_size_max) catch |err| {
         try document.pass_over(err);
         return null; // Damaged, or of a filter noface can't undo
     };
-    if (d.undecoded != null) return null; // A picture codec's bytes are no map
-    assert(d.bytes.len <= cmap_size_max);
-    return d.bytes;
+    if (decoded.undecoded != null) return null; // A picture codec's bytes are no map
+    assert(decoded.bytes.len <= cmap_size_max);
+    return decoded.bytes;
 }
 
 /// A simple font's code: one byte (9.6.6), so 256 of them.
@@ -220,7 +221,7 @@ const simple_code_bounds: lexer.Bounds = .{ .min = 0, .max = simple_codes - 1 };
 /// `/Widths` from `/FirstChar`, or a standard font's own by character when it gives
 /// none.
 fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
-    var s: Font.Simple = .{
+    var simple: Font.Simple = .{
         .chars = try simple_encoding(doc, dict),
         .widths = @splat(width_unknown),
     };
@@ -230,20 +231,20 @@ fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
         // None given: a standard font's own, by each code's character
         const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
         if (standard(base_font.as_name() orelse "")) |font| {
-            for (&s.widths, s.chars) |*width, char| width.* = standard_width(font, char);
+            for (&simple.widths, simple.chars) |*width, char| width.* = standard_width(font, char);
         }
-        return s;
+        return simple;
     }
-    const first = first_object.int_in(u32, simple_code_bounds) orelse return s;
-    if (try missing_width(doc, dict)) |m| s.widths = @splat(m);
+    const first = first_object.int_in(u32, simple_code_bounds) orelse return simple;
+    if (try missing_width(doc, dict)) |missing| simple.widths = @splat(missing);
     assert(first < simple_codes);
     const count = @min(list.array.len, simple_codes - first);
     for (list.array[0..count], first..) |item, code| {
-        const v = (try doc.deref(item)).number() orelse continue;
-        s.widths[code] = @floatCast(v);
+        const width = (try doc.deref(item)).number() orelse continue;
+        simple.widths[code] = @floatCast(width);
     }
     assert(first + count <= simple_codes);
-    return s;
+    return simple;
 }
 
 /// A composite font's widths (9.7.4.3): its runs of CIDs from `/W`, made disjoint and
@@ -262,92 +263,97 @@ const CidWidths = struct {
         each: bool,
 
         /// Its CIDs from `first` to `last`, with their widths (ranges.zig).
-        pub fn part(r: Run, first: u32, last: u32) Run {
-            assert(r.first <= first);
-            assert(last <= r.last);
-            const at = if (r.each) r.at + (first - r.first) else r.at;
-            return .{ .first = first, .last = last, .at = at, .each = r.each };
+        pub fn part(run: Run, first: u32, last: u32) Run {
+            assert(run.first <= first);
+            assert(last <= run.last);
+            const at = if (run.each) run.at + (first - run.first) else run.at;
+            return .{ .first = first, .last = last, .at = at, .each = run.each };
         }
     };
 
-    fn of(w: *const CidWidths, cid: u32) f32 {
+    fn of(cid_widths: *const CidWidths, cid: u32) f32 {
         // The runs starting at or before it, the last of them the one that may hold it
-        const before = std.sort.partitionPoint(Run, w.runs, cid, starts_by);
-        assert(before <= w.runs.len);
-        if (before == 0) return w.default;
-        const r = w.runs[before - 1];
-        assert(r.first <= cid);
-        if (cid > r.last) return w.default;
-        return w.widths[if (r.each) r.at + (cid - r.first) else r.at];
+        const before = std.sort.partitionPoint(Run, cid_widths.runs, cid, starts_by);
+        assert(before <= cid_widths.runs.len);
+        if (before == 0) return cid_widths.default;
+        const run = cid_widths.runs[before - 1];
+        assert(run.first <= cid);
+        if (cid > run.last) return cid_widths.default;
+        return cid_widths.widths[if (run.each) run.at + (cid - run.first) else run.at];
     }
 
-    fn copy(w: *const CidWidths, alloc: std.mem.Allocator) error{OutOfMemory}!CidWidths {
+    fn copy(cid_widths: *const CidWidths, alloc: std.mem.Allocator) error{OutOfMemory}!CidWidths {
         const kept: CidWidths = .{
-            .runs = try alloc.dupe(Run, w.runs),
-            .widths = try alloc.dupe(f32, w.widths),
-            .default = w.default,
+            .runs = try alloc.dupe(Run, cid_widths.runs),
+            .widths = try alloc.dupe(f32, cid_widths.widths),
+            .default = cid_widths.default,
         };
-        assert(kept.runs.len == w.runs.len);
-        assert(kept.widths.len == w.widths.len);
+        assert(kept.runs.len == cid_widths.runs.len);
+        assert(kept.widths.len == cid_widths.widths.len);
         return kept;
     }
 
     /// `/W` and `/DW` of the font's descendant, read into `work`: its first
     /// `ranges.ranges_max` runs, where they overlap each CID the last's.
     fn read(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemory}!CidWidths {
-        var w: CidWidths = .{};
-        const kids = try doc.deref(dict.get("DescendantFonts") orelse return w);
-        if (kids != .array or kids.array.len == 0) return w;
-        const descendant = try doc.dict_of(kids.array[0]) orelse return w;
+        var cid_widths: CidWidths = .{};
+        const kids = try doc.deref(dict.get("DescendantFonts") orelse return cid_widths);
+        if (kids != .array or kids.array.len == 0) return cid_widths;
+        const descendant = try doc.dict_of(kids.array[0]) orelse return cid_widths;
         const dw = try doc.deref(descendant.get("DW") orelse .null);
-        if (dw.number()) |d| w.default = @floatCast(d);
-        const list = try doc.deref(descendant.get("W") orelse return w);
-        if (list != .array) return w;
+        if (dw.number()) |given| cid_widths.default = @floatCast(given);
+        const list = try doc.deref(descendant.get("W") orelse return cid_widths);
+        if (list != .array) return cid_widths;
         var runs: std.ArrayList(Run) = .empty;
         var widths: std.ArrayList(f32) = .empty;
-        var i: u32 = 0;
+        var index: u32 = 0;
         // Each turn takes two or three of its items
         for (0..list.array.len) |_| {
-            if (i + 1 >= list.array.len) break;
+            if (index + 1 >= list.array.len) break;
             if (runs.items.len == ranges_mod.ranges_max) break;
-            const first = (try doc.deref(list.array[i])).number() orelse break;
-            const second = try doc.deref(list.array[i + 1]);
+            const first = (try doc.deref(list.array[index])).number() orelse break;
+            const second = try doc.deref(list.array[index + 1]);
             if (second == .array) {
-                i += 2;
-                const c = cid_of(first) orelse continue;
+                index += 2;
+                const first_cid = cid_of(first) orelse continue;
                 if (second.array.len == 0) continue;
                 const at: u32 = @intCast(widths.items.len);
                 for (second.array) |item| {
-                    const width = (try doc.deref(item)).number() orelse w.default;
+                    const width = (try doc.deref(item)).number() orelse cid_widths.default;
                     try widths.append(work, @floatCast(width));
                 }
-                const count = @min(second.array.len, cid_max + 1 - c);
-                const last: u32 = c + @as(u32, @intCast(count)) - 1;
-                try runs.append(work, .{ .first = c, .last = last, .at = at, .each = true });
+                const count = @min(second.array.len, cid_max + 1 - first_cid);
+                const last: u32 = first_cid + @as(u32, @intCast(count)) - 1;
+                try runs.append(work, .{
+                    .first = first_cid,
+                    .last = last,
+                    .at = at,
+                    .each = true,
+                });
             } else {
-                if (i + 2 >= list.array.len) break;
+                if (index + 2 >= list.array.len) break;
                 const last = second.number() orelse break;
-                const width = (try doc.deref(list.array[i + 2])).number() orelse break;
-                i += 3;
-                const lo = cid_of(first) orelse 0;
-                const hi = cid_of(last) orelse 0;
-                if (hi < lo) continue; // A range of none
+                const width = (try doc.deref(list.array[index + 2])).number() orelse break;
+                index += 3;
+                const low = cid_of(first) orelse 0;
+                const high = cid_of(last) orelse 0;
+                if (high < low) continue; // A range of none
                 const at: u32 = @intCast(widths.items.len);
                 try widths.append(work, @floatCast(width));
-                try runs.append(work, .{ .first = lo, .last = hi, .at = at, .each = false });
+                try runs.append(work, .{ .first = low, .last = high, .at = at, .each = false });
             }
         }
-        for (runs.items) |r| assert(r.at < widths.items.len);
-        w.runs = try ranges_mod.disjoint(Run, work, runs.items);
-        w.widths = widths.items;
-        assert(w.runs.len <= 2 * runs.items.len);
-        return w;
+        for (runs.items) |run| assert(run.at < widths.items.len);
+        cid_widths.runs = try ranges_mod.disjoint(Run, work, runs.items);
+        cid_widths.widths = widths.items;
+        assert(cid_widths.runs.len <= 2 * runs.items.len);
+        return cid_widths;
     }
 };
 
-/// Whether run `r` starts at or before `cid`: true for a sorted list's first ones.
-fn starts_by(cid: u32, r: CidWidths.Run) bool {
-    return r.first <= cid;
+/// Whether `run` starts at or before `cid`: true for a sorted list's first ones.
+fn starts_by(cid: u32, run: CidWidths.Run) bool {
+    return run.first <= cid;
 }
 
 /// The highest CID there is (9.7.4.1).
@@ -358,11 +364,11 @@ const code_point_max = 0x10ffff;
 /// The standard font a base font name is, its subset tag (`ABCDEF+`) left off.
 fn standard(base_font: []const u8) ?*const standard_widths.Font {
     const plus = std.mem.indexOfScalar(u8, base_font, '+');
-    const name = if (plus) |p| base_font[p + 1 ..] else base_font;
+    const name = if (plus) |index| base_font[index + 1 ..] else base_font;
     assert(name.len <= base_font.len);
-    for (&standard_widths.fonts) |*f| {
-        assert(f.name.len > 0);
-        if (std.mem.eql(u8, f.name, name)) return f;
+    for (&standard_widths.fonts) |*font| {
+        assert(font.name.len > 0);
+        if (std.mem.eql(u8, font.name, name)) return font;
     }
     return null;
 }
@@ -373,23 +379,23 @@ fn standard_width(font: *const standard_widths.Font, char: u21) f32 {
     assert(font.widths.len > 0);
     assert(font.default > 0 or font.widths.len > 0);
     const found = std.sort.binarySearch(Width, font.widths, char, struct {
-        fn order(c: u21, w: Width) std.math.Order {
-            return std.math.order(c, w.code_point);
+        fn order(code_point: u21, width: Width) std.math.Order {
+            return std.math.order(code_point, width.code_point);
         }
     }.order);
-    return @floatFromInt(if (found) |i| font.widths[i].width else font.default);
+    return @floatFromInt(if (found) |index| font.widths[index].width else font.default);
 }
 
 /// A number the file gives as a CID: a whole one from 0 to `cid_max`, else none.
-fn cid_of(x: f64) ?u32 {
-    if (!(x >= 0 and x <= cid_max)) return null;
-    return @intFromFloat(x);
+fn cid_of(number: f64) ?u32 {
+    if (!(number >= 0 and number <= cid_max)) return null;
+    return @intFromFloat(number);
 }
 
 fn missing_width(doc: *Document, dict: Dict) error{OutOfMemory}!?f32 {
     const descriptor = try doc.dict_of(dict.get("FontDescriptor")) orelse return null;
-    const m = (try doc.deref(descriptor.get("MissingWidth") orelse return null)).number();
-    return if (m) |v| @floatCast(v) else null;
+    const missing = (try doc.deref(descriptor.get("MissingWidth") orelse return null)).number();
+    return if (missing) |width| @floatCast(width) else null;
 }
 
 /// A simple font's code to character: its base encoding (named, or Standard), with
@@ -397,28 +403,28 @@ fn missing_width(doc: *Document, dict: Dict) error{OutOfMemory}!?f32 {
 fn simple_encoding(doc: *Document, dict: Dict) error{OutOfMemory}![simple_codes]u21 {
     var table: [simple_codes]u21 = encodings.standard;
     assert(table[' '] == ' ');
-    const e = try doc.deref(dict.get("Encoding") orelse return table);
-    const base_name: ?[]const u8 = switch (e) {
-        .name => |n| n,
-        .dict => |d| if (d.get("BaseEncoding")) |b| b.as_name() else null,
+    const encoding = try doc.deref(dict.get("Encoding") orelse return table);
+    const base_name: ?[]const u8 = switch (encoding) {
+        .name => |name| name,
+        .dict => |given| if (given.get("BaseEncoding")) |named| named.as_name() else null,
         .null, .boolean, .integer, .real, .string, .array, .ref => null,
     };
-    if (base_name) |n| {
-        table = base(n);
+    if (base_name) |name| {
+        table = base(name);
         assert(table['A'] == 'A'); // Each base encoding keeps ASCII's letters
     }
-    if (e != .dict) return table;
-    const differences = try doc.deref(e.dict.get("Differences") orelse return table);
+    if (encoding != .dict) return table;
+    const differences = try doc.deref(encoding.dict.get("Differences") orelse return table);
     if (differences != .array) return table;
     // The next code a name is given to: one past the codes for a number that's none of
     // them, whose names are then passed over, so no count from any number overflows
     var code: u32 = 0;
     for (differences.array) |item| {
-        const v = try doc.deref(item);
-        switch (v) {
-            .integer => code = v.int_in(u32, simple_code_bounds) orelse simple_codes,
-            .name => |n| {
-                if (code < simple_codes) table[code] = from_glyph_name(n);
+        const value = try doc.deref(item);
+        switch (value) {
+            .integer => code = value.int_in(u32, simple_code_bounds) orelse simple_codes,
+            .name => |name| {
+                if (code < simple_codes) table[code] = from_glyph_name(name);
                 code = @min(code + 1, simple_codes);
             },
             .null, .boolean, .real, .string, .array, .dict, .ref => {},
@@ -452,17 +458,17 @@ pub fn from_glyph_name(name: []const u8) u21 {
 fn listed(name: []const u8) ?u21 {
     const list = &glyph_list.entries;
     const found = std.sort.binarySearch(glyph_list.Entry, list, name, order_name);
-    return if (found) |i| list[i].code else null;
+    return if (found) |index| list[index].code else null;
 }
 
-fn order_name(name: []const u8, e: glyph_list.Entry) std.math.Order {
-    return std.mem.order(u8, name, e.name);
+fn order_name(name: []const u8, entry: glyph_list.Entry) std.math.Order {
+    return std.mem.order(u8, name, entry.name);
 }
 
 fn hex_code(digits: []const u8) u21 {
-    const v = hex.value(digits) orelse return 0;
-    if (v > code_point_max or utf16.is_surrogate(@intCast(v))) return 0;
-    return @intCast(v);
+    const value = hex.value(digits) orelse return 0;
+    if (value > code_point_max or utf16.is_surrogate(@intCast(value))) return 0;
+    return @intCast(value);
 }
 
 /// A `ToUnicode` CMap's `bfchar` and `bfrange` entries into `map` (9.10.3): codes to
@@ -470,24 +476,24 @@ fn hex_code(digits: []const u8) u21 {
 fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) error{OutOfMemory}!void {
     assert(data.len <= lexer.file_size_max);
     var writer: MapWriter = .{ .alloc = alloc, .map = map };
-    var l = Lexer.init(data, 0);
+    var tokens = Lexer.init(data, 0);
     var mode: enum { none, char, range } = .none;
     var held: [3]lexer.Token = undefined;
     var count: u32 = 0;
     for (0..data.len) |_| {
         if (writer.full()) return;
-        const token = (l.next() catch return) orelse return;
+        const token = (tokens.next() catch return) orelse return;
         if (token == .keyword) {
-            const k = token.keyword;
-            if (std.mem.eql(u8, k, "beginbfchar")) mode = .char;
-            if (std.mem.eql(u8, k, "beginbfrange")) mode = .range;
-            if (std.mem.startsWith(u8, k, "end")) mode = .none;
+            const keyword = token.keyword;
+            if (std.mem.eql(u8, keyword, "beginbfchar")) mode = .char;
+            if (std.mem.eql(u8, keyword, "beginbfrange")) mode = .range;
+            if (std.mem.startsWith(u8, keyword, "end")) mode = .none;
             count = 0;
             continue;
         }
         if (mode == .none) continue;
         if (mode == .range and token == .array_open) {
-            if (count == 2) try range_array(&writer, &l, held[0], held[1]);
+            if (count == 2) try range_array(&writer, &tokens, held[0], held[1]);
             count = 0;
             continue;
         }
@@ -515,85 +521,90 @@ const MapWriter = struct {
     map: *Map,
     written: u32 = 0,
 
-    fn full(w: *const MapWriter) bool {
-        assert(w.written <= map_writes_max);
-        assert(w.map.count() <= map_codes_max);
-        return w.written == map_writes_max or w.map.count() == map_codes_max;
+    fn full(writer: *const MapWriter) bool {
+        assert(writer.written <= map_writes_max);
+        assert(writer.map.count() <= map_codes_max);
+        return writer.written == map_writes_max or writer.map.count() == map_codes_max;
     }
 
     /// `code`'s characters put in the map, unless it's full.
-    fn put(w: *MapWriter, code: u32, chars: Chars) error{OutOfMemory}!void {
+    fn put(writer: *MapWriter, code: u32, chars: Chars) error{OutOfMemory}!void {
         assert(chars.len <= chars_max);
-        if (w.full()) return;
-        try w.map.put(w.alloc, code, chars);
-        w.written += 1;
+        if (writer.full()) return;
+        try writer.map.put(writer.alloc, code, chars);
+        writer.written += 1;
     }
 };
 
 /// A CMap's code: its hex digits as one number.
-fn code_of(t: lexer.Token) ?u32 {
-    if (t != .hex) return null;
-    assert(t.hex.len <= lexer.file_size_max);
-    return hex.value(t.hex);
+fn code_of(token: lexer.Token) ?u32 {
+    if (token != .hex) return null;
+    assert(token.hex.len <= lexer.file_size_max);
+    return hex.value(token.hex);
 }
 
 /// A CMap's characters: its hex digits' bytes as UTF-16BE, a single byte as Latin-1.
-fn chars_of(t: lexer.Token) ?Chars {
-    if (t != .hex) return null;
-    assert(t.hex.len <= lexer.file_size_max);
+fn chars_of(token: lexer.Token) ?Chars {
+    if (token != .hex) return null;
+    assert(token.hex.len <= lexer.file_size_max);
     // Two bytes a unit, two units a character at most
     var bytes: [chars_max * 4]u8 = undefined;
-    const n = hex.decode(&bytes, t.hex) orelse return null;
-    if (n == 1) return Chars.one(bytes[0]); // One byte: Latin-1
+    const length = hex.decode(&bytes, token.hex) orelse return null;
+    if (length == 1) return Chars.one(bytes[0]); // One byte: Latin-1
     var out: Chars = .{};
-    var d: utf16.Decoder = .{ .bytes = bytes[0..n] };
+    var decoder: utf16.Decoder = .{ .bytes = bytes[0..length] };
     for (0..chars_max) |_| {
-        const cp = d.next() orelse break;
-        out.code_points[out.len] = cp;
+        const code_point = decoder.next() orelse break;
+        out.code_points[out.len] = code_point;
         out.len += 1;
     }
     assert(out.len <= chars_max);
     return out;
 }
 
-fn put_char(w: *MapWriter, src: lexer.Token, dst: lexer.Token) !void {
-    const code = code_of(src) orelse return;
-    const chars = chars_of(dst) orelse return;
-    try w.put(code, chars);
+fn put_char(writer: *MapWriter, source: lexer.Token, destination: lexer.Token) !void {
+    const code = code_of(source) orelse return;
+    const chars = chars_of(destination) orelse return;
+    try writer.put(code, chars);
 }
 
-/// `<lo> <hi> <dst>`: each code from `lo` the characters of `dst`, its last one counted
-/// up, while the map has room.
-fn range(w: *MapWriter, t: [3]lexer.Token) !void {
-    const lo = code_of(t[0]) orelse return;
-    const hi = code_of(t[1]) orelse return;
-    var chars = chars_of(t[2]) orelse return;
-    if (hi < lo or chars.len == 0) return;
-    assert(w.written <= map_writes_max);
+/// `<low> <high> <destination>`: each code from `low` the characters of `destination`, its
+/// last one counted up, while the map has room.
+fn range(writer: *MapWriter, entry: [3]lexer.Token) !void {
+    const low = code_of(entry[0]) orelse return;
+    const high = code_of(entry[1]) orelse return;
+    var chars = chars_of(entry[2]) orelse return;
+    if (high < low or chars.len == 0) return;
+    assert(writer.written <= map_writes_max);
     assert(chars.len <= chars_max);
     // Each turn but the last writes a code: no more turns than the map has room for
     for (0..map_writes_max + 1) |i| {
-        if (w.full()) return;
-        const code = lo + @as(u32, @intCast(i));
-        try w.put(code, chars);
-        if (code == hi) return;
+        if (writer.full()) return;
+        const code = low + @as(u32, @intCast(i));
+        try writer.put(code, chars);
+        if (code == high) return;
         const last = &chars.code_points[chars.len - 1];
         if (last.* < code_point_max) last.* += 1;
     }
 }
 
-/// `<lo> <hi> [<d1> <d2> ...]`: each code its own characters, while the map has room.
+/// `<low> <high> [<d1> <d2> ...]`: each code its own characters, while the map has room.
 // Assertions: it reads the map's words, which are the file's and never asserted.
-fn range_array(w: *MapWriter, l: *Lexer, lo_t: lexer.Token, hi_t: lexer.Token) !void {
-    const lo = code_of(lo_t) orelse return;
-    const hi = code_of(hi_t) orelse return;
-    var code: u64 = lo;
+fn range_array(
+    writer: *MapWriter,
+    tokens: *Lexer,
+    low_token: lexer.Token,
+    high_token: lexer.Token,
+) !void {
+    const low = code_of(low_token) orelse return;
+    const high = code_of(high_token) orelse return;
+    var code: u64 = low;
     // Each turn takes a token, and the stream has no more tokens than bytes
-    for (0..l.data.len - l.at + 1) |_| {
-        const t = (l.next() catch return) orelse return;
-        if (t == .array_close) return;
-        if (code <= hi) {
-            if (chars_of(t)) |c| try w.put(@intCast(code), c);
+    for (0..tokens.data.len - tokens.at + 1) |_| {
+        const token = (tokens.next() catch return) orelse return;
+        if (token == .array_close) return;
+        if (code <= high) {
+            if (chars_of(token)) |chars| try writer.put(@intCast(code), chars);
         }
         code += 1;
     }
@@ -642,14 +653,14 @@ test "a simple font's encoding with differences, and its widths" {
     var doc = try Document.open(alloc, pdf, "");
     const fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
     const font = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F1"))).?);
-    var g = font.glyphs("AB \x80");
-    const a = g.next().?;
-    try std.testing.expectEqual(@as(u21, 'A'), a.chars.slice()[0]);
-    try std.testing.expectEqual(@as(f32, 700), a.width);
-    try std.testing.expectEqual(@as(u21, 0xFB01), g.next().?.chars.slice()[0]);
-    try std.testing.expect(g.next().?.space);
-    try std.testing.expectEqual(@as(u21, 0x20AC), g.next().?.chars.slice()[0]);
-    try std.testing.expect(g.next() == null);
+    var glyphs = font.glyphs("AB \x80");
+    const first = glyphs.next().?;
+    try std.testing.expectEqual(@as(u21, 'A'), first.chars.slice()[0]);
+    try std.testing.expectEqual(@as(f32, 700), first.width);
+    try std.testing.expectEqual(@as(u21, 0xFB01), glyphs.next().?.chars.slice()[0]);
+    try std.testing.expect(glyphs.next().?.space);
+    try std.testing.expectEqual(@as(u21, 0x20AC), glyphs.next().?.chars.slice()[0]);
+    try std.testing.expect(glyphs.next() == null);
 }
 
 test "a composite font's codes are split by its own CMap, each width by its CID" {
@@ -675,19 +686,19 @@ test "a composite font's codes are split by its own CMap, each width by its CID"
     });
     var doc = try Document.open(alloc, pdf, "");
     const font = try Font.of(&doc, alloc, (try doc.dict_of(.{ .ref = .{ .num = 4, .gen = 0 } })).?);
-    var g = font.glyphs("AB ");
-    const a = g.next().?;
-    try std.testing.expectEqual(@as(u21, 'A'), a.chars.slice()[0]);
-    try std.testing.expectEqual(@as(u32, 'A' - 0x20 + 1), a.cid);
-    try std.testing.expectEqual(@as(f32, 700), a.width);
-    try std.testing.expectEqual(@as(f32, 710), g.next().?.width);
-    const space = g.next().?;
+    var glyphs = font.glyphs("AB ");
+    const first = glyphs.next().?;
+    try std.testing.expectEqual(@as(u21, 'A'), first.chars.slice()[0]);
+    try std.testing.expectEqual(@as(u32, 'A' - 0x20 + 1), first.cid);
+    try std.testing.expectEqual(@as(f32, 700), first.width);
+    try std.testing.expectEqual(@as(f32, 710), glyphs.next().?.width);
+    const space = glyphs.next().?;
     try std.testing.expect(space.space); // A one-byte 32: word spacing widens it
-    try std.testing.expect(g.next() == null);
+    try std.testing.expect(glyphs.next() == null);
     // Each run found by its CID, a CID no run gives the default
     const widths = font.kind.composite.widths;
     const want = [_][2]f32{ .{ 2, 200 }, .{ 7, 300 }, .{ 4, 1000 }, .{ 35, 710 }, .{ 99, 1000 } };
-    for (want) |w| try std.testing.expectEqual(w[1], widths.of(@intFromFloat(w[0])));
+    for (want) |pair| try std.testing.expectEqual(pair[1], widths.of(@intFromFloat(pair[0])));
 }
 
 test "a standard font with no widths given takes its own, by character" {

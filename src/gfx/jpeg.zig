@@ -636,6 +636,8 @@ fn read_frame(segment: Segment) error{Unreadable}!Frame {
         if (frame.horizontal_max % component.horizontal != 0) return error.Unreadable;
         if (frame.vertical_max % component.vertical != 0) return error.Unreadable;
     }
+    assert(frame.width > 0);
+    assert(frame.height > 0);
     assert(frame.horizontal_max <= 4);
     assert(frame.vertical_max <= 4);
     return frame;
@@ -1053,35 +1055,36 @@ fn size_components(decoder: *Decoder) Error!void {
     assert(frame.vertical_max >= 1);
     const mcu_width = @as(u32, frame.horizontal_max) * block_side;
     const mcu_height = @as(u32, frame.vertical_max) * block_side;
-    decoder.mcu_columns = divide_up(frame.width, mcu_width);
-    decoder.mcu_rows = divide_up(frame.height, mcu_height);
+    decoder.mcu_columns = arithmetic.div_ceil(u32, frame.width, mcu_width);
+    decoder.mcu_rows = arithmetic.div_ceil(u32, frame.height, mcu_height);
     const divisor = decoder.scale.divisor();
     decoder.scaled = .{
-        .width = divide_up(frame.width, divisor),
-        .height = divide_up(frame.height, divisor),
+        .width = arithmetic.div_ceil(u32, frame.width, divisor),
+        .height = arithmetic.div_ceil(u32, frame.height, divisor),
     };
     decoder.rows_shown = decoder.scaled.height;
     const components = decoder.components[0..frame.count];
     for (components, frame.components[0..frame.count]) |*component, sampling| {
-        component.width = divide_up(frame.width * sampling.horizontal, frame.horizontal_max);
-        component.height = divide_up(frame.height * sampling.vertical, frame.vertical_max);
+        component.width = arithmetic.div_ceil(
+            u32,
+            frame.width * sampling.horizontal,
+            frame.horizontal_max,
+        );
+        component.height = arithmetic.div_ceil(
+            u32,
+            frame.height * sampling.vertical,
+            frame.vertical_max,
+        );
         component.padded_width = decoder.mcu_columns * sampling.horizontal * block_side;
         component.padded_height = decoder.mcu_rows * sampling.vertical * block_side;
         const padded_samples = @as(u64, component.padded_width) * component.padded_height;
         if (padded_samples > samples_max) return error.BadJpeg;
-        component.scaled_width = divide_up(component.width, divisor);
-        component.scaled_height = divide_up(component.height, divisor);
+        component.scaled_width = arithmetic.div_ceil(u32, component.width, divisor);
+        component.scaled_height = arithmetic.div_ceil(u32, component.height, divisor);
         component.stride = component.padded_width / divisor;
         component.coefficients_width = component.padded_width / block_side;
     }
     assert(decoder.mcu_columns > 0);
-}
-
-/// `a / b`, rounded up, for sizes the frame checked fit 32 bits.
-fn divide_up(a: u32, b: u32) u32 {
-    assert(b > 0);
-    assert(a > 0);
-    return arithmetic.div_ceil(u32, a, b);
 }
 
 /// Makes room for the components the gray is made of, as the plan keeps them, and for
@@ -1178,7 +1181,7 @@ fn show_reached(decoder: *Decoder) Error!void {
     if (!decoder.cut) assert(shown == decoder.scaled.height);
     for (decoder.components[0..count], frame.components[0..count]) |*component, sampling| {
         const factor = frame.vertical_max / sampling.vertical;
-        const rows = divide_up(shown, factor);
+        const rows = arithmetic.div_ceil(u32, shown, factor);
         assert(rows <= component.rows_reached);
         component.scaled_height = @min(component.scaled_height, rows);
     }
@@ -1563,8 +1566,8 @@ fn decode_scan_single(decoder: *Decoder) Error!void {
     const index = decoder.scan.order[0];
     assert(decoder.kept(index)); // Else passed over
     const component = &decoder.components[index];
-    const blocks_x = divide_up(component.width, block_side);
-    const blocks_y = divide_up(component.height, block_side);
+    const blocks_x = arithmetic.div_ceil(u32, component.width, block_side);
+    const blocks_y = arithmetic.div_ceil(u32, component.height, block_side);
     assert(blocks_x <= component.coefficients_width);
     assert(blocks_y <= component.padded_height / block_side);
     const side = decoder.scale.side();
@@ -2122,7 +2125,7 @@ fn finish_progressive(decoder: *Decoder) Error!void {
     try begin_rows(decoder);
     // Only the rows of MCUs shown: those no scan reached aren't transformed
     const mcu_rows_scaled = @as(u32, decoder.frame.vertical_max) * decoder.scale.side();
-    const mcu_rows = divide_up(decoder.rows_shown, mcu_rows_scaled);
+    const mcu_rows = arithmetic.div_ceil(u32, decoder.rows_shown, mcu_rows_scaled);
     assert(mcu_rows <= decoder.mcu_rows);
     for (0..mcu_rows) |mcu_y| {
         for (0..count) |index| transform_band(decoder, @intCast(index), @intCast(mcu_y));
@@ -2138,8 +2141,8 @@ fn transform_band(decoder: *Decoder, index: u8, mcu_y: u32) void {
     assert(component.coefficients.len > 0);
     const quantization = decoder.frame.components[index].quantization;
     const dequant = &decoder.tables.dequant[quantization];
-    const blocks_x = divide_up(component.width, block_side);
-    const blocks_y = divide_up(component.height, block_side);
+    const blocks_x = arithmetic.div_ceil(u32, component.width, block_side);
+    const blocks_y = arithmetic.div_ceil(u32, component.height, block_side);
     const vertical = decoder.frame.components[index].vertical;
     const first = mcu_y * vertical;
     for (first..@min(first + vertical, blocks_y)) |block_y| {
@@ -2527,7 +2530,7 @@ fn resample_for(decoder: *Decoder, index: u8) Error!Resample {
         .kind = resample_kind(horizontal, vertical),
         .horizontal_factor = horizontal,
         .vertical_factor = vertical,
-        .coarse_width = divide_up(decoder.scaled.width, horizontal),
+        .coarse_width = arithmetic.div_ceil(u32, decoder.scaled.width, horizontal),
         .row_step = vertical >> 1,
         // Room for upsampling past the edge by up to four
         .line = try decoder.work.alloc(u8, decoder.scaled.width + 3),
@@ -3306,8 +3309,8 @@ test "a small file whose frame is huge is turned down at the first MCU its data 
     defer work.reset();
     const scale: Scale = .eighth;
     const scaled = scaler.Size{
-        .width = divide_up(size.width, scale.divisor()),
-        .height = divide_up(size.height, scale.divisor()),
+        .width = arithmetic.div_ceil(u32, size.width, scale.divisor()),
+        .height = arithmetic.div_ceil(u32, size.height, scale.divisor()),
     };
     var sink = scaler.Sink{ .size = scaled, .out = alloc };
     const decoding = decode_rows(work.allocator(), huge, &sink, scale, .adobe);

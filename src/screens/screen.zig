@@ -192,7 +192,8 @@ pub fn open(s: anytype, ending: *?Ending(@TypeOf(s.*).Result)) Frame {
     const S = @TypeOf(s.*);
     comptime check(S);
     ending.* = null;
-    const kind = &Kinds(S).kind;
+    // A host, never in front, is run by its own: nothing of a screen in front reaches it
+    const kind = if (@hasDecl(S, "host")) &HostKinds(S).kind else &Kinds(S).kind;
     assert(kind.name.len > 0);
     assert(ending.* == null);
     return .{ .screen = s, .ending = ending, .kind = kind };
@@ -214,8 +215,6 @@ fn Kinds(comptime S: type) type {
             .setting = if (@hasDecl(S, "setting")) setting else null,
         };
 
-        const is_host = @hasDecl(S, "host");
-
         /// Calls the hook for `c`, and keeps how the screen ended, if it did, where the
         /// screen under it reads it.
         fn call(screen: *anyopaque, ending: *anyopaque, c: Frame.Call) anyerror!Turn {
@@ -225,35 +224,29 @@ fn Kinds(comptime S: type) type {
             assert(e.* == null);
             const step: Step(R) = switch (c) {
                 .draw => |part| {
-                    try draw_screen(S, s, part);
+                    try s.draw(part);
                     return .stay;
                 },
-                // A host is never in front, so no action reaches it: what it opens is
-                .act => |action| if (is_host) unreachable else try call_act(S, s, action),
+                .act => |action| try call_act(S, s, action),
                 .@"resume" => if (@hasDecl(S, "on_resume")) try s.on_resume() else unreachable,
                 .open => if (@hasDecl(S, "on_open")) try s.on_open() else unreachable,
                 .interrupt => |action| {
-                    e.* = .{ .interrupted = action };
-                    log_ending(kind.name, "interrupted", c);
-                    return .end;
+                    return ended_as(R, e, .{ .interrupted = action }, kind.name, c);
                 },
             };
-            // A host opens another or ends at every step, so it's never left in front
-            if (is_host) assert(step == .push or step == .done or step == .close);
+            assert(e.* == null); // Its hooks never write how it ended: `ended_as` does
             switch (step) {
                 .stay => return .stay,
                 .redraw => |p| return .{ .redraw = p },
                 .push => |f| {
                     // Only a screen that hears how the one it opens ends may open one
                     assert(@hasDecl(S, "on_resume"));
+                    assert(f.screen != screen); // Another, over it
                     return .{ .push = f };
                 },
-                .done => |result| e.* = .{ .done = result },
-                .close => e.* = .closed,
+                .done => |result| return ended_as(R, e, .{ .done = result }, kind.name, c),
+                .close => return ended_as(R, e, .closed, kind.name, c),
             }
-            assert(e.* != null);
-            log_ending(kind.name, @tagName(e.*.?), c);
-            return .end;
         }
 
         fn setting(screen: *anyopaque) input_modes.Scope {
@@ -267,14 +260,72 @@ fn Kinds(comptime S: type) type {
     };
 }
 
-/// Draws screen `s`, for `Kinds.call`: a host, never in front, shows nothing of its
-/// own, only what it opens, and is "drawn" once, whole, as it opens.
-fn draw_screen(comptime S: type, s: *S, part: Part) !void {
-    if (@hasDecl(S, "host")) {
-        assert(part == .all);
-    } else {
-        try s.draw(part);
-    }
+/// What runs a host of type `S` (`pub const host = true`) through `Frame`: never in
+/// front, it takes no touches, ticks or actions, and shows nothing of its own, only what
+/// it opens.
+fn HostKinds(comptime S: type) type {
+    const R = S.Result;
+    return struct {
+        const kind = Frame.Kind{
+            .name = short_name(@typeName(S)),
+            .takes = .{},
+            .touches = null, // Those of the screen it opens over, for the moment it's up
+            .tick_us = null,
+
+            .resumes = true,
+            .opens = true,
+            .call = call,
+            .setting = null,
+        };
+
+        /// Calls the hook for `c`: it opens another or ends at every step, so it's never
+        /// left in front.
+        fn call(screen: *anyopaque, ending: *anyopaque, c: Frame.Call) anyerror!Turn {
+            const s: *S = @ptrCast(@alignCast(screen));
+            const e: *?Ending(R) = @ptrCast(@alignCast(ending));
+            // A screen still up hasn't ended, and ends once
+            assert(e.* == null);
+            const step: Step(R) = switch (c) {
+                // "Drawn" once, whole, as it opens, showing nothing: what it opens shows
+                .draw => |part| {
+                    assert(part == .all);
+                    return .stay;
+                },
+                .act => unreachable, // Never in front, so no action reaches it
+                .@"resume" => try s.on_resume(),
+                .open => try s.on_open(),
+                .interrupt => |action| {
+                    return ended_as(R, e, .{ .interrupted = action }, kind.name, c);
+                },
+            };
+            assert(e.* == null); // Its hooks never write how it ended: `ended_as` does
+            switch (step) {
+                .stay, .redraw => unreachable, // It would be left in front
+                .push => |f| {
+                    assert(f.screen != screen); // Another, over it
+                    return .{ .push = f };
+                },
+                .done => |result| return ended_as(R, e, .{ .done = result }, kind.name, c),
+                .close => return ended_as(R, e, .closed, kind.name, c),
+            }
+        }
+    };
+}
+
+/// Keeps how screen `name` ended, `how`, where the screen under it reads it, and logs it
+/// with `c`, the call it ended on.
+fn ended_as(
+    comptime R: type,
+    e: *?Ending(R),
+    how: Ending(R),
+    name: []const u8,
+    c: Frame.Call,
+) Turn {
+    assert(e.* == null); // Ends once
+    e.* = how;
+    log_ending(name, @tagName(how), c);
+    assert(e.* != null);
+    return .end;
 }
 
 /// Hands `action` to screen `s`'s hook for it, for `Kinds.call`: taps and ticks to

@@ -9,6 +9,8 @@ const toolbar = @import("../ui/toolbar.zig");
 const goto_ui = @import("../ui/goto.zig");
 const back_button_ui = @import("../screens/reader/back_button.zig");
 const more = @import("../screens/reader/more.zig");
+const reader = @import("../screens/reader.zig");
+const paginate = @import("../screens/reader/paginate.zig");
 const harness = @import("harness.zig");
 const World = harness.World;
 const Scenario = harness.Scenario;
@@ -63,7 +65,31 @@ const slow_page = wait(slow_page_ms);
 const quick_page_ms = 45 * std.time.ms_per_s;
 const slow_page_ms = 2 * std.time.ms_per_min;
 
+/// Long enough for the scenario book, opened at a place of the reader's own, to be laid
+/// out whole in idle moments: the page shown settled and those either side drawn
+/// (`taps.settle_ms`), then a layout step a tick (screens/reader.zig `layout_tick_us`),
+/// `paginate.Progressive.step_pages` pages a step, forward from the place, then back
+/// before it, each at most `book_pages_max`'s steps. That it was, and in that many
+/// pages, the log says (`harness.Outcome.laid_out_pages`), which `expect_laid_out`
+/// checks. A book never opened is laid out whole as it opens instead: it opens at the
+/// device's place, a percent of every page (sys/state.zig `prefer_outside`).
+const laid_out = wait(laid_out_ms);
+const laid_out_ms = taps.settle_ms + 2 * layout_steps_max * layout_tick_ms;
+const layout_steps_max = book_pages_max / paginate.Progressive.step_pages + 1;
+const layout_tick_ms = reader.layout_tick_us / std.time.us_per_ms;
+/// The most pages the scenario book takes on any layout's screen: its three chapters,
+/// about 45 KB of text, lay out in far fewer; checked as each scenario laid it out.
+const book_pages_max = 400;
+
+/// The book was laid out whole in idle moments, within the wait for it (`laid_out`).
+fn expect_laid_out(r: harness.Outcome) !void {
+    const pages = r.laid_out_pages orelse return expect(false, "the book wasn't laid out");
+    try expect(pages <= book_pages_max, "the book took more pages than its wait allows");
+}
+
 comptime {
+    assert(layout_tick_ms > 0);
+    assert(laid_out_ms > taps.settle_ms);
     assert(glance_page_ms > stats.min_page_seconds * std.time.ms_per_s);
     assert(slow_page_ms < stats.max_page_seconds * std.time.ms_per_s);
     assert(quick_page_ms < slow_page_ms);
@@ -87,24 +113,24 @@ pub const all = [_]Scenario{
         .name = "the layout breaks pages where page_store.layout_version says it does",
         .run = struct {
             fn run() !void {
-                // Long enough for the whole book to be laid out in idle moments, and saved
-                const laid_out = try play(&.{settle});
-                try expect(laid_out.breaks != 0, "no page breaks were saved");
+                // Never opened: laid out whole as it opens, its breaks saved as it closes
+                const plain = try play(&.{});
+                try expect(plain.breaks != 0, "no page breaks were saved");
                 // Bold word starts lay words out at their own widths, and break there
-                const bold = try play_on(.{ .bold_starts = true }, &.{settle});
+                const bold = try play_on(.{ .bold_starts = true }, &.{});
                 try expect(bold.breaks != 0, "no page breaks were saved with bold word starts");
                 // Compared with those recorded for this model's screen
                 const want = harness.recorded_breaks;
-                if (laid_out.breaks != want.plain or bold.breaks != want.bold_starts) {
+                if (plain.breaks != want.plain or bold.breaks != want.bold_starts) {
                     std.debug.print(
                         "page breaks moved: {x}, with bold word starts {x}. If the layout " ++
                             "changed on purpose, raise layout_version in page_store.zig " ++
                             "and write these to src/testdata/recorded/{s}/breaks.txt, so " ++
                             "saved breaks are laid out again.\n",
-                        .{ laid_out.breaks, bold.breaks, harness.layout_model },
+                        .{ plain.breaks, bold.breaks, harness.layout_model },
                     );
                 }
-                try expect(laid_out.breaks == want.plain, "page breaks moved");
+                try expect(plain.breaks == want.plain, "page breaks moved");
                 const bold_same = bold.breaks == want.bold_starts;
                 try expect(bold_same, "page breaks with bold word starts moved");
             }
@@ -378,11 +404,13 @@ pub const all = [_]Scenario{
             "not the one forced at the place",
         .run = struct {
             fn run() !void {
-                // Long enough for the whole book to be laid out in idle moments, and saved
-                const from_start = try play(&.{settle});
+                // Never opened: laid out whole as it opens, its breaks saved as it closes
+                const from_start = try play(&.{});
+                // Opened at its own place: laid out in idle moments, then saved
                 const mid_page = try play_on(.{ .read_before = .{ .para = 6, .byte = 120 } }, &.{
-                    settle,
+                    laid_out,
                 });
+                try expect_laid_out(mid_page);
                 try expect(mid_page.breaks != 0, "no page breaks were saved");
                 try expect(mid_page.breaks == from_start.breaks, "the forced break was saved");
             }

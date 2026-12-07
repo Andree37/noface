@@ -23,6 +23,7 @@ const stats = @import("../model/stats.zig");
 const state = @import("../sys/state.zig");
 const user_data = @import("../user_data.zig");
 const page_store = @import("../screens/reader/page_store.zig");
+const session = @import("../screens/reader/session.zig");
 const os = @import("../sys/os.zig");
 const reader = @import("../screens/reader.zig");
 const library_screen = @import("../screens/library.zig");
@@ -150,6 +151,9 @@ pub const Outcome = struct {
     placed: [placed_kinds]?style.Point,
     /// Whether the book's minutes left, as the log said each page read on, ever rose.
     time_left_rose: bool,
+    /// The book's pages once its layout in idle moments ended, as the log said it
+    /// (`session.laid_out_log`): null when it didn't end in the run.
+    laid_out_pages: ?u32,
     /// The library's page turns as the log said them (`LibraryTurns`).
     library_turns: LibraryTurns,
     library_notices: LibraryNotices,
@@ -1100,6 +1104,30 @@ pub fn time_left_rose(dir: []const u8) !bool {
     return false;
 }
 
+/// The book's pages as its layout in idle moments ended, the last time the log the app
+/// wrote says it did (`session.laid_out_log`), or null if it never did.
+pub fn laid_out_logged(dir: []const u8) !?u32 {
+    assert(dir.len > 0);
+    var log_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const log_path = try std.fmt.bufPrintSentinel(&log_buffer, "{s}/{s}", .{ dir, app_log }, 0);
+    const logged: ?[]const u8 = file.map(log_path) catch |err| switch (err) {
+        error.EmptyFile => null,
+        else => return err,
+    };
+    const text = logged orelse return null;
+    defer file.unmap(text);
+    assert(text.len > 0);
+    var pages: ?u32 = null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, session.laid_out_log)) continue;
+        const after = line[session.laid_out_log.len..];
+        const end = std.mem.indexOfScalar(u8, after, ' ') orelse continue;
+        pages = std.fmt.parseInt(u32, after[0..end], 10) catch continue;
+    }
+    return pages;
+}
+
 /// The library's page turns, as the log the app wrote says: those copied from a page
 /// drawn ahead and those drawn, and the copies checked against a fresh drawing
 /// (`App.checks_copies`): the same, not, or not checked at all; and every page drawn
@@ -1233,6 +1261,7 @@ pub fn play_on_outcome(
         .seen = try seen_kept(world.sets_into, ran.fake),
         .placed = try placed_logged(ran.dir),
         .time_left_rose = try time_left_rose(ran.dir),
+        .laid_out_pages = try laid_out_logged(ran.dir),
         .library_turns = try library_turns_logged(ran.dir),
         .library_notices = try library_notices_logged(ran.dir),
         .ms = ran.ms,

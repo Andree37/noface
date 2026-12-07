@@ -54,6 +54,10 @@ comptime {
 /// How the reader got to a page (back_button.zig).
 pub const Move = back_button.Move;
 
+/// What the log says as a book's layout in idle moments ends, its pages counted after
+/// it (`Session.layout_step`): what a scenario waiting for it reads.
+pub const laid_out_log = "laid out in the background: ";
+
 /// The most steps drawing the pages either side of the one shown takes (`draw_near`): one
 /// for each of those the page cache keeps besides it, and the one that finds none left.
 const near_steps_max = display.slots_count;
@@ -128,7 +132,7 @@ pub const Session = struct {
         const saved = try p.unforced(s.app, whole.pages, whole.before);
         flowing.unsaved = .{ .key = pages_key, .breaks = .{ .laid_out = saved } };
         std.debug.print(
-            "laid out in the background: {d} pages, {d} before the reader's place\n",
+            laid_out_log ++ "{d} pages, {d} before the reader's place\n",
             .{ s.paging.pages.len, whole.before },
         );
         s.app.display.forget_pages(); // Indexes moved, so pages drawn so far are stale

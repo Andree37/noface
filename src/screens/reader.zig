@@ -55,7 +55,7 @@ const clock_check_us = 10 * std.time.us_per_s;
 const wifi_retry_us = 60 * std.time.us_per_s;
 
 /// While a first open is laid out in idle moments, the loop ticks this often.
-const layout_tick_us = std.time.us_per_ms;
+pub const layout_tick_us = std.time.us_per_ms;
 
 comptime {
     assert(save_every > 1);

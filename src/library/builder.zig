@@ -37,6 +37,24 @@ const Item = index.Item;
 /// what its bytes say it is (formats.zig `kind`).
 const walked_extensions = [_][]const u8{ ".epub", ".pdf" };
 
+/// The seeds of a build's hashes of a book's path, each its own, so two paths sharing a
+/// number in one almost never share it in another: the walk's sum (`WalkedHash`), the
+/// device's list's keys (`Given`) and the last build's (`LastBuild`). Each the ASCII
+/// letter of what it's for, 'e' for each book summed, 'g' for given, 'p' for its path;
+/// the walk's is in every index's header (`index.Sources`), so changing it builds every
+/// library again, once.
+const path_seeds = struct {
+    const walked: u64 = 'e';
+    const given: u64 = 'g';
+    const last_build: u64 = 'p';
+};
+
+comptime {
+    assert(path_seeds.walked != path_seeds.given);
+    assert(path_seeds.given != path_seeds.last_build);
+    assert(path_seeds.walked != path_seeds.last_build);
+}
+
 /// The buffers a build writes and reads its files through: taken once, at startup, and
 /// the same for any number of books.
 pub const Buffers = struct {
@@ -145,7 +163,7 @@ const WalkedHash = struct {
     fn add(h: *WalkedHash, path: [:0]const u8) void {
         assert(path.len > 0);
         assert(h.count < std.math.maxInt(u32));
-        h.sum +%= std.hash.Wyhash.hash(0x65, path);
+        h.sum +%= std.hash.Wyhash.hash(path_seeds.walked, path);
         h.count += 1;
     }
 };
@@ -360,7 +378,8 @@ fn add_books(b: *Build) u32 {
 /// listing an EPUB would give: each the device's, and passed by the walk. Kept in the
 /// build's scratch as their paths' 64-bit hashes (`key`), 8 bytes a book however long
 /// its path, sorted once the list is read, to look up by halves. Two paths of one hash
-/// would leave the walked one out; at 64 bits, among the books a device holds, never.
+/// would leave the walked one out; at 64 bits, among the books a device holds, never,
+/// and each walked path left out is said in the log (`add_walked`), so one would show.
 const Given = struct {
     keys: std.ArrayList(u64) = .empty,
     sorted: bool = false,
@@ -388,7 +407,7 @@ const Given = struct {
 
     fn key(path: []const u8) u64 {
         assert(path.len > 0);
-        return std.hash.Wyhash.hash(0x67, path);
+        return std.hash.Wyhash.hash(path_seeds.given, path);
     }
 
     /// Whether noface's walk of the documents folder finds a book at `path`.
@@ -572,7 +591,12 @@ fn add_walked_books(b: *Build) void {
 fn add_walked(b: *Build, path: [:0]const u8) void {
     assert(b.count <= index.books_max);
     assert(path.len > 0);
-    if (b.given.has(path)) return; // The device's, listed already
+    if (b.given.has(path)) {
+        // The device's, listed already: said with its path, so a book left out by two
+        // paths sharing a key (`Given`) is seen
+        log("library: {s} listed by the device, not walked\n", .{path});
+        return;
+    }
     // Each book, read or not: thousands, or a few slow to read, outlast the watchdog
     if (b.places.heartbeat) |beat_path| heartbeat.beat_when_due(beat_path, &b.beat_us);
     // Listed, then not there to look at: gone meanwhile, or the drive failed
@@ -991,7 +1015,7 @@ const LastBuild = struct {
 
     fn path_key(path: []const u8) u32 {
         assert(path.len > 0);
-        return @truncate(std.hash.Wyhash.hash(0x70, path));
+        return @truncate(std.hash.Wyhash.hash(path_seeds.last_build, path));
     }
 };
 
@@ -1144,7 +1168,7 @@ pub fn sync_states(
     // The merge's order no longer needed: a place copied now is merged by its book
     const by_name = sorted_by_name(ix, items);
     walk.merge.sorted = &.{};
-    var first_error: ?anyerror = null;
+    var first_error: ?RenameError = null;
     for (keys) |key| {
         if (places.heartbeat) |path| heartbeat.beat_when_due(path, &walk.beat_us);
         // One key's files failing to move leaves the others to move
@@ -1245,6 +1269,10 @@ fn unique(sorted: []u64) []u64 {
     assert(kept <= sorted.len);
     return sorted[0..kept];
 }
+
+/// What moving one key's files can fail with (`rename_key`).
+const RenameError = @typeInfo(@typeInfo(@TypeOf(rename_key)).@"fn".return_type.?)
+    .error_union.error_set;
 
 /// The files named by file-name key `key` given to the books of that name: each on the
 /// device gets a copy of each kind, never over one it has, its place merged; a cover or

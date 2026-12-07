@@ -145,14 +145,28 @@ fn read_chapter(
 /// "#fragment". Its entities are decoded first ("Q&amp;A.xhtml" is "Q&A.xhtml"), and
 /// one starting with "/" is from the archive's root, whatever the folder.
 fn resolve(alloc: std.mem.Allocator, dir: []const u8, href: []const u8) ![]const u8 {
-    const decoded = try decode_attribute(alloc, href);
-    const plain = decoded[0 .. std.mem.indexOfScalar(u8, decoded, '#') orelse decoded.len];
-    assert(std.mem.indexOfScalar(u8, plain, '#') == null);
-    var parts: std.ArrayList([]const u8) = .empty;
+    const plain = without_fragment(try decode_attribute(alloc, href));
     const from_root = plain.len > 0 and plain[0] == '/';
-    var dirs = std.mem.tokenizeScalar(u8, if (from_root) "" else dir, '/');
+    return join(alloc, if (from_root) "" else dir, plain);
+}
+
+/// `href` up to any "#fragment".
+fn without_fragment(href: []const u8) []const u8 {
+    const plain = href[0 .. std.mem.indexOfScalar(u8, href, '#') orelse href.len];
+    assert(std.mem.indexOfScalar(u8, plain, '#') == null);
+    assert(plain.len <= href.len);
+    return plain;
+}
+
+/// `path`'s parts joined onto `dir`'s, each "." dropped, each ".." taking the part
+/// before it away, and each URL-decoded: the archive's path of a link that names it
+/// from `dir`, as both `resolve` and `found_by_0_2` take it.
+fn join(alloc: std.mem.Allocator, dir: []const u8, path: []const u8) ![]const u8 {
+    assert(std.mem.indexOfScalar(u8, path, '#') == null); // Without its fragment
+    var parts: std.ArrayList([]const u8) = .empty;
+    var dirs = std.mem.tokenizeScalar(u8, dir, '/');
     while (dirs.next()) |d| try parts.append(alloc, d);
-    var it = std.mem.tokenizeScalar(u8, plain, '/');
+    var it = std.mem.tokenizeScalar(u8, path, '/');
     while (it.next()) |part| {
         if (std.mem.eql(u8, part, "..")) {
             _ = parts.pop();
@@ -160,8 +174,8 @@ fn resolve(alloc: std.mem.Allocator, dir: []const u8, href: []const u8) ![]const
             try parts.append(alloc, try unescape(alloc, part));
         }
     }
-    // Every part is a whole, non-empty piece of `dir` or `href`
-    assert(parts.items.len <= dir.len + plain.len);
+    // Every part is a whole, non-empty piece of `dir` or `path`
+    assert(parts.items.len <= dir.len + path.len);
     return std.mem.join(alloc, "/", parts.items);
 }
 
@@ -174,23 +188,8 @@ fn found_by_0_2(
     dir: []const u8,
     href: []const u8,
 ) !bool {
-    const plain = href[0 .. std.mem.indexOfScalar(u8, href, '#') orelse href.len];
-    const changed = std.mem.indexOfScalar(u8, plain, '&') != null or
-        (plain.len > 0 and plain[0] == '/');
-    if (!changed) return true; // Joined as it is now
-    var parts: std.ArrayList([]const u8) = .empty;
-    var dirs = std.mem.tokenizeScalar(u8, dir, '/');
-    while (dirs.next()) |d| try parts.append(alloc, d);
-    var it = std.mem.tokenizeScalar(u8, plain, '/');
-    while (it.next()) |part| {
-        if (std.mem.eql(u8, part, "..")) {
-            _ = parts.pop();
-        } else if (!std.mem.eql(u8, part, ".")) {
-            try parts.append(alloc, try unescape(alloc, part));
-        }
-    }
-    const as_0_2 = try std.mem.join(alloc, "/", parts.items);
-    return zip.find(files, as_0_2) != null;
+    // Never decoded, and from `dir` even when it starts with "/"
+    return zip.find(files, try join(alloc, dir, without_fragment(href))) != null;
 }
 
 /// An attribute's value with its entities decoded, as XML has it.

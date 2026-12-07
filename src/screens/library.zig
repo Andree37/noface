@@ -2,6 +2,8 @@
 //! are loaded in books.zig, and what a book's sheet does is in book_actions.zig.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.library);
 const catalog = @import("../model/catalog.zig");
 const os = @import("../sys/os.zig");
 const file = @import("../sys/file.zig");
@@ -61,7 +63,7 @@ const touches = input_modes.Modes{ .grips = false, .deferred = true, .edge_zones
 fn log_page(shown: []const catalog.Entry, page_index: u32) void {
     assert(shown.len <= library.page_books_max);
     assert(page_index < books.books_max);
-    for (shown, 0..) |e, i| std.debug.print("cell {d} {d} {s}\n", .{ page_index, i, e.title });
+    for (shown, 0..) |e, i| log.info("cell {d} {d} {s}", .{ page_index, i, e.title });
 }
 
 /// How the search sheet ended: cancelled, searching for what was typed, or a book
@@ -389,13 +391,13 @@ fn log_turn(
     const refresh = shown.refresh;
     const took = touched.took(refresh.queued_us, refresh.done_us);
     const format = turn_log ++ "{d}{s}{f}";
-    const parts = ", {s} {d} us, copy {d} us, send {d} us, ahead {d} ms, refresh {d} ms\n";
+    const parts = ", {s} {d} us, copy {d} us, send {d} us, ahead {d} ms, refresh {d} ms";
     const ready = @tagName(made);
     const marker = switch (made) {
         .copy => turn_made_log.copy,
         .draw => turn_made_log.draw,
     };
-    std.debug.print(format ++ parts, .{
+    log.info(format ++ parts, .{
         page_index + 1,
         marker,
         took,
@@ -878,7 +880,7 @@ const Browser = struct {
         b.pages.drew(i, &view, drawn);
         assert(b.pages.holding(view.index).? == i);
         // Said in the log, for a test to count the pages drawn (`draw_log`)
-        std.debug.print(draw_log ++ "{d}\n", .{view.index + 1});
+        log.info(draw_log ++ "{d}", .{view.index + 1});
     }
 
     /// The page of books shown made ready in the buffer shown, saying `notice`, its
@@ -892,7 +894,7 @@ const Browser = struct {
         const view = b.view_of(page_index, notice, now);
         const books_shown = b.with_time_left(b.lib.read_page(view, b.shown_books));
         // Said in the log, for a test to find what a page says
-        if (notice.len > 0) std.debug.print(notice_log.drawn ++ "{s}\n", .{notice});
+        if (notice.len > 0) log.info(notice_log.drawn ++ "{s}", .{notice});
         const want = library.drawn_as(books_shown, view);
         if (b.pages.take(page_index, &want)) |i| {
             b.pages.shown = i;
@@ -915,12 +917,12 @@ const Browser = struct {
         assert(b.pages.holding(view.index).? == b.pages.shown);
         const fresh = a.display.compose_whole();
         library.render(&a.regions.covers, a.ui, fresh, books_shown, view) catch |err| {
-            std.debug.print(copy_log.unchecked ++ ": {s}\n", .{@errorName(err)});
+            log.info(copy_log.unchecked ++ ": {s}", .{@errorName(err)});
             return;
         };
         const band = library.status_height * a.display.screen.stride;
         const same = std.mem.eql(u8, fresh.buf[band..], b.pages.shown_buf()[band..]);
-        std.debug.print("{s}\n", .{if (same) copy_log.same else copy_log.unlike});
+        log.info("{s}", .{if (same) copy_log.same else copy_log.unlike});
     }
 
     /// Making the pages either side of the one shown ready, as work ahead of the reader
@@ -961,7 +963,7 @@ const Browser = struct {
             const i = b.pages.begin_draw(page, b.pages.page);
             b.draw_into(i, books_near, view) catch |err| {
                 // Its buffer holds nothing: it's drawn as it's turned to, which says why
-                std.debug.print("library page {d} not drawn ahead: {s}\n", .{
+                log.info("library page {d} not drawn ahead: {s}", .{
                     page + 1,
                     @errorName(err),
                 });
@@ -986,7 +988,7 @@ const Browser = struct {
         const made = try b.ready_shown(notice, now);
         // "library render" whichever it was: tools/e2e waits for it
         const ready_ms = (now_us() - t0) / std.time.us_per_ms;
-        std.debug.print("library render ({s}) {d} ms\n", .{ @tagName(made), ready_ms });
+        log.info("library render ({s}) {d} ms", .{ @tagName(made), ready_ms });
         _ = try b.present(.flash); // Not a turn: nothing to time it from
         a.note_battery();
         b.status_stale = true; // Read once it's shown (`due`)
@@ -1086,7 +1088,7 @@ const Browser = struct {
         assert(b.over == .none); // In front, taking taps
         const a = b.a;
         const h = b.hit_at(t.x, t.y, now);
-        std.debug.print("library tap {s} at {d},{d}\n", .{ @tagName(h), t.x, t.y });
+        log.info("library tap {s} at {d},{d}", .{ @tagName(h), t.x, t.y });
         var look = b.lib.look().*;
         switch (h) {
             .none => return .nothing,
@@ -1159,7 +1161,7 @@ const Browser = struct {
         b.invariants();
         assert(b.over == .none); // In front, taking touches
         const h = b.hit_at(x, y, now);
-        std.debug.print("library tap {s} at {d},{d}\n", .{ @tagName(h), x, y });
+        log.info("library tap {s} at {d},{d}", .{ @tagName(h), x, y });
         return switch (h) {
             .book => |i| book: {
                 const first = library.page_range(b.pages.page, b.lib.count()).first;
@@ -1280,7 +1282,7 @@ const Browser = struct {
             .was_read = was_read,
         } };
         reader.open(&b.over.book.child.screen, b.a, entry, password) catch |err| {
-            std.debug.print("could not open book: {s}\n", .{@errorName(err)});
+            log.info("could not open book: {s}", .{@errorName(err)});
             b.over = .none;
             if (err == error.NeedsPassword) {
                 return b.ask_password(chosen, if (password.len > 0) .wrong else .first);
@@ -1510,7 +1512,7 @@ const Browser = struct {
 /// first to say it: logged, for a test to find what's said where.
 fn say_at_once(a: *app.App, notice: []const u8) void {
     if (notice.len == 0) return;
-    std.debug.print(notice_log.at_once ++ "{s}\n", .{notice});
+    log.info(notice_log.at_once ++ "{s}", .{notice});
     app.show_notice(a, notice);
 }
 

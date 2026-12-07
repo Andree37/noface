@@ -3,6 +3,8 @@
 //! downloads over Wi-Fi, showing how far it's got, and can be cancelled.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.dict_get);
 const line_of = @import("../../text/line.zig").of;
 const card_screen = @import("../card.zig");
 const input_modes = @import("../../input/modes.zig");
@@ -180,7 +182,7 @@ pub const Getting = struct {
                     .closed, .interrupted => .cancelled,
                 };
                 if (waited == .cancelled) g.progress.cancel();
-                std.debug.print("dictionary {s} download: {s}\n", .{ g.l.file, @tagName(waited) });
+                log.info("dictionary {s} download: {s}", .{ g.l.file, @tagName(waited) });
                 return g.after_waiting(waited);
             },
             .telling => {

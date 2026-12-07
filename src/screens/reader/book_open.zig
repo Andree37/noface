@@ -4,6 +4,8 @@
 //! bookmarks). The reader (screens/reader.zig) puts what's found here into its session.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.book_open);
 const app = @import("../../app.zig");
 const book_model = @import("../../model/book.zig");
 const catalog = @import("../../model/catalog.zig");
@@ -81,7 +83,7 @@ pub fn parse(
     for (book.chapters) |chapter| assert(chapter.para < book.paragraphs.len);
     book_model.plain_body(book.paragraphs);
     const lang = hyphen.detect(book.paragraphs);
-    std.debug.print("language {s}\n", .{if (lang) |l| @tagName(l) else "unknown"});
+    log.info("language {s}", .{if (lang) |l| @tagName(l) else "unknown"});
     return .{ .book = book, .print = book_print, .lang = lang, .kind = read.kind };
 }
 
@@ -128,7 +130,7 @@ fn read_fixed(
         // A saved file of another count of pages is read as none, nothing made of it
         if (fixed_store.load(saved_at, alloc, pages)) |saved| {
             assert(saved.book.paragraphs.len == pages);
-            std.debug.print("open: pages read as saved\n", .{});
+            log.info("open: pages read as saved", .{});
             return .{ .book = saved.book, .kind = .{ .fixed = .{
                 .store = store,
                 .measured = saved.measured,

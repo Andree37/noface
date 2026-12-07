@@ -8,7 +8,7 @@
 //! into the caller's `PageBooks`, each an entry with its texts beside it.
 const std = @import("std");
 const assert = std.debug.assert;
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.books);
 const memory = @import("../base/memory.zig");
 const catalog = @import("../model/catalog.zig");

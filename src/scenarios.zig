@@ -19,6 +19,7 @@ const dictionary = @import("model/dictionary.zig");
 const platform = @import("platform.zig");
 const storage = platform.storage;
 const harness = @import("scenarios/harness.zig");
+const logging = @import("logging.zig");
 const RealBook = harness.RealBook;
 const play_on = harness.play_on;
 const real_ms = harness.real_ms;
@@ -50,6 +51,10 @@ comptime {
         for (scenarios[index + 1 ..]) |other| assert(!std.mem.eql(u8, s.name, other.name));
     }
 }
+
+/// What the app logs, plain, as noface writes it on the device (logging.zig): the
+/// scenarios read the very lines the device's log has.
+pub const std_options: std.Options = .{ .logFn = logging.plain, .log_level = logging.level };
 
 /// The panic handler for noface-scenarios: the message reaches the terminal even
 /// when it happens mid-scenario.

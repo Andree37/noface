@@ -7,7 +7,7 @@
 //! noface drops it as meant for the one before (screens/screen.zig `route`).
 const std = @import("std");
 const assert = std.debug.assert;
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.idle);
 
 const prefix = "idle: lifted at ";

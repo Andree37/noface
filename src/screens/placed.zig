@@ -9,7 +9,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const style = @import("../ui/style.zig");
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.placed);
 
 /// What's logged as placed, by the name a test asks for it by.

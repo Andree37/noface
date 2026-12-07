@@ -12,6 +12,8 @@
 //! (launcher/boot_guard.zig) is reset too.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.supervisor);
 const own_paths = @import("../sys/paths.zig");
 const heartbeat = @import("../sys/heartbeat.zig");
 const power = @import("../model/power.zig");
@@ -180,7 +182,7 @@ fn rotate_log() void {
     const size = file.size_of(run_paths.log);
     if (size <= log_bytes_max) return;
     if (failed(calls.rename(run_paths.log, run_paths.log_old))) {
-        std.debug.print("log: couldn't set aside {s}\n", .{run_paths.log});
+        log.info("log: couldn't set aside {s}", .{run_paths.log});
     }
     assert(size > log_bytes_max);
 }

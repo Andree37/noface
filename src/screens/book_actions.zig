@@ -2,6 +2,8 @@
 //! remove, mark read), and the card offering the next of a series.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.book_actions);
 const card_screen = @import("card.zig");
 const card = @import("../ui/card.zig");
 const catalog = @import("../model/catalog.zig");
@@ -55,7 +57,7 @@ pub fn mark_read(
     // Read, a mark the store keeps is the store's alone; anything else needs its place
     if (!platform.store.keeps_mark(e) or (!done and e.is_local())) {
         save_marked(a, e, done, place) catch |err| {
-            std.debug.print("mark not saved with its place: {s}\n", .{@errorName(err)});
+            log.info("mark not saved with its place: {s}", .{@errorName(err)});
             return false;
         };
     }
@@ -71,7 +73,7 @@ pub fn mark_read(
         if (done) a.user.journal.finish(a.today()) else a.user.journal.unfinish(a.today());
         a.user.save_journal();
     }
-    std.debug.print("marked {s}\n", .{if (done) "read" else "unread"});
+    log.info("marked {s}", .{if (done) "read" else "unread"});
     return true;
 }
 
@@ -101,7 +103,7 @@ fn save_marked(a: *app.App, e: *const catalog.Entry, done: bool, place: Place) !
     if (done) return;
     assert(marked_at > 0); // `state.mark` dates a book marked unread
     if (!outside_place.start_over(e, marked_at)) {
-        std.debug.print("marked unread: its place outside noface not started over\n", .{});
+        log.info("marked unread: its place outside noface not started over", .{});
     }
 }
 
@@ -125,7 +127,7 @@ pub fn download(e: *const catalog.Entry) Change {
     // Paired with the catalog's reading, which lists no book in the cloud without its key
     assert(e.in_store());
     platform.store.download(e);
-    std.debug.print("download requested: {s}\n", .{e.title});
+    log.info("download requested: {s}", .{e.title});
     return .downloading;
 }
 
@@ -244,7 +246,7 @@ pub const Sheet = struct {
     series_ending: ?screen.Ending(bool) = null,
 
     pub fn on_open(s: *Sheet) !screen.Step(Change) {
-        std.debug.print("sheet: {s}\n", .{s.e.title});
+        log.info("sheet: {s}", .{s.e.title});
         assert(s.round == 0);
         return s.show_round();
     }
@@ -303,7 +305,7 @@ pub const Sheet = struct {
         scratch.restart();
         assert(s.a.regions.book.empty()); // Never beside an open book, as setup.zig counts
         const listed = s.lib.local_books(scratch.allocator()) catch |err| {
-            std.debug.print("series: books not listed ({s})\n", .{@errorName(err)});
+            log.info("series: books not listed ({s})", .{@errorName(err)});
             scratch.reset(.give_back);
             return null;
         };
@@ -332,20 +334,20 @@ pub const Sheet = struct {
             },
             .unhide => {
                 if (!unhide(a, e)) return .{ .done = .not_unhidden };
-                std.debug.print("shown again: {s}\n", .{e.title});
+                log.info("shown again: {s}", .{e.title});
                 return .{ .done = .reload };
             },
             .confirm_hide => {
                 assert(s.asking == .hide);
                 if (!hide(a, e)) return .{ .done = .not_hidden };
-                std.debug.print("hidden: {s}\n", .{e.title});
+                log.info("hidden: {s}", .{e.title});
                 return .{ .done = .reload };
             },
             .confirm_remove => {
                 assert(s.asking == .remove);
                 assert(e.in_store()); // Only a store's own book is offered it
                 platform.store.remove_download(e);
-                std.debug.print("removed download: {s}\n", .{e.title});
+                log.info("removed download: {s}", .{e.title});
                 return .{ .done = .other };
             },
             .download => return .{ .done = download(e) },
@@ -368,7 +370,7 @@ pub fn up_next(a: *app.App, next: *const catalog.Entry, offer: *UpNext) ?screen.
     const label = catalog.series_label(&offer.label_buffer, next.*).?;
     offer.subtitle = std.fmt.bufPrint(&offer.subtitle_buffer, "Up next in {s}", .{label}) catch
         "Up next";
-    std.debug.print("up next: {s}\n", .{next.title});
+    log.info("up next: {s}", .{next.title});
     // Over the page just left, kept apart from the screen for the card's dimming
     offer.under = a.display.keep_screen();
     // Its cover beside the title, half the grid's size, when it has one

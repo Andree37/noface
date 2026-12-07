@@ -13,6 +13,8 @@
 //! back, the pace and what a tap means; how it looks is run_view.zig's.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.run);
 const line_of = @import("../../text/line.zig").of;
 const style = @import("../../ui/style.zig");
 const running_model = @import("../../model/running.zig");
@@ -95,7 +97,7 @@ pub const Run = struct {
         if (user.running_pace == null) user.running_pace = running_model.first_pace(user.speed);
         s.pace.learns_speed = false;
         s.not_fresh(); // The page on screen is read at running's pace from here
-        std.debug.print("running: on, {d:.0} words a minute\n", .{user.running_pace.?});
+        log.info("running: on, {d:.0} words a minute", .{user.running_pace.?});
         assert(user.running_pace != null);
         return .{ .started_us = now };
     }
@@ -106,7 +108,7 @@ pub const Run = struct {
         assert(!s.pace.learns_speed); // Stopped as running began
         run.release_awake();
         s.pace.learns_speed = true;
-        std.debug.print("running: off\n", .{});
+        log.info("running: off", .{});
         a.user.save_speed();
         assert(!run.awake);
     }
@@ -131,7 +133,7 @@ pub const Run = struct {
         run.start_timer(a, now);
         assert(run.shown_us == now);
         assert(run.place != null);
-        std.debug.print("running: phrases from {d}:{d}\n", .{ from.para, from.byte });
+        log.info("running: phrases from {d}:{d}", .{ from.para, from.byte });
     }
 
     /// The phrase on screen's timer started, or stopped at the book's end.
@@ -299,7 +301,7 @@ pub const Run = struct {
         // counts as a touch, so it never holds off the tap that follows. Timed by the
         // panel, as the finger lifted: noface may read it later
         if (touch.held_us) |held| if (held < running_model.contact_us_min) {
-            std.debug.print("running: too short a touch, {d} ms\n", .{held / std.time.us_per_ms});
+            log.info("running: too short a touch, {d} ms", .{held / std.time.us_per_ms});
             return .nothing;
         };
         // Until the screen is shown, there's nothing on it to tap
@@ -311,7 +313,7 @@ pub const Run = struct {
             .toggle
         else
             running_model.zone(x, y, a.display.screen.width, pause_band_px);
-        std.debug.print("running: tap {s}\n", .{@tagName(zone)});
+        log.info("running: tap {s}", .{@tagName(zone)});
         const was_stopped = run.stopped();
         // The dial shows only what this tap does to the pace
         run.pace_moved = null;
@@ -319,7 +321,7 @@ pub const Run = struct {
             .card => return .card,
             .toggle => {
                 try run.pause_or_resume(a, s, now);
-                std.debug.print("running: {s}\n", .{if (run.stopped()) "paused" else "resumed"});
+                log.info("running: {s}", .{if (run.stopped()) "paused" else "resumed"});
                 return .nothing;
             },
             .next => moved: {
@@ -398,7 +400,7 @@ pub const Pause = struct {
         };
         const under: display.Backdrop = .{ .pixels = p.under };
         if (choice) |c| {
-            std.debug.print("running: {s}\n", .{@tagName(c)});
+            log.info("running: {s}", .{@tagName(c)});
             switch (c) {
                 .resume_running => try card_screen.closed(a, under),
                 .text_settings, .stop => card_screen.closed_quietly(a, under),

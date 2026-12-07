@@ -6,6 +6,8 @@
 //! idle. Conforms to platform/contracts.zig `StartAtBoot`.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.start_at_boot);
 const file = @import("../sys/file.zig");
 const paths = @import("paths.zig");
 const process = @import("../sys/process.zig");
@@ -69,7 +71,7 @@ pub fn install() bool {
     install_run(&.{ "/bin/cp", shipped, installed_path });
     install_run(&.{ "/usr/sbin/mntroot", "ro" });
     const ok = installed();
-    std.debug.print("autostart: startup file {s}\n", .{if (ok) "installed" else "not installed"});
+    log.info("autostart: startup file {s}", .{if (ok) "installed" else "not installed"});
     return ok;
 }
 
@@ -79,5 +81,5 @@ pub fn install() bool {
 pub fn keep_current() void {
     if (!outdated()) return;
     const ok = install();
-    std.debug.print("autostart: startup file out of date, reinstalled: {}\n", .{ok});
+    log.info("autostart: startup file out of date, reinstalled: {}", .{ok});
 }

@@ -8,6 +8,8 @@
 //! same place. The panel's way out, where the device has one, hands over to its own
 //! screens.
 const std = @import("std");
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.main);
 const crash = @import("sys/crash.zig");
 const assert = std.debug.assert;
 const scenarios = @import("scenarios.zig");
@@ -27,26 +29,17 @@ const app = @import("app.zig");
 const library_screen = @import("screens/library.zig");
 const doctor = @import("doctor.zig");
 const dict_download = @import("dict_download.zig");
+const logging = @import("logging.zig");
 
-/// What noface logs goes to noface.log as plain lines, as its other output does.
+/// What noface logs goes to noface.log as plain lines (logging.zig).
 pub const std_options: std.Options = .{
-    .logFn = plain_log,
+    .logFn = logging.plain,
+    .log_level = logging.level,
     // Off, though the app is built with its symbols (build.zig `noface_for`): it walks
     // its own stack (sys/crash.zig), and with this on the build would carry Zig's
     // reader of symbols, two hundred kilobytes, and differ from its stripped copy
     .allow_stack_tracing = false,
 };
-
-fn plain_log(
-    comptime level: std.log.Level,
-    comptime scope: @EnumLiteral(),
-    comptime format: []const u8,
-    arguments: anytype,
-) void {
-    _ = level; // Every level is a line of the same log
-    _ = scope;
-    std.debug.print(format ++ "\n", arguments);
-}
 
 /// A crash during `noface selftest` must say why, though the scenarios hide the app's
 /// own messages while they run. And it says where, in which build (sys/crash.zig): the
@@ -135,7 +128,7 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     const startup_fonts = try main_reader_fonts();
     // A display noface can't drive: say why in the log, and hand back to the device
     var screen = platform.Screen.open() catch |err| {
-        std.debug.print("noface can't start: {s}\n", .{@errorName(err)});
+        log.info("noface can't start: {s}", .{@errorName(err)});
         _ = doctor.write(2);
         return err;
     };
@@ -166,7 +159,7 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     try main_reader_configure(&shared, init, &files);
     memory.seal(); // From here on, every allocation comes out of a region reserved above
     try library_screen.run_library(&shared);
-    std.debug.print("quit\n", .{});
+    log.info("quit", .{});
 }
 
 /// Gives the fonts the device's typeface for characters they haven't got. A device
@@ -175,14 +168,14 @@ fn main_reader(init: std.process.Init.Minimal) !void {
 fn main_reader_fallback() void {
     const fallback = platform.system_fonts.fallback orelse return;
     const data = file.map(fallback) catch |err| {
-        std.debug.print("no fallback font: {s}\n", .{@errorName(err)});
+        log.info("no fallback font: {s}", .{@errorName(err)});
         return;
     };
     const opened = Font.use_fallback(data) catch |err| {
-        std.debug.print("no fallback font: {s}\n", .{@errorName(err)});
+        log.info("no fallback font: {s}", .{@errorName(err)});
         return;
     };
-    if (!opened) std.debug.print("no fallback font: not a font\n", .{});
+    if (!opened) log.info("no fallback font: not a font", .{});
 }
 
 /// The four fonts noface starts with, mapped: a device without them doesn't start it.

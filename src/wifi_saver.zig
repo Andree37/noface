@@ -14,6 +14,8 @@
 //! has the stand-in, platform/absent/wifi_saver.zig. Never imports platform.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.wifi_saver);
 const file = @import("sys/file.zig");
 const linux = @import("sys/calls.zig");
 const NotePath = @import("sys/wifi_note.zig").NotePath;
@@ -87,7 +89,7 @@ fn pause_radio(
             return .later;
         },
         .noface => {
-            std.debug.print("wifi: off while reading\n", .{});
+            log.info("wifi: off while reading", .{});
             return .paused;
         },
         .reader => return .never,
@@ -124,9 +126,9 @@ fn restore_radio(comptime Radio: type, note: *const NotePath) void {
     switch (airplane_of(Radio, note)) {
         .off => {
             note_forget(note);
-            std.debug.print("wifi: back on\n", .{});
+            log.info("wifi: back on", .{});
         },
-        .noface, .reader, .unknown => std.debug.print("wifi: couldn't turn it back on yet\n", .{}),
+        .noface, .reader, .unknown => log.info("wifi: couldn't turn it back on yet", .{}),
     }
 }
 

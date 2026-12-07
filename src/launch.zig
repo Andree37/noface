@@ -23,6 +23,8 @@
 //! What it prints goes to noface-data/launch.log; noface's own output to noface.log.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.launch);
 const own_paths = @import("sys/paths.zig");
 const platform = @import("platform.zig");
 const boot_guard = @import("launcher/boot_guard.zig");
@@ -31,6 +33,7 @@ const NotePath = @import("sys/wifi_note.zig").NotePath;
 const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
 const file = @import("sys/file.zig");
+const logging = @import("logging.zig");
 const zone = @import("sys/zone.zig");
 
 const storage = platform.storage;
@@ -64,6 +67,10 @@ var run_note: ?NotePath = null;
 /// Whether `put_back` has begun: a crash inside it reaches it again from the panic
 /// handler, which must then go straight on to report the crash.
 var putting_back = false;
+
+/// What the launcher and the app's code it runs log, plain, into launch.log
+/// (logging.zig).
+pub const std_options: std.Options = .{ .logFn = logging.plain, .log_level = logging.level };
 
 /// A crash in the launcher must still put the device's own screens back, and the radio.
 pub const panic = std.debug.FullPanic(struct {
@@ -114,7 +121,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         .launched, .now => {
             // The device's launcher (or the shell) gets its prompt back straight away
             const side = service.detach(launch_log) catch |err| {
-                std.debug.print("launch: {s}\n", .{@errorName(err)});
+                log.info("launch: {s}", .{@errorName(err)});
                 std.process.exit(1);
             };
             if (side == .parent) return;
@@ -129,7 +136,7 @@ pub fn main(init: std.process.Init.Minimal) void {
 /// it writes goes in <dir>/data, its log too.
 fn e2e(envp: [*:null]const ?[*:0]const u8, dir: []const u8) void {
     if (dir.len == 0 or dir[0] != '/') {
-        std.debug.print("e2e: give the test folder by its full path\n", .{});
+        log.info("e2e: give the test folder by its full path", .{});
         std.process.exit(2);
     }
     var buffers: [3][file.own_path_bytes_max]u8 = undefined;
@@ -179,7 +186,7 @@ fn autostart(envp: [*:null]const ?[*:0]const u8) void {
     // Straight to noface rather than through the device's launcher: its waits are for
     // what it draws, which isn't there at boot
     const side = service.detach(launch_log) catch |err| {
-        std.debug.print("autostart: {s}\n", .{@errorName(err)});
+        log.info("autostart: {s}", .{@errorName(err)});
         return;
     };
     if (side == .parent) return;
@@ -224,7 +231,7 @@ fn print_launch_time(unix_seconds: u64) void {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     };
     assert(month_day.month.numeric() >= 1);
-    std.debug.print("launch {s} {s} {d:>2} {d:0>2}:{d:0>2}:{d:0>2} UTC {d}\n", .{
+    log.info("launch {s} {s} {d:>2} {d:0>2}:{d:0>2}:{d:0>2} UTC {d}", .{
         weekdays[zone.weekday_of(day.day)],
         months[month_day.month.numeric() - 1],
         month_day.day_index + 1,

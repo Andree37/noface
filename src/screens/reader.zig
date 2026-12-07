@@ -1,6 +1,8 @@
 //! Reading a book: page turns, and routing taps to the toolbar, panel, notes and highlights.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.reader);
 const memory = @import("../base/memory.zig");
 const book_model = @import("../model/book.zig");
 const search_model = @import("../model/search.zig");
@@ -151,8 +153,8 @@ fn log_open(
     pages_us: u64,
 ) void {
     const offered = if (opened.offer != null) ", offered" else "";
-    std.debug.print("outside place: {s}{s}\n", .{ @tagName(outside), offered });
-    std.debug.print("open {s}: {d} pages, parsed in {d} ms, {s} in {d} ms\n", .{
+    log.info("outside place: {s}{s}", .{ @tagName(outside), offered });
+    log.info("open {s}: {d} pages, parsed in {d} ms, {s} in {d} ms", .{
         entry.title,
         opened.paging.pages.len,
         parse_us / std.time.us_per_ms,
@@ -181,7 +183,7 @@ fn open_book(r: *Reader, password: []const u8) !void {
     // Files 0.2.0 named by the file name, the library not yet having moved them: not
     // settled, the book's own are never written this opening
     const adopted = state.adopt_by_name(state_path, entry.path);
-    if (adopted.unsettled.count() > 0) std.debug.print("open: 0.2.0's files not settled\n", .{});
+    if (adopted.unsettled.count() > 0) log.info("open: 0.2.0's files not settled", .{});
     // Kept in the reader, as the session points to it while it lays out
     r.progress = null;
     // Asked once, before the place to open at is chosen
@@ -583,7 +585,7 @@ pub const Reader = struct {
         // Opened and read a while, or never shown: told apart in the log and the notice
         const outcome: Outcome = if (r.reading_started) .stopped else .failed;
         const what = if (outcome == .stopped) "book stopped" else "could not open book";
-        std.debug.print("{s}: {s}\n", .{ what, why });
+        log.info("{s}: {s}", .{ what, why });
         // Still open: its file mapped and pages found, until `finish` lets go of them
         assert(r.data.len > 0);
         assert(r.s.paging.pages.len > 0);

@@ -10,7 +10,7 @@
 //! for each (`Waiter`), so whoever sent it can do other work meanwhile and look whether
 //! it has finished (`show_ahead`).
 const std = @import("std");
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.screen);
 const assert = std.debug.assert;
 const check = @import("../base/check.zig");
@@ -471,17 +471,17 @@ fn show_with_ahead(
 /// update if it ended in the middle of one, or the device's own redrawing itself.
 fn flash_screen(comptime P: type, comptime S: type) void {
     var screen = S.open() catch |err| {
-        std.debug.print("restore: no screen to flash ({s})\n", .{@errorName(err)});
+        log.info("restore: no screen to flash ({s})", .{@errorName(err)});
         return;
     };
     defer screen.close();
     wait_driver_idle(P, S, &screen); // Opened just now: nothing of its own in flight
     screen.show(.flash) catch |err| {
-        std.debug.print("restore: flash not sent ({s})\n", .{@errorName(err)});
+        log.info("restore: flash not sent ({s})", .{@errorName(err)});
         return;
     };
     screen.settle() catch |err| {
-        std.debug.print("restore: flash not finished ({s})\n", .{@errorName(err)});
+        log.info("restore: flash not finished ({s})", .{@errorName(err)});
     };
     assert(screen.fd != null); // Let go of as it returns
 }

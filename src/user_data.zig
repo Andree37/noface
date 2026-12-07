@@ -12,7 +12,7 @@ const file = @import("sys/file.zig");
 const calls = @import("sys/calls.zig");
 const test_paths = @import("sys/test_paths.zig");
 const os = @import("sys/os.zig");
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.user_data);
 
 /// Where each of the reader's files is, in the data folder. Settings and speed are read

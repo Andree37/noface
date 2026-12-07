@@ -3,6 +3,8 @@
 //! Read once as the book opens; highlight.zig and bookmark.zig change them after.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.book_notes);
 const book_model = @import("../../model/book.zig");
 const bookmarks = @import("../../model/bookmarks.zig");
 const catalog = @import("../../model/catalog.zig");
@@ -37,7 +39,7 @@ pub const BookNotes = struct {
         const highlight_notes = n.store.read(alloc, .highlight) catch |err| switch (err) {
             error.NotKept => kept_here: {
                 // No notes database on the device: the book's notes are noface's own
-                std.debug.print("notes: the device keeps none, so noface's own file\n", .{});
+                log.info("notes: the device keeps none, so noface's own file", .{});
                 n.store = try .own(alloc, files);
                 assert(n.store != .device);
                 n.store.renumber(paragraphs);
@@ -61,8 +63,8 @@ pub const BookNotes = struct {
         };
         const bookmarks_read = try bookmarks.parse(alloc, paragraphs, bookmark_notes);
         try n.bookmarks.appendSlice(alloc, bookmarks_read);
-        std.debug.print("{d} bookmarks loaded\n", .{n.bookmarks.items.len});
-        std.debug.print("{d} highlights loaded\n", .{n.highlights.items.len});
+        log.info("{d} bookmarks loaded", .{n.bookmarks.items.len});
+        log.info("{d} highlights loaded", .{n.highlights.items.len});
     }
 
     /// Rebuilds the marks layout shades after highlights change, into one list reused

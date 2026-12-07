@@ -9,6 +9,8 @@
 //! once it answers.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.archive);
 const process = @import("../sys/process.zig");
 const os = @import("../sys/os.zig");
 
@@ -47,7 +49,7 @@ pub fn ensure_running() void {
     // As its job starts it: never without dpmd, which a later dpmd start wouldn't fix
     const dpmd = status_of("dpmd", &out) orelse "";
     if (!std.mem.startsWith(u8, dpmd, "dpmd start/running")) {
-        std.debug.print("archive: stopped, left so while dpmd isn't running\n", .{});
+        log.info("archive: stopped, left so while dpmd isn't running", .{});
         return;
     }
     const deadline = os.now_us() + start_ms_max * std.time.us_per_ms;
@@ -57,12 +59,12 @@ pub fn ensure_running() void {
     assert(printed <= out.len);
     const said = std.mem.trim(u8, out[0..printed], " \n");
     if (!std.mem.startsWith(u8, said, job ++ " start/")) {
-        std.debug.print("archive: was stopped, not started\n", .{});
+        log.info("archive: was stopped, not started", .{});
         return;
     }
     const answers = answers_by(deadline);
     const how = if (answers) "" else ", not answering";
-    std.debug.print("archive: was stopped, started{s}\n", .{how});
+    log.info("archive: was stopped, started{s}", .{how});
 }
 
 /// What upstart says of `name`, its status line trimmed, in `out`; null if it can't say.

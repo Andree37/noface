@@ -5,6 +5,8 @@
 //! is written beside the old one and renamed over it only when it has something in it.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.catalog_export);
 const process = @import("../sys/process.zig");
 const paths = @import("paths.zig");
 const own_paths = @import("../sys/paths.zig");
@@ -142,12 +144,12 @@ comptime {
 pub fn run() void {
     const deadline = os.now_us() + time_max_ms * std.time.us_per_ms;
     const sqlite = find_sqlite() orelse {
-        std.debug.print("export: no sqlite3\n", .{});
+        log.info("export: no sqlite3", .{});
         return;
     };
     const copy = copy_place(file.size_of(paths.catalog));
     if (!file.copy_file(paths.catalog, copy)) {
-        std.debug.print("export: couldn't copy {s}\n", .{paths.catalog});
+        log.info("export: couldn't copy {s}", .{paths.catalog});
         return;
     }
     defer remove_copy(copy);
@@ -176,7 +178,7 @@ pub fn run() void {
     };
     // Cut short, the list may be part of one: the old one stays
     if (!finished) {
-        std.debug.print("export: sqlite3 didn't finish\n", .{});
+        log.info("export: sqlite3 didn't finish", .{});
         _ = calls.unlink(library_tmp); // Ignored: the next export replaces it
         return;
     }
@@ -189,12 +191,12 @@ pub fn run() void {
     }
     // On the drive before it's renamed over the old list, as sys/file.zig's `Beside`
     if (!file.sync(library_tmp)) {
-        std.debug.print("export: couldn't put {s} on the drive\n", .{library_tmp});
+        log.info("export: couldn't put {s} on the drive", .{library_tmp});
         _ = calls.unlink(library_tmp); // Ignored: the next export replaces it
         return;
     }
     if (failed(calls.rename(library_tmp, library_path))) {
-        std.debug.print("export: couldn't replace {s}\n", .{library_path});
+        log.info("export: couldn't replace {s}", .{library_path});
     }
 }
 

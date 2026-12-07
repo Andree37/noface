@@ -1,6 +1,8 @@
 //! An open book: its pages, where the reader is, and its highlights.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.session);
 const line_of = @import("../../text/line.zig").of;
 const page_store = @import("page_store.zig");
 const pdf_view = @import("pdf_view.zig");
@@ -137,8 +139,8 @@ pub const Session = struct {
         assert(flowing.unsaved == null);
         const saved = try p.unforced(s.app, whole.pages, whole.before);
         flowing.unsaved = .{ .key = pages_key, .breaks = .{ .laid_out = saved } };
-        std.debug.print(
-            laid_out_log ++ "{d} pages, {d} before the reader's place\n",
+        log.info(
+            laid_out_log ++ "{d} pages, {d} before the reader's place",
             .{ s.paging.pages.len, whole.before },
         );
         s.app.display.forget_pages(); // Indexes moved, so pages drawn so far are stale
@@ -235,9 +237,9 @@ pub const Session = struct {
         // picture isn't reading speed
         if (to == left + 1) {
             if (!s.pace.fresh) {
-                std.debug.print("speed: page {d} not taught, read before\n", .{left + 1});
+                log.info("speed: page {d} not taught, read before", .{left + 1});
             } else if (s.page_has_picture(left)) {
-                std.debug.print("speed: page {d} not taught, a picture\n", .{left + 1});
+                log.info("speed: page {d} not taught, a picture", .{left + 1});
             } else {
                 s.learn(left, words, us);
             }
@@ -260,16 +262,16 @@ pub const Session = struct {
         // Said, so the on-device tests can follow it (tools/e2e/speed.e2e)
         const taught = s.pace.book_speed.pages != book_pages_was;
         const said = if (taught) "taught" else "not taught, doesn't look like reading";
-        std.debug.print("speed: page {d} {s}\n", .{ index + 1, said });
+        log.info("speed: page {d} {s}", .{ index + 1, said });
         if (book_wpm_was == null) {
             const learned = s.pace.book_speed.wpm();
-            if (learned) |w| std.debug.print("speed: book learned, {d} wpm\n", .{w});
+            if (learned) |w| log.info("speed: book learned, {d} wpm", .{w});
         }
         if (s.pace.wpm == null) s.begin_sitting();
         // Said, so the scenarios can tell the minutes shown only fall (scenarios/reading.zig)
         assert(index + 1 < s.paging.pages.len); // Learned on reading on to the next page
-        const left_log = time_left_log.start ++ "{d}" ++ time_left_log.end ++ "\n";
-        if (s.time_left(index + 1).book) |m| std.debug.print(left_log, .{m});
+        const left_log = time_left_log.start ++ "{d}" ++ time_left_log.end;
+        if (s.time_left(index + 1).book) |m| log.info(left_log, .{m});
     }
 
     /// A sitting starts, as the book opens or the device wakes: its time left goes by
@@ -618,7 +620,7 @@ pub const Session = struct {
             const page = near orelse continue;
             if (s.app.display.slot_for(page) != null) continue;
             _ = s.ensure(page, index) catch |err| {
-                std.debug.print("page {d} not drawn ahead: {s}\n", .{ page + 1, @errorName(err) });
+                log.info("page {d} not drawn ahead: {s}", .{ page + 1, @errorName(err) });
                 return false;
             };
             return true;
@@ -637,7 +639,7 @@ fn log_turn(index: u32, touched: Touch, shown: epd.Shown, clean: bool) void {
     const page = index + 1;
     const took = touched.took(shown.queued_us, shown.done_us);
     const note = if (clean) " (clean)" else "";
-    std.debug.print("turn to {d}: {f}{s}\n", .{ page, took, note });
+    log.info("turn to {d}: {f}{s}", .{ page, took, note });
 }
 
 /// Logs where a page's words a test holds or drags across were drawn (`words_placed`).
@@ -822,7 +824,7 @@ pub fn relayout(a: *app.App, s: *Session) !void {
     assert(s.current < s.paging.pages.len);
     assert(a.regions.pages_budget.region.?.kind == .bump);
     a.apply_settings() catch |err| {
-        std.debug.print("settings failed: {s}\n", .{@errorName(err)});
+        log.info("settings failed: {s}", .{@errorName(err)});
         a.user.settings = a.user.saved_settings();
         try a.apply_settings();
         // Said, so the tap isn't taken for one that did nothing; the page is as it was
@@ -872,11 +874,11 @@ fn relayout_flowing(a: *app.App, s: *Session) !void {
     }
     assert(s.paging.pages.len > 0);
     assert(s.current < s.paging.pages.len);
-    std.debug.print("relayout {s} in {d} ms\n", .{
+    log.info("relayout {s} in {d} ms", .{
         if (saved_pages != null) "from saved pages" else "first pages",
         (now_us() - t0) / std.time.us_per_ms,
     });
-    std.debug.print("relayout: page {d} of {d}, anchor {d}:{d}\n", .{
+    log.info("relayout: page {d} of {d}, anchor {d}:{d}", .{
         s.current + 1,
         s.paging.pages.len,
         s.anchor.para,

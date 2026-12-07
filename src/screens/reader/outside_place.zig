@@ -15,7 +15,7 @@ const line_of = @import("../../text/line.zig").of;
 const card_screen = @import("../card.zig");
 const screen = @import("../screen.zig");
 const sess = @import("session.zig");
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.place);
 
 const reading_place = platform.reading_place;

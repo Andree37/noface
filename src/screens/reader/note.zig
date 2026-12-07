@@ -2,6 +2,8 @@
 //! Footnote while one is open and brings it the taps on it.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.note);
 const book_model = @import("../../model/book.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const note_rules = @import("../../model/notes.zig");
@@ -52,7 +54,7 @@ pub const Footnote = struct {
     pub fn close(f: *Footnote, a: *app.App, s: *sess.Session) !void {
         assert(f.top <= a.display.screen.height);
         assert(s.current < s.paging.pages.len);
-        std.debug.print("note closed\n", .{});
+        log.info("note closed", .{});
         @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
         try a.display.show_band(f.top, a.display.screen.height - f.top);
         f.* = .{};
@@ -87,8 +89,8 @@ pub const Footnote = struct {
         try a.display.show_band(top, fitted.height);
         f.top = top;
         f.next = fitted.next;
-        std.debug.print(
-            "note parts {d} panel {d} more {}\n",
+        log.info(
+            "note parts {d} panel {d} more {}",
             .{ f.len, fitted.height, fitted.next != null },
         );
     }

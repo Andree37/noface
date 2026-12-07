@@ -1,6 +1,8 @@
 //! Holding a word without dragging: its definition, in a sheet over the page.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.define);
 const card_screen = @import("../card.zig");
 const input_modes = @import("../../input/modes.zig");
 const definition = @import("../../ui/definition.zig");
@@ -107,7 +109,7 @@ pub fn begin(
 ) !void {
     assert(word.para < s.paragraphs.len);
     const found = find(a, s, word, lang);
-    std.debug.print("lookup: {s}\n", .{@tagName(found.looked_up)});
+    log.info("lookup: {s}", .{@tagName(found.looked_up)});
     // The page as it was: what the sheet and any card about getting a dictionary sit
     // over, while they're open
     const page_copy = try a.alloc.dupe(u8, a.display.screen.pixels);

@@ -1,6 +1,8 @@
 //! The reading toolbar and its Aa sheet.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.controls);
 const card_screen = @import("../card.zig");
 const drag = @import("../drag.zig");
 const card = @import("../../ui/card.zig");
@@ -396,7 +398,7 @@ pub fn resumed(
             // of: the page stays, and so does the place saved on the way out
             const lifted = try drag.ended(&scrub.drag, scrub.ending.?);
             const ms = (now_us() - scrub.began_us) / std.time.us_per_ms;
-            std.debug.print("scrub: {d} updates in {d} ms\n", .{ scrub.updates, ms });
+            log.info("scrub: {d} updates in {d} ms", .{ scrub.updates, ms });
             if (lifted) s.set_page(scrub.target, .jump);
             assert(scrub.target < s.paging.pages.len); // The pages it was dragged over, unchanged
             try draw_toolbar(a, s, book, sheet_open);

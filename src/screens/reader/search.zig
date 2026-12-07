@@ -2,6 +2,8 @@
 //! go to, if any. The last query stays for the next search in this book.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.search);
 const line_of = @import("../../text/line.zig").of;
 const goto = @import("../../ui/goto.zig");
 const keyboard = @import("../../ui/keyboard.zig");
@@ -152,7 +154,7 @@ pub const Search = struct {
         const rows = try find(se.alloc, se.s, words);
         se.found = rows;
         assert(rows.len <= results_max);
-        std.debug.print("search: {d} results\n", .{rows.len});
+        log.info("search: {d} results", .{rows.len});
         se.shown = .{ .results = .{ .rows = rows } };
         return .{ .redraw = .all };
     }

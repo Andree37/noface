@@ -1,6 +1,8 @@
 //! The toolbar's bookmark button: marks the page, or unmarks it.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.bookmark);
 const bookmarks = @import("../../model/bookmarks.zig");
 const app = @import("../../app.zig");
 const platform = @import("../../platform.zig");
@@ -33,7 +35,7 @@ pub fn toggle(
             _ = s.notes.bookmarks.orderedRemove(index);
         }
         assert(!s.is_bookmarked(s.current));
-        std.debug.print("bookmark removed\n", .{});
+        log.info("bookmark removed", .{});
     } else {
         const page_index: u32 = @intCast(s.current);
         const at = first_position(s, page_index) orelse {
@@ -51,7 +53,7 @@ pub fn toggle(
         }
         try s.notes.bookmarks.append(alloc, .{ .id = id, .para = at.para, .byte = at.byte });
         assert(s.is_bookmarked(s.current));
-        std.debug.print("bookmark added\n", .{});
+        log.info("bookmark added", .{});
     }
     s.notes.store.sync();
 }

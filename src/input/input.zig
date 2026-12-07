@@ -5,7 +5,7 @@
 //! a charger, a computer), and is one turn of the event loop's wait. How touches become
 //! actions is in gestures.zig, and the kernel's event format in sys/evdev.zig.
 const std = @import("std");
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.input);
 const assert = std.debug.assert;
 const linux = @import("../sys/calls.zig");
@@ -644,7 +644,7 @@ fn open_input(comptime E: type, comptime I: type, width: u32, height: u32) !I {
     const found = E.find_inputs();
     var touch_buffer: inputs.InputPath = undefined;
     const touch_path = E.touch_path(&touch_buffer, found);
-    std.debug.print("input: touch {s}\n", .{touch_path});
+    log.info("input: touch {s}", .{touch_path});
     // Let go of on the way out of a failed open: closing ends a grab too
     const touch = try evdev.open_input(touch_path);
     errdefer _ = linux.close(touch); // Ignored: only read, never written: nothing is lost

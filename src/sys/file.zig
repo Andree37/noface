@@ -108,7 +108,7 @@ pub const ReadError = error{ NotFound, CantRead };
 pub fn read_small(path: [*:0]const u8, buf: []u8) ReadError![]const u8 {
     const read = try read_start(path, buf);
     if (read.longer) {
-        std.debug.print("{s}: longer than the {d} bytes read of it\n", .{ path, buf.len });
+        log.info("{s}: longer than the {d} bytes read of it", .{ path, buf.len });
     }
     return read.text;
 }

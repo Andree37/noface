@@ -10,7 +10,7 @@
 const std = @import("std");
 
 const assert = std.debug.assert;
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.library);
 const catalog = @import("../model/catalog.zig");
 const stats = @import("../model/stats.zig");

@@ -20,7 +20,7 @@ const os = @import("../../sys/os.zig");
 const files = @import("../../library/files.zig");
 const calls = @import("../../sys/calls.zig");
 const test_paths = @import("../../sys/test_paths.zig");
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.notes);
 
 const highlights = @import("../../model/highlights.zig");

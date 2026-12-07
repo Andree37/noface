@@ -6,6 +6,8 @@
 //! (input/input.zig `Input`) and reaches only through the verbs here.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.events);
 const input = @import("../input/input.zig");
 const inputs = @import("../sys/inputs.zig");
 const evdev = @import("../sys/evdev.zig");
@@ -89,7 +91,7 @@ pub fn open(found: inputs.Found) OpenError!Sources {
     var buffer: inputs.InputPath = undefined;
     const fallback = device.input_fallback(device.target).power;
     const path = inputs.input_path(&buffer, found.power, fallback);
-    std.debug.print("input: power {s}\n", .{path});
+    log.info("input: power {s}", .{path});
     var s: Sources = .{ .power = try evdev.open_input(path) };
     assert(s.power >= 0);
     start_watcher(&s);
@@ -244,7 +246,7 @@ fn restart_watcher_if_dead(s: *Sources, m: Moment) ?Action {
     if (s.power_watcher != null or now_us() < s.watcher_retry_us) return null;
     s.watcher_retry_us = now_us() + watcher_retry_ms * std.time.us_per_ms;
     start_watcher(s);
-    std.debug.print("power watcher restarted: {}\n", .{s.power_watcher != null});
+    log.info("power watcher restarted: {}", .{s.power_watcher != null});
     if (!m.locked) return null;
     // No answer: still locked as far as anyone knows, till powerd's next event reaches
     // the new watcher (there's no restart after this one to ask again)
@@ -261,7 +263,7 @@ fn restart_usb_watcher_if_dead(s: *Sources) void {
     if (s.usb_watcher != null or now_us() < s.usb_retry_us) return;
     s.usb_retry_us = now_us() + watcher_retry_ms * std.time.us_per_ms;
     start_usb_watcher(s);
-    std.debug.print("usb watcher restarted: {}\n", .{s.usb_watcher != null});
+    log.info("usb watcher restarted: {}", .{s.usb_watcher != null});
     assert(s.usb_retry_us > 0);
 }
 
@@ -273,7 +275,7 @@ fn from_usb_watcher(s: *Sources) ?Action {
     const line = read_watcher(w.out, &buffer) orelse {
         // That watcher died; handing over to the computer is lost until a restart
         reap(&s.usb_watcher);
-        std.debug.print("usb watcher stopped\n", .{});
+        log.info("usb watcher stopped", .{});
         return null;
     };
     assert(line.len <= buffer.len);

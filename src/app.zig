@@ -35,7 +35,7 @@ const NotePath = @import("sys/wifi_note.zig").NotePath;
 const platform = @import("platform.zig");
 const Input = platform.Input;
 const unix_time = os.unix_time;
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.app);
 
 /// The clock over the page: its band's top, height and width, its text inside.
@@ -211,13 +211,13 @@ pub const App = struct {
                     .{ .bytes = image.data, .inflate_to = image.inflate_to };
                 const size = cover.Size{ .width = w, .height = h };
                 made = cover.prepare_from(a.alloc, encoded, size) catch |err| failed: {
-                    std.debug.print("picture not drawn: {s}\n", .{@errorName(err)});
+                    log.info("picture not drawn: {s}", .{@errorName(err)});
                     break :failed null;
                 };
             }
             const pixels = made orelse {
                 // Not kept, so a picture that fails for want of memory is tried again
-                std.debug.print("picture not drawn: {d}x{d}\n", .{ image.width, image.height });
+                log.info("picture not drawn: {d}x{d}", .{ image.width, image.height });
                 cover.placeholder(page_buf, box, style.button_corner);
                 return;
             };
@@ -305,7 +305,7 @@ pub const App = struct {
 /// only missed, never an error of the screen that said it.
 pub fn show_notice(a: *App, message: []const u8) void {
     show_notice_drawn(a, message) catch |err| {
-        std.debug.print("notice not shown: {s}\n", .{@errorName(err)});
+        log.info("notice not shown: {s}", .{@errorName(err)});
     };
 }
 

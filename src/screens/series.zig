@@ -24,7 +24,7 @@ const os = @import("../sys/os.zig");
 const screen = @import("screen.zig");
 const LocalBooks = @import("books.zig").LocalBooks;
 const typing = @import("typing.zig");
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.series);
 
 const numbers = 30; // Places offered in a series: 1 to 30

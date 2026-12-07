@@ -2,6 +2,8 @@
 //! charge will last at the way the device has been used lately. Any tap closes it.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.battery);
 const line_of = @import("../text/line.zig").of;
 const battery = @import("../model/battery.zig");
 const battery_log = @import("../battery_log.zig");
@@ -45,7 +47,7 @@ const Lines = struct { title: []const u8, detail: []const u8 };
 /// What the bubble says, from the log, the battery now, and recent reading per day.
 fn lines(
     buffer: *[lines_size]u8,
-    log: []const battery.Sample,
+    logged: []const battery.Sample,
     now: ?battery.Sample,
     read_per_day_s: u64,
 ) Lines {
@@ -57,7 +59,7 @@ fn lines(
     if (n.plugged) {
         return .{ .title = "Plugged in", .detail = "How long it lasts shows once it's unplugged." };
     }
-    const left_s = battery.seconds_left(log, n.time, n.level) orelse return .{
+    const left_s = battery.seconds_left(logged, n.time, n.level) orelse return .{
         .title = "Still learning",
         .detail = "A day or two unplugged, and this shows how long it lasts.",
     };
@@ -85,14 +87,14 @@ fn lines(
 /// under it back once it closes.
 pub fn open(a: *app.App, bubble: *Bubble) void {
     var samples: [2048]battery.Sample = undefined;
-    const log = battery_log.load(a.battery_path, &samples);
-    assert(log.len <= samples.len);
+    const logged = battery_log.load(a.battery_path, &samples);
+    assert(logged.len <= samples.len);
     const per_day = a.user.journal.seconds_over(a.today(), usual_days) / usual_days;
     bubble.a = a;
-    bubble.said = lines(&bubble.buffer, log, battery_log.now(), per_day);
+    bubble.said = lines(&bubble.buffer, logged, battery_log.now(), per_day);
     assert(bubble.said.title.len > 0);
     assert(bubble.said.detail.len > 0);
-    std.debug.print("battery: {s} ({d} samples)\n", .{ bubble.said.title, log.len });
+    log.info("battery: {s} ({d} samples)", .{ bubble.said.title, logged.len });
 }
 
 /// The library as it was under the bubble, `under`, back on the screen.
@@ -138,16 +140,17 @@ test "the bubble says what it knows" {
     var buffer: [lines_size]u8 = undefined;
     const d = 86400;
     const t = 1_790_000_000;
-    const log = [_]battery.Sample{
+    const logged = [_]battery.Sample{
         .{ .time = t, .level = 100, .plugged = false },
         .{ .time = t + 2 * d, .level = 90, .plugged = false }, // 5% a day
     };
     const now = battery.Sample{ .time = t + 2 * d, .level = 90, .plugged = false };
-    const said = lines(&buffer, &log, now, 70 * 60);
+    const said = lines(&buffer, &logged, now, 70 * 60);
     try std.testing.expectEqualStrings("About 3 weeks left", said.title); // 18 days
     try std.testing.expectEqualStrings("Reading about 1 h 10 min a day, as lately", said.detail);
-    try std.testing.expectEqualStrings("Still learning", lines(&buffer, log[0..1], now, 0).title);
+    const learning = lines(&buffer, logged[0..1], now, 0);
+    try std.testing.expectEqualStrings("Still learning", learning.title);
     var plugged = now;
     plugged.plugged = true;
-    try std.testing.expectEqualStrings("Plugged in", lines(&buffer, &log, plugged, 0).title);
+    try std.testing.expectEqualStrings("Plugged in", lines(&buffer, &logged, plugged, 0).title);
 }

@@ -2,6 +2,8 @@
 //! Returns the page to jump to, if any.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.goto);
 const book_model = @import("../../model/book.zig");
 const goto = @import("../../ui/goto.zig");
 const highlights = @import("../../model/highlights.zig");
@@ -84,8 +86,8 @@ pub const GoTo = struct {
             .row => |i| {
                 assert(i < rows.len);
                 const page = rows[i].page;
-                std.debug.print(
-                    "goto {s} row {d} of {d}: page {d}\n",
+                log.info(
+                    "goto {s} row {d} of {d}: page {d}",
                     .{ @tagName(go.tab), i + 1, rows.len, page + 1 },
                 );
                 return .{ .done = page };

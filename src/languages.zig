@@ -3,6 +3,8 @@
 //! the first time a word is looked up. Both are kept for good once made.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.languages);
 const hyphen = @import("layout/hyphen.zig");
 const dictionary = @import("model/dictionary.zig");
 const file = @import("sys/file.zig");
@@ -51,7 +53,7 @@ pub const Languages = struct {
         const slot = &l.hyphenators[@backingInt(which)];
         if (slot.* == null) {
             slot.* = hyphen.Hyphenator.init(alloc, which) catch |err| {
-                std.debug.print("hyphenation not loaded: {s}\n", .{@errorName(err)});
+                log.info("hyphenation not loaded: {s}", .{@errorName(err)});
                 return null;
             };
         }
@@ -74,7 +76,7 @@ pub const Languages = struct {
             assert(data.len > 0); // An empty file is an error from file.map
             slot.* = dictionary.Dictionary.open(data) orelse {
                 file.unmap(data);
-                std.debug.print("dictionary {s} unreadable\n", .{name});
+                log.info("dictionary {s} unreadable", .{name});
                 return null;
             };
             assert(slot.*.?.data.ptr == data.ptr);

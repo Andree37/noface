@@ -562,7 +562,7 @@ pub const Budget = struct {
             const crash = builtin.mode == .debug or builtin.is_test;
             if (crash) @panic("memory asked of the system after startup");
             if (late_requests == 0) {
-                std.debug.print("memory {s}: asked of the system after startup\n", .{budget.name});
+                log.info("memory {s}: asked of the system after startup", .{budget.name});
             }
             late_requests += 1;
         }
@@ -590,7 +590,7 @@ pub const Budget = struct {
         assert(budget.live <= budget.limit);
         if (budget.refused == 0 and !builtin.is_test) {
             const limit_kb = budget.limit / 1024;
-            std.debug.print("memory {s}: {s} ({d} KB)\n", .{ budget.name, why, limit_kb });
+            log.info("memory {s}: {s} ({d} KB)", .{ budget.name, why, limit_kb });
         }
         budget.refused += 1;
     }

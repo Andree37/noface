@@ -16,7 +16,7 @@ const png_decoder = @import("png.zig");
 const scaler = @import("rows.zig");
 const workspace = @import("workspace.zig");
 
-/// Lines for noface's log, which the tests keep quiet (main.zig's `std_options`).
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.image);
 
 /// The panel's grays (decoded.zig).

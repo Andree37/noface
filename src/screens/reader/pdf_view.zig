@@ -3,6 +3,8 @@
 //! lays out with, then its words found where they're drawn, for taps and highlights.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.pdf_view);
 const app = @import("../../app.zig");
 const pdf_document = @import("../../pdf/document.zig");
 const pdf_text = @import("../../pdf/text.zig");
@@ -36,16 +38,14 @@ pub fn draw(
     const drawn = showing.drawn.? catch |err| drawn: {
         // A page that can't be drawn whole shows as far as it got: the rest of the
         // book still opens, its words read again
-        const said = "pdf: page {d} not drawn whole: {s}\n";
-        std.debug.print(said, .{ index + 1, @errorName(err) });
+        log.info("pdf: page {d} not drawn whole: {s}", .{ index + 1, @errorName(err) });
         break :drawn null;
     };
     const work = budget.allocator();
     const placing: Placing = .{ .device = showing.device, .held = held, .drawn = drawn };
     place_words(view, work, index, placing, page, hits, marks, underline) catch |err| {
         // Drawn all the same: only its words can't be held or highlighted
-        const said = "pdf: page {d} words not found: {s}\n";
-        std.debug.print(said, .{ index + 1, @errorName(err) });
+        log.info("pdf: page {d} words not found: {s}", .{ index + 1, @errorName(err) });
     };
 }
 

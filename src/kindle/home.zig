@@ -10,6 +10,8 @@
 //! Kindle usable again, so they come back first.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.home);
 const linux = std.os.linux;
 const process = @import("../sys/process.zig");
 const service = @import("../sys/service.zig");
@@ -77,7 +79,7 @@ pub fn restore(flash: *const fn () void) void {
     set("com.lab126.blanket", "load", "screensaver");
     // Only noface's own, in case noface died before ending them
     const stopped = service.each_named("lipc-wait-event", @as(u8, 0), stop_watcher);
-    if (stopped > 0) std.debug.print("restore: ended {d} watcher(s)\n", .{stopped});
+    if (stopped > 0) log.info("restore: ended {d} watcher(s)", .{stopped});
     repaint(flash);
     paused_now = false;
     restoring = false;
@@ -94,7 +96,7 @@ fn repaint(flash: *const fn () void) void {
     assert(paused_now);
     const argv = [_:null]?[*:0]const u8{ xrefresh, "-display", ":0" };
     var out: [64]u8 = undefined;
-    if (process.run(&argv, &out) == null) std.debug.print("restore: xrefresh no answer\n", .{});
+    if (process.run(&argv, &out) == null) log.info("restore: xrefresh no answer", .{});
     os.sleep_ms(repaint_ms);
     flash();
 }
@@ -132,12 +134,14 @@ fn set(
     const argv = [_:null]?[*:0]const u8{ lipc_set, service_name, property, value };
     var out: [256]u8 = undefined;
     const printed = process.run(&argv, &out) orelse {
-        const format = "lipc-set-prop {s} {s} {s}: no answer\n";
-        std.debug.print(format, .{ service_name, property, value });
+        const format = "lipc-set-prop {s} {s} {s}: no answer";
+        log.info(format, .{ service_name, property, value });
         return;
     };
     assert(printed <= out.len);
-    if (printed > 0) std.debug.print("{s}", .{out[0..printed]});
+    // What it answered, a line of the log: its own line's end is the log's
+    const answer = std.mem.trimEnd(u8, out[0..printed], "\n");
+    if (answer.len > 0) log.info("{s}", .{answer});
 }
 
 test "noface's own watchers are told from the Kindle's" {

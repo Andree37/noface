@@ -1,6 +1,8 @@
 //! Running other programs, with a deadline so a stuck one can't freeze the reader.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.process);
 const linux = @import("calls.zig");
 const os = @import("os.zig");
 const failed = os.failed;
@@ -156,7 +158,7 @@ pub fn run_until(argv: [*:null]const ?[*:0]const u8, out: []u8, deadline: u64) ?
     // Closing first means a child with more to say gets SIGPIPE instead of blocking.
     _ = linux.close(child.out); // Ignored: our end of the pipe: nothing to do if it fails
     if (wait_until(child.pid, deadline) == null) {
-        std.debug.print("command timed out: {s}\n", .{std.mem.sliceTo(argv[0].?, 0)});
+        log.info("command timed out: {s}", .{std.mem.sliceTo(argv[0].?, 0)});
         return null;
     }
     return total;

@@ -4,6 +4,8 @@
 //! the round button closes it.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.picture);
 const book_model = @import("../../model/book.zig");
 const memory = @import("../../base/memory.zig");
 const image = @import("../../gfx/image.zig");
@@ -165,7 +167,7 @@ fn draw_view(a: *app.App, v: *const View, settled: bool) !void {
     // How it works, at the bottom, until the first zoom
     if (v.step == 0 and settled) try draw_view_hint(a, page);
     a.display.put_composed();
-    std.debug.print("picture drawn in {d} ms\n", .{(os.now_us() - t0) / std.time.us_per_ms});
+    log.info("picture drawn in {d} ms", .{(os.now_us() - t0) / std.time.us_per_ms});
     try a.display.screen.show(if (settled) .screen else .quick);
 }
 
@@ -271,7 +273,7 @@ pub fn begin(viewer: *Viewer, a: *app.App, img: book_model.Image) !?screen.Frame
     };
     // Checked as it was decoded: what follows divides by its size
     assert(decodable(picture.width, picture.height));
-    std.debug.print("picture: {d}x{d}\n", .{ picture.width, picture.height });
+    log.info("picture: {d}x{d}", .{ picture.width, picture.height });
     const picture_width: f32 = @floatFromInt(picture.width);
     const picture_height: f32 = @floatFromInt(picture.height);
     const fit = @min(style.screen_width / picture_width, style.screen_height / picture_height);
@@ -472,7 +474,7 @@ pub const Viewer = struct {
         v.clamp();
         assert(v.step < steps.len);
         assert(v.fit > 0);
-        std.debug.print("picture zoom {d}x\n", .{@as(u32, @intFromFloat(steps[v.step]))});
+        log.info("picture zoom {d}x", .{@as(u32, @intFromFloat(steps[v.step]))});
         return .{ .redraw = .all };
     }
 

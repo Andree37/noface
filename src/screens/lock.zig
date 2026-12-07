@@ -1,6 +1,8 @@
 //! The lock screen: the book's cover while the device sleeps.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.lock);
 const catalog = @import("../model/catalog.zig");
 const os = @import("../sys/os.zig");
 const cover = @import("../gfx/image.zig");
@@ -73,7 +75,7 @@ pub const Lock = struct {
         draw_target(a, l.entry);
         assert(a.lock_kept.shown != null); // Drawn now, or kept from the last lock
         a.display.present(a.lock_kept.cover, .flash) catch |err| {
-            std.debug.print("lock screen not shown: {s}\n", .{@errorName(err)});
+            log.info("lock screen not shown: {s}", .{@errorName(err)});
         };
     }
 
@@ -102,13 +104,13 @@ pub const Lock = struct {
         const a = l.a;
         // Only when stock painted over it, and only the pixels it changed.
         if (stock_painted(a)) {
-            std.debug.print("lock cover repainted\n", .{});
+            log.info("lock cover repainted", .{});
             settle_stock(a) catch |err| {
-                std.debug.print("lock cover not repainted: {s}\n", .{@errorName(err)});
+                log.info("lock cover not repainted: {s}", .{@errorName(err)});
                 return;
             };
             a.display.present(a.lock_kept.cover, .screen) catch |err| {
-                std.debug.print("lock cover not repainted: {s}\n", .{@errorName(err)});
+                log.info("lock cover not repainted: {s}", .{@errorName(err)});
             };
         }
         assert(l.redraws <= l.repaints.count);
@@ -131,18 +133,18 @@ pub const Lock = struct {
             // Painted over as it woke, as when it locked (`repaint`): its refresh first
             if (stock_painted(l.a)) {
                 settle_stock(l.a) catch |err| {
-                    std.debug.print("screen not put back: {s}\n", .{@errorName(err)});
+                    log.info("screen not put back: {s}", .{@errorName(err)});
                     return;
                 };
             }
             @memcpy(screen_now.pixels, l.a.lock_kept.saved);
             if (l.options.page_clock) l.a.stamp_clock();
             screen_now.show(.flash) catch |err| {
-                std.debug.print("screen not put back: {s}\n", .{@errorName(err)});
+                log.info("screen not put back: {s}", .{@errorName(err)});
                 return;
             };
             screen_now.settle() catch |err| {
-                std.debug.print("screen not put back: {s}\n", .{@errorName(err)});
+                log.info("screen not put back: {s}", .{@errorName(err)});
             };
         }
         assert(l.a.input.panel.last_input > 0);
@@ -190,7 +192,7 @@ fn draw_target(a: *app.App, entry: ?*const catalog.Entry) void {
     if (!std.meta.eql(a.lock_kept.shown, @as(?lock_ui.Shown, wanted))) {
         lock_screen_draw(a, entry, own_picture, book);
     } else {
-        std.debug.print("locked, cover kept\n", .{});
+        log.info("locked, cover kept", .{});
     }
     assert(a.lock_kept.shown != null);
 }
@@ -228,15 +230,15 @@ fn lock_screen_draw(
             // Kept as bad, not read again: a picture that had no room may next time
             error.Undecodable => {
                 a.lock_kept.picture_bad = p.key;
-                std.debug.print("lock screen picture can't be read\n", .{});
+                log.info("lock screen picture can't be read", .{});
             },
-            error.OutOfMemory => std.debug.print("no room for the lock screen picture\n", .{}),
+            error.OutOfMemory => log.info("no room for the lock screen picture", .{}),
         }
     }
     const drawn = drew != null or (if (entry) |e| draw_cover(a, e, target) else false);
     if (!drawn) draw_title(a, entry, target);
     a.lock_kept.shown = if (drew) |key| .{ .picture = key } else book;
-    std.debug.print("locked, cover drawn: {}\n", .{drawn});
+    log.info("locked, cover drawn: {}", .{drawn});
 }
 
 /// The reader's lock screen picture, in the data folder: lockscreen.jpg or .png.

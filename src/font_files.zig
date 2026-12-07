@@ -3,6 +3,8 @@
 //! for them. Noface's typefaces map onto these by index (model/settings.zig `Families`).
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.font_files);
 const platform = @import("platform.zig");
 const settings = @import("model/settings.zig");
 const file = @import("sys/file.zig");
@@ -219,19 +221,19 @@ pub fn find_own(alloc: std.mem.Allocator, usable_font: *const fn ([]const u8) bo
         if (find_own_offered(offered.items, family.name)) continue;
         // Its name is what the settings keep: one longer than they hold can't be chosen
         if (family.name.len > settings.family_bytes_max) {
-            std.debug.print("fonts: {s} left out, its name is too long\n", .{family.name});
+            log.info("fonts: {s} left out, its name is too long", .{family.name});
             continue;
         }
         var full: [4][:0]const u8 = undefined;
         if (!find_own_usable(alloc, own_dir, &family, usable_font, &full)) {
-            std.debug.print("fonts: {s} can't be used\n", .{family.name});
+            log.info("fonts: {s} can't be used", .{family.name});
             continue;
         }
         own_list.ensureUnusedCapacity(alloc, 1) catch break;
         offered.ensureUnusedCapacity(alloc, 1) catch break;
         own_list.appendAssumeCapacity(full);
         offered.appendAssumeCapacity(family.name);
-        std.debug.print("fonts: added {s}\n", .{family.name});
+        log.info("fonts: added {s}", .{family.name});
     }
     assert(offered.items.len == settings.builtin_families.len + own_list.items.len);
     return .{ .families = .offer(offered.items), .own = own_list.items };

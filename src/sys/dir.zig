@@ -1,6 +1,8 @@
 //! Finding files under a folder.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.dir);
 const sys = @import("calls.zig");
 const file = @import("file.zig");
 const os = @import("os.zig");
@@ -83,9 +85,9 @@ pub fn find_files(alloc: std.mem.Allocator, root: []const u8, suffix: []const u8
     const walked = try walk(alloc, root, &.{suffix}, &found, Found.add);
     if (found.failed) return error.OutOfMemory;
     // What was found is listed; that it isn't everything is said
-    if (walked.cut_short) std.debug.print("walk: {s} only partly listed\n", .{root});
+    if (walked.cut_short) log.info("walk: {s} only partly listed", .{root});
     if (walked.unreadable > 0) {
-        std.debug.print("walk: {d} folders under {s} unreadable\n", .{ walked.unreadable, root });
+        log.info("walk: {d} folders under {s} unreadable", .{ walked.unreadable, root });
     }
     assert(found.list.items.len == walked.files);
     return found.list.toOwnedSlice(alloc);

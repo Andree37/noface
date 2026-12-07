@@ -1,6 +1,8 @@
 //! Making, extending and deleting highlights on the page.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.highlight);
 const drag = @import("../drag.zig");
 const book_model = @import("../../model/book.zig");
 const draw = @import("../../ui/draw.zig");
@@ -357,7 +359,7 @@ pub fn new_highlight(
     const saved = save_highlight(s, id, span);
     if (saved) s.notes.store.sync();
     const word_count = @max(fixed, head) - @min(fixed, head) + 1;
-    std.debug.print("highlight {s}: {d} words, saved {}\n", .{ id, word_count, saved });
+    log.info("highlight {s}: {d} words, saved {}", .{ id, word_count, saved });
     if (!saved) {
         try highlight_not_saved(a, s);
         return null;
@@ -413,7 +415,7 @@ pub fn extend_ended(
     const span = highlights.dragged(whole, words[fixed], words[head], grab_start, crossed);
     const saved = save_highlight(s, id, span);
     if (saved) s.notes.store.sync();
-    std.debug.print("highlight extended: saved {}\n", .{saved});
+    log.info("highlight extended: saved {}", .{saved});
     if (!saved) return app.show_notice(a, "This highlight couldn't be changed.");
     highlights.remove(&s.notes.highlights, id);
     try highlights.add(&s.notes.highlights, alloc, s.paragraphs, id, span);
@@ -431,7 +433,7 @@ pub fn remove_highlight(
     // Only a highlight on the page has a Delete bubble to tap
     assert(highlights.extent(s.notes.highlights.items, id) != null);
     const removed = s.notes.store.remove(.highlight, id);
-    std.debug.print("highlight removed: {}\n", .{removed});
+    log.info("highlight removed: {}", .{removed});
     if (!removed) return app.show_notice(a, "This highlight couldn't be deleted.");
     s.notes.store.sync();
     highlights.remove(&s.notes.highlights, id);

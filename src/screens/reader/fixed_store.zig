@@ -109,9 +109,10 @@ const saved_file = @import("../../base/saved_file.zig");
 /// (render/shading.zig, render/color.zig), and a form clipped to its box (pdf/walk.zig);
 /// text a composite font sets down placed and read down (pdf/text_state.zig,
 /// pdf/text.zig); optional content the document doesn't show neither drawn nor read
-/// (pdf/optional.zig): so a book's pages, their text and their ink measures can differ;
-/// every PDF read and measured once again. The test PDFs' print moves with the header
-/// alone, as they have none of these.
+/// (pdf/optional.zig); a picture or stencil drawn smaller than its samples each pixel
+/// their mean (render/picture.zig): so a book's pages, their text and their ink measures
+/// can differ; every PDF read and measured once again. The test PDFs' print moves with
+/// the header alone, as they have none of these.
 const version: u32 = 13;
 
 /// A saved file's kind and version, keyed by `key`.

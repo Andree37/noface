@@ -33,7 +33,8 @@ const png = @import("../gfx/png.zig");
 ///    and shading patterns drawn, separation, DeviceN and Lab colours made gray through
 ///    their own functions (render/shading.zig, render/color.zig), and a form clipped to
 ///    its box; text a composite font sets down drawn down (pdf/text_state.zig); optional
-///    content the document doesn't show left out (pdf/optional.zig).
+///    content the document doesn't show left out (pdf/optional.zig); a picture or a
+///    stencil drawn smaller than its samples each pixel their mean (render/picture.zig).
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.
@@ -224,10 +225,10 @@ test "a PDF's cover of a page-sized picture is drawn in the library's scratch, n
         };
         const file = try first_page(budget.allocator(), pdf, 270, 360);
         const saved = image.decode_gray(alloc, file).?;
-        // Random samples: about half the cover darker than mid gray, none of it if blank
-        var dark: u32 = 0;
-        for (saved.pixels) |pixel| dark += @intFromBool(pixel < 128);
-        try std.testing.expect(dark > saved.pixels.len / 4);
+        // Random samples, each pixel their mean: the cover gray throughout, white if blank
+        var gray: u32 = 0;
+        for (saved.pixels) |pixel| gray += @intFromBool(pixel > 64 and pixel < 192);
+        try std.testing.expect(gray > saved.pixels.len / 2);
     }
 }
 

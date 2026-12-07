@@ -2,9 +2,12 @@
 //! samples as grays (any depth, any colour space, through `/Decode`, which a JPEG's
 //! samples go through as a PDF stores them, by noface's own decoder), a stencil mask as
 //! the fill colour where it's set. Each is drawn through the transform that maps its
-//! unit square onto the page, sampled at each pixel's centre, inside the clip, and an
-//! image's own mask (a soft mask or an image mask, 8.9.6) read there as the share of
-//! it that covers what's below, its mask made as a picture is, in the same limits. One of
+//! unit square onto the page, each pixel the mean of the samples its footprint covers
+//! (the one under its centre, drawn larger than its samples), inside the clip, and an
+//! image's own mask (a soft mask or an image mask, 8.9.6) read there alike as the share
+//! of it that covers what's below, its mask made as a picture is, in the same limits. So
+//! a picture or a stencil drawn smaller than its samples keeps its thin strokes, a share
+//! of each pixel, where a sample at each centre passed them over. One of
 //! more samples than a page's grays hold is sampled down as it's unpacked; one damaged,
 //! past what a picture may unpack to or past the page's budget is passed over, the rest
 //! of the page drawn. Memory running out isn't the picture's: `draw` lets it go up, as
@@ -71,6 +74,10 @@ const gray_work = 2;
 /// The work putting a pixel of a picture on the page takes: twice a shape's pixel, as
 /// each is placed through the inverse transform before it's blended, measured.
 const blit_work = 2;
+/// The samples past the first a pixel's mean adds for a piece of the page's work, a
+/// shape's pixel: each is a byte read and added in a row's run, a few cycles, where a
+/// piece of work is some 60 ns on the device (`device.draw_work_per_ms`).
+const samples_per_work = 16;
 
 const Gray = struct { pixels: []const u8, width: u32, height: u32 };
 
@@ -245,14 +252,17 @@ const Alpha = struct {
     matte: ?f32,
 
     /// The picture's gray `value` at `across`, `up` its unit square, as drawn under its
-    /// mask: its matte taken back out, and the share of it that covers what's below.
-    fn applied(alpha: *const Alpha, value: u8, across: f32, up: f32) Covering {
-        const column = column_at(alpha.gray, across) orelse return .{ .value = value, .share = 0 };
-        const row = row_at(alpha.gray, up) orelse return .{ .value = value, .share = 0 };
-        const masking = alpha.gray.pixels[row * alpha.gray.width + column];
+    /// mask, read over the pixel's footprint `reach` as the picture is: its matte taken
+    /// back out, and the share of it that covers what's below.
+    fn applied(alpha: *const Alpha, value: u8, at: [2]f32, reach: [2]f32) Covering {
+        const gray = alpha.gray;
+        const none: Covering = .{ .value = value, .share = 0 }; // Outside its mask
+        const columns = columns_at(gray, at[0], reach[0]) orelse return none;
+        const rows = rows_at(gray, at[1], reach[1]) orelse return none;
+        const masking = mean(gray, columns, rows) / std.math.maxInt(u8);
         const share: f32 = switch (alpha.kind) {
-            .soft => @as(f32, @floatFromInt(masking)) / std.math.maxInt(u8),
-            .stencil => if (masking == 0) 1 else 0,
+            .soft => masking,
+            .stencil => 1 - masking, // Painted where 0
         };
         assert(share >= 0);
         assert(share <= 1);
@@ -757,12 +767,19 @@ fn blit(
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     if (alpha != null) assert(info.samples != .stencil); // A stencil is a mask itself
     const placed = placed_of(painter, ctm, paint.clip) orelse return;
+    // Each sample a pixel's mean reads past its first, the picture's and its mask's
+    var read = footprint_samples(gray, placed.reach);
+    if (alpha) |masking| read += footprint_samples(masking.gray, placed.reach);
+    const area = @as(u64, placed.held.x1 - placed.held.x0) * (placed.held.y1 - placed.held.y0);
+    const extra = read - if (alpha == null) @as(u64, 1) else 2;
+    const work = div_ceil(u64, area * extra, samples_per_work);
+    if (!painter.budget.spend(work)) return; // The page's time spent
     // Inside the clip's rectangle, opaque, unmasked and not a stencil: nothing to blend
     const clip = paint.clip;
     const opaque_whole = paint.fill_alpha == 1 and clip.mask == null and alpha == null;
     const stored = opaque_whole and info.samples != .stencil;
     if (stored and ctm.b == 0 and ctm.c == 0) {
-        return blit_upright(painter, placed.inverse, gray, placed.held);
+        return blit_upright(painter, placed, gray);
     }
     blit_each(painter, paint, info, gray, alpha, placed);
 }
@@ -787,8 +804,9 @@ const placeholder_info: Info = .{
 };
 
 /// Where a picture placed by `ctm` lands: the pixels inside its clip's rectangle its
-/// unit square's corners bound, and the transform back from the page into its square.
-const Placed = struct { inverse: Matrix, held: raster.Box };
+/// unit square's corners bound, the transform back from the page into its square, and
+/// how far a pixel's footprint reaches from its centre across and up the square.
+const Placed = struct { inverse: Matrix, held: raster.Box, reach: [2]f32 };
 
 /// Where a picture placed by `ctm` lands, its pixels' work paid from the page's budget.
 /// Null when it lands on none, is squashed to nothing, or the page's time is spent.
@@ -818,11 +836,17 @@ fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
     if (!painter.budget.spend(area * blit_work)) return null; // The page's time spent
     assert(held.x1 <= width);
     assert(held.y1 <= height);
-    return .{ .inverse = inverse, .held = held };
+    // A pixel's square through the inverse: half of how far its sides take the square
+    const reach: [2]f32 = .{
+        (@abs(inverse.a) + @abs(inverse.c)) / 2,
+        (@abs(inverse.b) + @abs(inverse.d)) / 2,
+    };
+    return .{ .inverse = inverse, .held = held, .reach = reach };
 }
 
-/// The picture onto the pixels it lands on, each sampled through the inverse at its
-/// centre, and its mask's share there when it has one, and blended into the clip.
+/// The picture onto the pixels it lands on, each the mean of the samples its footprint
+/// covers through the inverse, and its mask's share there when it has one, and blended
+/// into the clip.
 fn blit_each(
     painter: *Painter,
     paint: *const Paint,
@@ -837,11 +861,11 @@ fn blit_each(
     for (held.y0..held.y1) |y| {
         for (held.x0..held.x1) |x| {
             const across = placed.inverse.apply(centre(@intCast(x)), centre(@intCast(y)));
-            const column = column_at(gray, across[0]) orelse continue;
-            const row = row_at(gray, across[1]) orelse continue;
-            const value = gray.pixels[row * gray.width + column];
+            const columns = columns_at(gray, across[0], placed.reach[0]) orelse continue;
+            const rows = rows_at(gray, across[1], placed.reach[1]) orelse continue;
+            const value: u8 = @intFromFloat(@round(mean(gray, columns, rows)));
             const covering: Covering = if (alpha) |masking|
-                masking.applied(value, across[0], across[1])
+                masking.applied(value, across, placed.reach)
             else
                 .{ .value = value, .share = 1 };
             put(painter, paint, info, .{ @intCast(x), @intCast(y) }, covering);
@@ -855,34 +879,34 @@ fn blit_each(
 const squashed_area = 1e-9;
 
 /// A column of the screen that no column of the picture falls in.
-const outside = std.math.maxInt(u32);
+const outside: Span = .{ .first = 0, .end = 0 };
 
 /// The picture upright (neither turned nor slanted), opaque, unmasked, inside the clip's
-/// rectangle, as most are: its samples stored as they are, which is what `put` gives
-/// with nothing to blend. With the inverse's `b` and `c` nothing, a pixel's column is
-/// its x's alone and its row its y's alone, the same numbers `blit` finds at each pixel:
-/// each column's found once for every row, each row's once for the whole row.
-fn blit_upright(
-    painter: *Painter,
-    inverse: Matrix,
-    gray: Gray,
-    held: raster.Box,
-) Error!void {
+/// rectangle, as most are: each pixel the mean `blit_each` makes, stored as it is, which
+/// is what `put` gives with nothing to blend. With the inverse's `b` and `c` nothing, a
+/// pixel's columns are its x's alone and its rows its y's alone, the same numbers
+/// `blit_each` finds at each pixel: each column's found once for every row, each row's
+/// once for the whole row.
+fn blit_upright(painter: *Painter, placed: Placed, gray: Gray) Error!void {
+    const held = placed.held;
+    const inverse = placed.inverse;
     assert(held.x0 < held.x1);
     assert(held.y1 <= painter.page.height);
-    const columns = try painter.work.alloc(u32, held.x1 - held.x0);
+    const columns = try painter.work.alloc(Span, held.x1 - held.x0);
     defer painter.work.free(columns);
     const any_y = centre(held.y0); // Its share of a column is nothing, whatever it is
     for (columns, held.x0..) |*column, x| {
-        column.* = column_at(gray, inverse.apply(centre(@intCast(x)), any_y)[0]) orelse outside;
+        const across = inverse.apply(centre(@intCast(x)), any_y)[0];
+        column.* = columns_at(gray, across, placed.reach[0]) orelse outside;
     }
     const any_x = centre(held.x0);
     for (held.y0..held.y1) |y| {
-        const row = row_at(gray, inverse.apply(any_x, centre(@intCast(y)))[1]) orelse continue;
-        const samples_row = gray.pixels[row * gray.width ..][0..gray.width];
+        const up = inverse.apply(any_x, centre(@intCast(y)))[1];
+        const rows = rows_at(gray, up, placed.reach[1]) orelse continue;
         const line = painter.page.buf[y * painter.page.stride ..][held.x0..held.x1];
         for (line, columns) |*pixel, column| {
-            if (column != outside) pixel.* = samples_row[column];
+            if (column.end == column.first) continue; // Outside the picture
+            pixel.* = @intFromFloat(@round(mean(gray, column, rows)));
         }
     }
 }
@@ -892,20 +916,74 @@ fn centre(pixel: u32) f32 {
     return @as(f32, @floatFromInt(pixel)) + 0.5;
 }
 
-/// The picture's column at `across` its unit square; null outside it.
-fn column_at(gray: Gray, across: f32) ?u32 {
+/// Samples along a side of a picture, from `first` to before `end`.
+const Span = struct { first: u32, end: u32 };
+
+/// The picture's columns a pixel's footprint covers, its centre at `across` its unit
+/// square and reaching `reach` of it either side; null outside it.
+fn columns_at(gray: Gray, across: f32, reach: f32) ?Span {
     assert(gray.width > 0);
     if (!(across >= 0 and across < 1)) return null;
     const width: f32 = @floatFromInt(gray.width);
-    return @min(gray.width - 1, @as(u32, @intFromFloat(across * width)));
+    return span_at(gray.width, across * width, reach * width);
 }
 
-/// The picture's row at `up` its unit square, its first row at the top; null outside.
-fn row_at(gray: Gray, up: f32) ?u32 {
+/// The picture's rows a pixel's footprint covers, its centre at `up` its unit square,
+/// the picture's first row at the top; null outside it.
+fn rows_at(gray: Gray, up: f32, reach: f32) ?Span {
     assert(gray.height > 0);
     if (!(up >= 0 and up < 1)) return null;
     const height: f32 = @floatFromInt(gray.height);
-    return @min(gray.height - 1, @as(u32, @intFromFloat((1 - up) * height)));
+    return span_at(gray.height, (1 - up) * height, reach * height);
+}
+
+/// The samples of a side `count` long whose centres fall within `half` samples of
+/// `position`, where a pixel's centre falls: those a pixel's footprint covers. The one
+/// `position` falls in when none do, as for a picture drawn larger than its samples,
+/// whose pixels each take the sample under their centre.
+fn span_at(count: u32, position: f32, half: f32) Span {
+    assert(count > 0);
+    assert(position >= 0);
+    const under = @min(count - 1, @as(u32, @intFromFloat(position)));
+    // A sample's centre is half a sample past its start
+    const low = @floor(position - half - 0.5) + 1;
+    const high = @floor(position + half - 0.5);
+    if (!(high >= low)) return .{ .first = under, .end = under + 1 };
+    const last: f32 = @floatFromInt(count - 1);
+    const first: u32 = @intFromFloat(std.math.clamp(low, 0, last));
+    const end: u32 = @as(u32, @intFromFloat(std.math.clamp(high, 0, last))) + 1;
+    assert(first < end);
+    assert(end <= count);
+    return .{ .first = first, .end = end };
+}
+
+/// The most samples a pixel's footprint reaching `reach` of the unit square covers on
+/// `gray`: what each pixel's mean may read.
+fn footprint_samples(gray: Gray, reach: [2]f32) u64 {
+    assert(gray.width > 0);
+    assert(gray.height > 0);
+    return side_samples(gray.width, reach[0]) * side_samples(gray.height, reach[1]);
+}
+
+/// The most samples of a side `count` long a footprint reaching `reach` of it covers.
+fn side_samples(count: u32, reach: f32) u64 {
+    assert(count > 0);
+    const most: f32 = @floatFromInt(count);
+    const covered = @floor(2 * reach * most) + 1; // Each sample's centre a sample apart
+    return @intFromFloat(std.math.clamp(covered, 1, most));
+}
+
+/// The mean of `gray`'s samples in `columns` and `rows`: what a pixel covering them shows.
+fn mean(gray: Gray, columns: Span, rows: Span) f32 {
+    assert(columns.first < columns.end);
+    assert(rows.first < rows.end);
+    var sum: u64 = 0;
+    for (rows.first..rows.end) |row| {
+        const row_samples = gray.pixels[row * gray.width ..][columns.first..columns.end];
+        for (row_samples) |sample_gray| sum += sample_gray;
+    }
+    const count = @as(u64, columns.end - columns.first) * (rows.end - rows.first);
+    return @as(f32, @floatFromInt(sum)) / @as(f32, @floatFromInt(count));
 }
 
 /// One sample onto the page at `pixel`, the share of it its mask gives covering what's
@@ -915,19 +993,29 @@ fn put(painter: *Painter, paint: *const Paint, info: Info, pixel: [2]u32, coveri
     const y = pixel[1];
     assert(x < painter.page.width);
     assert(y < painter.page.height);
-    const share = paint.fill_alpha * paint.clip.coverage(x, y) * covering.share;
-    if (!(share > 0)) return;
-    assert(share <= 1); // Each share at most 1, as is their product
     const value = covering.value;
     const stencil = info.samples == .stencil;
-    if (stencil and value != 0) return;
+    // A stencil's gray is the share of the pixel it paints: whole where it's 0, none
+    // where 255, and between, where a pixel covers some of each
+    const painted: f32 = if (stencil) stencil_share(value) else 1;
+    const covered = covering.share * painted;
+    if (!(covered > 0)) return; // Nothing of it here, whatever the clip
+    const share = paint.fill_alpha * paint.clip.coverage(x, y) * covered;
+    if (!(share > 0)) return;
+    assert(share <= 1); // Each share at most 1, as is their product
     // A stencil painted in the fill, a shading's gray there or none
-    const painted = if (stencil) paint.fill.at(x, y) orelse return else value;
-    const gray: f32 = @floatFromInt(painted);
+    const ink = if (stencil) paint.fill.at(x, y) orelse return else value;
+    const gray: f32 = @floatFromInt(ink);
     const at = y * painter.page.stride + x;
     const below: f32 = @floatFromInt(painter.page.buf[at]);
     // Between the two grays, so not below 0
     painter.page.buf[at] = @intCast(raster.round_whole(below + (gray - below) * share));
+}
+
+/// The share of a pixel a stencil's gray `value` paints: 0 paints it whole.
+fn stencil_share(value: u8) f32 {
+    const most: f32 = std.math.maxInt(u8);
+    return (most - @as(f32, @floatFromInt(value))) / most;
 }
 
 /// A painter on `page` for a test that draws no shape: no raster.
@@ -962,6 +1050,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
         .{ .a = -23.3, .d = 17.9, .e = 31.5, .f = 2.75 }, // Flipped left to right
         .{ .a = 13.1, .d = -29.7, .e = 1.1, .f = 33.3 }, // Flipped top to bottom
         .{ .a = 60, .d = 60, .e = -9.5, .f = -11.25 }, // Past the page's edges
+        .{ .a = 3.3, .d = 2.1, .e = 4.5, .f = 6.25 }, // Smaller than its samples
     };
     for (placements) |placement| {
         var drawn: [2][size * size]u8 = undefined;
@@ -983,6 +1072,28 @@ test "an upright picture's samples land as the general path puts them, flipped o
         try std.testing.expectEqualSlices(u8, &drawn[1], &drawn[0]);
         try std.testing.expect(std.mem.indexOfNone(u8, &drawn[0], &.{0x80}) != null);
     }
+}
+
+test "a stencil drawn smaller than its samples paints each pixel the share its stroke covers" {
+    // A stroke a sample wide down an 8 by 8 stencil drawn on 2 by 2 pixels: once each
+    // pixel took the sample at its centre, and the stroke between them was lost
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var pixels: [64]u8 = @splat(255);
+    for (0..8) |row| pixels[row * 8 + 1] = 0; // Painted where 0
+    const gray: Gray = .{ .pixels = &pixels, .width = 8, .height = 8 };
+    const info: Info = .{ .width = 8, .height = 8, .samples = .stencil, .inverted = false };
+    var buffer: [4]u8 = @splat(255);
+    const page: Page = .{ .buf = &buffer, .width = 2, .height = 2, .stride = 2 };
+    var budget: raster.Budget = .{ .left = page_work.page_work_max };
+    var painter = try test_painter(page, alloc, &budget);
+    const clip: painter_mod.Clip = .{ .x0 = 0, .y0 = 0, .x1 = 2, .y1 = 2, .mask = null };
+    const paint: Paint = .{ .clip = clip, .fill = .{ .gray = 0 } };
+    try blit(&painter, .{ .a = 2, .d = 2 }, &paint, info, gray, null);
+    // A quarter of each left pixel's samples painted black, none of the right ones'
+    const quarter: u8 = @intFromFloat(@round(255.0 * 3.0 / 4.0));
+    try std.testing.expectEqualSlices(u8, &.{ quarter, 255, quarter, 255 }, &buffer);
 }
 
 test "byte samples of gray, an index and RGB read through tables as the general path does" {

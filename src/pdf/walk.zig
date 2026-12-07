@@ -313,7 +313,7 @@ pub fn walk(
     var frames: [forms_depth_max]WalkFrame = undefined;
     const reader: content.Reader = .init_streams(streams);
     frames[0] = .{ .reader = reader, .resources = resources, .form = null, .gs = gs };
-    if (collector) |counting| counting.bytes_walked += reader.l.bytes_left();
+    if (collector) |counting| counting.bytes_walked += reader.lexer.bytes_left();
     var depth: u32 = 1;
     var xobjects: XObjects = .empty;
     var operands: content.Operands = .{ .work = work };
@@ -328,7 +328,7 @@ pub fn walk(
     };
     // Each turn reads an operator, a byte of the page's or a form's at least, or leaves
     // a form, entered by one of them
-    const turns_max = 2 * (reader.l.bytes_left() + forms_walked_max + 1);
+    const turns_max = 2 * (reader.lexer.bytes_left() + forms_walked_max + 1);
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
         if (depth == 0) break;
@@ -976,18 +976,20 @@ test "a sink is handed what the walk doesn't read, its own state saved and resto
     try std.testing.expectEqualSlices(Recorder.Seen, &want, recorder.glyphs.items);
     // Each glyph's characters collected by the walk, as the sink was handed it
     try std.testing.expectEqual(want.len, collector.list.items.len);
-    for (want, collector.list.items) |w, c| try std.testing.expectEqual(w.code_point, c.code_point);
+    for (want, collector.list.items) |wanted, got| {
+        try std.testing.expectEqual(wanted.code_point, got.code_point);
+    }
 }
 
 test "each painting operator closes, fills and strokes as the spec says" {
-    const B = painting_of(.B);
-    try std.testing.expect(!B.close);
-    try std.testing.expectEqual(@as(?Rule, .nonzero), B.fill);
-    try std.testing.expect(B.stroke);
+    const fill_stroke = painting_of(.B);
+    try std.testing.expect(!fill_stroke.close);
+    try std.testing.expectEqual(@as(?Rule, .nonzero), fill_stroke.fill);
+    try std.testing.expect(fill_stroke.stroke);
     const b_star = painting_of(.@"b*");
     try std.testing.expect(b_star.close);
     try std.testing.expectEqual(@as(?Rule, .even_odd), b_star.fill);
-    const n = painting_of(.n);
-    try std.testing.expect(n.fill == null);
-    try std.testing.expect(!n.stroke);
+    const none = painting_of(.n);
+    try std.testing.expect(none.fill == null);
+    try std.testing.expect(!none.stroke);
 }

@@ -186,12 +186,12 @@ pub const Operands = struct {
 };
 
 pub const Reader = struct {
-    l: Lexer,
+    lexer: Lexer,
     operands: [operands_max]Object = undefined,
 
     pub fn init(stream: []const u8) Reader {
         assert(stream.len <= lexer.file_size_max);
-        return .{ .l = Lexer.init(stream, 0) };
+        return .{ .lexer = Lexer.init(stream, 0) };
     }
 
     /// A reader of `streams` one after another, as one: a page's `/Contents` (7.8.2),
@@ -199,8 +199,8 @@ pub const Reader = struct {
     /// stream before it. None for a page of no content.
     pub fn init_streams(streams: []const []const u8) Reader {
         if (streams.len == 0) return .init("");
-        const reader: Reader = .{ .l = Lexer.init_following(streams[0], streams[1..]) };
-        assert(reader.l.following.len + 1 == streams.len);
+        const reader: Reader = .{ .lexer = Lexer.init_following(streams[0], streams[1..]) };
+        assert(reader.lexer.following.len + 1 == streams.len);
         return reader;
     }
 
@@ -208,15 +208,15 @@ pub const Reader = struct {
     /// it's handed to; null at the end of the stream or where it can't be read on.
     /// `OutOfMemory` when the page's memory can't make room for them.
     pub fn next(reader: *Reader, operands: *Operands) error{OutOfMemory}!?Op {
-        assert(reader.l.at <= reader.l.data.len);
-        const start = reader.l;
+        assert(reader.lexer.at <= reader.lexer.data.len);
+        const start = reader.lexer;
         // Each turn reads the operator, or makes twice the room for it and reads it again
         for (0..operands_growths_max + 2) |_| {
             operands.fixed.reset();
             if (reader.read(operands.fixed.allocator())) |op| {
                 return op;
             } else |err| switch (err) {
-                error.OutOfMemory => reader.l = start,
+                error.OutOfMemory => reader.lexer = start,
             }
             const had: u32 = @intCast(operands.fixed.buffer.len);
             if (had == operands_bytes_max) return null; // Too large: the stream ends here
@@ -233,19 +233,19 @@ pub const Reader = struct {
 
     /// The next operator, its operands in `alloc`, as `next`.
     fn read(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
-        assert(reader.l.at <= reader.l.data.len);
+        assert(reader.lexer.at <= reader.lexer.data.len);
         var count: u32 = 0;
         // Each turn takes a token: no more turns than bytes left
-        const turns_max = reader.l.bytes_left() + 1;
+        const turns_max = reader.lexer.bytes_left() + 1;
         var turn: u64 = 0;
         while (turn < turns_max) : (turn += 1) {
-            const token = (reader.l.next() catch return null) orelse return null;
+            const token = (reader.lexer.next() catch return null) orelse return null;
             if (token == .keyword and !is_value_keyword(token.keyword)) {
                 const operator = Operator.of(token.keyword);
                 if (operator == .BI) return try reader.inline_image(alloc);
                 return .{ .operator = operator, .operands = reader.operands[0..count] };
             }
-            const value = object.parse_from(alloc, &reader.l, token, .content) catch |err| {
+            const value = object.parse_from(alloc, &reader.lexer, token, .content) catch |err| {
                 return damaged(err);
             };
             if (count == operands_max) return null; // Too many to belong to one operator
@@ -260,27 +260,27 @@ pub const Reader = struct {
     /// bytes up to the `EI` that ends them: the first `EI` standing alone between white
     /// spaces, as other readers find it, in the part `ID` is in or a part after it.
     fn inline_image(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
-        assert(reader.l.at <= reader.l.data.len);
+        assert(reader.lexer.at <= reader.lexer.data.len);
         var items: std.ArrayList(object.Entry) = .empty;
         for (0..operands_max) |_| {
-            const token = (reader.l.next() catch return null) orelse return null;
+            const token = (reader.lexer.next() catch return null) orelse return null;
             if (token == .keyword and std.mem.eql(u8, token.keyword, "ID")) break;
             if (token != .name) return null;
             const key = object.name(alloc, token.name) catch |err| return damaged(err);
-            const first = (reader.l.next() catch return null) orelse return null;
-            const value = object.parse_from(alloc, &reader.l, first, .content) catch |err| {
+            const first = (reader.lexer.next() catch return null) orelse return null;
+            const value = object.parse_from(alloc, &reader.lexer, first, .content) catch |err| {
                 return damaged(err);
             };
             try items.append(alloc, .{ .key = key, .value = value });
         } else return null;
         const dict: object.Dict = .{ .entries = items.items };
-        const begin = reader.l.at + 1; // One white space after ID
-        if (begin <= reader.l.data.len) {
-            if (inline_end(reader.l.data, begin, begin)) |end| {
+        const begin = reader.lexer.at + 1; // One white space after ID
+        if (begin <= reader.lexer.data.len) {
+            if (inline_end(reader.lexer.data, begin, begin)) |end| {
                 assert(end >= begin);
-                assert(std.mem.eql(u8, reader.l.data[end + 1 ..][0..2], "EI"));
-                reader.l.at = end + 3; // Past the white space and the `EI`
-                const data = reader.l.data[begin..end];
+                assert(std.mem.eql(u8, reader.lexer.data[end + 1 ..][0..2], "EI"));
+                reader.lexer.at = end + 3; // Past the white space and the `EI`
+                const data = reader.lexer.data[begin..end];
                 return .{ .operator = .BI, .operands = &.{}, .inline_image = .{
                     .dict = dict,
                     .data = data,
@@ -302,20 +302,21 @@ pub const Reader = struct {
     /// (`operands_bytes_max`), past which the stream ends there, as for any operator
     /// too large. Null for one whose `EI` no part holds.
     fn inline_joined(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?[]const u8 {
-        assert(reader.l.at <= reader.l.data.len);
+        assert(reader.lexer.at <= reader.lexer.data.len);
         var joined: std.ArrayList(u8) = .empty;
         var space_left: u32 = 1; // The white space after `ID`, not the picture's
-        const following = reader.l.following;
+        const rest = reader.lexer.data[reader.lexer.at..];
+        const following = reader.lexer.following;
         // Each turn joins a part: the rest of the one `ID` is in, then those after it
         for (0..following.len + 1) |turn| {
-            const part = if (turn == 0) reader.l.data[reader.l.at..] else following[turn - 1];
+            const part = if (turn == 0) rest else following[turn - 1];
             const skipped: u32 = @intCast(@min(space_left, part.len));
             space_left -= skipped;
             const searched_from: u32 = @intCast(joined.items.len);
             try joined.appendSlice(alloc, part[skipped..]);
             const end = inline_end(joined.items, 0, searched_from) orelse continue;
             // Past the white space after `ID`, the bytes, the white space and the `EI`
-            reader.l.skip_bytes(1 + @as(u64, end) + 3);
+            reader.lexer.skip_bytes(1 + @as(u64, end) + 3);
             assert(end <= joined.items.len);
             return joined.items[0..end];
         }

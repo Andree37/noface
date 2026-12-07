@@ -67,18 +67,20 @@ pub fn disjoint(
 /// The ranges started, by their place in the order given: the last given on top.
 const Started = std.PriorityQueue(u32, void, later_first);
 
-fn later_first(_: void, a: u32, b: u32) std.math.Order {
-    return std.math.order(b, a);
+fn later_first(_: void, left: u32, right: u32) std.math.Order {
+    return std.math.order(right, left);
 }
 
 fn Order(comptime Range: type) type {
     comptime assert(@FieldType(Range, "first") == u32);
     comptime assert(@FieldType(Range, "last") == u32);
     return struct {
-        /// Whether range `a` starts before `b`, or at once and is given first.
-        fn starts_before(given: []const Range, a: u32, b: u32) bool {
-            if (given[a].first != given[b].first) return given[a].first < given[b].first;
-            return a < b;
+        /// Whether range `left` starts before `right`, or at once and is given first.
+        fn starts_before(given: []const Range, left: u32, right: u32) bool {
+            if (given[left].first != given[right].first) {
+                return given[left].first < given[right].first;
+            }
+            return left < right;
         }
     };
 }

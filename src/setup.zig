@@ -149,36 +149,36 @@ comptime {
     // software (model/device.zig): the library's scratch only between books, an open book's three
     // only while it's open, each pair emptied before the other is used (asserted as
     // the library loads and as a book opens)
-    const b = region_bytes;
-    const book_bytes = b.book + b.pages + b.scratch;
-    const reading_bytes = b.library + @max(b.library_scratch, book_bytes);
-    const glyphs_bytes = b.glyphs + b.glyph_scratch;
-    const in_use = b.app + b.decoders + glyphs_bytes + reading_bytes;
+    const regions = region_bytes;
+    const book_bytes = regions.book + regions.pages + regions.scratch;
+    const reading_bytes = regions.library + @max(regions.library_scratch, book_bytes);
+    const glyphs_bytes = regions.glyphs + regions.glyph_scratch;
+    const in_use = regions.app + regions.decoders + glyphs_bytes + reading_bytes;
     assert(in_use < device.bytes_free_max(device.target));
     // Regions are whole units
-    assert(b.glyphs % memory.unit_bytes == 0);
-    assert(b.glyph_scratch % memory.unit_bytes == 0);
-    assert(b.library % memory.unit_bytes == 0);
-    assert(b.library_scratch % memory.unit_bytes == 0);
+    assert(regions.glyphs % memory.unit_bytes == 0);
+    assert(regions.glyph_scratch % memory.unit_bytes == 0);
+    assert(regions.library % memory.unit_bytes == 0);
+    assert(regions.library_scratch % memory.unit_bytes == 0);
     // A book's region holds the largest book measured, with room to spare
-    assert(b.book > 78 << 20);
+    assert(regions.book > 78 << 20);
     // A layout's lists of pages, joined and saved, fit for the most pages a book has
-    const pages_most = b.book / book_bytes_per_page_min;
-    assert(4 * pages_most * @sizeOf(book_model.Pos) <= b.pages);
-    assert(b.pages % memory.unit_bytes == 0);
+    const pages_most = regions.book / book_bytes_per_page_min;
+    assert(4 * pages_most * @sizeOf(book_model.Pos) <= regions.pages);
+    assert(regions.pages % memory.unit_bytes == 0);
     // A PDF's page is drawn in the pages region: it holds what drawing one may take
-    assert(render_raster.page_work_bytes <= b.pages);
+    assert(render_raster.page_work_bytes <= regions.pages);
     // A PDF's cover is drawn in the library's scratch: it holds a page's work, the
     // rooms and fonts made for the cover alone, and its document
-    assert(pdf_cover.first_page_bytes <= b.library_scratch);
-    assert(render_raster.page_work_bytes < b.library_scratch);
+    assert(pdf_cover.first_page_bytes <= regions.library_scratch);
+    assert(render_raster.page_work_bytes < regions.library_scratch);
     // Free beside an open book: the library's scratch is never used with its regions,
     // so the larger of the two is what's in use
-    assert(b.library_scratch <= book_bytes);
+    assert(regions.library_scratch <= book_bytes);
     // The decoders have what the stb C libraries had
-    assert(b.decoders >= 128 << 20);
+    assert(regions.decoders >= 128 << 20);
     // A picture's workspace leaves a quarter of the decoders' region to glyphs
-    assert(workspace.bytes_max * 4 <= b.decoders * 3);
+    assert(workspace.bytes_max * 4 <= regions.decoders * 3);
 }
 
 /// The regions an App reads in, reserved by the first `assemble` and kept for good:
@@ -364,21 +364,21 @@ pub const Parts = struct {
 /// An App with its buffers made and its saved settings, speed and journal read. The
 /// caller may change what differs (where books are, the clock's offset, fonts) and
 /// then calls `apply_settings`.
-pub fn assemble(p: Parts) !app.App {
-    const k = p.kit;
-    const pixels = p.screen.pixels.len;
+pub fn assemble(parts: Parts) !app.App {
+    const kit = parts.kit;
+    const pixels = parts.screen.pixels.len;
     assert(pixels > 0);
-    assert(p.files.settings.len > 0); // DataFiles.init ran
+    assert(parts.files.settings.len > 0); // DataFiles.init ran
     const regions = try reserve_reading();
     // The thread that waits for the panel's refreshes, while memory may still be asked
     // for: its stack is
-    try p.screen.start_waiter();
+    try parts.screen.start_waiter();
     const ui = Fonts{
-        .title = &k.title,
-        .small = &k.small,
-        .caption = &k.caption,
-        .hero = &k.hero,
-        .cover = &k.cover_type,
+        .title = &kit.title,
+        .small = &kit.small,
+        .caption = &kit.caption,
+        .hero = &kit.hero,
+        .cover = &kit.cover_type,
     };
     // The reading page's, on the scale; its side margins come from the reader's
     // settings (app.zig `apply_settings`), the default ones until then
@@ -391,34 +391,34 @@ pub fn assemble(p: Parts) !app.App {
             .thick_px = style.reading.underline_thick,
             .above_foot_px = style.reading.underline_above_foot,
         },
-        .reference = &k.reference,
+        .reference = &kit.reference,
     };
     const user: user_data.UserData = .load(.{
-        .settings = .at(p.files.settings),
-        .speed = .at(p.files.speed),
-        .journal = .at(p.files.journal),
+        .settings = .at(parts.files.settings),
+        .speed = .at(parts.files.speed),
+        .journal = .at(parts.files.journal),
     });
-    const families = p.offered.families;
+    const families = parts.offered.families;
     const chosen = user.settings.family_index(families);
     return .{
-        .alloc = p.alloc,
-        .app_budget = p.app_budget,
-        .decoders_budget = p.decoders_budget,
+        .alloc = parts.alloc,
+        .app_budget = parts.app_budget,
+        .decoders_budget = parts.decoders_budget,
         .regions = regions,
-        .display = try display.Display.init(p.alloc, p.screen),
-        .input = p.input,
-        .body = &k.body,
-        .note_font = &k.note_font,
-        .footer = &k.footer,
+        .display = try display.Display.init(parts.alloc, parts.screen),
+        .input = parts.input,
+        .body = &kit.body,
+        .note_font = &kit.note_font,
+        .footer = &kit.footer,
         .ui = ui,
-        .lock_kept = try .init(p.alloc, @intCast(pixels)),
-        .state_dir = p.data_dir,
-        .wifi_note = try NotePath.in(p.data_dir),
-        .languages = .{ .dir = p.data_dir },
-        .typefaces = .{ .offered = p.offered },
-        .library_path = p.library_path,
+        .lock_kept = try .init(parts.alloc, @intCast(pixels)),
+        .state_dir = parts.data_dir,
+        .wifi_note = try NotePath.in(parts.data_dir),
+        .languages = .{ .dir = parts.data_dir },
+        .typefaces = .{ .offered = parts.offered },
+        .library_path = parts.library_path,
         .documents = platform.storage.documents,
-        .battery_path = p.files.battery,
+        .battery_path = parts.files.battery,
         .user = user,
         // The Aa sheet opens on the page of typefaces with the one chosen, and stays on
         // whichever the reader turns to after
@@ -438,10 +438,21 @@ fn test_jpeg(alloc: std.mem.Allocator, width: u16, height: u16, progressive: boo
     const jfif = [_]u8{ 0xff, 0xe0, 0, 16, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
     try out.appendSlice(alloc, &(.{ 0xff, 0xd8 } ++ jfif ++ .{ 0xff, 0xdb, 0, 67, 0 }));
     try out.appendNTimes(alloc, 1, 64); // Every quantizer 1
-    const w: [2]u8 = @bitCast(std.mem.nativeToBig(u16, width));
-    const h: [2]u8 = @bitCast(std.mem.nativeToBig(u16, height));
+    const width_bytes: [2]u8 = @bitCast(std.mem.nativeToBig(u16, width));
+    const height_bytes: [2]u8 = @bitCast(std.mem.nativeToBig(u16, height));
     const frame: u8 = if (progressive) 0xc2 else 0xc0;
-    try out.appendSlice(alloc, &.{ 0xff, frame, 0, 17, 8, h[0], h[1], w[0], w[1], 3 });
+    try out.appendSlice(alloc, &.{
+        0xff,
+        frame,
+        0,
+        17,
+        8,
+        height_bytes[0],
+        height_bytes[1],
+        width_bytes[0],
+        width_bytes[1],
+        3,
+    });
     try out.appendSlice(alloc, &.{ 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0 });
     // One code each, a 0 bit: for DC "no change", for AC "end of block"
     try out.appendSlice(alloc, &.{ 0xff, 0xc4, 0, 2 + 2 * 18 });
@@ -489,8 +500,14 @@ fn test_png(alloc: std.mem.Allocator, side: u32, chunk: u32) ![]u8 {
         const length: u16 = @intCast(@min(left, 65535));
         left -= length;
         const last: u8 = if (left == 0) 1 else 0;
-        const l: [2]u8 = @bitCast(std.mem.nativeToLittle(u16, length));
-        try stream.appendSlice(alloc, &.{ last, l[0], l[1], ~l[0], ~l[1] });
+        const length_bytes: [2]u8 = @bitCast(std.mem.nativeToLittle(u16, length));
+        try stream.appendSlice(alloc, &.{
+            last,
+            length_bytes[0],
+            length_bytes[1],
+            ~length_bytes[0],
+            ~length_bytes[1],
+        });
         try stream.appendNTimes(alloc, 0, length);
         if (left == 0) break;
     }

@@ -66,17 +66,23 @@ pub const View = struct {
         } else {
             @memset(pages, null);
         }
-        const r = try render.Raster.init(alloc, style.screen_width, render.raster_rows);
+        const shape_raster = try render.Raster.init(alloc, style.screen_width, render.raster_rows);
         const fonts = try render.Fonts.init(alloc, stand_in);
         const book = try place.book_from_text(work, ink);
-        return .{ .doc = doc, .fonts = fonts, .book = book, .measured = pages, .raster = r };
+        return .{
+            .doc = doc,
+            .fonts = fonts,
+            .book = book,
+            .measured = pages,
+            .raster = shape_raster,
+        };
     }
 
     /// Draws page `index` into `page`, in `area`, its top rows (pdf_place.zig): its
     /// words found by where they're drawn into `hits`, those `marks` highlight
     /// underlined as `underline` says, as on a book's own pages.
     pub fn draw(
-        v: *View,
+        view: *View,
         a: *app.App,
         index: u32,
         page: Page,
@@ -85,25 +91,25 @@ pub const View = struct {
         marks: []const book_model.Mark,
         underline: layout_text.Underline,
     ) !void {
-        assert(index < v.doc.pages.len);
+        assert(index < view.doc.pages.len);
         assert(area.height <= page.height);
         assert(area.width == page.width);
-        assert(v.measured.len == v.doc.pages.len);
+        assert(view.measured.len == view.doc.pages.len);
         const budget = &a.regions.pages_budget;
         budget.reset(.keep);
-        const p = v.doc.pages[index];
-        const how = shown_as(v, budget, index, area);
-        const shown = how.margins.cropped(p);
+        const pdf_page = view.doc.pages[index];
+        const how = shown_as(view, budget, index, area);
+        const shown = how.margins.cropped(pdf_page);
         const device = place.placed(shown, area);
-        const held = place.clip(device, how.drawn.cropped(p), shown, area);
+        const held = place.clip(device, how.drawn.cropped(pdf_page), shown, area);
         // Paper all round, the footer's band too, as on any book's page: what's held
         // the renderer puts on white itself, so each pixel is whitened once
         place.fill_around(page, held);
         const work = budget.allocator();
-        const drawn = draw_held(v, work, index, page, held, device);
+        const drawn = draw_held(view, work, index, page, held, device);
         hits.clear();
         const placing: Placing = .{ .device = device, .held = held, .drawn = drawn };
-        place_words(v, work, index, placing, page, hits, marks, underline) catch |err| {
+        place_words(view, work, index, placing, page, hits, marks, underline) catch |err| {
             // Drawn all the same: only its words can't be held or highlighted
             const said = "pdf: page {d} words not found: {s}\n";
             std.debug.print(said, .{ index + 1, @errorName(err) });
@@ -115,22 +121,25 @@ pub const View = struct {
 /// Its characters, collected in `work` as it's drawn, as `pdf_text.chars` reads them:
 /// null when it isn't drawn whole, as some may be missing.
 fn draw_held(
-    v: *View,
+    view: *View,
     work: std.mem.Allocator,
     index: u32,
     page: Page,
     held: ?Held,
     device: Matrix,
 ) ?[]const pdf_text.Char {
-    assert(index < v.doc.pages.len);
-    const h = held orelse return null; // Nothing of it on the screen
-    assert(h.x0 < h.x1);
-    assert(h.y0 < h.y1);
-    const target = place.target_of(page, h, device);
+    assert(index < view.doc.pages.len);
+    const shown = held orelse return null; // Nothing of it on the screen
+    assert(shown.x0 < shown.x1);
+    assert(shown.y0 < shown.y1);
+    const target = place.target_of(page, shown, device);
     var collector: pdf_text.Collector = .{ .alloc = work };
-    const r = &v.raster;
-    const fonts = &v.fonts;
-    render.draw(&v.doc, work, index, target.page, target.device, fonts, r, &collector) catch |err| {
+    const shape_raster = &view.raster;
+    const fonts = &view.fonts;
+    const doc = &view.doc;
+    const into = target.page;
+    const at = target.device;
+    render.draw(doc, work, index, into, at, fonts, shape_raster, &collector) catch |err| {
         // A page that can't be drawn whole shows as far as it got: the rest of the
         // book still opens
         const said = "pdf: page {d} not drawn whole: {s}\n";
@@ -142,40 +151,42 @@ fn draw_held(
 
 /// How page `index` is shown within `area`: the book's box, slid or grown for this
 /// page's ink (crop.shown). Measured in `budget`.
-fn shown_as(v: *View, budget: *memory.Budget, index: u32, area: Area) crop.Shown {
-    assert(index < v.doc.pages.len);
-    assert(v.measured.len == v.doc.pages.len);
-    const book = v.book orelse measure_book(v, budget, area);
-    v.book = book;
-    const page = measure_page(v, budget, index, area);
-    return crop.shown(book, index, page, v.doc.pages[index], place.crop_area(area));
+fn shown_as(view: *View, budget: *memory.Budget, index: u32, area: Area) crop.Shown {
+    assert(index < view.doc.pages.len);
+    assert(view.measured.len == view.doc.pages.len);
+    const book = view.book orelse measure_book(view, budget, area);
+    view.book = book;
+    const page = measure_page(view, budget, index, area);
+    return crop.shown(book, index, page, view.doc.pages[index], place.crop_area(area));
 }
 
 /// Page `index` as measured, once: drawn small in `budget`, emptied after.
-fn measure_page(v: *View, budget: *memory.Budget, index: u32, area: Area) crop.Measured {
-    assert(index < v.measured.len);
-    if (v.measured[index]) |m| return m;
+fn measure_page(view: *View, budget: *memory.Budget, index: u32, area: Area) crop.Measured {
+    assert(index < view.measured.len);
+    if (view.measured[index]) |measured| return measured;
     budget.reset(.keep);
     const work = budget.allocator();
-    const r = &v.raster;
+    const shape_raster = &view.raster;
     const small = area.measured();
-    const m = crop.measure(&v.doc, work, index, small.width, small.height, &v.fonts, r);
+    const fonts = &view.fonts;
+    const measured =
+        crop.measure(&view.doc, work, index, small.width, small.height, fonts, shape_raster);
     budget.reset(.keep);
-    v.measured[index] = m;
-    assert(v.measured[index] != null);
-    return m;
+    view.measured[index] = measured;
+    assert(view.measured[index] != null);
+    return measured;
 }
 
 /// The book's box from a few pages drawn, each side's in turn, each measured once:
 /// none cropped when no page measured has ink.
-fn measure_book(v: *View, budget: *memory.Budget, area: Area) crop.Book {
-    assert(v.doc.pages.len > 0);
-    const pages: u32 = @intCast(v.doc.pages.len);
+fn measure_book(view: *View, budget: *memory.Budget, area: Area) crop.Book {
+    assert(view.doc.pages.len > 0);
+    const pages: u32 = @intCast(view.doc.pages.len);
     const count = @min(pages, crop.samples_max);
-    for (0..count) |k| {
-        _ = measure_page(v, budget, crop.sample_page(@intCast(k), count, pages), area);
+    for (0..count) |sample| {
+        _ = measure_page(view, budget, crop.sample_page(@intCast(sample), count, pages), area);
     }
-    return place.book_from_samples(budget, v.measured);
+    return place.book_from_samples(budget, view.measured);
 }
 
 /// How a page was drawn, for its words: by `device` within `held`, its characters
@@ -191,7 +202,7 @@ const Placing = struct {
 /// foot. Its characters as collected while it was drawn, else read again: either way
 /// as `pdf_text.chars` gives them, which a highlight's places count in.
 fn place_words(
-    v: *View,
+    view: *View,
     work: std.mem.Allocator,
     index: u32,
     how: Placing,
@@ -202,21 +213,21 @@ fn place_words(
 ) !void {
     assert(hits.word_count == 0);
     assert(how.drawn == null or how.held != null); // Collected only as it was drawn
-    const h = how.held orelse return; // Nothing drawn: no words to hold
-    const chars = how.drawn orelse try pdf_text.chars(&v.doc, work, v.doc.pages[index]);
+    const held = how.held orelse return; // Nothing drawn: no words to hold
+    const chars = how.drawn orelse try pdf_text.chars(&view.doc, work, view.doc.pages[index]);
     const device = how.device;
     const found = try work.alloc(pdf_text.Word, hits.words.len);
     const count = pdf_text.words(chars, found);
-    for (found[0..count]) |w| {
-        const box = on_screen(device, w, h) orelse continue;
+    for (found[0..count]) |found_word| {
+        const box = on_screen(device, found_word, held) orelse continue;
         const word: book_model.Word = .{
             .x = box.x,
             .y = box.y,
-            .w = box.w,
-            .h = box.h,
+            .w = box.width,
+            .h = box.height,
             .para = index,
-            .start = w.start,
-            .end = w.end,
+            .start = found_word.start,
+            .end = found_word.end,
         };
         if (marked(marks, word)) draw_underline(page, box, underline);
         hits.add_word(word);
@@ -224,44 +235,52 @@ fn place_words(
     assert(hits.word_count <= count);
 }
 
-const Box = struct { x: i32, y: i32, w: i32, h: i32 };
+const Box = struct { x: i32, y: i32, width: i32, height: i32 };
 
-/// The pixels word `w` covers, `device` taking it there, within `held`: null when none
-/// of it is drawn there.
-fn on_screen(device: Matrix, w: pdf_text.Word, held: Held) ?Box {
+/// The pixels word `word` covers, `device` taking it there, within `held`: null when
+/// none of it is drawn there.
+fn on_screen(device: Matrix, word: pdf_text.Word, held: Held) ?Box {
     assert(held.x0 < held.x1);
     assert(held.y0 < held.y1);
-    const b = place.on_device(device, .{ .x0 = w.x0, .y0 = w.y0, .x1 = w.x1, .y1 = w.y1 });
-    const x0 = @max(b[0], @as(f32, @floatFromInt(held.x0)));
-    const y0 = @max(b[1], @as(f32, @floatFromInt(held.y0)));
-    const x1 = @min(b[2], @as(f32, @floatFromInt(held.x1)));
-    const y1 = @min(b[3], @as(f32, @floatFromInt(held.y1)));
+    const page_box: pdf_document.Box = .{
+        .x0 = word.x0,
+        .y0 = word.y0,
+        .x1 = word.x1,
+        .y1 = word.y1,
+    };
+    const bounds = place.on_device(device, page_box);
+    const x0 = @max(bounds[0], @as(f32, @floatFromInt(held.x0)));
+    const y0 = @max(bounds[1], @as(f32, @floatFromInt(held.y0)));
+    const x1 = @min(bounds[2], @as(f32, @floatFromInt(held.x1)));
+    const y1 = @min(bounds[3], @as(f32, @floatFromInt(held.y1)));
     // A NaN or a word outside what's drawn: not found by a tap
     if (!(x0 < x1 and y0 < y1)) return null;
     const box: Box = .{
         .x = @intFromFloat(x0),
         .y = @intFromFloat(y0),
-        .w = @as(i32, @intFromFloat(x1)) - @as(i32, @intFromFloat(x0)),
-        .h = @as(i32, @intFromFloat(y1)) - @as(i32, @intFromFloat(y0)),
+        .width = @as(i32, @intFromFloat(x1)) - @as(i32, @intFromFloat(x0)),
+        .height = @as(i32, @intFromFloat(y1)) - @as(i32, @intFromFloat(y0)),
     };
-    if (box.w <= 0 or box.h <= 0) return null;
+    if (box.width <= 0 or box.height <= 0) return null;
     return box;
 }
 
-fn marked(marks: []const book_model.Mark, w: book_model.Word) bool {
-    assert(w.start < w.end);
-    for (marks) |m| {
-        if (m.para == w.para and w.start < m.end and w.end > m.start) return true;
+fn marked(marks: []const book_model.Mark, word: book_model.Word) bool {
+    assert(word.start < word.end);
+    for (marks) |mark| {
+        if (mark.para == word.para and word.start < mark.end and word.end > mark.start) {
+            return true;
+        }
     }
     return false;
 }
 
 /// A highlight's line under a word, inside its box's foot so it stays on the page.
 fn draw_underline(page: Page, box: Box, underline: layout_text.Underline) void {
-    assert(box.w > 0);
-    assert(box.h > 0);
+    assert(box.width > 0);
+    assert(box.height > 0);
     const thick: i32 = @intCast(underline.thick_px);
-    const top = @max(box.y, box.y + box.h - thick);
-    const rows: u32 = @intCast(box.y + box.h - top);
-    page.fill_rect(@intCast(box.x), @intCast(top), @intCast(box.w), rows, style.black);
+    const top = @max(box.y, box.y + box.height - thick);
+    const rows: u32 = @intCast(box.y + box.height - top);
+    page.fill_rect(@intCast(box.x), @intCast(top), @intCast(box.width), rows, style.black);
 }

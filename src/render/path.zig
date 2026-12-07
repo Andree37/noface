@@ -563,30 +563,39 @@ const Pattern = struct {
 
 /// The rectangle a segment's stroke covers, always wound the same way so the bands of
 /// a path add up under nonzero instead of cancelling where they cross.
-fn band(shape: *Shape, a: Point, b: Point, half: f32) void {
-    const side = normal(a, b, half);
+fn band(shape: *Shape, from: Point, to: Point, half: f32) void {
+    const side = normal(from, to, half);
     polygon(shape, &.{
-        .{ .x = a.x + side.x, .y = a.y + side.y }, .{ .x = b.x + side.x, .y = b.y + side.y },
-        .{ .x = b.x - side.x, .y = b.y - side.y }, .{ .x = a.x - side.x, .y = a.y - side.y },
+        .{ .x = from.x + side.x, .y = from.y + side.y },
+        .{ .x = to.x + side.x, .y = to.y + side.y },
+        .{ .x = to.x - side.x, .y = to.y - side.y },
+        .{ .x = from.x - side.x, .y = from.y - side.y },
     });
 }
 
-/// The join at `b` between the segments `a`–`b` and `b`–`c`: a disc for round, the
+/// The join at `corner` between the segments `from`–`corner` and `corner`–`to`: a
+/// disc for round, the
 /// triangle across the outer corner for bevel, and the miter's point when its length
 /// stays within the limit (a bevel past it).
-fn join(shape: *Shape, a: Point, b: Point, c: Point, half: f32, style: Stroke) void {
+fn join(shape: *Shape, from: Point, corner: Point, to: Point, half: f32, style: Stroke) void {
     switch (style.join) {
-        .round => return disc(shape, b, half),
+        .round => return disc(shape, corner, half),
         .miter, .bevel => {},
     }
     assert(half > 0);
-    const normal_in = normal(a, b, half);
-    const normal_out = normal(b, c, half);
-    const turn = cross(sub(b, a), sub(c, b));
+    const normal_in = normal(from, corner, half);
+    const normal_out = normal(corner, to, half);
+    const turn = cross(sub(corner, from), sub(to, corner));
     const sign: f32 = if (turn > 0) -1 else 1; // The outer side of the corner
-    const corner_in: Point = .{ .x = b.x + normal_in.x * sign, .y = b.y + normal_in.y * sign };
-    const corner_out: Point = .{ .x = b.x + normal_out.x * sign, .y = b.y + normal_out.y * sign };
-    polygon(shape, &.{ b, corner_in, corner_out });
+    const corner_in: Point = .{
+        .x = corner.x + normal_in.x * sign,
+        .y = corner.y + normal_in.y * sign,
+    };
+    const corner_out: Point = .{
+        .x = corner.x + normal_out.x * sign,
+        .y = corner.y + normal_out.y * sign,
+    };
+    polygon(shape, &.{ corner, corner_in, corner_out });
     if (style.join == .bevel) return;
     assert(style.join == .miter);
     const cosine = dot(normal_in, normal_out) / (half * half);
@@ -596,18 +605,18 @@ fn join(shape: *Shape, a: Point, b: Point, c: Point, half: f32, style: Stroke) v
         .x = normal_in.x + normal_out.x,
         .y = normal_in.y + normal_out.y,
     }, half * miter_ratio);
-    const tip: Point = .{ .x = b.x + middle.x * sign, .y = b.y + middle.y * sign };
+    const tip: Point = .{ .x = corner.x + middle.x * sign, .y = corner.y + middle.y * sign };
     polygon(shape, &.{ corner_in, tip, corner_out });
 }
 
-/// The cap at `b`, the end of a segment coming from `a`.
-fn cap(shape: *Shape, a: Point, b: Point, half: f32, kind: Cap) void {
+/// The cap at `end`, the end of a segment coming from `from`.
+fn cap(shape: *Shape, from: Point, end: Point, half: f32, kind: Cap) void {
     assert(half > 0);
-    assert(!same(a, b)); // A segment, its way known
+    assert(!same(from, end)); // A segment, its way known
     switch (kind) {
         .butt => {},
-        .round => disc(shape, b, half),
-        .square => square(shape, b, sub(b, a), half, .ahead),
+        .round => disc(shape, end, half),
+        .square => square(shape, end, sub(end, from), half, .ahead),
     }
 }
 

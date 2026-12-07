@@ -7,21 +7,28 @@ const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// The pixels `page` takes fitted into `width` by `height`, turned as it asks: the
 /// whole area along one side, at least a pixel along the other.
-pub fn size(page: pdf_document.Page, width: u32, height: u32) struct { w: u32, h: u32 } {
+pub fn size(page: pdf_document.Page, width: u32, height: u32) Size {
     assert(width > 0);
     assert(height > 0);
-    const shown_w, const shown_h = page.shown_size();
-    const w_px: f32 = @floatFromInt(width);
-    const h_px: f32 = @floatFromInt(height);
-    assert(shown_w > 0); // As every page's box is
-    assert(shown_h > 0);
-    const scale = @min(w_px / shown_w, h_px / shown_h);
-    const fitted_width: u32 = @intFromFloat(std.math.clamp(@round(shown_w * scale), 1, w_px));
-    const fitted_height: u32 = @intFromFloat(std.math.clamp(@round(shown_h * scale), 1, h_px));
-    assert(fitted_width <= width);
-    assert(fitted_height <= height);
-    return .{ .w = fitted_width, .h = fitted_height };
+    const shown_width, const shown_height = page.shown_size();
+    const width_px: f32 = @floatFromInt(width);
+    const height_px: f32 = @floatFromInt(height);
+    assert(shown_width > 0); // As every page's box is
+    assert(shown_height > 0);
+    const scale = @min(width_px / shown_width, height_px / shown_height);
+    const fitted_width = std.math.clamp(@round(shown_width * scale), 1, width_px);
+    const fitted_height = std.math.clamp(@round(shown_height * scale), 1, height_px);
+    const fitted: Size = .{
+        .width = @intFromFloat(fitted_width),
+        .height = @intFromFloat(fitted_height),
+    };
+    assert(fitted.width <= width);
+    assert(fitted.height <= height);
+    return fitted;
 }
+
+/// A page's size in pixels as it's fitted.
+pub const Size = struct { width: u32, height: u32 };
 
 /// The matrix taking the page's units to pixels: its crop box turned as `/Rotate` asks,
 /// scaled to fit `width` by `height` whole, and centred.

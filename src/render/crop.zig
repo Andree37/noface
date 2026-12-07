@@ -344,9 +344,15 @@ pub fn measure(
     assert(height > 0);
     const pdf_page = doc.pages[index];
     const size = fit.size(pdf_page, width, height);
-    const pixels = work.alloc(u8, size.w * size.h) catch return .failed; // Small: in 32 bits
-    const page: Page = .{ .buf = pixels, .width = size.w, .height = size.h, .stride = size.w };
-    const device = fit.into(pdf_page, size.w, size.h);
+    // Small: its size in 32 bits
+    const pixels = work.alloc(u8, size.width * size.height) catch return .failed;
+    const page: Page = .{
+        .buf = pixels,
+        .width = size.width,
+        .height = size.height,
+        .stride = size.width,
+    };
+    const device = fit.into(pdf_page, size.width, size.height);
     render.draw(doc, work, index, page, device, fonts, raster, null) catch |err| {
         // Run out of memory, it may have stopped short of ink it has: not known
         if (err == error.OutOfMemory) return .failed;

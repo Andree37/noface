@@ -44,6 +44,7 @@ pub const pgm = @import("base/pgm.zig");
 pub const line = @import("text/line.zig");
 pub const decoder_memory = @import("gfx/decoder_memory.zig");
 pub const memory = @import("base/memory.zig");
+pub const arithmetic = @import("base/arithmetic.zig");
 pub const card = @import("ui/card.zig");
 pub const style = @import("ui/style.zig");
 pub const covers = @import("ui/covers.zig");

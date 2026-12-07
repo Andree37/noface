@@ -47,8 +47,8 @@ pub fn at_scale(whole: core.rows.Size, scale: core.cover.Scale) core.rows.Size {
     assert(whole.width > 0);
     assert(whole.height > 0);
     const size = core.rows.Size{
-        .width = @intCast(core.rows.divide_up(whole.width, scale.divisor())),
-        .height = @intCast(core.rows.divide_up(whole.height, scale.divisor())),
+        .width = @intCast(core.arithmetic.div_ceil(u64, whole.width, scale.divisor())),
+        .height = @intCast(core.arithmetic.div_ceil(u64, whole.height, scale.divisor())),
     };
     assert(size.width > 0);
     assert(size.height > 0);

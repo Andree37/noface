@@ -2,6 +2,7 @@
 //! highlights, a page of rows at a time.
 const std = @import("std");
 const assert = std.debug.assert;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const line_of = @import("../text/line.zig").of;
 const Page = @import("../gfx/page.zig").Page;
 const book_model = @import("../model/book.zig");
@@ -66,7 +67,7 @@ pub const Row = struct {
 };
 
 fn page_count(count: u32) u32 {
-    const result: u32 = @max(1, (count + rows - 1) / rows); // Rounded up
+    const result: u32 = @max(1, div_ceil(u32, count, rows));
     assert(result >= 1);
     assert(result * rows >= count);
     return result;

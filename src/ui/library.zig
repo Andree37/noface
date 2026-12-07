@@ -3,6 +3,7 @@
 //! read in src/library/.
 const std = @import("std");
 const assert = std.debug.assert;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const line_of = @import("../text/line.zig").of;
 const Page = @import("../gfx/page.zig").Page;
 const Font = @import("../gfx/font.zig").Font;
@@ -272,7 +273,7 @@ pub fn page_range(page: u32, books: u32) struct { first: u32, end: u32 } {
 pub fn page_count(books: u32) u32 {
     if (books <= grid_size(true)) return 1;
     const later = books - grid_size(true); // On the pages after the first
-    const result = 1 + (later + grid_size(false) - 1) / grid_size(false);
+    const result = 1 + div_ceil(u32, later, grid_size(false));
     // The last page holds the last book, and the page after it would hold none
     assert(first_book(result - 1) < books);
     assert(first_book(result) >= books);

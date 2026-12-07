@@ -81,6 +81,7 @@ test {
     _ = @import("base/digest.zig");
     _ = @import("base/record.zig");
     _ = @import("base/geometry.zig");
+    _ = @import("base/arithmetic.zig");
     _ = @import("base/saved_file.zig");
     _ = @import("base/inflate.zig");
     _ = @import("base/memory.zig");

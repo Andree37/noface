@@ -1,6 +1,7 @@
 //! The Aa sheet: reading settings, in four tabs.
 const std = @import("std");
 const assert = std.debug.assert;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const line_of = @import("../text/line.zig").of;
 const settings_model = @import("../model/settings.zig");
 const offers_model = @import("../model/offers.zig");
@@ -298,7 +299,7 @@ const family_columns_builtin = 2;
 const family_columns_with_own = family_columns_builtin + 1;
 /// As many rows as the device's typefaces fill, two to a row.
 const family_rows: u32 =
-    (settings_model.builtin_families.len + family_columns_builtin - 1) / family_columns_builtin;
+    div_ceil(u32, settings_model.builtin_families.len, family_columns_builtin);
 
 /// Two columns for the device's typefaces; three once the reader's own join them.
 fn family_columns(families: Families) u32 {
@@ -857,7 +858,7 @@ fn draw_family_pager(fonts: Fonts, page: Page, first: u32) !void {
     assert(families_paged(families));
     assert(first % per_page == 0);
     const count: u32 = @intCast(families.count());
-    const pages = (count + per_page - 1) / per_page; // Rounded up: the last may be short
+    const pages = div_ceil(u32, count, per_page); // The last may be short
     assert(pages > 1);
     var buffer: [32]u8 = undefined;
     const label = try std.fmt.bufPrint(&buffer, "{d} of {d}", .{ first / per_page + 1, pages });

@@ -4,6 +4,7 @@
 //! PNG's passes come. The grays are exactly `test_scale`'s, the box filter over a
 //! whole picture written out plainly, which the tests hold them to.
 const std = @import("std");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const decoded = @import("decoded.zig");
@@ -36,17 +37,10 @@ fn targets_of(index: u32, source: u32, target: u32) Span {
         const only: u32 = @intCast(((@as(u64, index) + 1) * target - 1) / source);
         return .{ .from = only, .to = only + 1 };
     }
-    const from: u32 = @intCast(divide_up(@as(u64, index) * target, source));
-    const to: u32 = @intCast(divide_up((@as(u64, index) + 1) * target, source));
+    const from: u32 = @intCast(div_ceil(u64, @as(u64, index) * target, source));
+    const to: u32 = @intCast(div_ceil(u64, (@as(u64, index) + 1) * target, source));
     assert(to > from);
     return .{ .from = from, .to = to };
-}
-
-/// `a / b`, rounded up.
-pub fn divide_up(a: u64, b: u64) u64 {
-    assert(b > 0);
-    assert(a <= std.math.maxInt(u64) - b);
-    return (a + b - 1) / b;
 }
 
 /// The largest size with a picture's shape that fits inside a box.
@@ -126,7 +120,7 @@ pub const Sink = struct {
             fn init(work: Allocator, source: Size, target: Size) !Self {
                 assert(source.width > 0);
                 assert(target.width > 0);
-                const rows_most = @max(1, divide_up(source.height, target.height));
+                const rows_most = @max(1, div_ceil(u64, source.height, target.height));
                 const box = Self{
                     .sums = try work.alloc(Sum, source.width + 1),
                     .from = try work.alloc(u32, target.width),
@@ -179,8 +173,8 @@ pub const Sink = struct {
             return;
         }
         // In 32 bits when a multiply divides a whole box of white by its area
-        const box_pixels = divide_up(source.width, size.width) *
-            divide_up(source.height, size.height);
+        const box_pixels = div_ceil(u64, source.width, size.width) *
+            div_ceil(u64, source.height, size.height);
         comptime assert(reciprocal_area_max * gray_max <= std.math.maxInt(u32));
         const narrow = box_pixels <= reciprocal_area_max;
         if (order == .rows) {
@@ -667,8 +661,8 @@ test "rows scaled as they come are the whole picture scaled, wide and in large b
         const got = try test_scaled(pixels, source_size, size, .rows);
         defer std.testing.allocator.free(got);
         try std.testing.expectEqualSlices(u8, want, got);
-        const box_pixels = divide_up(source_size.width, size.width) *
-            divide_up(source_size.height, size.height);
+        const box_pixels = div_ceil(u64, source_size.width, size.width) *
+            div_ceil(u64, source_size.height, size.height);
         const same = std.meta.eql(source_size, size);
         if (!same) kinds[@intFromBool(box_pixels > reciprocal_area_max)] += 1;
     }

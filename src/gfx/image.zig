@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("../base/memory.zig");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const check = @import("../base/check.zig");
 const file = @import("../sys/file.zig");
 const inflate = @import("../base/inflate.zig");
@@ -234,8 +235,8 @@ const Target = union(enum) {
             .size => |size| size,
             .fit => |box| fitted(whole, box),
             .own => .{
-                .width = @intCast(scaler.divide_up(whole.width, scale.divisor())),
-                .height = @intCast(scaler.divide_up(whole.height, scale.divisor())),
+                .width = @intCast(div_ceil(u64, whole.width, scale.divisor())),
+                .height = @intCast(div_ceil(u64, whole.height, scale.divisor())),
             },
         };
     }
@@ -264,8 +265,8 @@ const Target = union(enum) {
         var first: Scale = .whole;
         for (@backingInt(Scale.half)..@as(u8, @backingInt(least)) + 1) |index| {
             const scale: Scale = @fromBackingInt(@intCast(index));
-            if (scaler.divide_up(whole.width, scale.divisor()) < wanted.width) break;
-            if (scaler.divide_up(whole.height, scale.divisor()) < wanted.height) break;
+            if (div_ceil(u64, whole.width, scale.divisor()) < wanted.width) break;
+            if (div_ceil(u64, whole.height, scale.divisor()) < wanted.height) break;
             first = scale;
         }
         return first;
@@ -1048,8 +1049,8 @@ test "a JPEG decoded smaller looks like the whole picture scaled down" {
                 const small = try test_decode_at(alloc, data, scale, workspace.bytes_max);
                 defer alloc.free(small.pixels);
                 const divisor = scale.divisor();
-                try std.testing.expectEqual(scaler.divide_up(case[1], divisor), small.width);
-                try std.testing.expectEqual(scaler.divide_up(case[2], divisor), small.height);
+                try std.testing.expectEqual(div_ceil(u64, case[1], divisor), small.width);
+                try std.testing.expectEqual(div_ceil(u64, case[2], divisor), small.height);
                 var difference: u64 = 0;
                 for (0..small.height) |y| {
                     for (0..small.width) |x| {

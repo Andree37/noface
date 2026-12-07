@@ -29,6 +29,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const decoded = @import("decoded.zig");
 const scaler = @import("rows.zig");
+const arithmetic = @import("../base/arithmetic.zig");
 const Workspace = @import("workspace.zig").Workspace;
 
 pub const Error = error{ BadJpeg, OutOfMemory };
@@ -1080,7 +1081,7 @@ fn size_components(decoder: *Decoder) Error!void {
 fn divide_up(a: u32, b: u32) u32 {
     assert(b > 0);
     assert(a > 0);
-    return @intCast(scaler.divide_up(a, b));
+    return arithmetic.div_ceil(u32, a, b);
 }
 
 /// Makes room for the components the gray is made of, as the plan keeps them, and for

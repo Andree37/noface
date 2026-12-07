@@ -7,6 +7,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
+const div_ceil = @import("arithmetic.zig").div_ceil;
 const log = std.log.scoped(.memory);
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
@@ -413,7 +414,7 @@ fn class_of(size: u64) u32 {
 fn units_for(len: u64) u32 {
     assert(len > 0);
     assert(len <= @as(u64, units_max) * unit_bytes); // No region is larger
-    const count: u32 = @intCast((len + unit_bytes - 1) / unit_bytes);
+    const count: u32 = @intCast(div_ceil(u64, len, unit_bytes));
     assert(count >= 1);
     return count;
 }

@@ -6,6 +6,7 @@
 //! damaged Flate stream gives what came out before the damage, as other readers do.
 const std = @import("std");
 const assert = std.debug.assert;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const flate = std.compress.flate;
 const lexer = @import("lexer.zig");
 const object = @import("object.zig");
@@ -218,8 +219,8 @@ fn predicted(data: []u8, params: Params) Error![]u8 {
     }
     const row_bits: u64 = @as(u64, params.colors) * params.bits * params.columns;
     if (row_bits > row_bytes_max * 8) return error.Unsupported;
-    const row: u32 = @intCast((row_bits + 7) / 8);
-    const pixel: u32 = @max(1, (params.colors * params.bits + 7) / 8);
+    const row: u32 = @intCast(div_ceil(u64, row_bits, 8));
+    const pixel: u32 = @max(1, div_ceil(u32, params.colors * params.bits, 8));
     assert(row > 0);
     assert(pixel <= row or params.columns == 0);
     if (params.predictor == 2) return tiff(data, row, params);

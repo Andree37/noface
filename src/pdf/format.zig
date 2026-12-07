@@ -6,6 +6,7 @@
 //! `Format`.
 const std = @import("std");
 const assert = std.debug.assert;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const memory = @import("../base/memory.zig");
 const book = @import("../model/book.zig");
 const document = @import("document.zig");
@@ -282,7 +283,7 @@ test "pages sharing one content stream are read to a bound on the open, the rest
         if (paragraph.text.len > 0) read += 1;
     }
     // The pages up to the bound read, each its own text, those past it none
-    try std.testing.expectEqual(try std.math.divCeil(u64, walked_max, content.items.len), read);
+    try std.testing.expectEqual(div_ceil(u64, walked_max, content.items.len), read);
     try std.testing.expectEqualStrings("end", parsed.paragraphs[0].text);
     try std.testing.expectEqualStrings("", parsed.paragraphs[page_count - 1].text);
 }

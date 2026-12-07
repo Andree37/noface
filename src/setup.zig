@@ -28,7 +28,7 @@ const glyph_cache = @import("gfx/glyph_cache.zig");
 const workspace = @import("gfx/workspace.zig");
 const image = @import("gfx/image.zig");
 const png = @import("gfx/png.zig");
-const rows = @import("gfx/rows.zig");
+const div_ceil = @import("base/arithmetic.zig").div_ceil;
 const png_write = @import("gfx/png_write.zig");
 const inflate = @import("base/inflate.zig");
 const records = @import("base/record.zig");
@@ -465,11 +465,11 @@ fn test_jpeg(alloc: std.mem.Allocator, width: u16, height: u16, progressive: boo
         try out.appendSlice(alloc, &.{ table, 1 });
         try out.appendNTimes(alloc, 0, 16); // 15 more lengths, none; then the symbol 0
     }
-    const mcus = rows.divide_up(width, 16) * rows.divide_up(height, 16);
+    const mcus = div_ceil(u64, width, 16) * div_ceil(u64, height, 16);
     const all = [_]u8{ 0xff, 0xda, 0, 12, 3, 1, 0, 2, 0, 3, 0 };
     if (progressive) {
         try test_jpeg_scan(alloc, &out, &(all ++ .{ 0, 0, 0 }), mcus * 6);
-        const luma_blocks = rows.divide_up(width, 8) * rows.divide_up(height, 8);
+        const luma_blocks = div_ceil(u64, width, 8) * div_ceil(u64, height, 8);
         const luma = [_]u8{ 0xff, 0xda, 0, 8, 1, 1, 0, 1, 63, 0 };
         try test_jpeg_scan(alloc, &out, &luma, luma_blocks);
     } else {
@@ -488,7 +488,7 @@ fn test_jpeg_scan(
     assert(header.len >= 10);
     assert(bits > 0);
     try out.appendSlice(alloc, header);
-    try out.appendNTimes(alloc, 0, @intCast(rows.divide_up(bits, 8)));
+    try out.appendNTimes(alloc, 0, @intCast(div_ceil(u64, bits, 8)));
 }
 
 /// A `side` x `side` RGB PNG, black, its data stored uncompressed in IDAT chunks of
@@ -526,7 +526,7 @@ fn test_png(alloc: std.mem.Allocator, side: u32, chunk: u32) ![]u8 {
     }, .big);
     try png_write.chunk(&out.writer, "IHDR", &header);
     const data = stream.written();
-    const chunks: u32 = @intCast(rows.divide_up(data.len, chunk));
+    const chunks: u32 = @intCast(div_ceil(u64, data.len, chunk));
     for (0..chunks) |index| {
         const at = index * chunk;
         const end = @min(at + chunk, data.len);

@@ -1,6 +1,7 @@
 //! Quick panel: drag down from the top of any screen to open it.
 const std = @import("std");
 const assert = std.debug.assert;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const line_of = @import("../text/line.zig").of;
 const device = @import("../model/device.zig");
 const style = @import("style.zig");
@@ -258,7 +259,7 @@ const first_row_y = style.space.band + style.space.tall; // The first row's midd
 const row_step_y = style.space.wide + style.space.tall;
 /// Room for every tile any family shows, so the sliders sit in one place on every
 /// family's panel, its tiles fewer or not.
-const tile_rows = (every_tile.len + tiles_per_row - 1) / tiles_per_row;
+const tile_rows = div_ceil(u32, every_tile.len, tiles_per_row);
 const last_row_y = first_row_y + (tile_rows - 1) * row_step_y;
 const tile_px = 2 * icon_radius + style.space.tiny;
 /// A toggle's box, redrawn alone: its icon's tile above its middle, and either side its

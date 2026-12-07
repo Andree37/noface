@@ -5,6 +5,7 @@
 //! last word that does: each piece reads as sense, not a few words cut off mid-thought.
 const std = @import("std");
 const assert = std.debug.assert;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const book_model = @import("book.zig");
 const unicode = @import("../text/unicode.zig");
 const stats = @import("stats.zig");
@@ -141,8 +142,8 @@ fn phrase_to(text: []const u8, para: u32, start: u32, end: u32, words: u32) Phra
 fn even_cut(sentence: *const Sentence, n: u32, fit: u32) u32 {
     assert(fit < n);
     assert(fit > 0);
-    const pieces = (n + fit - 1) / fit;
-    const even = (n + pieces - 1) / pieces;
+    const pieces = div_ceil(u32, n, fit);
+    const even = div_ceil(u32, n, pieces);
     assert(even <= fit);
     var best = even;
     var best_distance: u32 = std.math.maxInt(u32);

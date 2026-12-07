@@ -50,8 +50,6 @@ pub const assets_copy = "/tmp/kf-assets.db";
 pub const annotations_dir = "/mnt/us/system/ksdk/.annotations";
 pub const annotations_name = "ksdk_annotation_v1.db";
 pub const annotations_copy = "/tmp/kf-notes.db";
-/// There once the launcher has looked at starting noface this boot (/tmp is in RAM).
-pub const autostart_ran = "/tmp/noface-autostart-ran";
 
 /// Scratch: the SQL handed to sqlite3, and a picture handed to jxr2pgm.
 pub const annotation_sql = "/tmp/noface-annotation.sql";

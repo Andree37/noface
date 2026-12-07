@@ -15,6 +15,7 @@
 //!
 //! where mode is 644 or 755. The zip also gets noface/VERSION, saying the version.
 const std = @import("std");
+const core = @import("core");
 const assert = std.debug.assert;
 const flate = std.compress.flate;
 
@@ -31,28 +32,8 @@ comptime {
 /// What goes in the zip: a path inside it, its contents and its Unix mode.
 pub const Item = struct { path: []const u8, data: []const u8, mode: u32 };
 
-/// Where an entry's local header starts, and what the central directory repeats.
-const Written = struct {
-    path: []const u8,
-    offset: u32,
-    crc: u32,
-    compressed: u32,
-    size: u32,
-    method: u16,
-    mode: u32,
-};
-
-const local_signature = 0x04034b50;
-const central_signature = 0x02014b50;
-const end_signature = 0x06054b50;
-const method_store = 0;
-const method_deflate = 8;
-/// Made by Unix (3), version 3.0: so unzip keeps each file's mode.
-const made_by = (3 << 8) | 30;
-const needed_version = 20;
-const mode_directory = 0o040755;
-const mode_file = 0o100000;
-const dos_directory_attribute = 0x10;
+/// Each folder's mode: anyone may read and enter it, its owner write to it.
+const mode_folder = core.zip_write.mode_folder | 0o755;
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
@@ -105,144 +86,74 @@ pub fn dos_time(unix_seconds: u64) u32 {
 pub fn build_zip(gpa: std.mem.Allocator, items: []const Item, time: u32) ![]u8 {
     assert(items.len > 0);
     assert(items.len <= files_max);
-    var out: std.ArrayList(u8) = .empty;
-    var written: std.ArrayList(Written) = .empty;
+    var archive: core.zip_write.Archive = .{};
+    var folders: std.ArrayList([]const u8) = .empty;
     for (items) |item| {
         // Each folder on the way to it, once, as zip -r lists them
         var slash = std.mem.indexOfScalar(u8, item.path, '/');
         while (slash) |end| : (slash = std.mem.indexOfScalarPos(u8, item.path, end + 1, '/')) {
             const folder = item.path[0 .. end + 1];
-            const seen = for (written.items) |w| {
-                if (std.mem.eql(u8, w.path, folder)) break true;
+            const seen = for (folders.items) |path| {
+                if (std.mem.eql(u8, path, folder)) break true;
             } else false;
             if (seen) continue;
-            try written.append(gpa, try add_entry(gpa, &out, folder, "", mode_directory, time));
+            try folders.append(gpa, folder);
+            try archive.add(gpa, .{
+                .name = folder,
+                .contents = "",
+                .method = .store,
+                .data = "",
+                .mode = mode_folder,
+                .time = time,
+                .sizes_after = false,
+            });
         }
-        const mode = mode_file | item.mode;
-        try written.append(gpa, try add_entry(gpa, &out, item.path, item.data, mode, time));
+        try archive.add(gpa, .{
+            .name = item.path,
+            .contents = item.data,
+            .method = .deflate,
+            .data = try deflated(gpa, item.data),
+            .mode = core.zip_write.mode_file | item.mode,
+            .time = time,
+            .sizes_after = false,
+        });
     }
-    const directory_start: u32 = @intCast(out.items.len);
-    for (written.items) |w| try add_central(gpa, &out, w, time);
-    const directory_size: u32 = @intCast(out.items.len - directory_start);
-    try append_int(gpa, &out, u32, end_signature);
-    try append_int(gpa, &out, u16, 0); // This disk
-    try append_int(gpa, &out, u16, 0); // The disk the directory starts on
-    try append_int(gpa, &out, u16, @intCast(written.items.len)); // Entries on this disk
-    try append_int(gpa, &out, u16, @intCast(written.items.len));
-    try append_int(gpa, &out, u32, directory_size);
-    try append_int(gpa, &out, u32, directory_start);
-    try append_int(gpa, &out, u16, 0); // No comment
-    assert(written.items.len > items.len); // The folders too
-    return out.items;
+    assert(archive.count > items.len); // The folders too
+    return archive.finish(gpa);
 }
 
-/// One entry's local header and data, deflated unless it's a folder.
-fn add_entry(
-    gpa: std.mem.Allocator,
-    out: *std.ArrayList(u8),
-    path: []const u8,
-    data: []const u8,
-    mode: u32,
-    time: u32,
-) !Written {
-    assert(path.len > 0);
+/// `data` deflated as tightly as std's compressor does, made in `gpa`.
+fn deflated(gpa: std.mem.Allocator, data: []const u8) ![]const u8 {
     assert(data.len <= file_bytes_max);
-    const is_directory = path[path.len - 1] == '/';
     // Deflate writes through a buffer of at least 8 bytes
     var packed_data: std.Io.Writer.Allocating = try .initCapacity(gpa, 1 << 16);
-    if (!is_directory) {
-        const window = try gpa.alloc(u8, flate.max_window_len);
-        var deflate = try flate.Compress.init(&packed_data.writer, window, .raw, .level_9);
-        try deflate.writer.writeAll(data);
-        try deflate.finish();
-    }
-    const entry: Written = .{
-        .path = path,
-        .offset = @intCast(out.items.len),
-        .crc = std.hash.Crc32.hash(data),
-        .compressed = @intCast(packed_data.written().len),
-        .size = @intCast(data.len),
-        .method = if (is_directory) method_store else method_deflate,
-        .mode = mode,
-    };
-    try append_int(gpa, out, u32, local_signature);
-    try append_int(gpa, out, u16, needed_version);
-    try append_int(gpa, out, u16, 0); // No flags
-    try append_int(gpa, out, u16, entry.method);
-    try append_int(gpa, out, u32, time);
-    try append_int(gpa, out, u32, entry.crc);
-    try append_int(gpa, out, u32, entry.compressed);
-    try append_int(gpa, out, u32, entry.size);
-    try append_int(gpa, out, u16, @intCast(path.len));
-    try append_int(gpa, out, u16, 0); // No extra fields, as zip -X leaves them out
-    try out.appendSlice(gpa, path);
-    try out.appendSlice(gpa, packed_data.written());
-    if (is_directory) assert(entry.size == 0);
-    return entry;
-}
-
-/// One entry's line in the central directory, with its Unix mode.
-fn add_central(gpa: std.mem.Allocator, out: *std.ArrayList(u8), w: Written, time: u32) !void {
-    assert(w.path.len > 0);
-    assert(w.compressed <= out.items.len);
-    const is_directory = w.path[w.path.len - 1] == '/';
-    const dos_attributes: u32 = if (is_directory) dos_directory_attribute else 0;
-    try append_int(gpa, out, u32, central_signature);
-    try append_int(gpa, out, u16, made_by);
-    try append_int(gpa, out, u16, needed_version);
-    try append_int(gpa, out, u16, 0); // No flags
-    try append_int(gpa, out, u16, w.method);
-    try append_int(gpa, out, u32, time);
-    try append_int(gpa, out, u32, w.crc);
-    try append_int(gpa, out, u32, w.compressed);
-    try append_int(gpa, out, u32, w.size);
-    try append_int(gpa, out, u16, @intCast(w.path.len));
-    try append_int(gpa, out, u16, 0); // No extra fields
-    try append_int(gpa, out, u16, 0); // No comment
-    try append_int(gpa, out, u16, 0); // On the first disk
-    try append_int(gpa, out, u16, 0); // Internal attributes: binary
-    try append_int(gpa, out, u32, (w.mode << 16) | dos_attributes);
-    try append_int(gpa, out, u32, w.offset);
-    try out.appendSlice(gpa, w.path);
-}
-
-fn append_int(gpa: std.mem.Allocator, out: *std.ArrayList(u8), comptime T: type, value: T) !void {
-    assert(@typeInfo(T).int.signedness == .unsigned);
-    var bytes: [@sizeOf(T)]u8 = undefined;
-    std.mem.writeInt(T, &bytes, value, .little);
-    try out.appendSlice(gpa, &bytes);
-    assert(out.items.len >= bytes.len);
-}
-
-/// `text` `times` over, for the tests.
-fn repeated(comptime text: []const u8, comptime times: u32) []const u8 {
-    comptime assert(text.len > 0);
-    comptime assert(times > 0);
-    @setEvalBranchQuota(10 * times);
-    comptime var out: []const u8 = "";
-    inline for (0..times) |_| out = out ++ text;
-    return out;
+    const window = try gpa.alloc(u8, flate.max_window_len);
+    var deflate = try flate.Compress.init(&packed_data.writer, window, .raw, .level_9);
+    try deflate.writer.writeAll(data);
+    try deflate.finish();
+    return packed_data.written();
 }
 
 test "the zip lists each folder once, then every file, readable by std's zip reader" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
+    const program: [800]u8 = @splat(0x7f); // An app's bytes, which deflate makes smaller
     const items = [_]Item{
-        .{ .path = "noface/noface", .data = repeated("program ", 100), .mode = 0o755 },
+        .{ .path = "noface/noface", .data = &program, .mode = 0o755 },
         .{ .path = "noface/kpm/noface/launch.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
         .{ .path = "noface/VERSION", .data = "noface 1.0.0\n", .mode = 0o644 },
     };
     const zip = try build_zip(gpa, &items, dos_time(1_794_700_800));
     // The end record: six entries (three folders, three files)
     const end = zip[zip.len - 22 ..];
-    try std.testing.expectEqual(@as(u32, end_signature), std.mem.readInt(u32, end[0..4], .little));
+    try std.testing.expectEqualSlices(u8, &std.zip.end_record_sig, end[0..4]);
     try std.testing.expectEqual(@as(u16, 6), std.mem.readInt(u16, end[10..12], .little));
     // The first entry is the top folder, stored, then the app, deflated and smaller
     try std.testing.expectEqualStrings("noface/", zip[30..37]);
     const second = zip[37..];
     const method = std.mem.readInt(u16, second[8..10], .little);
-    try std.testing.expectEqual(@as(u16, method_deflate), method);
+    try std.testing.expectEqual(@backingInt(std.zip.CompressionMethod.deflate), method);
     const compressed = std.mem.readInt(u32, second[18..22], .little);
     try std.testing.expect(compressed < 800);
     try std.testing.expectEqualStrings("noface/noface", second[30..43]);
@@ -251,7 +162,7 @@ test "the zip lists each folder once, then every file, readable by std's zip rea
     var inflate: flate.Decompress = .init(&input, .raw, &window);
     var data: [800]u8 = undefined;
     try inflate.reader.readSliceAll(&data);
-    try std.testing.expectEqualStrings(repeated("program ", 100), &data);
+    try std.testing.expectEqualStrings(&program, &data);
 }
 
 test "zip times count from 1980, to two seconds" {

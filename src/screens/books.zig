@@ -34,6 +34,7 @@ const style = @import("../ui/style.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const Page = @import("../gfx/page.zig").Page;
 const png_write = @import("../gfx/png_write.zig");
+const zip_write = @import("../epub/zip_write.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
 const image = @import("../gfx/image.zig");
 const formats = @import("../formats.zig");
@@ -976,48 +977,20 @@ fn test_epub(
         .{ "OEBPS/c1.xhtml", "<html><body><p>Text.</p></body></html>" },
         .{ "OEBPS/cover.jpg", cover },
     };
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(alloc);
-    var offsets: [parts.len]u32 = undefined;
-    for (parts, &offsets) |f, *offset| {
-        offset.* = @intCast(out.items.len);
-        try test_zip_header(alloc, &out, "PK\x03\x04", f, null);
-        try out.appendSlice(alloc, f[1]);
+    var archive: zip_write.Archive = .{};
+    errdefer archive.deinit(alloc);
+    for (parts) |part| {
+        try archive.add(alloc, .{
+            .name = part[0],
+            .contents = part[1],
+            .method = .store,
+            .data = part[1],
+            .mode = zip_write.mode_file | 0o644,
+            .time = 0,
+            .sizes_after = false,
+        });
     }
-    const directory: u32 = @intCast(out.items.len);
-    for (parts, offsets) |f, offset| try test_zip_header(alloc, &out, "PK\x01\x02", f, offset);
-    var end: [22]u8 = @splat(0);
-    end[0..4].* = "PK\x05\x06".*;
-    std.mem.writeInt(u16, end[8..10], parts.len, .little);
-    std.mem.writeInt(u16, end[10..12], parts.len, .little);
-    std.mem.writeInt(u32, end[12..16], @as(u32, @intCast(out.items.len)) - directory, .little);
-    std.mem.writeInt(u32, end[16..20], directory, .little);
-    try out.appendSlice(alloc, &end);
-    return out.toOwnedSlice(alloc);
-}
-
-/// A zip file's local header (`offset` null) or its central directory record.
-fn test_zip_header(
-    alloc: std.mem.Allocator,
-    out: *std.ArrayList(u8),
-    signature: *const [4]u8,
-    f: [2][]const u8,
-    offset: ?u32,
-) !void {
-    assert(f[0].len > 0);
-    assert(signature[0] == 'P');
-    const size: u32 = @intCast(f[1].len);
-    var header: [46]u8 = @splat(0);
-    header[0..4].* = signature.*;
-    // From the version needed (or made by) on, the central record is two bytes on
-    const at: u32 = if (offset == null) 4 else 6;
-    std.mem.writeInt(u16, header[at..][0..2], 20, .little); // Version needed
-    std.mem.writeInt(u32, header[at + 14 ..][0..4], size, .little); // Stored as it is
-    std.mem.writeInt(u32, header[at + 18 ..][0..4], size, .little);
-    std.mem.writeInt(u16, header[at + 22 ..][0..2], @intCast(f[0].len), .little);
-    if (offset) |o| std.mem.writeInt(u32, header[42..46], o, .little);
-    try out.appendSlice(alloc, header[0..if (offset == null) 30 else 46]);
-    try out.appendSlice(alloc, f[0]);
+    return archive.finish(alloc);
 }
 
 fn test_write(path: [*:0]const u8, data: []const u8) !void {

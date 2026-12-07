@@ -34,17 +34,18 @@ fn go_written(alloc: Allocator) error{OutOfMemory}![]const u8 {
 /// empty file deflated as that fixed block alone. Turned down for the same reason.
 fn flushed_then_empty_final(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const text = "flushed";
-    const length = [2]u8{ text.len, 0 };
-    const stored = [_]u8{ 0, length[0], length[1], ~length[0], ~length[1] } ++ text.*;
-    const flush = [_]u8{ 0, 0, 0, 0xff, 0xff };
     const final_fixed = [_]u8{ 0x03, 0x00 };
-    comptime assert(stored.len == flush.len + text.len); // A stored block's head is 5 bytes
+    // The writer fails only when it can't grow
+    var encoded: std.Io.Writer.Allocating = .init(alloc);
+    core.inflate.write_stored(&encoded.writer, text, false) catch return error.OutOfMemory;
+    core.inflate.write_stored(&encoded.writer, "", false) catch return error.OutOfMemory;
+    encoded.writer.writeAll(&final_fixed) catch return error.OutOfMemory;
     const files = [_]zip.File{
         .{
             .name = "flushed.txt",
             .contents = text,
             .deflated = true,
-            .encoded = &(stored ++ flush ++ final_fixed),
+            .encoded = encoded.written(),
         },
         .{ .name = "empty.txt", .contents = "", .deflated = true, .encoded = &final_fixed },
     };

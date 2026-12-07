@@ -15,7 +15,7 @@ const Vertex = @import("../gfx/outline.zig").Vertex;
 const glyphs = @import("glyphs.zig");
 const painter_mod = @import("painter.zig");
 const path_mod = @import("path.zig");
-const raster = @import("raster.zig");
+const raster = @import("../gfx/raster.zig");
 const letters_mod = @import("letters.zig");
 const memory = @import("../base/memory.zig");
 const Document = pdf_document.Document;
@@ -380,7 +380,7 @@ fn letter(
         .page => letters.scratch[0..size],
     };
     @memset(bytes, 0);
-    var capture: letters_mod.Capture = .{ .bytes = bytes, .width = width };
+    var capture: raster.Capture = .{ .bytes = bytes, .width = width };
     shape_raster.draw(shape, .nonzero, .stored, &capture);
     assert(shape.over == null); // Drawn whole, as `Raster.draw` draws a shape made
     const coverage: letters_mod.Coverage = .{

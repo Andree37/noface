@@ -1,16 +1,19 @@
 //! TrueType and OpenType fonts: their tables, which glyph a character is, how wide it
 //! is, how far apart two glyphs sit, and the glyph's outline (TrueType's quadratic
-//! curves, or CFF's cubic ones) drawn into a bitmap.
+//! curves, or CFF's cubic ones) drawn into a bitmap by the raster a PDF's pages are
+//! drawn with (raster.zig).
 //!
-//! A port of the parts of stb_truetype noface used, so that text sets and looks
-//! exactly as it did. Every read of the font stays inside the file: a damaged font
+//! A port of the parts of stb_truetype noface used, so that text sets exactly as it
+//! did. Every read of the font stays inside the file: a damaged font
 //! gives zeros, missing glyphs and blank bitmaps, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
 const cff = @import("cff.zig");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
+const outline = @import("outline.zig");
 const raster = @import("raster.zig");
-const Vertex = @import("outline.zig").Vertex;
+const Vertex = outline.Vertex;
 
 pub const Error = error{OutOfMemory};
 
@@ -1122,7 +1125,19 @@ pub const Bitmap = struct {
     y_offset: i32,
 };
 
-/// Draws glyph `glyph` at `scale`, its pixels allocated from `alloc` for the caller.
+/// A glyph that draws nothing, at the pen.
+const no_bitmap: Bitmap = .{
+    .pixels = null,
+    .width = 0,
+    .height = 0,
+    .x_offset = 0,
+    .y_offset = 0,
+};
+
+/// Draws glyph `glyph` at `scale`, its pixels allocated from `alloc` for the caller:
+/// its outline cut into lines (outline.zig `flatten`) and filled by the raster
+/// (raster.zig) in a bitmap holding every line, whatever box the font gives the glyph,
+/// so no part of it is cut off.
 pub fn glyph_bitmap(
     info: *const Info,
     alloc: std.mem.Allocator,
@@ -1130,55 +1145,134 @@ pub fn glyph_bitmap(
     glyph: Glyph,
 ) Error!Bitmap {
     assert(scale > 0);
-    var bitmap = glyph_bitmap_box(info, scale, glyph);
-    // A box with no pixels draws nothing
-    if (bitmap.width <= 0 or bitmap.height <= 0) return bitmap;
-    assert(bitmap.width <= bitmap_side_max);
-    assert(bitmap.height <= bitmap_side_max);
+    assert(std.math.isFinite(scale));
     const vertices = try glyph_shape(info, alloc, glyph, glyph_vertices_most);
     defer alloc.free(vertices);
-    const width: u32 = @intCast(bitmap.width);
-    const height: u32 = @intCast(bitmap.height);
-    const pixels = try alloc.alloc(u8, width * height);
-    errdefer alloc.free(pixels);
-    @memset(pixels, 0);
-    const where: raster.Box = .{
-        .x = bitmap.x_offset,
-        .y = bitmap.y_offset,
-        .width = width,
-        .height = height,
-    };
-    try raster.rasterize(alloc, vertices, scale, where, pixels);
-    bitmap.pixels = pixels;
-    assert(pixels.len == width * height);
+    const flatness = outline.flatness_px / scale;
+    const flat = try outline.flatten(alloc, vertices, flatness * flatness);
+    defer flat.free(alloc);
+    var bitmap = outline_box(flat.points, scale);
+    // A box with no pixels draws nothing
+    if (bitmap.width <= 0 or bitmap.height <= 0) return bitmap;
+    bitmap.pixels = try draw_outline(alloc, &flat, scale, &bitmap);
     return bitmap;
 }
 
-/// Where a glyph's bitmap lies, and its size, without drawing it: the pixels its
-/// box touches, as stb_truetype rounded them. A box reaching further than
-/// `bitmap_side_max` pixels from the pen, or wider or taller than that, is a damaged
-/// glyph's (a CFF outline can wander far past the 16-bit points it's drawn with): it
-/// has no pixels and sits at the pen, so placing it can't overflow a page's numbers.
-pub fn glyph_bitmap_box(info: *const Info, scale: f32, glyph: Glyph) Bitmap {
+/// The bitmap holding every point of a glyph's lines at `scale`: the whole pixels they
+/// reach, its top left from the pen. None, at the pen, for no lines, or for lines
+/// reaching further than `bitmap_side_max` pixels from the pen or a box wider or
+/// taller than that (a damaged glyph's), so placing it can't overflow a page's numbers.
+fn outline_box(points: []const outline.Point, scale: f32) Bitmap {
     assert(scale > 0);
-    assert(std.math.isFinite(scale));
-    const empty: Bitmap = .{
-        .pixels = null,
-        .width = 0,
-        .height = 0,
-        .x_offset = 0,
-        .y_offset = 0,
-    };
-    const box = glyph_box(info, glyph);
-    // Negated as floats: a CFF box's side may be the smallest i32, which has no negative
-    const x0 = pixel_side(@floor(@as(f32, @floatFromInt(box.x0)) * scale)) orelse return empty;
-    const y0 = pixel_side(@floor(-@as(f32, @floatFromInt(box.y1)) * scale)) orelse return empty;
-    const x1 = pixel_side(@ceil(@as(f32, @floatFromInt(box.x1)) * scale)) orelse return empty;
-    const y1 = pixel_side(@ceil(-@as(f32, @floatFromInt(box.y0)) * scale)) orelse return empty;
+    if (points.len == 0) return no_bitmap;
+    const inf = std.math.inf(f32);
+    var least: raster.Point = .{ .x = inf, .y = inf };
+    var most: raster.Point = .{ .x = -inf, .y = -inf };
+    for (points) |point| {
+        const at = pixel_place(point, scale);
+        least = .{ .x = @min(least.x, at.x), .y = @min(least.y, at.y) };
+        most = .{ .x = @max(most.x, at.x), .y = @max(most.y, at.y) };
+    }
+    const x0 = pixel_side(@floor(least.x)) orelse return no_bitmap;
+    const y0 = pixel_side(@floor(least.y)) orelse return no_bitmap;
+    const x1 = pixel_side(@ceil(most.x)) orelse return no_bitmap;
+    const y1 = pixel_side(@ceil(most.y)) orelse return no_bitmap;
     // Each side within reach of the pen, so neither difference can overflow
     const width = x1 - x0;
     const height = y1 - y0;
-    if (width > bitmap_side_max or height > bitmap_side_max) return empty;
+    if (width > bitmap_side_max or height > bitmap_side_max) return no_bitmap;
+    assert(width >= 0);
+    assert(height >= 0);
+    return .{ .pixels = null, .width = width, .height = height, .x_offset = x0, .y_offset = y0 };
+}
+
+/// A point of a glyph's lines in pixels from the pen at `scale`, y flipped, so up the
+/// font is down the bitmap. Its box (`outline_box`) and its edges (`in_box`) take each
+/// point from here alike, so every edge lies within the box.
+fn pixel_place(point: outline.Point, scale: f32) raster.Point {
+    return .{ .x = point.x * scale, .y = point.y * -scale };
+}
+
+/// A point of a glyph's lines in its bitmap `box`, from its top left: within it, as the
+/// box holds every point (`outline_box`).
+fn in_box(point: outline.Point, scale: f32, box: *const Bitmap) raster.Point {
+    const at = pixel_place(point, scale);
+    const placed: raster.Point = .{
+        .x = at.x - @as(f32, @floatFromInt(box.x_offset)),
+        .y = at.y - @as(f32, @floatFromInt(box.y_offset)),
+    };
+    assert(placed.x >= 0);
+    assert(placed.x <= @as(f32, @floatFromInt(box.width)));
+    assert(placed.y >= 0);
+    assert(placed.y <= @as(f32, @floatFromInt(box.height)));
+    return placed;
+}
+
+/// A glyph's lines, `flat` at `scale`, filled by the nonzero rule into the pixels of
+/// `box`, allocated from `alloc`: its shape made of every line, none clipped, and drawn
+/// whole, as no budget is charged for it.
+fn draw_outline(
+    alloc: std.mem.Allocator,
+    flat: *const outline.Flat,
+    scale: f32,
+    box: *const Bitmap,
+) Error![]u8 {
+    assert(box.width > 0);
+    assert(box.height > 0);
+    const width: u32 = @intCast(box.width);
+    const height: u32 = @intCast(box.height);
+    const pixels = try alloc.alloc(u8, width * height);
+    errdefer alloc.free(pixels);
+    @memset(pixels, 0);
+    // A line each point at most: each contour's points, its last back to its first
+    const room = try alloc.alloc(raster.Edge, flat.points.len);
+    defer alloc.free(room);
+    var shape: raster.Shape = .init(room, width, height, null);
+    var start: u32 = 0;
+    for (flat.contour_lengths) |length| {
+        const contour = flat.points[start..][0..length];
+        start += length;
+        if (length == 0) continue;
+        var previous = contour[length - 1];
+        for (contour) |point| {
+            shape.line(in_box(previous, scale, box), in_box(point, scale, box));
+            previous = point;
+        }
+    }
+    // A band a quarter of its rows: its cells, a float each, take about the bytes its
+    // bitmap does, so a glyph drawn fits the memory its bitmap and outline were given
+    const band_rows = div_ceil(u32, height, @sizeOf(f32));
+    var cells: raster.Raster = try .init(alloc, width, band_rows);
+    defer cells.deinit(alloc);
+    cells.resize(width, height);
+    var capture: raster.Capture = .{ .bytes = pixels, .width = width };
+    cells.draw(&shape, .nonzero, .stored, &capture);
+    assert(shape.over == null); // Its room held every line, and no budget ran out
+    assert(cells.between_shapes());
+    return pixels;
+}
+
+/// The pixels the font's own box for a glyph touches at `scale`, read from its header
+/// without its outline, as stb_truetype rounded them: what a capital's height is
+/// measured by (font.zig), and a glyph's place when it can't be drawn. A glyph drawn is
+/// placed by its outline's box (`glyph_bitmap`), the same for a font whose boxes hold
+/// their outlines. A box reaching further than `bitmap_side_max` pixels from the pen,
+/// or wider or taller than that, is a damaged glyph's (a CFF outline can wander far
+/// past the 16-bit points it's drawn with): it has no pixels and sits at the pen, so
+/// placing it can't overflow a page's numbers.
+pub fn glyph_bitmap_box(info: *const Info, scale: f32, glyph: Glyph) Bitmap {
+    assert(scale > 0);
+    assert(std.math.isFinite(scale));
+    const box = glyph_box(info, glyph);
+    // Negated as floats: a CFF box's side may be the smallest i32, which has no negative
+    const x0 = pixel_side(@floor(@as(f32, @floatFromInt(box.x0)) * scale)) orelse return no_bitmap;
+    const y0 = pixel_side(@floor(-@as(f32, @floatFromInt(box.y1)) * scale)) orelse return no_bitmap;
+    const x1 = pixel_side(@ceil(@as(f32, @floatFromInt(box.x1)) * scale)) orelse return no_bitmap;
+    const y1 = pixel_side(@ceil(-@as(f32, @floatFromInt(box.y0)) * scale)) orelse return no_bitmap;
+    // Each side within reach of the pen, so neither difference can overflow
+    const width = x1 - x0;
+    const height = y1 - y0;
+    if (width > bitmap_side_max or height > bitmap_side_max) return no_bitmap;
     return .{ .pixels = null, .width = width, .height = height, .x_offset = x0, .y_offset = y0 };
 }
 
@@ -1296,45 +1390,61 @@ test "composites that nest or repeat past the font's size draw nothing, never cr
     }
 }
 
-test "a glyph box wider than any glyph or far from the pen is empty, at the pen" {
+/// A test glyph: one contour, the font's box `box` for it, and a triangle's points, its
+/// first `x` units from the pen, 100 wide and 100 tall.
+fn test_triangle(alloc: std.mem.Allocator, box: [4]i16, x: i16) ![]const u8 {
+    assert(box[0] <= box[2]);
+    assert(box[1] <= box[3]);
+    var bytes: std.ArrayList(u8) = .empty;
+    try bytes.appendSlice(alloc, &.{ 0, 1 });
+    for (box) |side| {
+        const big: [2]u8 = @bitCast(std.mem.nativeToBig(i16, side));
+        try bytes.appendSlice(alloc, &big);
+    }
+    // Its last point, no instructions, three flags; then x: `x`, 100 on, 50 back
+    try bytes.appendSlice(alloc, &.{ 0, 2, 0, 0, 1, 1, 1 });
+    const first: [2]u8 = @bitCast(std.mem.nativeToBig(i16, x));
+    try bytes.appendSlice(alloc, &first);
+    // Then y: 0, 0, then 100 up
+    try bytes.appendSlice(alloc, &.{ 0, 100, 0xff, 0xce, 0, 0, 0, 0, 0, 100 });
+    return bytes.items;
+}
+
+test "a glyph's bitmap holds its whole outline, whatever box the font gives it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // A triangle's points, after a header of one contour and the box given
-    const points = [_]u8{ 0, 2, 0, 0, 1, 1, 1, 0, 0, 0, 100, 0xff, 0xce, 0, 0, 0, 0, 0, 100 };
-    const boxes = [_][4]i16{
-        .{ 0, 0, 100, 100 }, // The triangle's own
-        .{ 20000, 0, 20001, 1 }, // One pixel, far past the pen
-        .{ -10000, 0, 10000, 100 }, // Each side within reach, but wider than any glyph
+    const glyphs = [_][]const u8{
+        "",
+        try test_triangle(alloc, .{ 0, 0, 100, 100 }, 0), // The triangle's own box
+        try test_triangle(alloc, .{ 20, 20, 30, 30 }, 0), // A box too small for it
+        try test_triangle(alloc, .{ 20000, 0, 20001, 1 }, 0), // A box past the pen
+        try test_triangle(alloc, .{ -10000, 0, 10000, 100 }, 0), // Wider than any glyph
+        try test_triangle(alloc, .{ 20000, 0, 20100, 100 }, 20000), // Itself past the pen
     };
-    var glyphs: [boxes.len + 1][]const u8 = undefined;
-    glyphs[0] = "";
-    for (boxes, glyphs[1..]) |box, *glyph| {
-        var bytes: std.ArrayList(u8) = .empty;
-        try bytes.appendSlice(alloc, &.{ 0, 1 });
-        for (box) |side| {
-            const big: [2]u8 = @bitCast(std.mem.nativeToBig(i16, side));
-            try bytes.appendSlice(alloc, &big);
-        }
-        try bytes.appendSlice(alloc, &points);
-        glyph.* = bytes.items;
-    }
     const info = init(try test_font(alloc, &glyphs)) orelse return error.TestUnexpectedResult;
     // The test font's ascent less descent is 1000 units: one unit a pixel
     const scale = scale_for_pixel_height(&info, 1000);
     try std.testing.expectEqual(@as(f32, 1), scale);
-    const drawn = try glyph_bitmap(&info, alloc, scale, 1);
-    try std.testing.expectEqual(@as(i32, 100), drawn.width);
-    try std.testing.expectEqual(@as(i32, 100), drawn.height);
-    try std.testing.expect(drawn.pixels != null);
-    for ([_]Glyph{ 2, 3 }) |glyph| {
-        const bitmap = try glyph_bitmap(&info, alloc, scale, glyph);
-        try std.testing.expect(bitmap.pixels == null);
-        try std.testing.expectEqual(@as(i32, 0), bitmap.width);
-        try std.testing.expectEqual(@as(i32, 0), bitmap.height);
-        try std.testing.expectEqual(@as(i32, 0), bitmap.x_offset);
-        try std.testing.expectEqual(@as(i32, 0), bitmap.y_offset);
+    const own = try glyph_bitmap(&info, alloc, scale, 1);
+    for ([_]Glyph{ 1, 2, 3, 4 }) |glyph| {
+        const drawn = try glyph_bitmap(&info, alloc, scale, glyph);
+        try std.testing.expectEqual(@as(i32, 100), drawn.width);
+        try std.testing.expectEqual(@as(i32, 100), drawn.height);
+        try std.testing.expectEqual(@as(i32, -100), drawn.y_offset);
+        // Half of its 100 by 100 box covered, nothing of it cut off
+        var covered: u64 = 0;
+        for (drawn.pixels.?) |pixel| covered += pixel;
+        const area: f64 = @floatFromInt(covered);
+        try std.testing.expectApproxEqRel(@as(f64, 5000 * 255), area, 0.01);
+        try std.testing.expectEqualSlices(u8, own.pixels.?, drawn.pixels.?);
     }
+    // A box the font gives far from the pen, or wider than any glyph, is none, at the
+    // pen; an outline far from it draws nothing
+    for ([_]Glyph{ 3, 4 }) |glyph| {
+        try std.testing.expectEqual(no_bitmap, glyph_bitmap_box(&info, scale, glyph));
+    }
+    try std.testing.expectEqual(no_bitmap, try glyph_bitmap(&info, alloc, scale, 5));
 }
 
 test "a map naming a glyph past the font's last names none" {

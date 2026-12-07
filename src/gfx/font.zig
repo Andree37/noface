@@ -459,7 +459,7 @@ test "words fit by whole characters, at least one" {
 }
 
 /// A hash of every glyph's metrics, then of every glyph's bitmap at each size, so a
-/// test can hold the whole font to what stb_truetype drew.
+/// test can hold the whole font to what it drew when the digest was taken.
 fn test_font_digest(info: *const truetype.Info, sizes: []const f32) !u64 {
     assert(sizes.len > 0);
     assert(info.glyph_count > 0);
@@ -485,15 +485,16 @@ fn test_font_digest(info: *const truetype.Info, sizes: []const f32) !u64 {
     return hasher.final();
 }
 
-test "fonts draw the glyphs stb_truetype drew" {
-    // Digests of stb_truetype's metrics and bitmaps, built without fused
-    // multiply-adds (with them, a pixel in a few million comes out one gray apart)
+test "fonts draw the glyphs they drew: their metrics and bitmaps, as digests" {
+    // Digests of the metrics and of the bitmaps the raster draws (raster.zig), built
+    // without fused multiply-adds (with them, a pixel in a few million comes out one
+    // gray apart). A change to them is a change to every page of text
     const cases = .{
-        .{ "Go-Regular.ttf", 712, 0x02e5b2a7673601b3 },
-        .{ "Go-Bold.ttf", 712, 0x434e5d8b4ebbfe99 },
-        .{ "GoKernGpos.ttf", 13, 0x0c58cf1ea5e5ffc7 },
-        .{ "GoKernTable.ttf", 13, 0x0c58cf1ea5e5ffc7 },
-        .{ "GoCubic.otf", 13, 0xe6b79c084d80d4cd },
+        .{ "Go-Regular.ttf", 712, 0x304e8e7b86aaf19c },
+        .{ "Go-Bold.ttf", 712, 0xd7e0dc36d8de7f7a },
+        .{ "GoKernGpos.ttf", 13, 0xadcec50d0956fde0 },
+        .{ "GoKernTable.ttf", 13, 0xadcec50d0956fde0 },
+        .{ "GoCubic.otf", 13, 0x0844da099a8643b9 },
     };
     inline for (cases) |case| {
         const info = truetype.init(@embedFile("../testdata/fonts/" ++ case[0])).?;

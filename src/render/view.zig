@@ -19,7 +19,7 @@ const Page = @import("../gfx/page.zig").Page;
 const render = @import("page.zig");
 const fit = @import("fit.zig");
 const crop = @import("crop.zig");
-const raster = @import("raster.zig");
+const raster = @import("../gfx/raster.zig");
 const Document = pdf_document.Document;
 const Matrix = render.Matrix;
 
@@ -64,7 +64,7 @@ pub const Area = struct {
 };
 
 /// The pixels a page may draw on: a rectangle of the area, from its first to one past
-/// its last column and row, the box the raster fills in (raster.zig `Box`).
+/// its last column and row, the box the raster fills in (gfx/raster.zig `Box`).
 pub const Held = raster.Box;
 
 /// How a page was shown: the matrix taking its units to the screen's pixels, the part

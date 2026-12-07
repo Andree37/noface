@@ -8,7 +8,7 @@
 //! takes its place (8.5.2.1). A rectangle (`re`) is kept as one, and four corners drawn
 //! by lines are one only when their sides run across and down by turns, so a clip by
 //! either is a rectangle of pixels and a bowtie never is. Filling hands its edges to a
-//! raster's shape (raster.zig); stroking turns each segment into a band of the line's
+//! raster's shape (gfx/raster.zig); stroking turns each segment into a band of the line's
 //! width, with caps, joins and dashes, each dash a polyline of its own turning corners
 //! as the path does, and hands those.
 //!
@@ -17,7 +17,7 @@
 //! its room holds is over, drawn as nothing, and it never takes more memory than that.
 const std = @import("std");
 const assert = std.debug.assert;
-const raster = @import("raster.zig");
+const raster = @import("../gfx/raster.zig");
 const Point = raster.Point;
 const Shape = raster.Shape;
 

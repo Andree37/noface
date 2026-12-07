@@ -2,11 +2,11 @@
 //! memory it's given, and the room one shape's edges are made in, all sized for the
 //! largest device's page. A shape of more edges than that room holds is drawn in
 //! windows of rows chosen from its edges' counts (`window_from`), each holding no more.
-//! The raster these limit (raster.zig) takes any budget and room; these are a page's.
+//! The raster these limit (gfx/raster.zig) takes any budget and room; these are a page's.
 const std = @import("std");
 const assert = std.debug.assert;
 const device = @import("../model/device.zig");
-const raster = @import("raster.zig");
+const raster = @import("../gfx/raster.zig");
 const Budget = raster.Budget;
 const Edge = raster.Edge;
 const Over = raster.Over;
@@ -17,7 +17,7 @@ const Shape = raster.Shape;
 /// The most work one page's drawing may do: how long a page may take on the device
 /// (`device.page_draw_ms_max`) at the work it does in a millisecond, measured on it
 /// (`device.draw_work_per_ms`). Each cell an edge steps through and each pixel a shape
-/// may cover is a piece (raster.zig `Budget`): past it, the rest of the page is passed
+/// may cover is a piece (gfx/raster.zig `Budget`): past it, the rest of the page is passed
 /// over.
 pub const page_work_max: u64 =
     @as(u64, device.page_draw_ms_max(device.target)) * device.draw_work_per_ms(device.target);

@@ -2,13 +2,13 @@
 //! place, kept from page to page and painted again wherever the same letter is set.
 //! A page sets a few hundred letters a thousand and more times, and a book the same
 //! ones on every page; tracing and filling each outline every time was most of a
-//! page's drawing. The coverage is kept as the raster gives it, and inked through a
-//! table of text's contrast made once (painter.zig `TextSink`), so it paints to the bit
-//! as the glyph traced would; kept already inked, each byte would be rounded twice.
+//! page's drawing. The coverage is kept as the raster gives it (gfx/raster.zig
+//! `Capture`), and inked through a table of text's contrast made once (painter.zig
+//! `TextSink`), so it paints to the bit as the glyph traced would; kept already inked,
+//! each byte would be rounded twice.
 //! The clip, the alpha and the fill colour apply each time it's painted.
 const std = @import("std");
 const assert = std.debug.assert;
-const raster = @import("raster.zig");
 const memory = @import("../base/memory.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 
@@ -39,8 +39,6 @@ pub const letter_side_max: u32 = std.math.sqrt(letter_bytes_max);
 /// Letters placed farther than this from the page's corner, in pixels, are off any
 /// screen when they're small enough to keep: they're traced where they're set.
 pub const reach: f32 = std.math.maxInt(i16);
-/// A byte of coverage when the pixel is covered whole.
-pub const coverage_full = std.math.maxInt(u8);
 
 comptime {
     assert(letter_bytes_max * 4 <= letters_bytes);
@@ -215,23 +213,6 @@ pub const Letters = struct {
         const kept_letter: Kept = .{ .at = at, .width = width, .height = height, .x = x, .y = y };
         letters.map.putAssumeCapacityNoClobber(key, kept_letter);
         return bytes;
-    }
-};
-
-/// Writes a letter's coverage as the raster gives it, a byte a pixel, into a bitmap
-/// cleared before it.
-pub const Capture = struct {
-    bytes: []u8,
-    width: u32,
-
-    pub fn run(capture: *Capture, x0: u32, x1: u32, y: u32, coverage: f32) void {
-        assert(x0 < x1);
-        assert(coverage <= 1);
-        // Past the letter's right edge only a sum's rounding is left: it covers nothing
-        const end = @min(x1, capture.width);
-        if (x0 >= end) return;
-        const byte: u8 = @intCast(raster.round_whole(coverage * coverage_full));
-        @memset(capture.bytes[y * capture.width ..][x0..end], byte);
     }
 };
 

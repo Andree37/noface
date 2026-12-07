@@ -16,7 +16,7 @@ const truetype = @import("../gfx/truetype.zig");
 const text_draw = @import("text_draw.zig");
 const letters = @import("letters.zig");
 const Page = @import("../gfx/page.zig").Page;
-const raster = @import("raster.zig");
+const raster = @import("../gfx/raster.zig");
 const page_work = @import("page_work.zig");
 const page_work_max = page_work.page_work_max;
 const path_mod = @import("path.zig");
@@ -37,14 +37,14 @@ const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
 
 pub const Error = pdf_document.Error;
 
-/// The rows of the band a raster made to draw a reader's pages holds (raster.zig): as
+/// The rows of the band a raster made to draw a reader's pages holds (gfx/raster.zig): as
 /// tall as the largest letter kept (letters.zig), drawn at the raster's top, so each
 /// is filled in one band. A page's taller shapes are filled in more bands, each pixel
 /// the same as in one band of the whole screen, which took several times the memory.
 pub const raster_rows: u32 = letters.letter_side_max;
 
 /// What a reader's pages' shapes are drawn with, lent by whoever draws them and kept
-/// from page to page: the raster that fills them (raster.zig), and the room their edges
+/// from page to page: the raster that fills them (gfx/raster.zig), and the room their edges
 /// and paths are made in (painter.zig `Rooms`), each made once at its full size, apart
 /// from any page's memory.
 pub const Raster = struct {

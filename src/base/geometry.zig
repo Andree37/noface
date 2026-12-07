@@ -3,7 +3,8 @@
 //! of each for every folder, so a rectangle drawn is the one hit-tested and refreshed.
 //! A page's own boxes, in its units or in shares of it, are the page's (pdf/document.zig
 //! `Box`, model/page_ink.zig `Box`); a glyph's bitmap, placed off its origin, is the
-//! rasterizer's (gfx/raster.zig `Box`).
+//! font's (gfx/truetype.zig `Bitmap`), and the pixels a shape reaches the raster's
+//! (gfx/raster.zig `Box`).
 const std = @import("std");
 const assert = std.debug.assert;
 

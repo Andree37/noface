@@ -1,5 +1,5 @@
 //! What a page is painted through: the target's pixels, the raster that fills shapes
-//! (raster.zig), the path being built (path.zig), the page's budget of work, and the
+//! (gfx/raster.zig), the path being built (path.zig), the page's budget of work, and the
 //! part of the graphics state only painting reads (`Paint`): colours, the line's style
 //! and the clip. Shapes, glyphs, letters and pictures each put their coverage on the
 //! page through a `Sink`, text's through a `TextSink` that gives it text's contrast
@@ -10,7 +10,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("../gfx/page.zig").Page;
-const raster = @import("raster.zig");
+const raster = @import("../gfx/raster.zig");
 const page_work = @import("page_work.zig");
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
@@ -118,11 +118,11 @@ const branches_per_entry = 8;
 
 /// The ink of each byte of a kept letter's coverage (letters.zig), worked out once: what
 /// `text_ink` gives the coverage that byte stands for, the very same number.
-const letter_ink: [letters.coverage_full + 1]f32 = ink: {
-    @setEvalBranchQuota((letters.coverage_full + 1) * branches_per_entry);
-    var table: [letters.coverage_full + 1]f32 = undefined;
+const letter_ink: [raster.coverage_full + 1]f32 = ink: {
+    @setEvalBranchQuota((raster.coverage_full + 1) * branches_per_entry);
+    var table: [raster.coverage_full + 1]f32 = undefined;
     for (&table, 0..) |*ink, byte| {
-        ink.* = text_ink(@as(f32, @floatFromInt(byte)) / letters.coverage_full);
+        ink.* = text_ink(@as(f32, @floatFromInt(byte)) / raster.coverage_full);
     }
     break :ink table;
 };
@@ -306,7 +306,7 @@ pub const Masks = struct {
 };
 
 /// The room a page's shapes and paths are made in, sized against a page's memory
-/// (`page_work.page_work_bytes`) though apart from it: a shape's edges (raster.zig
+/// (`page_work.page_work_bytes`) though apart from it: a shape's edges (gfx/raster.zig
 /// `shape_edges_bytes`, a sixteenth of it), the path a page builds (three sixteenths)
 /// and the path a glyph is traced into (a sixteenth). Made once at its full size by
 /// whoever draws pages, with the raster (page.zig `Raster`), and lent to each page:
@@ -397,7 +397,7 @@ pub const Painter = struct {
     /// The page's own memory, emptied when the page is drawn: one allocator for all
     /// that lives as long as the page.
     work: std.mem.Allocator,
-    /// The page's budget of work (raster.zig), lent by whoever draws the page.
+    /// The page's budget of work (gfx/raster.zig), lent by whoever draws the page.
     budget: *raster.Budget,
     /// The shape every path, glyph and letter is made into, one at a time, its edges in
     /// the rooms lent.
@@ -854,7 +854,7 @@ test "text's contrast leaves paper and ink alone, drops faint edges and fills ne
     for (0..256) |gray| try std.testing.expect(text_gray(@intCast(gray)) <= gray);
     // A kept letter's bytes inked as a traced glyph's coverage is, to the bit
     for (letter_ink, 0..) |ink, byte| {
-        const coverage = @as(f32, @floatFromInt(byte)) / letters.coverage_full;
+        const coverage = @as(f32, @floatFromInt(byte)) / raster.coverage_full;
         const want: u32 = @bitCast(text_ink(coverage));
         try std.testing.expectEqual(want, @as(u32, @bitCast(ink)));
     }

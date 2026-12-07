@@ -33,7 +33,7 @@ const forms_depth_max = 8;
 /// Graphics states saved (`q`) at once, at most; past it a `q` saves nothing.
 const saved_max = 64;
 /// The most a page's content stream may hold once unpacked.
-const content_size_max = 32 << 20;
+pub const content_size_max = 32 << 20;
 /// The most bytes of forms a page's walk reads, each form counted each time it's drawn:
 /// an eighth of the most one content stream holds, past any real page's forms (a
 /// symbol drawn a thousand times is a few hundred kilobytes). Past it a form isn't

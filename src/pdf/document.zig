@@ -188,6 +188,16 @@ pub const Document = struct {
     /// while one was refused failed for how deep it was read, not for what it holds, so
     /// its failure isn't kept, and it's read again when asked from nearer the top.
     nesting_refused: u64 = 0,
+    /// Each stream whose filters couldn't undo it, by its object's number, and how:
+    /// not decoded again while the document's open, unless allowed more than it was
+    /// when it was too large, as within that it fails the same way. So pages sharing one
+    /// damaged stream, or one unpacking past what a page may hold, decode it once, not
+    /// once a page. One that failed for want of memory, or for how deep its filter was
+    /// read, is tried again: neither is the stream's.
+    undecodable: std.AutoHashMapUnmanaged(u32, Undecodable) = .empty,
+    /// The bytes every stream's filters and decryption made, those that failed too:
+    /// the work decoding took, which a book's open counts toward its bound (format.zig).
+    bytes_decoded: u64 = 0,
     pages: []const Page = &.{},
     /// What every Flate stream is inflated through, the table's own first: made once in
     /// `alloc` and kept, as one made for each stream in `work` would be stranded there.
@@ -395,6 +405,7 @@ pub const Document = struct {
 
     /// The stream's data with its filters undone into `alloc`, up to `size_max` bytes;
     /// a picture codec's bytes are left for the picture decoders, as `undecoded` says.
+    /// One that failed before fails again at once, as `undecodable` keeps it.
     pub fn decoded(
         doc: *Document,
         alloc: std.mem.Allocator,
@@ -403,14 +414,47 @@ pub const Document = struct {
     ) Error!Decoded {
         assert(size_max > 0);
         assert(doc.data.len <= lexer.file_size_max);
+        if (doc.undecodable.get(given.num)) |failed| {
+            if (size_max <= failed.size_max) return failed.failure;
+        }
+        const refused_before = doc.nesting_refused;
+        return doc.decoded_once(alloc, given, size_max) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory, // Memory's, not the stream's
+            error.Malformed, error.Unsupported, error.TooLarge => |failure| {
+                // Failed for how deep its filter was read: read again from nearer the top
+                if (doc.nesting_refused > refused_before) return failure;
+                // Too large within `size_max`; any other way, whatever it's allowed
+                const failed_within = if (failure == error.TooLarge)
+                    size_max
+                else
+                    std.math.maxInt(u32);
+                try doc.undecodable.put(doc.alloc, given.num, .{
+                    .failure = failure,
+                    .size_max = failed_within,
+                });
+                return failure;
+            },
+        };
+    }
+
+    /// `decoded`, the stream decoded: decrypted, then through its filters.
+    fn decoded_once(
+        doc: *Document,
+        alloc: std.mem.Allocator,
+        given: xref.Stream,
+        size_max: u32,
+    ) Error!Decoded {
+        assert(size_max > 0);
         const chain = try doc.filter_chain(given.dict, .stream);
         var bytes: []const u8 = given.data;
         if (doc.crypt) |*handler| {
             if (encrypted_stream(given.dict, handler.encrypt_metadata)) {
                 const method = try handler.stream_method(chain.crypt_filter);
                 bytes = try handler.decrypt(alloc, bytes, given.num, given.gen, method);
+                doc.bytes_decoded += bytes.len;
             }
         }
+        assert(chain.count <= chain_max);
         return doc.unfiltered_by(alloc, chain, bytes, size_max);
     }
 
@@ -446,7 +490,9 @@ pub const Document = struct {
             if (filter.codec()) |codec| {
                 return .{ .bytes = bytes, .undecoded = codec, .params = chain.params[i] };
             }
-            bytes = try filters.decode(alloc, bytes, filter, chain.params[i], size_max, doc.window);
+            const params = chain.params[i];
+            const made = &doc.bytes_decoded;
+            bytes = try filters.decode(alloc, bytes, filter, params, size_max, doc.window, made);
         }
         assert(bytes.len <= @max(size_max, data.len));
         return .{ .bytes = bytes, .undecoded = null, .params = .{} };
@@ -720,6 +766,13 @@ fn crypt_filter_of(params: ?Object) []const u8 {
     return name.as_name() orelse "Identity";
 }
 
+/// How a stream's filters couldn't undo it (`Document.undecodable`), and the most it
+/// was allowed to unpack to: past which, when it was too large, it may yet be undone.
+const Undecodable = struct {
+    failure: error{ Malformed, Unsupported, TooLarge },
+    size_max: u32,
+};
+
 /// An object stream's unpacked bytes and where its objects start in them.
 const Unpacked = struct {
     bytes: []const u8,
@@ -851,6 +904,18 @@ fn is_page(dict: Dict) bool {
 pub fn sniff(data: []const u8) bool {
     const head = data[0..@min(data.len, sniff_bytes)];
     return std.mem.indexOf(u8, head, "%PDF-") != null;
+}
+
+/// `data` Flate-compressed, as a stream's `/FlateDecode` holds it, for the tests.
+pub fn test_flate(alloc: std.mem.Allocator, data: []const u8) ![]const u8 {
+    var compressed: std.Io.Writer.Allocating = try .initCapacity(alloc, 1 << 16);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var compress: std.compress.flate.Compress =
+        try .init(&compressed.writer, &window, .zlib, .fastest);
+    try compress.writer.writeAll(data);
+    try compress.writer.flush();
+    try compress.finish();
+    return compressed.written();
 }
 
 /// A small PDF with correct offsets, written for the tests: `bodies` are objects 1, 2,

@@ -299,7 +299,10 @@ fn unpack(alloc: std.mem.Allocator, stream: Stream, window: *filters.Window) Err
     const kind = filters.Filter.of_name(name) orelse return error.Unsupported;
     if (kind.codec() != null) return error.Malformed;
     const params = filters.Params.of(stream.dict.get("DecodeParms"));
-    const out = try filters.decode(alloc, stream.data, kind, params, stream_size_max, window);
+    // A table's rows, read once as the document opens: not what reading its pages costs
+    var made: u64 = 0;
+    const data = stream.data;
+    const out = try filters.decode(alloc, data, kind, params, stream_size_max, window, &made);
     assert(out.len <= stream_size_max);
     return out;
 }

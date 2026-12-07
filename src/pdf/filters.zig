@@ -114,7 +114,9 @@ const colors_max = 32;
 const byte_max = std.math.maxInt(u8);
 
 /// `data` undone through `filter` into `alloc`, no more than `size_max` bytes; Flate
-/// inflated through `window`, which holds nothing once it returns.
+/// inflated through `window`, which holds nothing once it returns. The bytes it makes
+/// are added to `made_bytes` as they're made, whether it then decodes or fails: the
+/// work it took, which a document counts (document.zig `bytes_decoded`).
 pub fn decode(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -122,15 +124,18 @@ pub fn decode(
     params: Params,
     size_max: u32,
     window: *Window,
+    made_bytes: *u64,
 ) Error![]u8 {
     assert(size_max > 0);
     assert(filter.codec() == null); // Taken as they are, never here
+    const made_before = made_bytes.*;
+    defer assert(made_bytes.* >= made_before);
     const out = switch (filter) {
-        .flate => try predicted(try inflate(alloc, data, size_max, window), params),
-        .lzw => try predicted(try lzw(alloc, data, params, size_max), params),
-        .ascii_hex => try ascii_hex(alloc, data, size_max),
-        .ascii85 => try ascii85(alloc, data, size_max),
-        .run_length => try run_length(alloc, data, size_max),
+        .flate => try predicted(try inflate(alloc, data, size_max, window, made_bytes), params),
+        .lzw => try predicted(try lzw(alloc, data, params, size_max, made_bytes), params),
+        .ascii_hex => try ascii_hex(alloc, data, size_max, made_bytes),
+        .ascii85 => try ascii85(alloc, data, size_max, made_bytes),
+        .run_length => try run_length(alloc, data, size_max, made_bytes),
         .dct, .jpx, .ccitt, .jbig2 => unreachable, // Asserted above
     };
     if (out.len > size_max) return error.TooLarge;
@@ -146,6 +151,7 @@ fn inflate(
     data: []const u8,
     size_max: u32,
     window: *Window,
+    made_bytes: *u64,
 ) Error![]u8 {
     assert(size_max > 0);
     assert(data.len <= std.math.maxInt(u32));
@@ -163,6 +169,7 @@ fn inflate(
         };
         assert(made.len > 0);
         assert(out.items.len <= size_max);
+        made_bytes.* += made.len; // Inflated, whatever becomes of it
         if (made.len > size_max - out.items.len) return error.TooLarge;
         try grown(alloc, &out, @intCast(made.len), size_max);
         out.appendSliceAssumeCapacity(made);
@@ -286,11 +293,17 @@ fn paeth(a: u8, b: u8, c: u8) u8 {
 
 /// Hex digits up to `>`, as hex.zig decodes them: half the data at most, so refused
 /// before it's read when that's past `size_max`.
-fn ascii_hex(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
+fn ascii_hex(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    size_max: u32,
+    made_bytes: *u64,
+) Error![]u8 {
     assert(data.len <= std.math.maxInt(u32));
     const digits = data[0 .. std.mem.indexOfScalar(u8, data, '>') orelse data.len];
     if (hex.decoded_max(digits) > size_max) return error.TooLarge;
     const out = try alloc.alloc(u8, hex.decoded_max(digits));
+    made_bytes.* += out.len; // Each read, whether or not they're all digits
     const length = hex.decode(out, digits) orelse return error.Malformed;
     assert(length <= out.len);
     return out[0..length];
@@ -298,10 +311,16 @@ fn ascii_hex(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]
 
 /// Base-85 groups of five characters into four bytes, `z` four zeros, up to `~>`: as
 /// a `z` makes four bytes of one, its output is checked against `size_max` as it grows.
-fn ascii85(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
+fn ascii85(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    size_max: u32,
+    made_bytes: *u64,
+) Error![]u8 {
     assert(size_max > 0);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
+    errdefer made_bytes.* += out.items.len; // Made before it failed
     var group: [5]u8 = undefined;
     var filled: u32 = 0;
     for (data) |char| {
@@ -328,6 +347,7 @@ fn ascii85(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8
         try out.appendSlice(alloc, word85(group, filled)[0 .. filled - 1]);
     }
     if (out.items.len > size_max) return error.TooLarge;
+    made_bytes.* += out.items.len;
     return kept(alloc, &out);
 }
 
@@ -358,10 +378,16 @@ comptime {
 
 /// A length byte then that many bytes and one more, as they are, or one byte repeated
 /// (see `run_end`), each run at most `run_end` bytes.
-fn run_length(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![]u8 {
+fn run_length(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    size_max: u32,
+    made_bytes: *u64,
+) Error![]u8 {
     assert(size_max > 0);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
+    errdefer made_bytes.* += out.items.len; // Made before it failed
     var at: u32 = 0;
     while (at < data.len) {
         const length = data[at];
@@ -380,6 +406,7 @@ fn run_length(alloc: std.mem.Allocator, data: []const u8, size_max: u32) Error![
         if (out.items.len > size_max) return error.TooLarge;
     }
     assert(out.items.len <= size_max);
+    made_bytes.* += out.items.len;
     return kept(alloc, &out);
 }
 
@@ -400,12 +427,19 @@ comptime {
 }
 
 /// LZW's codes, as wide as the table needs: `lzw_clear` clears it, `lzw_end` ends.
-fn lzw(alloc: std.mem.Allocator, data: []const u8, params: Params, size_max: u32) Error![]u8 {
+fn lzw(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    params: Params,
+    size_max: u32,
+    made_bytes: *u64,
+) Error![]u8 {
     assert(size_max > 0);
     const early: u32 = if (params.early_change == 0) 0 else 1;
     var table: Lzw = .{};
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
+    errdefer made_bytes.* += out.items.len; // Made before it failed
     var bits: Bits = .{ .data = data };
     var previous: ?u16 = null;
     // Each turn takes at least the narrowest code's bits
@@ -422,6 +456,7 @@ fn lzw(alloc: std.mem.Allocator, data: []const u8, params: Params, size_max: u32
         if (out.items.len > size_max) return error.TooLarge;
     }
     assert(out.items.len <= size_max);
+    made_bytes.* += out.items.len;
     return kept(alloc, &out);
 }
 
@@ -528,6 +563,7 @@ const Bits = struct {
 };
 
 test "Flate with PNG predictors, as cross-reference streams keep their rows" {
+    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -541,9 +577,9 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     try compress.finish();
     const up: Params = .{ .predictor = 12, .columns = 3 };
     const inflating = try alloc.create(Window);
-    const out = try decode(alloc, compressed.written(), .flate, up, 1024, inflating);
+    const out = try decode(alloc, compressed.written(), .flate, up, 1024, inflating, &made);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 2, 3, 4 }, out);
-    const small = decode(alloc, compressed.written(), .flate, .{}, 4, inflating);
+    const small = decode(alloc, compressed.written(), .flate, .{}, 4, inflating, &made);
     try std.testing.expectError(error.TooLarge, small);
 }
 
@@ -551,6 +587,7 @@ test "a Flate stream near its memory's size is unpacked whole, its memory its le
     // Six megabytes of zeros unpacked in seven: once its room was grown by half again
     // each time, past the seven, and kept grown, so a stream that fit was refused, and
     // one unpacked held the room it reached
+    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const zeros = try arena.allocator().alloc(u8, 6 << 20);
@@ -564,7 +601,8 @@ test "a Flate stream near its memory's size is unpacked whole, its memory its le
     const buffer = try arena.allocator().alloc(u8, 7 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
     const size_max = 32 << 20; // A page's content's most, past the memory given
-    const out = try decode(fixed.allocator(), compressed.written(), .flate, .{}, size_max, &window);
+    const inflating = fixed.allocator();
+    const out = try decode(inflating, compressed.written(), .flate, .{}, size_max, &window, &made);
     try std.testing.expectEqualSlices(u8, zeros, out);
     try std.testing.expectEqual(zeros.len, fixed.end_index);
 }
@@ -572,6 +610,7 @@ test "a Flate stream near its memory's size is unpacked whole, its memory its le
 test "Flate's stored blocks are read to the end, however many there are" {
     // Two hundred stored blocks of a hundred bytes: once, the bytes were read a block a
     // turn for a count of turns made for 64 KB each, and 900 of the 20000 came out
+    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -591,52 +630,58 @@ test "Flate's stored blocks are read to the end, however many there are" {
     std.mem.writeInt(u32, &adler, std.hash.Adler32.hash(xs), .big);
     try zlib.appendSlice(alloc, &adler);
     const window = try alloc.create(Window);
-    const out = try decode(alloc, zlib.items, .flate, .{}, 1 << 20, window);
+    const out = try decode(alloc, zlib.items, .flate, .{}, 1 << 20, window, &made);
     try std.testing.expectEqualSlices(u8, xs, out);
-    const small = decode(alloc, zlib.items, .flate, .{}, 19999, window);
+    const small = decode(alloc, zlib.items, .flate, .{}, 19999, window, &made);
     try std.testing.expectError(error.TooLarge, small);
 }
 
 test "a run of ASCII85's z past the most is refused as it grows" {
     // Each `z` four bytes: once, all of them were written out before the most was
     // checked, four times the stream's own size, more than the memory given here
+    var made: u64 = 0; // What it made, not looked at here
     var buffer: [1024]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buffer);
     const zs: [4096]u8 = @splat('z');
     var w: Window = undefined;
     const alloc = fixed.allocator();
-    try std.testing.expectError(error.TooLarge, decode(alloc, &zs, .ascii85, .{}, 64, &w));
+    try std.testing.expectError(error.TooLarge, decode(alloc, &zs, .ascii85, .{}, 64, &w, &made));
     fixed.reset();
-    try std.testing.expectEqual(16, (try decode(alloc, zs[0..4], .ascii85, .{}, 16, &w)).len);
+    const four = try decode(alloc, zs[0..4], .ascii85, .{}, 16, &w, &made);
+    try std.testing.expectEqual(16, four.len);
 }
 
 test "the ASCII filters and run length undo their encodings" {
+    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const w = try alloc.create(Window);
-    const from_hex = try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64, w);
+    const from_hex = try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64, w, &made);
     try std.testing.expectEqualStrings("AB0", from_hex);
     // "Man " is 9jqo^ in base 85
-    const man = try decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64, w);
+    const man = try decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64, w, &made);
     try std.testing.expectEqualStrings("Man sure", man);
-    const zeros = try decode(alloc, "z~>", .ascii85, .{}, 64, w);
+    const zeros = try decode(alloc, "z~>", .ascii85, .{}, 64, w, &made);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, zeros);
     const rl = [_]u8{ 2, 'a', 'b', 'c', 254, 'x', 128 };
-    try std.testing.expectEqualStrings("abcxxx", try decode(alloc, &rl, .run_length, .{}, 64, w));
+    const runs = try decode(alloc, &rl, .run_length, .{}, 64, w, &made);
+    try std.testing.expectEqualStrings("abcxxx", runs);
 }
 
 test "LZW reads its codes back, the spec's own example" {
+    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     // ISO 32000-1, 7.4.4.2: 45 45 45 45 45 65 45 45 45 66
     const encoded = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
     const window = try arena.allocator().create(Window);
-    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, window);
+    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, window, &made);
     try std.testing.expectEqualSlices(u8, &.{ 45, 45, 45, 45, 45, 65, 45, 45, 45, 66 }, out);
 }
 
 test "random data through every filter is refused or bounded, never a crash" {
+    var made: u64 = 0; // What it made, not looked at here
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var prng = std.Random.DefaultPrng.init(0x666c74);
@@ -647,7 +692,7 @@ test "random data through every filter is refused or bounded, never a crash" {
         prng.random().bytes(&bytes);
         for (filters) |filter| {
             const params: Params = .{ .predictor = 12, .columns = 4 };
-            const out = decode(arena.allocator(), &bytes, filter, params, 4096, window) catch
+            const out = decode(arena.allocator(), &bytes, filter, params, 4096, window, &made) catch
                 continue;
             try std.testing.expect(out.len <= 4096);
         }

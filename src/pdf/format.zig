@@ -11,18 +11,19 @@ const book = @import("../model/book.zig");
 const document = @import("document.zig");
 const text = @import("text.zig");
 const text_ink = @import("text_ink.zig");
+const walk = @import("walk.zig");
 const page_ink = @import("../model/page_ink.zig");
 const Document = document.Document;
 
 /// What opening a PDF can fail with: the document's own, a password included.
 pub const ParseError = document.OpenError;
 
-/// The most bytes of content a book's open walks reading its pages' text: this at
-/// least, a few seconds' reading on the device, and `walked_per_file_byte` times the
-/// file's size, as a real file's content unpacks to a few times its bytes and a form
-/// drawn on every page is walked on each. Past it the rest of the pages are read as
-/// none, still drawn: so pages sharing one content stream, or forms, many times over
-/// can't make a book's open last minutes.
+/// The most bytes of content a book's open walks and decodes reading its pages' text:
+/// this at least, a few seconds' reading on the device, and `walked_per_file_byte`
+/// times the file's size, as a real file's content unpacks to a few times its bytes and
+/// a form drawn on every page is walked on each. Past it the rest of the pages are read
+/// as none, still drawn: so pages sharing one content stream, or forms, many times over,
+/// walked or unpacked to no avail, can't make a book's open last minutes.
 const walked_min = 256 << 20;
 const walked_per_file_byte = 16;
 
@@ -87,7 +88,7 @@ pub fn parse_document(
 }
 
 /// `parse_document`, its pages' text read until `walked_max` bytes of content are
-/// walked, the rest read as none.
+/// walked and decoded (`Document.bytes_decoded`), the rest read as none.
 fn read_pages(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,
@@ -103,10 +104,12 @@ fn read_pages(
     const paragraphs = try alloc.alloc(book.Paragraph, doc.pages.len);
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
     var walked: u64 = 0;
+    const decoded_before = doc.bytes_decoded;
     for (paragraphs, ink, 0..) |*paragraph, *shape, i| {
         const at = work.mark();
         defer work.rewind(at);
-        const read = if (walked < walked_max)
+        const decoded = doc.bytes_decoded - decoded_before;
+        const read = if (walked + decoded < walked_max)
             try read_page_kept(alloc, &doc, &work, @intCast(i), &walked)
         else
             unread;
@@ -322,4 +325,66 @@ test "forms drawing forms many times over are read to a bound, the book opened" 
     }
     const parsed = try parse(alloc, &region, try document.test_pdf(alloc, bodies.items));
     try std.testing.expectEqualStrings("page", parsed.paragraphs[0].text);
+}
+
+/// A PDF of `page_count` pages each drawing the one content stream, `content`
+/// Flate-compressed.
+fn test_shared_pages(alloc: std.mem.Allocator, page_count: u32, content: []const u8) ![]u8 {
+    assert(page_count > 0);
+    assert(content.len > 0);
+    var kids: std.ArrayList(u8) = .empty;
+    for (0..page_count) |page| try kids.print(alloc, "{d} 0 R ", .{5 + page});
+    var bodies: std.ArrayList([]const u8) = .empty;
+    try bodies.appendSlice(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        try std.fmt.allocPrint(alloc, "<< /Type /Pages /Kids [{s}] /Count {d} >>", .{
+            kids.items, page_count,
+        }),
+        "<< >>",
+        try test_stream(alloc, "/Filter /FlateDecode", try document.test_flate(alloc, content)),
+    });
+    const page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 3 0 R >>";
+    for (0..page_count) |_| try bodies.append(alloc, page);
+    return document.test_pdf(alloc, bodies.items);
+}
+
+test "pages sharing a stream that unpacks past a page's content decode it once, not each" {
+    // Once every page unpacked it to the most a page's content holds and failed, adding
+    // nothing to what the open counted: a small file of thousands of pages sharing one
+    // took hours on the device. Its failure is kept, so it's decoded once
+    var region = try memory.Region.reserve("pdf test", .bump, 2 * walk.content_size_max);
+    defer region.release();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const spaces = try alloc.alloc(u8, walk.content_size_max + 1);
+    @memset(spaces, ' ');
+    const page_count = 2000;
+    const data = try test_shared_pages(alloc, page_count, spaces);
+    const opened = try parse_open(alloc, &region, data, "");
+    try std.testing.expectEqual(page_count, opened.book.paragraphs.len);
+    try std.testing.expect(opened.doc.bytes_decoded < 2 * walk.content_size_max);
+    try std.testing.expectEqual(1, opened.doc.undecodable.count());
+}
+
+test "pages sharing a stream the page's memory can't unpack count it to the open's bound" {
+    // Memory running out isn't the stream's, so it's tried again on each page: what
+    // each try unpacked is counted, and the open stops reading text at its bound
+    var region = try memory.Region.reserve("pdf test", .bump, 4 << 20);
+    defer region.release();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const spaces = try alloc.alloc(u8, 8 << 20); // Twice the page's memory
+    @memset(spaces, ' ');
+    const page_count = 2000;
+    const data = try test_shared_pages(alloc, page_count, spaces);
+    const doc = try Document.open(alloc, data, "");
+    const walked_max = 64 << 20;
+    const opened = try read_pages(alloc, &region, doc, walked_max);
+    try std.testing.expectEqual(page_count, opened.book.paragraphs.len);
+    // Past the bound by one page's try at most, never every page's
+    try std.testing.expect(opened.doc.bytes_decoded >= walked_max);
+    try std.testing.expect(opened.doc.bytes_decoded < walked_max + 2 * region.bytes.len);
+    try std.testing.expectEqual(0, opened.doc.undecodable.count());
 }

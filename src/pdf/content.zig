@@ -289,8 +289,10 @@ pub const Reader = struct {
     }
 
     /// `BI`, its dictionary as keys and values up to `ID`, its white space, then its
-    /// bytes up to the `EI` that ends them: the first `EI` standing alone between white
-    /// spaces, as other readers find it, in the part `ID` is in or a part after it.
+    /// bytes up to the `EI` that ends them: as many as its dictionary says when it's
+    /// unfiltered (`inline_size`), which a glyph's picture may run right into its `EI`;
+    /// else the first `EI` standing alone between white spaces, as other readers find
+    /// it, in the part `ID` is in or a part after it.
     fn inline_image(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
         assert(reader.lexer.at <= reader.lexer.data.len);
         var items: std.ArrayList(object.Entry) = .empty;
@@ -309,6 +311,15 @@ pub const Reader = struct {
         const space = id_space(reader.lexer.data, reader.lexer.at);
         const begin = reader.lexer.at + space;
         if (begin <= reader.lexer.data.len) {
+            if (sized_end(reader.lexer.data, begin, inline_size(dict))) |sized| {
+                assert(sized.data_end >= begin);
+                assert(sized.after > sized.data_end);
+                reader.lexer.at = sized.after;
+                return .{ .operator = .BI, .operands = &.{}, .inline_image = .{
+                    .dict = dict,
+                    .data = reader.lexer.data[begin..sized.data_end],
+                } };
+            }
             if (inline_end(reader.lexer.data, begin, begin)) |end| {
                 assert(end >= begin);
                 assert(std.mem.eql(u8, reader.lexer.data[end + 1 ..][0..2], "EI"));
@@ -379,6 +390,90 @@ fn damaged(err: object.Error) error{OutOfMemory}!?Op {
         error.Malformed => null,
         error.OutOfMemory => error.OutOfMemory,
     };
+}
+
+/// Where an inline picture of a known size ends: past its bytes, and past the `EI`
+/// after them, where reading goes on.
+const Sized = struct { data_end: u32, after: u32 };
+
+/// Where `size` bytes of an inline picture from `begin` end, when an `EI` follows them,
+/// white space before it allowed but not needed, and white space or the data's end
+/// after it; null for no size, or bytes not followed so: a dictionary that gives the
+/// wrong size, whose end is then looked for (`inline_end`).
+fn sized_end(data: []const u8, begin: u32, size: ?u32) ?Sized {
+    assert(begin <= data.len);
+    const known = size orelse return null;
+    assert(known <= operands_bytes_max);
+    if (known > data.len - begin) return null;
+    const data_end = begin + known;
+    var at = data_end;
+    for (data[data_end..]) |byte| {
+        if (!lexer.is_space(byte)) break;
+        at += 1;
+    }
+    if (!std.mem.startsWith(u8, data[at..], "EI")) return null;
+    const after = at + 2;
+    if (after < data.len and !lexer.is_space(data[after])) return null;
+    return .{ .data_end = data_end, .after = after };
+}
+
+/// The bytes an unfiltered inline picture's data takes, by its dictionary (8.9.7, table
+/// 93): rows of its width's samples, of its components' bits each, rounded up to whole
+/// bytes (8.9.3), as many as its height; an image mask's a bit a sample. Null for a
+/// filtered one, whose filter ends its own bytes, and one whose dictionary doesn't say:
+/// its colour space named in the page's resources, an entry damaged, or a size past
+/// what an operator may take (`operands_bytes_max`).
+// Assertions: a reading of the file's own dictionary, whatever it holds.
+fn inline_size(dict: object.Dict) ?u32 {
+    if (inline_entry(dict, "Filter", "F") != .null) return null;
+    const side: lexer.Bounds = .{ .min = 1, .max = operands_bytes_max };
+    const width = inline_entry(dict, "Width", "W").int_in(u64, side) orelse return null;
+    const height = inline_entry(dict, "Height", "H").int_in(u64, side) orelse return null;
+    const mask = inline_entry(dict, "ImageMask", "IM");
+    const is_mask = mask == .boolean and mask.boolean;
+    const components = if (is_mask) 1 else inline_components(dict) orelse return null;
+    const bits_given = inline_entry(dict, "BitsPerComponent", "BPC");
+    const bits_bounds: lexer.Bounds = .{ .min = 1, .max = bits_per_component_max };
+    const bits = if (is_mask) 1 else bits_given.int_in(u64, bits_bounds) orelse return null;
+    const row_bits = width * components * bits;
+    const row_bytes = @divFloor(row_bits + bits_per_byte - 1, bits_per_byte); // Rounded up
+    const size = row_bytes * height;
+    if (size > operands_bytes_max) return null;
+    return @intCast(size);
+}
+
+/// The most bits a picture's component has (8.9.5.1, table 89).
+const bits_per_component_max = 16;
+const bits_per_byte = 8;
+
+/// An inline picture's colour space's components, when it names one by itself: a
+/// device space, or an indexed one's index (8.9.7, table 94); null for any other.
+// Assertions: a reading of the file's own dictionary, whatever it holds.
+fn inline_components(dict: object.Dict) ?u64 {
+    const given = inline_entry(dict, "ColorSpace", "CS");
+    const named = switch (given) {
+        .name => |name| name,
+        // `[/Indexed base hival lookup]`: a sample is an index
+        .array => |array| first: {
+            const first: object.Object = if (array.len > 0) array[0] else .null;
+            break :first first.as_name() orelse return null;
+        },
+        .null, .boolean, .integer, .real, .string, .dict, .ref => return null,
+    };
+    const one = [_][]const u8{ "G", "DeviceGray", "I", "Indexed" };
+    for (one) |name| {
+        if (std.mem.eql(u8, named, name)) return 1;
+    }
+    if (given == .array) return null; // Only an indexed space is an array of one
+    if (std.mem.eql(u8, named, "RGB") or std.mem.eql(u8, named, "DeviceRGB")) return 3;
+    if (std.mem.eql(u8, named, "CMYK") or std.mem.eql(u8, named, "DeviceCMYK")) return 4;
+    return null;
+}
+
+/// An inline picture's entry by its full key or its abbreviation (8.9.7, table 93).
+fn inline_entry(dict: object.Dict, full: []const u8, short: []const u8) object.Object {
+    assert(full.len > short.len);
+    return dict.get(full) orelse dict.get(short) orelse .null;
 }
 
 /// Where an inline picture's bytes starting at `begin` end: at an `EI` with white space
@@ -552,6 +647,24 @@ test "what a damaged stream can't read is passed over, the operators after it re
         try std.testing.expectEqual(count, op.operands.len);
         const read = if (op.operator == .unknown) name else @tagName(op.operator);
         try std.testing.expectEqualStrings(name, read);
+    }
+    try std.testing.expect(try reader.next(&operands) == null);
+}
+
+test "an unfiltered inline picture is as long as its dictionary says, its EI run into" {
+    // A Type 3 glyph's picture, its last byte right before its `EI`: once looked for as
+    // an `EI` after white space, the glyph's page ended there
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var operands: Operands = .{ .work = arena.allocator() };
+    var reader = Reader.init("BI /W 8 /H 2 /BPC 1 /IM true ID EIEI Q " ++
+        "BI /W 2 /H 1 /CS /RGB /BPC 8 ID abcdefEI Q " ++
+        "BI /W 1 /H 1 /CS /R0 /BPC 8 ID \x00 EI Q");
+    const wants = [_][]const u8{ "EI", "abcdef", "\x00" };
+    for (wants) |want| {
+        const image = (try reader.next(&operands)).?.inline_image.?;
+        try std.testing.expectEqualSlices(u8, want, image.data);
+        try std.testing.expect((try reader.next(&operands)).?.operator == .Q);
     }
     try std.testing.expect(try reader.next(&operands) == null);
 }

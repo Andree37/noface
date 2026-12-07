@@ -3,6 +3,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Font = @import("../gfx/font.zig").Font;
 const Page = @import("../gfx/page.zig").Page;
+const rows = @import("../gfx/rows.zig");
 const book_model = @import("../model/book.zig");
 const Paragraph = @import("../model/book.zig").Paragraph;
 const hyphen = @import("hyphen.zig");
@@ -345,21 +346,34 @@ fn word_face(
 /// A picture's size on the page, in pixels.
 pub const PictureSize = struct { width: i32, height: i32 };
 
-/// A picture's size on the page: as large as fits, but at most twice its own size,
-/// so small ornaments don't turn into blocks.
+/// A picture's size on the page: as large as fits in the whole pixels of `width_max`
+/// by `height_max`, but at most `picture_scale_max` times its own size, so small
+/// ornaments don't turn into blocks: fitted (gfx/rows.zig `fitted`) into the box those
+/// two bounds make.
 pub fn image_size(picture: book_model.Image, width_max: f32, height_max: f32) PictureSize {
     assert(width_max > 0);
     assert(height_max > 0);
     // The book readers keep only pictures with a size
     assert(picture.width > 0);
     assert(picture.height > 0);
-    const width: f32 = @floatFromInt(picture.width);
-    const height: f32 = @floatFromInt(picture.height);
-    const scale = @min(@min(width_max / width, height_max / height), 2.0);
-    return .{
-        .width = @max(1, @as(i32, @intFromFloat(width * scale))),
-        .height = @max(1, @as(i32, @intFromFloat(height * scale))),
+    const own: rows.Size = .{ .width = picture.width, .height = picture.height };
+    const box: rows.Size = .{
+        .width = @intCast(@min(whole_px(width_max), @as(u64, own.width) * picture_scale_max)),
+        .height = @intCast(@min(whole_px(height_max), @as(u64, own.height) * picture_scale_max)),
     };
+    const fit = rows.fitted(own, box);
+    assert(fit.width <= @as(u64, own.width) * picture_scale_max);
+    assert(fit.height <= @as(u64, own.height) * picture_scale_max);
+    return .{ .width = @intCast(fit.width), .height = @intCast(fit.height) };
+}
+
+/// The most times its own size a picture is drawn at.
+const picture_scale_max = 2;
+
+/// The whole pixels in `length`, one at least.
+fn whole_px(length: f32) u32 {
+    assert(length > 0);
+    return @max(1, @as(u32, @intFromFloat(length)));
 }
 
 fn space_lines(tenths: u8, base: *Font) i32 {

@@ -84,6 +84,27 @@ pub const Lexer = struct {
         return lexer.data.len - lexer.at + lexer.following_bytes;
     }
 
+    /// Moves `count` bytes on, into the parts following `data` as far as they reach, as
+    /// `next` moves into them: past bytes read without tokens, an inline picture's.
+    pub fn skip_bytes(lexer: *Lexer, count: u64) void {
+        assert(count <= lexer.bytes_left());
+        var left = count;
+        // Each turn moves through a part, or ends in it
+        for (0..lexer.following.len + 1) |_| {
+            const here = lexer.data.len - lexer.at;
+            if (left <= here) {
+                lexer.at += @intCast(left);
+                return;
+            }
+            left -= here;
+            lexer.data = lexer.following[0];
+            lexer.following = lexer.following[1..];
+            lexer.following_bytes -= lexer.data.len;
+            lexer.at = 0;
+        }
+        unreachable; // No more than the bytes left, as asserted
+    }
+
     /// The next token, or null at the end of the data and of those following it.
     pub fn next(lexer: *Lexer) Error!?Token {
         assert(lexer.at <= lexer.data.len);

@@ -45,6 +45,9 @@ const grays_max: u32 = raster.page_work_bytes / 4;
 
 comptime {
     assert(unpacked_bytes_max + grays_max <= raster.page_work_bytes);
+    // An inline picture's bytes joined from the parts of a page's content they run
+    // across are held to its operator's room: no more than a picture unpacks to
+    assert(pdf_content.operands_bytes_max <= unpacked_bytes_max);
     // A screen's worth of grays at least, so a picture filling it is never sampled down
     assert(grays_max >= raster.device_pixels_most);
     // Making each gray, and reading each unpacked byte, is work a page's budget pays:

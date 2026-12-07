@@ -167,7 +167,7 @@ pub const Inline = struct {
 /// the most, more than any page's (a text-showing array of a hundred thousand strings),
 /// the operator is too large to read and the stream ends there, as a damaged one does.
 const operands_bytes_min = 4 << 10;
-const operands_bytes_max = 16 << 20;
+pub const operands_bytes_max = 16 << 20;
 /// The times the room is doubled from the fewest bytes to the most.
 const operands_growths_max = std.math.log2_int(u32, operands_bytes_max / operands_bytes_min);
 
@@ -258,7 +258,7 @@ pub const Reader = struct {
 
     /// `BI`, its dictionary as keys and values up to `ID`, one white space, then its
     /// bytes up to the `EI` that ends them: the first `EI` standing alone between white
-    /// spaces, as other readers find it.
+    /// spaces, as other readers find it, in the part `ID` is in or a part after it.
     fn inline_image(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
         assert(reader.l.at <= reader.l.data.len);
         var items: std.ArrayList(object.Entry) = .empty;
@@ -273,20 +273,53 @@ pub const Reader = struct {
             };
             try items.append(alloc, .{ .key = key, .value = value });
         } else return null;
+        const dict: object.Dict = .{ .entries = items.items };
         const begin = reader.l.at + 1; // One white space after ID
-        if (begin > reader.l.data.len) return null;
-        const end = inline_end(reader.l.data, begin) orelse return null;
-        assert(end >= begin);
-        assert(std.mem.eql(u8, reader.l.data[end + 1 ..][0..2], "EI"));
-        reader.l.at = end + 3; // Past the white space and the `EI`
-        return .{
-            .operator = .BI,
-            .operands = &.{},
-            .inline_image = .{
-                .dict = .{ .entries = items.items },
-                .data = reader.l.data[begin..end],
-            },
-        };
+        if (begin <= reader.l.data.len) {
+            if (inline_end(reader.l.data, begin, begin)) |end| {
+                assert(end >= begin);
+                assert(std.mem.eql(u8, reader.l.data[end + 1 ..][0..2], "EI"));
+                reader.l.at = end + 3; // Past the white space and the `EI`
+                const data = reader.l.data[begin..end];
+                return .{ .operator = .BI, .operands = &.{}, .inline_image = .{
+                    .dict = dict,
+                    .data = data,
+                } };
+            }
+        }
+        // Its `EI` in a part after: its bytes joined, as the parts are one stream
+        const data = try reader.inline_joined(alloc) orelse return null;
+        return .{ .operator = .BI, .operands = &.{}, .inline_image = .{
+            .dict = dict,
+            .data = data,
+        } };
+    }
+
+    /// An inline picture's bytes, from the white space after its `ID`, when its `EI`
+    /// isn't in the part `ID` is in: joined from the parts after it, part by part, into
+    /// `alloc`, the room its operator is read into, until one holds its `EI`; the reader
+    /// moved past it. So they're held to the most an operator's operands take
+    /// (`operands_bytes_max`), past which the stream ends there, as for any operator
+    /// too large. Null for one whose `EI` no part holds.
+    fn inline_joined(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?[]const u8 {
+        assert(reader.l.at <= reader.l.data.len);
+        var joined: std.ArrayList(u8) = .empty;
+        var space_left: u32 = 1; // The white space after `ID`, not the picture's
+        const following = reader.l.following;
+        // Each turn joins a part: the rest of the one `ID` is in, then those after it
+        for (0..following.len + 1) |turn| {
+            const part = if (turn == 0) reader.l.data[reader.l.at..] else following[turn - 1];
+            const skipped: u32 = @intCast(@min(space_left, part.len));
+            space_left -= skipped;
+            const searched_from: u32 = @intCast(joined.items.len);
+            try joined.appendSlice(alloc, part[skipped..]);
+            const end = inline_end(joined.items, 0, searched_from) orelse continue;
+            // Past the white space after `ID`, the bytes, the white space and the `EI`
+            reader.l.skip_bytes(1 + @as(u64, end) + 3);
+            assert(end <= joined.items.len);
+            return joined.items[0..end];
+        }
+        return null;
     }
 };
 
@@ -300,10 +333,12 @@ fn damaged(err: object.Error) error{OutOfMemory}!?Op {
 }
 
 /// Where an inline picture's bytes starting at `begin` end: at an `EI` with white space
-/// before it and white space or the stream's end after it.
-fn inline_end(data: []const u8, begin: u32) ?u32 {
+/// before it and white space or the data's end after it, a part's end being a token's
+/// (7.8.2), looked for from `from` on, as those before were looked at already.
+fn inline_end(data: []const u8, begin: u32, from: u32) ?u32 {
     assert(begin <= data.len);
-    var at = begin;
+    assert(from >= begin);
+    var at = from;
     for (0..data.len) |_| {
         const found = std.mem.indexOfPos(u8, data, at, "EI") orelse return null;
         const before_ok = found > begin and lexer.is_space(data[found - 1]);
@@ -359,6 +394,39 @@ test "a page's streams are read as one: an operator's operands, an array, across
     try std.testing.expect(try reader.next(&operands) == null);
     var none = Reader.init_streams(&.{});
     try std.testing.expect(try none.next(&operands) == null);
+}
+
+test "an inline picture running into the parts after its ID's is joined, those after read on" {
+    // Once its `EI` was looked for in the part its `ID` was in alone: one in a part
+    // after ended the page there, what came after it lost, where other readers read
+    // the parts as one stream
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var operands: Operands = .{ .work = arena.allocator() };
+    const Case = struct { parts: []const []const u8, data: []const u8 };
+    const cases = [_]Case{
+        // `ID` ending its part, its white space the next one's first byte
+        .{ .parts = &.{ "q BI /W 1 /H 1 ID", "\n\x80 EI 1 0 0 RG" }, .data = "\x80" },
+        // Its bytes across three parts, its `EI` beginning the last
+        .{
+            .parts = &.{ "q BI /W 3 /H 1 ID \x01", "\x02", "\x03\n", "EI 1 0 0 RG" },
+            .data = "\x01\x02\x03",
+        },
+    };
+    for (cases) |case| {
+        var reader = Reader.init_streams(case.parts);
+        try std.testing.expect((try reader.next(&operands)).?.operator == .q);
+        const image = (try reader.next(&operands)).?.inline_image.?;
+        try std.testing.expectEqualSlices(u8, case.data, image.data);
+        try std.testing.expectEqual(1, image.dict.get("H").?.integer);
+        const after = (try reader.next(&operands)).?;
+        try std.testing.expect(after.operator == .RG);
+        try std.testing.expectEqual(3, after.operands.len);
+        try std.testing.expect(try reader.next(&operands) == null);
+    }
+    // No `EI` in any part: the stream ends there, as a damaged one
+    var unended = Reader.init_streams(&.{ "BI /W 1 /H 1 ID \x00", "\x01 Q", "Q" });
+    try std.testing.expect(try unended.next(&operands) == null);
 }
 
 test "an operator is read by its name, another word as unknown, and a number is no reference" {

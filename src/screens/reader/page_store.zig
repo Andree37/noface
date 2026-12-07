@@ -169,6 +169,8 @@ const hash_len = 8;
 
 comptime {
     // Written as they lie in memory: every byte a field's, none the compiler's padding
+    assert(std.meta.hasUniqueRepresentation(FileHeader));
+    assert(std.meta.hasUniqueRepresentation(SetHeader));
     assert(file_header_len == saved_file.head_bytes + 2 * @sizeOf(u32));
     assert(set_header_len == @sizeOf(u64) + 2 * @sizeOf(u32));
     assert(page_len == 2 * @sizeOf(u32));

@@ -250,7 +250,9 @@ const head_bit: u8 = 1 << 0;
 const foot_bit: u8 = 1 << 1;
 
 comptime {
-    // Written as it lies in memory: every byte a field's, none the compiler's padding
+    // Written as it lies in memory: every byte a field's, none the compiler's padding,
+    // between the fields or after them
+    assert(std.meta.hasUniqueRepresentation(Header));
     assert(@offsetOf(Header, "padding") + @sizeOf(@FieldType(Header, "padding")) == header_len);
     // A record's offsets are written out from these
     assert(record_len == 136);

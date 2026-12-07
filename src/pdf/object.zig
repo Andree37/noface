@@ -105,7 +105,7 @@ pub fn parse_from(
     const turns_max = tokens.bytes_left() + 1;
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
-        // A value, or none for a bracket that opens one
+        // A value, or none for a bracket that opens one or an operator passed over
         const read: ?Object = switch (token) {
             .array_open, .dict_open => opened: {
                 if (depth == depth_max) return error.Malformed;
@@ -118,7 +118,15 @@ pub fn parse_from(
                 depth -= 1;
                 break :closed try close(alloc, &stack[depth], token == .dict_close);
             },
-            .integer, .real, .name, .literal, .hex, .keyword => simple: {
+            .integer, .real, .name, .literal, .hex => simple: {
+                break :simple try simple(alloc, tokens, token, context);
+            },
+            .keyword => |word| simple: {
+                // An operator inside a content stream's array or dictionary, which a
+                // damaged stream has (`[(a) 0 Tc (b)] TJ`), is no value of it and is
+                // passed over, the rest read on, as other readers do (7.8.2)
+                const in_content = context == .content and depth > 0;
+                if (in_content and keyword(word) == null) break :simple null;
                 break :simple try simple(alloc, tokens, token, context);
             },
         };

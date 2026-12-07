@@ -153,6 +153,19 @@ pub const Lexer = struct {
         if (lexer.at < lexer.data.len) assert(!is_space(lexer.data[lexer.at]));
     }
 
+    /// Moves past the token `next` just refused, which starts at `at`: a string never
+    /// closed runs to the end of the data it's in, as nothing after its opening can be
+    /// told from its bytes; any other (`)`, `{`, `}`, a lone `>`) is its one byte. So a
+    /// reader that passes over what it can't read, as a content stream's does, goes on.
+    pub fn skip_refused(lexer: *Lexer) void {
+        assert(lexer.at < lexer.data.len); // `next` refuses only a token it's at
+        const start = lexer.at;
+        const byte = lexer.data[lexer.at];
+        const unclosed = byte == '(' or byte == '<';
+        lexer.at = if (unclosed) @intCast(lexer.data.len) else lexer.at + 1;
+        assert(lexer.at > start);
+    }
+
     fn skip_line(lexer: *Lexer) void {
         assert(lexer.at < lexer.data.len);
         while (lexer.at < lexer.data.len and !is_eol(lexer.data[lexer.at])) lexer.at += 1;

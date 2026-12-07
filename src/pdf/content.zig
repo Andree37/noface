@@ -1,8 +1,8 @@
 //! A page's content stream (ISO 32000-1, 7.8.2 and annex A): its operators, each with
 //! the operands before it, read one at a time. An inline picture (`BI ... ID data EI`,
 //! 8.9.7) comes as one operator carrying its dictionary and its bytes. Text extraction
-//! and the renderer both read pages through this; a damaged stream ends where it
-//! breaks, what came before it kept, as other readers show it.
+//! and the renderer both read pages through this; in a damaged stream, what can't be
+//! read is passed over and the rest read on, as other readers show it.
 const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
@@ -97,6 +97,23 @@ pub const Operator = enum {
     pub fn of(word: []const u8) Operator {
         assert(word.len > 0);
         return by_name.get(word) orelse .unknown;
+    }
+
+    /// The operands the operator takes (annex A, table A.1, and each operator's own
+    /// section): null for one taking any number, a colour's components or a later
+    /// PDF's operator.
+    pub fn operand_count(operator: Operator) ?u8 {
+        return switch (operator) {
+            .b, .B, .@"b*", .@"B*", .BI, .BT, .BX, .EI, .EMC, .ET, .EX, .f, .F => 0,
+            .@"f*", .h, .ID, .n, .q, .Q, .s, .S, .@"T*", .W, .@"W*" => 0,
+            .BMC, .CS, .cs, .Do, .G, .g, .gs, .i, .j, .J, .M, .MP, .ri, .sh => 1,
+            .Tc, .Tj, .TJ, .TL, .Tr, .Ts, .Tw, .Tz, .w, .@"'" => 1,
+            .BDC, .d, .d0, .DP, .l, .m, .Td, .TD, .Tf => 2,
+            .RG, .rg, .@"\"" => 3,
+            .K, .k, .re, .v, .y => 4,
+            .c, .cm, .d1, .Tm => 6,
+            .SC, .sc, .SCN, .scn, .unknown => null,
+        };
     }
 
     const names = @typeInfo(Operator).@"enum".field_names;
@@ -231,22 +248,37 @@ pub const Reader = struct {
         unreachable; // The room reaches the most within the turns, which returns
     }
 
-    /// The next operator, its operands in `alloc`, as `next`.
+    /// The next operator, its operands in `alloc`, as `next`: the last of the values
+    /// before it as many as it takes, as values left before those by a damaged stream
+    /// (`width 597.5pt [0] 1 0 0 1 0 9 cm`) are none of its own. A token or value that
+    /// can't be read is passed over with the values before it, the stream read on to
+    /// the next operator, as other readers do (7.8.2).
     fn read(reader: *Reader, alloc: std.mem.Allocator) error{OutOfMemory}!?Op {
         assert(reader.lexer.at <= reader.lexer.data.len);
         var count: u32 = 0;
-        // Each turn takes a token: no more turns than bytes left
+        // Each turn takes a token, or passes over one or a value that can't be read: a
+        // byte at least, so no more turns than bytes left
         const turns_max = reader.lexer.bytes_left() + 1;
         var turn: u64 = 0;
         while (turn < turns_max) : (turn += 1) {
-            const token = (reader.lexer.next() catch return null) orelse return null;
+            const token = reader.lexer.next() catch {
+                reader.lexer.skip_refused();
+                count = 0;
+                continue;
+            } orelse return null;
             if (token == .keyword and !is_value_keyword(token.keyword)) {
                 const operator = Operator.of(token.keyword);
                 if (operator == .BI) return try reader.inline_image(alloc);
-                return .{ .operator = operator, .operands = reader.operands[0..count] };
+                const taken = @min(count, operator.operand_count() orelse count);
+                const operands = reader.operands[count - taken .. count];
+                return .{ .operator = operator, .operands = operands };
             }
             const value = object.parse_from(alloc, &reader.lexer, token, .content) catch |err| {
-                return damaged(err);
+                switch (err) {
+                    error.Malformed => count = 0,
+                    error.OutOfMemory => return error.OutOfMemory,
+                }
+                continue;
             };
             if (count == operands_max) return null; // Too many to belong to one operator
             reader.operands[count] = value;
@@ -483,6 +515,25 @@ test "a stream's operands take the room of its largest operator, not of all of t
     var roomy: Operands = .{ .work = big_arena.allocator() };
     var too_large = Reader.init(huge);
     try std.testing.expect(try too_large.next(&roomy) == null);
+}
+
+test "what a damaged stream can't read is passed over, the operators after it read" {
+    // Once the first of these ended the page, or gave `cm` seven operands, which it
+    // refused, so a pdfTeX page's text was drawn off the page or not at all
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var operands: Operands = .{ .work = arena.allocator() };
+    var reader = Reader.init("width 597.5pt [0] 1 0 0 1 0 9 cm ) 5 } 2 w " ++
+        "[(a) 0 Tc (b)] TJ 1 2 >> 3 4 m");
+    const names = [_][]const u8{ "width", "597.5pt", "cm", "w", "TJ", "m" };
+    const counts = [_]usize{ 0, 0, 6, 1, 1, 2 };
+    for (names, counts) |name, count| {
+        const op = (try reader.next(&operands)).?;
+        try std.testing.expectEqual(count, op.operands.len);
+        const read = if (op.operator == .unknown) name else @tagName(op.operator);
+        try std.testing.expectEqualStrings(name, read);
+    }
+    try std.testing.expect(try reader.next(&operands) == null);
 }
 
 test "a damaged stream ends where it breaks, never a crash" {

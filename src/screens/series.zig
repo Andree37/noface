@@ -548,9 +548,7 @@ fn save_others(out: *file.Writer, target: [*:0]const u8, book: []const u8) !void
     };
     var lines: files.Lines = .{ .reader = reader };
     defer lines.close();
-    // Each line moves on through the file, so there are fewer than it has bytes
-    const lines_max: u32 = @intCast(@min(reader.size + 1, std.math.maxInt(u32)));
-    for (0..lines_max) |_| {
+    for (0..lines.left_max()) |_| {
         const text = (try lines.next()) orelse break;
         if (overrides.is_for(text, book)) continue;
         if (text.len == 0) continue;

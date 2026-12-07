@@ -191,10 +191,7 @@ fn copy_others(lines: *files.Lines, w: *file.Writer, book: []const u8) !u32 {
     assert(book.len > 0);
     assert(lines.at == 0);
     var kept: u32 = 0;
-    // Each line moves on through the file, so there are fewer than it has bytes
-    const lines_max: u64 = lines.reader.size + 1;
-    var line_index: u64 = 0;
-    while (line_index < lines_max) : (line_index += 1) {
+    for (0..lines.left_max()) |_| {
         const line = (try lines.next()) orelse break;
         const named = hidden.named(line) orelse continue; // A line naming none: let go
         if (std.mem.eql(u8, named, book)) continue;

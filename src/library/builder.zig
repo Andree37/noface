@@ -467,8 +467,7 @@ fn read_hidden(b: *Build) !Hidden {
     assert(lines.at == 0);
     const alloc = b.scratch.allocator();
     var names: std.ArrayList([]const u8) = .empty;
-    // Each line moves on through the file, so there are fewer than it has bytes
-    for (0..lines_max(&lines)) |_| {
+    for (0..lines.left_max()) |_| {
         const line = (try lines.next()) orelse break;
         const book = hidden.named(line) orelse continue;
         try names.append(alloc, try alloc.dupe(u8, book));
@@ -526,8 +525,7 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
     };
     var lines: files.Lines = .{ .reader = reader };
     defer lines.close();
-    // Each line moves on through the file, so there are fewer than it has bytes
-    for (0..lines_max(&lines)) |_| {
+    for (0..lines.left_max()) |_| {
         if (b.places.heartbeat) |beat| heartbeat.beat_when_due(beat, &b.beat_us);
         const line = (lines.next() catch {
             b.incomplete = true; // The rest of the list, next time
@@ -562,14 +560,6 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
     }
     if (lines.skipped > 0) log.info("library: {d} catalog lines too long", .{lines.skipped});
     assert(lines.at <= lines.reader.size);
-}
-
-/// More than the lines a file can have: one a byte, and one more for the end.
-fn lines_max(lines: *const files.Lines) u32 {
-    const most: u32 = @intCast(@min(lines.reader.size + 1, std.math.maxInt(u32)));
-    assert(most > 0);
-    assert(lines.at <= lines.reader.size);
-    return most;
 }
 
 /// EPUBs and PDFs copied over the cable: found under the documents folder, and read (or
@@ -1165,8 +1155,7 @@ fn apply_overrides(
     defer lines.close();
     const sorted = by_state_key(ix, items);
     assert(sorted.sorted.len <= ix.header.local);
-    // Each line moves on through the file, so there are fewer than it has bytes
-    for (0..lines_max(&lines)) |_| {
+    for (0..lines.left_max()) |_| {
         const line = (try lines.next()) orelse break;
         var one = std.heap.FixedBufferAllocator.init(buffers.row);
         const list = overrides.parse(one.allocator(), line) catch continue;

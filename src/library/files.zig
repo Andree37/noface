@@ -120,6 +120,16 @@ pub const Lines = struct {
         unreachable; // Each pass moved on by a byte at least, so the end was reached
     }
 
+    /// More than the lines left to read: one a byte, and one more for the end, as each
+    /// `next` moves on through the file, so a loop calling `next` this many times reaches
+    /// the end. Held to a u32, past any file noface reads.
+    pub fn left_max(l: *const Lines) u32 {
+        assert(l.at <= l.reader.size);
+        const most: u32 = @intCast(@min(l.reader.size - l.at + 1, std.math.maxInt(u32)));
+        assert(most > 0);
+        return most;
+    }
+
     pub fn close(l: *Lines) void {
         assert(l.reader.fd >= 0);
         l.reader.close();

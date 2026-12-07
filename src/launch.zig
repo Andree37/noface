@@ -34,7 +34,7 @@ const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
 const file = @import("sys/file.zig");
 const logging = @import("logging.zig");
-const zone = @import("sys/zone.zig");
+const calendar = @import("base/calendar.zig");
 
 const storage = platform.storage;
 const launch = platform.launch;
@@ -232,7 +232,7 @@ fn print_launch_time(unix_seconds: u64) void {
     };
     assert(month_day.month.numeric() >= 1);
     log.info("launch {s} {s} {d:>2} {d:0>2}:{d:0>2}:{d:0>2} UTC {d}", .{
-        weekdays[zone.weekday_of(day.day)],
+        weekdays[calendar.weekday_of(day.day)],
         months[month_day.month.numeric() - 1],
         month_day.day_index + 1,
         time.getHoursIntoDay(),

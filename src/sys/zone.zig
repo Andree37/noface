@@ -6,6 +6,7 @@
 //! as its other files are: nothing of the computer's own.
 const std = @import("std");
 const assert = std.debug.assert;
+const calendar = @import("../base/calendar.zig");
 const file = @import("file.zig");
 const process = @import("process.zig");
 
@@ -309,7 +310,7 @@ fn days_of_weekday(year: i64, month: u32, week: u32, weekday: u32) i64 {
     assert(week <= 5);
     assert(weekday < 7);
     const first = days_from_civil(year, month, 1);
-    const first_weekday = weekday_of(first);
+    const first_weekday = calendar.weekday_of(first);
     var day = first + @mod(@as(i64, weekday) - first_weekday, 7) + (week - 1) * 7;
     const length = days_in_month(year, month);
     if (day >= first + length) day -= 7;
@@ -330,15 +331,6 @@ fn days_in_month(year: i64, month: u32) i64 {
     const lengths = [12]i64{ 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
     const leap_day: i64 = if (month == 2 and is_leap(year)) 1 else 0;
     return lengths[month - 1] + leap_day;
-}
-
-/// The day of the week of day `days` since 1970, from Sunday, 0, to Saturday, 6, as a
-/// zone's rules count them.
-pub fn weekday_of(days: i64) u32 {
-    const thursday = 4; // 1 January 1970 was one
-    const weekday: u32 = @intCast(@mod(days + thursday, 7));
-    assert(weekday < 7);
-    return weekday;
 }
 
 /// Days since 1970 of a date of the proleptic Gregorian calendar, by Howard Hinnant's

@@ -5,6 +5,7 @@
 //! longer than that, how many reading days in a row came just before them.
 const std = @import("std");
 const assert = std.debug.assert;
+const calendar = @import("../base/calendar.zig");
 
 pub const kept = 400;
 
@@ -165,12 +166,14 @@ pub fn year_start(day: i32) i32 {
     return start;
 }
 
-/// Weekday of a day, 0 for Monday.
+/// Weekday of a day, 0 for Monday, as the week of the reading stats starts: the
+/// calendar's, which counts from Sunday, moved on a day.
 pub fn weekday(day: i32) u32 {
-    // 1 January 1970 was a Thursday
-    const result: u32 = @intCast(@mod(day + 3, 7));
-    assert(result < 7);
-    return result;
+    const week = calendar.days_per_week;
+    // Each a day back, Sunday round to the week's end
+    const monday_first = (calendar.weekday_of(day) + week - 1) % week;
+    assert(monday_first < week);
+    return monday_first;
 }
 
 const format_tag = "journal 1";

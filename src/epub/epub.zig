@@ -224,8 +224,34 @@ fn unescape(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
     return out.items;
 }
 
-/// The text inside `tag`, just read from `t`, up to where it closes, decoded and
-/// trimmed: a title, say. None for a tag that closes itself ("<dc:creator/>").
+/// ASCII whitespace, as Infra names it: what EPUB 3.3 Reading Systems (5.3, Metadata)
+/// strips and collapses in metadata, and what markup's text is laid out with.
+const ascii_whitespace = " \t\n\r\x0c";
+
+/// Collapses each run of ASCII whitespace in `text[from..]` to one space, in place: a
+/// run at the very start, or after a space already, is dropped. The length now kept.
+fn collapse_whitespace(text: []u8, from: u32) u32 {
+    assert(from <= text.len);
+    var kept = from;
+    // What's kept never gets ahead of what's read
+    for (text[from..]) |c| {
+        if (std.mem.indexOfScalar(u8, ascii_whitespace, c) != null) {
+            if (kept == 0 or text[kept - 1] == ' ') continue;
+            text[kept] = ' ';
+        } else {
+            text[kept] = c;
+        }
+        kept += 1;
+    }
+    assert(kept <= text.len);
+    return kept;
+}
+
+/// The text inside `tag`, just read from `t`, up to where it closes: a title, an
+/// author or a contents entry's label. Its entities decoded, and its whitespace
+/// stripped and collapsed (EPUB 3.3 Reading Systems 5.3); a picture in it stands as its
+/// alternative text, its `alt`, else its `title` (EPUB 3.3 Reading Systems 7, for a
+/// label). None for a tag that closes itself ("<dc:creator/>").
 fn text_of(alloc: std.mem.Allocator, t: *xml.Tokenizer, tag: *const xml.Tag) ![]const u8 {
     if (tag.self_closing) return "";
     const closing = tag.name;
@@ -234,10 +260,15 @@ fn text_of(alloc: std.mem.Allocator, t: *xml.Tokenizer, tag: *const xml.Tag) ![]
     while (t.next()) |tok| switch (tok) {
         .text => |s| try xml.decode(&out, alloc, s),
         .close => |name| if (std.mem.eql(u8, name, closing)) break,
-        .open => {},
+        .open => |o| if (eql_any(o.name, &picture_names)) {
+            const alternative = xml.attribute(o.attributes, "alt") orelse
+                xml.attribute(o.attributes, "title") orelse "";
+            try xml.decode(&out, alloc, alternative);
+        },
     };
-    const text = std.mem.trim(u8, out.items, " \t\r\n");
-    assert(text.len <= out.items.len);
+    const kept = collapse_whitespace(out.items, 0);
+    const text = std.mem.trimEnd(u8, out.items[0..kept], " ");
+    assert(std.mem.indexOf(u8, text, "  ") == null);
     return text;
 }
 
@@ -549,23 +580,10 @@ const Builder = struct {
         assert(b.in_body);
         assert(b.skipping == null);
         // Decoded onto the paragraph's text, then squeezed where it lies: no copy
-        const start = b.text.items.len;
+        const start = b.text_length();
         try xml.decode(&b.text, b.alloc, raw);
-        // Whitespace in markup is layout, not text: runs of it become one space. What's
-        // kept never gets ahead of what's read, so it's done in place.
-        var kept = start;
-        for (start..b.text.items.len) |read| {
-            const c = b.text.items[read];
-            const space = c == ' ' or c == '\n' or c == '\t' or c == '\r';
-            if (space) {
-                if (kept == 0 or b.text.items[kept - 1] == ' ') continue;
-                b.text.items[kept] = ' ';
-            } else {
-                b.text.items[kept] = c;
-            }
-            kept += 1;
-        }
-        b.text.shrinkRetainingCapacity(kept);
+        // Whitespace in markup is layout, not text: runs of it become one space
+        b.text.shrinkRetainingCapacity(collapse_whitespace(b.text.items, start));
         if (b.text.items.len > 0) assert(b.text.items[0] != ' ');
     }
 
@@ -1448,6 +1466,22 @@ test "an href's entities are decoded, and one from the root ignores the folder" 
     try std.testing.expectEqualStrings("OEBPS/Q&A.xhtml", decoded);
     const from_root = try resolve(alloc, "OEBPS", "/OEBPS/ch1.xhtml");
     try std.testing.expectEqualStrings("OEBPS/ch1.xhtml", from_root);
+}
+
+test "metadata and labels are stripped and collapsed, a picture standing as its alt" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = [_][2][]const u8{
+        .{ "<dc:creator> \t\t Dave \n  Cramer \r\n </dc:creator>", "Dave Cramer" },
+        .{ "<a href=\"x\">\n <img src=\"a.jpg\" alt=\"Q &amp; A\" title=\"T\"/>\n</a>", "Q & A" },
+        .{ "<a href=\"x\">Abbey: <img src=\"a.jpg\" title=\"Image\"/></a>", "Abbey: Image" },
+        .{ "<a href=\"x\"><img src=\"a.jpg\"/></a>", "" },
+    };
+    for (cases) |case| {
+        var t = xml.Tokenizer{ .data = case[0] };
+        const open = t.next().?.open;
+        try std.testing.expectEqualStrings(case[1], try text_of(arena.allocator(), &t, &open));
+    }
 }
 
 test "a package with an empty author or title still lists its chapters" {

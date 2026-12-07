@@ -225,7 +225,9 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// the second change is folded into 14, not a version of its own. 15: a PDF's own
 /// information found where a damaged file keeps it (pdf/: a wrong table's missing
 /// objects found, a file without its header read), so a PDF's title, author and
-/// whether it's read at all can differ; every book read again.
+/// whether it's read at all can differ; and an EPUB's title and author have their
+/// whitespace stripped and collapsed (EPUB 3.3 Reading Systems 5.3), so it's listed by
+/// its tidied name: every book read again, once for both.
 pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 15 };
 
 /// The print of what the test "an index is written as its version's recorded print"

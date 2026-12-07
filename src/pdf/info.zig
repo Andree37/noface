@@ -25,7 +25,7 @@ pub const About = struct {
 pub fn about(alloc: std.mem.Allocator, data: []const u8, bytes_max: u32) error{OutOfMemory}!?About {
     assert(bytes_max > 0);
     if (!document.sniff(data)) return null;
-    assert(data.len > 0); // `%PDF-` at least
+    assert(data.len > 0); // `%PDF-` or `startxref` at least
     var doc = Document.open_objects(alloc, data, "") catch |err| switch (err) {
         error.NeedsPassword => return .{}, // Listed by its file name until it's opened
         error.OutOfMemory => return error.OutOfMemory,

@@ -1,9 +1,9 @@
 //! PDF as one of the book formats noface opens (src/formats.zig): known by `%PDF-` near
-//! its start, read into a book of one paragraph a page, each page's text, so places,
-//! search, words and time left work on it as on any book. Its pages are laid out by the
-//! file itself (`Book.fixed_layout`): the reader draws them with the page renderer
-//! (src/render/), never through its own layout. Conforms to platform/contracts.zig
-//! `Format`.
+//! its start or `startxref` near its end, read into a book of one paragraph a page,
+//! each page's text, so places, search, words and time left work on it as on any book.
+//! Its pages are laid out by the file itself (`Book.fixed_layout`): the reader draws
+//! them with the page renderer (src/render/), never through its own layout. Conforms
+//! to platform/contracts.zig `Format`.
 const std = @import("std");
 const assert = std.debug.assert;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
@@ -29,7 +29,8 @@ pub const ParseError = document.OpenError;
 const walked_min = 256 << 20;
 const walked_per_file_byte = 16;
 
-/// Whether `data` is a PDF: `%PDF-` in its first kilobyte, as readers allow.
+/// Whether `data` is a PDF: `%PDF-` in its first kilobyte, or `startxref` in its last,
+/// as readers allow (document.zig `sniff`).
 pub fn sniff(data: []const u8) bool {
     return document.sniff(data);
 }

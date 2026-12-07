@@ -41,7 +41,8 @@ const ref_chain_max = 8;
 /// The most an object stream may hold once unpacked.
 const object_stream_max = 64 << 20;
 /// How far into a file `%PDF-` may be: its first kilobyte, as readers allow junk
-/// before it (annex H).
+/// before it (annex H); and how far from its end `startxref` may be, as readers look
+/// for it in its last kilobyte.
 const sniff_bytes = 1024;
 /// The fewest bytes an object stream's number and offset pair takes: `0 0 `.
 const object_stream_pair_min = 4;
@@ -988,10 +989,16 @@ fn is_page(dict: Dict) bool {
     return dict.get("Kids") == null;
 }
 
-/// Whether `data` starts as a PDF does, `%PDF-` within its first KB (7.5.2).
+/// Whether `data` is a PDF as readers take one: `%PDF-` within its first KB (7.5.2), or,
+/// its header lost, `startxref` within its last, where a reader starts reading a PDF
+/// (7.5.5), as other readers open one with no header.
 pub fn sniff(data: []const u8) bool {
-    const head = data[0..@min(data.len, sniff_bytes)];
-    return std.mem.indexOf(u8, head, "%PDF-") != null;
+    const kept = @min(data.len, sniff_bytes);
+    const head = data[0..kept];
+    if (std.mem.indexOf(u8, head, "%PDF-") != null) return true;
+    const tail = data[data.len - kept ..];
+    assert(tail.len == head.len);
+    return std.mem.indexOf(u8, tail, "startxref") != null;
 }
 
 const three_pages = [_][]const u8{
@@ -1037,6 +1044,19 @@ test "a page's own resources are put over its ancestors' kind by kind, not whole
     // Page 5 inherits node 4's whole: its `/X` and, through it, node 2's fonts
     try std.testing.expect(doc.pages[1].resources.get("X") != null);
     try std.testing.expect(doc.pages[1].resources.get("Font") != null);
+}
+
+test "a file whose header is lost opens by its table at its end, as other readers open it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &three_pages);
+    // Its `%PDF-1.4` overwritten, its objects where the table says
+    const headless = try std.mem.replaceOwned(u8, alloc, pdf, "%PDF-1.4", "%       ");
+    try std.testing.expect(sniff(headless));
+    try std.testing.expectEqual(3, (try Document.open(alloc, headless, "")).pages.len);
+    try std.testing.expect(!sniff("startx"));
+    try std.testing.expect(!sniff(""));
 }
 
 test "a box past what 32 bits hold is taken as none given, so every box is finite" {

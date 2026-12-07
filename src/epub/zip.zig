@@ -208,6 +208,8 @@ pub fn read(alloc: std.mem.Allocator, e: *const Entry) ![]const u8 {
 fn read_deflated(alloc: std.mem.Allocator, e: *const Entry) ![]u8 {
     assert(e.method == .deflate);
     assert(e.size <= size_max);
+    // A size the data can't make is the archive's damage, not a file too large
+    if (!inflate.could_inflate_to(e.data.len, e.size)) return error.Corrupt;
     const out = try alloc.alloc(u8, e.size);
     errdefer alloc.free(out);
     try inflate.exact(alloc, e.data, out);
@@ -337,6 +339,20 @@ test "an archive written by Go's archive/zip is read whole" {
     const empty = try read(alloc, &empty_entry);
     defer alloc.free(empty);
     try std.testing.expectEqual(@as(usize, 0), empty.len);
+}
+
+test "a deflated file said larger than its data can inflate to is corrupt, no memory taken" {
+    const list = try entries(std.testing.allocator, sample);
+    defer std.testing.allocator.free(list);
+    var text = find(list, "OEBPS/a.txt").?;
+    try std.testing.expect(deflated(&text));
+    // As a fuzzed book of 1.5 KB said of a file of its: 2 GB, which took seconds to
+    // be given and inflated into
+    text.size = 2_227_896_541;
+    try std.testing.expect(!inflate.could_inflate_to(text.data.len, text.size));
+    try std.testing.expectError(error.Corrupt, read(std.testing.failing_allocator, &text));
+    text.size = @intCast(text.data.len * inflate.expansion_max + 1);
+    try std.testing.expectError(error.Corrupt, read(std.testing.failing_allocator, &text));
 }
 
 test "random and broken archives are refused, never crash" {

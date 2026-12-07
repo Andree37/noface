@@ -414,6 +414,8 @@ fn inflated(work: *workspace.Workspace, bytes: []const u8, size: u32) Error![]u8
     assert(bytes.len <= std.math.maxInt(u32));
     assert(work.used == 0);
     const alloc = work.allocator();
+    // A size the data can't make is the book's damage, not a picture too large
+    if (!inflate.could_inflate_to(bytes.len, size)) return error.Undecodable;
     const out = alloc.alloc(u8, size) catch return memory_error(work);
     errdefer alloc.free(out);
     inflate.exact(alloc, bytes, out) catch |err| switch (err) {
@@ -1115,9 +1117,22 @@ test "a picture past the workspace's limit is undecodable, one short of memory n
     const later = decoded_into(alloc, .{ .bytes = data }, target, none);
     try std.testing.expectError(error.OutOfMemory, later);
     // A deflated picture inflating to more than any workspace holds never will
-    const stored = [_]u8{ 1, 0, 0, 0xff, 0xff };
-    const huge = Encoded{ .bytes = &stored, .inflate_to = workspace.bytes_max + 1 };
+    const deflated_size = workspace.bytes_max / inflate.expansion_max + 1;
+    const deflated: [deflated_size]u8 = @splat(0);
+    const size_huge = workspace.bytes_max + 1;
+    try std.testing.expect(inflate.could_inflate_to(deflated.len, size_huge));
+    const huge = Encoded{ .bytes = &deflated, .inflate_to = size_huge };
     try std.testing.expectError(error.Undecodable, decoded_into(alloc, huge, target, alloc));
+}
+
+test "a deflated picture said larger than its data can inflate to is undecodable at once" {
+    const alloc = std.testing.allocator;
+    const target = Target{ .own = decoded.pixels_max };
+    const stored = [_]u8{ 1, 0, 0, 0xff, 0xff };
+    const past = Encoded{ .bytes = &stored, .inflate_to = stored.len * inflate.expansion_max + 1 };
+    // Turned down before any memory is asked for: none to be had isn't what's said
+    const none = std.testing.failing_allocator;
+    try std.testing.expectError(error.Undecodable, decoded_into(alloc, past, target, none));
 }
 
 /// A picture decoded as `decoded_into` decodes it, at its own size, starting at `scale`

@@ -7,6 +7,28 @@ const flate = std.compress.flate;
 
 pub const Error = error{ Corrupt, OutOfMemory };
 
+/// The longest copy deflate codes, and the fewest bits it can be coded in (RFC 1951,
+/// 3.2.5 and 3.2.7): length 258 by a length code of one bit with no extra bits, and a
+/// distance code of one bit, as a lone distance code is still given one bit, never none.
+const copy_length_max = 258;
+const copy_bits_min = 1 + 1;
+/// The most bytes a byte of raw deflate inflates to: every bit of it in copies of 258
+/// coded in two bits. Block headers, the literal a copy first needs and the end of a
+/// block only take bits from that, so no stream reaches it.
+pub const expansion_max = copy_length_max * 8 / copy_bits_min;
+
+comptime {
+    assert(expansion_max == 1032);
+}
+
+/// Whether `compressed_size` bytes of raw deflate can inflate to `size` bytes. A size
+/// past that is a container's damage: turned down before memory is taken for it, as a
+/// book of 1.5 KB can say a file of its is 2 GB.
+pub fn could_inflate_to(compressed_size: u64, size: u64) bool {
+    assert(compressed_size <= std.math.maxInt(u32));
+    return size <= compressed_size * expansion_max;
+}
+
 /// Inflates `compressed`, raw deflate, into `out`, which it must fill exactly. The
 /// inflater gets a window of its own from `work`, handed back before this returns:
 /// without one it writes straight into `out`, and then can't read the block headers
@@ -15,6 +37,7 @@ pub const Error = error{ Corrupt, OutOfMemory };
 pub fn exact(work: std.mem.Allocator, compressed: []const u8, out: []u8) Error!void {
     assert(compressed.len <= std.math.maxInt(u32));
     assert(out.len <= std.math.maxInt(u32));
+    if (!could_inflate_to(compressed.len, out.len)) return error.Corrupt;
     const window = try work.alloc(u8, flate.max_window_len);
     defer work.free(window);
     var input: std.Io.Reader = .fixed(compressed);
@@ -57,6 +80,25 @@ test "deflate data inflates only to exactly its size" {
     // The window comes from the caller: none to be had is said so, not taken as damage
     var failing: std.testing.FailingAllocator = .init(alloc, .{ .fail_index = 0 });
     try std.testing.expectError(error.OutOfMemory, exact(failing.allocator(), &stored, out[0..6]));
+}
+
+test "a size past what deflate can make of the data is corrupt, its memory never taken" {
+    const alloc = std.testing.allocator;
+    // Zeros, deflate's best case: the compressor's stream stays within the bound
+    const zeros: [64 * 1024]u8 = @splat(0);
+    const compressed = try test_deflated(alloc, &zeros, false);
+    defer alloc.free(compressed);
+    try std.testing.expect(could_inflate_to(compressed.len, zeros.len));
+    try std.testing.expect(compressed.len * 100 < zeros.len); // Far past most files
+    // A byte of deflate makes 1032 bytes at the most, none at all makes nothing
+    try std.testing.expect(could_inflate_to(1, expansion_max));
+    try std.testing.expect(!could_inflate_to(1, expansion_max + 1));
+    try std.testing.expect(could_inflate_to(0, 0));
+    try std.testing.expect(!could_inflate_to(0, 1));
+    // Refused before the window is asked for
+    var failing: std.testing.FailingAllocator = .init(alloc, .{ .fail_index = 0 });
+    var out: [expansion_max * 2 + 1]u8 = undefined;
+    try std.testing.expectError(error.Corrupt, exact(failing.allocator(), compressed[0..2], &out));
 }
 
 test "a stream ending in an empty block after its last byte inflates whole" {

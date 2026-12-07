@@ -29,8 +29,6 @@ const version_needed = 20;
 const tail_bytes = 600;
 /// The most files of an archive written again: more than any starting file holds.
 const entries_max = 64;
-/// The largest file read out of a damaged archive: a damaged size can claim gigabytes.
-const read_size_max = 8 << 20;
 
 pub const Format = struct {
     memory: common.Memory,
@@ -96,8 +94,8 @@ pub fn read_all(gpa: Allocator, data: []const u8) !common.Outcome {
     const list = core.zip.entries(alloc, data) catch return .refused;
     // Each file is a header in the directory, of 46 bytes at least
     assert(list.len * @sizeOf(CentralHeader) <= data.len);
+    // Every file, whatever size it says: one its data can't make is turned down unread
     for (list) |*entry| {
-        if (entry.size > read_size_max) continue;
         const read = core.zip.read(alloc, entry) catch null;
         if (read) |contents| assert(contents.len == entry.size);
         if (!core.zip.deflated(entry)) continue;

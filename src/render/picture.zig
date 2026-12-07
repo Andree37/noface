@@ -79,8 +79,9 @@ const Gray = struct { pixels: []const u8, width: u32, height: u32 };
 const picture_work_least = 1 << 11;
 
 /// A page's pictures' grays, made once a page however often the page draws each: by
-/// where its data is, and the most grays it was made for (a JPEG drawn at another size is
-/// made again at that one).
+/// where its data is, and, for a codec that decodes to the size it's drawn at, the most
+/// grays it was made for (a JPEG drawn at another size is made again at that one; any
+/// other picture's grays are the same at every size, made once).
 pub const Made = std.AutoHashMapUnmanaged(MadeKey, Making);
 
 /// What making a picture's grays came to: made; passed over each time it's drawn; or
@@ -90,6 +91,7 @@ const Making = union(enum) { made: Gray, passed_over, short_of_memory };
 const MadeKey = struct {
     /// The data's address: one stream's or inline picture's, for the page.
     data: usize, // usize: an address
+    /// The most grays it's made for when its codec decodes to that (`made_for`), else 0.
     wanted: u64,
 };
 /// A JPEG is decoded to at most this many times the pixels it's drawn on: twice its
@@ -181,19 +183,32 @@ fn made_gray(
     wanted: u64,
 ) Error!?Gray {
     assert(wanted > 0);
-    const key: MadeKey = .{ .data = @intFromPtr(stream.data.ptr), .wanted = wanted };
+    const codec = try doc.codec_of(stream.dict);
+    const data = @intFromPtr(stream.data.ptr);
+    const key: MadeKey = .{ .data = data, .wanted = made_for(codec, wanted) };
     const found = try made.getOrPut(painter.work, key);
     if (!found.found_existing) {
         // Short of memory until it's made: none half made, and memory running out as
         // it's made is what each drawing of it after meets too
         found.value_ptr.* = .short_of_memory;
-        found.value_ptr.* = try making_of(painter, doc, info, stream, key.wanted);
+        found.value_ptr.* = try making_of(painter, doc, info, stream, wanted);
     }
     assert(made.count() > 0);
     return switch (found.value_ptr.*) {
         .made => |gray| gray,
         .passed_over => null,
         .short_of_memory => error.OutOfMemory,
+    };
+}
+
+/// What a picture's grays depend on of the `wanted` it's drawn for, as `gray_of` makes
+/// them: a JPEG's are decoded to it, every other picture's samples unpacked whole.
+fn made_for(codec: ?pdf_filters.Codec, wanted: u64) u64 {
+    assert(wanted > 0);
+    const scaled = codec orelse return 0;
+    return switch (scaled) {
+        .dct => wanted,
+        .jpx, .ccitt, .jbig2 => 0, // Not drawn yet: passed over at every size
     };
 }
 

@@ -506,6 +506,22 @@ pub const Document = struct {
         return doc.unfiltered_by(alloc, chain, bytes, size_max);
     }
 
+    /// The picture codec a stream's filters leave its data in (`Decoded.undecoded`), as
+    /// its dictionary `dict` names them: null for none, and for filters that can't be
+    /// read, which its decoding refuses. So a picture's grays are known to depend on the
+    /// size it's drawn at, a codec's that decodes smaller, before it's decoded.
+    pub fn codec_of(doc: *Document, dict: Dict) error{OutOfMemory}!?filters.Codec {
+        const chain = doc.filter_chain(dict, .stream) catch |err| {
+            try pass_over(err);
+            return null;
+        };
+        assert(chain.count <= chain_max);
+        for (chain.filters[0..chain.count]) |filter| {
+            if (filter.codec()) |codec| return codec; // As `unfiltered_by` stops at it
+        }
+        return null;
+    }
+
     /// An inline picture's bytes, in a content stream, with the filters its dictionary
     /// `dict` names undone into `alloc`, as `decoded` does after decrypting: by their
     /// full names or the abbreviations an inline picture's own keys may take (8.9.7).

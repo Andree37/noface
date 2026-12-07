@@ -24,32 +24,16 @@ const tail_bytes = 600;
 /// The most files of an archive written again: more than any starting file holds.
 const entries_max = 64;
 
-pub const Format = struct {
-    memory: common.Memory,
-    tally: common.Tally = .{},
-
-    pub fn init(f: *Format) !void {
-        f.* = .{ .memory = undefined };
-        try f.memory.init();
-        assert(f.memory.decoders.live == 0);
-        assert(f.tally.counts.get(.read) == 0);
-    }
-
-    pub fn deinit(f: *Format) void {
-        f.memory.deinit();
-    }
+pub const Format = common.FileFormat(struct {
+    pub const name = "zip";
+    pub const corpus = &core.fuzz_corpus.archives;
 
     /// A starting archive damaged, one of its fields changed, or written again.
-    pub fn make(
-        f: *Format,
+    pub fn made(
         alloc: Allocator,
         random: *std.Random,
-        corpus: []const []const u8,
+        source: []const u8,
     ) error{OutOfMemory}![]const u8 {
-        assert(f.memory.decoders.live == 0);
-        const files = common.starting_files(corpus, &core.fuzz_corpus.archives);
-        const source = files[random.uintLessThan(u32, @intCast(files.len))];
-        assert(source.len <= std.math.maxInt(u32));
         switch (random.uintLessThan(u8, 4)) {
             0 => return written_again(alloc, random, source),
             1 => return edited(alloc, random, source),
@@ -57,16 +41,8 @@ pub const Format = struct {
         }
     }
 
-    pub fn check(f: *Format, input: []const u8) void {
-        assert(input.len <= std.math.maxInt(u32));
-        f.memory.begin();
-        defer f.memory.end();
-        const outcome = read_all(f.memory.gpa(), input) catch |err| {
-            std.debug.panic("fuzz zip: {t}", .{err});
-        };
-        f.tally.note(outcome);
-    }
-};
+    pub const checked = read_all;
+});
 
 pub fn fuzz(run: *const common.Run) common.Error!void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);

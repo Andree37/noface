@@ -31,52 +31,31 @@ const restart_first = 0xd0;
 const restart_last = 0xd7;
 const temporary = 0x01;
 
-pub const Format = struct {
-    memory: common.Memory,
-    tally: common.Tally = .{},
-
-    pub fn init(f: *Format) !void {
-        f.* = .{ .memory = undefined };
-        try f.memory.init();
-        assert(f.memory.decoders.live == 0);
-        assert(f.tally.counts.get(.read) == 0);
-    }
-
-    pub fn deinit(f: *Format) void {
-        f.memory.deinit();
-    }
+pub const Format = common.FileFormat(struct {
+    pub const name = "jpeg";
+    pub const corpus = &core.fuzz_corpus.jpegs;
 
     /// A starting file damaged: byte by byte, or by its segments.
-    pub fn make(
-        f: *Format,
+    // Assertions: its source's bounds are FileFormat.make's, past this one
+    pub fn made(
         alloc: Allocator,
         random: *std.Random,
-        corpus: []const []const u8,
+        source: []const u8,
     ) error{OutOfMemory}![]const u8 {
-        assert(f.memory.decoders.live == 0);
-        const files = common.starting_files(corpus, &core.fuzz_corpus.jpegs);
-        const source = files[random.uintLessThan(u32, @intCast(files.len))];
-        assert(source.len <= std.math.maxInt(u32));
         if (random.uintLessThan(u8, 3) == 0) return restructured(alloc, random, source);
         return mutate.damaged(alloc, random, source, head_bytes);
     }
 
     /// `input` decoded straight, then through the picture layer, at a scale and sizes
     /// chosen from its bytes.
-    pub fn check(f: *Format, input: []const u8) void {
-        assert(input.len <= std.math.maxInt(u32));
-        f.memory.begin();
-        defer f.memory.end();
+    pub fn checked(gpa: Allocator, input: []const u8) !common.Outcome {
         var prng = common.input_random(input);
         const random = prng.random();
-        const gpa = f.memory.gpa();
-        f.tally.note(decoded(gpa, random, input));
-        _ = pictures.through_image(gpa, random, input) catch |err| {
-            std.debug.panic("fuzz jpeg: {t}", .{err});
-        };
-        assert(f.memory.decoders.live == 0); // The picture layer's memory given back
+        const outcome = decoded(gpa, random, input);
+        _ = try pictures.through_image(gpa, random, input);
+        return outcome;
     }
-};
+});
 
 pub fn fuzz(run: *const common.Run) common.Error!void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);

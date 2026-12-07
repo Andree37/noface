@@ -26,32 +26,16 @@ const idat_chunks_max = 8;
 /// which the decoder's own reading of it takes (`core.png.read_zlib_header`).
 const zlib_plain_header = [_]u8{ 0x78, 0x01 };
 
-pub const Format = struct {
-    memory: common.Memory,
-    tally: common.Tally = .{},
-
-    pub fn init(f: *Format) !void {
-        f.* = .{ .memory = undefined };
-        try f.memory.init();
-        assert(f.memory.decoders.live == 0);
-        assert(f.tally.counts.get(.read) == 0);
-    }
-
-    pub fn deinit(f: *Format) void {
-        f.memory.deinit();
-    }
+pub const Format = common.FileFormat(struct {
+    pub const name = "png";
+    pub const corpus = &core.fuzz_corpus.pngs;
 
     /// A starting file damaged, reordered, or its data deflated again.
-    pub fn make(
-        f: *Format,
+    pub fn made(
         alloc: Allocator,
         random: *std.Random,
-        corpus: []const []const u8,
+        source: []const u8,
     ) error{OutOfMemory}![]const u8 {
-        assert(f.memory.decoders.live == 0);
-        const files = common.starting_files(corpus, &core.fuzz_corpus.pngs);
-        const source = files[random.uintLessThan(u32, @intCast(files.len))];
-        assert(source.len <= std.math.maxInt(u32));
         switch (random.uintLessThan(u8, 4)) {
             0 => return redeflated(alloc, random.*, source),
             1 => return reordered(alloc, random.*, source),
@@ -67,22 +51,14 @@ pub const Format = struct {
 
     /// `input` decoded straight and against its data written plainly, then through the
     /// picture layer, at sizes chosen from its bytes.
-    pub fn check(f: *Format, input: []const u8) void {
-        assert(input.len <= std.math.maxInt(u32));
-        f.memory.begin();
-        defer f.memory.end();
+    pub fn checked(gpa: Allocator, input: []const u8) !common.Outcome {
         var prng = common.input_random(input);
         const random = prng.random();
-        const gpa = f.memory.gpa();
-        const outcome = decoded(gpa, random, input) catch |err| {
-            std.debug.panic("fuzz png: {t}", .{err});
-        };
-        f.tally.note(outcome);
-        _ = pictures.through_image(gpa, random, input) catch |err| {
-            std.debug.panic("fuzz png: {t}", .{err});
-        };
+        const outcome = try decoded(gpa, random, input);
+        _ = try pictures.through_image(gpa, random, input);
+        return outcome;
     }
-};
+});
 
 pub fn fuzz(run: *const common.Run) common.Error!void {
     _ = try common.fuzz_format(Format, run, &.{});

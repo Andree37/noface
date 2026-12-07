@@ -209,6 +209,38 @@ fn resolve(buffer: []u8, file: []const u8, target: []const u8) ?[]const u8 {
     return buffer[0..relative.len];
 }
 
+/// The files `source`, the file `file` under src/, imports by path, in its order, each
+/// resolved against src/ (`resolve`): an import by name (the standard library, a
+/// module) is passed over, as is a path that leaves src/. The path given is good until
+/// the next.
+const Imports = struct {
+    file: []const u8,
+    source: []const u8,
+    at: u32 = 0,
+    buffer: [resolved_size_max]u8 = undefined,
+
+    fn init(file: []const u8, source: []const u8) Imports {
+        assert(std.mem.endsWith(u8, file, ".zig"));
+        assert(source.len <= std.math.maxInt(u32));
+        return .{ .file = file, .source = source };
+    }
+
+    fn next(imports: *Imports) ?[]const u8 {
+        const source = imports.source;
+        // Each turn moves past an import's start, so the walk ends
+        while (std.mem.indexOfPos(u8, source, imports.at, import_prefix)) |start| {
+            const name_start = start + import_prefix.len;
+            const end = std.mem.indexOfScalarPos(u8, source, name_start, '"') orelse return null;
+            assert(end > imports.at);
+            imports.at = @intCast(end);
+            const target = source[name_start..end];
+            if (!std.mem.endsWith(u8, target, ".zig")) continue; // By name
+            return resolve(&imports.buffer, imports.file, target) orelse continue;
+        }
+        return null;
+    }
+};
+
 /// Problems in one file, as "file: imports target" lines. Returns how many.
 pub fn check(
     file: []const u8,
@@ -257,15 +289,8 @@ fn check_reach(
         try out.print(allocator, "{s}: src/{s}/ has no boundary rule\n", .{ file, from });
         return found + 1;
     };
-    var at: u32 = 0;
-    while (std.mem.indexOfPos(u8, source, at, import_prefix)) |start| {
-        const name_start = start + import_prefix.len;
-        const end = std.mem.indexOfScalarPos(u8, source, name_start, '"') orelse break;
-        at = @intCast(end);
-        const target = source[name_start..end];
-        if (!std.mem.endsWith(u8, target, ".zig")) continue; // The standard library and modules
-        var buffer: [resolved_size_max]u8 = undefined;
-        const resolved = resolve(&buffer, file, target) orelse continue;
+    var imports: Imports = .init(file, source);
+    while (imports.next()) |resolved| {
         const to = folder_of(resolved);
         // A family's own folder is reached file by file (`check_family`)
         if (family_reach.is_family_folder(to) and !std.mem.eql(u8, to, from)) continue;
@@ -317,15 +342,8 @@ fn check_lent(
         if (reached.items.len > lent_reach_max) return error.LentReachesTooMuch;
         const file = reached.items[next];
         const source = try dir.readFileAlloc(io, file, allocator, .limited(4 << 20));
-        var at: u32 = 0;
-        while (std.mem.indexOfPos(u8, source, at, import_prefix)) |start| {
-            const name_start = start + import_prefix.len;
-            const end = std.mem.indexOfScalarPos(u8, source, name_start, '"') orelse break;
-            at = @intCast(end);
-            const target = source[name_start..end];
-            if (!std.mem.endsWith(u8, target, ".zig")) continue; // The standard library
-            var buffer: [resolved_size_max]u8 = undefined;
-            const resolved = resolve(&buffer, file, target) orelse continue;
+        var imports: Imports = .init(file, source);
+        while (imports.next()) |resolved| {
             if (is_one_of(reached.items, resolved)) continue;
             const to = folder_of(resolved);
             if (!std.mem.eql(u8, to, home) and !is_one_of(&shared, to)) {
@@ -460,15 +478,8 @@ fn check_family(
         try out.print(allocator, format, .{file});
     }
     const from = folder_of(file);
-    var at: u32 = 0;
-    while (std.mem.indexOfPos(u8, source, at, import_prefix)) |start| {
-        const name_start = start + import_prefix.len;
-        const end = std.mem.indexOfScalarPos(u8, source, name_start, '"') orelse break;
-        at = @intCast(end);
-        const target = source[name_start..end];
-        if (!std.mem.endsWith(u8, target, ".zig")) continue;
-        var buffer: [resolved_size_max]u8 = undefined;
-        const resolved = resolve(&buffer, file, target) orelse continue;
+    var imports: Imports = .init(file, source);
+    while (imports.next()) |resolved| {
         const to = folder_of(resolved);
         if (family_reach.is_family_folder(to) and !std.mem.eql(u8, to, from)) {
             reached.* = true;

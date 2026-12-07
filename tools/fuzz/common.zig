@@ -235,6 +235,60 @@ pub const Tally = struct {
     }
 };
 
+/// A format whose inputs are its starting files changed by `Kind.made`, each checked by
+/// `Kind.checked` in the fuzzer's `Memory`, which it must leave as it found it, its
+/// outcome tallied. `Kind` declares its `name`, its own starting files (`corpus`), and:
+///   made(alloc, random, source) error{OutOfMemory}![]const u8: an input from a file;
+///   checked(gpa, input) !Outcome: the input through noface's entry points, an error
+///     only for the check's own memory running out, never the input's.
+/// The pictures' and archives' fuzzers are one.
+pub fn FileFormat(comptime Kind: type) type {
+    comptime assert(Kind.name.len > 0);
+    comptime assert(Kind.corpus.len > 0);
+    return struct {
+        memory: Memory,
+        tally: Tally = .{},
+
+        const Self = @This();
+
+        pub fn init(f: *Self) !void {
+            f.* = .{ .memory = undefined };
+            try f.memory.init();
+            assert(f.memory.decoders.live == 0);
+            assert(f.tally.counts.get(.read) == 0);
+        }
+
+        pub fn deinit(f: *Self) void {
+            f.memory.deinit();
+        }
+
+        /// One of the starting files, the corpus's when there are any, changed.
+        pub fn make(
+            f: *Self,
+            alloc: std.mem.Allocator,
+            random: *std.Random,
+            corpus: []const []const u8,
+        ) error{OutOfMemory}![]const u8 {
+            assert(f.memory.decoders.live == 0);
+            const files = starting_files(corpus, Kind.corpus);
+            const source = files[random.uintLessThan(u32, @intCast(files.len))];
+            assert(source.len <= std.math.maxInt(u32));
+            return Kind.made(alloc, random, source);
+        }
+
+        pub fn check(f: *Self, input: []const u8) void {
+            assert(input.len <= std.math.maxInt(u32));
+            f.memory.begin();
+            defer f.memory.end();
+            const outcome = Kind.checked(f.memory.gpa(), input) catch |err| {
+                std.debug.panic("fuzz {s}: {t}", .{ Kind.name, err });
+            };
+            f.tally.note(outcome);
+            assert(f.memory.decoders.live == 0); // The picture layer's memory given back
+        }
+    };
+}
+
 /// A format's run as `fuzz` asks it, for a format whose `Format` is set up by `init`,
 /// counts its outcomes in `tally` and lets go of its memory by `deinit`: its regressions
 /// `kept`, then its inputs.

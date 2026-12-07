@@ -31,6 +31,7 @@ const NotePath = @import("sys/wifi_note.zig").NotePath;
 const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
 const file = @import("sys/file.zig");
+const zone = @import("sys/zone.zig");
 
 const storage = platform.storage;
 const launch = platform.launch;
@@ -218,13 +219,13 @@ fn print_launch_time(unix_seconds: u64) void {
     const year_day = day.calculateYearDay();
     const month_day = year_day.calculateMonthDay();
     const time = epoch.getDaySeconds();
-    const weekdays = [_][]const u8{ "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" };
+    const weekdays = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
     const months = [_][]const u8{
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     };
     assert(month_day.month.numeric() >= 1);
     std.debug.print("launch {s} {s} {d:>2} {d:0>2}:{d:0>2}:{d:0>2} UTC {d}\n", .{
-        weekdays[@intCast(day.day % 7)], // 1 Jan 1970 was a Thursday
+        weekdays[zone.weekday_of(day.day)],
         months[month_day.month.numeric() - 1],
         month_day.day_index + 1,
         time.getHoursIntoDay(),

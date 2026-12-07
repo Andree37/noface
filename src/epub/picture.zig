@@ -33,9 +33,9 @@ comptime {
 /// can draw.
 pub fn image(scratch: std.mem.Allocator, entry: *const zip.Entry) error{OutOfMemory}!?book.Image {
     if (zip.stored_bytes(entry)) |data| {
-        const found = picture_header.size(data) orelse return null;
-        assert(data.ptr == entry.data.ptr); // The archive's own bytes, never a copy
-        return .{ .data = data, .width = found.width, .height = found.height };
+        const found = of_bytes(data) orelse return null;
+        assert(found.data.ptr == entry.data.ptr); // The archive's own bytes, never a copy
+        return found;
     }
     if (!zip.deflated(entry)) return null;
     if (entry.size == 0) return null;
@@ -48,6 +48,15 @@ pub fn image(scratch: std.mem.Allocator, entry: *const zip.Entry) error{OutOfMem
         .height = found.height,
         .inflate_to = entry.size,
     };
+}
+
+/// A picture whole in `data`, kept as it is: a stored file's bytes, or a data URL's
+/// decoded. Null for bytes that aren't a picture noface can draw.
+pub fn of_bytes(data: []const u8) ?book.Image {
+    const found = picture_header.size(data) orelse return null;
+    assert(found.width > 0);
+    assert(found.height > 0);
+    return .{ .data = data, .width = found.width, .height = found.height };
 }
 
 /// The size of the picture `deflated` inflates to, from at most `head_size` bytes of

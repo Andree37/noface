@@ -10,6 +10,7 @@ const catalog = @import("../model/catalog.zig");
 const zip = @import("zip.zig");
 const xml = @import("xml.zig");
 const picture = @import("picture.zig");
+const zip_write = @import("zip_write.zig");
 const memory = @import("../base/memory.zig");
 
 /// What the library shows, read without opening the whole book.
@@ -36,11 +37,18 @@ const Package = struct {
     series_name: []const u8 = "",
     series_index: f32 = 0,
 
+    /// Each item's index by its path in the archive, for what the book's markup names:
+    /// made by `list_paths` for a book being read, empty for its information alone.
+    by_path: std.StringHashMapUnmanaged(u32) = .empty,
+
     const Item = struct {
         id: []const u8,
         href: []const u8,
         media: []const u8,
         properties: []const u8,
+        /// The id of the item to use in its place where it can't be (EPUB 3.3, 3.5.1
+        /// Manifest fallbacks); empty for none.
+        fallback: []const u8,
     };
 
     fn item(p: *const Package, id: []const u8) ?Item {
@@ -48,6 +56,64 @@ const Package = struct {
             if (std.mem.eql(u8, i.id, id)) return i;
         }
         return null;
+    }
+
+    /// The item at `path` in the archive, the first listed there; null for a file the
+    /// manifest doesn't list.
+    fn item_at(p: *const Package, path: []const u8) ?Item {
+        const index = p.by_path.get(path) orelse return null;
+        assert(index < p.items.len);
+        return p.items[index];
+    }
+
+    /// Fills `by_path`, each item's href resolved against the package's folder.
+    fn list_paths(p: *Package, alloc: std.mem.Allocator) !void {
+        assert(p.by_path.count() == 0);
+        for (p.items, 0..) |i, index| {
+            const slot = try p.by_path.getOrPut(alloc, try resolve(alloc, p.dir, i.href));
+            if (!slot.found_existing) slot.value_ptr.* = @intCast(index);
+        }
+        assert(p.by_path.count() <= p.items.len);
+    }
+
+    /// `first`'s manifest fallback chain: the item, then each its `fallback` names.
+    fn chain(p: *const Package, first: Item) Chain {
+        return .{ .package = p, .first = first, .at = first };
+    }
+};
+
+/// A manifest fallback chain walked (EPUB 3.3, 3.5.1 Manifest fallbacks), ended at an
+/// id the manifest doesn't list, or at the first item met again: "A reading system MUST
+/// terminate the fallback chain at the first reference to a manifest item it has
+/// already encountered" (EPUB 3.3 Reading Systems, 5.4 Manifest).
+const Chain = struct {
+    package: *const Package,
+    first: Package.Item,
+    at: ?Package.Item,
+    /// Items given so far: each a different id, so never more than the manifest has.
+    taken: u32 = 0,
+
+    fn next(c: *Chain) ?Package.Item {
+        const current = c.at orelse return null;
+        c.taken += 1;
+        assert(c.taken <= c.package.items.len);
+        c.at = c.after(current);
+        return current;
+    }
+
+    /// The item `current`, the last given, falls back to; null at the chain's end.
+    fn after(c: *const Chain, current: Package.Item) ?Package.Item {
+        assert(c.taken > 0);
+        assert(c.taken <= c.package.items.len);
+        if (current.fallback.len == 0) return null;
+        const following = c.package.item(current.fallback) orelse return null;
+        // The chain again from its start, over the items given: none of them twice
+        var walked = c.first;
+        for (0..c.taken) |_| {
+            if (std.mem.eql(u8, walked.id, following.id)) return null;
+            walked = c.package.item(walked.fallback) orelse break;
+        }
+        return following;
     }
 };
 
@@ -310,6 +376,7 @@ fn read_package(alloc: std.mem.Allocator, files: []const zip.Entry) !Package {
             .href = xml.attribute(o.attributes, "href") orelse "",
             .media = xml.attribute(o.attributes, "media-type") orelse "",
             .properties = xml.attribute(o.attributes, "properties") orelse "",
+            .fallback = xml.attribute(o.attributes, "fallback") orelse "",
         });
         if (std.mem.eql(u8, o.name, "itemref")) {
             if (xml.attribute(o.attributes, "idref")) |id| try spine.append(alloc, id);
@@ -514,6 +581,8 @@ const Builder = struct {
     /// worked out there and given back as soon as it's a key or found, so none pile up.
     scratch: *memory.Budget,
     files: []const zip.Entry,
+    /// The book's manifest, its paths listed: only what it lists is drawn.
+    package: *const Package,
     made: Shelves = .{},
     /// The chapter being read is one 0.2.0 couldn't find, so its paragraphs weren't in
     /// its numbering (`Paragraph.skipped_by_0_2`).
@@ -655,27 +724,64 @@ const Builder = struct {
         assert(b.waiting_anchors.items.len == 0);
     }
 
+    /// The picture the markup names by `src`, from `dir`, where the manifest lists it.
     fn add_picture(b: *Builder, dir: []const u8, src: []const u8) !void {
         assert(b.in_body);
+        assert(b.skipping == null); // A picture in <head> or <script> isn't the book's
         const at = b.scratch.mark();
         defer b.scratch.rewind(at);
         const path = try resolve(b.scratch.allocator(), dir, src);
-        const entry = zip.find(b.files, path) orelse return;
-        // The book's own bytes, read only as far as their size: only JPEG and PNG
-        // can be drawn
-        const image = try picture.image(b.scratch.allocator(), &entry) orelse return;
-        assert(image.data.ptr == entry.data.ptr); // Never a copy
-        try b.flush();
+        const image = try b.listed_picture(path) orelse return;
         // Missed by 0.2.0 with its chapter, or by itself
         const seen_by_0_2 = try found_by_0_2(b.scratch.allocator(), b.files, dir, src);
+        try b.add_image(image, b.skipped_by_0_2 or !seen_by_0_2);
+    }
+
+    /// The picture at `path`: the manifest's item there, or the first of its fallbacks
+    /// noface draws (EPUB 3.3 Reading Systems, 5.4 Manifest). Null for a file the
+    /// manifest doesn't list, which isn't the book's to show (the W3C's test
+    /// pkg-manifest-unlisted-resource: "The image should not be shown").
+    fn listed_picture(b: *Builder, path: []const u8) !?book.Image {
+        const p = b.package;
+        assert(p.by_path.count() <= p.items.len);
+        var chain = p.chain(p.item_at(path) orelse return null);
+        for (0..p.items.len) |_| {
+            const candidate = chain.next() orelse break;
+            const candidate_path = try resolve(b.scratch.allocator(), p.dir, candidate.href);
+            const image = try drawable(b.scratch.allocator(), b.files, candidate_path) orelse
+                continue;
+            assert(image.width > 0);
+            return image;
+        }
+        return null;
+    }
+
+    /// A paragraph holding `image` alone; `skipped_by_0_2` when 0.2.0 didn't draw it.
+    fn add_image(b: *Builder, image: book.Image, skipped_by_0_2: bool) !void {
+        assert(image.width > 0);
+        try b.flush();
         const index = try b.made.append(b.alloc, .{
             .text = "",
             .image = image,
             .section = b.section,
             .page_start = b.starts.take(b.made.count, "", b.heading_depth > 0),
-            .skipped_by_0_2 = b.skipped_by_0_2 or !seen_by_0_2,
+            .skipped_by_0_2 = skipped_by_0_2,
         });
         try b.place_anchors(index);
+        assert(b.made.count == index + 1);
+    }
+
+    /// A spine item that is a picture, at `path`: a chapter of its one page, holding it
+    /// (EPUB 3.3 Reading Systems, 5.4 Manifest: a core media type used in the spine).
+    fn picture_chapter(b: *Builder, path: []const u8, image: book.Image) !void {
+        // The chapter before ended its last paragraph
+        assert(b.text.items.len == 0);
+        b.file = path;
+        b.dir = std.fs.path.dirnamePosix(path) orelse "";
+        try b.waiting_anchors.append(b.alloc, anchor_key(path, null));
+        // 0.2.0 read only XHTML in the spine
+        try b.add_image(image, true);
+        assert(b.waiting_anchors.items.len == 0); // Its start is the picture
     }
 
     /// Adds one chapter's text: its paragraphs, with their styles, pictures, links and
@@ -690,9 +796,6 @@ const Builder = struct {
         try b.waiting_anchors.append(b.alloc, anchor_key(path, null));
         b.in_body = false;
         b.skipping = null;
-        // A heading the last file left open ends with it
-        b.heading_depth = 0;
-        b.heading_look_open = null;
         var t = xml.Tokenizer{ .data = xhtml };
         while (t.next()) |tok| switch (tok) {
             .text => |text| if (b.in_body and b.skipping == null) try b.add_text(text),
@@ -705,6 +808,9 @@ const Builder = struct {
         b.bold = 0;
         b.italic = 0;
         try b.flush();
+        // A heading the file left open ends with it
+        b.heading_depth = 0;
+        b.heading_look_open = null;
         assert(b.text.items.len == 0);
         assert(b.run_start == null);
     }
@@ -998,6 +1104,59 @@ fn fragment_of(href: []const u8) ?[]const u8 {
     return href[hash + 1 ..];
 }
 
+/// The picture the archive's file at `path` holds, as the book keeps it, its header
+/// read in `scratch`: null for a file missing, or not a picture noface draws.
+fn drawable(
+    scratch: std.mem.Allocator,
+    files: []const zip.Entry,
+    path: []const u8,
+) !?book.Image {
+    assert(files.len <= std.math.maxInt(u16)); // An archive's count of files is 16 bits
+    const entry = zip.find(files, path) orelse return null;
+    // The book's own bytes, read only as far as their size: only JPEG and PNG can be
+    // drawn
+    const image = try picture.image(scratch, &entry) orelse return null;
+    assert(image.data.ptr == entry.data.ptr); // Never a copy
+    return image;
+}
+
+/// What a spine item is read as: the first item of its manifest fallback chain noface
+/// reads (EPUB 3.3 Reading Systems, 5.4 Manifest), an XHTML chapter, or a picture
+/// standing as a page; its path in the archive.
+const Content = struct {
+    item: Package.Item,
+    path: []const u8,
+    /// Null for a chapter's markup, to read.
+    picture: ?book.Image,
+};
+
+/// The content of the spine's `item`, its path made in `alloc`, a picture's header read
+/// in `scratch`; null when noface reads nothing of its chain. XHTML is taken by its
+/// media type, its file read later, so a chapter missing in the archive is passed as
+/// it always was.
+fn spine_content(
+    alloc: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+    files: []const zip.Entry,
+    p: *const Package,
+    item: Package.Item,
+) !?Content {
+    assert(p.items.len > 0);
+    assert(p.spine.len > 0); // A spine's item
+    var chain = p.chain(item);
+    for (0..p.items.len) |_| {
+        const candidate = chain.next() orelse break;
+        const path = try resolve(alloc, p.dir, candidate.href);
+        if (std.mem.indexOf(u8, candidate.media, "html") != null) {
+            return .{ .item = candidate, .path = path, .picture = null };
+        }
+        const image = try drawable(scratch, files, path) orelse continue;
+        assert(image.width > 0);
+        return .{ .item = candidate, .path = path, .picture = image };
+    }
+    return null;
+}
+
 /// Reads a whole EPUB. What the book keeps is allocated from `alloc`, an arena that
 /// lives as long as the book is open; the paragraphs point into it, and its pictures
 /// into `data`, which must stay mapped as long. Each chapter's markup is read in
@@ -1013,16 +1172,23 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
         .limit = scratch.bytes.len,
     };
     const files = try zip.entries(alloc, data);
-    const p = try read_package(alloc, files);
-    var b = Builder{ .alloc = alloc, .scratch = &markup, .files = files };
+    var p = try read_package(alloc, files);
+    try p.list_paths(alloc);
+    var b = Builder{ .alloc = alloc, .scratch = &markup, .files = files, .package = &p };
     const each_chapter = markup.mark();
     defer markup.rewind(each_chapter);
     for (p.spine, 0..) |id, index| {
         const item = p.item(id) orelse continue;
-        if (std.mem.indexOf(u8, item.media, "html") == null) continue;
-        const path = try resolve(alloc, p.dir, item.href);
         markup.rewind(each_chapter);
-        const xhtml = read_chapter(alloc, &markup, files, path) catch |err| {
+        const content = try spine_content(alloc, markup.allocator(), files, &p, item) orelse
+            continue;
+        if (content.picture) |image| {
+            b.section = @intCast(index + 1);
+            b.starts.section(); // Its own page, as a chapter's file starts one
+            try b.picture_chapter(content.path, image);
+            continue;
+        }
+        const xhtml = read_chapter(alloc, &markup, files, content.path) catch |err| {
             // Out of memory this time: the book doesn't open, rather than open without a
             // chapter and every paragraph after it numbered differently from before
             if (err == error.OutOfMemory) return err;
@@ -1032,9 +1198,11 @@ pub fn parse(alloc: std.mem.Allocator, scratch: *memory.Region, data: []const u8
         };
         b.section = @intCast(index + 1);
         b.starts.section(); // Each chapter's file starts a page
-        // A chapter 0.2.0 couldn't find: none of its paragraphs were in its numbering
-        b.skipped_by_0_2 = !try found_by_0_2(alloc, files, p.dir, item.href);
-        try b.chapter(path, xhtml);
+        // A chapter 0.2.0 couldn't find, or a fallback, as it read only the spine's own
+        // XHTML: none of its paragraphs were in its numbering
+        const fallen_back = !std.mem.eql(u8, content.item.id, item.id);
+        b.skipped_by_0_2 = fallen_back or !try found_by_0_2(alloc, files, p.dir, item.href);
+        try b.chapter(content.path, xhtml);
         try b.keep_pending();
     }
     if (b.made.count == 0) return error.EmptyBook;
@@ -1144,7 +1312,13 @@ test "a chapter with many deflated pictures opens in the chapter scratch" {
     }
     try markup.appendSlice(gpa, "</body></html>");
     const budget = &test_scratch.budget;
-    var b = Builder{ .alloc = arena.allocator(), .scratch = budget, .files = &files };
+    const package = try test_package(arena.allocator(), &files);
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = budget,
+        .files = &files,
+        .package = &package,
+    };
     try b.chapter("c.xhtml", markup.items);
     try b.flush();
     const paragraphs = try b.made.join(b.alloc);
@@ -1173,7 +1347,13 @@ test "a heading's text after a picture and a line break stays a heading" {
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &files };
+    const package = try test_package(arena.allocator(), &files);
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = &test_scratch.budget,
+        .files = &files,
+        .package = &package,
+    };
     try b.chapter(
         "c.xhtml",
         "<html><body><h2><img src=\"x.jpg\"/><br/><br/>Chapter I.</h2>" ++
@@ -1193,7 +1373,12 @@ test "a chapter's file and an <h1> start a page; a title's next lines don't" {
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &.{} };
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
     b.starts.section(); // As the spine's walk does for each chapter's file
     try b.chapter(
         "c.xhtml",
@@ -1226,7 +1411,13 @@ fn test_page_starts(xhtml: []const u8, out: []bool) !u32 {
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &files };
+    const package = try test_package(arena.allocator(), &files);
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = &test_scratch.budget,
+        .files = &files,
+        .package = &package,
+    };
     b.starts.section(); // As the spine's walk does for each chapter's file
     try b.chapter("c.xhtml", xhtml);
     try b.flush();
@@ -1279,7 +1470,12 @@ test "a note reference ending in a space at a paragraph's end stays inside it" {
         var test_scratch: TestScratch = undefined;
         try test_scratch.init();
         defer test_scratch.deinit();
-        var b = Builder{ .alloc = alloc, .scratch = &test_scratch.budget, .files = &.{} };
+        var b = Builder{
+            .alloc = alloc,
+            .scratch = &test_scratch.budget,
+            .files = &.{},
+            .package = &test_no_package,
+        };
         const html = try std.fmt.allocPrint(alloc, "<html><body><p>Some text, with a note." ++
             "{s}<p id=\"fn1\">1 The note.</p></body></html>", .{ending});
         try b.chapter("c.xhtml", html);
@@ -1330,7 +1526,12 @@ test "bold left open at a chapter's end styles its last words and nothing after"
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &.{} };
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
     try b.chapter("a.xhtml", "<html><body><p><b>x</p>Bold to the end</body></html>");
     try b.chapter("b.xhtml", "<html><body>Hello</body></html>");
     const paragraphs = try b.made.join(b.alloc);
@@ -1347,7 +1548,12 @@ test "an empty link goes nowhere, and doesn't stop the reader" {
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &.{} };
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
     try b.chapter("c.xhtml", "<html><body><p><a href=\"\">here</a></p></body></html>");
     try std.testing.expectEqual(@as(usize, 0), b.links.items.len);
     try std.testing.expectEqualStrings("here", (try b.made.join(b.alloc))[0].text);
@@ -1359,7 +1565,12 @@ test "an id after a chapter's last paragraph, and an empty chapter, keep their o
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &.{} };
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
     const chapters = [_][2][]const u8{
         .{ "c1.xhtml", "<html><body><p>One.</p><div id=\"late\"></div></body></html>" },
         .{ "empty.xhtml", "<html><body><div id=\"none\"></div></body></html>" },
@@ -1385,7 +1596,12 @@ test "every link lands on the paragraph its target names, the first of an id twi
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = alloc, .scratch = &test_scratch.budget, .files = &.{} };
+    var b = Builder{
+        .alloc = alloc,
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
     const chapters = [_][2][]const u8{
         .{
             "text/c1.xhtml",
@@ -1420,7 +1636,12 @@ test "a '#' written as %23 in a link or a file's name is a name like any other" 
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = alloc, .scratch = &test_scratch.budget, .files = &.{} };
+    var b = Builder{
+        .alloc = alloc,
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
     // Named as `parse` names it: decoded, a '#' in its name
     try b.chapter(
         "C#.xhtml",
@@ -1526,7 +1747,12 @@ test "a tag that closes itself styles and links nothing; a link a block cuts cov
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = arena.allocator(), .scratch = &test_scratch.budget, .files = &.{} };
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
     const markup = "<html><body><p>An <i class=\"icon\"/>icon and <a href=\"#n\"/>more.</p>" ++
         "<p>Long <a href=\"#n1\">x</p><p>other words</a> here.</p>" ++
         "<p><a href=\"#n2\">*<br/>1</a> A paragraph.</p></body></html>";
@@ -1608,7 +1834,12 @@ test "broken markup is read or refused, never crashes, in each of the book's rea
         var test_scratch: TestScratch = undefined;
         try test_scratch.init();
         defer test_scratch.deinit();
-        var b = Builder{ .alloc = alloc, .scratch = &test_scratch.budget, .files = &.{} };
+        var b = Builder{
+            .alloc = alloc,
+            .scratch = &test_scratch.budget,
+            .files = &.{},
+            .package = &test_no_package,
+        };
         b.chapter("c.xhtml", broken) catch {}; // Ignored: refused is as good as read
         // The package, from a container that points at it
         const stored: zip.Method = .store;
@@ -1651,7 +1882,12 @@ test "a book of many paragraphs leaves no outgrown list behind in its memory" {
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
     defer test_scratch.deinit();
-    var b = Builder{ .alloc = alloc, .scratch = &test_scratch.budget, .files = &.{} };
+    var b = Builder{
+        .alloc = alloc,
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
     try b.chapter("c.xhtml", html.items);
     try b.keep_pending();
     const paragraphs = try b.made.join(alloc);
@@ -1661,6 +1897,108 @@ test "a book of many paragraphs leaves no outgrown list behind in its memory" {
     const list_bytes = paragraphs.len * @sizeOf(book.Paragraph);
     try std.testing.expect(budget.stranded < list_bytes);
 }
+
+test "a spine item read by its manifest fallbacks, a picture in the spine a page" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const opf = "<package><manifest>" ++
+        "<item id=\"j\" href=\"moby.json\" media-type=\"application/json\" fallback=\"c\"/>" ++
+        "<item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/>" ++
+        "<item id=\"p\" href=\"page.jpg\" media-type=\"image/jpeg\" fallback=\"c\"/>" ++
+        "<item id=\"l1\" href=\"a.bin\" media-type=\"x/y\" fallback=\"l2\"/>" ++
+        "<item id=\"l2\" href=\"b.bin\" media-type=\"x/y\" fallback=\"l1\"/>" ++
+        "<item id=\"x\" href=\"x.jpg\" media-type=\"image/jpeg\"/>" ++
+        "<item id=\"f\" href=\"star.psd\" media-type=\"image/psd\" fallback=\"x\"/>" ++
+        "</manifest><spine><itemref idref=\"j\"/><itemref idref=\"p\"/>" ++
+        "<itemref idref=\"l1\"/></spine></package>";
+    const chapter = "<html><body><p>Fallen back to.</p><img src=\"x.jpg\"/>" ++
+        "<img src=\"star.psd\"/><img src=\"unlisted.jpg\"/></body></html>";
+    const jpeg = &picture.test_jpeg;
+    const data = try test_epub(alloc, opf, &.{
+        .{ "moby.json", "{}" },  .{ "c.xhtml", chapter },   .{ "page.jpg", jpeg },
+        .{ "a.bin", "a" },       .{ "b.bin", "b" },         .{ "x.jpg", jpeg },
+        .{ "star.psd", "8BPS" }, .{ "unlisted.jpg", jpeg },
+    });
+    var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
+    defer scratch.release();
+    const b = try parse(alloc, &scratch, data);
+    // The JSON's fallback, its two pictures (the PSD by its own fallback), not the
+    // one the manifest doesn't list; the spine's picture its page; the loop passed
+    try std.testing.expectEqual(@as(usize, 4), b.paragraphs.len);
+    try std.testing.expectEqualStrings("Fallen back to.", b.paragraphs[0].text);
+    try std.testing.expect(b.paragraphs[0].skipped_by_0_2); // 0.2.0 read no JSON's
+    try std.testing.expect(b.paragraphs[1].image != null);
+    try std.testing.expect(b.paragraphs[2].image != null);
+    const page = b.paragraphs[3];
+    try std.testing.expect(page.image != null);
+    try std.testing.expect(page.page_start);
+    try std.testing.expectEqual(@as(u32, 2), page.section);
+}
+
+test "a fallback chain ends at an item met again, or one not listed" {
+    const items = [_]Package.Item{
+        .{ .id = "a", .href = "a", .media = "", .properties = "", .fallback = "b" },
+        .{ .id = "b", .href = "b", .media = "", .properties = "", .fallback = "c" },
+        .{ .id = "c", .href = "c", .media = "", .properties = "", .fallback = "a" },
+        .{ .id = "d", .href = "d", .media = "", .properties = "", .fallback = "d" },
+        .{ .id = "e", .href = "e", .media = "", .properties = "", .fallback = "none" },
+    };
+    const p = Package{ .dir = "", .items = @constCast(&items), .spine = &.{} };
+    const starts = [_]struct { u32, []const u8 }{
+        .{ 0, "abc" }, .{ 1, "bca" }, .{ 3, "d" }, .{ 4, "e" },
+    };
+    for (starts) |start| {
+        var chain = p.chain(items[start[0]]);
+        var walked: [items.len]u8 = undefined;
+        var count: u32 = 0;
+        while (chain.next()) |i| : (count += 1) walked[count] = i.id[0];
+        try std.testing.expectEqualStrings(start[1], walked[0..count]);
+    }
+}
+
+/// An EPUB of `parts`, each a file's path and contents, stored, with a container
+/// naming the package `opf` at the archive's root.
+fn test_epub(
+    alloc: std.mem.Allocator,
+    opf: []const u8,
+    parts: []const [2][]const u8,
+) ![]const u8 {
+    const container = "<container><rootfiles><rootfile full-path=\"p.opf\"/>" ++
+        "</rootfiles></container>";
+    assert(opf.len > 0);
+    assert(parts.len < std.math.maxInt(u16) - 2); // An archive's count of files is 16 bits
+    var archive: zip_write.Archive = .{};
+    const head = [_][2][]const u8{ .{ "META-INF/container.xml", container }, .{ "p.opf", opf } };
+    for ([_][]const [2][]const u8{ &head, parts }) |list| for (list) |part| {
+        try archive.add(alloc, .{
+            .name = part[0],
+            .contents = part[1],
+            .method = .store,
+            .data = part[1],
+            .mode = zip_write.mode_file | 0o644,
+            .time = 0,
+            .sizes_after = false,
+        });
+    };
+    return archive.finish(alloc);
+}
+
+/// A package listing each of `files` as an item at its name, for a test's Builder.
+fn test_package(alloc: std.mem.Allocator, files: []const zip.Entry) !Package {
+    const items = try alloc.alloc(Package.Item, files.len);
+    for (files, items) |f, *i| {
+        i.* = .{ .id = f.name, .href = f.name, .media = "", .properties = "", .fallback = "" };
+    }
+    var p = Package{ .dir = "", .items = items, .spine = &.{} };
+    try p.list_paths(alloc);
+    assert(p.items.len == files.len);
+    assert(p.by_path.count() <= files.len);
+    return p;
+}
+
+/// A package listing nothing, for a test's Builder of a chapter without pictures.
+const test_no_package = Package{ .dir = "", .items = &.{}, .spine = &.{} };
 
 /// A chapter's scratch for a test's Builder, as `parse` gives it one.
 const TestScratch = struct {

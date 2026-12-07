@@ -262,10 +262,7 @@ fn find_own_usable(
     const files = complete(family.files);
     for (full, files, 0..) |*full_path, name, i| {
         assert(name.len > 0);
-        const format = "{s}/{s}";
-        full_path.* = std.fmt.allocPrintSentinel(alloc, format, .{ own_dir, name }, 0) catch {
-            return false;
-        };
+        full_path.* = file.path_in_allocated(alloc, own_dir, name) catch return false;
         // A style filled in with another's file (`complete`) was tried as that one: a
         // trial takes seconds, so a family of one file is tried once, not four times
         const tried = for (files[0..i]) |earlier| {

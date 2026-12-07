@@ -225,7 +225,7 @@ test "a folder that can't be read is unreadable, not a walk cut short to try aga
     const root = try test_paths.folder_path(&root_buffer, "dir-closed");
     defer test_paths.remove_folder(root);
     var path_buffer: [file.path_bytes_max]u8 = undefined;
-    const closed = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/closed", .{root}, 0);
+    const closed = try file.path_in(&path_buffer, root, "closed");
     _ = sys.mkdir(closed, 0o000); // Ignored: the walk below says
     var out: [64]u8 = undefined;
     const open_again = [_:null]?[*:0]const u8{ "/bin/chmod", "755", closed };

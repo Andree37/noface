@@ -392,7 +392,7 @@ fn calls_same(recorded: []const u8, now: []const u8) bool {
 pub fn calls_write() void {
     const dir = write_snapshots orelse return;
     var path_buffer: [512]u8 = undefined;
-    const path = std.fmt.bufPrintSentinel(&path_buffer, "{s}/calls.txt", .{dir}, 0) catch return;
+    const path = file.path_in(&path_buffer, dir, "calls.txt") catch return;
     if (!file.write_small(path, calls_written.items)) {
         std.debug.print("calls.txt not written to {s}\n", .{dir});
     }
@@ -510,8 +510,10 @@ pub fn matches_reference_write(
     var dir_buf: [256]u8 = undefined;
     // Ignored: the writes after it say if the folder is missing
     _ = linux.mkdir(try std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{dir}, 0), 0o755);
+    var name_buf: [256]u8 = undefined;
+    const file_name = try std.fmt.bufPrint(&name_buf, "{s}.pgm", .{name});
     var path_buf: [256]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}.pgm", .{ dir, name }, 0);
+    const path = try file.path_in(&path_buf, dir, file_name);
     var head_buf: pgm.Header = undefined;
     const head = pgm.header(&head_buf, width, height);
     const out = try alloc.alloc(u8, head.len + pixels.len);
@@ -617,7 +619,7 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
     var book_paths: [books_max][:0]const u8 = undefined;
     try play_on_folder(harness, world, dir, &book_paths);
     var library_buf: [128]u8 = undefined;
-    const library_path = try std.fmt.bufPrintSentinel(&library_buf, "{s}/library.tsv", .{dir}, 0);
+    const library_path = try file.path_in(&library_buf, dir, "library.tsv");
 
     os.fake_us = 1_000_000_000;
     defer os.fake_us = null;
@@ -821,8 +823,8 @@ pub const own_typefaces_max = 16;
 pub fn own_offered(alloc: std.mem.Allocator, dir: []const u8, count: u32) !font_files.Offered {
     assert(count <= own_typefaces_max);
     if (count == 0) return .{};
-    const regular = try std.fmt.allocPrintSentinel(alloc, "{s}/own-regular.ttf", .{dir}, 0);
-    const bold = try std.fmt.allocPrintSentinel(alloc, "{s}/own-bold.ttf", .{dir}, 0);
+    const regular = try file.path_in_allocated(alloc, dir, "own-regular.ttf");
+    const bold = try file.path_in_allocated(alloc, dir, "own-bold.ttf");
     if (!file.write_small(regular, go_regular)) return error.CantWrite;
     if (!file.write_small(bold, go_bold)) return error.CantWrite;
     const names = try alloc.alloc([]const u8, settings_model.builtin_families.len + count);
@@ -891,28 +893,30 @@ pub fn play_on_folder(
     assert(world.books.len <= book_paths.len);
     assert(std.mem.startsWith(u8, dir, "/tmp/"));
     for (world.books, 0..) |name, i| {
-        book_paths[i] = try std.fmt.allocPrintSentinel(alloc, "{s}/{s}", .{ dir, name }, 0);
+        book_paths[i] = try file.path_in_allocated(alloc, dir, name);
         if (world.real_book == null) try write_file(book_paths[i], try world.book.bytes(alloc));
     }
     if (world.real_book) |real| book_paths[0] = real.path;
     if (world.dictionary) {
         var dict_buf: [128]u8 = undefined;
-        const dict_path = try std.fmt.bufPrintSentinel(&dict_buf, "{s}/dict-en", .{dir}, 0);
+        const dict_path = try file.path_in(&dict_buf, dir, "dict-en");
         try write_dictionary(alloc, dict_path);
     }
     for (world.unreadable) |name| {
-        const link = try std.fmt.allocPrintSentinel(alloc, "{s}/{s}", .{ dir, name }, 0);
+        var link_buffer: [file.path_bytes_max]u8 = undefined;
+        const link = try file.path_in(&link_buffer, dir, name);
         if (os.failed(linux.symlink(link, link))) return error.CantWrite;
     }
 }
 
 /// Whether every file the scenario made unreadable is still the link it was: open
 /// fails on it, where noface renaming its own file over it would make it readable.
-pub fn unreadable_kept(alloc: std.mem.Allocator, world: World, dir: []const u8) !bool {
+pub fn unreadable_kept(world: World, dir: []const u8) !bool {
     assert(dir.len > 0);
     assert(std.fs.path.isAbsolute(dir)); // The scenario's own folder, under /tmp
     for (world.unreadable) |name| {
-        const link = try std.fmt.allocPrintSentinel(alloc, "{s}/{s}", .{ dir, name }, 0);
+        var link_buffer: [file.path_bytes_max]u8 = undefined;
+        const link = try file.path_in(&link_buffer, dir, name);
         if (!still_unopened(link)) return false;
     }
     return true;
@@ -1260,7 +1264,7 @@ pub fn play_on_outcome(
         .breaks = breaks_digest(state_path),
         .notes = notes_digest(state_path),
         .hidden = hidden_count(a),
-        .unreadable_kept = try unreadable_kept(ran.alloc, world, ran.dir),
+        .unreadable_kept = try unreadable_kept(world, ran.dir),
         // Still the link: nothing was renamed over it
         .place_kept = !world.place_unreadable or still_unopened(state_path),
         .book_last = ran.book_last,

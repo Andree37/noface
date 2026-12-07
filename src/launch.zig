@@ -141,10 +141,10 @@ fn e2e(envp: [*:null]const ?[*:0]const u8, dir: []const u8) void {
     }
     var buffers: [3][file.own_path_bytes_max]u8 = undefined;
     const folders: own_paths.Folders = .{
-        .data = std.fmt.bufPrint(&buffers[0], "{s}/data", .{dir}) catch std.process.exit(2),
-        .library = std.fmt.bufPrint(&buffers[1], "{s}/library.tsv", .{dir}) catch
+        .data = file.path_in(&buffers[0], dir, "data") catch std.process.exit(2),
+        .library = file.path_in(&buffers[1], dir, "library.tsv") catch
             std.process.exit(2),
-        .documents = std.fmt.bufPrint(&buffers[2], "{s}/documents", .{dir}) catch
+        .documents = file.path_in(&buffers[2], dir, "documents") catch
             std.process.exit(2),
     };
     assert(std.mem.startsWith(u8, folders.data, dir));

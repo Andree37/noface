@@ -3,6 +3,7 @@
 //! before left is taken for this one's. Only the tests use it.
 const std = @import("std");
 const assert = std.debug.assert;
+const file = @import("file.zig");
 const linux = @import("calls.zig");
 const process = @import("process.zig");
 const failed = @import("os.zig").failed;
@@ -52,7 +53,7 @@ test "a test's folder is made empty, whatever a run before left, and removed who
     var buffer: [64]u8 = undefined;
     const folder = try folder_path(&buffer, "test-paths");
     var inside_buffer: [96]u8 = undefined;
-    const inside = try std.fmt.bufPrintSentinel(&inside_buffer, "{s}/left", .{folder}, 0);
+    const inside = try file.path_in(&inside_buffer, folder, "left");
     try std.testing.expect(!failed(linux.mkdir(inside, 0o755)));
     try std.testing.expectEqualStrings(folder, try folder_path(&buffer, "test-paths"));
     try std.testing.expect(!failed(linux.mkdir(inside, 0o755))); // Gone with the first

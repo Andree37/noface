@@ -30,6 +30,21 @@ pub fn path_in(buffer: []u8, dir: []const u8, name: []const u8) ![:0]u8 {
     return path;
 }
 
+/// "<dir>/<name>" in memory of `alloc`, the caller's to free: the path of file `name` in
+/// folder `dir`, for a caller keeping it past the call, however many it keeps.
+pub fn path_in_allocated(
+    alloc: std.mem.Allocator,
+    dir: []const u8,
+    name: []const u8,
+) error{OutOfMemory}![:0]u8 {
+    assert(dir.len > 0);
+    assert(name.len > 0);
+    const path = try std.fmt.allocPrintSentinel(alloc, "{s}/{s}", .{ dir, name }, 0);
+    assert(path.len == dir.len + 1 + name.len);
+    assert(std.mem.endsWith(u8, path, name));
+    return path;
+}
+
 /// Why a file couldn't be mapped. Only `NotFound` and `EmptyFile` say there's nothing in
 /// it; the others mean it may hold something that couldn't be read this time, which a
 /// caller about to write over it must not take for nothing.

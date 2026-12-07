@@ -805,8 +805,7 @@ pub fn load(sources: Sources) !Library {
     const s = try sources.budget.allocator().create(State);
     errdefer sources.budget.allocator().destroy(s);
     s.* = .{};
-    const format = "{s}/library";
-    const folder = try std.fmt.bufPrintSentinel(&s.dir_buffer, format, .{sources.state_dir}, 0);
+    const folder = try file.path_in(&s.dir_buffer, sources.state_dir, "library");
     _ = calls.mkdir(folder, 0o755); // Ignored: there already, or the build says it can't write
     s.dir_len = @intCast(folder.len);
     sources.shared.in_use = true;
@@ -1007,9 +1006,9 @@ fn test_folder(buffer: []u8, kindle_rows: u32, epubs: u32, cover_bytes: u32) ![:
     const root = try test_paths.folder_path(buffer, "library-test");
     var path: [file.own_path_bytes_max]u8 = undefined;
     // Ignored: the writes below say if it's missing
-    _ = calls.mkdir(try std.fmt.bufPrintSentinel(&path, "{s}/documents", .{root}, 0), 0o755);
+    _ = calls.mkdir(try file.path_in(&path, root, "documents"), 0o755);
     // Ignored: the writes below say if it's missing
-    _ = calls.mkdir(try std.fmt.bufPrintSentinel(&path, "{s}/state", .{root}, 0), 0o755);
+    _ = calls.mkdir(try file.path_in(&path, root, "state"), 0o755);
     var rows: std.ArrayList(u8) = .empty;
     defer rows.deinit(alloc);
     try rows.appendSlice(alloc, "\n");
@@ -1017,7 +1016,7 @@ fn test_folder(buffer: []u8, kindle_rows: u32, epubs: u32, cover_bytes: u32) ![:
         const row = "/mnt/us/documents/Kindle {d}.azw3\tKindle {d}\tAn Author\t0\t0\t0\t\t0\t0\n";
         try rows.print(alloc, row, .{ i, i });
     }
-    try test_write(try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0), rows.items);
+    try test_write(try file.path_in(&path, root, "catalog"), rows.items);
     for (0..epubs) |i| {
         var title: [32]u8 = undefined;
         const name = try std.fmt.bufPrint(&title, "Book {d}", .{i});
@@ -1115,12 +1114,12 @@ const TestLibrary = struct {
             .budget = &t.budget,
             .scratch = &t.scratch_budget,
             .catalog = .{
-                .path = try std.fmt.bufPrintSentinel(&t.paths[0], "{s}/catalog", .{root}, 0),
+                .path = try file.path_in(&t.paths[0], root, "catalog"),
                 .parse_row = test_parse_row,
                 .downloaded = test_downloaded,
             },
-            .documents = try std.fmt.bufPrint(&t.paths[1], "{s}/documents", .{root}),
-            .state_dir = try std.fmt.bufPrint(&t.paths[2], "{s}/state", .{root}),
+            .documents = try file.path_in(&t.paths[1], root, "documents"),
+            .state_dir = try file.path_in(&t.paths[2], root, "state"),
             .heartbeat = null,
         };
         assert(t.budget.live > 0); // The shared buffers, for good
@@ -1686,7 +1685,7 @@ test "files an older noface named by a book's file name move to its whole path's
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n" ++
         old_dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n" ++
         other ++ "\tOther\tA\t0\t0\t0\t\t0\t0\n";
-    try test_write(try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0), rows);
+    try test_write(try file.path_in(&path, root, "catalog"), rows);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1736,7 +1735,7 @@ test "0.2.0's shared files stay for a book of the same name still downloading, a
     const here = "/mnt/us/documents/A/Vol 1.azw3";
     const coming = "/mnt/us/documents/B/Vol 1.azw3";
     var catalog_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const catalog_file = try std.fmt.bufPrintSentinel(&catalog_buffer, "{s}/catalog", .{root}, 0);
+    const catalog_file = try file.path_in(&catalog_buffer, root, "catalog");
     const row = "{s}\tVol 1\tA\t0\t0\t0\t\t0\t{d}\n";
     var rows_buffer: [256]u8 = undefined;
     const rows = "\n" ++ row ++ row;
@@ -1813,7 +1812,7 @@ test "a catalog that couldn't be read is read again at the next load, unchanged"
     try t.init(root);
     defer t.deinit();
     var path: [file.own_path_bytes_max]u8 = undefined;
-    const catalog_file = try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0);
+    const catalog_file = try file.path_in(&path, root, "catalog");
     try test_chmod("000", catalog_file); // There, but can't be read: none of its books
     var unread = try load(t.sources);
     test_arrange(&unread, .listed, .recent, .all, "");
@@ -1840,7 +1839,7 @@ test "a move of a book's files cut short goes on at the next load, from what's l
     var path: [file.own_path_bytes_max]u8 = undefined;
     const dune = "/mnt/us/documents/Dune.azw3";
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n";
-    try test_write(try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0), rows);
+    try test_write(try file.path_in(&path, root, "catalog"), rows);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1867,7 +1866,7 @@ test "a place there but unreadable leaves the book's record as it was, never sho
     var path: [file.own_path_bytes_max]u8 = undefined;
     const dune = "/mnt/us/documents/Dune.azw3";
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n";
-    try test_write(try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0), rows);
+    try test_write(try file.path_in(&path, root, "catalog"), rows);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1927,7 +1926,7 @@ test "a listed book whose place can't be read keeps how far it was through a reb
     // And a book in the cloud, which has no file, so no path
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n" ++
         "\tAway\tB\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\n";
-    try test_write(try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0), rows);
+    try test_write(try file.path_in(&path, root, "catalog"), rows);
     var t: TestLibrary = undefined;
     try t.init(root);
     defer t.deinit();
@@ -1958,7 +1957,7 @@ test "a cloud book hidden from its card is left out, and back for good once on t
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
-    const catalog_path = try std.fmt.bufPrintSentinel(&path, "{s}/catalog", .{root}, 0);
+    const catalog_path = try file.path_in(&path, root, "catalog");
     // Two in the cloud, by their keys
     const away_cloud = "\tAway\tB\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\tg\n";
     const kept_cloud = "\tKept\tC\t0\t0\t0\t\t0\t1\tKEYKEPT\tPDOC\tg\n";

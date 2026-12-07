@@ -206,7 +206,9 @@ pub const FakeKindle = struct {
         if (rows.items.len == 0) try rows.append(k.alloc, '\n'); // None: the folder's alone
         assert(rows.items.len > 0); // Never an empty file, which isn't written
         const name = own_paths.data.library;
-        const path = try std.fmt.allocPrintSentinel(k.alloc, "{s}/{s}", .{ run_dir, name }, 0);
+        var path_buffer: [file.path_bytes_max]u8 = undefined;
+        // A folder too deep to name the list in is one it can't be written to
+        const path = file.path_in(&path_buffer, run_dir, name) catch return error.CantWrite;
         if (!file.write_small(path, rows.items)) return error.CantWrite;
     }
 

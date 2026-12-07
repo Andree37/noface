@@ -25,6 +25,8 @@ const bitmap_side_max = 1 << 14;
 comptime {
     assert(composite_depth_max >= 2);
     assert(glyph_points_max == 65536);
+    // Its count of points and contours, each of 16 bits, make no more
+    assert(glyph_vertices_most >= glyph_points_max + 2 * glyph_points_max);
 }
 
 // Reading big-endian numbers anywhere in the font, as zeros outside it.
@@ -687,13 +689,27 @@ fn glyph_box(info: *const Info, glyph: u32) GlyphBox {
     }
 }
 
+/// The most vertices a glyph is read with when its reader has no limit of its own: a
+/// simple glyph's most, a vertex for each of its points and two for each contour, as
+/// many as it has points.
+pub const glyph_vertices_most: u32 = 3 * glyph_points_max;
+
 /// A glyph's outline, allocated from `alloc` (the caller frees it). Empty for a glyph
-/// with none, or a damaged one.
-pub fn glyph_shape(info: *const Info, alloc: std.mem.Allocator, glyph: Glyph) Error![]Vertex {
+/// with none, a damaged one, or one of more than `vertices_max` vertices, which is
+/// refused as it's read, before its points are: a damaged font's huge outline costs
+/// nothing.
+pub fn glyph_shape(
+    info: *const Info,
+    alloc: std.mem.Allocator,
+    glyph: Glyph,
+    vertices_max: u32,
+) Error![]Vertex {
+    assert(vertices_max > 0);
     switch (info.outlines) {
         .cff => |*font| {
             var counting: cff.Context = .{ .out = .{ .bounds = null } };
             if (!cff.run(font, glyph, &counting)) return &.{};
+            if (counting.vertex_count > vertices_max) return &.{};
             const vertices = try alloc.alloc(Vertex, counting.vertex_count);
             errdefer alloc.free(vertices);
             var drawing: cff.Context = .{ .out = .{ .vertices = vertices } };
@@ -708,8 +724,8 @@ pub fn glyph_shape(info: *const Info, alloc: std.mem.Allocator, glyph: Glyph) Er
         .truetype => |*tables| {
             var list: std.ArrayList(Vertex) = .empty;
             errdefer list.deinit(alloc);
-            try glyph_shape_truetype(info, tables, alloc, glyph, &list);
-            assert(list.items.len <= std.math.maxInt(u32));
+            try glyph_shape_truetype(info, tables, alloc, glyph, vertices_max, &list);
+            assert(list.items.len <= vertices_max);
             return list.toOwnedSlice(alloc);
         },
     }
@@ -725,20 +741,29 @@ const Frame = struct {
     n: f32 = 1,
 };
 
-/// A TrueType glyph's outline, simple or composite. Components are read in order,
-/// depth first, and each simple one is moved by every transform it sits under, the
-/// innermost first, as stb_truetype's recursion did.
+/// A TrueType glyph's outline, simple or composite, of `vertices_max` vertices at most:
+/// one of more is none, refused from each simple glyph's count of points before they're
+/// read, a composite's as soon as its components so far pass it. Components are read in
+/// order, depth first, and each simple one is moved by every transform it sits under,
+/// the innermost first, as stb_truetype's recursion did.
 fn glyph_shape_truetype(
     info: *const Info,
     tables: *const Glyf,
     alloc: std.mem.Allocator,
     glyph: u32,
+    vertices_max: u32,
     list: *std.ArrayList(Vertex),
 ) Error!void {
     assert(list.items.len == 0);
     const g = glyf_offset(info, tables, glyph) orelse return;
     const contours = short(info.data, g);
-    if (contours > 0) return simple_glyph(info.data, alloc, g, list);
+    if (contours > 0) {
+        switch (try simple_glyph(info.data, alloc, g, vertices_max, list)) {
+            .read => {},
+            .too_many => list.clearAndFree(alloc),
+        }
+        return;
+    }
     if (contours == 0) return;
     var frames: [composite_depth_max]Frame = undefined;
     frames[0] = .{ .at = g + 10, .more = true };
@@ -760,7 +785,13 @@ fn glyph_shape_truetype(
             depth += 1;
         } else if (child_contours > 0) {
             const first: u32 = @intCast(list.items.len);
-            try simple_glyph(info.data, alloc, child, list);
+            switch (try simple_glyph(info.data, alloc, child, vertices_max, list)) {
+                .read => {},
+                .too_many => {
+                    list.clearAndFree(alloc); // Its components past the limit: none
+                    return;
+                },
+            }
             for (0..depth) |level| transform(list.items[first..], &frames[depth - 1 - level]);
         }
     }
@@ -861,14 +892,19 @@ fn to_short(value: f32) i16 {
 /// The points of a simple glyph, read into arrays.
 const Points = struct { flags: []const u8, xs: []const i16, ys: []const i16 };
 
+/// Whether a simple glyph's outline was read, or refused for more vertices than asked.
+const Simple = enum { read, too_many };
+
 /// A simple glyph's outline: its points, on and off the curve, into moves, lines and
-/// quadratic curves, appended to `list`.
+/// quadratic curves, appended to `list`; refused, nothing read or added, when the most
+/// it could make would take `list` past `vertices_max`.
 fn simple_glyph(
     data: []const u8,
     alloc: std.mem.Allocator,
     g: i64,
+    vertices_max: u32,
     list: *std.ArrayList(Vertex),
-) Error!void {
+) Error!Simple {
     const contours: u32 = @intCast(short(data, g));
     assert(contours > 0);
     assert(g >= 0);
@@ -876,6 +912,9 @@ fn simple_glyph(
     const after_ends = end_points + @as(i64, contours) * 2;
     const point_count = @as(u32, ushort(data, after_ends - 2)) + 1;
     assert(point_count <= glyph_points_max);
+    // As many vertices as stb_truetype made room for: no glyph makes more
+    const room = point_count + 2 * contours;
+    if (@as(u64, list.items.len) + room > vertices_max) return .too_many;
     const flags = try alloc.alloc(u8, point_count);
     defer alloc.free(flags);
     const coordinates = try alloc.alloc(i16, point_count * 2);
@@ -886,13 +925,13 @@ fn simple_glyph(
     at = read_flags(data, at, flags);
     at = read_coordinates(data, at, flags, xs, .{ .short = 2, .same_or_positive = 16 });
     _ = read_coordinates(data, at, flags, ys, .{ .short = 4, .same_or_positive = 32 });
-    // As many vertices as stb_truetype made room for: no glyph needs more
-    try list.ensureUnusedCapacity(alloc, point_count + 2 * contours);
+    try list.ensureUnusedCapacity(alloc, room);
     const points: Points = .{ .flags = flags, .xs = xs, .ys = ys };
-    const room = list.unusedCapacitySlice();
-    const made = points_to_vertices(data, end_points, &points, room);
+    const made = points_to_vertices(data, end_points, &points, list.unusedCapacitySlice());
+    assert(made <= room);
     list.items.len += made;
-    assert(list.items.len <= list.capacity);
+    assert(list.items.len <= vertices_max);
+    return .read;
 }
 
 /// Each point's flags: a repeat flag lets one byte stand for a run of points.
@@ -1096,7 +1135,7 @@ pub fn glyph_bitmap(
     if (bitmap.width <= 0 or bitmap.height <= 0) return bitmap;
     assert(bitmap.width <= bitmap_side_max);
     assert(bitmap.height <= bitmap_side_max);
-    const vertices = try glyph_shape(info, alloc, glyph);
+    const vertices = try glyph_shape(info, alloc, glyph, glyph_vertices_most);
     defer alloc.free(vertices);
     const width: u32 = @intCast(bitmap.width);
     const height: u32 = @intCast(bitmap.height);
@@ -1216,7 +1255,7 @@ pub fn test_font(alloc: std.mem.Allocator, glyphs: []const []const u8) ![]u8 {
 }
 
 /// A composite glyph of `count` copies of glyph `component`, each moved a little.
-fn test_composite(alloc: std.mem.Allocator, component: u16, count: u32) ![]u8 {
+pub fn test_composite(alloc: std.mem.Allocator, component: u16, count: u32) ![]u8 {
     assert(count > 0);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
@@ -1255,9 +1294,9 @@ test "composites that nest or repeat past the font's size draw nothing, never cr
     for ([_][]const u8{ nested, looping }, [_]Glyph{ 4, 2 }) |data, glyph| {
         const info = init(data) orelse return error.TestUnexpectedResult;
         // The triangle itself draws
-        const simple = try glyph_shape(&info, alloc, 1);
+        const simple = try glyph_shape(&info, alloc, 1, glyph_vertices_most);
         try std.testing.expect(simple.len > 0);
-        const shape = try glyph_shape(&info, alloc, glyph);
+        const shape = try glyph_shape(&info, alloc, glyph, glyph_vertices_most);
         try std.testing.expectEqual(@as(usize, 0), shape.len);
         const bitmap = try glyph_bitmap(&info, alloc, 0.1, glyph);
         if (bitmap.pixels) |pixels| for (pixels) |p| try std.testing.expectEqual(0, p);

@@ -1113,6 +1113,8 @@ fn damaged_glyph(alloc: std.mem.Allocator, points: u16) ![]u8 {
             try glyph.appendSlice(alloc, &std.mem.toBytes(@byteSwap(step)));
         }
     }
+    // Its header, its last point and no instructions, then a flag and two words a point
+    assert(glyph.items.len == header.len * 2 + 4 + @as(u32, points) * 5);
     return glyph.items;
 }
 
@@ -1162,4 +1164,102 @@ fn now_ms() i64 {
     const failed = std.c.clock_gettime(.MONOTONIC, &spec);
     assert(failed == 0);
     return @as(i64, spec.sec) * std.time.ms_per_s + @divTrunc(spec.nsec, std.time.ns_per_ms);
+}
+
+/// A one-page PDF of `content`, `width` by `height` units, with font /F1 (Go, embedded)
+/// and font /F2 of `program`, a TrueType program, when given.
+fn page_pdf(
+    alloc: std.mem.Allocator,
+    content: []const u8,
+    width: u32,
+    height: u32,
+    program: ?[]const u8,
+) ![]u8 {
+    assert(width > 0);
+    assert(height > 0);
+    const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
+    const given: []const u8 = program orelse "";
+    const stream_format = "<< /Length {d} >>\nstream\n{s}\nendstream";
+    return pdf_document.test_pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {d} {d}] " ++
+            "/Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>", .{
+            width, height,
+        }),
+        try std.fmt.allocPrint(alloc, stream_format, .{ content.len, content }),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Go /FirstChar 72 /LastChar 72 " ++
+            "/Widths [700] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
+        "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 9 0 R >>",
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Damaged /FirstChar 1 /LastChar 1 " ++
+            "/Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 8 0 R >>",
+        "<< /Type /FontDescriptor /FontName /Damaged /Flags 32 /FontFile2 10 0 R >>",
+        try std.fmt.allocPrint(alloc, stream_format, .{ ttf.len, ttf }),
+        try std.fmt.allocPrint(alloc, stream_format, .{ given.len, given }),
+    });
+}
+
+/// What a page drawn in a page's own memory gave: its pixels, its error when it failed,
+/// and the work its budget had left.
+const Drawn = struct { pixels: []u8, failed: ?Error, left: u64 };
+
+/// A test page's size in its units, and the pixels a unit is drawn at.
+const Sheet = struct { width: u32, height: u32, pixels_per_unit: u32 = 1 };
+
+/// The one page of `pdf`, its size `sheet`, drawn as `sheet` says in as much memory as a
+/// page is given (`raster.page_work_bytes`), with the page's whole budget.
+fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet) !Drawn {
+    assert(sheet.pixels_per_unit > 0);
+    var doc = try Document.open(alloc, pdf, "");
+    assert(doc.pages.len == 1);
+    const width = sheet.width * sheet.pixels_per_unit;
+    const height = sheet.height * sheet.pixels_per_unit;
+    const pixels = try alloc.alloc(u8, width * height);
+    const target: Page = .{ .buf = pixels, .width = width, .height = height, .stride = width };
+    const memory = try alloc.alloc(u8, raster.page_work_bytes);
+    var fixed = std.heap.FixedBufferAllocator.init(memory);
+    var fonts = try Fonts.init(alloc, null);
+    var shape_raster = try Raster.init(alloc, width, raster_rows);
+    var budget: raster.Budget = .{};
+    const lent: Lent = .{ .fonts = &fonts, .shape_raster = &shape_raster, .budget = &budget };
+    const scale: f32 = @floatFromInt(sheet.pixels_per_unit);
+    const device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(height) };
+    draw_lent(&doc, fixed.allocator(), 0, target, device, lent, null) catch |err| {
+        return .{ .pixels = pixels, .failed = err, .left = budget.left };
+    };
+    assert(budget.left <= raster.page_work_max);
+    return .{ .pixels = pixels, .failed = null, .left = budget.left };
+}
+
+test "a font of huge damaged glyphs takes none of a page's memory, its text after drawn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Thirty glyphs of 65,000 points each, and one made of twenty copies of the first:
+    // once each was read whole before it was found past the points a glyph may have,
+    // its points left in the page's memory, and the composite's 1.3 million points
+    // with them ran it out, losing the page
+    const points = 65_000;
+    var glyphs: std.ArrayList([]const u8) = .empty;
+    try glyphs.append(alloc, "");
+    const huge = try damaged_glyph(alloc, points);
+    for (0..30) |_| try glyphs.append(alloc, huge);
+    try glyphs.append(alloc, try truetype.test_composite(alloc, 1, 20));
+    const program = try truetype.test_font(alloc, glyphs.items);
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "BT /F2 30 Tf 5 10 Td ");
+    for (1..32) |code| try content.print(alloc, "<{x:0>2}> Tj ", .{code});
+    try content.appendSlice(alloc, "ET ");
+    const text = "0 g BT /F1 40 Tf 5 60 Td (HH) Tj ET";
+    try content.appendSlice(alloc, text);
+    const width = 200;
+    const height = 120;
+    const damaged = try page_pdf(alloc, content.items, width, height, program);
+    const alone = try page_pdf(alloc, text, width, height, program);
+    const sheet: Sheet = .{ .width = width, .height = height };
+    const drawn_damaged = try drawn_in_page_memory(alloc, damaged, sheet);
+    const drawn_alone = try drawn_in_page_memory(alloc, alone, sheet);
+    try std.testing.expectEqual(@as(?Error, null), drawn_damaged.failed);
+    try std.testing.expect(ink(drawn_alone.pixels) > 0);
+    try std.testing.expectEqualSlices(u8, drawn_alone.pixels, drawn_damaged.pixels);
 }

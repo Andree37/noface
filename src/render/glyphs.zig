@@ -119,14 +119,20 @@ pub const Program = struct {
         font_program: *const Program,
         alloc: std.mem.Allocator,
         glyph_index: u32,
+        vertices_max: u32,
     ) error{OutOfMemory}![]Vertex {
         // A glyph the font hasn't: nothing drawn
         if (glyph_index >= font_program.glyph_count()) return &.{};
         assert(font_program.outlines != .none); // Which has none
         assert(glyph_index < cff.glyphs_max);
         return switch (font_program.outlines) {
-            .sfnt, .stand_in => |*info| truetype.glyph_shape(info, alloc, @intCast(glyph_index)),
-            .cff => |*font| cff_shape(font, alloc, glyph_index),
+            .sfnt, .stand_in => |*info| truetype.glyph_shape(
+                info,
+                alloc,
+                @intCast(glyph_index),
+                vertices_max,
+            ),
+            .cff => |*font| cff_shape(font, alloc, glyph_index, vertices_max),
             .none => unreachable, // Of no glyphs, as just checked
         };
     }
@@ -314,9 +320,11 @@ fn cff_shape(
     font: *const cff.Font,
     alloc: std.mem.Allocator,
     glyph_index: u32,
+    vertices_max: u32,
 ) error{OutOfMemory}![]Vertex {
     var counting: cff.Context = .{ .out = .{ .bounds = null } };
     if (!cff.run(font, glyph_index, &counting)) return &.{};
+    if (counting.vertex_count > vertices_max) return &.{}; // Refused before it's read
     const vertices = try alloc.alloc(Vertex, counting.vertex_count);
     var drawing: cff.Context = .{ .out = .{ .vertices = vertices } };
     if (!cff.run(font, glyph_index, &drawing)) return &.{};

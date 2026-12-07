@@ -228,8 +228,8 @@ pub const Fonts = struct {
         if (glyph < font.outlines.len) {
             if (font.outlines[glyph]) |known| return known;
         }
-        const whole = try font.program.outline(work, glyph);
-        const read = if (whole.len <= outline_points_max) whole else &.{};
+        // One of more points is refused as it's read, before its points are
+        const read = try font.program.outline(work, glyph, outline_points_max);
         assert(read.len <= outline_points_max);
         switch (font.lifetime) {
             .page => {

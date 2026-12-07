@@ -86,27 +86,50 @@ comptime {
     for ([_]u32{ style.cover.width, style.cover.hero_width }) |w| assert(w > 2 * type_inset);
 }
 
-/// What a book's cover is made from: its picture, or, for a book without one or whose
-/// picture doesn't decode, its title and author set in type. Books alike in all three
-/// show the same cover, so they share it.
+/// What a book's cover is made from: its picture, and the book's file it was made from,
+/// or, for a book without one or whose picture doesn't decode, its title and author set
+/// in type. Books alike in all of them show the same cover, so they share it.
 pub const Source = struct {
     picture: ?[:0]const u8,
+    /// The book's file the picture was made from, as its size and change time say it
+    /// (`catalog.Entry.file_size`): a book replaced under the same name has its picture
+    /// made again at the same path, and is another cover. 0 without a picture.
+    picture_from: u64,
     title: []const u8,
     author: []const u8,
 
+    /// The seeds of the hashes below, each its own: "noface" and "nofile" in ASCII, so
+    /// the two never feed one another's numbers.
+    const key_seed: u64 = 0x6e6f66616365;
+    const file_print_seed: u64 = 0x6e6f66696c65;
+
     pub fn of(e: *const catalog.Entry) Source {
         const picture = e.cover_picture();
-        const source: Source = .{ .picture = picture, .title = e.title, .author = e.author };
+        const source: Source = .{
+            .picture = picture,
+            .picture_from = if (picture != null) file_print(e) else 0,
+            .title = e.title,
+            .author = e.author,
+        };
         if (source.picture) |p| assert(p.len > 0); // The index keeps none empty
+        if (source.picture == null) assert(source.picture_from == 0);
         return source;
+    }
+
+    /// The book's file as one number, its size and change time.
+    fn file_print(e: *const catalog.Entry) u64 {
+        const parts = [_]u64{ e.file_size, @bitCast(e.file_modified) };
+        assert(parts[0] == e.file_size);
+        return std.hash.Wyhash.hash(file_print_seed, std.mem.sliceAsBytes(&parts));
     }
 
     /// The source as a number: two different ones giving one is about 2^-64.
     fn key(s: Source) u64 {
-        var h = std.hash.Wyhash.init(0x6e6f66616365);
+        var h = std.hash.Wyhash.init(key_seed);
         // Each part ended, so where one stops and the next starts counts
         h.update(s.picture orelse "");
         h.update(&.{0});
+        h.update(std.mem.asBytes(&s.picture_from));
         h.update(s.title);
         h.update(&.{0});
         h.update(s.author);
@@ -336,7 +359,7 @@ test "a cover set in type has room for its title's lines above the author" {
 
 /// A book whose picture is `path`, which doesn't decode: its cover is set in type.
 fn test_source(path: [:0]const u8) Source {
-    return .{ .picture = path, .title = "A Title", .author = "An Author" };
+    return .{ .picture = path, .picture_from = 1, .title = "A Title", .author = "An Author" };
 }
 
 test "the pool keeps every cover it can and gives back the least lately used" {
@@ -373,7 +396,12 @@ test "the pool keeps every cover it can and gives back the least lately used" {
     try std.testing.expect(pool.prepare_grid(fonts, first));
     try std.testing.expect(!pool.prepare_grid(fonts, first));
     // A book without a picture, the same: set in type once
-    const typed: Source = .{ .picture = null, .title = "A Title", .author = "An Author" };
+    const typed: Source = .{
+        .picture = null,
+        .picture_from = 0,
+        .title = "A Title",
+        .author = "An Author",
+    };
     try std.testing.expect(pool.prepare_grid(fonts, typed));
     try std.testing.expect(!pool.prepare_grid(fonts, typed));
     // The hero's, the same, on a shelf of its own: kept as `hero_cover` then finds it
@@ -414,6 +442,10 @@ test "a cover given back and made again is the same cover, made from the same so
     var renamed = first;
     renamed.title = "Another Title";
     try std.testing.expect(!pool.grid_keeps(renamed));
+    // So is its picture made again from the book's file replaced under the same name
+    var replaced = first;
+    replaced.picture_from += 1;
+    try std.testing.expect(!pool.grid_keeps(replaced));
     // The hero's covers are kept apart from the grid's
     try std.testing.expect(!pool.hero_keeps(first));
 }

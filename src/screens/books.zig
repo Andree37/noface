@@ -1407,6 +1407,59 @@ test "a build keeps each cover as made while its file is the same, but one remov
     try std.testing.expectEqual(catalog.CoverState.unmade, test_cover_state(&library, "Book 0"));
 }
 
+test "a book replaced under the same name shows its own cover, made again, not the old one" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 1, 1 << 10);
+    defer test_folder_remove(root);
+    var t: TestLibrary = undefined;
+    try t.init(root);
+    defer t.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var cover_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const cover = try test_cover_path(&t, &cover_buffer, root, "Book 0.epub");
+    // Its cover's source as first made: copied, as the library it's read from closes
+    var picture_before: []const u8 = undefined;
+    var picture_from_before: u64 = undefined;
+    {
+        var library = try load(t.sources);
+        defer library.deinit();
+        test_arrange(&library, .listed, .title, .all, "");
+        try std.testing.expect(test_make_cover(&library, 0));
+        const made = test_book_titled(&library, "Book 0");
+        try std.testing.expectEqual(catalog.CoverState.saved, made.cover);
+        const source = covers.Source.of(made);
+        picture_before = try alloc.dupe(u8, source.picture.?);
+        picture_from_before = source.picture_from;
+    }
+    const old_cover = try file.read_whole(alloc, cover);
+    // Written over in place by another book: a PDF, its first page its cover
+    _ = try test_write_book(root, "Book 0.epub", @embedFile("../testdata/pages.pdf"));
+    // Built again, for a book more: the one replaced is read again
+    try test_add_epub(root, "Book 1");
+    var library = try load(t.sources);
+    defer library.deinit();
+    test_arrange(&library, .listed, .title, .all, "");
+    const replaced_title = "Three Pages"; // The PDF's own
+    // Its old picture gone with the file it was made from: made as it's first shown
+    const state_now = test_cover_state(&library, replaced_title);
+    try std.testing.expectEqual(catalog.CoverState.unmade, state_now);
+    try std.testing.expect(!file.exists(cover));
+    // Both covers made, the new book's and the replaced one's
+    try std.testing.expect(test_make_cover(&library, 0));
+    try std.testing.expect(test_make_cover(&library, 0));
+    try std.testing.expect(!test_make_cover(&library, 0));
+    const remade = test_book_titled(&library, replaced_title);
+    try std.testing.expectEqual(catalog.CoverState.saved, remade.cover);
+    const new_cover = try file.read_whole(alloc, cover);
+    try std.testing.expect(!std.mem.eql(u8, old_cover, new_cover));
+    // At the same path, but another cover: the pool never shows the old one's pixels
+    const source_after = covers.Source.of(remade);
+    try std.testing.expectEqualStrings(picture_before, source_after.picture.?);
+    try std.testing.expect(picture_from_before != source_after.picture_from);
+}
+
 /// How many books `library` lists, the hero among them.
 fn test_listed(library: *Library) u32 {
     return library.count() + @intFromBool(library.hero() != null);

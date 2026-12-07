@@ -127,6 +127,12 @@ pub const Entry = struct {
     /// none to keep.
     thumbnail: ?[:0]const u8 = null,
     cover: CoverState = .none,
+    /// A book noface's walk found: its file's size and change time as the library last
+    /// read it, which its cover was made from, so a file replaced under the same name
+    /// is told from the one before (ui/covers.zig `Source`). 0 for a book of the
+    /// device's, which its catalog describes.
+    file_size: u64 = 0,
+    file_modified: i64 = 0,
     added: u64 = 0,
     availability: Availability = .local,
     key: []const u8 = "",

@@ -65,8 +65,8 @@ pub const Record = extern struct {
     wpm: u32,
     text_offset: u64, // Where its texts start in the text file
     /// A walked book's file as it was read, so the next build needn't open it again
-    /// unless it changed (`builder.LastBuild.about_if`); 0 for a book of the device's,
-    /// which its catalog describes.
+    /// unless it changed (`builder.LastBuild.known_if`), and its cover made again if it
+    /// did; 0 for a book of the device's, which its catalog describes.
     file_size: u64,
     file_modified: i64,
     text_len: u32,
@@ -585,6 +585,8 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
         else
             null,
         .cover = r.flags.cover,
+        .file_size = r.file_size,
+        .file_modified = r.file_modified,
         .added = r.added,
         .availability = @fromBackingInt(@intCast(r.availability)),
         .key = texts[@backingInt(Field.key)],
@@ -692,8 +694,8 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
         .words_left = 0,
         .wpm = 0,
         .text_offset = text_offset,
-        .file_size = 0,
-        .file_modified = 0,
+        .file_size = e.file_size,
+        .file_modified = e.file_modified,
         .text_len = text_len,
         .series_index = if (storable) series_index else 0,
         .outside_short = if (e.outside) |o| o.short else 0,
@@ -729,6 +731,8 @@ test "a book's record and texts read back as the entry they were made from" {
         .device_percent = 30,
         .device_last = 98,
         .thumbnail = "/t/dune.jpg",
+        .file_size = 1 << 20,
+        .file_modified = 1_700_000_000,
         .added = 5,
         .availability = .downloading,
         .key = "B000",

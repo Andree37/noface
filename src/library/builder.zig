@@ -89,8 +89,8 @@ pub const Places = struct {
 /// out on purpose: looking at each on the user drive's FUSE file system, at every load,
 /// would cost a library of thousands a second or more each time. So a book copied over
 /// one of the same name is read again at the next build that happens for any other
-/// reason (`LastBuild.about_if` sees its file changed); the reader opens it by its new
-/// bytes either way.
+/// reason (`LastBuild.file_changed` sees its file changed, and its cover is made again);
+/// the reader opens it by its new bytes either way.
 pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     assert(places.dir.len > 0);
     assert(scratch.region.?.kind == .bump); // Its listing goes, rewound, as it ends
@@ -179,10 +179,12 @@ const Build = struct {
     incomplete: bool = false,
 
     /// Adds book `e` to the index, as the next id. A book noface's walk found comes with
-    /// its file's `facts`, so the next build reads it only if its file changed; a book
-    /// of the device's list has none, its catalog describing it.
-    fn add(b: *Build, e: *const catalog.Entry, facts: ?calls.Facts) void {
+    /// its file's facts (`catalog.Entry.file_size`), so the next build reads it only if
+    /// its file changed; a book of the device's list has none, its catalog describing it.
+    fn add(b: *Build, e: *const catalog.Entry) void {
         assert(b.count <= index.books_max);
+        if (e.origin == .device) assert(e.file_size == 0);
+        if (e.origin == .device) assert(e.file_modified == 0);
         if (b.count == index.books_max) {
             b.past_books_max += 1;
             return;
@@ -192,13 +194,7 @@ const Build = struct {
             b.past_text_max += 1;
             return;
         }
-        var r = index.record_of(e, b.text.size, len);
-        assert((facts != null) == (e.origin != .device));
-        if (facts) |f| {
-            r.file_size = f.size;
-            r.file_modified = f.modified_s;
-            r.seal();
-        }
+        const r = index.record_of(e, b.text.size, len);
         b.text.write(b.buffers.blob[0..len]);
         b.records.write(std.mem.asBytes(&r));
         b.count += 1;
@@ -530,7 +526,7 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
                 if (last.find(e.path)) |id| kept_reading(&e, last.reading(id));
             }
         }
-        b.add(&e, null);
+        b.add(&e);
     }
     if (lines.skipped > 0) log("library: {d} catalog lines too long\n", .{lines.skipped});
     assert(lines.at <= lines.reader.size);
@@ -595,16 +591,18 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     var reading: catalog.Progress = .none;
     if (b.last) |*last| {
         if (last.find(path)) |id| {
+            // Its file replaced since, under the same name: the cover made from the one
+            // before goes with it, so it's made from this one as it's first shown
+            // (`cover_state`), never the old one shown
+            if (last.file_changed(id, facts)) files.remove(cover_path);
             known = last.known_if(id, facts, b.places.cover);
             reading = last.reading(id).progress;
         }
     }
     var title_buffer: [files.path_bytes_max]u8 = undefined;
     const about = walked_about(b, path, cover_path, known, &title_buffer) orelse return;
-    // Added when its file was put here: its change time, none before 1970
-    const added: u64 = @intCast(@max(facts.modified_s, 0));
-    const e = walked_entry(path, &about, cover_path, reading, added);
-    b.add(&e, facts);
+    const e = walked_entry(path, &about, cover_path, reading, facts);
+    b.add(&e);
 }
 
 /// Where the cover of the book at `path` is kept, beside its state in `state_dir`.
@@ -870,16 +868,18 @@ fn kept_reading(e: *catalog.Entry, last: Kept) void {
 /// device's own date then, to tell whose that was.
 const Kept = struct { progress: catalog.Progress, device_last: u64 };
 
-/// A found book's entry, as `about` says it, `added` then.
+/// A found book's entry, as `about` says it, its file as `facts` say.
 fn walked_entry(
     path: [:0]const u8,
     about: *const About,
     cover_path: [:0]const u8,
     reading: catalog.Progress,
-    added: u64,
+    facts: calls.Facts,
 ) catalog.Entry {
     assert(path.len > 0);
     assert(reading.percent <= 100);
+    // Added when its file was put here: its change time, none before 1970
+    const added: u64 = @intCast(@max(facts.modified_s, 0));
     const e: catalog.Entry = .{
         .path = path,
         .title = about.title,
@@ -893,6 +893,8 @@ fn walked_entry(
         // Where its picture is kept or to be, whatever its state: made there later
         .thumbnail = cover_path,
         .cover = about.cover,
+        .file_size = facts.size,
+        .file_modified = facts.modified_s,
         .added = added,
         .series = about.series,
         .origin = .{ .walked = about.format },
@@ -938,13 +940,23 @@ const LastBuild = struct {
         return null;
     }
 
+    /// Whether record `id`'s book, walked to then, has had its file changed since, now
+    /// `facts`: copied over, or replaced by another under the same name.
+    fn file_changed(read: *const LastBuild, id: u32, facts: calls.Facts) bool {
+        assert(id < read.ix.header.count);
+        const r = read.ix.record(id);
+        if (r.flags.origin == .device) return false; // No file of its own kept
+        if (r.file_size != facts.size) return true;
+        return r.file_modified != facts.modified_s;
+    }
+
     /// What record `id` kept of its book, if the file is as it was then: its cover as
     /// made since, if it was, and still there as made at `size`.
     fn known_if(read: *const LastBuild, id: u32, facts: calls.Facts, size: CoverSize) ?Known {
         assert(id < read.ix.header.count);
         const r = read.ix.record(id);
         if (r.flags.origin == .device) return null; // Not walked to then
-        if (r.file_size != facts.size or r.file_modified != facts.modified_s) return null;
+        if (read.file_changed(id, facts)) return null;
         const e = read.ix.entry(id);
         const format = e.origin.walked; // Walked to, as its record says
         // A picture removed behind noface's back, or saved at another size, is made

@@ -884,10 +884,20 @@ const squashed_area = 1e-9;
 /// of every sample of a picture, at most `image_side_max` squared bytes, times one over
 /// its count stays inside 64 bits, and a mean's error from it is far below half a gray.
 const reciprocal_shift = 48;
+/// The counts of rows a reduction keeps its columns' reciprocals for
+/// (`Reduction.reciprocals`): the two a window of one height covers.
+const reciprocal_sets = 2;
 
+// A reduction's sums are added and scaled with wrapping operators, which these bounds
+// keep from ever wrapping: so the app's safe build doesn't check each for overflow,
+// which on the device's 32-bit core cost more than the sums, every sample passing
 comptime {
+    assert(reciprocal_sets == 2); // The one not used last is the other
     // A sum times its reciprocal: at most the most a byte is, times one past the shift
     assert(@as(u128, std.math.maxInt(u8) + 1) << reciprocal_shift <= std.math.maxInt(u64));
+    // A row of the picture's columns, each every row of a picture added up, summed along
+    const column_most = @as(u128, image_side_max) * std.math.maxInt(u8);
+    assert(column_most * image_side_max <= std.math.maxInt(u64));
 }
 
 /// A column of the screen that no column of the picture falls in.
@@ -905,10 +915,19 @@ const Reduction = struct {
     /// Each pixel column's samples, `outside` where none.
     columns: []Span,
     /// Each pixel column's reciprocal of the samples its mean takes, in fixed point
-    /// (`reciprocal_shift`), for `reciprocal_rows` rows: made again only when a pixel
-    /// row covers another count of rows, so a mean is a multiply and a shift.
+    /// (`reciprocal_shift`), so a mean is a multiply and a shift: one set of them for
+    /// each of two counts of rows, `reciprocal_rows` (0 for none yet). A pixel row
+    /// covers the picture's rows a window of one height holds, n or n + 1 of them, fewer
+    /// at its edges alone, so the two met last are kept, each made again only as a
+    /// third count is met, not each row (made, each is a division a column).
     reciprocals: []u64,
-    reciprocal_rows: u32 = 0,
+    reciprocal_rows: [reciprocal_sets]u32 = @splat(0),
+    /// The set of `reciprocals` used last, kept as a third count's are made.
+    reciprocal_latest: u32 = 0,
+    /// Each pixel column inside the picture covers one sample of a row: drawn no
+    /// smaller across than its samples. One row's means are then its samples, the mean
+    /// of one sample being that sample, so they're picked, not summed and scaled.
+    single: bool,
     /// Each pixel column's mean over the rows reduced last, rounded to a gray.
     means: []u8,
     /// The rows reduced last, `outside` before any: a pixel row covering the same ones,
@@ -939,7 +958,7 @@ const Reduction = struct {
         assert(width > 0);
         assert(gray.height <= image_side_max); // As every picture's grays are made
         const columns = try work.alloc(Span, width);
-        const reciprocals = try work.alloc(u64, width);
+        const reciprocals = try work.alloc(u64, width * reciprocal_sets);
         const any_y = centre(held.y0); // Its share of a column is nothing, whatever it is
         var from: u32 = gray.width;
         var to: u32 = 0;
@@ -963,6 +982,7 @@ const Reduction = struct {
             .gray = gray,
             .columns = columns,
             .reciprocals = reciprocals,
+            .single = across == inside.end - inside.first,
             .means = try work.alloc(u8, width),
             .accumulated = try work.alloc(u32, to - from),
             .running = try work.alloc(u64, to - from + 1),
@@ -970,7 +990,10 @@ const Reduction = struct {
             .across = across,
             .inside = inside,
         };
-        for (columns[inside.first..inside.end]) |column| assert(column.end > column.first);
+        for (columns[inside.first..inside.end]) |column| {
+            assert(column.end > column.first);
+            if (reduction.single) assert(column.end == column.first + 1);
+        }
         assert(reduction.across <= @as(u64, width) * gray.width);
         return reduction;
     }
@@ -1006,13 +1029,12 @@ const Reduction = struct {
         const gray = reduction.gray;
         const accumulated = reduction.accumulated;
         const count = rows.end - rows.first;
-        const start = rows.first * gray.width + reduction.from;
-        const first_line = gray.pixels[start..][0..accumulated.len];
-        if (count == 1) return reduction.column_means(u8, first_line, 1); // Read as it is
+        const first_row = gray.pixels[rows.first * gray.width ..][0..gray.width];
+        if (count == 1) return reduction.row_means(first_row); // Read as it is
         @memset(accumulated, 0);
         for (rows.first..rows.end) |row| {
             const line = gray.pixels[row * gray.width + reduction.from ..][0..accumulated.len];
-            for (accumulated, line) |*sum, sample_gray| sum.* += sample_gray;
+            for (accumulated, line) |*sum, sample_gray| sum.* +%= sample_gray;
         }
         reduction.column_means(u32, accumulated, count);
     }
@@ -1027,35 +1049,60 @@ const Reduction = struct {
     ) void {
         assert(line.len == reduction.accumulated.len);
         assert(rows_count > 0);
-        if (rows_count != reduction.reciprocal_rows) reduction.reciprocals_for(rows_count);
+        const set = reduction.reciprocals_for(rows_count);
         const from = reduction.from;
         const running = reduction.running;
         running[0] = 0;
         for (running[1..], running[0 .. running.len - 1], line) |*total, before, added| {
-            total.* = before + added;
+            total.* = before +% added;
         }
         const half = @as(u64, 1) << (reciprocal_shift - 1);
         const inside = reduction.inside; // Those outside it have no mean
         const means = reduction.means[inside.first..inside.end];
         const columns = reduction.columns[inside.first..inside.end];
-        const reciprocals = reduction.reciprocals[inside.first..inside.end];
+        const reciprocals = set[inside.first..inside.end];
         for (means, columns, reciprocals) |*value, column, reciprocal| {
             const sum = running[column.end - from] - running[column.first - from];
-            value.* = @intCast((sum * reciprocal + half) >> reciprocal_shift);
+            value.* = @intCast((sum *% reciprocal +% half) >> reciprocal_shift);
         }
+    }
+
+    /// Each pixel column's mean of its samples in the one picture row `row`: its
+    /// sample, picked, where each column covers one (`single`), else as `column_means`
+    /// finds them.
+    fn row_means(reduction: *Reduction, row: []const u8) void {
+        assert(row.len == reduction.gray.width);
+        const line = row[reduction.from..][0..reduction.accumulated.len];
+        if (!reduction.single) return reduction.column_means(u8, line, 1);
+        const inside = reduction.inside;
+        const means = reduction.means[inside.first..inside.end];
+        const columns = reduction.columns[inside.first..inside.end];
+        for (means, columns) |*value, column| value.* = row[column.first];
     }
 
     /// Each pixel column's reciprocal of its samples in `rows_count` rows: one over the
     /// count, past the shift's fraction by its least, so a whole mean comes out whole.
-    fn reciprocals_for(reduction: *Reduction, rows_count: u32) void {
+    /// Made into the set not used last unless one holds them already.
+    fn reciprocals_for(reduction: *Reduction, rows_count: u32) []const u64 {
         assert(rows_count > 0);
         assert(rows_count <= reduction.gray.height);
-        const one = @as(u64, 1) << reciprocal_shift;
-        for (reduction.reciprocals, reduction.columns) |*reciprocal, column| {
-            const count = @as(u64, column.end - column.first) * rows_count;
-            reciprocal.* = if (count > 0) one / count + 1 else 0;
-        }
-        reduction.reciprocal_rows = rows_count;
+        const kept = std.mem.indexOfScalar(u32, &reduction.reciprocal_rows, rows_count);
+        const set: u32 = if (kept) |index| @intCast(index) else fresh: {
+            const older = 1 - reduction.reciprocal_latest; // Of two
+            const one = @as(u64, 1) << reciprocal_shift;
+            const columns = reduction.columns;
+            const made = reduction.reciprocals[older * columns.len ..][0..columns.len];
+            for (made, columns) |*reciprocal, column| {
+                const count = @as(u64, column.end - column.first) * rows_count;
+                reciprocal.* = if (count > 0) one / count + 1 else 0;
+            }
+            reduction.reciprocal_rows[older] = rows_count;
+            break :fresh older;
+        };
+        reduction.reciprocal_latest = set;
+        assert(reduction.reciprocal_rows[set] == rows_count);
+        const width = reduction.columns.len;
+        return reduction.reciprocals[set * width ..][0..width];
     }
 
     /// The mean of pixel column `index`'s samples in the rows reduced last; null for a

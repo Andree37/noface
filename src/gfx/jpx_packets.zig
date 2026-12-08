@@ -337,9 +337,17 @@ fn precinct_nodes(resolution: *const Resolution, r: u32, across: u32, down: u32)
     return nodes;
 }
 
-/// Which of a tile's code-blocks keep their data: its first `kept` components', to
-/// `reduce` levels short of whole (fewer for a component of fewer levels).
-pub const Shape = struct { kept: u32, reduce: u32 };
+/// Which of a tile's code-blocks keep their data: the components `wanted`, to `reduce`
+/// levels short of whole (fewer for a component of fewer levels).
+pub const Shape = struct {
+    wanted: []const u16,
+    reduce: u32,
+
+    fn wants(shape: Shape, component: u32) bool {
+        assert(shape.wanted.len <= codestream.kept_max);
+        return std.mem.indexOfScalar(u16, shape.wanted, @intCast(component)) != null;
+    }
+};
 
 /// How much of each a tile of `rect` takes, kept as `shape` says. The counts grow with
 /// the tile's precincts and blocks: past `units_max` of them in all, it's refused before
@@ -351,11 +359,11 @@ pub fn measure(
     shape: Shape,
 ) error{BadJpx}!Counts {
     assert(size.components.len == params.codings.len);
-    assert(shape.kept <= codestream.kept_max);
+    assert(shape.wanted.len <= codestream.kept_max);
     var counts: Counts = .{};
     for (size.components, params.codings, 0..) |component, *coding, c| {
         const tile_component = component_rect(rect, component);
-        const kept_resolutions = kept_of(coding, c < shape.kept, shape.reduce);
+        const kept_resolutions = kept_of(coding, shape.wants(@intCast(c)), shape.reduce);
         counts.resolutions += @as(u64, coding.levels) + 1;
         for (0..@as(u32, coding.levels) + 1) |r| {
             const resolution = resolution_of(tile_component, coding, @intCast(r), 0, 0);
@@ -434,7 +442,7 @@ pub fn build(
             .dy = component.dy,
             .coding = coding,
             .resolutions = resolutions[@intCast(made.resolutions)..][0..all],
-            .kept = kept_of(coding, c < shape.kept, shape.reduce),
+            .kept = kept_of(coding, shape.wants(@intCast(c)), shape.reduce),
         };
         made.resolutions += all;
         for (tc.resolutions, 0..) |*resolution, r| {

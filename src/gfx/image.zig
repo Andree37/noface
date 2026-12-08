@@ -16,6 +16,7 @@ const jpx_decoder = @import("jpx.zig");
 const picture_header = @import("picture_header.zig");
 const png_decoder = @import("png.zig");
 const scaler = @import("rows.zig");
+const Budget = @import("raster.zig").Budget;
 const workspace = @import("workspace.zig");
 
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -278,16 +279,26 @@ const Target = union(enum) {
 pub const Scale = decoded.Scale;
 
 /// The picture formats noface decodes, each the same few things: how it's known, its
-/// size from its header alone, the smallest scale it decodes at itself, and its decoder,
-/// which hands its rows to a sink at a scale. The generic decoding below asks nothing
-/// else of a format.
+/// size from its header alone, the smallest scale it decodes at itself, how it's asked
+/// to read its samples (`Reading`, made of a picture's colour reading and the budget its
+/// work is taken from), and its decoder, which hands its rows to a sink at a scale. The
+/// generic decoding below asks nothing else of a format.
 const Jpeg = struct {
     const sniff = jpeg_decoder.is_jpeg;
     const header_size = jpeg_decoder.frame_size;
     /// Straight from each block's coarsest coefficients.
     const least: Scale = .eighth;
     const decode = jpeg_decoder.decode_rows;
+    const Reading = jpeg_decoder.ColourReading;
+    const reading_of = colour_alone;
 };
+
+/// A format's reading of its samples that's its colour reading alone: its work is the
+/// caller's to charge, by each gray it makes.
+fn colour_alone(colour: jpeg_decoder.ColourReading, budget: *Budget) jpeg_decoder.ColourReading {
+    _ = budget;
+    return colour;
+}
 
 const Png = struct {
     const sniff = png_decoder.is_png;
@@ -307,6 +318,8 @@ const Png = struct {
         _ = reading; // No CMYK, nor a /Decode: a PNG's samples are what they are
         return png_decoder.decode_rows(work, data, sink);
     }
+    const Reading = jpeg_decoder.ColourReading;
+    const reading_of = colour_alone;
 };
 
 const Jpx = struct {
@@ -315,6 +328,13 @@ const Jpx = struct {
     /// By leaving out its resolution levels above (T.800, B.5).
     const least: Scale = .eighth;
     const decode = jpx_decoder.decode_rows;
+    const Reading = jpx_decoder.Reading;
+
+    /// Its components as its own file says, its work taken from `budget`.
+    fn reading_of(colour: jpeg_decoder.ColourReading, budget: *Budget) Reading {
+        assert(budget.left > 0);
+        return .{ .colour = colour, .components = .own, .budget = budget };
+    }
 };
 
 const formats = .{ Jpeg, Png, Jpx };
@@ -331,12 +351,35 @@ fn decoded_into(
     defer work.reset();
     var encoded = source.bytes;
     if (source.inflate_to) |size| encoded = try inflated(&work, source.bytes, size);
+    // A book's picture or a cover isn't drawn on a page's time: all the work there is
+    var budget: Budget = .{ .left = std.math.maxInt(u64) };
     inline for (formats) |Format| {
         if (Format.sniff(encoded)) {
-            return decoded_as(Format, out, encoded, source.colour, target, &work);
+            const reading = Format.reading_of(source.colour, &budget);
+            return decoded_as(Format, out, encoded, reading, target, &work);
         }
     }
     return error.Undecodable;
+}
+
+/// A PDF's JPEG 2000 picture in `bytes`, at its own size or a half, a quarter or an
+/// eighth of it, as `decode_gray_from` decodes any picture: read as `reading` says, its
+/// components taken as the PDF's colour space says, or its opacity alone, and its work
+/// taken from the reading's budget. The caller owns the pixels.
+pub fn decode_jpx_gray(
+    alloc: std.mem.Allocator,
+    bytes: []const u8,
+    reading: jpx_decoder.Reading,
+    pixels_max: u64,
+) Error!Gray {
+    assert(pixels_max > 0);
+    if (!Jpx.sniff(bytes)) return error.Undecodable;
+    var work = workspace.Workspace.init(decoder_memory.allocator(), workspace.bytes_max);
+    defer work.reset();
+    const gray = try decoded_as(Jpx, alloc, bytes, reading, .{ .own = pixels_max }, &work);
+    gray.invariants();
+    assert(@as(u64, gray.width) * gray.height <= pixels_max);
+    return gray;
 }
 
 /// What one try at decoding a picture makes: a size, from the decoding at a scale.
@@ -344,7 +387,8 @@ const Attempt = struct { size: Size, scale: Scale };
 
 /// Decodes a picture of `Format` as `target` asks, its components read as `reading`
 /// says, at the first scale it needs (`Target.scale_first`), or smaller when that needs
-/// more than the workspace has or its result more than `out` has, as far as a smaller
+/// more than the workspace has, more work than the reading's budget has left, or its
+/// result more than `out` has, as far as a smaller
 /// try makes a difference: a smaller decoding or a smaller result. When none fits, out
 /// of memory if the last try was short of memory now, which may come back, and
 /// undecodable if it was past a limit, which no wait mends.
@@ -352,7 +396,7 @@ fn decoded_as(
     comptime Format: type,
     out: std.mem.Allocator,
     encoded: []const u8,
-    reading: jpeg_decoder.ColourReading,
+    reading: Format.Reading,
     target: Target,
     work: *workspace.Workspace,
 ) Error!Gray {
@@ -389,6 +433,8 @@ fn decoded_as(
         } else |err| switch (err) {
             error.Undecodable => return error.Undecodable,
             error.OutOfMemory => past_limit = work.limit_reached,
+            // More work than its budget has left at this scale: a smaller one may fit
+            error.WorkSpent => past_limit = true,
         }
     }
     return if (past_limit) error.Undecodable else error.OutOfMemory;
@@ -400,17 +446,19 @@ fn decoded_at(
     comptime Format: type,
     out: std.mem.Allocator,
     encoded: []const u8,
-    reading: jpeg_decoder.ColourReading,
+    reading: Format.Reading,
     attempt: Attempt,
     work: *workspace.Workspace,
-) Error!Gray {
+) (Error || error{WorkSpent})!Gray {
     assert(attempt.size.width > 0);
     assert(attempt.size.height > 0);
     var sink = scaler.Sink{ .size = attempt.size, .out = out };
     Format.decode(work.allocator(), encoded, &sink, attempt.scale, reading) catch |err| {
         // Each decoder gives the sink back as it was, on an error
         assert(sink.mode == .waiting);
-        if (err == error.OutOfMemory) return error.OutOfMemory;
+        const any: anyerror = err;
+        if (any == error.OutOfMemory) return error.OutOfMemory;
+        if (any == error.WorkSpent) return error.WorkSpent;
         return error.Undecodable;
     };
     const size = attempt.size;
@@ -1190,18 +1238,20 @@ fn test_decode_at(
     encoded: []const u8,
     scale: Scale,
     bytes_max: u64,
-) Error!Gray {
+) (Error || error{WorkSpent})!Gray {
     var work = workspace.Workspace.init(alloc, bytes_max);
     defer work.reset();
     const target = Target{ .own = decoded.pixels_max };
+    var budget: Budget = .{ .left = std.math.maxInt(u64) };
     inline for (formats) |Format| {
         if (Format.sniff(encoded)) {
             const whole = Format.header_size(encoded) orelse return error.Undecodable;
+            const reading = Format.reading_of(.adobe, &budget);
             if (scale == .whole) {
-                return decoded_as(Format, alloc, encoded, .adobe, target, &work);
+                return decoded_as(Format, alloc, encoded, reading, target, &work);
             }
             const attempt = Attempt{ .size = target.size_at(whole, scale), .scale = scale };
-            return decoded_at(Format, alloc, encoded, .adobe, attempt, &work);
+            return decoded_at(Format, alloc, encoded, reading, attempt, &work);
         }
     }
     return error.Undecodable;

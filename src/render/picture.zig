@@ -16,9 +16,10 @@
 //! drawn whole without its picture; `draw_or_box`, for a page shown to read, stands a
 //! box of the placeholder's gray where the picture goes and the page goes on. A JPEG's
 //! and a JPEG 2000's (JPXDecode, 7.4.9) samples are decoded by noface's own decoders to
-//! no more grays than they're drawn at; a JPEG 2000's own opacity (`/SMaskInData`) is
-//! left out, the picture drawn opaque. CCITT and JBIG2 come later; until then they're
-//! passed over.
+//! no more grays than they're drawn at, a JPEG 2000's components taken as the
+//! dictionary's colour space says (7.4.9) and its work taken from the page's budget as
+//! it's done; its own opacity (`/SMaskInData`) is its soft mask, made as any picture's
+//! mask is. CCITT and JBIG2 come later; until then they're passed over.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -27,6 +28,8 @@ const pdf_object = @import("../pdf/object.zig");
 const pdf_filters = @import("../pdf/filters.zig");
 const sample = pdf_filters.sample;
 const image = @import("../gfx/image.zig");
+const jpeg = @import("../gfx/jpeg.zig");
+const jpx = @import("../gfx/jpx.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Page = @import("../gfx/page.zig").Page;
 const luma = @import("../gfx/decoded.zig").luma;
@@ -76,9 +79,6 @@ comptime {
 /// The work making a gray of a picture's samples takes: twice a pixel's blending, as a
 /// sample of any depth and space is read, measured.
 const gray_work = 2;
-/// The work decoding a gray of a JPEG 2000 picture takes: its code-blocks' passes over
-/// every bit-plane and its inverse wavelet's levels, measured on a page of them.
-const jpx_work = 8 * gray_work;
 /// The work putting a pixel of a picture on the page takes: twice a shape's pixel, as
 /// each is placed through the inverse transform before it's blended, measured.
 const blit_work = 2;
@@ -108,7 +108,12 @@ const MadeKey = struct {
     data: usize, // usize: an address
     /// The most grays it's made for when its codec decodes to that (`made_for`), else 0.
     wanted: u64,
+    part: Part,
 };
+
+/// What of a picture's data its grays are made of: the picture, or a JPEG 2000's
+/// opacity channel (11.6.5.3, `/SMaskInData`), its soft mask.
+const Part = enum { picture, opacity };
 /// A JPEG is decoded to at most this many times the pixels it's drawn on: twice its
 /// drawn width and height, so sampling it down stays smooth, never more than it shows.
 const decoded_per_drawn = 4;
@@ -182,14 +187,14 @@ fn draw_image(
     assert(stream.dict.get("Subtype") != null); // An image, as the walk read it
     const info = try Info.of(doc, painter.work, spaces, stream.dict, resources);
     const wanted = wanted_of(ctm);
-    const gray = try made_gray(painter, made, doc, info, stream, wanted) orelse return;
+    const gray = try made_gray(painter, made, doc, info, stream, wanted, .picture) orelse return;
     const masked: Masked = .{
         .doc = doc,
         .spaces = spaces,
         .resources = resources,
         .wanted = wanted,
     };
-    switch (try masking_of(painter, made, &masked, stream.dict, info)) {
+    switch (try masking_of(painter, made, &masked, stream, info)) {
         .none => try blit(painter, ctm, paint, info, gray, null),
         .alpha => |*alpha| try blit(painter, ctm, paint, info, gray, alpha),
         .passed_over => {},
@@ -206,17 +211,20 @@ fn made_gray(
     info: Info,
     stream: xref.Stream,
     wanted: u64,
+    part: Part,
 ) Error!?Gray {
     assert(wanted > 0);
     const codec = try doc.codec_of(stream.dict);
+    if (part == .opacity) assert(codec == .jpx);
     const data = @intFromPtr(stream.data.ptr);
-    const key: MadeKey = .{ .data = data, .wanted = made_for(codec, wanted) };
+    const key: MadeKey = .{ .data = data, .wanted = made_for(codec, wanted), .part = part };
     const found = try made.getOrPut(painter.work, key);
     if (!found.found_existing) {
         // Short of memory until it's made: none half made, and memory running out as
         // it's made is what each drawing of it after meets too
         found.value_ptr.* = .short_of_memory;
-        found.value_ptr.* = try making_of(painter, doc, info, stream, wanted);
+        const asked: Asked = .{ .wanted = wanted, .part = part };
+        found.value_ptr.* = try making_of(painter, doc, info, stream, asked);
     }
     assert(made.count() > 0);
     return switch (found.value_ptr.*) {
@@ -298,27 +306,37 @@ const Covering = struct { value: u8, share: f32 };
 /// large to unpack, or past the page's budget), its picture with it.
 const Masking = union(enum) { none, alpha: Alpha, passed_over };
 
-/// The mask an image XObject's dictionary `dict` gives its picture (8.9.6): its soft
-/// mask (`/SMask`, 11.6.5.3), which a reader takes over any other, else its image mask
-/// (`/Mask` as a stream, 8.9.6.3); each made as a picture is, its grays within the same
-/// limits and kept once a page as a picture's are (`made_gray`). None for a picture
-/// without one, for a stencil, which is a mask itself, and for one naming no stream or
-/// one that isn't an image mask. Memory running out goes up.
+/// The mask an image XObject's `stream` gives its picture (8.9.6): a JPEG 2000's own
+/// opacity when `/SMaskInData` says it has one (11.6.5.3), which a reader takes over
+/// `/SMask`; else its soft mask (`/SMask`), which a reader takes over any other, else
+/// its image mask (`/Mask` as a stream, 8.9.6.3); each made as a picture is, its grays
+/// within the same limits and kept once a page as a picture's are (`made_gray`). None
+/// for a picture without one, for a stencil, which is a mask itself, and for one
+/// naming no stream or one that isn't an image mask. Memory running out goes up.
 fn masking_of(
     painter: *Painter,
     made: *Made,
     masked: *const Masked,
-    dict: Dict,
+    stream: xref.Stream,
     info: Info,
 ) Error!Masking {
+    const dict = stream.dict;
     assert(masked.wanted > 0);
     assert(dict.get("Subtype") != null); // An image's, as the walk read it
     if (info.samples == .stencil) return .none;
     const doc = masked.doc;
     const work = painter.work;
+    if (try opacity_in_data(doc, dict)) |premultiplied| {
+        const gray = try made_gray(painter, made, doc, info, stream, masked.wanted, .opacity) orelse
+            return .passed_over;
+        // Premultiplied, its colours are with black: a matte of 0 (11.6.5.3)
+        const matte: ?f32 = if (premultiplied) 0 else null;
+        return .{ .alpha = .{ .gray = gray, .kind = .soft, .matte = matte } };
+    }
     if (try mask_stream(doc, work, dict, "SMask")) |soft| {
         const soft_info = try Info.of(doc, work, masked.spaces, soft.dict, masked.resources);
-        const gray = try made_gray(painter, made, doc, soft_info, soft, masked.wanted) orelse
+        const wanted = masked.wanted;
+        const gray = try made_gray(painter, made, doc, soft_info, soft, wanted, .picture) orelse
             return .passed_over;
         const matte = try matte_of(doc, soft.dict, info);
         return .{ .alpha = .{ .gray = gray, .kind = .soft, .matte = matte } };
@@ -326,9 +344,22 @@ fn masking_of(
     const image_mask = try mask_stream(doc, work, dict, "Mask") orelse return .none;
     const mask_info = try Info.of(doc, work, masked.spaces, image_mask.dict, masked.resources);
     if (mask_info.samples != .stencil) return .none; // Not an image mask
-    const gray = try made_gray(painter, made, doc, mask_info, image_mask, masked.wanted) orelse
+    const wanted = masked.wanted;
+    const gray = try made_gray(painter, made, doc, mask_info, image_mask, wanted, .picture) orelse
         return .passed_over;
     return .{ .alpha = .{ .gray = gray, .kind = .stencil, .matte = null } };
+}
+
+/// Whether a JPEG 2000 picture's own data holds its opacity (7.4.9, `/SMaskInData` 1),
+/// or its opacity with its colours premultiplied by it (2): null for neither, or for
+/// another codec, which has none.
+fn opacity_in_data(doc: *Document, dict: Dict) error{OutOfMemory}!?bool {
+    const given = try doc.deref(dict.get("SMaskInData") orelse return null);
+    const kind = given.number() orelse return null;
+    if (kind != 1 and kind != 2) return null;
+    if (try doc.codec_of(dict) != .jpx) return null;
+    assert(kind >= 1);
+    return kind == 2;
 }
 
 /// The stream `dict`'s entry `key` names: null for none, for a name (`/None`) or an
@@ -370,14 +401,14 @@ fn making_of(
     doc: *Document,
     info: Info,
     stream: xref.Stream,
-    wanted: u64,
+    asked: Asked,
 ) Error!Making {
     const limit = unpacked_limit(painter) orelse return .passed_over;
     const unpacked = doc.decoded(painter.work, stream, limit) catch |err| {
         try pdf_document.pass_over(err); // Damaged, or too large to unpack
         return .passed_over;
     };
-    const gray = try gray_of(painter, info, unpacked, wanted) orelse return .passed_over;
+    const gray = try gray_of(painter, info, unpacked, asked) orelse return .passed_over;
     return .{ .made = gray };
 }
 
@@ -399,7 +430,8 @@ fn draw_inline(
         try pdf_document.pass_over(err); // As `draw_image` passes one over
         return;
     };
-    const gray = try gray_of(painter, info, unpacked, wanted_of(ctm)) orelse return;
+    const asked: Asked = .{ .wanted = wanted_of(ctm), .part = .picture };
+    const gray = try gray_of(painter, info, unpacked, asked) orelse return;
     try blit(painter, ctm, paint, info, gray, null); // An inline picture has no mask (8.9.7)
 }
 
@@ -428,8 +460,9 @@ const Samples = union(enum) {
     colour: Colour,
 };
 
-/// Colour samples: each pixel's components in `space`, `bits` deep each.
-const Colour = struct { space: color.Space, bits: u32 };
+/// Colour samples: each pixel's components in `space`, `bits` deep each, and whether
+/// the dictionary named the space, as a JPEG 2000 needn't (7.4.9).
+const Colour = struct { space: color.Space, bits: u32, named: bool };
 
 /// The most bits a sample may have (8.9.5.1).
 const bits_max = pdf_filters.sample_bits_max;
@@ -509,6 +542,7 @@ fn colour_of(
     const colour: Colour = .{
         .space = space,
         .bits = if (bits >= 1 and bits <= bits_max) @intFromFloat(bits) else 8,
+        .named = named != .null,
     };
     assert(colour.bits >= 1);
     assert(colour.bits <= bits_max);
@@ -536,7 +570,7 @@ fn gray_of(
     painter: *Painter,
     info: Info,
     unpacked: pdf_document.Decoded,
-    wanted: u64,
+    asked: Asked,
 ) error{OutOfMemory}!?Gray {
     assert(info.bits() >= 1);
     assert(info.components() >= 1);
@@ -544,10 +578,11 @@ fn gray_of(
     const cost = picture_work_least + unpacked.bytes.len;
     if (!painter.budget.spend(cost)) return null; // The page's time spent
     const gray: Gray = if (unpacked.undecoded) |codec| switch (codec) {
-        .dct, .jpx => |coded| try decoded(painter, info, coded, unpacked.bytes, wanted) orelse
+        .dct, .jpx => |coded| try decoded(painter, info, coded, unpacked.bytes, asked) orelse
             return null,
         .ccitt, .jbig2 => return null, // Not drawn yet
     } else try samples(painter, info, unpacked.bytes) orelse return null;
+    if (asked.part == .opacity) assert(unpacked.undecoded == .jpx);
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     return gray;
 }
@@ -571,40 +606,49 @@ fn drawn_pixels(ctm: Matrix) u64 {
     return @max(1, pixels);
 }
 
-/// The JPEG or JPEG 2000 picture in `bytes`, decoded to no more than `wanted` grays:
+/// What a picture's grays are asked for: the most there may be, as `wanted_of` has it,
+/// and what of its data they're made of.
+const Asked = struct { wanted: u64, part: Part };
+
+/// The JPEG or JPEG 2000 picture in `bytes`, decoded to no more than `asked`'s grays:
 /// shrunk by its DCT, or by leaving out its wavelet's finest levels, when it's drawn
 /// small, as a page measured for its margins is. Its samples read as a PDF stores them
 /// (8.9.5.2): its components as they are, through `/Decode` (which a JPEG 2000's only
 /// go through as a stencil's, table 89), a CMYK picture's inks never taken as turned
-/// round unless `/Decode` says so. Each gray it makes is pieces of the page's work, as
-/// its codec's are (`decode_work`); past what's left, passed over, as is one that can't
-/// be decoded. One memory won't hold even made smaller goes up.
+/// round unless `/Decode` says so. Each gray it makes is a piece of the page's work, and
+/// a JPEG 2000's decoding takes its own from the page's budget as it's done (gfx/jpx.zig
+/// `Reading`); past what's left, passed over, as is one that can't be decoded. One
+/// memory won't hold even made smaller goes up.
 fn decoded(
     painter: *Painter,
     info: Info,
     codec: pdf_filters.Codec,
     bytes: []const u8,
-    wanted: u64,
+    asked: Asked,
 ) error{OutOfMemory}!?Gray {
-    assert(wanted > 0);
-    const work = decode_work(codec);
-    const affordable = painter.budget.left / work;
-    const most = @min(wanted, affordable);
+    assert(asked.wanted > 0);
+    if (asked.part == .opacity) assert(codec == .jpx);
+    const most = @min(asked.wanted, painter.budget.left / gray_work);
     if (most == 0) return null;
     const decoded_inverted = codec == .dct or info.samples == .stencil;
-    const source: image.Encoded = .{
-        .bytes = bytes,
-        .inflate_to = null,
-        .colour = if (info.inverted and decoded_inverted) .inverted else .raw,
+    const colour: jpeg.ColourReading = if (info.inverted and decoded_inverted) .inverted else .raw;
+    const made_or = switch (codec) {
+        .dct => image.decode_gray_from(painter.work, .{ .bytes = bytes, .colour = colour }, most),
+        .jpx => image.decode_jpx_gray(painter.work, bytes, .{
+            .colour = colour,
+            .components = components_of(info, asked.part),
+            .budget = painter.budget,
+        }, most),
+        .ccitt, .jbig2 => unreachable, // Not decoded yet: `gray_of` passes them over
     };
-    const made = image.decode_gray_from(painter.work, source, most) catch |err| switch (err) {
-        error.Undecodable => return null, // Damaged, or past what's decoded: passed over
+    const made = made_or catch |err| switch (err) {
+        error.Undecodable => return null, // Damaged, past what's decoded or the page's time
         error.OutOfMemory => return error.OutOfMemory,
     };
     assert(made.pixels.len == @as(u64, made.width) * made.height);
-    assert(made.pixels.len <= most); // So the budget holds it
-    const paid = painter.budget.spend(made.pixels.len * work);
-    assert(paid);
+    assert(made.pixels.len <= most);
+    // The page's time spent decoding it, its grays not made after all
+    if (!painter.budget.spend(made.pixels.len * gray_work)) return null;
     switch (info.samples) {
         .stencil => stencil_of_gray(made.pixels),
         .colour => {},
@@ -612,17 +656,26 @@ fn decoded(
     return .{ .pixels = made.pixels, .width = made.width, .height = made.height };
 }
 
-/// The work decoding a gray of a codec's picture takes: a JPEG's as making any gray
-/// does; a JPEG 2000's, its bit-planes' passes and its wavelet's levels, measured as
-/// several times that.
-fn decode_work(codec: pdf_filters.Codec) u64 {
-    const work: u64 = switch (codec) {
-        .dct => gray_work,
-        .jpx => jpx_work,
-        .ccitt, .jbig2 => unreachable, // Not decoded yet
+/// What a JPEG 2000's components are taken as (7.4.9): its opacity alone, for its soft
+/// mask; as the dictionary's colour space says, when it names one of gray, RGB or CMYK
+/// (by name or by an ICC profile's count of components) or an indexed one; else as the
+/// file's own colour says.
+fn components_of(info: Info, part: Part) jpx.Components {
+    if (part == .opacity) return .opacity;
+    const colour = switch (info.samples) {
+        .stencil => return .own,
+        .colour => |colour| colour,
     };
-    assert(work >= gray_work);
-    return work;
+    if (!colour.named) return .own;
+    const components: jpx.Components = switch (colour.space) {
+        .gray => .gray,
+        .rgb => .rgb,
+        .cmyk => .cmyk,
+        .indexed => |table| .{ .indexed = table },
+        .lab, .tint, .inks, .pattern => .own,
+    };
+    assert(colour.named);
+    return components;
 }
 
 /// How a picture's raw samples are unpacked into grays: every `step`th sample of every
@@ -828,7 +881,7 @@ const placeholder_pixels = [1]u8{placeholder_gray};
 const placeholder_info: Info = .{
     .width = placeholder_pixels.len,
     .height = 1,
-    .samples = .{ .colour = .{ .space = .gray, .bits = 8 } },
+    .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
     .inverted = false,
 };
 
@@ -1358,7 +1411,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
     const info: Info = .{
         .width = 7,
         .height = 5,
-        .samples = .{ .colour = .{ .space = .gray, .bits = 8 } },
+        .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
         .inverted = false,
     };
     // A clip of the whole page as a shape: the general path, each sample blended in whole
@@ -1435,7 +1488,7 @@ test "byte samples of gray, an index and RGB read through tables as the general 
         const info: Info = .{
             .width = width,
             .height = height,
-            .samples = .{ .colour = .{ .space = space, .bits = 8 } },
+            .samples = .{ .colour = .{ .space = space, .bits = 8, .named = true } },
             .inverted = false,
         };
         var budget: raster.Budget = .{ .left = page_work.page_work_max };
@@ -1461,7 +1514,7 @@ test "a picture of more samples than a page's grays is sampled down, never faili
     const info: Info = .{
         .width = side,
         .height = side,
-        .samples = .{ .colour = .{ .space = .gray, .bits = 1 } },
+        .samples = .{ .colour = .{ .space = .gray, .bits = 1, .named = true } },
         .inverted = false,
     };
     var page_pixels: [1]u8 = undefined;
@@ -1503,7 +1556,7 @@ test "/Decode turns each component round for every space, an index counted from 
         const info: Info = .{
             .width = 1,
             .height = 1,
-            .samples = .{ .colour = .{ .space = space, .bits = 8 } },
+            .samples = .{ .colour = .{ .space = space, .bits = 8, .named = true } },
             .inverted = true,
         };
         const one: Unpacking = .{ .step = 1, .width = 1, .height = 1 };

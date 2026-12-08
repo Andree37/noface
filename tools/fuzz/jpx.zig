@@ -1,8 +1,10 @@
 //! JPEG 2000 pictures made to break noface's decoder: the starting files damaged byte
 //! by byte, or a codestream's marker segments (its main header's, and each tile-part
 //! whole) dropped, repeated and swapped, decoded at every scale to their own size or
-//! any other, straight and through the picture layer the app draws with. A picture
-//! decoded must have given its rows at no more than its header's size at that scale.
+//! any other, straight and through the picture layer the app draws with: its components
+//! taken as a PDF may ask (a colour space, an index, its opacity), and its work held to
+//! a budget of any size. A picture decoded must have given its rows at no more than its
+//! header's size at that scale.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -61,9 +63,38 @@ pub fn replay(input: []const u8) common.Error!void {
 }
 
 fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
-    core.jpx.decode_rows(work, data, sink, reading.scale, reading.colour) catch return false;
+    // The input's own bytes choose what its components are taken as, and how much
+    // work it may do: as a PDF asks, and down to none
+    assert(data.len <= std.math.maxInt(u32));
+    assert(sink.mode == .waiting);
+    var prng = common.input_random(data);
+    const random = prng.random();
+    var table: [256]u8 = undefined;
+    random.bytes(&table);
+    const components: core.jpx.Components = switch (random.uintLessThan(u8, 6)) {
+        0 => .gray,
+        1 => .rgb,
+        2 => .cmyk,
+        3 => .{ .indexed = &table },
+        4 => .opacity,
+        else => .own,
+    };
+    const most = std.math.maxInt(u64);
+    var budget: core.jpx.Budget = .{
+        .left = if (random.boolean()) most else random.uintLessThan(u64, work_most),
+    };
+    const jpx_reading: core.jpx.Reading = .{
+        .colour = reading.colour,
+        .components = components,
+        .budget = &budget,
+    };
+    core.jpx.decode_rows(work, data, sink, reading.scale, jpx_reading) catch return false;
     return true;
 }
+
+/// The most work a budget is given at random: as much as a small picture's decoding
+/// takes, so both ends are met.
+const work_most = 1 << 20;
 
 /// `input` decoded at a random scale, its components read in any of the ways asked of
 /// the decoder, to its own size there or any other.

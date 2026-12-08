@@ -17,6 +17,7 @@ const box_codestream = "jp2c";
 const box_colour = "colr";
 const box_palette = "pclr";
 const box_mapping = "cmap";
+const box_definition = "cdef";
 /// A box's header: its length and type, then a longer length when the first is 1 (I.4).
 const box_header_bytes = 8;
 const box_long_bytes = 16;
@@ -34,6 +35,11 @@ const enumerated_cmyk = 12;
 const mapping_bytes = 4;
 const mapping_type_at = 2;
 const mapping_palette = 1;
+/// A channel definition (I.5.3.6): its channel, its type and what it's associated
+/// with; the types of an opacity channel, plain and premultiplied.
+const definition_bytes = 6;
+const type_opacity = 1;
+const type_premultiplied = 2;
 /// The most palette entries kept: a byte's worth, as an index becomes a gray's.
 pub const palette_entries_max = 256;
 /// The most columns a palette's gray is made of: CMYK's.
@@ -44,6 +50,8 @@ const palette_columns_max = 4;
 pub const Colour = struct {
     space: Space = .unknown,
     palette: ?Palette = null,
+    /// The component that's the picture's opacity, as its channel definition says.
+    opacity: ?u16 = null,
 };
 
 pub const Space = enum { unknown, gray, rgb, ycc, cmyk };
@@ -121,6 +129,8 @@ fn read_colour(content: []const u8) Error!Colour {
             palette = box.content;
         } else if (std.mem.eql(u8, &box.kind, box_mapping)) {
             indexing = indexing_of(box.content);
+        } else if (std.mem.eql(u8, &box.kind, box_definition)) {
+            colour.opacity = opacity_of(box.content);
         }
     }
     if (palette) |entries| colour.palette = try read_palette(entries, indexing);
@@ -152,6 +162,20 @@ fn indexing_of(content: []const u8) u16 {
         }
     }
     return 0;
+}
+
+/// The component a channel definition box (I.5.3.6) says is the opacity, plain or
+/// premultiplied: null for none.
+// Assertions: it only reads the file's own box, which may hold anything.
+fn opacity_of(content: []const u8) ?u16 {
+    var at: u32 = 2; // Past the count, which the box's length says again
+    while (at + definition_bytes <= content.len) : (at += definition_bytes) {
+        const kind = std.mem.readInt(u16, content[at + 2 ..][0..2], .big);
+        if (kind == type_opacity or kind == type_premultiplied) {
+            return std.mem.readInt(u16, content[at..][0..2], .big);
+        }
+    }
+    return null;
 }
 
 /// A palette box (I.5.3.4): each entry made a gray of its columns, one alone, three as

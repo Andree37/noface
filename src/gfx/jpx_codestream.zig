@@ -1,0 +1,750 @@
+//! A JPEG 2000 codestream's headers (ITU-T T.800 | ISO/IEC 15444-1, Annex A): the main
+//! header's marker segments read into what every tile starts from, its tile-parts found
+//! (A.4.2), and each tile's own coding and quantization over those, by A.6's order of
+//! precedence: a tile-part's COC over its COD over the main header's COC over its COD,
+//! and the same for QCC and QCD.
+//!
+//! Every length and count is checked against the bytes it's in and the limits below:
+//! a segment that doesn't fit, or says what Part 1 doesn't allow, refuses the picture,
+//! never reads past it.
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const blocks = @import("jpx_blocks.zig");
+
+pub const Error = error{ BadJpx, OutOfMemory };
+
+/// The markers (A.2, table A.2).
+pub const marker = struct {
+    pub const soc = 0xff4f;
+    pub const sot = 0xff90;
+    pub const sod = 0xff93;
+    pub const eoc = 0xffd9;
+    pub const siz = 0xff51;
+    pub const cod = 0xff52;
+    pub const coc = 0xff53;
+    pub const rgn = 0xff5e;
+    pub const qcd = 0xff5c;
+    pub const qcc = 0xff5d;
+    pub const poc = 0xff5f;
+    pub const ppm = 0xff60;
+    pub const ppt = 0xff61;
+    pub const sop = 0xff91;
+    pub const eph = 0xff92;
+};
+
+/// The most components a codestream has (A.5.1, Csiz).
+const components_max = 16384;
+/// The most decomposition levels (A.6.1, table A.15).
+pub const levels_max = 32;
+/// The subbands of a component of the most levels: its low-pass, and three a level.
+pub const bands_max = 3 * levels_max + 1;
+/// The most components a picture's gray is made of: CMYK's four (jpx.zig).
+pub const kept_max = 4;
+/// The deepest component decoded: a coefficient's bit-planes stay inside an i32 with
+/// its guard bits and a region of interest's shift (jpx_blocks.zig `planes_max`).
+pub const depth_max = 16;
+/// The largest precinct exponent (A.6.1, table A.21: four bits).
+const precinct_exponent_max = 15;
+/// The largest code-block exponents, and their sum, past A.6.1's offset of 2 (table A.18).
+const block_exponent_max = 10;
+const block_exponents_max = 12;
+/// SOT's length (A.4.2), and the bytes it and SOD take at least.
+const sot_length = 10;
+const tile_part_least = 2 + sot_length + 2;
+/// A tile-part's header and data, and a tile's, are found among at most this many.
+pub const tiles_max = 65535;
+
+comptime {
+    assert(bands_max == 97);
+    assert(blocks.side_max == 1 << block_exponent_max);
+    assert(blocks.samples_max == 1 << block_exponents_max);
+}
+
+/// A component (A.5.1, Ssiz, XRsiz and YRsiz).
+pub const Component = struct { depth: u8, signed: bool, dx: u8, dy: u8 };
+
+/// The image and tile grid (A.5.1, SIZ).
+pub const Size = struct {
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    tile_width: u32,
+    tile_height: u32,
+    tile_x0: u32,
+    tile_y0: u32,
+    components: []Component,
+
+    pub fn tiles_across(size: *const Size) u32 {
+        return @intCast(div_ceil_64(size.x1 - size.tile_x0, size.tile_width));
+    }
+
+    pub fn tiles_down(size: *const Size) u32 {
+        return @intCast(div_ceil_64(size.y1 - size.tile_y0, size.tile_height));
+    }
+
+    /// Tile `index`'s rectangle on the reference grid (B.3, B-7).
+    pub fn tile(size: *const Size, index: u32) Rect {
+        const across = size.tiles_across();
+        assert(index < across * size.tiles_down());
+        const p: u64 = index % across;
+        const q: u64 = index / across;
+        const rect: Rect = .{
+            .x0 = @intCast(@max(size.tile_x0 + p * size.tile_width, size.x0)),
+            .y0 = @intCast(@max(size.tile_y0 + q * size.tile_height, size.y0)),
+            .x1 = @intCast(@min(size.tile_x0 + (p + 1) * size.tile_width, size.x1)),
+            .y1 = @intCast(@min(size.tile_y0 + (q + 1) * size.tile_height, size.y1)),
+        };
+        assert(rect.x0 < rect.x1);
+        assert(rect.y0 < rect.y1);
+        return rect;
+    }
+};
+
+/// A rectangle, its first coordinates in and its last out.
+pub const Rect = struct { x0: u32, y0: u32, x1: u32, y1: u32 };
+
+fn div_ceil_64(a: u64, b: u64) u64 {
+    assert(b > 0);
+    return (a + b - 1) / b;
+}
+
+/// The progression orders (A.6.1, table A.16).
+pub const Order = enum(u8) { lrcp, rlcp, rpcl, pcrl, cprl };
+
+/// A precinct's size at a resolution: exponents across and down (A.6.1, table A.21).
+pub const Precinct = struct { x: u4, y: u4 };
+
+/// A component's coding style (A.6.1 and A.6.2, SPcod and SPcoc).
+pub const Coding = struct {
+    levels: u8,
+    /// Code-block size exponents, the offset of 2 added (table A.18).
+    block_x: u8,
+    block_y: u8,
+    style: blocks.Style,
+    /// The 5-3 filter; else the 9-7 (table A.20).
+    reversible: bool,
+    precincts: [levels_max + 1]Precinct,
+};
+
+/// How a component's subbands are quantized (A.6.4, table A.28).
+pub const QuantizationStyle = enum(u8) { none, derived, expounded };
+
+/// A subband's step size: its exponent, and its mantissa out of 2^11 (A.6.4, table A.30).
+pub const Step = struct { exponent: u8, mantissa: u16 };
+
+pub const Quantization = struct {
+    style: QuantizationStyle,
+    guard: u8,
+    /// The steps given: LL's, then each level's HL, LH and HH (A.6.4), one alone when
+    /// derived.
+    steps: [bands_max]Step,
+    count: u32,
+};
+
+/// A progression order change (A.6.6, POC): packets of resolutions, components and
+/// layers up to the ends, in an order.
+pub const Change = struct {
+    resolution_first: u8,
+    component_first: u16,
+    layer_end: u16,
+    resolution_end: u8,
+    component_end: u16,
+    order: Order,
+};
+
+/// What the main header or a tile's says: coding, quantization and region of interest
+/// for each component, the tile-wide style, and progression changes.
+pub const Params = struct {
+    order: Order,
+    layers: u16,
+    transform: bool,
+    sop: bool,
+    eph: bool,
+    codings: []Coding,
+    /// Whether a COC set the component's coding at this header's level: a COD after it
+    /// leaves it.
+    coc_set: []bool,
+    quantizations: [kept_max]Quantization,
+    qcc_set: [kept_max]bool,
+    /// Each kept component's region of interest shift (A.6.3).
+    shifts: [kept_max]u8,
+    changes: []const Change,
+};
+
+/// Where a tile-part is: its tile, its header's marker segments, and its data.
+pub const TilePart = struct { tile: u16, header: Span, data: Span };
+pub const Span = struct { first: u32, end: u32 };
+
+/// The main header read: the grid, what every tile starts from, the packed packet
+/// headers of PPM, and every tile-part.
+pub const Main = struct {
+    size: Size,
+    params: Params,
+    /// PPM's packed packet headers, one run after another (A.7.4), empty without.
+    packed_headers: []const u8,
+    tile_parts: []const TilePart,
+};
+
+/// A big-endian reader over a segment's bytes: past their end is the picture's damage.
+pub const Reader = struct {
+    bytes: []const u8,
+    at: u32 = 0,
+
+    pub fn byte(reader: *Reader) Error!u8 {
+        if (reader.at >= reader.bytes.len) return error.BadJpx;
+        reader.at += 1;
+        return reader.bytes[reader.at - 1];
+    }
+
+    pub fn int(reader: *Reader, comptime T: type) Error!T {
+        const size = @sizeOf(T);
+        if (reader.bytes.len - @min(reader.bytes.len, reader.at) < size) return error.BadJpx;
+        const value = std.mem.readInt(T, reader.bytes[reader.at..][0..size], .big);
+        reader.at += size;
+        return value;
+    }
+
+    pub fn left(reader: *const Reader) u32 {
+        return @intCast(reader.bytes.len - @min(reader.bytes.len, reader.at));
+    }
+};
+
+/// A marker segment: its marker, and its body past its length.
+const Segment = struct { code: u16, body: []const u8, end: u32 };
+
+/// The marker segment at `at` (A.1.4): its length counts itself.
+fn segment_at(bytes: []const u8, at: u32) Error!Segment {
+    assert(at < bytes.len);
+    var reader: Reader = .{ .bytes = bytes, .at = at };
+    const code = try reader.int(u16);
+    if (code == marker.sot or code == marker.sod) {
+        return .{ .code = code, .body = &.{}, .end = reader.at };
+    }
+    const length = try reader.int(u16);
+    if (length < 2) return error.BadJpx;
+    const end = @as(u64, at) + 2 + length;
+    if (end > bytes.len) return error.BadJpx;
+    assert(end >= reader.at);
+    return .{ .code = code, .body = bytes[reader.at..@intCast(end)], .end = @intCast(end) };
+}
+
+/// The image's size from SIZ alone, for choosing what to decode it at.
+// Assertions: it only reads the file's own header
+pub fn image_size(codestream: []const u8) ?struct { width: u32, height: u32 } {
+    if (codestream.len < 4) return null;
+    if (std.mem.readInt(u16, codestream[0..2], .big) != marker.soc) return null;
+    const segment = segment_at(codestream, 2) catch return null;
+    if (segment.code != marker.siz) return null;
+    var reader: Reader = .{ .bytes = segment.body };
+    const grid = read_grid(&reader) catch return null;
+    return .{ .width = grid.x1 - grid.x0, .height = grid.y1 - grid.y0 };
+}
+
+/// The main header and every tile-part, the components' and changes' room in `work`.
+pub fn read_main(work: Allocator, codestream: []const u8) Error!Main {
+    if (codestream.len > std.math.maxInt(u32)) return error.BadJpx;
+    if (codestream.len < 4) return error.BadJpx;
+    if (std.mem.readInt(u16, codestream[0..2], .big) != marker.soc) return error.BadJpx;
+    const siz = try segment_at(codestream, 2);
+    if (siz.code != marker.siz) return error.BadJpx;
+    const size = try read_size(work, siz.body);
+    const count: u32 = @intCast(size.components.len);
+    var params: Params = .{
+        .order = .lrcp,
+        .layers = 1,
+        .transform = false,
+        .sop = false,
+        .eph = false,
+        .codings = try work.alloc(Coding, count),
+        .coc_set = try work.alloc(bool, count),
+        .quantizations = undefined,
+        .qcc_set = @splat(false),
+        .shifts = @splat(0),
+        .changes = &.{},
+    };
+    @memset(params.codings, default_coding);
+    @memset(params.coc_set, false);
+    for (&params.quantizations) |*quantization| quantization.* = default_quantization;
+    var at = siz.end;
+    var ppm_bytes: u64 = 0;
+    // Each segment takes at least its marker's two bytes
+    for (0..codestream.len) |_| {
+        if (at >= codestream.len) break;
+        const segment = try segment_at(codestream, at);
+        if (segment.code == marker.sot) break;
+        try apply(work, &params, segment, @intCast(size.components.len));
+        if (segment.code == marker.ppm) ppm_bytes += segment.body.len -| 1;
+        at = segment.end;
+    }
+    assert(at <= codestream.len);
+    if (!(try coded(&params))) return error.BadJpx;
+    const main: Main = .{
+        .size = size,
+        .params = params,
+        .packed_headers = try packed_main(work, codestream, siz.end, at, ppm_bytes),
+        .tile_parts = try find_tile_parts(work, codestream, at, &size),
+    };
+    assert(main.size.components.len == count);
+    return main;
+}
+
+/// Whether a header's COD and QCD came: every component has a coding and its kept ones a
+/// quantization, as A.5 requires of the main header.
+fn coded(params: *const Params) Error!bool {
+    assert(params.coc_set.len == params.codings.len);
+    assert(params.codings.len > 0);
+    for (params.codings) |coding| {
+        if (coding.levels == levels_unset) return false;
+    }
+    const kept = @min(kept_max, params.codings.len);
+    for (params.quantizations[0..kept]) |quantization| {
+        if (quantization.count == 0) return false;
+    }
+    return true;
+}
+
+/// A coding not yet set: no codestream has as many levels.
+const levels_unset = std.math.maxInt(u8);
+
+const default_coding: Coding = .{
+    .levels = levels_unset,
+    .block_x = 6,
+    .block_y = 6,
+    .style = @bitCast(@as(u8, 0)),
+    .reversible = true,
+    .precincts = @splat(.{ .x = precinct_exponent_max, .y = precinct_exponent_max }),
+};
+
+const default_quantization: Quantization = .{
+    .style = .none,
+    .guard = 0,
+    .steps = undefined,
+    .count = 0,
+};
+
+/// The image and tile grid (A.5.1, table A.9), and B.3's conditions on it.
+// Assertions: it only reads the file's own segment
+fn read_grid(reader: *Reader) Error!Size {
+    _ = try reader.int(u16); // Rsiz: the profile, nothing a decoder needs
+    const size: Size = .{
+        .x1 = try reader.int(u32),
+        .y1 = try reader.int(u32),
+        .x0 = try reader.int(u32),
+        .y0 = try reader.int(u32),
+        .tile_width = try reader.int(u32),
+        .tile_height = try reader.int(u32),
+        .tile_x0 = try reader.int(u32),
+        .tile_y0 = try reader.int(u32),
+        .components = &.{},
+    };
+    if (size.x0 >= size.x1 or size.y0 >= size.y1) return error.BadJpx;
+    if (size.tile_width == 0 or size.tile_height == 0) return error.BadJpx;
+    if (size.tile_x0 > size.x0 or size.tile_y0 > size.y0) return error.BadJpx;
+    if (@as(u64, size.tile_x0) + size.tile_width <= size.x0) return error.BadJpx;
+    if (@as(u64, size.tile_y0) + size.tile_height <= size.y0) return error.BadJpx;
+    if (@as(u64, size.tiles_across()) * size.tiles_down() > tiles_max) return error.BadJpx;
+    assert(size.x1 > size.x0);
+    return size;
+}
+
+/// SIZ (A.5.1): the grid and each component.
+// Assertions: it only reads the file's own segment
+fn read_size(work: Allocator, body: []const u8) Error!Size {
+    var reader: Reader = .{ .bytes = body };
+    var size = try read_grid(&reader);
+    const count = try reader.int(u16);
+    if (count == 0 or count > components_max) return error.BadJpx;
+    if (reader.left() < @as(u32, count) * 3) return error.BadJpx;
+    const components = try work.alloc(Component, count);
+    for (components) |*component| {
+        const ssiz = try reader.byte();
+        component.* = .{
+            .depth = (ssiz & 0x7f) + 1,
+            .signed = ssiz & 0x80 != 0,
+            .dx = try reader.byte(),
+            .dy = try reader.byte(),
+        };
+        if (component.dx == 0 or component.dy == 0) return error.BadJpx;
+    }
+    size.components = components;
+    assert(size.components.len == count);
+    return size;
+}
+
+/// A marker segment of the main header or a tile-part's applied to `params`: COD, COC,
+/// QCD, QCC and RGN; POC, PPM and PPT are read where they're gathered, and anything
+/// else is passed over (A.3).
+fn apply(work: Allocator, params: *Params, segment: Segment, count: u32) Error!void {
+    assert(count == params.codings.len);
+    assert(count > 0);
+    var reader: Reader = .{ .bytes = segment.body };
+    switch (segment.code) {
+        marker.cod => try read_cod(params, &reader),
+        marker.coc => {
+            const index = try component_index(&reader, count);
+            const scoc = try reader.byte();
+            const coding = try read_coding(&reader, scoc & 1 != 0);
+            params.codings[index] = coding;
+            params.coc_set[index] = true;
+        },
+        marker.qcd => {
+            const quantization = try read_quantization(&reader);
+            for (params.quantizations[0..@min(kept_max, count)], 0..) |*kept, index| {
+                if (!params.qcc_set[index]) kept.* = quantization;
+            }
+        },
+        marker.qcc => {
+            const index = try component_index(&reader, count);
+            const quantization = try read_quantization(&reader);
+            if (index < kept_max) {
+                params.quantizations[index] = quantization;
+                params.qcc_set[index] = true;
+            }
+        },
+        marker.rgn => {
+            const index = try component_index(&reader, count);
+            if (try reader.byte() != 0) return error.BadJpx; // Only the maximum shift (A.6.3)
+            const shift = try reader.byte();
+            if (index < kept_max) params.shifts[index] = shift;
+        },
+        marker.poc => params.changes = try read_changes(work, segment.body, count),
+        else => {},
+    }
+}
+
+/// COD (A.6.1): the tile-wide style, and the coding of each component no COC set at
+/// this header's level.
+fn read_cod(params: *Params, reader: *Reader) Error!void {
+    assert(params.codings.len == params.coc_set.len);
+    const scod = try reader.byte();
+    const order = try reader.byte();
+    if (order > @backingInt(Order.cprl)) return error.BadJpx;
+    params.order = @fromBackingInt(order);
+    params.layers = try reader.int(u16);
+    if (params.layers == 0) return error.BadJpx;
+    const transform = try reader.byte();
+    if (transform > 1) return error.BadJpx; // Part 2's own transforms
+    params.transform = transform == 1;
+    params.sop = scod & 2 != 0;
+    params.eph = scod & 4 != 0;
+    const coding = try read_coding(reader, scod & 1 != 0);
+    for (params.codings, params.coc_set) |*each, set| {
+        if (!set) each.* = coding;
+    }
+    assert(params.layers > 0);
+}
+
+/// A component's index in COC, QCC or RGN: a byte, or two past 256 components (A.6.2).
+fn component_index(reader: *Reader, count: u32) Error!u32 {
+    assert(count > 0);
+    const index: u32 = if (count < 257) try reader.byte() else try reader.int(u16);
+    if (index >= count) return error.BadJpx;
+    return index;
+}
+
+/// SPcod or SPcoc (A.6.1, table A.15): levels, code-block size and style, the filter,
+/// and each resolution's precinct size when given.
+// Assertions: it only reads the file's own segment
+fn read_coding(reader: *Reader, precincts_given: bool) Error!Coding {
+    var coding = default_coding;
+    coding.levels = try reader.byte();
+    if (coding.levels > levels_max) return error.BadJpx;
+    const block_x = @as(u32, try reader.byte()) + 2;
+    const block_y = @as(u32, try reader.byte()) + 2;
+    if (block_x > block_exponent_max or block_y > block_exponent_max) return error.BadJpx;
+    if (block_x + block_y > block_exponents_max) return error.BadJpx;
+    coding.block_x = @intCast(block_x);
+    coding.block_y = @intCast(block_y);
+    coding.style = @bitCast(try reader.byte());
+    if (coding.style.above != 0) return error.BadJpx; // Part 2's high throughput blocks
+    const filter = try reader.byte();
+    if (filter > 1) return error.BadJpx;
+    coding.reversible = filter == 1;
+    if (precincts_given) {
+        for (coding.precincts[0 .. @as(u32, coding.levels) + 1], 0..) |*precinct, r| {
+            const sizes = try reader.byte();
+            precinct.* = .{ .x = @intCast(sizes & 0xf), .y = @intCast(sizes >> 4) };
+            // Past the lowest resolution a precinct halves into each subband (B.6)
+            if (r > 0 and (precinct.x == 0 or precinct.y == 0)) return error.BadJpx;
+        }
+    }
+    assert(coding.levels <= levels_max);
+    return coding;
+}
+
+/// SQcd or SQcc and its steps (A.6.4, tables A.28 to A.30).
+// Assertions: it only reads the file's own segment
+fn read_quantization(reader: *Reader) Error!Quantization {
+    const sqcd = try reader.byte();
+    const style = sqcd & 0x1f;
+    if (style > @backingInt(QuantizationStyle.expounded)) return error.BadJpx;
+    var quantization: Quantization = .{
+        .style = @fromBackingInt(style),
+        .guard = sqcd >> 5,
+        .steps = undefined,
+        .count = 0,
+    };
+    const each_bytes: u32 = if (quantization.style == .none) 1 else 2;
+    const count = @min(bands_max, reader.left() / each_bytes);
+    if (count == 0) return error.BadJpx;
+    for (quantization.steps[0..count]) |*step| {
+        step.* = if (quantization.style == .none)
+            .{ .exponent = (try reader.byte()) >> 3, .mantissa = 0 }
+        else from: {
+            const value = try reader.int(u16);
+            break :from .{ .exponent = @intCast(value >> 11), .mantissa = value & 0x7ff };
+        };
+    }
+    quantization.count = count;
+    assert(quantization.count <= bands_max);
+    return quantization;
+}
+
+/// POC (A.6.6, table A.32): the changes it lists, in `work`.
+fn read_changes(work: Allocator, body: []const u8, count: u32) Error![]const Change {
+    assert(count > 0);
+    const wide = count >= 257;
+    const each: u32 = if (wide) 9 else 7;
+    const changes = try work.alloc(Change, body.len / each);
+    var reader: Reader = .{ .bytes = body };
+    for (changes) |*change| {
+        change.resolution_first = try reader.byte();
+        change.component_first = if (wide) try reader.int(u16) else try reader.byte();
+        change.layer_end = try reader.int(u16);
+        change.resolution_end = try reader.byte();
+        const end: u32 = if (wide) try reader.int(u16) else try reader.byte();
+        change.component_end = @intCast(if (end == 0) @as(u32, 256) else end);
+        const order = try reader.byte();
+        if (order > @backingInt(Order.cprl)) return error.BadJpx;
+        change.order = @fromBackingInt(order);
+    }
+    assert(reader.left() < each);
+    return changes;
+}
+
+/// PPM's packed packet headers (A.7.4), every segment's after its index byte, joined.
+fn packed_main(
+    work: Allocator,
+    codestream: []const u8,
+    first: u32,
+    end: u32,
+    bytes: u64,
+) Error![]const u8 {
+    assert(first <= end);
+    assert(bytes <= codestream.len);
+    if (bytes == 0) return &.{};
+    const joined = try work.alloc(u8, @intCast(bytes));
+    var filled: u32 = 0;
+    var at = first;
+    for (0..codestream.len) |_| {
+        if (at >= end) break;
+        const segment = try segment_at(codestream, at);
+        if (segment.code == marker.ppm and segment.body.len > 0) {
+            @memcpy(joined[filled..][0 .. segment.body.len - 1], segment.body[1..]);
+            filled += @intCast(segment.body.len - 1);
+        }
+        at = segment.end;
+    }
+    assert(filled == joined.len);
+    return joined;
+}
+
+/// Every tile-part from the first SOT at `first` (A.4.2): each its tile's, its header
+/// before SOD and its data to Psot's end, or the codestream's for a Psot of 0. One
+/// that's damaged ends the list: the tiles before it are decoded.
+fn find_tile_parts(
+    work: Allocator,
+    codestream: []const u8,
+    first: u32,
+    size: *const Size,
+) Error![]const TilePart {
+    const tiles = size.tiles_across() * size.tiles_down();
+    assert(tiles > 0);
+    const parts = try work.alloc(TilePart, codestream.len / tile_part_least + 1);
+    var count: u32 = 0;
+    var at = first;
+    for (parts) |*part| {
+        part.* = tile_part_at(codestream, at, tiles) catch break;
+        count += 1;
+        at = part.data.end;
+        if (at + 2 > codestream.len) break;
+    }
+    assert(count <= parts.len);
+    return parts[0..count];
+}
+
+/// The tile-part whose SOT is at `at`.
+// Assertions: it only reads the file's own tile-part
+fn tile_part_at(codestream: []const u8, at: u32, tiles: u32) Error!TilePart {
+    var reader: Reader = .{ .bytes = codestream, .at = at };
+    if (try reader.int(u16) != marker.sot) return error.BadJpx;
+    if (try reader.int(u16) != sot_length) return error.BadJpx;
+    const tile = try reader.int(u16);
+    const length = try reader.int(u32);
+    _ = try reader.int(u16); // TPsot and TNsot: tile-parts come in their order anyway
+    if (tile >= tiles) return error.BadJpx;
+    const end: u32 = if (length == 0)
+        @intCast(codestream.len)
+    else
+        @intCast(@min(@as(u64, at) + length, codestream.len));
+    var segment_first = reader.at;
+    for (0..codestream.len) |_| {
+        if (segment_first >= end) return error.BadJpx;
+        const segment = try segment_at(codestream, segment_first);
+        if (segment.code == marker.sod) break;
+        segment_first = segment.end;
+    } else unreachable; // Each segment takes at least two bytes
+    const data_first = segment_first + 2;
+    if (data_first > end) return error.BadJpx;
+    const part: TilePart = .{
+        .tile = tile,
+        .header = .{ .first = reader.at, .end = segment_first },
+        .data = .{ .first = data_first, .end = end },
+    };
+    assert(part.data.first <= part.data.end);
+    return part;
+}
+
+/// A tile as its tile-parts give it: what it's coded with, its data, and its packed
+/// packet headers.
+pub const Tile = struct {
+    /// The main header's, then its tile-parts' headers' COD, COC, QCD, QCC, RGN and
+    /// POC over it.
+    params: Params,
+    /// Its tile-parts' data, joined.
+    data: []const u8,
+    /// Its packed packet headers (A.7.4, A.7.5): its tile-parts' runs of the main
+    /// header's PPM, or its own PPT's, joined; null for headers in its data.
+    packed_headers: ?[]const u8,
+};
+
+/// Tile `tile` read from its tile-parts, what it needs joined in `work`: null for one
+/// without any.
+pub fn read_tile(
+    work: Allocator,
+    codestream: []const u8,
+    main: *const Main,
+    tile: u16,
+) Error!?Tile {
+    const count: u32 = @intCast(main.size.components.len);
+    const data = try tile_data(work, codestream, main, tile) orelse return null;
+    var params = main.params;
+    params.codings = try work.dupe(Coding, main.params.codings);
+    params.coc_set = try work.alloc(bool, count);
+    @memset(params.coc_set, false);
+    params.qcc_set = @splat(false);
+    var ppt_bytes: u64 = 0;
+    for (main.tile_parts) |part| {
+        if (part.tile != tile) continue;
+        var at = part.header.first;
+        for (0..codestream.len) |_| {
+            if (at >= part.header.end) break;
+            const segment = try segment_at(codestream, at);
+            try apply(work, &params, segment, count);
+            if (segment.code == marker.ppt) ppt_bytes += segment.body.len -| 1;
+            at = segment.end;
+        }
+    }
+    assert(data.len <= codestream.len or main.tile_parts.len > 1);
+    const read: Tile = .{
+        .params = params,
+        .data = data,
+        .packed_headers = if (main.packed_headers.len > 0)
+            try packed_main_tile(work, main, tile)
+        else
+            try packed_tile(work, codestream, main, tile, ppt_bytes),
+    };
+    assert(read.params.codings.len == count);
+    return read;
+}
+
+/// The tile's data, its tile-parts' joined in `work` when it has more than one: null for
+/// a tile with none.
+fn tile_data(
+    work: Allocator,
+    codestream: []const u8,
+    main: *const Main,
+    tile: u16,
+) Error!?[]const u8 {
+    var parts: u32 = 0;
+    var total: u64 = 0;
+    var only: []const u8 = &.{};
+    for (main.tile_parts) |part| {
+        if (part.tile != tile) continue;
+        parts += 1;
+        total += part.data.end - part.data.first;
+        only = codestream[part.data.first..part.data.end];
+    }
+    if (parts <= 1) return if (parts == 1) only else null;
+    const joined = try work.alloc(u8, @intCast(total));
+    var filled: u32 = 0;
+    for (main.tile_parts) |part| {
+        if (part.tile != tile) continue;
+        const piece = codestream[part.data.first..part.data.end];
+        @memcpy(joined[filled..][0..piece.len], piece);
+        filled += @intCast(piece.len);
+    }
+    assert(filled == total);
+    assert(parts > 1);
+    return joined;
+}
+
+/// The tile's runs of PPM's packed packet headers (A.7.4): one after each tile-part's
+/// length, in the tile-parts' order, joined in `work`; as far as they go.
+fn packed_main_tile(work: Allocator, main: *const Main, tile: u16) Error![]const u8 {
+    assert(main.packed_headers.len > 0);
+    var total: u64 = 0;
+    var runs: Reader = .{ .bytes = main.packed_headers };
+    for (main.tile_parts) |part| {
+        const length = runs.int(u32) catch break;
+        const taken = @min(length, runs.left());
+        if (part.tile == tile) total += taken;
+        runs.at += taken;
+    }
+    const joined = try work.alloc(u8, @intCast(total));
+    var filled: u32 = 0;
+    runs = .{ .bytes = main.packed_headers };
+    for (main.tile_parts) |part| {
+        const length = runs.int(u32) catch break;
+        const taken = @min(length, runs.left());
+        if (part.tile == tile) {
+            @memcpy(joined[filled..][0..taken], main.packed_headers[runs.at..][0..taken]);
+            filled += taken;
+        }
+        runs.at += taken;
+    }
+    assert(filled == total);
+    return joined;
+}
+
+/// PPT's packed packet headers of tile `tile` (A.7.5), joined in its tile-parts' order:
+/// null for a tile without them.
+fn packed_tile(
+    work: Allocator,
+    codestream: []const u8,
+    main: *const Main,
+    tile: u16,
+    bytes: u64,
+) Error!?[]const u8 {
+    assert(bytes <= codestream.len);
+    if (bytes == 0) return null;
+    const joined = try work.alloc(u8, @intCast(bytes));
+    var filled: u32 = 0;
+    for (main.tile_parts) |part| {
+        if (part.tile != tile) continue;
+        var at = part.header.first;
+        for (0..codestream.len) |_| {
+            if (at >= part.header.end) break;
+            const segment = try segment_at(codestream, at);
+            if (segment.code == marker.ppt and segment.body.len > 0) {
+                @memcpy(joined[filled..][0 .. segment.body.len - 1], segment.body[1..]);
+                filled += @intCast(segment.body.len - 1);
+            }
+            at = segment.end;
+        }
+    }
+    assert(filled == joined.len);
+    return joined;
+}

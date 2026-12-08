@@ -23,6 +23,7 @@ const core = @import("core");
 const common = @import("fuzz/common.zig");
 const epub = @import("fuzz/epub.zig");
 const jpeg = @import("fuzz/jpeg.zig");
+const jpx = @import("fuzz/jpx.zig");
 const pdf = @import("fuzz/pdf.zig");
 const png = @import("fuzz/png.zig");
 const zip = @import("fuzz/zip.zig");
@@ -39,6 +40,7 @@ const Format = struct {
 const formats = [_]Format{
     .{ .name = "epub", .fuzz = epub.fuzz, .replay = epub.replay },
     .{ .name = "jpeg", .fuzz = jpeg.fuzz, .replay = jpeg.replay },
+    .{ .name = "jpx", .fuzz = jpx.fuzz, .replay = jpx.replay },
     .{ .name = "pdf", .fuzz = pdf.fuzz, .replay = pdf.replay },
     .{ .name = "png", .fuzz = png.fuzz, .replay = png.replay },
     .{ .name = "zip", .fuzz = zip.fuzz, .replay = zip.replay },
@@ -151,6 +153,7 @@ test {
     _ = @import("fuzz/deflate.zig");
     _ = epub;
     _ = jpeg;
+    _ = jpx;
     _ = pdf;
     _ = png;
     _ = zip;

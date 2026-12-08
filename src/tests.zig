@@ -173,6 +173,12 @@ test {
     _ = @import("layout/page_cache.zig");
     _ = @import("gfx/image.zig");
     _ = @import("gfx/jpeg.zig");
+    _ = @import("gfx/jpx.zig");
+    _ = @import("gfx/jpx_blocks.zig");
+    _ = @import("gfx/jpx_codestream.zig");
+    _ = @import("gfx/jpx_file.zig");
+    _ = @import("gfx/jpx_packets.zig");
+    _ = @import("gfx/jpx_wavelet.zig");
     _ = @import("model/highlights.zig");
     _ = @import("ui/icons.zig");
     _ = @import("ui/library.zig");

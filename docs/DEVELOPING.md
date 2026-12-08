@@ -35,7 +35,7 @@ Needs [Zig](https://ziglang.org) 0.17.
   suites run against noface's code on a Mac, opt-in and not a gate (see
   [Conformance suites](#conformance-suites)); the tool's build and its own unit tests
   are gates.
-- `zig build fuzz -- <epub|jpeg|pdf|png|zip> [iterations] [seed] [corpus folder]`:
+- `zig build fuzz -- <epub|jpeg|jpx|pdf|png|zip> [iterations] [seed] [corpus folder]`:
   inputs made to break a format's readers, run until one crashes, hangs, leaks or reads
   a file wrong (see [Fuzzing](#fuzzing)); a short run of each is part of `zig build test`.
 - `zig build clean`: empties the build cache (`.zig-cache`). Zig keeps every version
@@ -674,7 +674,8 @@ the code the suites read can't break the tool unseen.
 `zig build fuzz -- <format> [iterations] [seed] [corpus folder]` runs noface's readers
 of outside files on inputs made to break them (`tools/fuzz.zig`), built with the app's
 own safety checks, and stops at the first that crashes, takes longer than it may,
-leaks, or reads a file wrong. The formats are `epub`, `jpeg`, `pdf`, `png` and `zip`:
+leaks, or reads a file wrong. The formats are `epub`, `jpeg`, `jpx` (JPEG 2000), `pdf`,
+`png` and `zip`:
 
 ```sh
 zig build fuzz -- png 300000 7                                   # a format's own files, changed
@@ -688,7 +689,8 @@ starts from one of the format's own files (`src/testdata/fuzz.zig`), or a corpus
 folder's when one is named, or is made whole (a PDF of every part noface reads, its
 numbers at the edges), then changed in a few places: plain damage any file takes
 (`tools/fuzz/mutate.zig`), and damage of the format's own shape, which plain damage
-almost never makes: a JPEG's segments dropped, repeated and swapped; a PNG's chunks
+almost never makes: a JPEG's segments dropped, repeated and swapped, as are a JPEG
+2000 codestream's marker segments and tile-parts; a PNG's chunks
 reordered and their checksums mended so the damage is read; a zip's records with one
 field changed; a PDF's numbers, names, nesting and keywords. Some are written again
 whole in a way the format allows that its own files don't: deflated data in a random

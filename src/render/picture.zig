@@ -14,8 +14,11 @@
 //! it does from every part of a page, so a page short of memory is known to be (a
 //! library's cover tried again later, a page measured not cropped), never taken for one
 //! drawn whole without its picture; `draw_or_box`, for a page shown to read, stands a
-//! box of the placeholder's gray where the picture goes and the page goes on. JPX, CCITT
-//! and JBIG2 come later; until then they're passed over.
+//! box of the placeholder's gray where the picture goes and the page goes on. A JPEG's
+//! and a JPEG 2000's (JPXDecode, 7.4.9) samples are decoded by noface's own decoders to
+//! no more grays than they're drawn at; a JPEG 2000's own opacity (`/SMaskInData`) is
+//! left out, the picture drawn opaque. CCITT and JBIG2 come later; until then they're
+//! passed over.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -73,6 +76,9 @@ comptime {
 /// The work making a gray of a picture's samples takes: twice a pixel's blending, as a
 /// sample of any depth and space is read, measured.
 const gray_work = 2;
+/// The work decoding a gray of a JPEG 2000 picture takes: its code-blocks' passes over
+/// every bit-plane and its inverse wavelet's levels, measured on a page of them.
+const jpx_work = 8 * gray_work;
 /// The work putting a pixel of a picture on the page takes: twice a shape's pixel, as
 /// each is placed through the inverse transform before it's blended, measured.
 const blit_work = 2;
@@ -221,13 +227,14 @@ fn made_gray(
 }
 
 /// What a picture's grays depend on of the `wanted` it's drawn for, as `gray_of` makes
-/// them: a JPEG's are decoded to it, every other picture's samples unpacked whole.
+/// them: a JPEG's and a JPEG 2000's are decoded to it, every other picture's samples
+/// unpacked whole.
 fn made_for(codec: ?pdf_filters.Codec, wanted: u64) u64 {
     assert(wanted > 0);
     const scaled = codec orelse return 0;
     return switch (scaled) {
-        .dct => wanted,
-        .jpx, .ccitt, .jbig2 => 0, // Not drawn yet: passed over at every size
+        .dct, .jpx => wanted,
+        .ccitt, .jbig2 => 0, // Not drawn yet: passed over at every size
     };
 }
 
@@ -521,10 +528,10 @@ fn inline_space(named: Object) Object {
     return named;
 }
 
-/// The picture's grays, a JPEG's `wanted` at most: its making, each byte unpacked and
-/// each gray made pieces of the page's work, asked for before. Null for one passed
-/// over: a codec not drawn yet, a JPEG that can't be decoded, short data, or past the
-/// page's budget.
+/// The picture's grays, a JPEG's or a JPEG 2000's `wanted` at most: its making, each
+/// byte unpacked and each gray made pieces of the page's work, asked for before. Null
+/// for one passed over: a codec not drawn yet, a picture that can't be decoded, short
+/// data, or past the page's budget.
 fn gray_of(
     painter: *Painter,
     info: Info,
@@ -537,8 +544,9 @@ fn gray_of(
     const cost = picture_work_least + unpacked.bytes.len;
     if (!painter.budget.spend(cost)) return null; // The page's time spent
     const gray: Gray = if (unpacked.undecoded) |codec| switch (codec) {
-        .dct => try jpeg(painter, info, unpacked.bytes, wanted) orelse return null,
-        .jpx, .ccitt, .jbig2 => return null, // Not drawn yet
+        .dct, .jpx => |coded| try decoded(painter, info, coded, unpacked.bytes, wanted) orelse
+            return null,
+        .ccitt, .jbig2 => return null, // Not drawn yet
     } else try samples(painter, info, unpacked.bytes) orelse return null;
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     return gray;
@@ -563,40 +571,58 @@ fn drawn_pixels(ctm: Matrix) u64 {
     return @max(1, pixels);
 }
 
-/// The JPEG in `bytes`, decoded to no more than `wanted` grays: shrunk by its DCT when
-/// it's drawn small, as a page measured for its margins is. Its samples
-/// read as a PDF stores them (8.9.5.2): its components as they are, through `/Decode`,
-/// a CMYK picture's inks never taken as turned round unless `/Decode` says so. Each
-/// gray it makes is a piece of the page's work; past what's left, passed over, as is
-/// one that can't be decoded. One memory won't hold even made smaller goes up.
-fn jpeg(
+/// The JPEG or JPEG 2000 picture in `bytes`, decoded to no more than `wanted` grays:
+/// shrunk by its DCT, or by leaving out its wavelet's finest levels, when it's drawn
+/// small, as a page measured for its margins is. Its samples read as a PDF stores them
+/// (8.9.5.2): its components as they are, through `/Decode` (which a JPEG 2000's only
+/// go through as a stencil's, table 89), a CMYK picture's inks never taken as turned
+/// round unless `/Decode` says so. Each gray it makes is pieces of the page's work, as
+/// its codec's are (`decode_work`); past what's left, passed over, as is one that can't
+/// be decoded. One memory won't hold even made smaller goes up.
+fn decoded(
     painter: *Painter,
     info: Info,
+    codec: pdf_filters.Codec,
     bytes: []const u8,
     wanted: u64,
 ) error{OutOfMemory}!?Gray {
     assert(wanted > 0);
-    const affordable = painter.budget.left / gray_work;
+    const work = decode_work(codec);
+    const affordable = painter.budget.left / work;
     const most = @min(wanted, affordable);
     if (most == 0) return null;
+    const decoded_inverted = codec == .dct or info.samples == .stencil;
     const source: image.Encoded = .{
         .bytes = bytes,
         .inflate_to = null,
-        .colour = if (info.inverted) .inverted else .raw,
+        .colour = if (info.inverted and decoded_inverted) .inverted else .raw,
     };
-    const decoded = image.decode_gray_from(painter.work, source, most) catch |err| switch (err) {
+    const made = image.decode_gray_from(painter.work, source, most) catch |err| switch (err) {
         error.Undecodable => return null, // Damaged, or past what's decoded: passed over
         error.OutOfMemory => return error.OutOfMemory,
     };
-    assert(decoded.pixels.len == @as(u64, decoded.width) * decoded.height);
-    assert(decoded.pixels.len <= most); // So the budget holds it
-    const paid = painter.budget.spend(decoded.pixels.len * gray_work);
+    assert(made.pixels.len == @as(u64, made.width) * made.height);
+    assert(made.pixels.len <= most); // So the budget holds it
+    const paid = painter.budget.spend(made.pixels.len * work);
     assert(paid);
     switch (info.samples) {
-        .stencil => stencil_of_gray(decoded.pixels),
+        .stencil => stencil_of_gray(made.pixels),
         .colour => {},
     }
-    return .{ .pixels = decoded.pixels, .width = decoded.width, .height = decoded.height };
+    return .{ .pixels = made.pixels, .width = made.width, .height = made.height };
+}
+
+/// The work decoding a gray of a codec's picture takes: a JPEG's as making any gray
+/// does; a JPEG 2000's, its bit-planes' passes and its wavelet's levels, measured as
+/// several times that.
+fn decode_work(codec: pdf_filters.Codec) u64 {
+    const work: u64 = switch (codec) {
+        .dct => gray_work,
+        .jpx => jpx_work,
+        .ccitt, .jbig2 => unreachable, // Not decoded yet
+    };
+    assert(work >= gray_work);
+    return work;
 }
 
 /// How a picture's raw samples are unpacked into grays: every `step`th sample of every

@@ -7,7 +7,11 @@
 //! their size, then how they're kept: b (baseline) or p (progressive) with their chroma
 //! sampling, gray, rgb, cmyk, Adobe's marker late, restarts every MCU (rst1) or in a
 //! progressive file (prst), optimized tables (optrst), several scans (seq3), custom
-//! progression (pcustom), and PNG's gray (L), palette (P), colour and colour with alpha.
+//! progression (pcustom), and PNG's gray (L), palette (P), colour and colour with alpha;
+//! and JPEG 2000 codestreams (.j2k) and JP2 files (.jp2) of gray, RGB and RGB with
+//! alpha, reversible or lossy (with a region of interest), in tiles and precincts,
+//! every code-block style at once (modes), packets with SOP and EPH, components
+//! subsampled, and progression changes over tile-parts (poc).
 
 pub const jpegs = [_][]const u8{
     @embedFile("pictures/adobe_first.jpg"),
@@ -58,6 +62,19 @@ pub const jpegs = [_][]const u8{
     @embedFile("pictures/fuzz/s33x65_pcustom.jpg"),
     @embedFile("pictures/fuzz/s33x65_prst.jpg"),
     @embedFile("pictures/fuzz/s33x65_seq3.jpg"),
+};
+
+pub const jpxs = [_][]const u8{
+    @embedFile("pictures/fuzz/s17x9_gray.j2k"),
+    @embedFile("pictures/fuzz/s17x9_gray_lossy.j2k"),
+    @embedFile("pictures/fuzz/s33x65_modes.j2k"),
+    @embedFile("pictures/fuzz/s33x65_poc.j2k"),
+    @embedFile("pictures/fuzz/s33x65_rgb.j2k"),
+    @embedFile("pictures/fuzz/s33x65_rgb_lossy.jp2"),
+    @embedFile("pictures/fuzz/s33x65_sop_eph.j2k"),
+    @embedFile("pictures/fuzz/s33x65_subsampled.j2k"),
+    @embedFile("pictures/fuzz/s33x65_tiles_rpcl.j2k"),
+    @embedFile("pictures/fuzz/s41x23_alpha.jp2"),
 };
 
 pub const pngs = [_][]const u8{

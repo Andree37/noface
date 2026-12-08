@@ -1,4 +1,4 @@
-//! Pictures: decoding JPEG and PNG covers and illustrations to gray, scaling,
+//! Pictures: decoding JPEG, PNG and JPEG 2000 covers and illustrations to gray, scaling,
 //! dithering and zooming them for the panel.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -12,6 +12,7 @@ const Rect = @import("../base/geometry.zig").Rect;
 const decoder_memory = @import("decoder_memory.zig");
 const decoded = @import("decoded.zig");
 const jpeg_decoder = @import("jpeg.zig");
+const jpx_decoder = @import("jpx.zig");
 const picture_header = @import("picture_header.zig");
 const png_decoder = @import("png.zig");
 const scaler = @import("rows.zig");
@@ -308,7 +309,15 @@ const Png = struct {
     }
 };
 
-const formats = .{ Jpeg, Png };
+const Jpx = struct {
+    const sniff = jpx_decoder.is_jpx;
+    const header_size = jpx_decoder.frame_size;
+    /// By leaving out its resolution levels above (T.800, B.5).
+    const least: Scale = .eighth;
+    const decode = jpx_decoder.decode_rows;
+};
+
+const formats = .{ Jpeg, Png, Jpx };
 
 /// Decodes a picture as `target` asks, the result in `out`, its working memory in a
 /// workspace over `parent` that's emptied after. The caller owns the pixels.

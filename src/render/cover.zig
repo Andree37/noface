@@ -37,7 +37,8 @@ const png = @import("../gfx/png.zig");
 ///    stencil drawn smaller than its samples each pixel their mean (render/picture.zig);
 ///    tiling patterns drawn by their cells (render/tile.zig); a Type 1 font's glyphs drawn
 ///    from its own program (gfx/type1.zig), not left out; soft masks, blend modes and
-///    transparency groups drawn as transparency asks (render/transparency.zig).
+///    transparency groups drawn as transparency asks (render/transparency.zig); JPEG
+///    2000 pictures decoded and drawn (gfx/jpx.zig), not passed over.
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

@@ -284,7 +284,8 @@ fn count_assertions(code: []const u8, expects_assert: bool) u32 {
 /// src/gfx/ and src/ itself (the app, its display, its setup), but for the scale
 /// itself, the icons, whose shapes are drawn in a grid of their own, and the file
 /// formats' decoders, whose numbers are the formats' (JPEG's 8 by 8 blocks, a font's
-/// table offsets), not sizes on the screen.
+/// table offsets, CSS's 96 pixels to an inch an SVG is measured by), not sizes on the
+/// screen.
 fn is_layout(path: []const u8) bool {
     assert(path.len > 0);
     if (listed(&own_points, path)) return true;
@@ -318,6 +319,8 @@ const layout_exempt = [_][]const u8{
     "src/gfx/truetype.zig",
     "src/gfx/cff.zig",
     "src/gfx/type1.zig",
+    "src/gfx/svg_header.zig",
+    "src/gfx/svg_numbers.zig",
 };
 
 /// The words that name a size, as the last part of a declaration's name: `row_gap`,

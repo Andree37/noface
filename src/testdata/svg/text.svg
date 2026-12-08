@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+  viewBox="0 0 400 200">
+  <!-- noface's own: text in each family, anchored, its tspans placed; a picture -->
+  <style>text { font-family: Georgia, serif } .mono { font-family: monospace }</style>
+  <text x="200" y="40" font-size="24" text-anchor="middle">Centred &amp; set
+    <tspan font-weight="bold" fill="#666">bold</tspan>
+    <tspan x="10" y="80" font-style="italic" class="mono">placed</tspan> after</text>
+  <text x="390" y="120" text-anchor="end" font-size="150%" dx="-5" dy="3"
+    visibility="hidden">hidden <tspan visibility="visible">shown</tspan></text>
+  <text x="10" y="160" font-size="2em" fill="url(#none) gray">&#x263A; ünïcödé</text>
+  <image x="250" y="130" width="140" height="60" xlink:href="p.png"
+    preserveAspectRatio="xMaxYMid slice"/>
+  <image x="0" y="170" href="p.png" opacity="0.5"/>
+  <image href="data:image/png;base64,AAAA" width="10" height="10"/>
+</svg>

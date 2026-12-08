@@ -11,6 +11,7 @@ const Font = @import("gfx/font.zig").Font;
 const book_model = @import("model/book.zig");
 const cover = @import("gfx/image.zig");
 const picture_cache = @import("gfx/picture_cache.zig");
+const book_picture = @import("render/book_picture.zig");
 const draw = @import("ui/draw.zig");
 const style = @import("ui/style.zig");
 const state = @import("sys/state.zig");
@@ -207,10 +208,8 @@ pub const App = struct {
             if (image.inflate_to == null and formats.device_picture(image.data)) {
                 made = prepared_device_picture(a.alloc, image.data, w, h);
             } else {
-                const encoded: cover.Encoded =
-                    .{ .bytes = image.data, .inflate_to = image.inflate_to };
                 const size = cover.Size{ .width = w, .height = h };
-                made = cover.prepare_from(a.alloc, encoded, size) catch |err| failed: {
+                made = book_picture.prepare(a.alloc, &image, size) catch |err| failed: {
                     log.info("picture not drawn: {s}", .{@errorName(err)});
                     break :failed null;
                 };

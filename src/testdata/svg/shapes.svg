@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- noface's own: every shape, path command and stroke style the renderer draws -->
+<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="90mm" viewBox="0 0 400 300"
+  preserveAspectRatio="xMidYMax slice" style="fill-rule:evenodd">
+  <style><![CDATA[
+    .ink { fill: #333; stroke: rgb(10%, 20%, 30%); stroke-width: 2 }
+    rect.soft, #star { opacity: 0.6 } @media print { .ink { fill: red } }
+    path > g { fill: blue } * { stroke-linejoin: round }
+  ]]></style>
+  <rect class="ink soft" x="10" y="10" width="80" height="40" rx="8"/>
+  <rect x="100" y="10" width="80%" height="40" ry="50" fill="none" stroke="navy"
+    stroke-dasharray="5 3 1" stroke-dashoffset="2" stroke-linecap="square"/>
+  <circle cx="50" cy="100" r="30" fill="gray" stroke="black" stroke-width="0.5"/>
+  <ellipse cx="150" cy="100" rx="40" ry="20" transform="rotate(30 150 100) skewX(10)"/>
+  <line x1="200" y1="70" x2="390" y2="130" stroke="black" stroke-width="3em"/>
+  <polyline points="10,150 40,180 70,150 100,180 130" fill="none" stroke="black"/>
+  <polygon id="star" points="250,150 270,210 320,210 280,240 300,290 250,260 200,290 220,240 180,210 230,210"
+    fill="currentColor" color="#888" stroke-miterlimit="1.5"/>
+  <path class="ink" d="M10 200 h50 v30 H10 Z m70 0 l20 30 l20-30 c10 0 20 10 20 20
+    s-10 20-20 20 q-10 0-20-10 t-20-10 a15 10 30 1 0 30 0 A5 5 0 0,1 150 230 z
+    M 160,200 L 170,210 175 220 180 200" stroke-miterlimit="10"/>
+  <path d="M300 10 C 400 10 400 100 300 100 S 200 190 300 190" fill="none" stroke="#000"
+    stroke-width="4" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,308 @@
+//! An SVG document read into the elements noface draws (SVG 1.1 Second Edition): a
+//! tree of them, each its kind, its name, its attributes as written and where it sits,
+//! with the runs of characters of its text, its ids found once (5.10.1), and its
+//! `<style>` elements' rules (6.4). An element noface doesn't draw, and everything
+//! inside it, isn't kept: scripting (18), animation (19), filters (15), masks and
+//! patterns (14.4, 13.3), markers (11.6), `foreignObject` (23.3), fonts (20) and the
+//! document's metadata, so none of them is drawn. The tree is bounded: past
+//! `elements_max` elements, or `depth_max` deep, an element isn't kept, so a damaged
+//! file's markup takes no more than that, read once through.
+const std = @import("std");
+const assert = std.debug.assert;
+const xml = @import("../base/xml.zig");
+const svg_style = @import("svg_style.zig");
+
+/// The most elements a document keeps, its runs of characters among them: a map's
+/// thousands of shapes, and far past any book's picture. Past it, the rest isn't drawn.
+pub const elements_max = 1 << 16;
+/// The deepest an element is kept, the document's root at one: deeper ones aren't.
+pub const depth_max = 64;
+/// No node: an element without a parent, a child or a sibling after it.
+pub const none = std.math.maxInt(u32);
+
+comptime {
+    assert(elements_max < none);
+    assert(depth_max <= elements_max);
+}
+
+/// The elements drawn or read for drawing, and the runs of characters a text holds.
+pub const Kind = enum {
+    svg,
+    g,
+    a,
+    @"switch",
+    symbol,
+    defs,
+    use,
+    path,
+    rect,
+    circle,
+    ellipse,
+    line,
+    polyline,
+    polygon,
+    text,
+    tspan,
+    image,
+    clip_path,
+    linear_gradient,
+    radial_gradient,
+    stop,
+    /// A run of a text's characters, its raw text as `attributes`.
+    chars,
+};
+
+/// The elements by their names (SVG 1.1's element index, appendix L).
+const kinds = [_]struct { []const u8, Kind }{
+    .{ "svg", .svg },                        .{ "g", .g },
+    .{ "a", .a },                            .{ "switch", .@"switch" },
+    .{ "symbol", .symbol },                  .{ "defs", .defs },
+    .{ "use", .use },                        .{ "path", .path },
+    .{ "rect", .rect },                      .{ "circle", .circle },
+    .{ "ellipse", .ellipse },                .{ "line", .line },
+    .{ "polyline", .polyline },              .{ "polygon", .polygon },
+    .{ "text", .text },                      .{ "tspan", .tspan },
+    .{ "image", .image },                    .{ "clipPath", .clip_path },
+    .{ "linearGradient", .linear_gradient }, .{ "radialGradient", .radial_gradient },
+    .{ "stop", .stop },
+};
+
+comptime {
+    assert(kinds.len + 1 == std.enums.values(Kind).len); // Every element's, but a run's
+}
+
+pub const Node = struct {
+    kind: Kind,
+    /// Its element's name, its namespace's prefix left off: what a selector matches.
+    name: []const u8,
+    /// Its attributes as written, read by `xml.attribute`; a run's raw text.
+    attributes: []const u8,
+    parent: u32,
+    first_child: u32 = none,
+    last_child: u32 = none,
+    next_sibling: u32 = none,
+
+    /// The element as the style sheet's selectors see it.
+    pub fn element(node: *const Node) svg_style.Element {
+        assert(node.kind != .chars);
+        return .{ .name = node.name, .attributes = node.attributes };
+    }
+
+    pub fn attribute(node: *const Node, name: []const u8) ?[]const u8 {
+        assert(node.kind != .chars);
+        return xml.attribute(node.attributes, name);
+    }
+};
+
+pub const Document = struct {
+    /// The root, an `svg`, first.
+    nodes: []const Node,
+    sheet: *const svg_style.Sheet,
+    ids: std.StringHashMapUnmanaged(u32),
+
+    /// The element whose `id` is `id`: the first one with it.
+    pub fn by_id(doc: *const Document, id: []const u8) ?u32 {
+        const index = doc.ids.get(id) orelse return null;
+        assert(index < doc.nodes.len);
+        assert(doc.nodes[index].kind != .chars);
+        return index;
+    }
+
+    /// The element an `href` names in the document (`#id`, 5.3.2): null for one that
+    /// names nothing here, or another file.
+    pub fn by_href(doc: *const Document, node: *const Node) ?u32 {
+        const href = node.attribute("href") orelse return null;
+        if (href.len < 2 or href[0] != '#') return null;
+        return doc.by_id(href[1..]);
+    }
+};
+
+/// What reading a document holds as it goes: the elements open, and an element not kept
+/// that's open, with how deep inside it the markup is.
+const Reading = struct {
+    nodes: std.ArrayList(Node),
+    open: [depth_max]u32 = undefined,
+    open_count: u32 = 0,
+    /// The depth of tags open inside an element passed over; none while none is.
+    passing: u32 = 0,
+    /// Inside a `<style>` element: its text is its rules.
+    in_style: bool = false,
+};
+
+/// The document in `data`, read into `work`: null when it isn't an SVG (its first
+/// element isn't `svg`).
+pub fn parse(work: std.mem.Allocator, data: []const u8) error{OutOfMemory}!?Document {
+    const sheet = try work.create(svg_style.Sheet);
+    sheet.* = .{};
+    var reading: Reading = .{ .nodes = .empty };
+    // Each node a tag or the text after one at most: made once, never outgrown
+    const tags = std.mem.count(u8, data, "<");
+    try reading.nodes.ensureTotalCapacity(work, @min(elements_max, 2 * tags + 1));
+    var ids: std.StringHashMapUnmanaged(u32) = .empty;
+    var t: xml.Tokenizer = .{ .data = data };
+    // Bounded: each token moves on through the data
+    while (t.next()) |token| switch (token) {
+        .open => |tag| {
+            if (reading.nodes.items.len == 0 and !std.mem.eql(u8, tag.name, "svg")) return null;
+            try opened(work, &reading, &ids, &tag);
+        },
+        .close => |name| closed(&reading, name),
+        .text => |text| try text_read(work, &reading, sheet, text),
+    };
+    if (reading.nodes.items.len == 0) return null;
+    const doc: Document = .{ .nodes = reading.nodes.items, .sheet = sheet, .ids = ids };
+    assert(doc.nodes[0].kind == .svg);
+    assert(doc.nodes.len <= elements_max);
+    return doc;
+}
+
+/// An element's opening tag: kept when it's one noface draws and there's room, else
+/// passed over with all inside it.
+fn opened(
+    work: std.mem.Allocator,
+    reading: *Reading,
+    ids: *std.StringHashMapUnmanaged(u32),
+    tag: *const xml.Tag,
+) error{OutOfMemory}!void {
+    assert(reading.open_count <= depth_max);
+    if (reading.passing > 0 or reading.in_style) {
+        if (!tag.self_closing) reading.passing += 1;
+        return;
+    }
+    if (std.mem.eql(u8, tag.name, "style")) {
+        reading.in_style = !tag.self_closing;
+        return;
+    }
+    const kind = kind_of(tag.name);
+    const full = reading.nodes.items.len == elements_max or reading.open_count == depth_max;
+    if (kind == null or full) {
+        if (!tag.self_closing) reading.passing = 1;
+        return;
+    }
+    const index = try add(work, reading, .{
+        .kind = kind.?,
+        .name = tag.name,
+        .attributes = tag.attributes,
+        .parent = undefined,
+    });
+    if (xml.attribute(tag.attributes, "id")) |id| {
+        const slot = try ids.getOrPut(work, id);
+        if (!slot.found_existing) slot.value_ptr.* = index;
+    }
+    if (!tag.self_closing) {
+        reading.open[reading.open_count] = index;
+        reading.open_count += 1;
+    }
+    assert(reading.open_count <= depth_max);
+}
+
+/// A closing tag: the element passed over inside ends, else the style, else the open
+/// element of that name and those left open inside it, as a forgiving reader takes a
+/// file whose tags don't nest; one closing nothing open is passed over.
+fn closed(reading: *Reading, name: []const u8) void {
+    if (reading.passing > 0) {
+        reading.passing -= 1;
+        return;
+    }
+    if (reading.in_style) {
+        reading.in_style = false;
+        return;
+    }
+    const nodes = reading.nodes.items;
+    var depth = reading.open_count;
+    for (0..reading.open_count) |_| {
+        depth -= 1;
+        if (std.mem.eql(u8, nodes[reading.open[depth]].name, name)) break;
+    } else return; // None open of that name
+    reading.open_count = depth;
+    assert(reading.open_count < depth_max);
+}
+
+/// Text: a style sheet's rules, or a text's characters, or nothing.
+fn text_read(
+    work: std.mem.Allocator,
+    reading: *Reading,
+    sheet: *svg_style.Sheet,
+    text: []const u8,
+) error{OutOfMemory}!void {
+    if (reading.passing > 0) return;
+    if (reading.in_style) return sheet.add(text);
+    if (reading.open_count == 0) return;
+    const parent = reading.nodes.items[reading.open[reading.open_count - 1]].kind;
+    if (parent != .text and parent != .tspan) return;
+    if (reading.nodes.items.len == elements_max) return;
+    const run: Node = .{ .kind = .chars, .name = "", .attributes = text, .parent = undefined };
+    _ = try add(work, reading, run);
+}
+
+/// `node` kept as the last child of the element open, or as the root.
+fn add(work: std.mem.Allocator, reading: *Reading, node: Node) error{OutOfMemory}!u32 {
+    assert(reading.nodes.items.len < elements_max);
+    const index: u32 = @intCast(reading.nodes.items.len);
+    const parent = if (reading.open_count > 0) reading.open[reading.open_count - 1] else none;
+    var kept = node;
+    kept.parent = parent;
+    try reading.nodes.append(work, kept);
+    if (parent != none) {
+        const nodes = reading.nodes.items;
+        const last = nodes[parent].last_child;
+        if (last == none) nodes[parent].first_child = index else nodes[last].next_sibling = index;
+        nodes[parent].last_child = index;
+    }
+    assert(reading.nodes.items.len == index + 1);
+    return index;
+}
+
+fn kind_of(name: []const u8) ?Kind {
+    for (kinds) |known| {
+        if (std.mem.eql(u8, known[0], name)) return known[1];
+    }
+    return null;
+}
+
+test "a document is read into the elements drawn, those that aren't left out with theirs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const svg =
+        \\<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg">
+        \\<style><![CDATA[ .a { fill: red } ]]></style>
+        \\<filter id="f"><feGaussianBlur id="blur"/></filter>
+        \\<g id="g1"><rect id="r"/><text>Hello <tspan>there</tspan></text></g>
+        \\<path></svg>
+    ;
+    const doc = (try parse(arena.allocator(), svg)).?;
+    try std.testing.expectEqual(@as(u32, 1), doc.sheet.count);
+    try std.testing.expect(doc.by_id("blur") == null); // Inside a filter: not kept
+    try std.testing.expect(doc.by_id("f") == null);
+    const g = doc.by_id("g1").?;
+    try std.testing.expectEqual(Kind.g, doc.nodes[g].kind);
+    try std.testing.expectEqual(@as(u32, 0), doc.nodes[g].parent);
+    const rect = doc.nodes[g].first_child;
+    try std.testing.expectEqual(doc.by_id("r").?, rect);
+    const text = doc.nodes[rect].next_sibling;
+    const chars = doc.nodes[text].first_child;
+    try std.testing.expectEqualStrings("Hello ", doc.nodes[chars].attributes);
+    const tspan = doc.nodes[chars].next_sibling;
+    try std.testing.expectEqual(Kind.tspan, doc.nodes[tspan].kind);
+    // The path left open closes with the root, and is its last child
+    try std.testing.expectEqual(Kind.path, doc.nodes[doc.nodes[0].last_child].kind);
+    try std.testing.expect(try parse(arena.allocator(), "<html><svg/></html>") == null);
+}
+
+test "elements past the depth kept aren't, nor what's inside them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var markup: std.ArrayList(u8) = .empty;
+    const alloc = arena.allocator();
+    try markup.appendSlice(alloc, "<svg>");
+    for (0..depth_max + 10) |_| try markup.appendSlice(alloc, "<g>");
+    try markup.appendSlice(alloc, "<rect id='deep'/>");
+    for (0..depth_max + 10) |_| try markup.appendSlice(alloc, "</g>");
+    try markup.appendSlice(alloc, "<rect id='after'/></svg>");
+    const doc = (try parse(alloc, markup.items)).?;
+    // The root and the groups inside it to the depth kept, and the rectangle after them
+    try std.testing.expectEqual(@as(usize, depth_max + 1), doc.nodes.len);
+    try std.testing.expect(doc.by_id("deep") == null);
+    const after = doc.by_id("after").?;
+    try std.testing.expectEqual(@as(u32, 0), doc.nodes[after].parent); // Back at the root
+}

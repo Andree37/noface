@@ -2,7 +2,8 @@
 //! with one file inside damaged and the archive written again whole, so the damage
 //! reaches the markup readers. Each is read as the library reads a book (its title,
 //! author and cover) and as the reader opens one, its chapters read in the device's
-//! region for them, which each book leaves as it found it.
+//! region for them, which each book leaves as it found it, and its pictures drawn as
+//! its pages draw them, an SVG's with the pictures it names.
 const std = @import("std");
 const assert = std.debug.assert;
 const core = @import("core");
@@ -71,12 +72,31 @@ pub const Format = struct {
         _ = core.epub.cover_of(alloc, input) catch null;
         if (core.epub.parse(alloc, &f.scratch, input)) |book| {
             for (book.chapters) |chapter| assert(chapter.para <= book.paragraphs.len);
+            for (book.paragraphs) |paragraph| {
+                const picture = paragraph.image orelse continue;
+                drawn(f.memory.gpa(), &picture);
+            }
         } else |_| {} // Ignored: refused, as `info` was or not
         // Its chapters' markup read and let go of, as the app's is between books
         assert(f.scratch.empty());
         f.tally.note(if (read) .read else .refused);
     }
 };
+
+/// The side of the box a book's pictures are drawn in: small, as a picture's work is
+/// mostly its own, whatever it's drawn at.
+const picture_side = 32;
+
+/// A book's picture drawn as its page draws it (render/book_picture.zig): decoded, or an
+/// SVG drawn with the pictures it names, as the book read them. Either way an answer.
+fn drawn(gpa: Allocator, picture: *const core.book.Image) void {
+    assert(picture.width > 0);
+    assert(picture.height > 0);
+    const size: core.cover.Size = .{ .width = picture_side, .height = picture_side };
+    const pixels = core.book_picture.prepare(gpa, picture, size) catch return;
+    assert(pixels.len == picture_side * picture_side);
+    gpa.free(pixels);
+}
 
 pub fn fuzz(run: *const common.Run) common.Error!void {
     _ = try common.fuzz_format(Format, run, &.{});

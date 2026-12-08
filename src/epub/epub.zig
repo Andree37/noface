@@ -1,17 +1,20 @@
 //! EPUB books, read into the same model.Book as Kindle books: paragraphs with their
 //! look, bold and italic runs, pictures, links between them, and the contents.
 //! Only what a reader needs from the markup is kept; CSS is not read, so headings
-//! and emphasis come from the tags themselves.
+//! and emphasis come from the tags themselves. An SVG is a picture, whether it's a
+//! file the markup or the spine names or written into a chapter's markup, with the
+//! pictures it names read for it (`Builder.with_parts`); render/svg.zig draws it.
 const std = @import("std");
 const assert = std.debug.assert;
 const book = @import("../model/book.zig");
 const notes = @import("../model/notes.zig");
 const catalog = @import("../model/catalog.zig");
 const zip = @import("zip.zig");
-const xml = @import("xml.zig");
+const xml = @import("../base/xml.zig");
 const picture = @import("picture.zig");
 const zip_write = @import("zip_write.zig");
 const memory = @import("../base/memory.zig");
+const inflate = @import("../base/inflate.zig");
 
 /// What the library shows, read without opening the whole book.
 pub const Info = struct {
@@ -734,20 +737,26 @@ const Builder = struct {
         if (std.ascii.startsWithIgnoreCase(src, data_scheme)) {
             const url = try decode_attribute(b.scratch.allocator(), src);
             const image = try data_picture(b.alloc, b.scratch.allocator(), url) orelse return;
-            return b.add_image(image, true); // 0.2.0 drew no data URL's picture
+            // 0.2.0 drew no data URL's picture
+            return b.add_image(try b.with_parts(image, dir), true);
         }
         const path = try resolve(b.scratch.allocator(), dir, src);
-        const image = try b.listed_picture(path) orelse return;
-        // Missed by 0.2.0 with its chapter, or by itself
+        const listed = try b.listed_picture(path) orelse return;
+        const folder = std.fs.path.dirnamePosix(listed.path) orelse "";
+        const image = try b.with_parts(listed.image, folder);
+        // Missed by 0.2.0 with its chapter, or by itself, or an SVG, which it never drew
         const seen_by_0_2 = try found_by_0_2(b.scratch.allocator(), b.files, dir, src);
-        try b.add_image(image, b.skipped_by_0_2 or !seen_by_0_2);
+        try b.add_image(image, b.skipped_by_0_2 or !seen_by_0_2 or image.svg);
     }
 
+    /// A picture the manifest lists, and its path in the archive.
+    const Listed = struct { image: book.Image, path: []const u8 };
+
     /// The picture at `path`: the manifest's item there, or the first of its fallbacks
-    /// noface draws (EPUB 3.3 Reading Systems, 5.4 Manifest). Null for a file the
-    /// manifest doesn't list, which isn't the book's to show (the W3C's test
-    /// pkg-manifest-unlisted-resource: "The image should not be shown").
-    fn listed_picture(b: *Builder, path: []const u8) !?book.Image {
+    /// noface draws (EPUB 3.3 Reading Systems, 5.4 Manifest), with the path it's at.
+    /// Null for a file the manifest doesn't list, which isn't the book's to show (the
+    /// W3C's test pkg-manifest-unlisted-resource: "The image should not be shown").
+    fn listed_picture(b: *Builder, path: []const u8) !?Listed {
         const p = b.package;
         assert(p.by_path.count() <= p.items.len);
         var chain = p.chain(p.item_at(path) orelse return null);
@@ -757,9 +766,72 @@ const Builder = struct {
             const image = try drawable(b.scratch.allocator(), b.files, candidate_path) orelse
                 continue;
             assert(image.width > 0);
-            return image;
+            return .{ .image = image, .path = candidate_path };
         }
         return null;
+    }
+
+    /// `image` with its parts when it's an SVG (model/book.zig `Part`): each picture its
+    /// `<image>` elements name by `href` (SVG 1.1, 5.7), read as the markup's pictures
+    /// are, a data URL's or a file's the manifest lists, a path from `dir`, the SVG's
+    /// folder. One it names past `svg_parts_max`, one the book can't read, and all of
+    /// them when its markup is past `svg_markup_bytes_max` or won't inflate, aren't read:
+    /// it's drawn without them. Its markup is read in the scratch, its parts kept in the
+    /// book's memory.
+    fn with_parts(b: *Builder, image: book.Image, dir: []const u8) !book.Image {
+        if (!image.svg) return image;
+        const scratch = b.scratch.allocator();
+        const markup = try svg_markup(scratch, &image) orelse return image;
+        var parts: std.ArrayList(book.Part) = .empty;
+        var t = xml.Tokenizer{ .data = markup };
+        // Bounded: each token moves on through the markup
+        while (t.next()) |token| {
+            const tag = switch (token) {
+                .open => |tag| tag,
+                .close, .text => continue,
+            };
+            if (!std.mem.eql(u8, tag.name, "image")) continue;
+            const href = xml.attribute(tag.attributes, "href") orelse continue;
+            if (part_named(parts.items, href)) continue;
+            if (parts.items.len == svg_parts_max) break;
+            const part = try b.part_at(dir, href) orelse continue;
+            try parts.append(scratch, .{ .href = try b.alloc.dupe(u8, href), .image = part });
+        }
+        var kept = image;
+        kept.parts = try b.alloc.dupe(book.Part, parts.items);
+        assert(kept.parts.len <= svg_parts_max);
+        return kept;
+    }
+
+    /// The picture an SVG's `href` names, from `dir`: a data URL's, or the file's the
+    /// manifest lists; its own parts none.
+    fn part_at(b: *Builder, dir: []const u8, href: []const u8) !?book.Image {
+        const scratch = b.scratch.allocator();
+        if (std.ascii.startsWithIgnoreCase(href, data_scheme)) {
+            const url = try decode_attribute(scratch, href);
+            return data_picture(b.alloc, scratch, url);
+        }
+        const path = try resolve(scratch, dir, href);
+        const listed = try b.listed_picture(path) orelse return null;
+        assert(listed.image.parts.len == 0); // Read as a file, never with its own
+        return listed.image;
+    }
+
+    /// An SVG written into the chapter's markup (HTML's foreign elements, EPUB 3.3,
+    /// 6.1.4.2): its markup copied into the book's memory, its size its root's, its parts
+    /// from the chapter's folder. One past `svg_markup_bytes_max` isn't kept.
+    fn add_inline_svg(b: *Builder, markup: []const u8) !void {
+        assert(std.mem.startsWith(u8, markup, "<"));
+        if (markup.len > svg_markup_bytes_max) return;
+        const found = picture.of_bytes(markup) orelse return; // Its root never ends
+        assert(found.svg);
+        const at = b.scratch.mark();
+        defer b.scratch.rewind(at);
+        var image = found;
+        image.data = try b.alloc.dupe(u8, markup);
+        image = try b.with_parts(image, b.dir);
+        // 0.2.0 drew the pictures inside it as its own: one paragraph where it named any
+        try b.add_image(image, b.skipped_by_0_2 or image.parts.len == 0);
     }
 
     /// A paragraph holding `image` alone; `skipped_by_0_2` when 0.2.0 didn't draw it.
@@ -786,7 +858,7 @@ const Builder = struct {
         b.dir = std.fs.path.dirnamePosix(path) orelse "";
         try b.waiting_anchors.append(b.alloc, anchor_key(path, null));
         // 0.2.0 read only XHTML in the spine
-        try b.add_image(image, true);
+        try b.add_image(try b.with_parts(image, b.dir), true);
         assert(b.waiting_anchors.items.len == 0); // Its start is the picture
     }
 
@@ -803,11 +875,26 @@ const Builder = struct {
         b.in_body = false;
         b.skipping = null;
         var t = xml.Tokenizer{ .data = xhtml };
-        while (t.next()) |tok| switch (tok) {
-            .text => |text| if (b.in_body and b.skipping == null) try b.add_text(text),
-            .open => |tag| try b.open_tag(&tag),
-            .close => |name| try b.close_tag(name),
-        };
+        var svg: ?InlineSvg = null;
+        // Bounded: each token moves on through the markup
+        while (t.next()) |tok| {
+            if (svg) |*open| {
+                if (!open.ends(tok)) continue;
+                try b.add_inline_svg(xhtml[open.start..t.position]);
+                svg = null;
+                continue;
+            }
+            switch (tok) {
+                .text => |text| if (b.in_body and b.skipping == null) try b.add_text(text),
+                .open => |tag| if (b.opens_svg(&tag)) {
+                    svg = .{ .start = t.token_start };
+                    if (xml.attribute(tag.attributes, "id")) |id| try b.note_anchor(id);
+                } else try b.open_tag(&tag),
+                .close => |name| try b.close_tag(name),
+            }
+        }
+        // One left open runs to the chapter's end, as a forgiving reader takes it
+        if (svg) |open| try b.add_inline_svg(xhtml[open.start..]);
         // Bold or italic left open closes with the chapter: its last stretch keeps the
         // style, and nothing of it, not even where its run began, reaches the next
         try b.end_run();
@@ -828,6 +915,13 @@ const Builder = struct {
         if (b.link) |*l| l.target = try b.alloc.dupe(u8, l.target);
         // Set again by the next chapter before it's read
         b.skipping = null;
+    }
+
+    /// Whether `tag` opens an SVG written into the body's text, whose markup is a picture.
+    fn opens_svg(b: *const Builder, tag: *const xml.Tag) bool {
+        if (!b.in_body or b.skipping != null) return false;
+        // One that closes itself holds nothing to draw
+        return !tag.self_closing and std.mem.eql(u8, tag.name, "svg");
     }
 
     fn open_tag(b: *Builder, tag: *const xml.Tag) !void {
@@ -1108,6 +1202,58 @@ fn fragment_of(href: []const u8) ?[]const u8 {
     const hash = std.mem.indexOfScalar(u8, href, '#') orelse return null;
     assert(hash < href.len);
     return href[hash + 1 ..];
+}
+
+/// The most pictures an SVG names that are read for it (its parts): past them, its
+/// `<image>`s draw nothing. More than a drawing in a book holds.
+const svg_parts_max = 64;
+/// The most of an SVG's markup read for the pictures it names, and kept of one written
+/// into a chapter: far past any drawing a book carries (the W3C's EPUB tests' largest
+/// is under 10 KB), so the book's memory is kept for its text. A larger one is drawn
+/// without its pictures, or, written into a chapter, not kept.
+const svg_markup_bytes_max = 4 << 20;
+
+/// An SVG written into a chapter's markup, open: where its opening tag starts, and how
+/// many `svg` elements are open inside it, itself the first.
+const InlineSvg = struct {
+    start: u32,
+    depth: u32 = 1,
+
+    /// Whether `token` closes it.
+    fn ends(svg: *InlineSvg, token: xml.Token) bool {
+        assert(svg.depth > 0);
+        switch (token) {
+            .open => |tag| {
+                if (!tag.self_closing and std.mem.eql(u8, tag.name, "svg")) svg.depth += 1;
+            },
+            .close => |name| if (std.mem.eql(u8, name, "svg")) {
+                svg.depth -= 1;
+            },
+            .text => {},
+        }
+        return svg.depth == 0;
+    }
+};
+
+/// Whether `parts` has one named by `href`.
+fn part_named(parts: []const book.Part, href: []const u8) bool {
+    for (parts) |part| {
+        if (std.mem.eql(u8, part.href, href)) return true;
+    }
+    return false;
+}
+
+/// An SVG's markup whole: its bytes as the book keeps them, or inflated into `scratch`;
+/// null past `svg_markup_bytes_max`, or for one that won't inflate in the room there is.
+fn svg_markup(scratch: std.mem.Allocator, image: *const book.Image) !?[]const u8 {
+    assert(image.svg);
+    const size = image.inflate_to orelse return image.data;
+    if (size > svg_markup_bytes_max) return null;
+    // No room for it, or damaged: drawn without its parts
+    const out = scratch.alloc(u8, size) catch return null;
+    inflate.exact(scratch, image.data, out) catch return null;
+    assert(out.len == size);
+    return out;
 }
 
 /// What starts a data URL (RFC 2397): its scheme, matched in any case as a URL's is.
@@ -2066,9 +2212,14 @@ test "a data URL's picture is drawn, base64 or percent-encoded, and anything els
         "data:image/jpeg;base64,/9j@", // Not base64
         "data:image/jpeg;base64,/9j/4=A", // Data after its padding
         "data:image/jpeg;base64,/9j/4", // A group of one
-        "data:image/svg+xml,%3Csvg%3E%3C/svg%3E", // No picture noface draws
+        "data:image/gif;base64,R0lGODlh", // No picture noface draws
     };
     for (refused) |url| try std.testing.expect(try data_picture(alloc, alloc, url) == null);
+    // An SVG's, its size its root's
+    const svg = (try data_picture(alloc, alloc, "data:image/svg+xml,%3Csvg%20width='40'" ++
+        "%20height='30'%3E%3C/svg%3E")).?;
+    try std.testing.expectEqual(@as(u32, 40), svg.width);
+    try std.testing.expectEqual(@as(u32, 30), svg.height);
     // In a chapter, where the manifest lists nothing
     var test_scratch: TestScratch = undefined;
     try test_scratch.init();
@@ -2107,6 +2258,55 @@ test "a fallback chain ends at an item met again, or one not listed" {
         while (chain.next()) |i| : (count += 1) walked[count] = i.id[0];
         try std.testing.expectEqualStrings(start[1], walked[0..count]);
     }
+}
+
+test "an SVG is a picture: in the spine, named by img, or written into a chapter" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const opf = "<package><manifest>" ++
+        "<item id=\"s\" href=\"art/page.svg\" media-type=\"image/svg+xml\"/>" ++
+        "<item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/>" ++
+        "<item id=\"i\" href=\"art/icon.svg\" media-type=\"image/svg+xml\"/>" ++
+        "<item id=\"j\" href=\"art/p.jpg\" media-type=\"image/jpeg\"/>" ++
+        "</manifest><spine><itemref idref=\"s\"/><itemref idref=\"c\"/></spine></package>";
+    // Its picture named from its own folder, twice, and one the book hasn't
+    const page = "<svg width='600' height='800'><image xlink:href='p.jpg'/>" ++
+        "<image href='p.jpg'/><image href='gone.jpg'/></svg>";
+    const chapter = "<html><body><p>Before <img src=\"art/icon.svg\"/> after.</p>" ++
+        "<svg viewBox='0 0 40 20'><svg><rect/></svg><image href='art/p.jpg'/></svg>" ++
+        "<p>Last.</p></body></html>";
+    const jpeg = &picture.test_jpeg;
+    const data = try test_epub(alloc, opf, &.{
+        .{ "art/page.svg", page },
+        .{ "c.xhtml", chapter },
+        .{ "art/icon.svg", "<svg width='16' height='16'/>" },
+        .{ "art/p.jpg", jpeg },
+    });
+    var scratch = try memory.Region.reserve("scratch", .bump, memory.unit_bytes);
+    defer scratch.release();
+    const b = try parse(alloc, &scratch, data);
+    const p = b.paragraphs;
+    try std.testing.expectEqual(@as(usize, 6), p.len);
+    // The spine's SVG a page, its parts each named once as written, found from its folder
+    const spine = p[0].image.?;
+    try std.testing.expect(spine.svg);
+    try std.testing.expectEqual(@as(u32, 800), spine.height);
+    try std.testing.expectEqual(@as(usize, 1), spine.parts.len);
+    try std.testing.expectEqualStrings("p.jpg", spine.parts[0].href);
+    try std.testing.expectEqual(@as(u32, 80), spine.parts[0].image.width);
+    try std.testing.expectEqualStrings("Before", p[1].text);
+    try std.testing.expect(p[2].image.?.svg); // The img's
+    try std.testing.expect(p[2].skipped_by_0_2); // 0.2.0 drew no SVG
+    try std.testing.expectEqualStrings("after.", p[3].text);
+    // Written into the chapter: its markup whole, a copy, the nested svg inside it
+    const written = p[4].image.?;
+    try std.testing.expect(written.svg);
+    try std.testing.expect(std.mem.startsWith(u8, written.data, "<svg viewBox"));
+    try std.testing.expect(std.mem.endsWith(u8, written.data, "'art/p.jpg'/></svg>"));
+    try std.testing.expectEqual(@as(u32, 40), written.width);
+    try std.testing.expectEqual(@as(usize, 1), written.parts.len);
+    try std.testing.expectEqualStrings("Last.", p[5].text);
 }
 
 /// An EPUB of `parts`, each a file's path and contents, stored, with a container

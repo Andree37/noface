@@ -108,18 +108,19 @@ pub const Layers = struct {
     /// group: never, when the walk refuses it.
     asked: ?Asked = null,
 
-    /// A transparency group's form begun by the walk (11.6.6), its `/Group` dictionary
-    /// `group`, in `paint`, its state, clipped to its box: drawn into a layer of its own
-    /// when it's isolated or painted with any transparency, the layer `painter` paints on
-    /// until it ends, its state's alpha, soft mask and blend mode those a group begins
-    /// with; else, or when its layer doesn't fit, drawn straight onto what's below.
+    /// A transparency group begun (11.6.6): a PDF form the walk begins, whose `/Group`
+    /// says whether it's `isolated_said` (`isolated_flag`), or an SVG element drawn with
+    /// an opacity (SVG 1.1, 14.5), which isn't; in `paint`, its state, clipped to its
+    /// box. Drawn into a layer of its own when it's isolated or painted with any
+    /// transparency, the layer `painter` paints on until it ends, its state's alpha, soft
+    /// mask and blend mode those a group begins with; else, or when its layer doesn't
+    /// fit, drawn straight onto what's below.
     pub fn group_begun(
         layers: *Layers,
-        doc: *Document,
         painter: *Painter,
         paint: *Paint,
-        group: Dict,
-    ) Error!void {
+        isolated_said: bool,
+    ) error{OutOfMemory}!void {
         assert(layers.count < layers.stack.len); // No deeper than the walk's frames
         const under = painter.surface;
         const layer = &layers.stack[layers.count];
@@ -127,7 +128,7 @@ pub const Layers = struct {
             .group = .{ .isolated = false },
         } };
         layers.count += 1;
-        const isolated = paint.blend != .normal or try isolated_flag(doc, group);
+        const isolated = paint.blend != .normal or isolated_said;
         const unmasked = paint.fill_alpha >= 1 and paint.soft_mask == null;
         // Joined to its backdrop and painted with nothing of transparency: drawn straight,
         // what putting it back gives
@@ -248,7 +249,12 @@ pub const Layers = struct {
     /// put back: null for one the room, or the page's time, can't hold.
     /// The room is made, while empty, to hold twice what's asked, so one drawn inside it
     /// as large fits too; one deeper or larger than that is drawn without its layer.
-    fn made(layers: *Layers, painter: *Painter, box: raster.Box, planes: u32) Error!?Surface {
+    fn made(
+        layers: *Layers,
+        painter: *Painter,
+        box: raster.Box,
+        planes: u32,
+    ) error{OutOfMemory}!?Surface {
         assert(planes >= 1);
         assert(planes <= 2);
         const width = box.x1 - box.x0;
@@ -337,7 +343,7 @@ fn transfer_of(
 
 /// Whether a transparency group is isolated (`/I`, 11.6.6, table 147): false unless
 /// it says so.
-fn isolated_flag(doc: *Document, group: Dict) Error!bool {
+pub fn isolated_flag(doc: *Document, group: Dict) Error!bool {
     const given = try doc.deref(group.get("I") orelse return false);
     return given == .boolean and given.boolean;
 }

@@ -26,6 +26,7 @@ const jpeg = @import("fuzz/jpeg.zig");
 const jpx = @import("fuzz/jpx.zig");
 const pdf = @import("fuzz/pdf.zig");
 const png = @import("fuzz/png.zig");
+const svg = @import("fuzz/svg.zig");
 const zip = @import("fuzz/zip.zig");
 const assert = std.debug.assert;
 
@@ -43,6 +44,7 @@ const formats = [_]Format{
     .{ .name = "jpx", .fuzz = jpx.fuzz, .replay = jpx.replay },
     .{ .name = "pdf", .fuzz = pdf.fuzz, .replay = pdf.replay },
     .{ .name = "png", .fuzz = png.fuzz, .replay = png.replay },
+    .{ .name = "svg", .fuzz = svg.fuzz, .replay = svg.replay },
     .{ .name = "zip", .fuzz = zip.fuzz, .replay = zip.replay },
 };
 
@@ -156,5 +158,6 @@ test {
     _ = jpx;
     _ = pdf;
     _ = png;
+    _ = svg;
     _ = zip;
 }

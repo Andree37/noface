@@ -109,9 +109,23 @@ pub const pdfs = [_][]const u8{
     @embedFile("locked.pdf"),
 };
 
-/// The EPUBs alone, for reading as books.
+/// SVG pictures, noface's own (svg/): every shape and path command, strokes, styles
+/// and their sheet; gradients, clips, groups, `use` of itself, symbols and viewports;
+/// text and pictures, the one these name (`svg_part`) given them as a book would.
+pub const svgs = [_][]const u8{
+    @embedFile("svg/shapes.svg"),
+    @embedFile("svg/paint.svg"),
+    @embedFile("svg/text.svg"),
+};
+
+/// The picture the SVGs name, `p.png`.
+pub const svg_part = @embedFile("pictures/fuzz/s33x65_pngL.png");
+
+/// The EPUBs alone, for reading as books: one of them SVGs, its cover and a page in the
+/// spine, one named by `img` and one written into a chapter, each naming a picture.
 pub const epubs = [_][]const u8{
     @embedFile("scenario.epub"),
     @embedFile("notes.epub"),
     @embedFile("../epub/testdata/sample.epub"),
+    @embedFile("svg/pictures.epub"),
 };

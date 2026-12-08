@@ -24,7 +24,7 @@ const Dict = pdf_object.Dict;
 
 /// The grays a function gives along `t`, worked out once: as many as a gray can tell
 /// apart several times over, so a ramp across a page steps by less than a gray.
-const ramp_size = 1 << 10;
+pub const ramp_size = 1 << 10;
 /// The most bytes a mesh's stream unpacks to.
 const mesh_bytes_max = 1 << 22;
 /// The shading types (8.7.4.5.1, table 78).
@@ -307,9 +307,18 @@ fn bbox_of(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemor
 
 /// The grays a function of one input gives along its domain, worked out once: a point
 /// along an axial, a radial or a mesh's `t` looked up in it.
-const Ramp = struct {
+pub const Ramp = struct {
     domain: [2]f64,
     grays: [ramp_size]u8,
+
+    /// The grays along a domain from 0 to 1, each `grays`' as `t` goes, evenly: a
+    /// gradient's stops worked out by whoever has them (render/svg_paint.zig).
+    pub fn of_grays(grays: *const [ramp_size]u8) Ramp {
+        const ramp: Ramp = .{ .domain = .{ 0, 1 }, .grays = grays.* };
+        assert(ramp.domain[0] < ramp.domain[1]);
+        assert(ramp.grays[0] == grays[0]);
+        return ramp;
+    }
 
     /// The gray at `t`, within the domain.
     fn at(ramp: *const Ramp, t: f64) u8 {
@@ -436,6 +445,26 @@ const Axial = struct {
     domain: [2]f64,
     ramp: *const Ramp,
 
+    /// The axial shading along the line `coords` gives (`/Coords`: its start, then its
+    /// end); null where its ends are one point, which paints nothing.
+    fn of(coords: [4]f64, extend: [2]bool, domain: [2]f64, ramp: *const Ramp) ?Axial {
+        const along: [2]f64 = .{ coords[2] - coords[0], coords[3] - coords[1] };
+        const length_squared = along[0] * along[0] + along[1] * along[1];
+        if (!(length_squared > 0)) return null; // Its ends one point: nothing painted
+        const axial: Axial = .{
+            .start = .{ coords[0], coords[1] },
+            .along = along,
+            .length_squared = length_squared,
+            .extend = extend,
+            .domain = domain,
+            .ramp = ramp,
+        };
+        assert(axial.length_squared > 0);
+        // Paired with `t_at`, which reads it as this
+        assert(axial.length_squared == along[0] * along[0] + along[1] * along[1]);
+        return axial;
+    }
+
     /// The `t` at `x`, `y`: where it lies along the line, through the domain.
     fn t_at(axial: *const Axial, x: f32, y: f32) ?f64 {
         assert(axial.length_squared > 0);
@@ -473,17 +502,45 @@ fn read_axial(common: *const Common) error{OutOfMemory}!?Axial {
     const functions = try functions_of(common, 1) orelse return null;
     const coords = try coords_of(common, 4) orelse return null;
     const domain = try domain_of(common, 2, .{ 0, 1 }) orelse return null;
-    const along: [2]f64 = .{ coords[2] - coords[0], coords[3] - coords[1] };
-    const length_squared = along[0] * along[0] + along[1] * along[1];
-    if (!(length_squared > 0)) return null; // Its ends one point: nothing painted
-    return .{
-        .start = .{ coords[0], coords[1] },
-        .along = along,
-        .length_squared = length_squared,
-        .extend = try extend_of(common),
-        .domain = domain,
-        .ramp = try ramp_of(common.work, &functions, common.space, domain),
+    const extend = try extend_of(common);
+    const ramp = try ramp_of(common.work, &functions, common.space, domain);
+    return Axial.of(coords, extend, domain, ramp);
+}
+
+/// A shading of `ramp`'s grays along the line from `start` to `end`, the same across
+/// it, going on past both ends: an SVG linear gradient spread by padding (SVG 1.1,
+/// 13.2.2, 13.2.4), which an axial shading extended both ways is (8.7.4.5.3). Null
+/// where its ends are one point.
+pub fn padded_axial(start: [2]f64, end: [2]f64, ramp: *const Ramp) ?Shading {
+    const coords = [4]f64{ start[0], start[1], end[0], end[1] };
+    const axial = Axial.of(coords, .{ true, true }, ramp.domain, ramp) orelse return null;
+    return of_ramp(.{ .axial = axial });
+}
+
+/// A shading of `ramp`'s grays over the circles from a point, `focus`, to the circle
+/// at `centre` of `radius`, going on past it: an SVG radial gradient spread by padding
+/// (SVG 1.1, 13.2.3, 13.2.4), which a radial shading from a circle of none to that
+/// circle, extended both ways, is (8.7.4.5.4). Null for a radius of none or less.
+pub fn padded_radial(focus: [2]f64, centre: [2]f64, radius: f64, ramp: *const Ramp) ?Shading {
+    if (!(radius > 0)) return null;
+    const coords = [6]f64{ focus[0], focus[1], 0, centre[0], centre[1], radius };
+    const radial = Radial.of(coords, .{ true, true }, ramp.domain, ramp) orelse return null;
+    return of_ramp(.{ .radial = radial });
+}
+
+/// A shading of `kind` worked out from a ramp: no background nor box of its own, each
+/// gray a lookup, the ramp's grays the work of making it.
+fn of_ramp(kind: Kind) Shading {
+    const shading: Shading = .{
+        .background = null,
+        .bbox = null,
+        .kind = kind,
+        .work = 1,
+        .made_work = ramp_size,
     };
+    assert(shading.kind == .axial or shading.kind == .radial);
+    assert(shading.made_work == ramp_size);
+    return shading;
 }
 
 /// `/Coords`: `count` numbers.
@@ -506,6 +563,22 @@ const Radial = struct {
     extend: [2]bool,
     domain: [2]f64,
     ramp: *const Ramp,
+
+    /// The radial shading between the circles `coords` gives (`/Coords`: the start's
+    /// centre and radius, then the end's); null where a radius is less than none.
+    // Assertions: arithmetic on the file's own numbers, which may be anything.
+    fn of(coords: [6]f64, extend: [2]bool, domain: [2]f64, ramp: *const Ramp) ?Radial {
+        if (coords[2] < 0 or coords[5] < 0) return null; // A radius of less than none
+        return .{
+            .centre = .{ coords[0], coords[1] },
+            .radius = coords[2],
+            .moves = .{ coords[3] - coords[0], coords[4] - coords[1] },
+            .grows = coords[5] - coords[2],
+            .extend = extend,
+            .domain = domain,
+            .ramp = ramp,
+        };
+    }
 
     /// The `t` of the last circle through `x`, `y`: of the circles of a radius of none
     /// or more, within the ends or past an extended one, the one furthest along.
@@ -545,16 +618,9 @@ fn read_radial(common: *const Common) error{OutOfMemory}!?Radial {
     const functions = try functions_of(common, 1) orelse return null;
     const coords = try coords_of(common, 6) orelse return null;
     const domain = try domain_of(common, 2, .{ 0, 1 }) orelse return null;
-    if (coords[2] < 0 or coords[5] < 0) return null; // A radius of less than none
-    return .{
-        .centre = .{ coords[0], coords[1] },
-        .radius = coords[2],
-        .moves = .{ coords[3] - coords[0], coords[4] - coords[1] },
-        .grows = coords[5] - coords[2],
-        .extend = try extend_of(common),
-        .domain = domain,
-        .ramp = try ramp_of(common.work, &functions, common.space, domain),
-    };
+    const extend = try extend_of(common);
+    const ramp = try ramp_of(common.work, &functions, common.space, domain);
+    return Radial.of(coords, extend, domain, ramp);
 }
 
 /// A mesh shading (8.7.4.5.5 to 8.7.4.5.8): its triangles, and the ramp its values go

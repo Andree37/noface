@@ -313,7 +313,8 @@ const Drawing = struct {
     fn group_begun(drawing: *Drawing, graphics: *State, attributes: Dict) Error!void {
         const painter = &drawing.painter;
         const state = &graphics.paint;
-        try drawing.layers.group_begun(drawing.doc, painter, state, attributes);
+        const isolated = try transparency.isolated_flag(drawing.doc, attributes);
+        try drawing.layers.group_begun(painter, state, isolated);
         assert(painter.surface.box.x1 <= painter.page.width);
     }
 
@@ -761,7 +762,7 @@ fn paint(
     }
     if (painting.stroke) {
         var dashes: [path_mod.dash_max]f32 = undefined;
-        const style = stroke_of(state, ctm, &dashes);
+        const style = painter_mod.stroke_of(state, ctm, &dashes);
         painter.stroke(style, state);
     }
     if (painter.pending_clip) |rule| state.clip = try painter.clip_to(state.clip, rule);
@@ -769,32 +770,6 @@ fn paint(
     painter.path.clear();
     assert(painter.path.contours.items.len == 0);
     assert(painter.raster.between_shapes());
-}
-
-/// The stroke's style in pixels: the line width through the transform's scale, a
-/// hairline (width 0, or thinner than a pixel) drawn a pixel wide. Its dashes are put
-/// in the caller's `dashes`, which it borrows.
-fn stroke_of(
-    state: *const Paint,
-    ctm: Matrix,
-    dashes: *[path_mod.dash_max]f32,
-) path_mod.Stroke {
-    const scale = @sqrt(@abs(ctm.a * ctm.d - ctm.b * ctm.c));
-    for (dashes[0..state.dash_count], state.dashes[0..state.dash_count]) |*dash, user_length| {
-        dash.* = user_length * scale;
-    }
-    const width = state.line_width * scale;
-    assert(state.dash_count <= path_mod.dash_max);
-    const stroke: path_mod.Stroke = .{
-        .width = if (width >= 1) width else 1,
-        .cap = state.cap,
-        .join = state.join,
-        .miter_limit = state.miter_limit,
-        .dashes = dashes[0..state.dash_count],
-        .phase = state.dash_phase * scale,
-    };
-    assert(stroke.width >= 1); // A hairline is a pixel wide
-    return stroke;
 }
 
 /// `cs` and `CS` (8.6.8): the space the resources name, or a device space by name, its

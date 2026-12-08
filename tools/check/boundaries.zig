@@ -5,7 +5,8 @@
 //! Usage: boundaries <src dir>
 //!
 //! Who may import whom, by top-level folder of src/:
-//!   base    Building blocks for everything: memory budgets, checks. Imports only base.
+//!   base    Building blocks for everything: memory budgets, checks, the XML books hold.
+//!           Imports only base.
 //!   sys     The system: files, processes, time, and the calls behind them (Linux's
 //!           own on a device, the C library's elsewhere). Imports only sys.
 //!   model   Our data: books, settings, library. Imports only model.
@@ -36,8 +37,9 @@
 //!           be drawn.
 //!   pdf     PDF documents: their objects, streams and pages, read into our model.
 //!           Imports pdf and model.
-//!   render  A PDF page drawn into pixels: its paths, text and pictures. Imports
-//!           render, pdf, gfx and model.
+//!   render  A PDF page, or an SVG picture, drawn into pixels: its paths, text and
+//!           pictures, and a book's picture made gray whatever it is. Imports render,
+//!           pdf, gfx and model.
 //!   library The library's index on the user drive: its books found, kept, sorted and
 //!           read back in memory of a fixed size. Imports library, sys, model, epub, pdf
 //!           and render, and of gfx only gfx/picture_header.zig (`lent`).

@@ -20,6 +20,7 @@ const painter = @import("painter.zig");
 const text_draw = @import("text_draw.zig");
 const letters = @import("letters.zig");
 const png = @import("../gfx/png.zig");
+const book_picture = @import("book_picture.zig");
 
 /// Which drawing made a saved cover: raised whenever a cover would come out otherwise
 /// (how a PDF's page is drawn, how a picture is decoded or fitted), so the library
@@ -38,7 +39,8 @@ const png = @import("../gfx/png.zig");
 ///    tiling patterns drawn by their cells (render/tile.zig); a Type 1 font's glyphs drawn
 ///    from its own program (gfx/type1.zig), not left out; soft masks, blend modes and
 ///    transparency groups drawn as transparency asks (render/transparency.zig); JPEG
-///    2000 pictures decoded and drawn (gfx/jpx.zig), not passed over.
+///    2000 pictures decoded and drawn (gfx/jpx.zig), not passed over; an EPUB's SVG
+///    cover drawn (render/svg.zig), not left without one.
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.
@@ -83,11 +85,11 @@ comptime {
     assert(100_000 * (@sizeOf(u32) + @sizeOf(xref.Entry)) < document_bytes / 2);
 }
 
-/// The JPEG or PNG in `picture` as a PNG file as large as fits `width` by `height` in
-/// its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
-/// decodes, damaged, or past what the decoders ever hold: never one to try again.
-/// `OutOfMemory` for one that couldn't be decoded now, for want of memory the decoders
-/// may have later: tried again then.
+/// The JPEG, PNG or SVG in `picture` as a PNG file as large as fits `width` by `height`
+/// in its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
+/// decodes or draws, damaged, or past what the decoders ever hold: never one to try
+/// again. `OutOfMemory` for one that couldn't be made now, for want of memory the
+/// decoders may have later: tried again then.
 pub fn of_picture(
     alloc: std.mem.Allocator,
     picture: []const u8,
@@ -97,7 +99,7 @@ pub fn of_picture(
     assert(width > 0);
     assert(height > 0);
     const box = image.Size{ .width = width, .height = height };
-    const gray = image.decode_fitted(alloc, .{ .bytes = picture }, box) catch |err| switch (err) {
+    const gray = book_picture.fitted(alloc, picture, box) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Undecodable => return error.NotAPicture,
     };

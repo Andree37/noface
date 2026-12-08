@@ -484,7 +484,7 @@ fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
 
 /// A glyph's outline as a path through `matrix`, its quadratic curves made cubic, into
 /// `glyph_path`, which the glyph is drawn from and cleared after.
-fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix) void {
+pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix) void {
     assert(glyph_path.points.items.len == 0);
     assert(outline.len <= outline_points_max); // Its path holds every point it makes
     for (outline) |vertex| {

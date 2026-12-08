@@ -1,8 +1,8 @@
-//! A picture's size from its header, without decoding it: JPEG and PNG, the formats
-//! noface can draw, each read by its own decoder's reader (gfx/picture_header.zig), so
-//! a picture is laid out exactly when it can be drawn. Layout needs sizes for every
-//! picture, decoding waits for drawing. A picture the book keeps deflated is inflated
-//! only as far as its header.
+//! A picture's size from its header, without decoding it: JPEG, PNG and SVG, the
+//! formats noface can draw, each read by its own reader (gfx/picture_header.zig), so a
+//! picture is laid out exactly when it can be drawn. Layout needs sizes for every
+//! picture, decoding and drawing wait for its page. A picture the book keeps deflated is
+//! inflated only as far as its header: an SVG's, its root element.
 const std = @import("std");
 const assert = std.debug.assert;
 const inflate = @import("../base/inflate.zig");
@@ -40,13 +40,14 @@ pub fn image(scratch: std.mem.Allocator, entry: *const zip.Entry) error{OutOfMem
     if (!zip.deflated(entry)) return null;
     if (entry.size == 0) return null;
     const head_size = @min(entry.size, head_size_max);
-    const found = try deflated_size(scratch, entry.data, head_size) orelse return null;
-    assert(found.width > 0);
+    const found = try deflated_header(scratch, entry.data, head_size) orelse return null;
+    assert(found.size.width > 0);
     return .{
         .data = entry.data,
-        .width = found.width,
-        .height = found.height,
+        .width = found.size.width,
+        .height = found.size.height,
         .inflate_to = entry.size,
+        .svg = found.svg,
     };
 }
 
@@ -56,18 +57,26 @@ pub fn of_bytes(data: []const u8) ?book.Image {
     const found = picture_header.size(data) orelse return null;
     assert(found.width > 0);
     assert(found.height > 0);
-    return .{ .data = data, .width = found.width, .height = found.height };
+    return .{
+        .data = data,
+        .width = found.width,
+        .height = found.height,
+        .svg = picture_header.is_svg(data),
+    };
 }
 
-/// The size of the picture `deflated` inflates to, from at most `head_size` bytes of
+/// What a picture's header says: its size, and whether it's an SVG.
+const Header = struct { size: Size, svg: bool };
+
+/// The header of the picture `deflated` inflates to, from at most `head_size` bytes of
 /// its start: inflated a piece at a time into a head in `scratch`, which starts at the
 /// least a size is read from and doubles, where it is at the bump's end, until its
 /// header is read. The head is given back before it returns.
-fn deflated_size(
+fn deflated_header(
     scratch: std.mem.Allocator,
     deflated: []const u8,
     head_size: u32,
-) error{OutOfMemory}!?Size {
+) error{OutOfMemory}!?Header {
     assert(head_size > 0);
     assert(head_size <= head_size_max);
     var input: std.Io.Reader = .fixed(deflated);
@@ -83,7 +92,10 @@ fn deflated_size(
         };
         inflated_size += @intCast(read);
         assert(inflated_size <= head.len);
-        if (picture_header.size(head[0..inflated_size])) |found| return found;
+        const read_head = head[0..inflated_size];
+        if (picture_header.size(read_head)) |found| {
+            return .{ .size = found, .svg = picture_header.is_svg(read_head) };
+        }
         // The data ended, or the head is as large as it grows, before a header was read
         if (inflated_size < head.len) return null;
         if (head.len == head_size) return null;
@@ -179,7 +191,7 @@ test "a deflated picture's size comes from inflating its header alone" {
     const broken = zip.Entry{ .name = "a.jpg", .method = .deflate, .data = "\xff\xff", .size = 9 };
     try std.testing.expect(try image(alloc, &broken) == null);
     // A header past what's inflated for one is taken for lost
-    try std.testing.expect(try deflated_size(alloc, deflated, 60_000) == null);
+    try std.testing.expect(try deflated_header(alloc, deflated, 60_000) == null);
     // A head that can't grow is no memory, never no picture
     var failing: std.testing.FailingAllocator = .init(alloc, .{ .fail_index = 1 });
     try std.testing.expectError(error.OutOfMemory, image(failing.allocator(), &entry));

@@ -1,6 +1,7 @@
-//! A forgiving tokenizer for the XML and XHTML inside EPUBs: tags, their attributes,
-//! and text. Comments, processing instructions and doctypes are skipped. It never
-//! fails: broken markup just yields fewer or odder tokens, since books are messy.
+//! A forgiving tokenizer for the XML inside books: an EPUB's XHTML and package, and the
+//! SVG pictures books hold. Tags, their attributes, and text; comments, processing
+//! instructions and doctypes are skipped. It never fails: broken markup just yields
+//! fewer or odder tokens, since books are messy.
 const std = @import("std");
 const assert = std.debug.assert;
 const unicode = @import("../text/unicode.zig");
@@ -44,6 +45,10 @@ comptime {
 pub const Tokenizer = struct {
     data: []const u8,
     position: u32 = 0,
+    /// Where the last token given starts in `data`: a tag's `<`, a text's first byte, a
+    /// CDATA section's `<![CDATA[`. An element's markup whole runs from its opening
+    /// tag's start to where its closing tag leaves `position`.
+    token_start: u32 = 0,
 
     /// The next token, or null at the end of the data.
     pub fn next(t: *Tokenizer) ?Token {
@@ -53,6 +58,7 @@ pub const Tokenizer = struct {
         while (t.position < data.len) {
             const start = t.position;
             const rest = data[start..];
+            t.token_start = start;
             if (rest[0] != '<') {
                 const end = std.mem.indexOfScalarPos(u8, data, start, '<') orelse data.len;
                 t.position = @intCast(end);

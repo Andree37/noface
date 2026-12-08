@@ -20,6 +20,7 @@ const color = @import("color.zig");
 const letters = @import("letters.zig");
 const shading = @import("shading.zig");
 const tile = @import("tile.zig");
+const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// Where drawing is allowed: a rectangle of pixels, and a mask over it when the clip
 /// isn't one.
@@ -376,6 +377,32 @@ pub const Paint = struct {
 
 /// The line width a page starts with (ISO 32000-1, 8.4.1, table 52).
 pub const line_width_default = 1;
+
+/// The stroke `paint` asks for in pixels, through `ctm`: the line width through the
+/// transform's scale, a hairline (width 0, or thinner than a pixel) drawn a pixel wide.
+/// Its dashes are put in the caller's `dashes`, which it borrows.
+pub fn stroke_of(
+    paint: *const Paint,
+    ctm: Matrix,
+    dashes: *[path_mod.dash_max]f32,
+) path_mod.Stroke {
+    const scale = @sqrt(@abs(ctm.a * ctm.d - ctm.b * ctm.c));
+    for (dashes[0..paint.dash_count], paint.dashes[0..paint.dash_count]) |*dash, user_length| {
+        dash.* = user_length * scale;
+    }
+    const width = paint.line_width * scale;
+    assert(paint.dash_count <= path_mod.dash_max);
+    const stroke: path_mod.Stroke = .{
+        .width = if (width >= 1) width else 1,
+        .cap = paint.cap,
+        .join = paint.join,
+        .miter_limit = paint.miter_limit,
+        .dashes = dashes[0..paint.dash_count],
+        .phase = paint.dash_phase * scale,
+    };
+    assert(stroke.width >= 1); // A hairline is a pixel wide
+    return stroke;
+}
 
 /// Text is drawn with more contrast than shapes and pictures: its ink stretched so ink
 /// below `text_ink_from` goes to the paper and ink from `text_ink_full` up is solid.

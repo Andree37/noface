@@ -16,7 +16,7 @@ test {
     _ = @import("screens/reader/note_store.zig");
     _ = @import("epub/epub.zig");
     _ = @import("epub/picture.zig");
-    _ = @import("epub/xml.zig");
+    _ = @import("base/xml.zig");
     _ = @import("epub/zip.zig");
     _ = @import("epub/zip_write.zig");
     _ = @import("pdf/cmap.zig");
@@ -59,6 +59,15 @@ test {
     _ = @import("render/letters.zig");
     _ = @import("render/mesh.zig");
     _ = @import("render/shading.zig");
+    _ = @import("render/book_picture.zig");
+    _ = @import("render/svg.zig");
+    _ = @import("render/svg_paint.zig");
+    _ = @import("render/svg_text.zig");
+    _ = @import("render/svg_path.zig");
+    _ = @import("render/svg_style.zig");
+    _ = @import("render/svg_tree.zig");
+    _ = @import("gfx/svg_header.zig");
+    _ = @import("gfx/svg_numbers.zig");
     _ = @import("screens/reader/page_number.zig");
     _ = @import("ui/card.zig");
     _ = @import("ui/covers.zig");

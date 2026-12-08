@@ -152,6 +152,30 @@ pub fn draw(
     }
 }
 
+/// A picture already decoded to grays, `pixels` `width` by `height`, its first row its
+/// top, drawn through `ctm` (its unit square onto the page, 8.3.24) in `paint`'s clip
+/// as any picture is, each pixel the mean of the samples its footprint covers: an SVG's
+/// `<image>` (svg.zig). Memory running out goes up.
+pub fn draw_grays(
+    painter: *Painter,
+    ctm: Matrix,
+    paint: *const Paint,
+    pixels: []const u8,
+    width: u32,
+    height: u32,
+) error{OutOfMemory}!void {
+    assert(width > 0);
+    assert(pixels.len == @as(u64, width) * height);
+    const gray: Gray = .{ .pixels = pixels, .width = width, .height = height };
+    const info: Info = .{
+        .width = width,
+        .height = height,
+        .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
+        .inverted = false,
+    };
+    try blit(painter, ctm, paint, info, gray, null);
+}
+
 /// `draw`, but every picture appears: one the page's memory can't hold stands as a box
 /// of the placeholder's gray where it goes (`placeholder`), so the page goes on. Its
 /// errors have no memory running out.
@@ -848,7 +872,7 @@ fn blit(
     info: Info,
     gray: Gray,
     alpha: ?*const Alpha,
-) Error!void {
+) error{OutOfMemory}!void {
     assert(gray.width > 0);
     assert(gray.height > 0);
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
@@ -1206,7 +1230,7 @@ fn blit_upright(
     gray: Gray,
     alpha: ?*const Alpha,
     placed: Placed,
-) Error!void {
+) error{OutOfMemory}!void {
     const held = placed.held;
     assert(held.x0 < held.x1);
     assert(held.y1 <= painter.page.height);

@@ -67,7 +67,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// 17: an EPUB's spine item or picture noface can't read is read by its manifest
 /// fallbacks, a picture in the spine is a page, and a picture the manifest doesn't list
 /// isn't drawn (epub/epub.zig `spine_content`, `listed_picture`); and a data URL's
-/// JPEG or PNG is drawn (`data_picture`).
+/// JPEG or PNG is drawn (`data_picture`). An SVG is a picture laid out at its root's
+/// size, a file in the spine or named by `img`, or written into a chapter, which is one
+/// picture where each `image` inside it was one (epub/epub.zig `add_inline_svg`).
 const layout_version: u32 = 17;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).

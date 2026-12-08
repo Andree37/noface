@@ -9,6 +9,7 @@ const log = std.log.scoped(.picture);
 const book_model = @import("../../model/book.zig");
 const memory = @import("../../base/memory.zig");
 const image = @import("../../gfx/image.zig");
+const book_picture = @import("../../render/book_picture.zig");
 const device = @import("../../model/device.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const formats = @import("../../formats.zig");
@@ -84,10 +85,7 @@ fn decode(alloc: std.mem.Allocator, img: book_model.Image) ?image.Gray {
     const g: image.Gray = if (formats.device_picture(img.data))
         formats.decode_device_picture(alloc, img.data, img.width, img.height) orelse return null
     else
-        image.decode_gray_from(alloc, .{
-            .bytes = img.data,
-            .inflate_to = img.inflate_to,
-        }, pixels_max) catch return null; // Either way, none shown
+        book_picture.whole(alloc, &img, pixels_max) catch return null; // Either way, none shown
     if (!decodable(g.width, g.height)) return null;
     return g;
 }

@@ -79,14 +79,28 @@ pub fn size_class(rem: f64) u8 {
 /// Bold or italic over part of a paragraph.
 pub const Run = struct { start: u32, end: u32, bold: bool, italic: bool };
 
-/// A picture in the text: its encoded bytes (JPEG or PNG) and size in pixels. The bytes
-/// are the book file's own, never a copy; an EPUB may keep a picture deflated, which
-/// is inflated to `inflate_to` bytes only when it's drawn.
+/// A picture in the text: its encoded bytes (JPEG, PNG or SVG) and size in pixels. The
+/// bytes are the book file's own, never a copy, but an SVG written into a chapter's
+/// markup, copied out of it; an EPUB may keep a picture deflated, which is inflated to
+/// `inflate_to` bytes only when it's drawn. An SVG's `parts` are the pictures it names
+/// (its `<image>` elements' `href`s), each read by the book's own reader as any of its
+/// pictures is, so drawing an SVG reads nothing of the book; a part's own parts are
+/// none.
 pub const Image = struct {
     data: []const u8,
     width: u32,
     height: u32,
     inflate_to: ?u32 = null, // Deflated: its size inflated. Null: kept as it is
+    /// An SVG, drawn (render/svg.zig), as its header said; else a picture decoded.
+    svg: bool = false,
+    parts: []const Part = &.{},
+};
+
+/// A picture an SVG names: the `href` it's named by, as the SVG writes it, and the
+/// picture the book reads there.
+pub const Part = struct {
+    href: []const u8,
+    image: Image,
 };
 
 pub const Paragraph = struct {

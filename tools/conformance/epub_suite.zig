@@ -299,8 +299,8 @@ fn between(text: []const u8, start: []const u8, end: []const u8) ?[]const u8 {
     return text[from..to];
 }
 
-/// Pictures drawn as the reader draws them (app.zig `draw_image`): decoded, scaled
-/// and dithered, or a placeholder where one won't decode.
+/// Pictures drawn as the reader draws them (app.zig `draw_image`): decoded or drawn,
+/// scaled and dithered (render/book_picture.zig), or a placeholder where one won't.
 const Pictures = struct {
     alloc: std.mem.Allocator,
     drawn: u32 = 0,
@@ -317,13 +317,9 @@ const Pictures = struct {
     ) void {
         const p: *Pictures = @ptrCast(@alignCast(ctx));
         assert(page.holds_rows());
-        const encoded: core.cover.Encoded = .{
-            .bytes = image.data,
-            .inflate_to = image.inflate_to,
-        };
         const size = core.cover.Size{ .width = w, .height = h };
         const box: core.style.Rect = .{ .x = x, .y = y, .w = w, .h = h };
-        const ready = core.cover.prepare_from(p.alloc, encoded, size) catch {
+        const ready = core.book_picture.prepare(p.alloc, &image, size) catch {
             p.failed += 1;
             core.cover.placeholder(page, box, core.style.button_corner);
             return;

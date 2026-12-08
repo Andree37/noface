@@ -144,7 +144,7 @@ pub const Font = struct {
     pub fn writing(font: *const Font) Writing {
         return switch (font.kind) {
             .simple => .horizontal,
-            .composite => |composite| composite.cmap.writing,
+            .composite => |*composite| composite.cmap.writing,
         };
     }
 
@@ -213,7 +213,7 @@ pub const Font = struct {
         assert(len <= cmap_mod.code_bytes_max);
         const text = font.mapped(code);
         return switch (font.kind) {
-            .simple => |simple| .{
+            .simple => |*simple| .{
                 .code = code,
                 .cid = code,
                 .chars = text orelse
@@ -225,7 +225,7 @@ pub const Font = struct {
                 },
                 .space = code == ' ',
             },
-            .composite => |composite| composite: {
+            .composite => |*composite| composite: {
                 const cid = composite.cmap.cid(code);
                 break :composite .{
                     .code = code,
@@ -250,7 +250,7 @@ pub const Glyphs = struct {
         const rest = glyphs.string[glyphs.at..];
         const code: cmap_mod.Code = switch (glyphs.font.kind) {
             .simple => if (rest.len > 0) .{ .value = rest[0], .len = 1 } else return null,
-            .composite => |composite| composite.cmap.next(rest) orelse return null,
+            .composite => |*composite| composite.cmap.next(rest) orelse return null,
         };
         glyphs.at += code.len;
         assert(glyphs.at <= glyphs.string.len);

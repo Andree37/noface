@@ -213,13 +213,15 @@ pub const Dash = struct {
 };
 
 /// A tiling pattern's cell (8.7.3.2), as a sink hands it back to be run when a colour
-/// set names its pattern: its content stream, by reference, the matrix from its space
-/// to the device it's drawn on, its resources, null for none, when it takes those of
-/// the content setting it, and whether it's uncoloured, a shape whose own colour
-/// operators are ignored. It's drawn in a graphics state of its own, as content in
-/// its pattern's space begins one (8.7.3.1), not the one that set it.
+/// set names its pattern: its content stream, by reference, unpacked by the sink into
+/// memory of the cell's own (`content_of`), the matrix from its space to the device
+/// it's drawn on, its resources, null for none, when it takes those of the content
+/// setting it, and whether it's uncoloured, a shape whose own colour operators are
+/// ignored. It's drawn in a graphics state of its own, as content in its pattern's
+/// space begins one (8.7.3.1), not the one that set it.
 pub const Cell = struct {
     ref: object.Ref,
+    content: Content,
     matrix: Matrix,
     resources: ?Dict,
     uncolored: bool,
@@ -353,7 +355,7 @@ fn Frame(comptime State: type) type {
 }
 
 /// A form's or a glyph's content unpacked, and its stream's dictionary.
-const Content = struct { bytes: []const u8, dict: Dict };
+pub const Content = struct { bytes: []const u8, dict: Dict };
 
 /// What a stream a page draws is, read once a page however often it's drawn: content
 /// (a form's or a Type 3 glyph's), a picture, or anything else, passed over.
@@ -822,8 +824,8 @@ fn shown(reading: anytype, frame: anytype, entry: ?Object) document.Error!bool {
 }
 
 /// The frame of `cell`, handed back by the sink for the top frame of `frames`, its
-/// content read once a page and charged to the forms' bytes on each run; null for
-/// one `enterable` refuses, inside itself or too deep, which the sink never begins.
+/// content charged to the forms' bytes on each run; null for one `enterable` refuses,
+/// inside itself, too deep or too long, which the sink never begins.
 fn cell_next(
     comptime WalkFrame: type,
     reading: anytype,
@@ -833,14 +835,12 @@ fn cell_next(
     assert(frames.len > 0);
     assert(reading.forms_left <= forms_walked_max);
     const frame = &frames[frames.len - 1];
-    const ref = cell.ref;
-    const read = try stream_read(reading, ref, .content, reading.forms_left) orelse return null;
-    if (read != .content) return null;
-    if (!enterable(WalkFrame, frames, ref.num, read.content, &reading.forms_left)) return null;
+    const num = cell.ref.num;
+    if (!enterable(WalkFrame, frames, num, cell.content, &reading.forms_left)) return null;
     return .{
-        .num = ref.num,
+        .num = num,
         .source = .pattern,
-        .content = read.content,
+        .content = cell.content,
         .transform = cell.matrix,
         .resources = cell.resources orelse frame.resources,
         .uncolored = cell.uncolored,
@@ -961,15 +961,29 @@ fn content_read(
 ) error{OutOfMemory}!XObject {
     assert(left <= @max(forms_walked_max, glyphs_walked_max));
     if (left == 0) return .other; // No content can be drawn any more
-    const stream = try doc.stream(work, ref) orelse return .other;
     const size_max: u32 = @intCast(@min(content_size_max, left));
-    const unpacked = doc.decoded(work, stream, size_max) catch |err| {
+    const read = try content_of(doc, work, ref, size_max) orelse return .other;
+    return .{ .content = read };
+}
+
+/// Content stream `ref` unpacked into `alloc`, to `size_max` bytes at most: null for one
+/// that can't be read, is damaged, or is longer.
+pub fn content_of(
+    doc: *Document,
+    alloc: std.mem.Allocator,
+    ref: object.Ref,
+    size_max: u32,
+) error{OutOfMemory}!?Content {
+    assert(size_max > 0);
+    assert(size_max <= content_size_max);
+    const stream = try doc.stream(alloc, ref) orelse return null;
+    const unpacked = doc.decoded(alloc, stream, size_max) catch |err| {
         try document.pass_over(err); // Damaged, or longer than can be drawn
-        return .other;
+        return null;
     };
-    if (unpacked.undecoded != null) return .other; // A picture codec's bytes are no content
+    if (unpacked.undecoded != null) return null; // A picture codec's bytes are no content
     assert(unpacked.bytes.len <= @max(size_max, stream.data.len)); // Unfiltered, the file's own
-    return .{ .content = .{ .bytes = unpacked.bytes, .dict = stream.dict } };
+    return .{ .bytes = unpacked.bytes, .dict = stream.dict };
 }
 
 /// Form `num`, its content `form`, read next from a frame of `resources`: through its
@@ -1509,7 +1523,14 @@ test "a pattern's cell runs in a state of its own, as often as asked, never insi
     var doc = try Document.open(alloc, pdf, "");
     var recorder: Recorder = .{ .doc = &doc, .work = alloc };
     const ref: object.Ref = .{ .num = 6, .gen = 0 };
-    recorder.cell = .{ .ref = ref, .matrix = .{}, .resources = null, .uncolored = false };
+    const unpacked = (try content_of(&doc, alloc, ref, content_size_max)).?;
+    recorder.cell = .{
+        .ref = ref,
+        .content = unpacked,
+        .matrix = .{},
+        .resources = null,
+        .uncolored = false,
+    };
     var collector: Collector = .{ .alloc = alloc };
     const page = doc.pages[0];
     const contents = try page_contents(&doc, alloc, page);

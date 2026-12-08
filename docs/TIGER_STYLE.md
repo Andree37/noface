@@ -222,7 +222,7 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   length, a number in an assertion and a number times a dotted name, taken for a
   count of a size named elsewhere (`3 * style.fingertip`, `2 * line.height`), are left
   alone. The icons draw in their own grid, and the file formats' decoders (JPEG, PNG,
-  TrueType, CFF) keep the formats' own numbers. `src/layout/` may not import the
+  TrueType, CFF, Type 1) keep the formats' own numbers. `src/layout/` may not import the
   scale, so the page's sizes reach it in its `Layout`, set from the scale by whoever
   lays out. The touch zones (`src/input/touch.zig`), below the interface, are written
   in points too, turned into pixels by the same density (`model/device.zig`) with a

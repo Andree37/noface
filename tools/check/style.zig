@@ -317,6 +317,7 @@ const layout_exempt = [_][]const u8{
     "src/gfx/png.zig",
     "src/gfx/truetype.zig",
     "src/gfx/cff.zig",
+    "src/gfx/type1.zig",
 };
 
 /// The words that name a size, as the last part of a declaration's name: `row_gap`,

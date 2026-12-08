@@ -108,6 +108,7 @@ test {
     _ = @import("font_files.zig");
     _ = @import("gfx/truetype.zig");
     _ = @import("gfx/cff.zig");
+    _ = @import("gfx/type1.zig");
     _ = @import("model/book.zig");
     _ = @import("model/notes.zig");
     _ = @import("model/quick.zig");

@@ -23,7 +23,7 @@ pub const Buffer = struct {
         return @intCast(buffer.data.len);
     }
 
-    fn get8(buffer: *Buffer) u8 {
+    pub fn get8(buffer: *Buffer) u8 {
         assert(buffer.cursor <= buffer.data.len);
         if (buffer.cursor >= buffer.data.len) return 0;
         const byte = buffer.data[buffer.cursor];
@@ -47,14 +47,14 @@ pub const Buffer = struct {
         assert(buffer.cursor <= buffer.data.len);
     }
 
-    fn skip(buffer: *Buffer, count: i64) void {
+    pub fn skip(buffer: *Buffer, count: i64) void {
         assert(buffer.cursor <= buffer.data.len);
         buffer.seek(@as(i64, buffer.cursor) + count);
         assert(buffer.cursor <= buffer.data.len);
     }
 
     /// A big-endian number of `bytes_count` bytes, 1 to 4 (0 for any other count).
-    fn get(buffer: *Buffer, bytes_count: u32) u32 {
+    pub fn get(buffer: *Buffer, bytes_count: u32) u32 {
         assert(buffer.cursor <= buffer.data.len);
         if (bytes_count < 1 or bytes_count > 4) return 0;
         var value: u32 = 0;
@@ -90,9 +90,10 @@ fn get_index(buffer: *Buffer) Buffer {
 }
 
 /// An integer operand of a dictionary or charstring, as the C code read it: a
-/// 32-bit pattern, which may stand for a negative number.
+/// 32-bit pattern, which may stand for a negative number. A Type 1 charstring's are the
+/// same from 32 to 254 (Adobe Type 1 Font Format, 6.2), which type1.zig reads by it.
 // Assertions: it reads a font, outside data: every byte reads as some number.
-fn read_int(buffer: *Buffer) u32 {
+pub fn read_int(buffer: *Buffer) u32 {
     const code: i32 = buffer.get8();
     if (code >= 32 and code <= 246) return @bitCast(code - 139);
     if (code >= 247 and code <= 250) {
@@ -368,10 +369,17 @@ pub fn glyphs_of(font: *const Font) Glyphs {
 pub fn units_per_em(font: *const Font) f32 {
     assert(font.cff.data.len > 0);
     if (font.font_dicts.data.len > 0) return units_per_em_default;
+    assert(font.top_dict.data.len <= font.cff.data.len); // A part of it
     var top = font.top_dict;
     var matrix = dict_get(&top, operator_font_matrix);
     if (matrix.data.len == 0) return units_per_em_default;
-    const scale = read_number(&matrix);
+    return units_of_scale(read_number(&matrix));
+}
+
+/// Font units to an em by a FontMatrix's first number, `scale`, the em's inverse: a
+/// Type 1 font's matrix (Adobe Type 1 Font Format, 5.3) read the same way. 1000 for a
+/// scale of no sensible size.
+pub fn units_of_scale(scale: f32) f32 {
     const smallest: f32 = 1.0 / @as(f32, units_per_em_max);
     if (!(scale >= smallest and scale <= 1)) return units_per_em_default;
     const units = 1 / scale;
@@ -508,6 +516,7 @@ pub const expert_encoding: [codes]u16 = .{
 /// for a font with an encoding of its own (`encoding`).
 pub fn predefined_encoding(glyphs: Glyphs) ?*const [codes]u16 {
     comptime assert(encodings_predefined == 2); // Standard and Expert
+    assert(glyphs.count <= glyphs_max); // As `glyphs_of` reads them
     return switch (glyphs.encoding_at) {
         0 => &standard_encoding,
         1 => &expert_encoding,
@@ -649,7 +658,7 @@ pub const Context = struct {
         assert(context.vertex_count > 0);
     }
 
-    fn close_shape(context: *Context) void {
+    pub fn close_shape(context: *Context) void {
         assert(context.vertex_count <= std.math.maxInt(u32) - 1);
         const before = context.vertex_count;
         if (context.first_x != context.x or context.first_y != context.y) {
@@ -660,7 +669,7 @@ pub const Context = struct {
     }
 
     /// The point put at (x, y), a charstring's start, with no shape open to close.
-    fn start_at(context: *Context, x: f32, y: f32) void {
+    pub fn start_at(context: *Context, x: f32, y: f32) void {
         const before = context.vertex_count;
         context.x = x;
         context.y = y;
@@ -669,7 +678,15 @@ pub const Context = struct {
         assert(context.vertex_count == before); // Nothing drawn by moving the start
     }
 
-    fn move_to(context: *Context, dx: f32, dy: f32) void {
+    /// The current point put at (x, y), drawing nothing and leaving the shape open, as
+    /// a Type 1 charstring's `setcurrentpoint` puts it after a flex (Adobe Type 1 Font
+    /// Format, 6.4).
+    pub fn put_point(context: *Context, x: f32, y: f32) void {
+        context.x = x;
+        context.y = y;
+    }
+
+    pub fn move_to(context: *Context, dx: f32, dy: f32) void {
         const before = context.vertex_count;
         context.close_shape();
         context.x += dx;
@@ -682,14 +699,14 @@ pub const Context = struct {
         assert(context.vertex_count - before <= 2);
     }
 
-    fn line_to(context: *Context, dx: f32, dy: f32) void {
+    pub fn line_to(context: *Context, dx: f32, dy: f32) void {
         context.x += dx;
         context.y += dy;
         context.vertex(.line, .{ .{ to_int(context.x), to_int(context.y) }, .{ 0, 0 }, .{ 0, 0 } });
         assert(context.vertex_count > 0);
     }
 
-    fn curve_to(context: *Context, deltas: [6]f32) void {
+    pub fn curve_to(context: *Context, deltas: [6]f32) void {
         const before = context.vertex_count;
         assert(before < std.math.maxInt(u32)); // Room to count one more
         const cx1 = context.x + deltas[0];

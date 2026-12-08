@@ -78,6 +78,8 @@ pub const hyphen = @import("layout/hyphen.zig");
 pub const pdf_document = @import("pdf/document.zig");
 /// PDFs written for the tests, and for the fuzzer's regressions.
 pub const pdf_test_files = @import("pdf/test_files.zig");
+/// Type 1 font programs' cipher, for the PDFs the fuzzer makes (tools/fuzz/pdf_objects.zig).
+pub const type1 = @import("gfx/type1.zig");
 pub const pdf_format = @import("pdf/format.zig");
 /// A PDF's title and author as the library reads them, for the fuzzer (tools/fuzz.zig).
 pub const pdf_info = @import("pdf/info.zig");

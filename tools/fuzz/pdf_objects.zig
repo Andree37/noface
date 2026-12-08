@@ -3,6 +3,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const flate = @import("core").pdf_test_files.flate;
+const type1 = @import("core").type1;
 const Allocator = std.mem.Allocator;
 
 /// Numbers at the edges noface's readers bound: zero and one, a byte's, two bytes',
@@ -232,21 +233,27 @@ fn page_tree(m: *Maker, root: u32, res: []const u8, fonts: []const u32, forms: [
     return count;
 }
 
-/// A font: simple, of a standard face or its own widths and differences, or composite,
-/// its encoding a CMap of its own, its widths in runs; each with a `ToUnicode` map.
+/// A font: simple, of a standard face or its own widths and differences, its program
+/// any object or a Type 1 program of its own, or composite, its encoding a CMap of its
+/// own, its widths in runs; each with a `ToUnicode` map.
 // Assertions: it writes what `random` chooses, any of which is an input.
 fn font(m: *Maker) !u32 {
     const to_unicode = try m.add(try stream(m, "", try unicode_map(m)));
     if (m.random.boolean()) {
         const subtypes = [_][]const u8{ "/Type1", "/TrueType", "/Type3", "/", "/MMType1" };
         const faces = [_][]const u8{ "/Helvetica", "/ABCDEF+Times-Roman", "/Courier", "/" };
+        const program = if (m.random.boolean())
+            try m.print("/FontFile2 {s}", .{try m.any_ref()})
+        else
+            try m.print("/FontFile {d} 0 R", .{try m.add(try stream(m, "", try type1_program(m)))});
+        const base = pick(m, &.{ "/BaseEncoding /WinAnsiEncoding", "/BaseEncoding /Bogus", "" });
         return m.add(try m.print("<< /Type /Font /Subtype {s} /BaseFont {s} /FirstChar {s} " ++
-            "/Widths [{s} {s} {s}] /Encoding << /BaseEncoding /WinAnsiEncoding " ++
+            "/Widths [{s} {s} {s}] /Encoding << {s} " ++
             "/Differences [{s} /a /b {s} /fi /uni0041 {s} /g42] >> /ToUnicode {d} 0 R " ++
-            "/FontDescriptor << /MissingWidth {s} /FontFile2 {s} >> >>", .{
+            "/FontDescriptor << /MissingWidth {s} {s} >> >>", .{
             pick(m, &subtypes), pick(m, &faces), m.number(), m.number(), m.number(),
-            m.number(),         m.number(),      m.number(), m.number(), to_unicode,
-            m.number(),         try m.any_ref(),
+            m.number(),         base,            m.number(), m.number(), m.number(),
+            to_unicode,         m.number(),      program,
         }));
     }
     const encoding = try m.add(try stream(m, "", try cid_map(m)));
@@ -263,6 +270,94 @@ fn font(m: *Maker) !u32 {
         "/DescendantFonts [{d} 0 R] /ToUnicode {d} 0 R >>", .{
         encoding_given, descendant, to_unicode,
     }));
+}
+
+/// The glyph names a made Type 1 program's charstrings take: `.notdef`, the characters
+/// the pages show (`string`, and the numbers shown) and the fonts' encodings name, an
+/// accented glyph's parts, and none.
+const type1_glyph_names = [_][]const u8{
+    ".notdef", "zero",  "one",    "two",    "three", "four", "five",  "six",    "seven", "eight",
+    "nine",    "minus", "hyphen", "period", "A",     "B",    "C",     "D",      "a",     "b",
+    "i",       "l",     "n",      "p",      "fi",    "g42",  "acute", "Aacute", "",
+};
+/// A charstring's start that draws: `0 500 hsbw 0 0 rmoveto` (Adobe Type 1 Font Format,
+/// 6.2 and 6.4), so the commands after it draw from a point.
+const type1_start = [_]u8{ 139, 248, 136, 13, 139, 139, 21 };
+
+/// A Type 1 font program (Adobe Type 1 Font Format): its clear text with a matrix and
+/// an encoding, Standard or its own, then its Private dictionary's subroutines and its
+/// charstrings, encrypted as a font's maker does, in binary or hex; its counts at the
+/// edges, its charstrings commands of every kind on too few operands, enough or more.
+// Assertions: it writes what `random` chooses, any of which is an input.
+fn type1_program(m: *Maker) ![]const u8 {
+    var private: std.ArrayList(u8) = .empty;
+    try private.appendSlice(m.alloc, "\x10\x20\x30\x40"); // Random, and not hex
+    try private.print(m.alloc, "dup /Private 8 dict dup begin /lenIV {s} def /Subrs {s} array\n", .{
+        pick(m, &.{ "4", "4", "-1", "0", "-2", "65536" }), m.number(),
+    });
+    for (0..m.random.uintLessThan(u32, 8)) |number| {
+        try type1_entry(m, &private, try m.print("dup {d}", .{number}), "NP");
+    }
+    try private.print(m.alloc, "ND 2 index /CharStrings {s} dict dup begin\n", .{m.number()});
+    for (type1_glyph_names) |glyph_name| {
+        if (!m.chance(75)) continue;
+        try type1_entry(m, &private, try m.print("/{s}", .{glyph_name}), "ND");
+    }
+    try private.appendSlice(m.alloc, "end end mark currentfile closefile\n");
+    type1.encrypt(private.items, type1.keys.eexec);
+    var file: std.ArrayList(u8) = .empty;
+    try file.print(m.alloc, "%!FontType1-1.0: F\n/FontMatrix [{s} 0 0 {s} 0 0] def\n/Encoding ", .{
+        m.number(), m.number(),
+    });
+    try file.appendSlice(m.alloc, pick(m, &.{
+        "StandardEncoding def\n",
+        "256 array dup 65 /A put dup 97 /a put dup 300 /b put dup -1 /fi put readonly def\n",
+    }));
+    try file.appendSlice(m.alloc, "currentfile eexec\n");
+    if (m.random.boolean()) {
+        for (private.items) |byte| try file.print(m.alloc, "{X:0>2}", .{byte});
+    } else try file.appendSlice(m.alloc, private.items);
+    try file.appendSlice(m.alloc, "\n0000000000000000\ncleartomark\n");
+    return file.items;
+}
+
+/// A charstring after `head`, as a Private dictionary writes one: commands of every
+/// kind, each after a few numbers, encrypted after their random bytes.
+// Assertions: it writes what `random` chooses, any of which is an input.
+fn type1_entry(m: *Maker, out: *std.ArrayList(u8), head: []const u8, tail: []const u8) !void {
+    var bytes: std.ArrayList(u8) = .empty;
+    try bytes.appendNTimes(m.alloc, 0, 4); // The random bytes `/lenIV` says
+    if (m.chance(75)) try bytes.appendSlice(m.alloc, &type1_start);
+    for (0..m.random.uintLessThan(u32, 24)) |_| {
+        for (0..m.random.uintLessThan(u32, 8)) |_| try type1_number(m, &bytes);
+        const code = m.random.uintLessThan(u8, 32);
+        try bytes.append(m.alloc, code);
+        // An escaped command: a known one, or any byte
+        const escaped = [_]u8{ 0, 1, 2, 6, 7, 12, 16, 17, 33, m.random.int(u8) };
+        if (code == 12) try bytes.append(m.alloc, escaped[m.random.uintLessThan(u32, escaped.len)]);
+    }
+    type1.encrypt(bytes.items, type1.keys.charstring);
+    try out.print(m.alloc, "{s} {d} RD ", .{ head, bytes.items.len });
+    try out.appendSlice(m.alloc, bytes.items);
+    try out.print(m.alloc, " {s}\n", .{tail});
+}
+
+/// A charstring's number: an OtherSubr's or a subroutine's, one of one byte or two, or
+/// a 32-bit one.
+// Assertions: it writes what `random` chooses, any of which is an input.
+fn type1_number(m: *Maker, bytes: *std.ArrayList(u8)) !void {
+    switch (m.random.uintLessThan(u32, 4)) {
+        0 => try bytes.append(m.alloc, 139 + m.random.uintLessThan(u8, 4)),
+        1 => try bytes.append(m.alloc, 32 + m.random.uintLessThan(u8, 215)),
+        2 => {
+            const first = 247 + m.random.uintLessThan(u8, 8);
+            try bytes.appendSlice(m.alloc, &.{ first, m.random.int(u8) });
+        },
+        else => {
+            try bytes.append(m.alloc, 255);
+            try bytes.appendSlice(m.alloc, &std.mem.toBytes(m.random.int(u32)));
+        },
+    }
 }
 
 fn pick(m: *Maker, choices: []const []const u8) []const u8 {

@@ -111,9 +111,10 @@ const saved_file = @import("../../base/saved_file.zig");
 /// pdf/text.zig); optional content the document doesn't show neither drawn nor read
 /// (pdf/optional.zig); a picture or stencil drawn smaller than its samples each pixel
 /// their mean (render/picture.zig); tiling patterns drawn by their cells, not a flat
-/// gray (render/tile.zig): so a book's pages, their text and their ink measures can
-/// differ; every PDF read and measured once again. The test PDFs' print moves with
-/// the header alone, as they have none of these.
+/// gray (render/tile.zig); a Type 1 font's glyphs drawn from its own program
+/// (gfx/type1.zig), not a stand-in face: so a book's pages, their text and their ink
+/// measures can differ; every PDF read and measured once again. The test PDFs' print
+/// moves with the header alone, as they have none of these.
 const version: u32 = 13;
 
 /// A saved file's kind and version, keyed by `key`.

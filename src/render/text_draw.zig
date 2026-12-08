@@ -309,7 +309,7 @@ pub fn draw(
         .procs => |*procs| {
             return described(painter, procs, font.program.glyph(placed.glyph, &font.text));
         },
-        .sfnt, .cff, .stand_in, .none => {},
+        .sfnt, .cff, .type1, .stand_in, .none => {},
     }
     const uses: Uses = .of(set.mode);
     if (!uses.fills and !uses.clips) return null; // Invisible: a scan's OCR layer

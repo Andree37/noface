@@ -1,8 +1,8 @@
 //! A PDF font's glyphs as outlines (ISO 32000-1, 9.6.6 and 9.7.4): its embedded font
-//! program found (TrueType, bare CFF or OpenType), and each code's glyph in it, by the
-//! rules a font of each kind follows. A font with no program noface draws (a Type 1, or
-//! one not embedded) is drawn in a stand-in face chosen for it (stand_in.zig), by the
-//! characters its codes stand for.
+//! program found (TrueType, bare CFF, OpenType or Type 1), and each code's glyph in it,
+//! by the rules a font of each kind follows. A font with no program noface draws (one
+//! not embedded, or one too damaged to read) is drawn in a stand-in face chosen for it
+//! (stand_in.zig), by the characters its codes stand for.
 //! A Type 3 font's glyphs are content streams (9.6.5), each code's found by its glyph
 //! name, which the page's walk runs (pdf/walk.zig).
 const std = @import("std");
@@ -14,6 +14,7 @@ const walk = @import("../pdf/walk.zig");
 const truetype = @import("../gfx/truetype.zig");
 const cff = @import("../gfx/cff.zig");
 const cff_strings = @import("../gfx/cff_strings.zig");
+const type1 = @import("../gfx/type1.zig");
 const mac_glyph_names = @import("../gfx/mac_glyph_names.zig");
 const encodings = @import("../pdf/encodings.zig");
 const stand_in_faces = @import("stand_in.zig");
@@ -31,6 +32,7 @@ const flag_symbolic = 1 << 2;
 pub const Outlines = union(enum) {
     sfnt: truetype.Info, // TrueType, or OpenType with CFF outlines
     cff: cff.Font, // A bare CFF font
+    type1: type1.Font, // A Type 1 font
     /// The stand-in face chosen for a font with no program noface draws: its glyphs
     /// found by the characters the codes stand for. noface's own, never copied.
     stand_in: truetype.Info,
@@ -99,6 +101,7 @@ pub const Program = struct {
         font_program.em = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| @floatFromInt(truetype.units_per_em(info)),
             .cff => |*font| cff.units_per_em(font),
+            .type1 => |*font| type1.units_per_em(font),
             .procs, .none => 1000,
         };
         const symbolic = if (descriptor) |font_descriptor|
@@ -133,6 +136,7 @@ pub const Program = struct {
             .cff => |font| kept.outlines = .{
                 .cff = cff.moved_to(font, font.cff.data, try alloc.dupe(u8, font.cff.data)),
             },
+            .type1 => |*font| kept.outlines = .{ .type1 = try type1.copied(font, alloc) },
             .stand_in, .procs, .none => {},
         }
         assert(std.meta.activeTag(kept.outlines) == std.meta.activeTag(font_program.outlines));
@@ -176,7 +180,22 @@ pub const Program = struct {
                 @intCast(glyph_index),
                 vertices_max,
             ),
-            .cff => |*font| cff_shape(font, alloc, glyph_index, vertices_max),
+            .cff => |*font| charstring_shape(
+                cff.Font,
+                cff.run,
+                font,
+                alloc,
+                glyph_index,
+                vertices_max,
+            ),
+            .type1 => |*font| charstring_shape(
+                type1.Font,
+                type1.run,
+                font,
+                alloc,
+                glyph_index,
+                vertices_max,
+            ),
             .procs => unreachable, // Run by the walk, never traced (text_draw.zig `draw`)
             .none => unreachable, // Of no glyphs, as just checked
         };
@@ -187,6 +206,7 @@ pub const Program = struct {
         const count = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| info.glyph_count,
             .cff => |*font| cff.glyphs_of(font).count,
+            .type1 => |*font| type1.glyph_count(font),
             // One past each entry, as `by_code` gives them: as many as a code may name
             .procs => |*procs| @min(procs.char_procs.entries.len + 1, cff.glyphs_max),
             .none => 0,
@@ -197,10 +217,10 @@ pub const Program = struct {
     }
 
     /// A simple font's code to glyph: a TrueType font's by its maps (`SfntMaps`), a
-    /// CFF font's by its glyphs' names (`cff_map`), the stand-in face's by the
-    /// character the code's glyph name stands for, else by its `ToUnicode` character:
-    /// the encoding names the glyph the font draws, where `ToUnicode` only says what it
-    /// means as text, which may be another letter altogether.
+    /// CFF or Type 1 font's by its glyphs' names (`cff_map`, `type1_map`), the stand-in
+    /// face's by the character the code's glyph name stands for, else by its `ToUnicode`
+    /// character: the encoding names the glyph the font draws, where `ToUnicode` only
+    /// says what it means as text, which may be another letter altogether.
     /// A Type 3 font's by the name its encoding gives the code (9.6.5).
     fn simple_map(
         font_program: *Program,
@@ -220,6 +240,7 @@ pub const Program = struct {
                 }
             },
             .cff => |*font| try cff_map(font_program, alloc, font, encoding, symbolic),
+            .type1 => |*font| try type1_map(font_program, alloc, font, encoding),
             .stand_in => |*face| for (&font_program.by_code, 0..) |*slot, code| {
                 // A symbolic font naming no encoding has its program's own, unknown
                 // here: its `ToUnicode` says more than Standard's guess at it
@@ -455,11 +476,10 @@ fn mac_roman_code(char: u21) u8 {
     return 0;
 }
 
-/// A bare CFF font's code to glyph (9.6.6.2): its base encoding's glyph names, each
-/// found in its charset, then the names its `/Differences` give over them. The base is
-/// the one the font's dictionary names; else, for a symbolic font, the program's own
-/// encoding, and Standard for a nonsymbolic one, whose glyphs are the standard Latin
-/// set (9.8.2) that encoding names.
+/// A bare CFF font's code to glyph (9.6.6.2), by its glyphs' names, each found in its
+/// charset (`named_map`). Where the font's dictionary names no base encoding, the base
+/// is, for a symbolic font, the program's own encoding, and Standard for a nonsymbolic
+/// one, whose glyphs are the standard Latin set (9.8.2) that encoding names.
 fn cff_map(
     font_program: *Program,
     alloc: std.mem.Allocator,
@@ -471,7 +491,53 @@ fn cff_map(
     const glyph_set = cff.glyphs_of(font);
     const sids = try cff.charset(alloc, font, glyph_set);
     const names = try GlyphNames.of(alloc, try cff_glyph_names(alloc, font, sids));
-    const by_code = &font_program.by_code;
+    var base: [simple_codes]u32 = @splat(0);
+    if (!symbolic) {
+        for (&base, cff.standard_encoding) |*slot, sid| {
+            slot.* = names.named(cff_strings.names[sid]);
+        }
+    } else if (cff.encoding(font, glyph_set)) |own| {
+        for (&base, own) |*slot, own_glyph| slot.* = own_glyph;
+    } else if (cff.predefined_encoding(glyph_set)) |predefined| {
+        for (&base, predefined) |*slot, sid| slot.* = names.named(cff_strings.names[sid]);
+    } // Else its own, past its end: a damaged font's codes have no glyphs
+    named_map(&font_program.by_code, &names, encoding, &base);
+    assert(sids.len == glyph_set.count);
+}
+
+/// A Type 1 font's code to glyph (9.6.6.2), by its glyphs' names in its `/CharStrings`
+/// (`named_map`). Where the font's dictionary names no base encoding, the base is the
+/// program's own encoding, as an embedded font's is (9.6.6.1, table 114).
+fn type1_map(
+    font_program: *Program,
+    alloc: std.mem.Allocator,
+    font: *const type1.Font,
+    encoding: *const text_font.Encoding,
+) error{OutOfMemory}!void {
+    assert(!font_program.composite);
+    const glyph_names = try alloc.alloc([]const u8, type1.glyph_count(font));
+    for (glyph_names, 0..) |*name, glyph| name.* = type1.glyph_name(font, @intCast(glyph));
+    const names = try GlyphNames.of(alloc, glyph_names);
+    var own_names: [type1.codes][]const u8 = undefined;
+    type1.encoding(font, &own_names);
+    var base: [simple_codes]u32 = undefined;
+    for (&base, own_names) |*slot, name| slot.* = names.named(name);
+    named_map(&font_program.by_code, &names, encoding, &base);
+    assert(glyph_names.len == type1.glyph_count(font));
+}
+
+/// The codes a simple font's encoding gives glyphs: a byte's.
+const simple_codes = 256;
+
+/// A simple font's code to glyph by its glyphs' names (9.6.6.1, 9.6.6.2): the names of
+/// the base encoding the font's dictionary names, else `base`, the glyph its program's
+/// base gives each code; then the names its `/Differences` give over them.
+fn named_map(
+    by_code: *[simple_codes]u32,
+    names: *const GlyphNames,
+    encoding: *const text_font.Encoding,
+    base: *const [simple_codes]u32,
+) void {
     if (encoding.base) |named| {
         // Standard's names are CFF's standard strings; the others' known by character
         for (by_code, encoding.base_chars(), cff.standard_encoding) |*slot, char, sid| {
@@ -480,20 +546,12 @@ fn cff_map(
                 .win_ansi, .mac_roman => names.of_char(char),
             };
         }
-    } else if (!symbolic) {
-        for (by_code, cff.standard_encoding) |*slot, sid| {
-            slot.* = names.named(cff_strings.names[sid]);
-        }
-    } else if (cff.encoding(font, glyph_set)) |own| {
-        for (by_code, own) |*slot, own_glyph| slot.* = own_glyph;
-    } else if (cff.predefined_encoding(glyph_set)) |predefined| {
-        for (by_code, predefined) |*slot, sid| slot.* = names.named(cff_strings.names[sid]);
-    } // Else its own, past its end: a damaged font's codes have no glyphs
+    } else by_code.* = base.*;
     for (by_code, encoding.differences) |*slot, difference| {
         if (difference) |name| slot.* = names.named(name);
     }
-    assert(sids.len == glyph_set.count);
-    assert(by_code.len == 256);
+    assert(cff.standard_encoding.len == simple_codes);
+    assert(encoding.differences.len == simple_codes);
 }
 
 /// A bare CFF font's glyph names: each glyph's SID's, "" for one the charset doesn't
@@ -589,12 +647,12 @@ fn cid_map(
             }
             return map;
         },
-        .procs, .none => return null,
+        .type1, .procs, .none => return null, // A Type 1 program is a simple font's
     }
 }
 
-/// The font's embedded program: `FontFile2` TrueType, `FontFile3` CFF or OpenType.
-/// `FontFile` (Type 1) is drawn later; until then the stand-in face draws it.
+/// The font's embedded program (9.9): `FontFile2` TrueType, `FontFile3` CFF or OpenType,
+/// `FontFile` Type 1.
 // Assertions: it finds the font's program in the file, data from outside the code.
 fn embedded(doc: *Document, work: std.mem.Allocator, descriptor: Dict) pdf_document.Error!Outlines {
     if (try program(doc, work, descriptor, "FontFile2")) |bytes| {
@@ -603,6 +661,9 @@ fn embedded(doc: *Document, work: std.mem.Allocator, descriptor: Dict) pdf_docum
     if (try program(doc, work, descriptor, "FontFile3")) |bytes| {
         if (truetype.init_embedded(bytes)) |info| return .{ .sfnt = info }; // OpenType
         if (cff.init(bytes, 0)) |font| return .{ .cff = font };
+    }
+    if (try program(doc, work, descriptor, "FontFile")) |bytes| {
+        if (try type1.init(work, bytes)) |font| return .{ .type1 = font };
     }
     return .none;
 }
@@ -665,19 +726,22 @@ fn flags(doc: *Document, descriptor: Dict) u32 {
     return @intFromFloat(value);
 }
 
-/// A CFF glyph's outline, counted then drawn, as gfx/truetype.zig reads one.
-fn cff_shape(
-    font: *const cff.Font,
+/// A glyph's outline in a font of charstrings, a bare CFF font's or a Type 1 font's,
+/// each run by `run`: counted then drawn, as gfx/truetype.zig reads one.
+fn charstring_shape(
+    comptime Charstrings: type,
+    comptime run: fn (*const Charstrings, u32, *cff.Context) bool,
+    font: *const Charstrings,
     alloc: std.mem.Allocator,
     glyph_index: u32,
     vertices_max: u32,
 ) error{OutOfMemory}![]Vertex {
     var counting: cff.Context = .{ .out = .{ .bounds = null } };
-    if (!cff.run(font, glyph_index, &counting)) return &.{};
+    if (!run(font, glyph_index, &counting)) return &.{};
     if (counting.vertex_count > vertices_max) return &.{}; // Refused before it's read
     const vertices = try alloc.alloc(Vertex, counting.vertex_count);
     var drawing: cff.Context = .{ .out = .{ .vertices = vertices } };
-    if (!cff.run(font, glyph_index, &drawing)) return &.{};
+    if (!run(font, glyph_index, &drawing)) return &.{};
     assert(drawing.vertex_count <= vertices.len);
     assert(drawing.vertex_count == counting.vertex_count);
     return vertices;

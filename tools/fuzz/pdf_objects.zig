@@ -165,14 +165,50 @@ fn make_forms(m: *Maker, fonts: []const u32) ![]const u32 {
     for (nums) |n| {
         const res = try resources_of(m, fonts, nums);
         const dict = try m.print("/Type /XObject /Subtype /Form /BBox [0 0 {s} {s}] " ++
-            "/Matrix [1 0 0 1 {s} 0] /Resources {s}", .{ m.number(), m.number(), m.number(), res });
+            "/Matrix [1 0 0 1 {s} 0] /Resources {s} {s}", .{
+            m.number(), m.number(), m.number(), res, try group(m),
+        });
         m.set(n, try stream(m, dict, try content(m, @intCast(fonts.len), @intCast(nums.len))));
     }
     return nums;
 }
 
-/// Resources naming `fonts` as /F0 on and `forms` as /X0 on, with a picture, a graphics
-/// state and colour spaces.
+/// A form's transparency group (11.6.6), isolated and knockout or not, half the time;
+/// else nothing.
+// Assertions: it writes what `random` chooses, any of which is an input.
+fn group(m: *Maker) ![]const u8 {
+    if (!m.chance(50)) return "";
+    const flags = [_][]const u8{ "true", "false", "1", "/x" };
+    const spaces = [_][]const u8{ "/DeviceGray", "/DeviceCMYK", "/", "[/Indexed]" };
+    return m.print("/Group << /S /Transparency /I {s} /K {s} /CS {s} >>", .{
+        pick(m, &flags), pick(m, &flags), pick(m, &spaces),
+    });
+}
+
+/// Graphics states (8.4.5): `/G0` a line's, its opacities and a blend mode; `/G1` a soft
+/// mask of a form's group, or another object, any kind, backdrop and transfer; `/G2`
+/// none.
+// Assertions: it writes what `random` chooses, any of which is an input.
+fn graphics_states(m: *Maker, forms: []const u32) ![]const u8 {
+    const modes = [_][]const u8{ "/Normal", "/Multiply", "/Screen", "/SoftLight", "/Color", "/" };
+    const kinds = [_][]const u8{ "/Luminosity", "/Alpha", "/", "1" };
+    const transfers = [_][]const u8{ "/Identity", "<< /FunctionType 2 /Domain [0 1] /N 1 >>" };
+    const masked = if (forms.len > 0 and m.chance(80))
+        try m.print("{d} 0 R", .{forms[m.random.uintLessThan(u32, @intCast(forms.len))]})
+    else
+        try m.any_ref();
+    return m.print("/ExtGState << /G0 << /D [[{s} {s}] {s}] /LW {s} /CA {s} /ca {s} " ++
+        "/BM [{s} {s}] >> /G1 << /SMask << /S {s} /G {s} /BC [{s} {s}] /TR {s} >> >> " ++
+        "/G2 << /SMask /None >> >> ", .{
+        m.number(),          m.number(), m.number(),      m.number(),
+        m.number(),          m.number(), pick(m, &modes), pick(m, &modes),
+        pick(m, &kinds),     masked,     m.number(),      m.number(),
+        pick(m, &transfers),
+    });
+}
+
+/// Resources naming `fonts` as /F0 on and `forms` as /X0 on, with a picture, graphics
+/// states and colour spaces.
 // Assertions: it writes what `random` chooses, any of which is an input.
 fn resources_of(m: *Maker, fonts: []const u32, forms: []const u32) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -182,9 +218,8 @@ fn resources_of(m: *Maker, fonts: []const u32, forms: []const u32) ![]const u8 {
     try out.appendSlice(m.alloc, ">> /XObject << ");
     for (forms, 0..) |f, i| try out.print(m.alloc, "/X{d} {d} 0 R ", .{ i, f });
     if (m.chance(50)) try out.print(m.alloc, "/I0 {d} 0 R ", .{try image(m)});
-    try out.print(m.alloc, ">> /ExtGState << /G0 << /D [[{s} {s}] {s}] /LW {s} /CA {s} >> >> ", .{
-        m.number(), m.number(), m.number(), m.number(), m.number(),
-    });
+    try out.appendSlice(m.alloc, ">> ");
+    try out.appendSlice(m.alloc, try graphics_states(m, forms));
     try out.print(m.alloc, "/ColorSpace << /C0 [/Indexed /DeviceRGB {s} {s}] /C1 /DeviceCMYK " ++
         "/C2 [/ICCBased {s}] /C3 [/Separation /x /DeviceRGB null] >> >>", .{
         m.number(), try string(m), try m.any_ref(),
@@ -477,7 +512,7 @@ fn content_operator(m: *Maker, fonts: u32, forms: u32) ![]const u8 {
         11 => "f",
         12 => "B*",
         13 => m.print("{s} w {s} J {s} j {s} M [{s} {s}] {s} d", .{ n, n, n, n, n, o, n }),
-        14 => "/G0 gs",
+        14 => m.print("/G{d} gs", .{m.random.uintAtMost(u32, 2)}),
         15 => m.print("{s} g {s} {s} {s} RG {s} {s} {s} {s} k", .{ n, n, n, n, n, n, n, n }),
         16 => m.print("/C{d} cs {s} sc /C{d} CS {s} {s} SCN", .{
             space_index, n, space_index, n, o,

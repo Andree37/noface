@@ -28,6 +28,7 @@ const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Page = @import("../gfx/page.zig").Page;
 const luma = @import("../gfx/decoded.zig").luma;
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
+const image_side_max = @import("../gfx/decoded.zig").side_max;
 const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
 const color = @import("color.zig");
 const painter_mod = @import("painter.zig");
@@ -74,10 +75,10 @@ const gray_work = 2;
 /// The work putting a pixel of a picture on the page takes: twice a shape's pixel, as
 /// each is placed through the inverse transform before it's blended, measured.
 const blit_work = 2;
-/// The samples past the first a pixel's mean adds for a piece of the page's work, a
-/// shape's pixel: each is a byte read and added in a row's run, a few cycles, where a
-/// piece of work is some 60 ns on the device (`device.draw_work_per_ms`).
-const samples_per_work = 16;
+/// The samples read into pixels' means for a piece of the page's work: a picture's
+/// pixel, two pieces (`blit_work`), costs as much as four samples read and summed,
+/// measured as a page-sized scan is reduced and a screen of pixels blended.
+const samples_per_work = 2;
 
 const Gray = struct { pixels: []const u8, width: u32, height: u32 };
 
@@ -259,7 +260,13 @@ const Alpha = struct {
         const none: Covering = .{ .value = value, .share = 0 }; // Outside its mask
         const columns = columns_at(gray, at[0], reach[0]) orelse return none;
         const rows = rows_at(gray, at[1], reach[1]) orelse return none;
-        const masking = mean(gray, columns, rows) / std.math.maxInt(u8);
+        return alpha.covered(value, mean(gray, columns, rows));
+    }
+
+    /// The picture's gray `value` as drawn under its mask where the mask's mean is
+    /// `masking`: its matte taken back out, and the share of it that covers what's below.
+    fn covered(alpha: *const Alpha, value: u8, masking_gray: u8) Covering {
+        const masking = @as(f32, @floatFromInt(masking_gray)) / std.math.maxInt(u8);
         const share: f32 = switch (alpha.kind) {
             .soft => masking,
             .stencil => 1 - masking, // Painted where 0
@@ -767,20 +774,15 @@ fn blit(
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     if (alpha != null) assert(info.samples != .stencil); // A stencil is a mask itself
     const placed = placed_of(painter, ctm, paint.clip) orelse return;
-    // Each sample a pixel's mean reads past its first, the picture's and its mask's
+    if (ctm.b == 0 and ctm.c == 0) {
+        return blit_upright(painter, paint, info, gray, alpha, placed);
+    }
+    // Turned or slanted: each pixel reads the samples its footprint covers, its mask's too
     var read = footprint_samples(gray, placed.reach);
     if (alpha) |masking| read += footprint_samples(masking.gray, placed.reach);
     const area = @as(u64, placed.held.x1 - placed.held.x0) * (placed.held.y1 - placed.held.y0);
-    const extra = read - if (alpha == null) @as(u64, 1) else 2;
-    const work = div_ceil(u64, area * extra, samples_per_work);
-    if (!painter.budget.spend(work)) return; // The page's time spent
-    // Inside the clip's rectangle, opaque, unmasked and not a stencil: nothing to blend
-    const clip = paint.clip;
-    const opaque_whole = paint.fill_alpha == 1 and clip.mask == null and alpha == null;
-    const stored = opaque_whole and info.samples != .stencil;
-    if (stored and ctm.b == 0 and ctm.c == 0) {
-        return blit_upright(painter, placed, gray);
-    }
+    // The page's time spent
+    if (!painter.budget.spend(div_ceil(u64, area * read, samples_per_work))) return;
     blit_each(painter, paint, info, gray, alpha, placed);
 }
 
@@ -863,7 +865,7 @@ fn blit_each(
             const across = placed.inverse.apply(centre(@intCast(x)), centre(@intCast(y)));
             const columns = columns_at(gray, across[0], placed.reach[0]) orelse continue;
             const rows = rows_at(gray, across[1], placed.reach[1]) orelse continue;
-            const value: u8 = @intFromFloat(@round(mean(gray, columns, rows)));
+            const value = mean(gray, columns, rows);
             const covering: Covering = if (alpha) |masking|
                 masking.applied(value, across, placed.reach)
             else
@@ -878,37 +880,275 @@ fn blit_each(
 /// by, and a picture so thin shows nothing anyway.
 const squashed_area = 1e-9;
 
+/// The fraction bits of a pixel column's reciprocal (`Reduction.reciprocals`): a sum
+/// of every sample of a picture, at most `image_side_max` squared bytes, times one over
+/// its count stays inside 64 bits, and a mean's error from it is far below half a gray.
+const reciprocal_shift = 48;
+
+comptime {
+    // A sum times its reciprocal: at most the most a byte is, times one past the shift
+    assert(@as(u128, std.math.maxInt(u8) + 1) << reciprocal_shift <= std.math.maxInt(u64));
+}
+
 /// A column of the screen that no column of the picture falls in.
 const outside: Span = .{ .first = 0, .end = 0 };
 
-/// The picture upright (neither turned nor slanted), opaque, unmasked, inside the clip's
-/// rectangle, as most are: each pixel the mean `blit_each` makes, stored as it is, which
-/// is what `put` gives with nothing to blend. With the inverse's `b` and `c` nothing, a
-/// pixel's columns are its x's alone and its rows its y's alone, the same numbers
-/// `blit_each` finds at each pixel: each column's found once for every row, each row's
-/// once for the whole row.
-fn blit_upright(painter: *Painter, placed: Placed, gray: Gray) Error!void {
-    const held = placed.held;
-    const inverse = placed.inverse;
-    assert(held.x0 < held.x1);
-    assert(held.y1 <= painter.page.height);
-    const columns = try painter.work.alloc(Span, held.x1 - held.x0);
-    defer painter.work.free(columns);
-    const any_y = centre(held.y0); // Its share of a column is nothing, whatever it is
-    for (columns, held.x0..) |*column, x| {
-        const across = inverse.apply(centre(@intCast(x)), any_y)[0];
-        column.* = columns_at(gray, across, placed.reach[0]) orelse outside;
+/// A picture's samples reduced to the page's pixels a row of them at a time, for an
+/// upright placement, whose pixel columns are its x's alone and rows its y's alone: each
+/// pixel column's samples found once a picture; then for each pixel row, the picture's
+/// rows it covers added sample by sample into one row (`accumulated`, a run the compiler
+/// adds many of at once), each pixel column's samples of that summed, and each sum
+/// scaled by the reciprocal of the samples in it. A box filter whose work is the samples
+/// read and the pixels written; `mean`'s means, as `blit_each` makes them.
+const Reduction = struct {
+    gray: Gray,
+    /// Each pixel column's samples, `outside` where none.
+    columns: []Span,
+    /// Each pixel column's reciprocal of the samples its mean takes, in fixed point
+    /// (`reciprocal_shift`), for `reciprocal_rows` rows: made again only when a pixel
+    /// row covers another count of rows, so a mean is a multiply and a shift.
+    reciprocals: []u64,
+    reciprocal_rows: u32 = 0,
+    /// Each pixel column's mean over the rows reduced last, rounded to a gray.
+    means: []u8,
+    /// The rows reduced last, `outside` before any: a pixel row covering the same ones,
+    /// drawn larger than its samples, has the same means.
+    last: Span = outside,
+    /// The rows reduced last, added up, from the picture's column `from` to the last any
+    /// pixel column takes.
+    accumulated: []u32,
+    from: u32,
+    /// The rows reduced last summed along from column `from`: each pixel column's sum
+    /// the difference of two, found without a loop of its own.
+    running: []u64,
+    /// The samples one picture row adds to all the pixel columns' sums.
+    across: u64 = 0,
+    /// The pixel columns inside the picture, by index: one run, as an upright picture's
+    /// columns fall in order, those outside it at either end.
+    inside: Span = outside,
+
+    comptime {
+        // A column of every row of a picture added up fits its sum: no picture is taller
+        assert(@as(u64, image_side_max) * std.math.maxInt(u8) <= std.math.maxInt(u32));
     }
-    const any_x = centre(held.x0);
-    for (held.y0..held.y1) |y| {
-        const up = inverse.apply(any_x, centre(@intCast(y)))[1];
-        const rows = rows_at(gray, up, placed.reach[1]) orelse continue;
-        const line = painter.page.buf[y * painter.page.stride ..][held.x0..held.x1];
-        for (line, columns) |*pixel, column| {
-            if (column.end == column.first) continue; // Outside the picture
-            pixel.* = @intFromFloat(@round(mean(gray, column, rows)));
+
+    /// `gray` reduced to the pixel columns of `placed`, in `work`.
+    fn init(work: std.mem.Allocator, gray: Gray, placed: Placed) error{OutOfMemory}!Reduction {
+        const held = placed.held;
+        const width = held.x1 - held.x0;
+        assert(width > 0);
+        assert(gray.height <= image_side_max); // As every picture's grays are made
+        const columns = try work.alloc(Span, width);
+        const reciprocals = try work.alloc(u64, width);
+        const any_y = centre(held.y0); // Its share of a column is nothing, whatever it is
+        var from: u32 = gray.width;
+        var to: u32 = 0;
+        var across: u64 = 0;
+        var inside: Span = .{ .first = width, .end = 0 };
+        for (columns, held.x0.., 0..) |*column, x, index| {
+            const at = placed.inverse.apply(centre(@intCast(x)), any_y)[0];
+            column.* = columns_at(gray, at, placed.reach[0]) orelse outside;
+            const count = column.end - column.first;
+            across += count;
+            if (count > 0) {
+                from = @min(from, column.first);
+                inside.first = @min(inside.first, @as(u32, @intCast(index)));
+                inside.end = @intCast(index + 1);
+            }
+            to = @max(to, column.end);
+        }
+        inside.first = @min(inside.first, inside.end);
+        from = @min(from, to);
+        const reduction: Reduction = .{
+            .gray = gray,
+            .columns = columns,
+            .reciprocals = reciprocals,
+            .means = try work.alloc(u8, width),
+            .accumulated = try work.alloc(u32, to - from),
+            .running = try work.alloc(u64, to - from + 1),
+            .from = from,
+            .across = across,
+            .inside = inside,
+        };
+        for (columns[inside.first..inside.end]) |column| assert(column.end > column.first);
+        assert(reduction.across <= @as(u64, width) * gray.width);
+        return reduction;
+    }
+
+    fn deinit(reduction: *Reduction, work: std.mem.Allocator) void {
+        assert(reduction.means.len == reduction.columns.len);
+        work.free(reduction.running);
+        work.free(reduction.accumulated);
+        work.free(reduction.means);
+        work.free(reduction.reciprocals);
+        work.free(reduction.columns);
+    }
+
+    /// The samples `rows_count` pixel rows read: the picture's rows they cover, along
+    /// `accumulated`, and each pixel column's samples of that, once a pixel row. Drawn
+    /// smaller than its samples, the pixel rows' footprints tile the picture's rows, so
+    /// each of those is read once; drawn larger, each pixel row reads the one row under
+    /// its centre: either way, once for each of the more of the two.
+    fn reads(reduction: *const Reduction, rows_count: u32) u64 {
+        assert(rows_count > 0);
+        assert(reduction.across <= @as(u64, reduction.columns.len) * reduction.gray.width);
+        const rows_read = @max(rows_count, reduction.gray.height);
+        return reduction.accumulated.len * rows_read + reduction.across * rows_count;
+    }
+
+    /// Each pixel column's mean over the picture's rows `rows`, each sample read once:
+    /// a single row read as it is, more added up first.
+    fn reduce(reduction: *Reduction, rows: Span) void {
+        assert(rows.first < rows.end);
+        assert(rows.end <= reduction.gray.height);
+        if (rows.first == reduction.last.first and rows.end == reduction.last.end) return;
+        reduction.last = rows;
+        const gray = reduction.gray;
+        const accumulated = reduction.accumulated;
+        const count = rows.end - rows.first;
+        const start = rows.first * gray.width + reduction.from;
+        const first_line = gray.pixels[start..][0..accumulated.len];
+        if (count == 1) return reduction.column_means(u8, first_line, 1); // Read as it is
+        @memset(accumulated, 0);
+        for (rows.first..rows.end) |row| {
+            const line = gray.pixels[row * gray.width + reduction.from ..][0..accumulated.len];
+            for (accumulated, line) |*sum, sample_gray| sum.* += sample_gray;
+        }
+        reduction.column_means(u32, accumulated, count);
+    }
+
+    /// Each pixel column's mean of its samples in `line`, `rows_count` of the picture's
+    /// rows summed from column `from`, rounded: the sum times its reciprocal, shifted.
+    fn column_means(
+        reduction: *Reduction,
+        comptime Sum: type,
+        line: []const Sum,
+        rows_count: u32,
+    ) void {
+        assert(line.len == reduction.accumulated.len);
+        assert(rows_count > 0);
+        if (rows_count != reduction.reciprocal_rows) reduction.reciprocals_for(rows_count);
+        const from = reduction.from;
+        const running = reduction.running;
+        running[0] = 0;
+        for (running[1..], running[0 .. running.len - 1], line) |*total, before, added| {
+            total.* = before + added;
+        }
+        const half = @as(u64, 1) << (reciprocal_shift - 1);
+        const inside = reduction.inside; // Those outside it have no mean
+        const means = reduction.means[inside.first..inside.end];
+        const columns = reduction.columns[inside.first..inside.end];
+        const reciprocals = reduction.reciprocals[inside.first..inside.end];
+        for (means, columns, reciprocals) |*value, column, reciprocal| {
+            const sum = running[column.end - from] - running[column.first - from];
+            value.* = @intCast((sum * reciprocal + half) >> reciprocal_shift);
         }
     }
+
+    /// Each pixel column's reciprocal of its samples in `rows_count` rows: one over the
+    /// count, past the shift's fraction by its least, so a whole mean comes out whole.
+    fn reciprocals_for(reduction: *Reduction, rows_count: u32) void {
+        assert(rows_count > 0);
+        assert(rows_count <= reduction.gray.height);
+        const one = @as(u64, 1) << reciprocal_shift;
+        for (reduction.reciprocals, reduction.columns) |*reciprocal, column| {
+            const count = @as(u64, column.end - column.first) * rows_count;
+            reciprocal.* = if (count > 0) one / count + 1 else 0;
+        }
+        reduction.reciprocal_rows = rows_count;
+    }
+
+    /// The mean of pixel column `index`'s samples in the rows reduced last; null for a
+    /// column outside the picture.
+    fn mean_at(reduction: *const Reduction, index: u32) ?u8 {
+        const column = reduction.columns[index];
+        if (column.end == column.first) return null;
+        return reduction.means[index];
+    }
+};
+
+/// The picture upright (neither turned nor slanted), as most are: each pixel the mean of
+/// the samples its footprint covers (`Reduction`), its mask's alike, blended into the
+/// clip, or stored as it is where it's opaque, unmasked and not a stencil inside the
+/// clip's rectangle, which is what `put` gives with nothing to blend.
+fn blit_upright(
+    painter: *Painter,
+    paint: *const Paint,
+    info: Info,
+    gray: Gray,
+    alpha: ?*const Alpha,
+    placed: Placed,
+) Error!void {
+    const held = placed.held;
+    assert(held.x0 < held.x1);
+    assert(held.y1 <= painter.page.height);
+    const work = painter.work;
+    var picture: Reduction = try .init(work, gray, placed);
+    defer picture.deinit(work);
+    var mask: ?Reduction = if (alpha) |masking| try .init(work, masking.gray, placed) else null;
+    defer if (mask) |*masking| masking.deinit(work);
+    const rows_count = held.y1 - held.y0;
+    var reads = picture.reads(rows_count);
+    if (mask) |*masking| reads += masking.reads(rows_count);
+    // The page's time spent
+    if (!painter.budget.spend(div_ceil(u64, reads, samples_per_work))) return;
+    const opaque_whole = paint.fill_alpha == 1 and paint.clip.mask == null and alpha == null;
+    const stored = opaque_whole and info.samples != .stencil;
+    const any_x = centre(held.x0);
+    for (held.y0..held.y1) |y| {
+        const up = placed.inverse.apply(any_x, centre(@intCast(y)))[1];
+        picture.reduce(rows_at(gray, up, placed.reach[1]) orelse continue);
+        if (mask) |*masking| {
+            masking.reduce(rows_at(masking.gray, up, placed.reach[1]) orelse continue);
+        }
+        if (stored) {
+            const line = painter.page.buf[y * painter.page.stride ..][held.x0..held.x1];
+            const inside = picture.inside;
+            @memcpy(line[inside.first..inside.end], picture.means[inside.first..inside.end]);
+        } else {
+            const reduced: Reduced = .{
+                .picture = &picture,
+                .mask = if (mask) |*masking| masking else null,
+                .alpha = alpha,
+                .x0 = held.x0,
+            };
+            put_row(painter, paint, info, &reduced, @intCast(y));
+        }
+    }
+}
+
+/// What a pixel row of an upright picture is put from: its reduced picture, and its
+/// mask's, reduced to the same row, when it has one.
+const Reduced = struct {
+    picture: *const Reduction,
+    mask: ?*const Reduction,
+    alpha: ?*const Alpha,
+    /// The page column of the reductions' first.
+    x0: u32,
+};
+
+/// Pixel row `y` of an upright picture, each pixel blended in as `put` does.
+fn put_row(
+    painter: *Painter,
+    paint: *const Paint,
+    info: Info,
+    reduced: *const Reduced,
+    y: u32,
+) void {
+    const held = reduced.picture.columns.len;
+    assert(y < painter.page.height);
+    assert((reduced.mask == null) == (reduced.alpha == null));
+    const picture = reduced.picture;
+    for (picture.means, picture.columns, 0..) |value, column, index| {
+        if (column.end == column.first) continue; // Outside the picture
+        const at: u32 = @intCast(index);
+        const covering: Covering = if (reduced.alpha) |alpha| covering: {
+            const masking = reduced.mask.?.mean_at(at) orelse continue; // Outside its mask
+            break :covering alpha.covered(value, masking);
+        } else .{ .value = value, .share = 1 };
+        put(painter, paint, info, .{ reduced.x0 + at, y }, covering);
+    }
+    assert(held == picture.means.len);
 }
 
 /// Pixel `pixel`'s centre, where it's sampled.
@@ -973,8 +1213,9 @@ fn side_samples(count: u32, reach: f32) u64 {
     return @intFromFloat(std.math.clamp(covered, 1, most));
 }
 
-/// The mean of `gray`'s samples in `columns` and `rows`: what a pixel covering them shows.
-fn mean(gray: Gray, columns: Span, rows: Span) f32 {
+/// The mean of `gray`'s samples in `columns` and `rows`, rounded to a gray: what a pixel
+/// covering them shows.
+fn mean(gray: Gray, columns: Span, rows: Span) u8 {
     assert(columns.first < columns.end);
     assert(rows.first < rows.end);
     var sum: u64 = 0;
@@ -983,7 +1224,7 @@ fn mean(gray: Gray, columns: Span, rows: Span) f32 {
         for (row_samples) |sample_gray| sum += sample_gray;
     }
     const count = @as(u64, columns.end - columns.first) * (rows.end - rows.first);
-    return @as(f32, @floatFromInt(sum)) / @as(f32, @floatFromInt(count));
+    return @intFromFloat(@round(@as(f32, @floatFromInt(sum)) / @as(f32, @floatFromInt(count))));
 }
 
 /// One sample onto the page at `pixel`, the share of it its mask gives covering what's

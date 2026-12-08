@@ -16,6 +16,7 @@ const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const letters = @import("letters.zig");
 const shading = @import("shading.zig");
+const tile = @import("tile.zig");
 
 /// Where drawing is allowed: a rectangle of pixels, and a mask over it when the clip
 /// isn't one.
@@ -58,27 +59,40 @@ pub const Mask = struct {
 const byte_full = std.math.maxInt(u8);
 
 /// What a shape, a glyph or a stencil is painted in: a gray (0 black, 255 white), a
-/// shading's grays, each pixel its own (8.7.3.3, a shading pattern), or nothing, a
-/// shading pattern's whose shading can't be read.
+/// shading's grays, each pixel its own (8.7.3.3, a shading pattern), a tiling
+/// pattern's tile (8.7.3.2, tile.zig), each pixel its gray and the share of it its
+/// cells cover, or nothing, a pattern's that can't be read.
 pub const Ink = union(enum) {
     gray: u8,
     shaded: shading.Shaded,
+    tiled: tile.Tiled,
     nothing,
 
-    /// The gray at pixel `x`, `y`: null where a shading paints nothing there.
-    pub fn at(ink: *const Ink, x: u32, y: u32) ?u8 {
+    /// The gray at pixel `x`, `y` and how much of the pixel it paints: null where a
+    /// shading or a pattern's cells paint nothing there.
+    pub fn dab(ink: *const Ink, x: u32, y: u32) ?tile.Dab {
         return switch (ink.*) {
-            .gray => |gray| gray,
-            .shaded => |*shaded| shaded.gray_at(x, y),
+            .gray => |gray| .{ .gray = gray, .share = 1 },
+            .shaded => |*shaded| .{ .gray = shaded.gray_at(x, y) orelse return null, .share = 1 },
+            .tiled => |*tiled| tiled.dab(x, y),
             .nothing => null,
         };
     }
 
-    /// The pixels of `page` it may paint: all of them for a gray, those a shading
-    /// reaches, none for nothing.
+    /// The gray at pixel `x`, `y`, as a stencil paints it (picture.zig), whole: null
+    /// where nothing's painted there. A pattern's cells covering part of the pixel
+    /// paint it whole, until a stencil's sample takes a share.
+    pub fn at(ink: *const Ink, x: u32, y: u32) ?u8 {
+        const painted = ink.dab(x, y) orelse return null;
+        assert(painted.share > 0);
+        return painted.gray;
+    }
+
+    /// The pixels of `page` it may paint: all of them for a gray or a pattern's tiles,
+    /// those a shading reaches, none for nothing.
     fn reach(ink: *const Ink, page: Page) raster.Box {
         const box: raster.Box = switch (ink.*) {
-            .gray => .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height },
+            .gray, .tiled => .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height },
             .shaded => |*shaded| shaded.reach,
             .nothing => .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 },
         };
@@ -168,7 +182,8 @@ pub const Sink = struct {
     clip: Clip,
     /// The pixels it may put: the clip's rectangle, within those the ink reaches.
     box: raster.Box,
-    /// A gray ink's gray, every pixel's the same; null for a shading's, each its own.
+    /// A gray ink's gray, every pixel's the same; null for a shading's or a pattern's,
+    /// each its own.
     flat: ?u8,
     /// The gray a run covered whole is set to at once: a gray ink's, opaque and clipped
     /// by a rectangle alone; null when each pixel is put alone. Chosen once, by the ink.
@@ -180,7 +195,7 @@ pub const Sink = struct {
         const opaque_rectangle = alpha >= 1 and clip.mask == null;
         const flat: ?u8 = switch (ink) {
             .gray => |gray| gray,
-            .shaded, .nothing => null,
+            .shaded, .tiled, .nothing => null,
         };
         const sink: Sink = .{
             .page = page,
@@ -197,7 +212,7 @@ pub const Sink = struct {
 
     /// Pixels `x0` to `x1` of row `y`, all `coverage`: wholly covered by a solid gray,
     /// set at once within its box; each in a flat gray blended as the clip covers it;
-    /// each in a shading's gray there, those in its box alone.
+    /// each in a shading's or a pattern's gray there, those in its box alone.
     pub fn run(sink: *Sink, x0: u32, x1: u32, y: u32, coverage: f32) void {
         assert(x0 < x1);
         assert(x1 <= sink.page.width);
@@ -219,17 +234,37 @@ pub const Sink = struct {
         sink.shaded_run(x0, x1, y, coverage);
     }
 
-    /// Pixels `x0` to `x1` of row `y`, those in its box, each in the shading's gray
-    /// there. Kept out of `run`, which a gray's runs pass through many times a glyph,
-    /// so it stays small enough to be inlined where they're made: measured, a page of
-    /// text drew a tenth slower with this in it.
+    /// Pixels `x0` to `x1` of row `y`, those in its box, each in the shading's or the
+    /// pattern's gray there. Kept out of `run`, which a gray's runs pass through many
+    /// times a glyph, so it stays small enough to be inlined where they're made:
+    /// measured, a page of text drew a tenth slower with this in it.
     noinline fn shaded_run(sink: *Sink, x0: u32, x1: u32, y: u32, coverage: f32) void {
         assert(sink.flat == null);
         const box = sink.box;
         if (y < box.y0 or y >= box.y1) return;
         const from = @max(x0, box.x0);
         const to = @min(x1, box.x1);
-        for (from..@max(from, to)) |x| sink.shaded_pixel(@intCast(x), y, coverage);
+        if (from >= to) return;
+        switch (sink.ink) {
+            .shaded => for (from..to) |x| sink.shaded_pixel(@intCast(x), y, coverage),
+            // A pattern's pixels found along the row, each from the one before
+            .tiled => |*tiled| {
+                // Covered whole, opaque, inside a rectangle: where the cells cover a
+                // pixel whole, their gray is what blending gives, set at once
+                const whole = coverage >= 1 and sink.alpha >= 1 and sink.clip.mask == null;
+                const line = sink.page.buf[y * sink.page.stride ..];
+                var cursor = tiled.row(from, y);
+                for (from..to) |x| {
+                    const painted = cursor.next() orelse continue;
+                    if (whole and painted.share >= 1) {
+                        line[x] = painted.gray;
+                    } else {
+                        sink.blend(@intCast(x), y, coverage * painted.share, painted.gray);
+                    }
+                }
+            },
+            .gray, .nothing => unreachable, // A gray's runs are its own; nothing's reach none
+        }
     }
 
     /// How a shape's pixels are charged: those covered whole as a run stored at once
@@ -256,13 +291,15 @@ pub const Sink = struct {
         sink.page.buf[at] = @intCast(raster.round_whole(below + (toward - below) * share));
     }
 
-    /// Pixel `x`, `y`, `coverage` of it, in the ink's gray there: none where a shading
-    /// paints nothing, or where nothing of it would show, its gray not worked out.
+    /// Pixel `x`, `y`, `coverage` of it, in the shading's gray there, as much of it as
+    /// it paints: none where it paints nothing, or where nothing of it would show, its
+    /// gray not worked out.
     fn shaded_pixel(sink: *Sink, x: u32, y: u32, coverage: f32) void {
         assert(sink.flat == null);
         if (!(coverage * sink.alpha * sink.clip.coverage(x, y) > 0)) return;
-        const gray = sink.ink.at(x, y) orelse return;
-        sink.blend(x, y, coverage, gray);
+        const painted = sink.ink.dab(x, y) orelse return;
+        assert(painted.share <= 1);
+        sink.blend(x, y, coverage * painted.share, painted.gray);
     }
 };
 
@@ -275,7 +312,7 @@ pub const TextSink = struct {
     pub fn of(page: Page, paint: *const Paint) TextSink {
         const ink: Ink = switch (paint.fill) {
             .gray => |gray| .{ .gray = text_gray(gray) },
-            .shaded, .nothing => paint.fill,
+            .shaded, .tiled, .nothing => paint.fill,
         };
         if (ink == .gray) assert(ink.gray <= paint.fill.gray);
         const alpha = paint.fill_alpha;
@@ -540,6 +577,37 @@ pub const Painter = struct {
             .counts = try .init(work, page.height),
             .path = &rooms.path,
             .glyph_path = &rooms.glyph_path,
+        };
+    }
+
+    /// A painter onto `page`, a tiling pattern's cell's (tile.zig), set while `painter`
+    /// paints: through the same raster, set to the cell's size, edges' room, glyph
+    /// path, memory and budget, building its paths in `path`, the room the painter's
+    /// own leaves (`Path.rest`), so a path being built as its pattern is set is kept;
+    /// its clips' masks taken from the painter's pieces, so every cell of a page clips
+    /// in the memory of its deepest. Whoever made it hands the masks back as it's done
+    /// (`masks`, every piece the cell's state held let go of by its `Q`s), and sets the
+    /// raster back.
+    pub fn for_cell(
+        painter: *const Painter,
+        page: Page,
+        path: *path_mod.Path,
+    ) error{OutOfMemory}!Painter {
+        assert(page.holds_rows());
+        assert(painter.raster.between_shapes());
+        painter.raster.resize(page.width, page.height);
+        const edges = painter.shape.edges.allocatedSlice();
+        return .{
+            .page = page,
+            .raster = painter.raster,
+            .work = painter.work,
+            .budget = painter.budget,
+            .shape = .init(edges, page.width, page.height, painter.budget),
+            .counts = try .init(painter.work, page.height),
+            .path = path,
+            .glyph_path = painter.glyph_path,
+            // Its clips' masks in the same pieces, saved deeper than the painter's
+            .masks = painter.masks,
         };
     }
 

@@ -4,7 +4,7 @@
 //! its table, a separation or DeviceN through its tint transform into its alternate
 //! space). Every colour becomes gray by `of_numbers`, a picture's samples too. Patterns
 //! are painted by the page (page.zig); a pattern's space has no gray of its own but the
-//! one tiling patterns are drawn in until they're drawn.
+//! one a pattern stands in as where it isn't drawn.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -16,8 +16,9 @@ const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
 
-/// The gray a tiling pattern fills with until tiling patterns are drawn: a shape shows,
-/// text over it reads.
+/// The gray a pattern stands in as where it isn't drawn: a pattern space's colour before
+/// one is set, a name no pattern has, a tiling pattern whose tile doesn't fit a page's
+/// memory for them (tile.zig). A shape shows, text over it reads.
 pub const pattern_gray = 0xd8;
 /// The most entries an indexed space's table holds (8.6.6.3).
 const index_max = 256;
@@ -105,7 +106,9 @@ pub const Space = union(enum) {
     inks: u8,
     /// An indexed space: each index's gray, read from its table once.
     indexed: *const [index_max]u8,
-    pattern,
+    /// A pattern space (8.6.6.2), and the space an uncoloured pattern's colour is given
+    /// in, when it names one.
+    pattern: ?Base,
 
     /// How many components a colour in it has.
     pub fn components(space: Space) u32 {
@@ -295,7 +298,7 @@ pub const SpaceKey = union(enum) {
 /// A space by its name alone: a device space, a calibrated one taken as it, or a
 /// pattern.
 fn by_name(name: []const u8) ?Space {
-    if (eq(name, "Pattern")) return .pattern;
+    if (eq(name, "Pattern")) return .{ .pattern = null };
     const device = device_by_name(name) orelse return null;
     return Base.of_device(device).space();
 }
@@ -340,7 +343,11 @@ fn read_space(doc: *Document, work: std.mem.Allocator, object: Object) pdf_docum
     if (object == .name) return by_name(object.name) orelse .gray;
     if (object != .array or object.array.len == 0) return .gray;
     const family = (try doc.deref(object.array[0])).as_name() orelse return .gray;
-    if (eq(family, "Pattern")) return .pattern;
+    // `[/Pattern under]`: an uncoloured pattern's colour given in `under` (8.6.6.2)
+    if (eq(family, "Pattern")) {
+        if (object.array.len < 2) return .{ .pattern = null };
+        return .{ .pattern = try base_of(doc, work, try doc.deref(object.array[1])) };
+    }
     if (eq(family, "Indexed")) {
         if (object.array.len < 4) return .gray;
         const base = try base_of(doc, work, try doc.deref(object.array[1])) orelse return .gray;
@@ -494,7 +501,7 @@ test "colours of each space come out as the gray the panel shows" {
     try std.testing.expectEqual(@as(u8, 64), of(.cmyk, &half_inks));
     try std.testing.expectEqual(decoded.cmyk_gray(@splat(128)), of(.cmyk, &half_inks));
     try std.testing.expectEqual(@as(u8, 0), of(.{ .inks = 1 }, &one));
-    try std.testing.expectEqual(@as(u8, pattern_gray), of(.pattern, &one));
+    try std.testing.expectEqual(@as(u8, pattern_gray), of(.{ .pattern = null }, &one));
     // A DeviceN's sixth ink shows as its first does: every tint is read
     const sixth = [_]Object{
         .{ .integer = 0 }, .{ .integer = 0 }, .{ .integer = 0 },

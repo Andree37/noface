@@ -122,6 +122,17 @@ pub const Path = struct {
         path.* = undefined;
     }
 
+    /// The room its points and contours leave, as an empty path of its own: where a
+    /// pattern's cell, drawn while this path is being built (painter.zig
+    /// `Painter.for_cell`), builds its paths, leaving this one whole.
+    pub fn rest(path: *Path) Path {
+        const points = path.points.unusedCapacitySlice();
+        const contours = path.contours.unusedCapacitySlice();
+        assert(points.len == path.points.capacity - path.points.items.len);
+        assert(contours.len == path.contours.capacity - path.contours.items.len);
+        return .{ .points = .initBuffer(points), .contours = .initBuffer(contours) };
+    }
+
     pub fn clear(path: *Path) void {
         path.points.clearRetainingCapacity();
         path.contours.clearRetainingCapacity();

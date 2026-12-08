@@ -34,7 +34,8 @@ const png = @import("../gfx/png.zig");
 ///    their own functions (render/shading.zig, render/color.zig), and a form clipped to
 ///    its box; text a composite font sets down drawn down (pdf/text_state.zig); optional
 ///    content the document doesn't show left out (pdf/optional.zig); a picture or a
-///    stencil drawn smaller than its samples each pixel their mean (render/picture.zig).
+///    stencil drawn smaller than its samples each pixel their mean (render/picture.zig);
+///    tiling patterns drawn by their cells (render/tile.zig).
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

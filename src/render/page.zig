@@ -23,6 +23,7 @@ const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const picture = @import("picture.zig");
 const shading = @import("shading.zig");
+const tile = @import("tile.zig");
 const painter_mod = @import("painter.zig");
 const device_profile = @import("../model/device.zig");
 const Document = pdf_document.Document;
@@ -193,6 +194,23 @@ fn Sink(comptime draw_picture: anytype) type {
             return sink.drawing.glyph(graphics, placed);
         }
 
+        pub fn color(
+            sink: *Self,
+            graphics: *State,
+            resources: Dict,
+            set: walk.Color,
+        ) Error!?walk.Cell {
+            return sink.drawing.set_color(graphics, resources, set);
+        }
+
+        pub fn cell_begun(sink: *Self, graphics: *State) Error!void {
+            return sink.drawing.cell_begun(graphics);
+        }
+
+        pub fn cell_ended(sink: *Self) Error!?walk.Cell {
+            return sink.drawing.cell_ended();
+        }
+
         /// What the content asks drawn or set, as `Drawing.command` draws it, and a
         /// picture it hands back drawn by `draw_picture`, its grays made once a page.
         pub fn command(
@@ -230,7 +248,24 @@ const Drawing = struct {
     /// The shadings the page has read, each once however often it's painted.
     shadings: shading.Shadings = .empty,
     /// The page's space to the device's: where its patterns are placed from (8.7.3.1).
+    /// Inside a pattern's cell, the cell's space to the pixels it's drawn in.
     device: Matrix,
+    /// The tiling patterns' tiles the page has made, each once however often it's set.
+    tiles: tile.Tiles = .{},
+    /// The cell handed to the walk last, its run, until the walk begins it: never, when
+    /// the walk refuses it (inside itself, or too deep), or another colour is set.
+    pending: ?CellRun = null,
+    /// The cells being drawn, innermost last, each with what it was drawn from: no more
+    /// than the walk's frames.
+    cells: [walk.forms_depth_max]CellDrawn = undefined,
+    cells_drawn: u32 = 0,
+
+    /// A run of a pattern's cell (tile.zig `runs_max`): the tile it's drawn for, and the
+    /// cell as the walk runs it.
+    const CellRun = struct { tile: *tile.Tile, cell: walk.Cell, run: u32 };
+    /// A cell's run being drawn, the painter and device it was begun from, put back as
+    /// it ends, and the path its painter builds, in the room that painter's leaves.
+    const CellDrawn = struct { run: CellRun, under: Painter, device: Matrix, path: path_mod.Path };
 
     /// The font `named` gives, read the first time it's asked for: kept, or this page's.
     fn font(drawing: *Drawing, named: Object) Error!?*text_draw.Font {
@@ -297,7 +332,6 @@ const Drawing = struct {
             .save => painter.masks.save(),
             .restore => painter.masks.restore(),
             .graphics_state => |name| try ext_state(drawing.doc, state, resources, name),
-            .color => |set| try drawing.set_color(graphics, resources, set),
             .color_space => |set| {
                 try set_color_space(drawing, state, resources, set.target, set.name);
             },
@@ -310,13 +344,16 @@ const Drawing = struct {
 
     /// A colour set (8.6.8): its space a device space the operator names, or the
     /// target's own; the gray its components make in it, or, in a pattern space, the
-    /// pattern the last of them names.
+    /// pattern the last of them names. A tiling pattern's cell handed back for the walk
+    /// to draw, the first time its tile is needed.
     fn set_color(
         drawing: *Drawing,
         graphics: *State,
         resources: Dict,
         set: walk.Color,
-    ) Error!void {
+    ) Error!?walk.Cell {
+        // A cell handed back before and not begun was refused: never drawn
+        drawing.pending = null;
         const state = &graphics.paint;
         const space = switch (set.target) {
             .fill => &state.fill_space,
@@ -332,43 +369,148 @@ const Drawing = struct {
             .cmyk => .cmyk,
         };
         painted.* = switch (space.*) {
-            .pattern => try drawing.pattern_ink(graphics, resources, set.components),
+            .pattern => |under| try drawing.pattern_ink(graphics, resources, set, under),
             .gray, .rgb, .cmyk, .lab, .tint, .inks, .indexed => .{
                 .gray = color.of(space.*, set.components),
             },
         };
         if (set.space != null) assert(space.* != .indexed); // A device space, named
         assert(space.components() <= color.components_max);
+        const pending = drawing.pending orelse return null;
+        assert(pending.run == 0); // A tile's first run, begun by setting its pattern
+        return pending.cell;
     }
 
-    /// What the pattern the last of `components` names paints in (8.7.3): a shading
-    /// pattern's grays, placed by its matrix in the content stream's default space, or
-    /// nothing for one whose shading can't be read; a tiling pattern, or a name no
-    /// pattern has, the gray tiling patterns are drawn in until they are.
+    /// What the pattern the last of `set`'s components names paints in (8.7.3), placed
+    /// by its matrix in the content stream's default space: a shading pattern's grays,
+    /// or nothing for one whose shading can't be read; a tiling pattern's tile, an
+    /// uncoloured one's painted in the colour the components before its name give in
+    /// `under`; a name no pattern has, or a type none is, the pattern gray.
     // Assertions: it reads the file's own pattern, which may hold anything.
     fn pattern_ink(
         drawing: *Drawing,
         graphics: *const State,
         resources: Dict,
-        components: []const Object,
+        set: walk.Color,
+        under: ?color.Base,
     ) Error!Ink {
+        const components = set.components;
         const flat: Ink = .{ .gray = color.pattern_gray };
         if (components.len == 0) return flat;
         const name = components[components.len - 1].as_name() orelse return flat;
         const doc = drawing.doc;
         const patterns = try doc.dict_of(resources.get("Pattern")) orelse return flat;
-        const pattern = try doc.dict_of(patterns.get(name) orelse return flat) orelse return flat;
+        const named = patterns.get(name) orelse return flat;
+        const pattern = try doc.dict_of(named) orelse return flat;
         const kind = (try doc.deref(pattern.get("PatternType") orelse .null)).number();
-        if (kind != shading_pattern) return flat; // A tiling pattern, not drawn yet
         var matrix: Matrix = .{};
         if (pattern.get("Matrix")) |given| {
             const value = try doc.deref(given);
             if (value == .array) matrix = Matrix.of(value.array) orelse .{};
         }
         const to_device = matrix.then(graphics.stream_space).then(drawing.device);
+        if (kind == tiling_pattern) {
+            // A tiling pattern is a stream, so given by reference: one in place is none
+            if (named != .ref) return .nothing;
+            // An uncoloured pattern's colour, in a space that names none taken as gray
+            const in_space: color.Space = if (under) |base| base.space() else .gray;
+            const gray = color.of(in_space, components[0 .. components.len - 1]);
+            return drawing.tiled_ink(graphics, named.ref, pattern, to_device, gray);
+        }
+        if (kind != shading_pattern) return flat;
         const given = pattern.get("Shading") orelse return .nothing;
         const shaded = try drawing.shaded_of(given, to_device, true) orelse return .nothing;
         return .{ .shaded = shaded };
+    }
+
+    /// Tiling pattern `ref`, its dictionary `pattern`, placed by `to_device`, as an ink:
+    /// its tile as the page has made it, or a new one, its cell handed to the walk to
+    /// draw (`pending`); nothing where none of it shows, the pattern gray for one
+    /// whose tile doesn't fit what's left of the page's memory for them. An uncoloured
+    /// one painted in `gray`.
+    fn tiled_ink(
+        drawing: *Drawing,
+        graphics: *const State,
+        ref: pdf_object.Ref,
+        pattern: Dict,
+        to_device: Matrix,
+        gray: u8,
+    ) Error!Ink {
+        const doc = drawing.doc;
+        const painter = &drawing.painter;
+        const clip = graphics.paint.clip;
+        // All it paints is inside the clip it's set under, which only narrows after
+        const seen: raster.Box = .{ .x0 = clip.x0, .y0 = clip.y0, .x1 = clip.x1, .y1 = clip.y1 };
+        const most = tile.tile_bytes_max;
+        const flat: Ink = .{ .gray = color.pattern_gray };
+        const plan = switch (try tile.Plan.of(doc, ref.num, pattern, to_device, seen, most)) {
+            .planned => |plan| plan,
+            .nothing => return .nothing,
+            .too_large => return flat,
+        };
+        const made = drawing.tiles.find(plan) orelse made: {
+            // A cell wider than the raster's band can't be drawn through it
+            if (!painter.raster.holds(plan.x.cell_pixels)) return flat;
+            const fresh = try drawing.tiles.make(painter.work, plan) orelse return flat;
+            const cell: walk.Cell = .{
+                .ref = ref,
+                .matrix = plan.cell_matrix(),
+                .resources = try doc.dict_of(pattern.get("Resources")),
+                .uncolored = !plan.coloured,
+            };
+            drawing.pending = .{ .tile = fresh, .cell = cell, .run = 0 };
+            break :made fresh;
+        };
+        assert(made.plan.pattern == ref.num);
+        return .{ .tiled = .{ .tile = made, .gray = if (made.plan.coloured) null else gray } };
+    }
+
+    /// The cell handed back last begun by the walk, in `graphics`: drawn from now on
+    /// into its run's page, by a painter of its own (`Painter.for_cell`), the cell's
+    /// space to its pixels its device, its paint the initial state's (8.7.3.1), clipped
+    /// to the page. What it's drawn from kept, put back as it ends.
+    fn cell_begun(drawing: *Drawing, graphics: *State) Error!void {
+        const run = drawing.pending.?; // The walk begins only the cell handed back
+        drawing.pending = null;
+        assert(drawing.cells_drawn < drawing.cells.len); // No deeper than the walk's frames
+        assert(!run.tile.made);
+        const begun = &drawing.cells[drawing.cells_drawn];
+        begun.* = .{
+            .run = run,
+            .under = drawing.painter,
+            .device = drawing.device,
+            .path = drawing.painter.path.rest(),
+        };
+        drawing.cells_drawn += 1;
+        const page = run.tile.run_page(run.run);
+        drawing.painter = try begun.under.for_cell(page, &begun.path);
+        drawing.device = run.cell.matrix;
+        graphics.paint = .{ .clip = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height } };
+    }
+
+    /// The innermost cell begun has ended: its painter and device put back, and the
+    /// cell handed back to be run again, on black, or, its runs all drawn, its tile made
+    /// from them.
+    fn cell_ended(drawing: *Drawing) Error!?walk.Cell {
+        assert(drawing.cells_drawn > 0); // The walk ends only the cells it begun
+        assert(drawing.painter.raster.between_shapes());
+        drawing.cells_drawn -= 1;
+        const ended = drawing.cells[drawing.cells_drawn];
+        // The masks' pieces handed back, those the cell made too, its own let go of
+        const masks = drawing.painter.masks;
+        assert(masks.depth == ended.under.masks.depth); // Each save of the cell's put back
+        drawing.painter = ended.under;
+        drawing.painter.masks = masks;
+        drawing.device = ended.device;
+        const page = drawing.painter.page;
+        drawing.painter.raster.resize(page.width, page.height);
+        const run = ended.run;
+        if (run.run + 1 < run.tile.plan.run_count()) {
+            drawing.pending = .{ .tile = run.tile, .cell = run.cell, .run = run.run + 1 };
+            return run.cell;
+        }
+        run.tile.finish(drawing.painter.budget);
+        return null;
     }
 
     /// `sh` (8.7.4.2): the shading the resources name painted over the clip, in user
@@ -408,7 +550,9 @@ const Drawing = struct {
     }
 };
 
-/// A pattern's `/PatternType` for a shading pattern (8.7.3.3), as against a tiling one.
+/// A pattern's `/PatternType` (8.7.3.1, tables 75 and 76): a tiling pattern's, or a
+/// shading pattern's.
+const tiling_pattern = 1;
 const shading_pattern = 2;
 
 /// A point of user space as the device's: through the current transformation.
@@ -1823,4 +1967,51 @@ test "a page filling shapes many times with a small mesh's pattern is still draw
     try std.testing.expectEqual(@as(u8, 0), pixels[55 * width + 95]); // The square, drawn
     try std.testing.expectEqual(@as(u8, 255), pixels[30 * width + 50]); // No mesh there
     try std.testing.expectEqual(@as(u8, 0), pixels[5 * width + 5]); // The background
+}
+
+test "tiling patterns repeat their cells, folded where they overlap, what they leave unpainted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // On a gray page, a quarter of each page: overlapping cells, the later over the
+    // earlier (O); cells painting a corner alone (C); an uncoloured one painted in the
+    // colour given, its path built before it's set (U); a cell filled with C (N)
+    const content = "0.5 g 0 0 100 60 re f /Pattern cs /O scn 0 0 50 30 re f " ++
+        "/C scn 50 0 50 30 re f 0 30 50 30 re /Under cs 0.25 /U scn f " ++
+        "/Pattern cs /N scn 50 30 50 30 re f";
+    const box = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 10 /YStep 10 ";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /ColorSpace << /Under [/Pattern /DeviceGray] >> " ++
+            "/Pattern << /O 5 0 R /C 6 0 R /U 7 0 R /N 8 0 R >> >> >>",
+        try test_files.stream(alloc, "", content),
+        try test_files.stream(alloc, box ++ "/BBox [0 0 20 20]", "0 g 0 0 10 10 re f " ++
+            "1 g 10 10 10 10 re f"),
+        try test_files.stream(alloc, box ++ "/BBox [0 0 10 10]", "0 g 0 0 5 5 re f"),
+        try test_files.stream(alloc, "/PatternType 1 /PaintType 2 /TilingType 1 " ++
+            "/XStep 10 /YStep 10 /BBox [0 0 10 10]", "1 g 0 0 5 10 re f"),
+        try test_files.stream(alloc, box ++ "/BBox [0 0 10 10] " ++
+            "/Resources << /Pattern << /C 6 0 R >> >>", "/Pattern cs /C scn 0 0 10 10 re f"),
+    });
+    const pixels = try drawn(alloc, pdf, false);
+    const at = struct {
+        fn gray(all: []const u8, x: u32, y_up: u32) u8 {
+            return all[(59 - y_up) * 100 + x];
+        }
+    }.gray;
+    // The cell over the one below and left of it: its black, not their white
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 12, 12));
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 27, 17));
+    // A corner painted, the rest of each cell the page below
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 62, 2));
+    try std.testing.expectEqual(@as(u8, 128), at(pixels, 67, 2));
+    try std.testing.expectEqual(@as(u8, 128), at(pixels, 62, 7));
+    // Uncoloured: in the colour given, its own white ignored, the path kept
+    try std.testing.expectEqual(@as(u8, 64), at(pixels, 2, 32));
+    try std.testing.expectEqual(@as(u8, 128), at(pixels, 7, 32));
+    // A pattern's cell filled with another, placed in its space
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 52, 32));
+    try std.testing.expectEqual(@as(u8, 128), at(pixels, 57, 32));
 }

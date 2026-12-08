@@ -15,7 +15,13 @@
 //!     already collected: drawn by the sink, or a Type 3 glyph's description handed back,
 //!     which the walk runs as it runs a form (9.6.5), before the next glyph is placed;
 //!   `command(sink, gs, resources, command) !void`: what the content asks drawn, each
-//!     operator's operands read into a `Command` of its own.
+//!     operator's operands read into a `Command` of its own;
+//!   `color(sink, gs, resources, color) !?Cell`: a colour set, or a tiling pattern's
+//!     cell handed back, which the walk runs as it runs a form, in a state of its own;
+//!   `cell_begun(sink, gs) !void`: the cell handed back last begun, the state it
+//!     starts in `gs`, for the sink to set its own part of;
+//!   `cell_ended(sink) !?Cell`: the innermost cell begun has ended: the same cell
+//!     handed back to be run again, or none.
 const std = @import("std");
 const assert = std.debug.assert;
 const object = @import("object.zig");
@@ -32,9 +38,9 @@ const Object = object.Object;
 const Dict = object.Dict;
 const Matrix = matrix.Matrix;
 
-/// Forms and Type 3 glyphs drawn inside each other this deep at most: deeper ones are
-/// passed over.
-const forms_depth_max = 8;
+/// Forms, Type 3 glyphs and pattern cells drawn inside each other this deep at most:
+/// deeper ones are passed over.
+pub const forms_depth_max = 8;
 /// Graphics states saved (`q`) at once, at most; past it a `q` saves nothing.
 const saved_max = 64;
 /// The most a page's content stream may hold once unpacked.
@@ -206,9 +212,22 @@ pub const Dash = struct {
     }
 };
 
+/// A tiling pattern's cell (8.7.3.2), as a sink hands it back to be run when a colour
+/// set names its pattern: its content stream, by reference, the matrix from its space
+/// to the device it's drawn on, its resources, null for none, when it takes those of
+/// the content setting it, and whether it's uncoloured, a shape whose own colour
+/// operators are ignored. It's drawn in a graphics state of its own, as content in
+/// its pattern's space begins one (8.7.3.1), not the one that set it.
+pub const Cell = struct {
+    ref: object.Ref,
+    matrix: Matrix,
+    resources: ?Dict,
+    uncolored: bool,
+};
+
 /// What the content asks a sink to draw or set, each operator's operands already read:
-/// path building and painting (8.5), the line's state (8.4), colours (8.6.8) and
-/// pictures (8.9).
+/// path building and painting (8.5), the line's state (8.4), colour spaces (8.6.8) and
+/// pictures (8.9). A colour set is the sink's `color`, which may hand back a cell.
 pub const Command = union(enum) {
     move_to: Point,
     line_to: Point,
@@ -225,7 +244,6 @@ pub const Command = union(enum) {
     dash: Dash,
     /// `gs`: the graphics state parameter dictionary the resources name so.
     graphics_state: []const u8,
-    color: Color,
     /// `cs` or `CS`: the space the resources name, or a device space by name.
     color_space: struct { target: Target, name: Object },
     /// `Do` naming a picture: its stream, read once a page.
@@ -237,9 +255,10 @@ pub const Command = union(enum) {
     /// `ET`: the text object ended, where the glyphs set in a clipping mode since `BT`
     /// are added to the clip (9.3.6, 9.4.1).
     text_end,
-    /// `q`, or a form begun: the graphics state saved, the sink's part with it.
+    /// `q`, or a form or a cell begun: the graphics state saved, the sink's part with it.
     save,
-    /// `Q`, or a form ended: the state saved last put back, as each `save` is once.
+    /// `Q`, or a form or a cell ended: the state saved last put back, as each `save` is
+    /// once.
     restore,
 };
 
@@ -293,8 +312,9 @@ pub const GlyphDescription = struct {
     resources: ?Dict,
 };
 
-/// What a frame reads: the page's content, a form's, or a Type 3 glyph's description.
-const Source = enum { page, form, glyph };
+/// What a frame reads: the page's content, a form's, a Type 3 glyph's description, or
+/// a tiling pattern's cell.
+const Source = enum { page, form, glyph, pattern };
 
 /// A content stream being read: its operators, resources and the states `q` saved.
 fn Frame(comptime State: type) type {
@@ -311,8 +331,8 @@ fn Frame(comptime State: type) type {
         /// The stream it reads, a form's or a glyph's, by object number; null for the
         /// page's own content.
         stream: ?u32,
-        /// It reads a glyph's description, or is drawn inside one: the text it places is
-        /// the glyph's drawing, none of it the page's characters.
+        /// It reads a glyph's description or a pattern's cell, or is drawn inside one:
+        /// the text it places draws them, none of it the page's characters.
         in_glyph: bool,
         /// It reads an uncoloured glyph's description (`d1`), or is drawn inside one:
         /// a shape painted in the colour the glyph is shown in, its own colour
@@ -383,9 +403,10 @@ pub fn walk(
         .collector = collector,
         .xobjects = &xobjects,
     };
-    // Each turn reads an operator, a byte of the content's or a form's or a glyph's at
-    // least, or places a glyph, a byte of a string at least, or leaves a frame, entered
-    // by one of them
+    // Each turn reads an operator, a byte of the content's or a form's or a glyph's or
+    // a cell's at least, or places a glyph, a byte of a string at least, or leaves a
+    // frame, entered by one of them; a cell is left at most twice for the operator,
+    // three bytes at least, that set its pattern
     const turns_max = 2 * (reader.lexer.bytes_left() + forms_walked_max + glyphs_walked_max + 1);
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
@@ -395,40 +416,74 @@ pub fn walk(
             try shown_next(WalkFrame, &reading, frames[0..depth])
         else entered: {
             const op = try frame.reader.next(&operands[depth - 1]) orelse {
-                if (frame.source != .page) try frame_ended(WalkFrame, sink, frame);
+                const again = try frame_left(WalkFrame, &reading, frames[0..depth]);
                 depth -= 1;
-                continue;
+                break :entered again;
             };
             break :entered try operate(WalkFrame, &reading, frames[0..depth], op);
         };
         assert(depth <= forms_depth_max);
         if (entered) |next| {
+            assert(depth < forms_depth_max); // As `enterable` checks
             const into = &frames[depth];
-            frame_entered(WalkFrame, frame, into, next);
+            frame_entered(WalkFrame, &frames[depth - 1], into, next);
             depth += 1;
-            try sink.command(&into.gs, into.resources, .save); // As a form is drawn
-            switch (next.source) {
-                .form => try form_clipped(WalkFrame, doc, sink, into, next.content.dict),
-                .glyph => {}, // A glyph's description is clipped by nothing of its own
-                .page => unreachable, // Entered only from the page
-            }
+            try frame_begun(WalkFrame, doc, sink, into, next);
         }
     } else unreachable; // Each operator or glyph a byte, of the content or one it draws
     assert(reading.forms_left <= forms_walked_max);
     assert(reading.glyphs_left <= glyphs_walked_max);
 }
 
-/// Form `frame`'s content clipped to its `/BBox` (8.10.1), in its own space: the
-/// rectangle a path, clipped to and ended with `n`, as its content would ask. Nothing
-/// for a box that isn't four numbers.
-fn form_clipped(
+/// The top frame of `frames`, read to its end, left: a form's or a glyph's or a cell's
+/// state saved as it was entered put back (`frame_ended`); for a pattern's cell, the
+/// frame of the cell the sink hands back to be run again, to be entered next, from the
+/// frame under it.
+fn frame_left(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+) document.Error!?Next {
+    assert(frames.len > 0);
+    const frame = &frames[frames.len - 1];
+    if (frame.source != .page) try frame_ended(WalkFrame, reading.sink, frame);
+    if (frame.source != .pattern) return null;
+    assert(frames.len > 1); // A cell is entered from the frame under it
+    const again = try reading.sink.cell_ended() orelse return null;
+    return cell_next(WalkFrame, reading, frames[0 .. frames.len - 1], again);
+}
+
+/// Frame `into`, just entered to read `next`, begun as the sink draws it: a cell begun
+/// in its own state, the state saved as it's begun, a form or a cell clipped to its box.
+fn frame_begun(
+    comptime WalkFrame: type,
+    doc: *Document,
+    sink: anytype,
+    into: *WalkFrame,
+    next: Next,
+) document.Error!void {
+    assert(into.source == next.source);
+    assert(into.stream == next.num);
+    if (next.source == .pattern) try sink.cell_begun(&into.gs);
+    try sink.command(&into.gs, into.resources, .save);
+    switch (next.source) {
+        .form, .pattern => try box_clipped(WalkFrame, doc, sink, into, next.content.dict),
+        .glyph => {}, // A glyph's description is clipped by nothing of its own
+        .page => unreachable, // Entered only from the page
+    }
+}
+
+/// A form's or a pattern cell's `frame` clipped to its `/BBox` (8.10.1, 8.7.3.2), in
+/// its own space: the rectangle a path, clipped to and ended with `n`, as its content
+/// would ask. Nothing for a box that isn't four numbers.
+fn box_clipped(
     comptime WalkFrame: type,
     doc: *Document,
     sink: anytype,
     frame: *WalkFrame,
     dict: Dict,
 ) document.Error!void {
-    assert(frame.source == .form);
+    assert(frame.source == .form or frame.source == .pattern);
     const box = try doc.deref(dict.get("BBox") orelse return);
     if (box != .array or box.array.len != 4) return;
     var corners: [4]f32 = undefined;
@@ -456,16 +511,19 @@ fn frame_ended(comptime WalkFrame: type, sink: anytype, frame: *WalkFrame) docum
     for (0..unrestored + 1) |_| try sink.command(&frame.gs, frame.resources, .restore);
 }
 
-/// The content read next, a form's or a Type 3 glyph's: by its object's number, which
-/// no frame under it may be reading, with the space it's drawn in and its resources.
+/// The content read next, a form's, a Type 3 glyph's or a pattern's cell: by its
+/// object's number, which no frame under it may be reading, with the space it's drawn
+/// in and its resources.
 const Next = struct {
     num: u32,
     source: Source,
     content: Content,
     /// Its space to the user space of the frame that draws it: a form's matrix, or a
-    /// glyph's matrix on to where it's placed.
+    /// glyph's matrix on to where it's placed; a cell's to the device, whatever draws it.
     transform: Matrix,
     resources: Dict,
+    /// An uncoloured cell's: a shape, its own colours ignored.
+    uncolored: bool = false,
 };
 
 /// What a walk reads its operators with, beside the frames it reads them from.
@@ -565,7 +623,9 @@ fn operate(
         },
         // An uncoloured glyph's colour is the one it's shown in: its own ignored (9.6.5)
         .color => |color| if (!frame.uncolored) {
-            try hand(WalkFrame, sink, frame, color_command(color, operands));
+            const set = color_of(color, operands);
+            const cell = try sink.color(&frame.gs, frame.resources, set) orelse return null;
+            return cell_next(WalkFrame, reading, frames, cell);
         },
         .color_space => |space| if (operands.len == 1 and !frame.uncolored) {
             const target: Target = switch (space) {
@@ -694,7 +754,7 @@ fn unpainted(command: Command) ?Command {
     return switch (command) {
         .move_to, .line_to, .curve_to, .rectangle, .close, .clip => command,
         .line_width, .line_cap, .line_join, .miter_limit, .dash, .graphics_state => command,
-        .color, .color_space, .text_end, .save, .restore => command,
+        .color_space, .text_end, .save, .restore => command,
         .painting => .{ .painting = .{ .close = false, .fill = null, .stroke = false } },
         .image, .inline_image, .shading => null,
     };
@@ -759,6 +819,32 @@ fn shown(reading: anytype, frame: anytype, entry: ?Object) document.Error!bool {
     const groups = &reading.groups.?;
     assert(groups.states.count() <= reading.doc.table.entries.len);
     return groups.shown(reading.doc, named);
+}
+
+/// The frame of `cell`, handed back by the sink for the top frame of `frames`, its
+/// content read once a page and charged to the forms' bytes on each run; null for
+/// one `enterable` refuses, inside itself or too deep, which the sink never begins.
+fn cell_next(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+    cell: Cell,
+) document.Error!?Next {
+    assert(frames.len > 0);
+    assert(reading.forms_left <= forms_walked_max);
+    const frame = &frames[frames.len - 1];
+    const ref = cell.ref;
+    const read = try stream_read(reading, ref, .content, reading.forms_left) orelse return null;
+    if (read != .content) return null;
+    if (!enterable(WalkFrame, frames, ref.num, read.content, &reading.forms_left)) return null;
+    return .{
+        .num = ref.num,
+        .source = .pattern,
+        .content = read.content,
+        .transform = cell.matrix,
+        .resources = cell.resources orelse frame.resources,
+        .uncolored = cell.uncolored,
+    };
 }
 
 /// How a stream is read the first time it's drawn: as an XObject `Do` names, by its
@@ -913,7 +999,9 @@ fn form_next(
 }
 
 /// Content `next` as a frame, made in `into`, drawn from the state of `frame`, which
-/// draws it: through its transform, inside a glyph when `frame` is or it is one.
+/// draws it: a form or a glyph through its transform; a cell in a state of its own,
+/// begun in its space, whose paint the sink sets (`cell_begun`). Inside a glyph or a
+/// cell when `frame` is or it is one.
 fn frame_entered(
     comptime WalkFrame: type,
     frame: *const WalkFrame,
@@ -922,18 +1010,24 @@ fn frame_entered(
 ) void {
     assert(frame.stream != next.num); // Never inside itself, as `enterable` checks
     assert(frame != into);
-    assert(next.source != .page);
     var gs = frame.gs;
-    gs.ctm = next.transform.then(gs.ctm);
-    gs.page_ctm = next.transform.then(gs.page_ctm);
-    gs.stream_space = gs.page_ctm; // Its own space, where its patterns are placed
+    switch (next.source) {
+        .form, .glyph => {
+            gs.ctm = next.transform.then(gs.ctm);
+            gs.page_ctm = next.transform.then(gs.page_ctm);
+            gs.stream_space = gs.page_ctm; // Its own space, where its patterns are placed
+        },
+        // Its own space is its pattern's, the device's through its transform
+        .pattern => gs = .{ .ctm = next.transform, .paint = frame.gs.paint },
+        .page => unreachable, // Entered only from the page
+    }
     into.* = .{
         .reader = .init(next.content.bytes),
         .resources = next.resources,
         .source = next.source,
         .stream = next.num,
-        .in_glyph = frame.in_glyph or next.source == .glyph,
-        .uncolored = frame.uncolored,
+        .in_glyph = frame.in_glyph or next.source != .form,
+        .uncolored = frame.uncolored or next.uncolored,
         .gs = gs,
     };
 }
@@ -1019,7 +1113,7 @@ fn line_command(operator: Line, operands: []const Object) ?Command {
 
 /// The colour operators setting a colour (8.6.8), their `operands` the components.
 // Assertions: a reading of the content's operands, any of which may be anything.
-fn color_command(operator: Colors, operands: []const Object) Command {
+fn color_of(operator: Colors, operands: []const Object) Color {
     assert(operands.len <= content.operands_max);
     const target: Target = switch (operator) {
         .g, .rg, .k, .sc, .scn => .fill,
@@ -1031,7 +1125,7 @@ fn color_command(operator: Colors, operands: []const Object) Command {
         .k, .K => .cmyk,
         .sc, .SC, .scn, .SCN => null,
     };
-    return .{ .color = .{ .target = target, .space = space, .components = operands } };
+    return .{ .target = target, .space = space, .components = operands };
 }
 
 /// The point two operands give, each 0 when it isn't a number.
@@ -1137,6 +1231,9 @@ const Recorder = struct {
     images: u32 = 0,
     /// The description handed back for every glyph, as a Type 3 font's.
     description: ?GlyphDescription = null,
+    /// The cell handed back for every colour set, as a tiling pattern's.
+    cell: ?Cell = null,
+    cells_ended: u32 = 0,
 
     const Seen = struct { code_point: u21, width: f32, x: f32 };
     const Font = struct { text: text_font.Font };
@@ -1165,7 +1262,28 @@ const Recorder = struct {
     pub fn command(recorder: *Recorder, gs: *State, _: Dict, given: Command) document.Error!void {
         if (given == .line_width) gs.paint.width = given.line_width;
         if (given == .image) recorder.images += 1;
-        try recorder.commands.appendSlice(recorder.work, @tagName(given));
+        try recorder.note(@tagName(given));
+    }
+
+    pub fn color(recorder: *Recorder, _: *State, _: Dict, _: Color) document.Error!?Cell {
+        try recorder.note("color");
+        return recorder.cell;
+    }
+
+    pub fn cell_begun(recorder: *Recorder, gs: *State) document.Error!void {
+        gs.paint = .{};
+        try recorder.note("cell_begun");
+    }
+
+    /// Each cell run twice, as a coloured one is drawn on white and then on black.
+    pub fn cell_ended(recorder: *Recorder) document.Error!?Cell {
+        try recorder.note("cell_ended");
+        recorder.cells_ended += 1;
+        return if (recorder.cells_ended % 2 == 1) recorder.cell else null;
+    }
+
+    fn note(recorder: *Recorder, name: []const u8) !void {
+        try recorder.commands.appendSlice(recorder.work, name);
         try recorder.commands.append(recorder.work, ' ');
     }
 };
@@ -1371,6 +1489,43 @@ test "optional content not shown sets the state and paths but paints and reads n
     try std.testing.expectEqual(1, recorder.glyphs.items.len);
     try std.testing.expectEqual(1, collector.list.items.len);
     try std.testing.expectEqual(@as(u21, 'b'), collector.list.items[0].code_point);
+}
+
+test "a pattern's cell runs in a state of its own, as often as asked, never inside itself" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // The cell sets its own pattern: refused, not run inside itself
+    const cell = "BT /F1 1 Tf (c) Tj ET /P scn";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
+            "/Resources << /Font << /F1 5 0 R >> >> >>",
+        try stream_of(alloc, "", "7 w /P scn BT /F1 10 Tf (a) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        try stream_of(alloc, "/PatternType 1 /BBox [0 0 1 1]", cell),
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    var recorder: Recorder = .{ .doc = &doc, .work = alloc };
+    const ref: object.Ref = .{ .num = 6, .gen = 0 };
+    recorder.cell = .{ .ref = ref, .matrix = .{}, .resources = null, .uncolored = false };
+    var collector: Collector = .{ .alloc = alloc };
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, alloc, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    // Run twice, each begun, saved, clipped to its box, put back and ended
+    const run = "cell_begun save rectangle clip painting text_end color restore cell_ended ";
+    const commands = "line_width color " ++ run ++ run ++ "text_end ";
+    try std.testing.expectEqualStrings(commands, recorder.commands.items);
+    // Its text drawn in its own state, at its own origin, none of it the page's
+    const seen = recorder.glyphs.items;
+    try std.testing.expectEqual(3, seen.len);
+    for (seen, "cca") |glyph, char| try std.testing.expectEqual(@as(u21, char), glyph.code_point);
+    try std.testing.expectEqual(@as(f32, 0), seen[0].width);
+    try std.testing.expectEqual(@as(f32, 7), seen[2].width);
+    try std.testing.expectEqual(1, collector.list.items.len);
 }
 
 test "each painting operator closes, fills and strokes as the spec says" {

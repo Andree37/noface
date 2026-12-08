@@ -112,9 +112,10 @@ const saved_file = @import("../../base/saved_file.zig");
 /// (pdf/optional.zig); a picture or stencil drawn smaller than its samples each pixel
 /// their mean (render/picture.zig); tiling patterns drawn by their cells, not a flat
 /// gray (render/tile.zig); a Type 1 font's glyphs drawn from its own program
-/// (gfx/type1.zig), not a stand-in face: so a book's pages, their text and their ink
-/// measures can differ; every PDF read and measured once again. The test PDFs' print
-/// moves with the header alone, as they have none of these.
+/// (gfx/type1.zig), not a stand-in face; soft masks, blend modes and transparency groups
+/// drawn as transparency asks (render/transparency.zig): so a book's pages, their text
+/// and their ink measures can differ; every PDF read and measured once again. The test
+/// PDFs' print moves with the header alone, as they have none of these.
 const version: u32 = 13;
 
 /// A saved file's kind and version, keyed by `key`.

@@ -41,6 +41,7 @@ const Dict = pdf_object.Dict;
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 const Painter = painter_mod.Painter;
 const Paint = painter_mod.Paint;
+const Laying = painter_mod.Laying;
 const Error = pdf_document.Error;
 
 /// The most bytes a picture's samples may take unpacked: half of a page's memory, the
@@ -860,6 +861,7 @@ fn blit_each(
     const held = placed.held;
     assert(held.x1 <= painter.page.width);
     assert(held.y1 <= painter.page.height);
+    var laying: Laying = .of(painter.surface, paint.fill_alpha, paint);
     for (held.y0..held.y1) |y| {
         for (held.x0..held.x1) |x| {
             const across = placed.inverse.apply(centre(@intCast(x)), centre(@intCast(y)));
@@ -870,7 +872,7 @@ fn blit_each(
                 masking.applied(value, across, placed.reach)
             else
                 .{ .value = value, .share = 1 };
-            put(painter, paint, info, .{ @intCast(x), @intCast(y) }, covering);
+            put_sample(&laying, paint, info, .{ @intCast(x), @intCast(y) }, covering);
         }
     }
 }
@@ -1139,8 +1141,8 @@ fn blit_upright(
     if (mask) |*masking| reads += masking.reads(rows_count);
     // The page's time spent
     if (!painter.budget.spend(div_ceil(u64, reads, samples_per_work))) return;
-    const opaque_whole = paint.fill_alpha == 1 and paint.clip.mask == null and alpha == null;
-    const stored = opaque_whole and info.samples != .stencil;
+    var laying: Laying = .of(painter.surface, paint.fill_alpha, paint);
+    const stored = laying.laid_opaque() and alpha == null and info.samples != .stencil;
     const any_x = centre(held.x0);
     for (held.y0..held.y1) |y| {
         const up = placed.inverse.apply(any_x, centre(@intCast(y)))[1];
@@ -1149,7 +1151,9 @@ fn blit_upright(
             masking.reduce(rows_at(masking.gray, up, placed.reach[1]) orelse continue);
         }
         if (stored) {
-            const line = painter.page.buf[y * painter.page.stride ..][held.x0..held.x1];
+            const surface = &laying.surface;
+            const from = surface.index(held.x0, @intCast(y));
+            const line = surface.grays[from..][0 .. held.x1 - held.x0];
             const inside = picture.inside;
             @memcpy(line[inside.first..inside.end], picture.means[inside.first..inside.end]);
         } else {
@@ -1159,7 +1163,7 @@ fn blit_upright(
                 .alpha = alpha,
                 .x0 = held.x0,
             };
-            put_row(painter, paint, info, &reduced, @intCast(y));
+            put_row(&laying, paint, info, &reduced, @intCast(y));
         }
     }
 }
@@ -1174,16 +1178,17 @@ const Reduced = struct {
     x0: u32,
 };
 
-/// Pixel row `y` of an upright picture, each pixel blended in as `put` does.
+/// Pixel row `y` of an upright picture, each pixel laid by `laying` as `put_sample` lays
+/// it.
 fn put_row(
-    painter: *Painter,
+    laying: *Laying,
     paint: *const Paint,
     info: Info,
     reduced: *const Reduced,
     y: u32,
 ) void {
     const held = reduced.picture.columns.len;
-    assert(y < painter.page.height);
+    assert(y < laying.surface.box.y1);
     assert((reduced.mask == null) == (reduced.alpha == null));
     const picture = reduced.picture;
     for (picture.means, picture.columns, 0..) |value, column, index| {
@@ -1193,7 +1198,7 @@ fn put_row(
             const masking = reduced.mask.?.mean_at(at) orelse continue; // Outside its mask
             break :covering alpha.covered(value, masking);
         } else .{ .value = value, .share = 1 };
-        put(painter, paint, info, .{ reduced.x0 + at, y }, covering);
+        put_sample(laying, paint, info, .{ reduced.x0 + at, y }, covering);
     }
     assert(held == picture.means.len);
 }
@@ -1274,13 +1279,19 @@ fn mean(gray: Gray, columns: Span, rows: Span) u8 {
     return @intFromFloat(@round(@as(f32, @floatFromInt(sum)) / @as(f32, @floatFromInt(count))));
 }
 
-/// One sample onto the page at `pixel`, the share of it its mask gives covering what's
-/// below: a stencil paints the fill colour where it's 0.
-fn put(painter: *Painter, paint: *const Paint, info: Info, pixel: [2]u32, covering: Covering) void {
+/// One sample laid by `laying` at `pixel`, the share of it its mask gives covering
+/// what's below: a stencil paints `paint`'s fill colour where it's 0.
+fn put_sample(
+    laying: *Laying,
+    paint: *const Paint,
+    info: Info,
+    pixel: [2]u32,
+    covering: Covering,
+) void {
     const x = pixel[0];
     const y = pixel[1];
-    assert(x < painter.page.width);
-    assert(y < painter.page.height);
+    assert(covering.share >= 0);
+    assert(covering.share <= 1);
     const value = covering.value;
     const stencil = info.samples == .stencil;
     // A stencil's gray is the share of the pixel it paints: whole where it's 0, none
@@ -1288,16 +1299,11 @@ fn put(painter: *Painter, paint: *const Paint, info: Info, pixel: [2]u32, coveri
     const painted: f32 = if (stencil) stencil_share(value) else 1;
     const covered = covering.share * painted;
     if (!(covered > 0)) return; // Nothing of it here, whatever the clip
-    const share = paint.fill_alpha * paint.clip.coverage(x, y) * covered;
-    if (!(share > 0)) return;
-    assert(share <= 1); // Each share at most 1, as is their product
+    // Nothing of it shows outside the clip: a shading's gray there not worked out
+    if (!(paint.clip.coverage(x, y) > 0)) return;
     // A stencil painted in the fill, a shading's gray there or none
     const ink = if (stencil) paint.fill.at(x, y) orelse return else value;
-    const gray: f32 = @floatFromInt(ink);
-    const at = y * painter.page.stride + x;
-    const below: f32 = @floatFromInt(painter.page.buf[at]);
-    // Between the two grays, so not below 0
-    painter.page.buf[at] = @intCast(raster.round_whole(below + (gray - below) * share));
+    laying.put(x, y, covered, ink);
 }
 
 /// The share of a pixel a stencil's gray `value` paints: 0 paints it whole.

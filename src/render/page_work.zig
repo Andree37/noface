@@ -59,6 +59,60 @@ comptime {
     assert(page_work_max <= std.math.maxInt(u32));
 }
 
+/// A block of a page's memory for what's drawn inside each other and let go of as each
+/// ends: each put on top of what's drawn around it, and the room rewound to where it was
+/// (`rewind`) as it ends, so a page of hundreds of them holds at once only those drawn
+/// inside each other. Made at the first that needs it, and made again larger while
+/// nothing's in it, when one drawn alone needs more, up to `bytes_most`: one past
+/// that, or past what's left while others are in it, isn't given room.
+pub const Room = struct {
+    block: []u8 = &.{},
+    used: u32 = 0,
+    bytes_most: u32,
+
+    /// The block's least size, so rooms of small things are made once.
+    pub const bytes_least = 64 << 10;
+
+    /// What's left of the block, on top of what's in it.
+    pub fn left(room: *const Room) []u8 {
+        assert(room.used <= room.block.len);
+        assert(room.block.len <= room.bytes_most);
+        return room.block[room.used..];
+    }
+
+    /// The block made again in `work` to hold `size` bytes at least, twice as large as
+    /// it was at least, when nothing's in it: false when something is, or `size` is past
+    /// the most. The block outgrown is given back first: the page's memory takes back
+    /// its last block, so growing within one thing's making keeps only the last.
+    pub fn grown(room: *Room, work: std.mem.Allocator, size: u32) error{OutOfMemory}!bool {
+        if (room.used > 0 or size > room.bytes_most) return false;
+        assert(size > room.block.len); // Nothing in it, all of it left: too small
+        const doubled = @max(bytes_least, 2 * room.block.len);
+        const larger: u32 = @intCast(@min(room.bytes_most, @max(doubled, size)));
+        work.free(room.block);
+        room.block = &.{};
+        room.block = try work.alloc(u8, larger);
+        assert(room.left().len >= size);
+        return true;
+    }
+
+    /// `size` bytes of what's left, put on top of what's in it.
+    pub fn take(room: *Room, size: u32) []u8 {
+        assert(size <= room.left().len);
+        const taken = room.block[room.used..][0..size];
+        room.used += size;
+        assert(room.used <= room.block.len);
+        return taken;
+    }
+
+    /// The room back as it was at `mark`, what was put in since let go of.
+    pub fn rewind(room: *Room, mark: u32) void {
+        assert(mark <= room.used);
+        room.used = mark;
+        assert(room.used <= room.block.len);
+    }
+};
+
 /// Rows a shape is made for at once, from its counts, and the edges reaching them.
 pub const Window = struct { rows: Rows, edges: u64 };
 

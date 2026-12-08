@@ -24,12 +24,15 @@ const color = @import("color.zig");
 const picture = @import("picture.zig");
 const shading = @import("shading.zig");
 const tile = @import("tile.zig");
+const transparency = @import("transparency.zig");
 const painter_mod = @import("painter.zig");
 const device_profile = @import("../model/device.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
 pub const Matrix = @import("../pdf/matrix.zig").Matrix;
+const Cell = walk.Cell;
+const Command = walk.Command;
 pub const Fonts = text_draw.Fonts;
 const Point = raster.Point;
 const Painter = painter_mod.Painter;
@@ -168,6 +171,8 @@ fn draw_lent(
     try walk.walk(doc, work, &sink, collector, stream, page.resources, graphics);
     const drawing = &sink.drawing;
     assert(drawing.cells_drawn == 0); // Each cell begun ended with its frame
+    assert(drawing.layers.count == 0); // Each group and mask begun ended with its frame
+    assert(drawing.layers.room.used == 0);
     // Each cell's content let go of as its tile was made, but one the walk refused last
     if (drawing.pending == null) assert(drawing.cell_room.used == 0);
 }
@@ -198,12 +203,7 @@ fn Sink(comptime draw_picture: anytype) type {
             return sink.drawing.glyph(graphics, placed);
         }
 
-        pub fn color(
-            sink: *Self,
-            graphics: *State,
-            resources: Dict,
-            set: walk.Color,
-        ) Error!?walk.Cell {
+        pub fn color(sink: *Self, graphics: *State, resources: Dict, set: walk.Color) Error!?Cell {
             return sink.drawing.set_color(graphics, resources, set);
         }
 
@@ -215,24 +215,36 @@ fn Sink(comptime draw_picture: anytype) type {
             return sink.drawing.cell_ended();
         }
 
-        /// What the content asks drawn or set, as `Drawing.command` draws it, and a
-        /// picture it hands back drawn by `draw_picture`, its grays made once a page.
-        pub fn command(
+        pub fn graphics_state(
             sink: *Self,
             graphics: *State,
             resources: Dict,
-            walked: walk.Command,
-        ) Error!void {
-            const drawing = &sink.drawing;
-            const source = try drawing.command(graphics, resources, walked) orelse return;
-            const painter = &drawing.painter;
-            assert(painter.raster.between_shapes()); // A picture is no shape
-            const ctm = graphics.ctm;
-            const made = &drawing.pictures;
-            const spaces = &drawing.spaces;
-            const doc = drawing.doc;
-            try draw_picture(painter, made, spaces, doc, ctm, &graphics.paint, resources, source);
-            assert(painter.raster.between_shapes());
+            name: []const u8,
+        ) Error!?pdf_object.Ref {
+            return sink.drawing.graphics_state(graphics, resources, name);
+        }
+
+        pub fn group_begun(sink: *Self, graphics: *State, attributes: Dict) Error!void {
+            return sink.drawing.group_begun(graphics, attributes);
+        }
+
+        pub fn group_ended(sink: *Self, under: *State) Error!void {
+            sink.drawing.layers.group_ended(&sink.drawing.painter, &under.paint);
+        }
+
+        pub fn mask_begun(sink: *Self, graphics: *State) Error!void {
+            return sink.drawing.layers.mask_begun(&sink.drawing.painter, &graphics.paint);
+        }
+
+        pub fn mask_ended(sink: *Self, under: *State) Error!void {
+            return sink.drawing.layers.mask_ended(&sink.drawing.painter, &under.paint);
+        }
+
+        /// What the content asks drawn or set, as `Drawing.command` draws it, and a
+        /// picture it hands back drawn by `draw_picture`.
+        pub fn command(sink: *Self, graphics: *State, resources: Dict, walked: Command) Error!void {
+            const source = try sink.drawing.command(graphics, resources, walked) orelse return;
+            try sink.drawing.picture_drawn(draw_picture, graphics, resources, source);
         }
     };
 }
@@ -264,7 +276,9 @@ const Drawing = struct {
     cells: [walk.forms_depth_max]CellDrawn = undefined,
     cells_drawn: u32 = 0,
     /// Where the cells' content is unpacked, each cell's as long as it's drawn.
-    cell_room: CellRoom = .{},
+    cell_room: page_work.Room = .{ .bytes_most = cell_room_bytes_most },
+    /// The layers the page's transparency groups and soft masks are drawn into.
+    layers: transparency.Layers = .{},
 
     /// A run of a pattern's cell (tile.zig `runs_max`): the tile it's drawn for, and the
     /// cell as the walk runs it.
@@ -273,6 +287,35 @@ const Drawing = struct {
     /// A cell's run being drawn, the painter and device it was begun from, put back as
     /// it ends, and the path its painter builds, in the room that painter's leaves.
     const CellDrawn = struct { run: CellRun, under: Painter, device: Matrix, path: path_mod.Path };
+
+    /// Picture `source` the content asks drawn in `graphics`, by `draw_picture`, its
+    /// grays made once a page.
+    fn picture_drawn(
+        drawing: *Drawing,
+        comptime draw_picture: anytype,
+        graphics: *const State,
+        resources: Dict,
+        source: picture.Source,
+    ) Error!void {
+        const painter = &drawing.painter;
+        assert(painter.raster.between_shapes()); // A picture is no shape
+        const ctm = graphics.ctm;
+        const made = &drawing.pictures;
+        const spaces = &drawing.spaces;
+        const doc = drawing.doc;
+        try draw_picture(painter, made, spaces, doc, ctm, &graphics.paint, resources, source);
+        assert(painter.raster.between_shapes());
+    }
+
+    /// A transparency group's form begun by the walk in `graphics`, its `/Group`
+    /// dictionary `attributes`, drawn into a layer of its own as its painting asks
+    /// (transparency.zig `Layers.group_begun`).
+    fn group_begun(drawing: *Drawing, graphics: *State, attributes: Dict) Error!void {
+        const painter = &drawing.painter;
+        const state = &graphics.paint;
+        try drawing.layers.group_begun(drawing.doc, painter, state, attributes);
+        assert(painter.surface.box.x1 <= painter.page.width);
+    }
 
     /// The font `named` gives, read the first time it's asked for: kept, or this page's.
     fn font(drawing: *Drawing, named: Object) Error!?*text_draw.Font {
@@ -338,7 +381,6 @@ const Drawing = struct {
             .text_end => state.clip = try painter.text_clip_end(state.clip),
             .save => painter.masks.save(),
             .restore => painter.masks.restore(),
-            .graphics_state => |name| try ext_state(drawing.doc, state, resources, name),
             .color_space => |set| {
                 try set_color_space(drawing, state, resources, set.target, set.name);
             },
@@ -463,7 +505,7 @@ const Drawing = struct {
     }
 
     /// A new tile for `plan`, of pattern `ref` and its dictionary `pattern`: its cell's
-    /// content unpacked on top of the cells' room (`CellRoom`), handed to the walk to
+    /// content unpacked on top of the cells. room (`unpacked`), handed to the walk to
     /// draw (`pending`), and let go of once its tile is made (`cell_ended`). Null when
     /// its cell can't be read, is wider than the raster's band, or the tile doesn't fit
     /// what's left of the page's memory for them: the pattern stands in as its gray.
@@ -480,7 +522,7 @@ const Drawing = struct {
         const doc = drawing.doc;
         const room = &drawing.cell_room;
         const mark = room.used;
-        const content = try room.unpacked(painter.work, doc, ref) orelse return null;
+        const content = try unpacked(room, painter.work, doc, ref) orelse return null;
         const fresh = try drawing.tiles.make(painter.work, plan) orelse {
             room.rewind(mark);
             return null;
@@ -553,16 +595,40 @@ const Drawing = struct {
         return null;
     }
 
+    /// `gs` (8.4.5): the graphics state parameter dictionary the resources name set,
+    /// and its soft mask (11.6.5.2): none, or the mask its dictionary asks for, its
+    /// group handed back for the walk to draw (transparency.zig `Layers.mask_begun`), the
+    /// state without a mask until it's made. Null when no group's to be drawn.
+    // Assertions: it looks up the file's own names, whatever they hold.
+    fn graphics_state(
+        drawing: *Drawing,
+        graphics: *State,
+        resources: Dict,
+        name: []const u8,
+    ) Error!?pdf_object.Ref {
+        const doc = drawing.doc;
+        const states = try doc.dict_of(resources.get("ExtGState")) orelse return null;
+        const parameters = try doc.dict_of(states.get(name)) orelse return null;
+        const state = &graphics.paint;
+        try parameters_set(doc, state, parameters);
+        const given = parameters.get("SMask") orelse return null;
+        drawing.painter.masks.let_go(state.soft_mask);
+        state.soft_mask = null;
+        const work = drawing.painter.work;
+        const spaces = &drawing.spaces;
+        const asking = try transparency.mask_asked(doc, work, spaces, given) orelse return null;
+        drawing.layers.asked = asking.asked;
+        return asking.group;
+    }
+
     /// `sh` (8.7.4.2): the shading the resources name painted over the clip, in user
     /// space; nothing for one that can't be read.
-    // Assertions: it looks up the file's own names, whatever they hold.
     fn shade(drawing: *Drawing, graphics: *const State, resources: Dict, name: Object) Error!void {
         const named = try drawing.doc.dict_of(resources.get("Shading")) orelse return;
         const given = named.get(name.as_name() orelse return) orelse return;
         const ctm = graphics.ctm;
         const shaded = try drawing.shaded_of(given, ctm, false) orelse return;
-        const state = &graphics.paint;
-        drawing.painter.paint_shading(&shaded, state.fill_alpha, state.clip);
+        drawing.painter.paint_shading(&shaded, &graphics.paint);
     }
 
     /// The shading `given` as painted through `to_device`, as a `pattern`'s or `sh`'s,
@@ -590,71 +656,50 @@ const Drawing = struct {
     }
 };
 
-/// The room a page's pattern cells' content is unpacked in (8.7.3.2): a block of the
-/// page's memory, each cell's content put on top of that of the cells drawing it and
-/// let go of as its tile is made (`rewind`), so a page of hundreds of cells holds at
-/// once only the content of those drawn inside each other. Made at the first cell, and
-/// made again, twice as large, when a cell drawn alone needs more, up to the most any
-/// content may take; a cell whose content doesn't fit stands in as its pattern's gray.
-/// A form's and a Type 3 glyph's content is the walk's, kept for the page instead, as
-/// each is drawn again and again, where a cell is drawn once into its tile.
-const CellRoom = struct {
-    block: []u8 = &.{},
-    used: u32 = 0,
+/// The most a page's pattern cells' room (`Drawing.cell_room`, 8.7.3.2) holds: the
+/// bytes of forms a page's walk reads (pdf/walk.zig `forms_walked_max`), which a cell's
+/// content is charged to. Each cell's content is put on top of that of the cells drawing
+/// it and let go of as its tile is made, so a page of hundreds of cells holds at once
+/// only the content of those drawn inside each other; a cell whose content doesn't fit
+/// stands in as its pattern's gray. A form's and a Type 3 glyph's content is the walk's,
+/// kept for the page instead, as each is drawn again and again, where a cell is drawn
+/// once into its tile.
+const cell_room_bytes_most = walk.content_size_max / 8;
+/// How often the cells' room is made again, each twice as large, from its least to most.
+const cell_room_growths_max =
+    std.math.log2_int(u32, cell_room_bytes_most / page_work.Room.bytes_least) + 1;
 
-    /// The block's least size, and its most: the bytes of forms a page's walk reads
-    /// (pdf/walk.zig `forms_walked_max`), which a cell's content is charged to.
-    const bytes_least = 64 << 10;
-    const bytes_most = walk.content_size_max / 8;
-    /// How often the block is made again, each twice as large, from its least to most.
-    const growths_max = std.math.log2_int(u32, bytes_most / bytes_least) + 1;
+comptime {
+    assert(page_work.Room.bytes_least << (cell_room_growths_max - 1) >= cell_room_bytes_most);
+    assert(cell_room_bytes_most <= page_work.page_work_bytes / 4);
+}
 
-    comptime {
-        assert(bytes_least << (growths_max - 1) >= bytes_most);
-        assert(bytes_most <= page_work.page_work_bytes / 4);
-    }
-
-    /// Content stream `ref` unpacked on top of what the room holds, the block made
-    /// larger in `work` while no cell's content is in it; null for content that can't
-    /// be read, or doesn't fit.
-    fn unpacked(
-        room: *CellRoom,
-        work: std.mem.Allocator,
-        doc: *Document,
-        ref: pdf_object.Ref,
-    ) Error!?walk.Content {
-        assert(room.used <= room.block.len);
-        for (0..growths_max + 1) |_| {
-            var fixed: std.heap.FixedBufferAllocator = .init(room.block[room.used..]);
-            const size_max = bytes_most;
-            if (walk.content_of(doc, fixed.allocator(), ref, size_max)) |read| {
-                // Kept only when read: what reading one that can't be took is free again
-                const content = read orelse return null;
-                room.used += @intCast(fixed.end_index);
-                assert(room.used <= room.block.len);
-                return content;
-            } else |err| switch (err) {
-                error.OutOfMemory => {}, // The room too small for it
-            }
-            // A cell inside another unpacks into what's left: the block holds content
-            if (room.used > 0 or room.block.len >= bytes_most) return null;
-            // The block outgrown given back first: the page's memory takes back its last
-            // block, so growing within one cell's unpacking keeps only the last block
-            const larger = @max(bytes_least, 2 * room.block.len);
-            work.free(room.block);
-            room.block = &.{};
-            room.block = try work.alloc(u8, larger);
+/// Content stream `ref` unpacked on top of what `room` holds, the block made larger in
+/// `work` while no cell's content is in it; null for content that can't be read, or
+/// doesn't fit.
+fn unpacked(
+    room: *page_work.Room,
+    work: std.mem.Allocator,
+    doc: *Document,
+    ref: pdf_object.Ref,
+) Error!?walk.Content {
+    assert(room.bytes_most == cell_room_bytes_most);
+    for (0..cell_room_growths_max + 1) |_| {
+        var fixed: std.heap.FixedBufferAllocator = .init(room.left());
+        if (walk.content_of(doc, fixed.allocator(), ref, cell_room_bytes_most)) |read| {
+            // Kept only when read: what reading one that can't be took is free again
+            const content = read orelse return null;
+            _ = room.take(@intCast(fixed.end_index));
+            return content;
+        } else |err| switch (err) {
+            error.OutOfMemory => {}, // The room too small for it
         }
-        return null;
+        // A cell inside another unpacks into what's left: the block holds content
+        const larger: u32 = @intCast(room.block.len + 1);
+        if (!try room.grown(work, larger)) return null;
     }
-
-    /// The room back as it was at `mark`, what was unpacked since let go of.
-    fn rewind(room: *CellRoom, mark: u32) void {
-        assert(mark <= room.used);
-        room.used = mark;
-        assert(room.used <= room.block.len);
-    }
-};
+    return null;
+}
 
 /// A pattern's `/PatternType` (8.7.3.1, tables 75 and 76): a tiling pattern's, or a
 /// shading pattern's.
@@ -712,12 +757,12 @@ fn paint(
 ) error{OutOfMemory}!void {
     if (painting.close) painter.path.close();
     if (painting.fill) |rule| {
-        painter.fill(rule_of(rule), &state.fill, state.fill_alpha, state.clip);
+        painter.fill(rule_of(rule), state);
     }
     if (painting.stroke) {
         var dashes: [path_mod.dash_max]f32 = undefined;
         const style = stroke_of(state, ctm, &dashes);
-        painter.stroke(style, &state.stroke, state.stroke_alpha, state.clip);
+        painter.stroke(style, state);
     }
     if (painter.pending_clip) |rule| state.clip = try painter.clip_to(state.clip, rule);
     painter.pending_clip = null;
@@ -786,11 +831,10 @@ fn set_dash(state: *Paint, dash: walk.Dash) void {
     state.dash_phase = dash.phase;
 }
 
-/// An `ExtGState` (8.4.5): its line style and its constant opacities.
+/// A graphics state parameter dictionary's (8.4.5, table 58) line style, constant
+/// opacities (11.6.4.4) and blend mode (11.6.3) set in `state`.
 // Assertions: it only reads the file's own dictionary; `walk.Dash.of` reads the dashes.
-fn ext_state(doc: *Document, state: *Paint, resources: Dict, name: []const u8) Error!void {
-    const states = try doc.dict_of(resources.get("ExtGState")) orelse return;
-    const parameters = try doc.dict_of(states.get(name)) orelse return;
+fn parameters_set(doc: *Document, state: *Paint, parameters: Dict) Error!void {
     if (parameters.get("LW")) |value| {
         const width = (try doc.deref(value)).number() orelse painter_mod.line_width_default;
         state.line_width = @floatCast(@max(width, 0));
@@ -809,6 +853,20 @@ fn ext_state(doc: *Document, state: *Paint, resources: Dict, name: []const u8) E
             set_dash(state, .of(dash.array[0], dash.array[1]));
         }
     }
+    if (parameters.get("BM")) |value| state.blend = try blend_of(doc, value);
+}
+
+/// The blend mode `/BM` gives (11.6.3): a name, or an array of names, the first a
+/// reader knows taken; `Normal` for none it knows.
+// Assertions: it only reads the file's own object, which may hold anything.
+fn blend_of(doc: *Document, given: Object) Error!painter_mod.Blend {
+    const value = try doc.deref(given);
+    const names: []const Object = if (value == .array) value.array else &.{value};
+    for (names) |item| {
+        const name = (try doc.deref(item)).as_name() orelse continue;
+        if (painter_mod.Blend.named(name)) |blend| return blend;
+    }
+    return .normal;
 }
 
 fn opacity(value: Object) f32 {
@@ -2143,4 +2201,68 @@ test "a tiling pattern whose cell can't be read stands in as its gray, its readi
     const pixels = try drawn(alloc, pdf, false);
     try std.testing.expectEqual(@as(u8, color.pattern_gray), pixels[30 * 100 + 25]);
     try std.testing.expectEqual(@as(u8, 0), pixels[30 * 100 + 75]);
+}
+
+test "blend modes, a group's alpha and soft masks paint as transparency asks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // On a gray page, a fifth of its width each: multiplied; a group of black with
+    // white over half of it, at half its alpha, isolated below and not above; filled
+    // under a luminosity mask white on its left, then an alpha mask on its left, halved
+    // by its transfer, the mask let go of above; screened, the first mode known taken
+    const content = "0.5 g 0 0 100 60 re f q /Mul gs 0.5 g 0 0 20 30 re f Q " ++
+        "q /Half gs /Isolated Do /Joined Do Q q /Lum gs 0 g 40 0 20 30 re f Q /Masked Do " ++
+        "q /Alp gs 0 g 60 0 20 30 re f /None gs 60 30 20 30 re f Q " ++
+        "q /Scr gs 0.5 g 80 0 20 30 re f Q";
+    const group = "/Subtype /Form /Group << /S /Transparency /I true >> ";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /XObject << /Isolated 5 0 R /Joined 6 0 R /Masked 9 0 R >> " ++
+            "/ExtGState << " ++
+            "/Mul << /BM /Multiply >> /Half << /ca 0.5 >> " ++
+            "/Lum << /SMask << /S /Luminosity /G 7 0 R >> >> " ++
+            "/Upper << /SMask << /S /Luminosity /G 10 0 R /BC [1] >> >> " ++
+            "/Alp << /SMask << /S /Alpha /G 8 0 R /TR << /FunctionType 2 /Domain [0 1] " ++
+            "/C0 [0] /C1 [0.5] /N 1 >> >> >> /None << /SMask /None >> " ++
+            "/Scr << /BM [/Unknown /Screen] >> >> >> >>",
+        try test_files.stream(alloc, "", content),
+        try test_files.stream(alloc, group ++ "/BBox [20 0 40 30]", "0 g 20 0 20 30 re f " ++
+            "1 g 30 0 10 30 re f"),
+        try test_files.stream(alloc, "/Subtype /Form /Group << /S /Transparency >> " ++
+            "/BBox [20 30 40 60]", "0 g 20 30 20 30 re f 1 g 30 30 10 30 re f"),
+        try test_files.stream(alloc, group ++ "/BBox [40 0 50 30]", "1 g 40 0 10 30 re f"),
+        try test_files.stream(alloc, group ++ "/BBox [60 0 80 30]", "0.3 g 60 0 10 30 re f"),
+        try test_files.stream(alloc, group ++ "/BBox [40 30 60 60]", "/Upper gs 0 g " ++
+            "40 30 20 30 re f"),
+        try test_files.stream(alloc, group ++ "/BBox [40 30 50 60]", "1 g 40 30 10 30 re f"),
+    });
+    const pixels = try drawn(alloc, pdf, false);
+    const at = struct {
+        fn gray(all: []const u8, x: u32, y_up: u32) u8 {
+            return all[(59 - y_up) * 100 + x];
+        }
+    }.gray;
+    try std.testing.expectEqual(@as(u8, 64), at(pixels, 10, 15)); // A half of a half
+    // The group's white over its black, the group then halved: never its black halved
+    // and its white over that halved again
+    for ([_]u32{ 15, 45 }) |y_up| {
+        try std.testing.expectEqual(@as(u8, 64), at(pixels, 25, y_up));
+        try std.testing.expectEqual(@as(u8, 192), at(pixels, 35, y_up));
+    }
+    // Painted where the luminosity mask's group is white, past its box as its backdrop
+    // is: not on the page, where the backdrop's black, and on a white one in a group
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 45, 15));
+    try std.testing.expectEqual(@as(u8, 128), at(pixels, 55, 15));
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 45, 45));
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 55, 45));
+    // Half painted where the alpha mask's group paints, through its transfer; none
+    // where it doesn't; whole once the mask's let go of
+    try std.testing.expectEqual(@as(u8, 64), at(pixels, 65, 15));
+    try std.testing.expectEqual(@as(u8, 128), at(pixels, 75, 15));
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 75, 45));
+    try std.testing.expectEqual(@as(u8, 192), at(pixels, 90, 15)); // Screened
+    try std.testing.expectEqual(@as(u8, 128), at(pixels, 90, 45)); // The page around
 }

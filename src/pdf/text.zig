@@ -117,6 +117,34 @@ const Reading = struct {
     pub fn cell_ended(_: *Reading) document.Error!?walk.Cell {
         unreachable;
     }
+
+    /// A graphics state's line and paint are the renderer's, and a soft mask's group
+    /// draws, none of its text the page's characters: never run.
+    // Assertions: it does nothing, as a page's text is read without its graphics state.
+    pub fn graphics_state(
+        _: *Reading,
+        _: *State,
+        _: Dict,
+        _: []const u8,
+    ) document.Error!?object.Ref {
+        return null;
+    }
+
+    /// No mask's group is handed back (`graphics_state`), so none begins.
+    pub fn mask_begun(_: *Reading, _: *State) document.Error!void {
+        unreachable;
+    }
+
+    /// No mask's group is handed back (`graphics_state`), so none ends.
+    pub fn mask_ended(_: *Reading, _: *State) document.Error!void {
+        unreachable;
+    }
+
+    /// A transparency group's text is the page's, read as any form's: nothing to begin.
+    pub fn group_begun(_: *Reading, _: *State, _: Dict) document.Error!void {}
+
+    /// Nothing begun, nothing to end.
+    pub fn group_ended(_: *Reading, _: *State) document.Error!void {}
 };
 
 /// The page's text from its characters: a space where the gap to the next character

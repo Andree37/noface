@@ -4,9 +4,12 @@
 //! and the clip. Shapes, glyphs, letters and pictures each put their coverage on the
 //! page through a `Sink`, text's through a `TextSink` that gives it text's contrast
 //! first. A clip that isn't a rectangle is a mask, kept on a stack by how deeply the
-//! graphics state is saved (`Masks`) and let go of as `Q` puts an older one back. The
-//! page's walk (page.zig), its text (text_draw.zig) and its pictures (picture.zig) all
-//! paint through this, which knows none of them.
+//! graphics state is saved (`Masks`) and let go of as `Q` puts an older one back. What's
+//! painted is laid on a `Surface`, the page's own grays, or a transparency group's or a
+//! soft mask's layer (ISO 32000-1, 11.4), through a `Laying`: its share of each pixel,
+//! a soft mask's (11.6.5), blended by the state's blend mode (11.3.5), each pixel laid
+//! by one function. The page's walk (page.zig), its text (text_draw.zig) and its
+//! pictures (picture.zig) all paint through this, which knows none of them.
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("../gfx/page.zig").Page;
@@ -33,7 +36,7 @@ pub const Clip = struct {
         return @as(f32, @floatFromInt(mask.at(x, y))) / byte_full;
     }
 
-    fn box(clip: Clip) raster.Box {
+    pub fn box(clip: Clip) raster.Box {
         assert(clip.x0 <= clip.x1);
         assert(clip.y0 <= clip.y1);
         return .{ .x0 = clip.x0, .y0 = clip.y0, .x1 = clip.x1, .y1 = clip.y1 };
@@ -41,17 +44,265 @@ pub const Clip = struct {
 };
 
 /// A clip's coverage over the pixels its shape reached, a byte a pixel: none past them.
+/// A soft mask's (11.6.5) alike, over the pixels its group's box reaches, and `outside`
+/// past them, its backdrop's: everywhere for one whose group's box reaches none.
 pub const Mask = struct {
     bytes: []const u8,
     x0: u32,
     y0: u32,
     width: u32,
+    outside: u8 = 0,
 
     fn at(mask: Mask, x: u32, y: u32) u8 {
         assert(x >= mask.x0);
         assert(y >= mask.y0);
         assert(x - mask.x0 < mask.width);
         return mask.bytes[(y - mask.y0) * mask.width + (x - mask.x0)];
+    }
+
+    /// A soft mask's share of pixel `x`, `y`: its own over its pixels, its outside's
+    /// past them.
+    pub fn coverage(mask: Mask, x: u32, y: u32) f32 {
+        assert(mask.bytes.len % @max(mask.width, 1) == 0);
+        const height: u32 = @intCast(mask.bytes.len / @max(mask.width, 1));
+        const value = if (mask.holds(x, y, height)) mask.at(x, y) else mask.outside;
+        return @as(f32, @floatFromInt(value)) / byte_full;
+    }
+
+    /// Whether pixel `x`, `y` is one of its `height` rows' pixels.
+    fn holds(mask: Mask, x: u32, y: u32, height: u32) bool {
+        if (x < mask.x0 or y < mask.y0) return false;
+        return x - mask.x0 < mask.width and y - mask.y0 < height;
+    }
+};
+
+/// A blend mode (11.3.5, tables 136 and 137): how a gray painted mixes with the backdrop
+/// it's painted over. The separable ones each a function of the two grays. The others
+/// (11.3.5.3) mix one colour's hue or saturation with the other's luminosity: luminosity
+/// takes the source's, all a gray has; hue, saturation and colour take what a gray has
+/// already lost, the source's colour made gray before it's blended, so they're drawn
+/// as normal, what they paint showing as it does in colour, not lost in the backdrop.
+pub const Blend = enum {
+    normal,
+    multiply,
+    screen,
+    overlay,
+    darken,
+    lighten,
+    color_dodge,
+    color_burn,
+    hard_light,
+    soft_light,
+    difference,
+    exclusion,
+    hue,
+    saturation,
+    color,
+    luminosity,
+
+    /// Each mode's name in `/BM` (table 136), in the enum's order.
+    const names = [_][]const u8{
+        "Normal",     "Multiply",   "Screen",    "Overlay",    "Darken",     "Lighten",
+        "ColorDodge", "ColorBurn",  "HardLight", "SoftLight",  "Difference", "Exclusion",
+        "Hue",        "Saturation", "Color",     "Luminosity",
+    };
+
+    comptime {
+        assert(names.len == std.enums.values(Blend).len);
+    }
+
+    /// The mode a `/BM` name gives, `Compatible` as `Normal` (11.6.3); null for a name
+    /// of none.
+    pub fn named(name: []const u8) ?Blend {
+        if (std.mem.eql(u8, name, "Compatible")) return .normal;
+        for (names, 0..) |known, index| {
+            if (std.mem.eql(u8, name, known)) return @fromBackingInt(@intCast(index));
+        }
+        return null;
+    }
+
+    /// B(backdrop, source) (11.3.5), each a gray from 0 black to 1 white.
+    fn of(blend: Blend, backdrop: f32, source: f32) f32 {
+        assert(!(backdrop < 0));
+        assert(!(source < 0));
+        const mixed = switch (blend) {
+            .normal, .hue, .saturation, .color, .luminosity => source,
+            .multiply => backdrop * source,
+            .screen => screened(backdrop, source),
+            .overlay => hard_lit(source, backdrop),
+            .darken => @min(backdrop, source),
+            .lighten => @max(backdrop, source),
+            .color_dodge => dodged(backdrop, source),
+            .color_burn => 1 - dodged(1 - backdrop, 1 - source),
+            .hard_light => hard_lit(backdrop, source),
+            .soft_light => soft_lit(backdrop, source),
+            .difference => @abs(backdrop - source),
+            .exclusion => backdrop + source - 2 * backdrop * source,
+        };
+        return raster.least(raster.most(mixed, 0), 1);
+    }
+
+    fn screened(backdrop: f32, source: f32) f32 {
+        return backdrop + source - backdrop * source;
+    }
+
+    fn hard_lit(backdrop: f32, source: f32) f32 {
+        if (source <= 0.5) return backdrop * 2 * source;
+        return screened(backdrop, 2 * source - 1);
+    }
+
+    /// Colour dodge; colour burn is it on the two grays turned over (table 136).
+    fn dodged(backdrop: f32, source: f32) f32 {
+        if (!(backdrop > 0)) return 0;
+        if (source >= 1) return 1;
+        return @min(1, backdrop / (1 - source));
+    }
+
+    fn soft_lit(backdrop: f32, source: f32) f32 {
+        if (source <= 0.5) return backdrop - (1 - 2 * source) * backdrop * (1 - backdrop);
+        const lifted = if (backdrop <= 0.25)
+            ((16 * backdrop - 12) * backdrop + 4) * backdrop
+        else
+            @sqrt(backdrop);
+        return backdrop + (2 * source - 1) * (lifted - backdrop);
+    }
+};
+
+/// What painting puts its grays on: the page's own pixels, opaque, or a transparency
+/// group's or a soft mask's layer (11.4), memory of its own over a box of the page, each
+/// pixel's gray as it shows over white and, for one that begins transparent, its alpha.
+/// Pixels are the page's wherever its memory lies: a layer holds those of its box, and
+/// all painted into it falls inside its box, as the clip it's painted under is narrowed
+/// to it.
+pub const Surface = struct {
+    grays: []u8,
+    /// Each pixel's alpha, 0 none to 255 whole: null where every pixel's whole.
+    alphas: ?[]u8,
+    box: raster.Box,
+    stride: u32,
+
+    /// The pixels of `page`, opaque.
+    pub fn of_page(page: Page) Surface {
+        assert(page.holds_rows());
+        const box: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
+        const surface: Surface = .{
+            .grays = page.buf,
+            .alphas = null,
+            .box = box,
+            .stride = page.stride,
+        };
+        assert(surface.stride >= box.x1);
+        return surface;
+    }
+
+    /// Where pixel `x`, `y` of the page lies in its memory.
+    pub inline fn index(surface: *const Surface, x: u32, y: u32) u32 {
+        const column = x - surface.box.x0;
+        const row = y - surface.box.y0;
+        assert(column < surface.box.x1 - surface.box.x0);
+        assert(row < surface.box.y1 - surface.box.y0);
+        return row * surface.stride + column;
+    }
+
+    /// Pixels `from` to `to` of row `y` set to `gray` at once, as a run covered whole
+    /// by an opaque gray is.
+    pub inline fn set_run(surface: *Surface, from: u32, to: u32, y: u32, gray: u8) void {
+        assert(from < to);
+        assert(to <= surface.box.x1);
+        @memset(surface.grays[surface.index(from, y)..][0 .. to - from], gray);
+    }
+
+    /// Pixel `x`, `y`, `share` of it painted in `gray` blended by `blend` (11.3.6,
+    /// each colour as it shows over white, as `grays` holds it): moved toward the gray by
+    /// its share, and on toward what blending gives by as much of the share as lies over
+    /// the backdrop's own alpha; its alpha joined by the share. Normal blending gives
+    /// the plain move.
+    fn composite(surface: *Surface, x: u32, y: u32, share: f32, gray: u8, blend: Blend) void {
+        assert(share > 0);
+        assert(share <= 1);
+        const at = surface.index(x, y);
+        const below: f32 = @as(f32, @floatFromInt(surface.grays[at])) / byte_full;
+        const source: f32 = @as(f32, @floatFromInt(gray)) / byte_full;
+        const backdrop_alpha: f32 = if (surface.alphas) |alphas|
+            @as(f32, @floatFromInt(alphas[at])) / byte_full
+        else
+            1;
+        var laid = below + (source - below) * share;
+        // Normal blending's mix is the source itself: nothing more to move
+        if (blend != .normal and backdrop_alpha > 0) {
+            // The backdrop's own colour: its gray over white, the white taken back off
+            const backdrop = raster.most(1 - (1 - below) / backdrop_alpha, 0);
+            laid += share * backdrop_alpha * (blend.of(backdrop, source) - source);
+        }
+        laid = raster.least(raster.most(laid, 0), 1);
+        surface.grays[at] = @intCast(raster.round_whole(laid * byte_full));
+        if (surface.alphas) |alphas| {
+            const alpha = backdrop_alpha + (1 - backdrop_alpha) * share;
+            alphas[at] = @intCast(raster.round_whole(alpha * byte_full));
+        }
+    }
+};
+
+/// How a paint's grays are laid on a surface: `alpha` of each, inside the clip, under
+/// the soft mask, blended by the mode, as the paint's graphics state gives (11.3, 11.6).
+pub const Laying = struct {
+    surface: Surface,
+    alpha: f32,
+    clip: Clip,
+    soft_mask: ?Mask,
+    blend: Blend,
+    /// Laid as a page's pixels always were: normal blending, no soft mask, onto an
+    /// opaque surface, each pixel moved toward the gray by its share and no more.
+    plain: bool,
+
+    /// `paint`'s laying of grays onto `surface`, `alpha` of each: its fill's or its
+    /// stroke's.
+    pub fn of(surface: Surface, alpha: f32, paint: *const Paint) Laying {
+        assert(!(alpha < 0));
+        const unmasked = paint.soft_mask == null and surface.alphas == null;
+        const laying: Laying = .{
+            .surface = surface,
+            .alpha = alpha,
+            .clip = paint.clip,
+            .soft_mask = paint.soft_mask,
+            .blend = paint.blend,
+            .plain = paint.blend == .normal and unmasked,
+        };
+        if (laying.plain) assert(laying.soft_mask == null);
+        return laying;
+    }
+
+    /// Whether a pixel covered whole takes the gray as it is: opaque, clipped by a
+    /// rectangle alone, laid plainly.
+    pub fn laid_opaque(laying: *const Laying) bool {
+        assert(!(laying.alpha < 0));
+        return laying.plain and laying.alpha >= 1 and laying.clip.mask == null;
+    }
+
+    /// Pixel `x`, `y`, `covered` of it, moved toward `gray` by its share: none outside
+    /// the clip.
+    pub inline fn put(laying: *Laying, x: u32, y: u32, covered: f32, gray: u8) void {
+        // Each share at most 1, as is their product
+        const share = covered * laying.alpha * laying.clip.coverage(x, y);
+        if (!(share > 0)) return;
+        assert(share <= 1);
+        if (!laying.plain) return laying.put_composited(x, y, share, gray);
+        const at = laying.surface.index(x, y);
+        const below: f32 = @floatFromInt(laying.surface.grays[at]);
+        const toward: f32 = @floatFromInt(gray);
+        // Between the two grays, so not below 0
+        laying.surface.grays[at] = @intCast(raster.round_whole(below + (toward - below) * share));
+    }
+
+    /// `put`'s pixel under a soft mask, blended, or onto a layer's alphas: kept out of
+    /// `put`, which a page's plain pixels pass through, so it stays as small as they
+    /// always were.
+    noinline fn put_composited(laying: *Laying, x: u32, y: u32, share: f32, gray: u8) void {
+        assert(!laying.plain);
+        assert(share > 0);
+        const masked = if (laying.soft_mask) |mask| share * mask.coverage(x, y) else share;
+        if (!(masked > 0)) return;
+        laying.surface.composite(x, y, masked, gray, laying.blend);
     }
 };
 
@@ -88,16 +339,16 @@ pub const Ink = union(enum) {
         return painted.gray;
     }
 
-    /// The pixels of `page` it may paint: all of them for a gray or a pattern's tiles,
-    /// those a shading reaches, none for nothing.
-    fn reach(ink: *const Ink, page: Page) raster.Box {
+    /// The pixels it may paint of those `whole` holds: all of them for a gray or a
+    /// pattern's tiles, those a shading reaches, none for nothing.
+    fn reach(ink: *const Ink, whole: raster.Box) raster.Box {
         const box: raster.Box = switch (ink.*) {
-            .gray, .tiled => .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height },
+            .gray, .tiled => whole,
             .shaded => |*shaded| shaded.reach,
             .nothing => .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 },
         };
-        assert(box.x1 <= page.width);
-        assert(box.y1 <= page.height);
+        assert(box.x0 <= box.x1);
+        assert(box.y0 <= box.y1);
         return box;
     }
 };
@@ -118,6 +369,9 @@ pub const Paint = struct {
     dash_count: u32 = 0,
     dash_phase: f32 = 0,
     clip: Clip,
+    /// The soft mask (11.6.5.2): null for none.
+    soft_mask: ?Mask = null,
+    blend: Blend = .normal,
 };
 
 /// The line width a page starts with (ISO 32000-1, 8.4.1, table 52).
@@ -173,40 +427,36 @@ const letter_ink: [raster.coverage_full + 1]f32 = ink: {
     break :ink table;
 };
 
-/// Puts coverage onto the page: each pixel moved toward the ink's gray there by how
-/// much is covered.
+/// Puts coverage onto a surface: each pixel moved toward the ink's gray there by how
+/// much is covered, as its laying lays it.
 pub const Sink = struct {
-    page: Page,
+    laying: Laying,
     ink: Ink,
-    alpha: f32,
-    clip: Clip,
     /// The pixels it may put: the clip's rectangle, within those the ink reaches.
     box: raster.Box,
     /// A gray ink's gray, every pixel's the same; null for a shading's or a pattern's,
     /// each its own.
     flat: ?u8,
-    /// The gray a run covered whole is set to at once: a gray ink's, opaque and clipped
-    /// by a rectangle alone; null when each pixel is put alone. Chosen once, by the ink.
+    /// The gray a run covered whole is set to at once: a gray ink's, laid opaque;
+    /// null when each pixel is put alone. Chosen once, by the ink.
     solid: ?u8,
 
-    /// A sink putting `ink`, `alpha` of it, onto `page` inside `clip`.
-    pub fn of(page: Page, ink: Ink, alpha: f32, clip: Clip) Sink {
+    /// A sink putting `ink`, `alpha` of it, onto `surface` as `paint` lays it.
+    pub fn of(surface: Surface, ink: Ink, alpha: f32, paint: *const Paint) Sink {
         assert(!(alpha < 0));
-        const opaque_rectangle = alpha >= 1 and clip.mask == null;
+        const laying: Laying = .of(surface, alpha, paint);
         const flat: ?u8 = switch (ink) {
             .gray => |gray| gray,
             .shaded, .tiled, .nothing => null,
         };
         const sink: Sink = .{
-            .page = page,
+            .laying = laying,
             .ink = ink,
-            .alpha = alpha,
-            .clip = clip,
-            .box = narrowed(clip, ink.reach(page)).box(),
+            .box = narrowed(paint.clip, ink.reach(surface.box)).box(),
             .flat = flat,
-            .solid = if (opaque_rectangle) flat else null,
+            .solid = if (laying.laid_opaque()) flat else null,
         };
-        assert(sink.box.x1 <= page.width);
+        assert(sink.box.x0 <= sink.box.x1);
         return sink;
     }
 
@@ -215,20 +465,19 @@ pub const Sink = struct {
     /// each in a shading's or a pattern's gray there, those in its box alone.
     pub fn run(sink: *Sink, x0: u32, x1: u32, y: u32, coverage: f32) void {
         assert(x0 < x1);
-        assert(x1 <= sink.page.width);
         if (!(coverage > 0)) return;
         if (coverage >= 1) {
             if (sink.solid) |gray| {
-                const clip = sink.clip; // A gray's box, all the page within the clip
-                if (y < clip.y0 or y >= clip.y1) return;
-                const from = @max(x0, clip.x0);
-                const to = @min(x1, clip.x1);
-                if (from < to) @memset(sink.page.buf[y * sink.page.stride ..][from..to], gray);
+                const box = sink.box; // A gray's box, all the page within the clip
+                if (y < box.y0 or y >= box.y1) return;
+                const from = @max(x0, box.x0);
+                const to = @min(x1, box.x1);
+                if (from < to) sink.laying.surface.set_run(from, to, y, gray);
                 return;
             }
         }
         if (sink.flat) |gray| {
-            for (x0..x1) |x| sink.blend(@intCast(x), y, coverage, gray);
+            for (x0..x1) |x| sink.laying.put(@intCast(x), y, coverage, gray);
             return;
         }
         sink.shaded_run(x0, x1, y, coverage);
@@ -249,17 +498,17 @@ pub const Sink = struct {
             .shaded => for (from..to) |x| sink.shaded_pixel(@intCast(x), y, coverage),
             // A pattern's pixels found along the row, each from the one before
             .tiled => |*tiled| {
-                // Covered whole, opaque, inside a rectangle: where the cells cover a
-                // pixel whole, their gray is what blending gives, set at once
-                const whole = coverage >= 1 and sink.alpha >= 1 and sink.clip.mask == null;
-                const line = sink.page.buf[y * sink.page.stride ..];
+                // Covered whole, laid opaque: where the cells cover a pixel whole,
+                // their gray is what blending gives, set at once
+                const whole = coverage >= 1 and sink.laying.laid_opaque();
+                const surface = &sink.laying.surface;
                 var cursor = tiled.row(from, y);
                 for (from..to) |x| {
                     const painted = cursor.next() orelse continue;
                     if (whole and painted.share >= 1) {
-                        line[x] = painted.gray;
+                        surface.grays[surface.index(@intCast(x), y)] = painted.gray;
                     } else {
-                        sink.blend(@intCast(x), y, coverage * painted.share, painted.gray);
+                        sink.laying.put(@intCast(x), y, coverage * painted.share, painted.gray);
                     }
                 }
             },
@@ -268,27 +517,12 @@ pub const Sink = struct {
     }
 
     /// How a shape's pixels are charged: those covered whole as a run stored at once
-    /// when it's opaque and clipped by a rectangle alone, as `run` sets a gray's, or
-    /// as it passes a shading's on, each charged its own gray's work by the shading
-    /// (shading.zig `Shaded.gray_at`); else each blended.
+    /// when it's laid opaque, as `run` sets a gray's, or as it passes a shading's on,
+    /// each charged its own gray's work by the shading (shading.zig `Shaded.gray_at`);
+    /// else each blended.
     pub fn area_work(sink: *const Sink) raster.AreaWork {
-        assert(!(sink.alpha < 0));
-        return if (sink.alpha >= 1 and sink.clip.mask == null) .stored else .blended;
-    }
-
-    /// Pixel `x`, `y`, `coverage` of it, moved toward `gray` by its share.
-    fn blend(sink: *Sink, x: u32, y: u32, coverage: f32, gray: u8) void {
-        assert(x < sink.page.width);
-        assert(y < sink.page.height);
-        // Each share at most 1, as is their product
-        const share = coverage * sink.alpha * sink.clip.coverage(x, y);
-        if (!(share > 0)) return;
-        assert(share <= 1);
-        const at = y * sink.page.stride + x;
-        const below: f32 = @floatFromInt(sink.page.buf[at]);
-        const toward: f32 = @floatFromInt(gray);
-        // Between the two grays, so not below 0
-        sink.page.buf[at] = @intCast(raster.round_whole(below + (toward - below) * share));
+        assert(!(sink.laying.alpha < 0));
+        return if (sink.laying.laid_opaque()) .stored else .blended;
     }
 
     /// Pixel `x`, `y`, `coverage` of it, in the shading's gray there, as much of it as
@@ -296,27 +530,26 @@ pub const Sink = struct {
     /// gray not worked out.
     fn shaded_pixel(sink: *Sink, x: u32, y: u32, coverage: f32) void {
         assert(sink.flat == null);
-        if (!(coverage * sink.alpha * sink.clip.coverage(x, y) > 0)) return;
+        if (!(coverage * sink.laying.alpha * sink.laying.clip.coverage(x, y) > 0)) return;
         const painted = sink.ink.dab(x, y) orelse return;
         assert(painted.share <= 1);
-        sink.blend(x, y, coverage * painted.share, painted.gray);
+        sink.laying.put(x, y, coverage * painted.share, painted.gray);
     }
 };
 
-/// Puts a glyph's coverage onto the page as text: its ink (`text_ink`) through `sink`,
+/// Puts a glyph's coverage onto a surface as text: its ink (`text_ink`) through `sink`,
 /// which paints it in the text's gray (`text_gray`), or a shading's grays as they are.
 pub const TextSink = struct {
     sink: Sink,
 
-    /// Text in `paint`'s fill on `page`.
-    pub fn of(page: Page, paint: *const Paint) TextSink {
+    /// Text in `paint`'s fill on `surface`.
+    pub fn of(surface: Surface, paint: *const Paint) TextSink {
         const ink: Ink = switch (paint.fill) {
             .gray => |gray| .{ .gray = text_gray(gray) },
             .shaded, .tiled, .nothing => paint.fill,
         };
         if (ink == .gray) assert(ink.gray <= paint.fill.gray);
-        const alpha = paint.fill_alpha;
-        const sink: Sink = .of(page, ink, alpha, paint.clip);
+        const sink: Sink = .of(surface, ink, paint.fill_alpha, paint);
         return .{ .sink = sink };
     }
 
@@ -326,15 +559,16 @@ pub const TextSink = struct {
 
     /// A letter's coverage, drawn once and kept (letters.zig), its top left corner at
     /// `x`, `y`: each run of one byte inked through the table worked out once. What
-    /// falls off the page is left off, as the raster leaves it.
+    /// falls outside the pixels the sink may put is left off, as nothing's put there.
     pub fn letter(text: *TextSink, coverage: letters.Coverage, x: i32, y: i32) void {
         assert(coverage.bytes.len == coverage.width * coverage.height);
-        // The letter's columns and rows on the page, as offsets into it
+        // The letter's columns and rows in the sink's box, as offsets into it
         const width = coverage.width;
-        const columns = on_page(x, width, text.sink.page.width);
+        const box = text.sink.box;
+        const columns = span_in(x, width, box.x0, box.x1);
         const column_from = columns[0];
         const column_to = columns[1];
-        const rows = on_page(y, coverage.height, text.sink.page.height);
+        const rows = span_in(y, coverage.height, box.y0, box.y1);
         for (rows[0]..rows[1]) |row| {
             const line = coverage.bytes[row * width ..][0..width];
             const on_y: u32 = @intCast(y + @as(i32, @intCast(row)));
@@ -397,7 +631,7 @@ pub const Masks = struct {
 
     /// Memory for a mask of `size` bytes, made in `work` when no free piece holds it;
     /// free until `keep` hands it to the current state.
-    fn take(masks: *Masks, work: std.mem.Allocator, size: u32) error{OutOfMemory}![]u8 {
+    pub fn take(masks: *Masks, work: std.mem.Allocator, size: u32) error{OutOfMemory}![]u8 {
         assert(size > 0);
         var best: ?*Piece = null;
         for (masks.pieces.items) |*piece| {
@@ -416,15 +650,22 @@ pub const Masks = struct {
         return bytes[0..size];
     }
 
-    /// `bytes`, from `take`, now the current state's mask, which takes the place of
-    /// `within`'s: let go of when it was made since the last `q`, as no saved state
-    /// holds it.
-    fn keep(masks: *Masks, bytes: []const u8, within: Clip) void {
+    /// `bytes`, from `take`, now a mask of the current state's, which takes the place
+    /// of `replaced` (`let_go`).
+    pub fn keep(masks: *Masks, bytes: []const u8, replaced: ?Mask) void {
         const made = masks.piece_of(bytes.ptr).?;
         assert(made.held == null);
         made.held = masks.depth;
-        const old = within.mask orelse return;
-        const replaced = masks.piece_of(old.bytes.ptr).?;
+        masks.let_go(replaced);
+        assert(masks.piece_of(bytes.ptr).?.held == masks.depth);
+    }
+
+    /// The current state's mask `old` no longer its own: let go of when it was made
+    /// since the last `q`, as no saved state holds it.
+    pub fn let_go(masks: *Masks, old: ?Mask) void {
+        const mask = old orelse return;
+        if (mask.bytes.len == 0) return; // A soft mask of its outside alone holds no piece
+        const replaced = masks.piece_of(mask.bytes.ptr).?;
         assert(replaced.held.? <= masks.depth);
         if (replaced.held.? == masks.depth) replaced.held = null;
     }
@@ -524,7 +765,11 @@ pub const Rooms = struct {
 /// being built and the clip it asks for, the clips' masks, and the glyphs gathered for
 /// text's clip.
 pub const Painter = struct {
+    /// The page painted, whose pixels every place painted is one of.
     page: Page,
+    /// What its grays are put on: the page's own, or the layer of the transparency
+    /// group or soft mask being drawn (transparency.zig), lent while it's drawn.
+    surface: Surface,
     /// The raster lent by whoever draws: every cell nothing between shapes.
     raster: *raster.Raster,
     /// The page's own memory, emptied when the page is drawn: one allocator for all
@@ -570,6 +815,7 @@ pub const Painter = struct {
         rooms.glyph_path.clear();
         return .{
             .page = page,
+            .surface = .of_page(page),
             .raster = raster_lent,
             .work = work,
             .budget = budget,
@@ -599,6 +845,7 @@ pub const Painter = struct {
         const edges = painter.shape.edges.allocatedSlice();
         return .{
             .page = page,
+            .surface = .of_page(page),
             .raster = painter.raster,
             .work = painter.work,
             .budget = painter.budget,
@@ -611,47 +858,35 @@ pub const Painter = struct {
         };
     }
 
-    /// Fills the path by `rule` in `ink`, `alpha` of it, inside `clip`.
-    pub fn fill(
-        painter: *Painter,
-        rule: raster.Rule,
-        ink: *const Ink,
-        alpha: f32,
-        clip: Clip,
-    ) void {
-        assert(!(alpha < 0));
-        var sink: Sink = .of(painter.page, ink.*, alpha, clip);
+    /// Fills the path by `rule` in `paint`'s fill, as `paint` lays it.
+    pub fn fill(painter: *Painter, rule: raster.Rule, paint: *const Paint) void {
+        assert(!(paint.fill_alpha < 0));
+        var sink: Sink = .of(painter.surface, paint.fill, paint.fill_alpha, paint);
         const area = sink.area_work();
         _ = painter.draw_path(painter.path, .fill, rule, area, &sink);
         assert(painter.raster.between_shapes());
     }
 
-    /// Strokes the path in `style`, in `ink`, `alpha` of it, inside `clip`.
-    pub fn stroke(
-        painter: *Painter,
-        style: path_mod.Stroke,
-        ink: *const Ink,
-        alpha: f32,
-        clip: Clip,
-    ) void {
+    /// Strokes the path in `style`, in `paint`'s stroke, as `paint` lays it.
+    pub fn stroke(painter: *Painter, style: path_mod.Stroke, paint: *const Paint) void {
         assert(style.width > 0);
-        var sink: Sink = .of(painter.page, ink.*, alpha, clip);
+        var sink: Sink = .of(painter.surface, paint.stroke, paint.stroke_alpha, paint);
         const outline: Outline = .{ .stroke = style };
         const area = sink.area_work();
         _ = painter.draw_path(painter.path, outline, .nonzero, area, &sink);
         assert(painter.raster.between_shapes());
     }
 
-    /// `sh` (8.7.4.2): the shading painted, `alpha` of it, over each pixel of `clip`
-    /// it reaches, where it paints.
+    /// `sh` (8.7.4.2): the shading painted over each pixel of `paint`'s clip it reaches,
+    /// where it paints, as `paint` lays its fill.
     pub fn paint_shading(
         painter: *Painter,
         shaded: *const shading.Shaded,
-        alpha: f32,
-        clip: Clip,
+        paint: *const Paint,
     ) void {
-        assert(!(alpha < 0));
-        var sink: Sink = .of(painter.page, .{ .shaded = shaded.* }, alpha, clip);
+        assert(!(paint.fill_alpha < 0));
+        const ink: Ink = .{ .shaded = shaded.* };
+        var sink: Sink = .of(painter.surface, ink, paint.fill_alpha, paint);
         const box = sink.box;
         if (box.x0 == box.x1) return; // Nothing of it in the clip
         for (box.y0..box.y1) |y| sink.run(box.x0, box.x1, @intCast(y), 1);
@@ -790,7 +1025,7 @@ pub const Painter = struct {
     /// Paints the glyph traced into `glyph_path` as text in `paint`'s fill.
     pub fn paint_glyph(painter: *Painter, paint: *const Paint) void {
         assert(painter.raster.between_shapes());
-        var sink: TextSink = .of(painter.page, paint);
+        var sink: TextSink = .of(painter.surface, paint);
         const area = sink.sink.area_work();
         _ = painter.draw_path(painter.glyph_path, .fill, .nonzero, area, &sink);
         assert(painter.raster.between_shapes());
@@ -807,7 +1042,7 @@ pub const Painter = struct {
     ) void {
         assert(coverage.bytes.len == coverage.width * coverage.height);
         assert(coverage.bytes.len <= letters.letter_bytes_max);
-        var sink: TextSink = .of(painter.page, paint);
+        var sink: TextSink = .of(painter.surface, paint);
         sink.letter(coverage, x, y);
     }
 
@@ -840,8 +1075,8 @@ pub const Painter = struct {
         assert(painter.text_clip != null);
         assert(coverage.bytes.len == coverage.width * coverage.height);
         var sink: TextClipSink = .{ .painter = painter };
-        const rows = on_page(y, coverage.height, painter.page.height);
-        const columns = on_page(x, coverage.width, painter.page.width);
+        const rows = span_in(y, coverage.height, 0, painter.page.height);
+        const columns = span_in(x, coverage.width, 0, painter.page.width);
         for (rows[0]..rows[1]) |row| {
             const line = coverage.bytes[row * coverage.width ..][0..coverage.width];
             const on_y: u32 = @intCast(y + @as(i32, @intCast(row)));
@@ -882,7 +1117,7 @@ pub const Painter = struct {
                 bytes[at] = @intCast(raster.round_whole(kept * byte_full));
             }
         }
-        painter.masks.keep(bytes, within);
+        painter.masks.keep(bytes, within.mask);
         clip.mask = .{ .bytes = bytes, .x0 = box.x0, .y0 = box.y0, .width = mask_width };
         return clip;
     }
@@ -928,7 +1163,7 @@ pub const Painter = struct {
         } else painter.draw_windows(painter.path, .fill, rule, .blended, &sink);
         assert(painter.raster.between_shapes());
         if (!drawn) return within; // Its memory left free for the next
-        painter.masks.keep(bytes, within);
+        painter.masks.keep(bytes, within.mask);
         clip.mask = .{ .bytes = bytes, .x0 = box.x0, .y0 = box.y0, .width = box.x1 - box.x0 };
         return clip;
     }
@@ -944,11 +1179,12 @@ fn shaped(path: *const path_mod.Path, outline: Outline, shape: *raster.Shape) vo
     assert(shape.edges.items.len <= page_work.shape_edges_max);
 }
 
-/// Where something `size` long placed at `at` lies on a page `page_size` long, as
-/// offsets into it: from the first on the page to one past the last.
-fn on_page(at: i32, size: u32, page_size: u32) [2]u32 {
-    const from: u32 = @intCast(std.math.clamp(-@as(i64, at), 0, size));
-    const to: u32 = @intCast(std.math.clamp(@as(i64, page_size) - at, from, size));
+/// Where something `size` long placed at `at` lies between `low` and `high`, as offsets
+/// into it: from the first between them to one past the last.
+fn span_in(at: i32, size: u32, low: u32, high: u32) [2]u32 {
+    assert(low <= high);
+    const from: u32 = @intCast(std.math.clamp(@as(i64, low) - at, 0, size));
+    const to: u32 = @intCast(std.math.clamp(@as(i64, high) - at, from, size));
     assert(from <= to);
     assert(to <= size);
     return .{ from, to };
@@ -1054,7 +1290,7 @@ test "a mask made since the last save is let go of as the clip narrows or a save
     const whole: Clip = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 100 };
     // A clip at the page's level, then one inside a save
     const first = try masks.take(work, 100);
-    masks.keep(first, whole);
+    masks.keep(first, whole.mask);
     const page_clip: Clip = .{ .x0 = 0, .y0 = 0, .x1 = 10, .y1 = 10, .mask = .{
         .bytes = first,
         .x0 = 0,
@@ -1064,7 +1300,7 @@ test "a mask made since the last save is let go of as the clip narrows or a save
     masks.save();
     const second = try masks.take(work, 100);
     try std.testing.expect(second.ptr != first.ptr); // The page's state holds the first
-    masks.keep(second, page_clip);
+    masks.keep(second, page_clip.mask);
     try std.testing.expect(masks.piece_of(first.ptr).?.held != null);
     // Put back: the second let go of, its memory taken again by the next
     masks.restore();
@@ -1072,7 +1308,7 @@ test "a mask made since the last save is let go of as the clip narrows or a save
     const third = try masks.take(work, 50);
     try std.testing.expectEqual(second.ptr, third.ptr);
     // Narrowing the page's clip again lets the first go, as no saved state holds it
-    masks.keep(third, page_clip);
+    masks.keep(third, page_clip.mask);
     try std.testing.expect(masks.piece_of(first.ptr).?.held == null);
     try std.testing.expectEqual(@as(usize, 2), masks.pieces.items.len);
 }
@@ -1141,9 +1377,56 @@ test "a clip's mask holds what its rectangle holds, however far a damaged path r
             .{ .x = 0, .y = 0 },          .{ .x = width, .y = 0 },
             .{ .x = width, .y = height }, .{ .x = 0, .y = height },
         });
-        painter.fill(.nonzero, &.{ .gray = 0 }, 1, clip);
+        painter.fill(.nonzero, &.{ .clip = clip });
         for (0..height) |y| {
             for (0..clip.x0) |x| try std.testing.expectEqual(byte_full, pixels[y * width + x]);
         }
     }
+}
+
+test "each blend mode mixes two grays as its formula in table 136 does" {
+    const Case = struct { blend: Blend, backdrop: f32, source: f32, mixed: f32 };
+    const cases = [_]Case{
+        .{ .blend = .normal, .backdrop = 0.2, .source = 0.6, .mixed = 0.6 },
+        .{ .blend = .multiply, .backdrop = 0.5, .source = 0.5, .mixed = 0.25 },
+        .{ .blend = .screen, .backdrop = 0.5, .source = 0.5, .mixed = 0.75 },
+        .{ .blend = .overlay, .backdrop = 0.25, .source = 0.8, .mixed = 0.4 },
+        .{ .blend = .darken, .backdrop = 0.3, .source = 0.7, .mixed = 0.3 },
+        .{ .blend = .lighten, .backdrop = 0.3, .source = 0.7, .mixed = 0.7 },
+        .{ .blend = .color_dodge, .backdrop = 0.25, .source = 0.5, .mixed = 0.5 },
+        .{ .blend = .color_dodge, .backdrop = 0, .source = 1, .mixed = 0 },
+        .{ .blend = .color_burn, .backdrop = 0.75, .source = 0.5, .mixed = 0.5 },
+        .{ .blend = .color_burn, .backdrop = 1, .source = 0, .mixed = 1 },
+        .{ .blend = .hard_light, .backdrop = 0.8, .source = 0.25, .mixed = 0.4 },
+        .{ .blend = .soft_light, .backdrop = 0.25, .source = 1, .mixed = 0.5 },
+        .{ .blend = .soft_light, .backdrop = 0.5, .source = 0, .mixed = 0.25 },
+        .{ .blend = .difference, .backdrop = 0.2, .source = 0.7, .mixed = 0.5 },
+        .{ .blend = .exclusion, .backdrop = 0.5, .source = 0.5, .mixed = 0.5 },
+        .{ .blend = .luminosity, .backdrop = 0.2, .source = 0.6, .mixed = 0.6 },
+    };
+    for (cases) |case| {
+        const mixed = case.blend.of(case.backdrop, case.source);
+        try std.testing.expectApproxEqAbs(case.mixed, mixed, 1e-6);
+    }
+    try std.testing.expectEqual(@as(?Blend, .multiply), Blend.named("Multiply"));
+    try std.testing.expectEqual(@as(?Blend, .normal), Blend.named("Compatible"));
+    try std.testing.expectEqual(@as(?Blend, null), Blend.named("multiply"));
+}
+
+test "a layer's pixel laid by a blend mode blends with the layer's own colour, by its alpha" {
+    var grays = [_]u8{ 255, 64 };
+    var alphas = [_]u8{ 0, 255 };
+    var surface: Surface = .{
+        .grays = &grays,
+        .alphas = &alphas,
+        .box = .{ .x0 = 10, .y0 = 20, .x1 = 12, .y1 = 21 },
+        .stride = 2,
+    };
+    // Over nothing a multiplied gray is laid as itself; over the layer's own dark gray,
+    // multiplied with it, and the alpha whole either way
+    surface.composite(10, 20, 1, 128, .multiply);
+    surface.composite(11, 20, 1, 128, .multiply);
+    try std.testing.expectEqual(@as(u8, 128), grays[0]);
+    try std.testing.expectEqual(@as(u8, 32), grays[1]);
+    try std.testing.expectEqual([_]u8{ 255, 255 }, alphas);
 }

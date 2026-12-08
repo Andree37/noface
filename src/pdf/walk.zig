@@ -21,7 +21,15 @@
 //!   `cell_begun(sink, gs) !void`: the cell handed back last begun, the state it
 //!     starts in `gs`, for the sink to set its own part of;
 //!   `cell_ended(sink) !?Cell`: the innermost cell begun has ended: the same cell
-//!     handed back to be run again, or none.
+//!     handed back to be run again, or none;
+//!   `graphics_state(sink, gs, resources, name) !?Ref`: a graphics state parameter
+//!     dictionary set (`gs`, 8.4.5), or with it the form of a soft mask's group handed
+//!     back (11.6.5.2), which the walk runs as it runs a form, from the state it's set in;
+//!   `mask_begun(sink, gs) !void`, `mask_ended(sink, under) !void`: that group begun,
+//!     clipped to its box, and ended, `under` the state the mask was set in;
+//!   `group_begun(sink, gs, group) !void`, `group_ended(sink, under) !void`: a form that
+//!     is a transparency group (11.6.6), its `/Group` dictionary `group`, begun, clipped
+//!     to its box, and ended, `under` the state that painted it.
 const std = @import("std");
 const assert = std.debug.assert;
 const object = @import("object.zig");
@@ -244,8 +252,6 @@ pub const Command = union(enum) {
     line_join: LineJoin,
     miter_limit: f32,
     dash: Dash,
-    /// `gs`: the graphics state parameter dictionary the resources name so.
-    graphics_state: []const u8,
     /// `cs` or `CS`: the space the resources name, or a device space by name.
     color_space: struct { target: Target, name: Object },
     /// `Do` naming a picture: its stream, read once a page.
@@ -314,9 +320,9 @@ pub const GlyphDescription = struct {
     resources: ?Dict,
 };
 
-/// What a frame reads: the page's content, a form's, a Type 3 glyph's description, or
-/// a tiling pattern's cell.
-const Source = enum { page, form, glyph, pattern };
+/// What a frame reads: the page's content, a form's, a Type 3 glyph's description, a
+/// tiling pattern's cell, or a soft mask's group.
+const Source = enum { page, form, glyph, pattern, mask };
 
 /// A content stream being read: its operators, resources and the states `q` saved.
 fn Frame(comptime State: type) type {
@@ -333,9 +339,12 @@ fn Frame(comptime State: type) type {
         /// The stream it reads, a form's or a glyph's, by object number; null for the
         /// page's own content.
         stream: ?u32,
-        /// It reads a glyph's description or a pattern's cell, or is drawn inside one:
-        /// the text it places draws them, none of it the page's characters.
+        /// It reads a glyph's description, a pattern's cell or a soft mask's group, or is
+        /// drawn inside one: the text it places draws them, none of it the page's
+        /// characters.
         in_glyph: bool,
+        /// It reads a form that is a transparency group (11.6.6), begun as one.
+        group: bool = false,
         /// It reads an uncoloured glyph's description (`d1`), or is drawn inside one:
         /// a shape painted in the colour the glyph is shown in, its own colour
         /// operators ignored (9.6.5).
@@ -448,15 +457,26 @@ fn frame_left(
 ) document.Error!?Next {
     assert(frames.len > 0);
     const frame = &frames[frames.len - 1];
-    if (frame.source != .page) try frame_ended(WalkFrame, reading.sink, frame);
-    if (frame.source != .pattern) return null;
-    assert(frames.len > 1); // A cell is entered from the frame under it
-    const again = try reading.sink.cell_ended() orelse return null;
-    return cell_next(WalkFrame, reading, frames[0 .. frames.len - 1], again);
+    if (frame.source == .page) return null;
+    try frame_ended(WalkFrame, reading.sink, frame);
+    assert(frames.len > 1); // Entered from the frame under it
+    const under = &frames[frames.len - 2].gs;
+    switch (frame.source) {
+        .form => if (frame.group) try reading.sink.group_ended(under),
+        .mask => try reading.sink.mask_ended(under),
+        .pattern => {
+            const again = try reading.sink.cell_ended() orelse return null;
+            return cell_next(WalkFrame, reading, frames[0 .. frames.len - 1], again);
+        },
+        .glyph => {},
+        .page => unreachable, // Left above
+    }
+    return null;
 }
 
 /// Frame `into`, just entered to read `next`, begun as the sink draws it: a cell begun
-/// in its own state, the state saved as it's begun, a form or a cell clipped to its box.
+/// in its own state, the state saved as it's begun, a form, a cell or a mask's group
+/// clipped to its box, and a mask's group or a transparency group then begun as one.
 fn frame_begun(
     comptime WalkFrame: type,
     doc: *Document,
@@ -469,8 +489,16 @@ fn frame_begun(
     if (next.source == .pattern) try sink.cell_begun(&into.gs);
     try sink.command(&into.gs, into.resources, .save);
     switch (next.source) {
-        .form, .pattern => try box_clipped(WalkFrame, doc, sink, into, next.content.dict),
+        .form, .pattern, .mask => {
+            try box_clipped(WalkFrame, doc, sink, into, next.content.dict);
+        },
         .glyph => {}, // A glyph's description is clipped by nothing of its own
+        .page => unreachable, // Entered only from the page
+    }
+    switch (next.source) {
+        .form => if (next.group) |group| try sink.group_begun(&into.gs, group),
+        .mask => try sink.mask_begun(&into.gs),
+        .glyph, .pattern => {},
         .page => unreachable, // Entered only from the page
     }
 }
@@ -485,7 +513,8 @@ fn box_clipped(
     frame: *WalkFrame,
     dict: Dict,
 ) document.Error!void {
-    assert(frame.source == .form or frame.source == .pattern);
+    assert(frame.source != .page);
+    assert(frame.source != .glyph);
     const box = try doc.deref(dict.get("BBox") orelse return);
     if (box != .array or box.array.len != 4) return;
     var corners: [4]f32 = undefined;
@@ -526,6 +555,8 @@ const Next = struct {
     resources: Dict,
     /// An uncoloured cell's: a shape, its own colours ignored.
     uncolored: bool = false,
+    /// A form's `/Group` dictionary, when it's a transparency group (11.6.6).
+    group: ?Dict = null,
 };
 
 /// What a walk reads its operators with, beside the frames it reads them from.
@@ -558,6 +589,8 @@ const Group = union(enum) {
     text_setting: text_state.Setting,
     text_showing: text_state.Showing,
     xobject: enum { Do },
+    /// A graphics state parameter dictionary set (8.4.5), which may hold a soft mask.
+    graphics_state: enum { gs },
     path: Path,
     painting: Paints,
     line: Line,
@@ -580,8 +613,8 @@ const Group = union(enum) {
 const Path = enum { m, l, c, v, y, re, h, W, @"W*" };
 /// The painting operators (8.5.3).
 const Paints = enum { b, B, @"b*", @"B*", f, F, @"f*", S, s, n };
-/// The line's state (8.4.3) and a graphics state dictionary's (8.4.5).
-const Line = enum { w, J, j, M, d, gs };
+/// The line's state (8.4.3).
+const Line = enum { w, J, j, M, d };
 /// The colour operators (8.6.8) but those setting a space.
 const Colors = enum { g, G, rg, RG, k, K, sc, SC, scn, SCN };
 
@@ -614,6 +647,7 @@ fn operate(
             frame.show = frame.machine.show_begin(&frame.gs.text, showing, operands);
         },
         .xobject => return xobject(WalkFrame, reading, frames, operands),
+        .graphics_state => return graphics_state(WalkFrame, reading, frames, operands),
         .path => |path| if (path_command(path, operands)) |command| {
             try hand(WalkFrame, sink, frame, command);
         },
@@ -755,7 +789,7 @@ fn hand(
 fn unpainted(command: Command) ?Command {
     return switch (command) {
         .move_to, .line_to, .curve_to, .rectangle, .close, .clip => command,
-        .line_width, .line_cap, .line_join, .miter_limit, .dash, .graphics_state => command,
+        .line_width, .line_cap, .line_join, .miter_limit, .dash => command,
         .color_space, .text_end, .save, .restore => command,
         .painting => .{ .painting = .{ .close = false, .fill = null, .stroke = false } },
         .image, .inline_image, .shading => null,
@@ -987,7 +1021,8 @@ pub fn content_of(
 }
 
 /// Form `num`, its content `form`, read next from a frame of `resources`: through its
-/// matrix, with its own resources, else those.
+/// matrix, with its own resources, else those, a transparency group when its `/Group`
+/// says so (8.10.3, 11.6.6).
 fn form_next(
     doc: *Document,
     resources: Dict,
@@ -1007,15 +1042,66 @@ fn form_next(
         .content = form,
         .transform = transform,
         .resources = try doc.dict_of(form.dict.get("Resources")) orelse resources,
+        .group = try transparency_group(doc, form.dict),
     };
     assert(next.content.bytes.len == form.bytes.len);
     return next;
 }
 
+/// A form's `/Group` dictionary when it's a transparency group, its `/S` naming
+/// `Transparency` (8.10.3, table 96): null for none, or a group of another kind.
+fn transparency_group(doc: *Document, dict: Dict) error{OutOfMemory}!?Dict {
+    const group = try doc.dict_of(dict.get("Group")) orelse return null;
+    const kind = try doc.deref(group.get("S") orelse return null);
+    const name = kind.as_name() orelse return null;
+    return if (std.mem.eql(u8, name, "Transparency")) group else null;
+}
+
+/// `gs` with its `operands` (8.4.5): the graphics state parameter dictionary it names
+/// set by the sink, and the frame of the soft mask's group it hands back, to be read
+/// next; null for none.
+fn graphics_state(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+    operands: []const Object,
+) document.Error!?Next {
+    assert(frames.len > 0);
+    assert(operands.len <= content.operands_max);
+    if (operands.len != 1) return null;
+    const name = operands[0].as_name() orelse return null;
+    const frame = &frames[frames.len - 1];
+    const sink = reading.sink;
+    const mask = try sink.graphics_state(&frame.gs, frame.resources, name) orelse return null;
+    return mask_next(WalkFrame, reading, frames, mask);
+}
+
+/// The frame of the soft mask group form `ref` (11.6.5.2), handed back by the sink for
+/// `gs` in the top frame of `frames`: read as a form `Do` names is, its content charged
+/// to the forms' bytes; null for a stream that isn't a form, or one `enterable` refuses.
+fn mask_next(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+    ref: object.Ref,
+) document.Error!?Next {
+    assert(frames.len > 0);
+    assert(reading.forms_left <= forms_walked_max);
+    const frame = &frames[frames.len - 1];
+    const read = try stream_read(reading, ref, .xobject, reading.forms_left) orelse return null;
+    if (read != .content) return null; // A picture, or no stream
+    if (!enterable(WalkFrame, frames, ref.num, read.content, &reading.forms_left)) return null;
+    var next = try form_next(reading.doc, frame.resources, ref.num, read.content);
+    // A mask's group is begun as the mask, never as a group painted
+    next.source = .mask;
+    next.group = null;
+    return next;
+}
+
 /// Content `next` as a frame, made in `into`, drawn from the state of `frame`, which
-/// draws it: a form or a glyph through its transform; a cell in a state of its own,
-/// begun in its space, whose paint the sink sets (`cell_begun`). Inside a glyph or a
-/// cell when `frame` is or it is one.
+/// draws it: a form, a glyph or a soft mask's group through its transform; a cell in a
+/// state of its own, begun in its space, whose paint the sink sets (`cell_begun`). Inside
+/// a glyph, a cell or a mask's group when `frame` is or it is one.
 fn frame_entered(
     comptime WalkFrame: type,
     frame: *const WalkFrame,
@@ -1026,7 +1112,7 @@ fn frame_entered(
     assert(frame != into);
     var gs = frame.gs;
     switch (next.source) {
-        .form, .glyph => {
+        .form, .glyph, .mask => {
             gs.ctm = next.transform.then(gs.ctm);
             gs.page_ctm = next.transform.then(gs.page_ctm);
             gs.stream_space = gs.page_ctm; // Its own space, where its patterns are placed
@@ -1042,6 +1128,7 @@ fn frame_entered(
         .stream = next.num,
         .in_glyph = frame.in_glyph or next.source != .form,
         .uncolored = frame.uncolored or next.uncolored,
+        .group = next.group != null,
         .gs = gs,
     };
 }
@@ -1100,8 +1187,8 @@ fn painting_of(operator: Paints) Painting {
     return painting;
 }
 
-/// The line's state (8.4.3) and a graphics state dictionary's (8.4.5), their operands
-/// `operands` read: null for one with the wrong count.
+/// The line's state (8.4.3), its operators' `operands` read: null for one with the
+/// wrong count.
 // Assertions: a reading of the content's operands, any of which may be anything.
 fn line_command(operator: Line, operands: []const Object) ?Command {
     assert(operands.len <= content.operands_max);
@@ -1119,9 +1206,6 @@ fn line_command(operator: Line, operands: []const Object) ?Command {
             .miter_limit = number_or(operands[0], miter_limit_default),
         } else null,
         .d => if (operands.len == 2) .{ .dash = .of(operands[0], operands[1]) } else null,
-        .gs => if (operands.len == 1) .{
-            .graphics_state = operands[0].as_name() orelse return null,
-        } else null,
     };
 }
 
@@ -1248,6 +1332,8 @@ const Recorder = struct {
     /// The cell handed back for every colour set, as a tiling pattern's.
     cell: ?Cell = null,
     cells_ended: u32 = 0,
+    /// The soft mask group handed back for every graphics state set.
+    mask: ?object.Ref = null,
 
     const Seen = struct { code_point: u21, width: f32, x: f32 };
     const Font = struct { text: text_font.Font };
@@ -1294,6 +1380,33 @@ const Recorder = struct {
         try recorder.note("cell_ended");
         recorder.cells_ended += 1;
         return if (recorder.cells_ended % 2 == 1) recorder.cell else null;
+    }
+
+    /// The mask handed back for every graphics state set.
+    pub fn graphics_state(
+        recorder: *Recorder,
+        _: *State,
+        _: Dict,
+        _: []const u8,
+    ) document.Error!?object.Ref {
+        try recorder.note("graphics_state");
+        return recorder.mask;
+    }
+
+    pub fn mask_begun(recorder: *Recorder, _: *State) document.Error!void {
+        try recorder.note("mask_begun");
+    }
+
+    pub fn mask_ended(recorder: *Recorder, _: *State) document.Error!void {
+        try recorder.note("mask_ended");
+    }
+
+    pub fn group_begun(recorder: *Recorder, _: *State, _: Dict) document.Error!void {
+        try recorder.note("group_begun");
+    }
+
+    pub fn group_ended(recorder: *Recorder, _: *State) document.Error!void {
+        try recorder.note("group_ended");
     }
 
     fn note(recorder: *Recorder, name: []const u8) !void {

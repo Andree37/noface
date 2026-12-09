@@ -131,18 +131,19 @@ pub const Work = struct {
     }
 };
 
-/// The pieces a renormalisation takes (E.3.3), past its decision's: measured where every
-/// other decision renormalises (pdf.js's bitmap-trailing-7fff-stripped-harder), 15.7 ns
-/// at the 3.2 ns a decision takes there, 4.9 decisions' time, rounded up.
+/// The pieces a renormalisation takes (E.3.3), past its decision's: fitted where every
+/// other decision renormalises (pdf.js's bitmap-trailing-7fff-stripped-harder) and where
+/// few do (a page-sized scan), 10.2 ns at the 2.4 ns a decision takes, 4.3 decisions'
+/// time, rounded up.
 const renormalisation_pieces = 5;
 /// The pieces a refined pixel's template takes past its decision (6.3.5.3): its pixels
-/// read from two bitmaps, measured at 1.6 decisions' time, rounded up.
+/// read from two bitmaps, measured at 1.3 to 1.7 decisions' time, rounded up.
 pub const refined_pixel_pieces = 2;
-/// The pieces an MMR code takes (6.2.6, pdf/ccitt.zig `codes`): 6 to 15 ns a code, as
-/// render/picture.zig measures CCITT data's, at the 3.2 ns a decision takes: 4.7, rounded
-/// up.
+/// The pieces an MMR code takes (6.2.6, pdf/ccitt.zig `codes`): 9 ns a code in pdf.js's
+/// MMR coded pictures, at the 2.4 ns a decision takes, 3.8, rounded up and a piece more,
+/// so a code as slow as CCITT data's slowest (15 ns, render/picture.zig) is paid for too.
 pub const mmr_code_pieces = 5;
-/// The contexts reset in a piece's time: each two bytes written.
+/// The contexts reset in a piece's time: each a byte written.
 const contexts_per_piece = 16;
 /// The bytes a bitmap's filled or copied in a piece's time, a block at a time: far
 /// more, measured, than this.

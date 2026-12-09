@@ -741,10 +741,10 @@ fn jbig2_gray(
 /// (pdf/jbig2.zig `Work`, an arithmetic decision's time): measured against a piece's
 /// 1.74 ns (gfx/jpx.zig `pass_sample_work`) as the pdf.js corpus's JBIG2 pictures (its
 /// bitmap-* suite, issue12963, perf_codecs_jbig2) and page-sized scans jbig2enc coded
-/// generic, typical and by symbols decode, 2.4 to 4.0 ns a piece of theirs: 2.3 pieces at
-/// the most, taken as 2.5, so the budget sees more than is done, never less.
-const jbig2_work = 5;
-const jbig2_work_per = 2;
+/// generic, typical and by symbols decode, 1.8 to 2.5 ns a piece of theirs: 1.46 pieces
+/// at the most, taken as 1.6, so the budget sees more than is done, never less.
+const jbig2_work = 8;
+const jbig2_work_per = 5;
 
 /// A JBIG2 picture's global segments (7.4.7, table 12): its `/JBIG2Globals` stream's
 /// data, that stream's own filters undone; none when its `/DecodeParms` names none.

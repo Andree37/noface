@@ -24,6 +24,7 @@ test {
     _ = @import("pdf/cmap.zig");
     _ = @import("pdf/jbig2.zig");
     _ = @import("pdf/jbig2_bitmap.zig");
+    _ = @import("pdf/jbig2_generic.zig");
     _ = @import("pdf/jbig2_huffman.zig");
     _ = @import("pdf/jbig2_integer.zig");
     _ = @import("pdf/content.zig");

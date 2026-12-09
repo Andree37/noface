@@ -20,8 +20,6 @@ const head_bytes = 300;
 /// The most pieces a codestream is cut into to be put together again: more than any
 /// starting file has.
 const pieces_max = 64;
-/// The most pieces dropped, repeated or swapped in one picture.
-const moves_max = 3;
 /// A codestream's start (SOC), and the marker of a tile-part's start (SOT).
 const start_of_codestream = [_]u8{ 0xff, 0x4f };
 const start_of_tile = 0xff90;
@@ -126,22 +124,7 @@ fn restructured(alloc: Allocator, random: *std.Random, source: []const u8) ![]co
     if (count < 2) return mutate.damaged(alloc, random, source, head_bytes);
     var order: [pieces_max]u8 = undefined;
     for (order[0..count], 0..) |*place, index| place.* = @intCast(index);
-    var length = count;
-    for (0..1 + random.uintLessThan(u32, moves_max)) |_| {
-        const first = random.uintLessThan(u32, length);
-        const second = random.uintLessThan(u32, length);
-        switch (random.uintLessThan(u8, 3)) {
-            0 => if (length > 1) {
-                std.mem.copyForwards(u8, order[first .. length - 1], order[first + 1 .. length]);
-                length -= 1;
-            },
-            1 => if (length < pieces_max) {
-                order[length] = order[first];
-                length += 1;
-            },
-            else => std.mem.swap(u8, &order[first], &order[second]),
-        }
-    }
+    const length = mutate.moved(random, &order, count);
     assert(length >= 1);
     assert(length <= pieces_max);
     var bytes: std.ArrayList(u8) = .empty;

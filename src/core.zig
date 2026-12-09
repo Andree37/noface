@@ -110,6 +110,7 @@ pub const png_write = @import("gfx/png_write.zig");
 pub const jpeg = @import("gfx/jpeg.zig");
 pub const jpx = @import("gfx/jpx.zig");
 pub const png = @import("gfx/png.zig");
+pub const webp = @import("gfx/webp.zig");
 pub const rows = @import("gfx/rows.zig");
 pub const workspace = @import("gfx/workspace.zig");
 pub const zip = @import("epub/zip.zig");

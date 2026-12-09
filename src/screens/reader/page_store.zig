@@ -69,7 +69,8 @@ const saved_file = @import("../../base/saved_file.zig");
 /// isn't drawn (epub/epub.zig `spine_content`, `listed_picture`); and a data URL's
 /// JPEG or PNG is drawn (`data_picture`). An SVG is a picture laid out at its root's
 /// size, a file in the spine or named by `img`, or written into a chapter, which is one
-/// picture where each `image` inside it was one (epub/epub.zig `add_inline_svg`).
+/// picture where each `image` inside it was one (epub/epub.zig `add_inline_svg`). A
+/// WebP is a picture laid out at its canvas's size (gfx/webp.zig), not left out.
 const layout_version: u32 = 17;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).

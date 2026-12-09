@@ -3,8 +3,8 @@
 //! rasterizer, its strokes, clips, shadings, transparency groups and pictures): `svg`,
 //! `g`, `a`, `switch` (its first child noface draws, 5.8.2), `use` of an element or a
 //! `symbol` (5.6, 5.5), `defs`, the shapes and paths (8, 9), `text` (svg_text.zig),
-//! `image` of a JPEG or PNG (5.7), each with its transform (7), its style (svg_style.zig),
-//! its fill and stroke in a colour or a gradient (11, 13.2, svg_paint.zig), its
+//! `image` of a picture noface decodes (5.7), each with its transform (7), its style
+//! (svg_style.zig), its fill and stroke in a colour or a gradient (11, 13.2, svg_paint.zig), its
 //! `clip-path` of shapes (14.3.5) and its `opacity` (14.5, a group of its own when it's
 //! less than whole). The root's viewport is the picture's size, its view box placed in
 //! it as `preserveAspectRatio` says (7.7, 7.8), as a nested `svg`'s and a `symbol`'s are
@@ -471,7 +471,7 @@ const Walk = struct {
         assert(walk.painter.raster.between_shapes());
     }
 
-    /// `image` (5.7): the part its `href` names, a JPEG's or PNG's grays, placed in its
+    /// `image` (5.7): the part its `href` names, a decoded picture's grays, placed in its
     /// viewport as its `preserveAspectRatio` says, clipped to it when it covers it.
     fn placed_image(
         walk: *Walk,

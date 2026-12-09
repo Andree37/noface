@@ -1,4 +1,4 @@
-//! Pictures: decoding JPEG, PNG and JPEG 2000 covers and illustrations to gray, scaling,
+//! Pictures: decoding JPEG, PNG, JPEG 2000 and WebP covers and illustrations to gray, scaling,
 //! dithering and zooming them for the panel.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -15,6 +15,7 @@ const jpeg_decoder = @import("jpeg.zig");
 const jpx_decoder = @import("jpx.zig");
 const picture_header = @import("picture_header.zig");
 const png_decoder = @import("png.zig");
+const webp_decoder = @import("webp.zig");
 const scaler = @import("rows.zig");
 const Budget = @import("raster.zig").Budget;
 const workspace = @import("workspace.zig");
@@ -154,7 +155,7 @@ pub fn prepare(alloc: std.mem.Allocator, picture: Gray, size: Size) error{OutOfM
     return out;
 }
 
-/// A picture's bytes as its book keeps them: the JPEG or PNG itself, or that deflated
+/// A picture's bytes as its book keeps them: the picture itself, or that deflated
 /// (as an EPUB may keep it), to be inflated to `inflate_to` bytes when it's drawn; and
 /// how a JPEG's components are read, as a book's pictures are unless a PDF says how
 /// (jpeg.zig `ColourReading`). A PNG's are read as they are.
@@ -210,14 +211,14 @@ pub fn decode_gray_from(alloc: std.mem.Allocator, source: Encoded, pixels_max: u
     return gray;
 }
 
-/// Decodes a JPEG or PNG at full size, or smaller if it won't fit (see
+/// Decodes a picture at full size, or smaller if it won't fit (see
 /// `decode_gray_from`). The caller owns the pixels.
 pub fn decode_gray(alloc: std.mem.Allocator, encoded: []const u8) ?Gray {
     // Either way none to show: its callers show none for both
     return decode_gray_from(alloc, .{ .bytes = encoded }, decoded.pixels_max) catch null;
 }
 
-/// A JPEG's or PNG's size from its header alone (picture_header.zig `size`).
+/// A picture's size from its header alone (picture_header.zig `size`).
 pub const header_size = picture_header.size;
 
 /// The size a picture is decoded to.
@@ -337,7 +338,30 @@ const Jpx = struct {
     }
 };
 
-const formats = .{ Jpeg, Png, Jpx };
+const Webp = struct {
+    const sniff = webp_decoder.is_webp;
+    const header_size = webp_decoder.frame_size;
+    /// Always whole: each sample is predicted from those decoded before it, so a
+    /// smaller picture takes the same work; the sink scales the rows as they come.
+    const least: Scale = .whole;
+
+    fn decode(
+        work: std.mem.Allocator,
+        data: []const u8,
+        sink: *scaler.Sink,
+        scale: Scale,
+        reading: jpeg_decoder.ColourReading,
+    ) webp_decoder.Error!void {
+        assert(scale == least);
+        assert(sink.mode == .waiting);
+        _ = reading; // A WebP's samples are what they are: an EPUB's, never a PDF's
+        return webp_decoder.decode_rows(work, data, sink);
+    }
+    const Reading = jpeg_decoder.ColourReading;
+    const reading_of = colour_alone;
+};
+
+const formats = .{ Jpeg, Png, Jpx, Webp };
 
 /// Decodes a picture as `target` asks, the result in `out`, its working memory in a
 /// workspace over `parent` that's emptied after. The caller owns the pixels.

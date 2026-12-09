@@ -40,8 +40,8 @@ const book_picture = @import("book_picture.zig");
 ///    from its own program (gfx/type1.zig), not left out; soft masks, blend modes and
 ///    transparency groups drawn as transparency asks (render/transparency.zig); JPEG
 ///    2000 pictures and CCITT fax pictures decoded and drawn (gfx/jpx.zig,
-///    pdf/ccitt.zig), not passed over; an EPUB's SVG cover drawn (render/svg.zig), not
-///    left without one.
+///    pdf/ccitt.zig), not passed over; an EPUB's SVG cover drawn (render/svg.zig), and
+///    its WebP cover decoded (gfx/webp.zig), not left without one.
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.
@@ -86,8 +86,8 @@ comptime {
     assert(100_000 * (@sizeOf(u32) + @sizeOf(xref.Entry)) < document_bytes / 2);
 }
 
-/// The JPEG, PNG or SVG in `picture` as a PNG file as large as fits `width` by `height`
-/// in its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
+/// The JPEG, PNG, WebP or SVG in `picture` as a PNG file as large as fits `width` by
+/// `height` in its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
 /// decodes or draws, damaged, or past what the decoders ever hold: never one to try
 /// again. `OutOfMemory` for one that couldn't be made now, for want of memory the
 /// decoders may have later: tried again then.

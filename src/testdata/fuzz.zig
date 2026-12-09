@@ -11,7 +11,10 @@
 //! and JPEG 2000 codestreams (.j2k) and JP2 files (.jp2) of gray, RGB and RGB with
 //! alpha, reversible or lossy (with a region of interest), in tiles and precincts,
 //! every code-block style at once (modes), packets with SOP and EPH, components
-//! subsampled, and progression changes over tile-parts (poc).
+//! subsampled, and progression changes over tile-parts (poc); and WebP files: lossy
+//! with the normal and the simple filter (simple), segments, alpha raw and coded, 4
+//! token partitions (libvpx's), lossless with and without alpha, a colour table
+//! (palette), and an animation whose first frame lies inside its canvas.
 
 pub const jpegs = [_][]const u8{
     @embedFile("pictures/adobe_first.jpg"),
@@ -111,6 +114,20 @@ fn ccitt_pictures(comptime name: []const u8, comptime columns: u16) [5]Ccitt {
         .{ .data = @embedFile(folder ++ name ++ ".g32dfill"), .columns = columns, .k = 1 },
     };
 }
+
+pub const webps = [_][]const u8{
+    @embedFile("pictures/fuzz/s120x90_segments.webp"),
+    @embedFile("pictures/fuzz/s17x9_palette.webp"),
+    @embedFile("pictures/fuzz/s23x13_palette.webp"),
+    @embedFile("pictures/fuzz/s33x29_alpha_raw.webp"),
+    @embedFile("pictures/fuzz/s33x29_alpha.webp"),
+    @embedFile("pictures/fuzz/s33x29_lossless_alpha.webp"),
+    @embedFile("pictures/fuzz/s33x65_lossless.webp"),
+    @embedFile("pictures/fuzz/s33x65_lossy.webp"),
+    @embedFile("pictures/fuzz/s33x65_simple.webp"),
+    @embedFile("pictures/fuzz/s37x65_animation.webp"),
+    @embedFile("pictures/fuzz/s48x40_partitions.webp"),
+};
 
 /// Zip archives: EPUBs, a plain zip, and one as Go's archive/zip writes it (its sizes
 /// after each file's data, and each deflated file ending in an empty block).

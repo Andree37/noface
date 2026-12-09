@@ -189,6 +189,8 @@ test {
     _ = @import("gfx/jpx_file.zig");
     _ = @import("gfx/jpx_packets.zig");
     _ = @import("gfx/jpx_wavelet.zig");
+    _ = @import("gfx/webp.zig");
+    _ = @import("gfx/webp_prefix.zig");
     _ = @import("model/highlights.zig");
     _ = @import("ui/icons.zig");
     _ = @import("ui/library.zig");

@@ -16,6 +16,37 @@ const overwrite_bytes_max = 8;
 /// A plain change.
 const Damage = enum { byte, overwrite, cut, repeat, end_cut };
 
+/// The most pieces of a file dropped, repeated or swapped at once (`moved`).
+const moves_max = 3;
+
+/// A file's pieces, numbered in `order` (its first `length` used), with between one and
+/// `moves_max` of them dropped, repeated or swapped: the pieces' count after. A format
+/// cuts its files into the pieces it's made of (jpx.zig's marker segments, webp.zig's
+/// chunks) and joins them again in the order given.
+pub fn moved(random: *std.Random, order: []u8, length_first: u32) u32 {
+    assert(length_first >= 1);
+    assert(length_first <= order.len);
+    var length = length_first;
+    for (0..1 + random.uintLessThan(u32, moves_max)) |_| {
+        const first = random.uintLessThan(u32, length);
+        const second = random.uintLessThan(u32, length);
+        switch (random.uintLessThan(u8, 3)) {
+            0 => if (length > 1) {
+                std.mem.copyForwards(u8, order[first .. length - 1], order[first + 1 .. length]);
+                length -= 1;
+            },
+            1 => if (length < order.len) {
+                order[length] = order[first];
+                length += 1;
+            },
+            else => std.mem.swap(u8, &order[first], &order[second]),
+        }
+    }
+    assert(length >= 1);
+    assert(length <= order.len);
+    return length;
+}
+
 /// `source` in `alloc`, with between one and `changes_max` plain changes, half of them
 /// in its first `head` bytes, where a format keeps its headers and tables.
 pub fn damaged(

@@ -112,6 +112,19 @@ pub fn cmyk_gray(lights: [4]u8) u8 {
     return shown;
 }
 
+/// What shows where a picture is transparent: the page's white.
+pub const paper_gray = std.math.maxInt(u8);
+
+/// The gray a picture's pixel of gray `own` shows at `alpha` (0 none of it, 255 all)
+/// over the white page: its ink, all that isn't white, as much of it as its alpha lets
+/// through (`under_black`).
+pub fn over_white(own: u8, alpha: u8) u8 {
+    const shown = paper_gray - under_black(paper_gray - own, alpha);
+    assert(shown >= own);
+    if (alpha == std.math.maxInt(u8)) assert(shown == own);
+    return shown;
+}
+
 /// A colour's light under black ink's, how ink over ink darkens: their product, over
 /// 255 and rounded to the nearest.
 pub fn under_black(light: u8, black_light: u8) u8 {

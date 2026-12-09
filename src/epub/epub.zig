@@ -1278,7 +1278,7 @@ comptime {
 /// The picture a data URL holds (RFC 2397), its bytes decoded into `alloc`, which the
 /// book keeps them in, `scratch` for what's worked out on the way. A data URL is no
 /// publication resource of its own (EPUB 3.3, 3.7 Data URLs), so no manifest lists it.
-/// Null, its bytes given back, for one that isn't a JPEG or PNG; whatever its size,
+/// Null, its bytes given back, for one that isn't a picture noface draws; whatever its size,
 /// its bytes are fewer than the markup's that held them.
 fn data_picture(
     alloc: std.mem.Allocator,

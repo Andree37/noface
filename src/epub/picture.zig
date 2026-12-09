@@ -1,4 +1,4 @@
-//! A picture's size from its header, without decoding it: JPEG, PNG and SVG, the
+//! A picture's size from its header, without decoding it: JPEG, PNG, WebP and SVG, the
 //! formats noface can draw, each read by its own reader (gfx/picture_header.zig), so a
 //! picture is laid out exactly when it can be drawn. Layout needs sizes for every
 //! picture, decoding and drawing wait for its page. A picture the book keeps deflated is

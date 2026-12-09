@@ -1,4 +1,4 @@
-//! A JPEG's, PNG's or SVG's size from its header alone, read by its own reader, as
+//! A JPEG's, PNG's, WebP's or SVG's size from its header alone, read by its own reader, as
 //! decoding or drawing reads it. It reaches nothing of the system (no file, no memory
 //! budget): the EPUB reader and the library read pictures' sizes through this file
 //! alone (tools/check/boundaries.zig `lent`), and decoding through image.zig, which
@@ -10,12 +10,14 @@ const jpeg = @import("jpeg.zig");
 const png = @import("png.zig");
 const rows = @import("rows.zig");
 const svg_header = @import("svg_header.zig");
+const webp = @import("webp.zig");
 
 /// A size in pixels.
 pub const Size = rows.Size;
 
 /// The least of a picture's start its size can be read from: a PNG's signature and
-/// IHDR chunk, its first. A JPEG's frame header comes after a few segments at least.
+/// IHDR chunk, its first. A JPEG's frame header comes after a few segments at least,
+/// and a WebP's first chunk a byte further on (webp.zig `frame_size`).
 pub const size_bytes_least = png.header_chunk_end;
 /// What every PNG starts with, for the EPUB reader's tests, which reach the PNG reader
 /// through this file alone.
@@ -25,7 +27,7 @@ comptime {
     assert(size_bytes_least == 8 + 8 + 13); // The signature, IHDR's length and type, its data
 }
 
-/// The picture's size: null for data that isn't a JPEG, PNG or SVG, or whose header its
+/// The picture's size: null for data that isn't a JPEG, PNG, WebP or SVG, or whose header its
 /// reader turns down. The data may be the picture's start alone: a size read from it
 /// is the whole picture's, and null may mean the header goes on past it.
 pub fn size(data: []const u8) ?Size {
@@ -46,5 +48,6 @@ pub fn is_svg(data: []const u8) bool {
 fn size_by_format(data: []const u8) ?Size {
     if (jpeg.is_jpeg(data)) return jpeg.frame_size(data);
     if (png.is_png(data)) return png.header_size(data);
+    if (webp.is_webp(data)) return webp.frame_size(data);
     return svg_header.size(data);
 }

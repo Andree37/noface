@@ -39,10 +39,11 @@ const book_picture = @import("book_picture.zig");
 ///    tiling patterns drawn by their cells (render/tile.zig); a Type 1 font's glyphs drawn
 ///    from its own program (gfx/type1.zig), not left out; soft masks, blend modes and
 ///    transparency groups drawn as transparency asks (render/transparency.zig); JPEG
-///    2000 pictures and CCITT fax pictures decoded and drawn (gfx/jpx.zig,
-///    pdf/ccitt.zig), not passed over; an EPUB's SVG cover drawn (render/svg.zig), and
-///    its WebP cover decoded (gfx/webp.zig), not left without one; a PNG cover's
-///    transparent parts over white, not the colour they hold (gfx/png.zig).
+///    2000 pictures, CCITT fax pictures and JBIG2 pictures decoded and drawn
+///    (gfx/jpx.zig, pdf/ccitt.zig, pdf/jbig2.zig), not passed over; an EPUB's SVG cover
+///    drawn (render/svg.zig), and its WebP cover decoded (gfx/webp.zig), not left without
+///    one; a PNG cover's transparent parts over white, not the colour they hold
+///    (gfx/png.zig).
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

@@ -24,6 +24,7 @@ const common = @import("fuzz/common.zig");
 const ccitt = @import("fuzz/ccitt.zig");
 const epub = @import("fuzz/epub.zig");
 const jpeg = @import("fuzz/jpeg.zig");
+const jbig2 = @import("fuzz/jbig2.zig");
 const jpx = @import("fuzz/jpx.zig");
 const pdf = @import("fuzz/pdf.zig");
 const png = @import("fuzz/png.zig");
@@ -44,6 +45,7 @@ const formats = [_]Format{
     .{ .name = "ccitt", .fuzz = ccitt.fuzz, .replay = ccitt.replay },
     .{ .name = "epub", .fuzz = epub.fuzz, .replay = epub.replay },
     .{ .name = "jpeg", .fuzz = jpeg.fuzz, .replay = jpeg.replay },
+    .{ .name = "jbig2", .fuzz = jbig2.fuzz, .replay = jbig2.replay },
     .{ .name = "jpx", .fuzz = jpx.fuzz, .replay = jpx.replay },
     .{ .name = "pdf", .fuzz = pdf.fuzz, .replay = pdf.replay },
     .{ .name = "png", .fuzz = png.fuzz, .replay = png.replay },
@@ -164,6 +166,7 @@ test {
     _ = @import("fuzz/deflate.zig");
     _ = epub;
     _ = jpeg;
+    _ = jbig2;
     _ = jpx;
     _ = pdf;
     _ = png;

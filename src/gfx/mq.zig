@@ -65,6 +65,8 @@ const interval_half = 0x8000;
 /// the byte pointer, over one stretch of coded bytes, 0xff past their end, decoding in
 /// the contexts lent. A decoding that moves between sets of contexts (JBIG2's
 /// procedures, each with its own) sets `contexts` to the set its next decisions are in.
+/// It counts the work it does, for a caller that pays for it as it goes (a PDF page's
+/// JBIG2 picture): each decision, and each renormalisation, which costs a few.
 pub const Decoder = struct {
     bytes: []const u8,
     at: u32,
@@ -72,6 +74,8 @@ pub const Decoder = struct {
     a: u32,
     ct: u32,
     contexts: []Context,
+    decisions: u64 = 0,
+    renormalisations: u64 = 0,
 
     /// INITDEC (C.3.5, E.3.5): ready to decode `bytes` in `contexts`.
     pub fn init(bytes: []const u8, contexts: []Context) Decoder {
@@ -121,6 +125,7 @@ pub const Decoder = struct {
 
     /// DECODE (C.3.2, E.3.2): a symbol in context `index`.
     pub inline fn decode(mq: *Decoder, index: u32) u1 {
+        mq.decisions += 1;
         assert(index < mq.contexts.len);
         assert(mq.a >= interval_half);
         const context = &mq.contexts[index];
@@ -159,6 +164,7 @@ pub const Decoder = struct {
     /// The doublings are made as many at once as the bits left in C allow, a byte read
     /// in between.
     fn renormalise(mq: *Decoder) void {
+        mq.renormalisations += 1;
         assert(mq.a > 0);
         assert(mq.a < interval_half);
         // A is never 0 (Qe never is, nor A - Qe when kept): at most 15 doublings, each

@@ -35,7 +35,7 @@ Needs [Zig](https://ziglang.org) 0.17.
   suites run against noface's code on a Mac, opt-in and not a gate (see
   [Conformance suites](#conformance-suites)); the tool's build and its own unit tests
   are gates.
-- `zig build fuzz -- <ccitt|epub|jpeg|jpx|pdf|png|svg|webp|zip> [iterations] [seed] [corpus folder]`:
+- `zig build fuzz -- <ccitt|epub|jbig2|jpeg|jpx|pdf|png|svg|webp|zip> [iterations] [seed] [corpus folder]`:
   inputs made to break a format's readers, run until one crashes, hangs, leaks or reads
   a file wrong (see [Fuzzing](#fuzzing)); a short run of each is part of `zig build test`.
 - `zig build clean`: empties the build cache (`.zig-cache`). Zig keeps every version
@@ -675,7 +675,8 @@ the code the suites read can't break the tool unseen.
 of outside files on inputs made to break them (`tools/fuzz.zig`), built with the app's
 own safety checks, and stops at the first that crashes, takes longer than it may,
 leaks, or reads a file wrong. The formats are `ccitt` (a PDF's CCITT fax pictures),
-`epub`, `jpeg`, `jpx` (JPEG 2000), `pdf`, `png`, `svg`, `webp` and `zip`:
+`epub`, `jbig2` (a PDF's JBIG2 pictures), `jpeg`, `jpx` (JPEG 2000), `pdf`, `png`, `svg`,
+`webp` and `zip`:
 
 ```sh
 zig build fuzz -- png 300000 7                                   # a format's own files, changed
@@ -695,7 +696,9 @@ reordered and their checksums mended so the damage is read; a zip's records with
 field changed; a PDF's numbers, names, nesting and keywords; an SVG's numbers made
 extreme and its markup repeated from one tag to another elsewhere, so elements nest
 deeper and `use`s name what's around them; CCITT fax data's parameters (its coding,
-its width, its EOLs and the damaged rows it stands in for). Some are written again
+its width, its EOLs and the damaged rows it stands in for); JBIG2 data's segments
+dropped, repeated, swapped and moved between a picture's globals and its own, their
+data's lengths and their regions' sizes made anything. Some are written again
 whole in a way the format allows that its own files don't: deflated data in a random
 mix of stored, fixed and compressed blocks, with flushes and an empty last block as Go
 and zlib write them, spread over any number of a PNG's chunks; a zip's sizes after each
@@ -704,8 +707,10 @@ its data written plainly, a zip's deflated file reads as the standard library in
 it, a picture deflated as a book keeps it draws as the picture kept as it is, an SVG
 the EPUB reader lays out (its root read) is one the drawing draws, CCITT fax data
 decoded without its damaged rows stood in for, or to fewer rows, gives the first of
-the rows it gives with them, and is drawn as a PDF's picture or stencil, and every input
-gives back all the memory it took, the decoders' too.
+the rows it gives with them, and is drawn as a PDF's picture or stencil, JBIG2 data
+decodes to the same page each time, never past the work it's given, and is drawn as a
+PDF's picture or stencil, its globals a stream of their own, and every input gives back
+all the memory it took, the decoders' too.
 
 Inputs are made from the seed and their number alone, so a seed makes the same run
 again. A watchdog ends the run on an input that takes longer than its limit in

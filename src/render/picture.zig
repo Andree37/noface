@@ -22,8 +22,11 @@
 //! mask is. A CCITT picture's (CCITTFaxDecode, 7.4.6) rows are decoded one at a time by
 //! noface's own decoder (pdf/ccitt.zig) into no more grays than it's drawn at, each
 //! the mean of the samples it stands for, so a scan's thin strokes keep their share
-//! however small it's drawn, its work taken from the page's budget as it's done. JBIG2
-//! comes later; until then it's passed over.
+//! however small it's drawn, its work taken from the page's budget as it's done. A
+//! JBIG2 picture's page (JBIG2Decode, 7.4.7) is decoded whole by noface's own decoder
+//! (pdf/jbig2.zig), its `/JBIG2Globals` segments first, in memory of its own counted
+//! against what a picture may unpack to, its work taken from the page's budget, then
+//! made grays a row at a time as a CCITT picture's are.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -31,6 +34,7 @@ const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const pdf_filters = @import("../pdf/filters.zig");
 const ccitt = @import("../pdf/ccitt.zig");
+const jbig2 = @import("../pdf/jbig2.zig");
 const sample = pdf_filters.sample;
 const image = @import("../gfx/image.zig");
 const jpeg = @import("../gfx/jpeg.zig");
@@ -264,14 +268,13 @@ fn made_gray(
 }
 
 /// What a picture's grays depend on of the `wanted` it's drawn for, as `gray_of` makes
-/// them: a JPEG's, a JPEG 2000's and a CCITT picture's are decoded to it, every other
-/// picture's samples unpacked whole.
+/// them: a JPEG's, a JPEG 2000's, a CCITT and a JBIG2 picture's are decoded to it, every
+/// other picture's samples unpacked whole.
 fn made_for(codec: ?pdf_filters.Codec, wanted: u64) u64 {
     assert(wanted > 0);
     const scaled = codec orelse return 0;
     return switch (scaled) {
-        .dct, .jpx, .ccitt => wanted,
-        .jbig2 => 0, // Not drawn yet: passed over at every size
+        .dct, .jpx, .ccitt, .jbig2 => wanted,
     };
 }
 
@@ -437,7 +440,7 @@ fn making_of(
         try pdf_document.pass_over(err); // Damaged, or too large to unpack
         return .passed_over;
     };
-    const gray = try gray_of(painter, info, unpacked, asked) orelse return .passed_over;
+    const gray = try gray_of(painter, doc, info, unpacked, asked) orelse return .passed_over;
     return .{ .made = gray };
 }
 
@@ -460,7 +463,7 @@ fn draw_inline(
         return;
     };
     const asked: Asked = .{ .wanted = wanted_of(ctm), .part = .picture };
-    const gray = try gray_of(painter, info, unpacked, asked) orelse return;
+    const gray = try gray_of(painter, doc, info, unpacked, asked) orelse return;
     try blit(painter, ctm, paint, info, gray, null); // An inline picture has no mask (8.9.7)
 }
 
@@ -591,12 +594,13 @@ fn inline_space(named: Object) Object {
     return named;
 }
 
-/// The picture's grays, a JPEG's or a JPEG 2000's `wanted` at most: its making, each
-/// byte unpacked and each gray made pieces of the page's work, asked for before. Null
-/// for one passed over: a codec not drawn yet, a picture that can't be decoded, short
-/// data, or past the page's budget.
+/// The picture's grays, a codec's `wanted` at most: its making, each byte unpacked and
+/// each gray made pieces of the page's work, asked for before. Null for one passed
+/// over: a picture that can't be decoded, short data, or past the page's budget. `doc`
+/// holds what a codec's parameters name: a JBIG2 picture's globals.
 fn gray_of(
     painter: *Painter,
+    doc: *Document,
     info: Info,
     unpacked: pdf_document.Decoded,
     asked: Asked,
@@ -610,7 +614,7 @@ fn gray_of(
         .dct, .jpx => |coded| try decoded(painter, info, coded, unpacked.bytes, asked) orelse
             return null,
         .ccitt => try ccitt_gray(painter, info, unpacked, asked) orelse return null,
-        .jbig2 => return null, // Not drawn yet
+        .jbig2 => try jbig2_gray(painter, doc, info, unpacked, asked) orelse return null,
     } else try samples(painter, info, unpacked.bytes) orelse return null;
     if (asked.part == .opacity) assert(unpacked.undecoded == .jpx);
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
@@ -644,8 +648,14 @@ fn ccitt_gray(
     const count = @as(u64, unpacking.width) * unpacking.height;
     if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
     const out = try painter.work.alloc(u8, @intCast(count));
-    const coded: Coded = .{ .bytes = unpacked.bytes, .params = params, .ink = ink };
-    if (!try ccitt_rows(painter, info, &coded, unpacking, out)) {
+    const work = painter.work;
+    var decoder: ccitt.Decoder = try .init(work, unpacked.bytes, params);
+    defer decoder.deinit(work);
+    var rows: CcittRows = .{ .decoder = &decoder };
+    // Its rows reach no further than its `/Columns`: white past them
+    const reach = @min(info.width, params.columns);
+    const bilevel: Bilevel = .{ .info = info, .reach = reach, .ink = ink, .unpacking = unpacking };
+    if (!try bilevel_grays(painter, &bilevel, &rows, out)) {
         painter.work.free(out);
         return null;
     }
@@ -653,8 +663,19 @@ fn ccitt_gray(
     return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
 }
 
-/// A CCITT picture's data, its parameters, and the grays its pixels are drawn in.
-const Coded = struct { bytes: []const u8, params: ccitt.Params, ink: Ink };
+/// A CCITT picture's rows, decoded one at a time, each with the pieces of work its codes
+/// took.
+const CcittRows = struct {
+    decoder: *ccitt.Decoder,
+
+    fn next(rows: *CcittRows) Row {
+        const codes_before = rows.decoder.codes;
+        const changes = rows.decoder.next();
+        const codes = rows.decoder.codes - codes_before;
+        assert(codes <= rows.decoder.codes);
+        return .{ .changes = changes, .work = codes * ccitt_code_work };
+    }
+};
 
 /// The pieces of the page's work each code a CCITT picture's rows are read by takes, as
 /// does each row begun: measured against a piece's 1.74 ns (gfx/jpx.zig
@@ -663,44 +684,168 @@ const Coded = struct { bytes: []const u8, params: ccitt.Params, ink: Ink };
 /// 15 ns a code with the rows' making ready: 8.6 pieces at the most, rounded up, so the
 /// budget sees more than is done, never less.
 const ccitt_code_work = 9;
-/// The pieces each square of its grays a row's black run reaches takes: under 0.3 ns,
-/// measured with the codes, so a piece is more than it takes.
-const ccitt_square_work = 1;
+/// The pieces each square of its grays a bilevel picture's row's black run reaches takes:
+/// under 0.3 ns, measured with a CCITT picture's codes, so a piece is more than it takes.
+const bilevel_square_work = 1;
 
-/// `out`, the grays `unpacking` makes of a CCITT picture: each square's black samples
-/// counted as its rows are decoded, then made its gray. False when the page's time runs
-/// out first.
-fn ccitt_rows(
+/// A JBIG2 picture's grays (7.4.7): its page decoded whole (pdf/jbig2.zig), the
+/// segments of its `/JBIG2Globals` stream first, in memory of its own counted against
+/// what a picture may unpack to and all given back once its grays are made; then its
+/// rows made grays as a CCITT picture's are, each gray the mean of the square of samples
+/// it stands for. A black pixel (a JBIG2 1, 5.6) is a 0 sample, as the filter gives its
+/// data, so DeviceGray draws it black, drawn as the picture draws that sample
+/// (`ink_of`). Rows and columns past the page the data gives are white. Its decoding's
+/// work is taken from the page's budget, as the decoder counts it. Null past what's left,
+/// for a colour space of more than one component, for globals that can't be read, and
+/// for a page past its memory or of no page information.
+fn jbig2_gray(
     painter: *Painter,
+    doc: *Document,
     info: Info,
-    coded: *const Coded,
-    unpacking: Unpacking,
+    unpacked: pdf_document.Decoded,
+    asked: Asked,
+) error{OutOfMemory}!?Gray {
+    assert(unpacked.undecoded == .jbig2);
+    assert(info.width > 0);
+    const ink = ink_of(info, false) orelse return null;
+    const globals = jbig2_globals(painter, doc, unpacked.codec_params) catch |err| {
+        try pdf_document.pass_over(err); // Damaged, or too large to unpack
+        return null;
+    };
+    var memory: jbig2.Memory = .init(painter.work, unpacked_bytes_max);
+    defer memory.deinit();
+    var work: jbig2.Work = .{ .left = painter.budget.left * jbig2_work_per / jbig2_work };
+    const page = try jbig2.decode(&memory, globals, unpacked.bytes, &work) orelse return null;
+    const pieces = div_ceil(u64, work.done * jbig2_work, jbig2_work_per);
+    if (!painter.budget.spend(pieces)) return null; // As counted
+    const most = @min(asked.wanted, grays_max, painter.budget.left / gray_work);
+    if (most == 0) return null;
+    const unpacking: Unpacking = .of(info, most);
+    const count = @as(u64, unpacking.width) * unpacking.height;
+    if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
+    const out = try painter.work.alloc(u8, @intCast(count));
+    const changes = try painter.work.alloc(u32, page.width + 1);
+    defer painter.work.free(changes);
+    var rows: Jbig2Rows = .{ .page = &page, .changes = changes };
+    const reach = @min(info.width, page.width);
+    const bilevel: Bilevel = .{ .info = info, .reach = reach, .ink = ink, .unpacking = unpacking };
+    if (!try bilevel_grays(painter, &bilevel, &rows, out)) {
+        painter.work.free(out);
+        return null;
+    }
+    assert(count <= most);
+    return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
+}
+
+/// The pieces of the page's work `jbig2_work_per` pieces of a JBIG2 decoding's take
+/// (pdf/jbig2.zig `Work`, an arithmetic decision's time): measured against a piece's
+/// 1.74 ns (gfx/jpx.zig `pass_sample_work`) as the pdf.js corpus's JBIG2 pictures (its
+/// bitmap-* suite, issue12963, perf_codecs_jbig2) and page-sized scans jbig2enc coded
+/// generic, typical and by symbols decode, 2.4 to 4.0 ns a piece of theirs: 2.3 pieces at
+/// the most, taken as 2.5, so the budget sees more than is done, never less.
+const jbig2_work = 5;
+const jbig2_work_per = 2;
+
+/// A JBIG2 picture's global segments (7.4.7, table 12): its `/JBIG2Globals` stream's
+/// data, that stream's own filters undone; none when its `/DecodeParms` names none.
+fn jbig2_globals(painter: *Painter, doc: *Document, codec_params: ?Object) Error![]const u8 {
+    const params = codec_params orelse return &.{};
+    if (params != .dict) return &.{};
+    const given = params.dict.get("JBIG2Globals") orelse return &.{};
+    if (given != .ref) return error.Malformed; // A stream is only given by reference (7.3.8)
+    const stream = try doc.stream(painter.work, given.ref) orelse return error.Malformed;
+    const limit = unpacked_limit(painter) orelse return error.TooLarge;
+    const decoded_globals = try doc.decoded(painter.work, stream, limit);
+    if (decoded_globals.undecoded != null) return error.Unsupported; // Segments, not a picture
+    assert(decoded_globals.bytes.len <= @max(limit, stream.data.len));
+    return decoded_globals.bytes;
+}
+
+/// A decoded JBIG2 page's rows, one at a time, each read into its changing elements:
+/// each byte read and each changing element found a piece of work.
+const Jbig2Rows = struct {
+    page: *const jbig2.Page,
+    /// Room for a row's changing elements: one for each pixel at most.
+    changes: []u32,
+    y: u32 = 0,
+
+    fn next(rows: *Jbig2Rows) Row {
+        const page = rows.page;
+        if (rows.y == page.height) return .{ .changes = null, .work = 0 };
+        const count = changes_of(page.row(rows.y), page.width, rows.changes);
+        rows.y += 1;
+        return .{ .changes = rows.changes[0..count], .work = page.stride + count };
+    }
+};
+
+/// The changing elements of a row of `width` bits, the first pixel the highest bit of
+/// its byte, 1 black, into `out`: their count. Each found as the first bit of its byte
+/// that differs from the colour the row is in.
+fn changes_of(row: []const u8, width: u32, out: []u32) u32 {
+    assert(out.len >= @as(u64, width));
+    var count: u32 = 0;
+    var x: u32 = 0;
+    // A byte or a changing element a turn
+    assert(width < std.math.maxInt(u32) / 2);
+    for (0..2 * width + 1) |_| {
+        if (x >= width) break;
+        const same: u8 = if (count % 2 == 1) 0xff else 0;
+        const differing = (row[x / 8] ^ same) & (@as(u8, 0xff) >> @intCast(x % 8));
+        if (differing == 0) {
+            x = (x / 8 + 1) * 8;
+            continue;
+        }
+        x = x / 8 * 8 + @clz(differing);
+        if (x >= width) break;
+        out[count] = x;
+        count += 1;
+    } else unreachable;
+    assert(count <= width);
+    return count;
+}
+
+/// A bilevel picture's row, as its changing elements (each where its colour turns, the
+/// first to black, as pdf/ccitt.zig gives them; null past its last row), and the pieces
+/// of the page's work making it took.
+const Row = struct { changes: ?[]const u32, work: u64 };
+
+/// What a bilevel picture's grays are made of its rows by: its size, how far its rows
+/// reach (white past it), the grays its pixels are, and the squares each gray is.
+const Bilevel = struct { info: Info, reach: u32, ink: Ink, unpacking: Unpacking };
+
+/// `out`, the grays `bilevel.unpacking` makes of a bilevel picture's rows, given one at a
+/// time by `rows` (`CcittRows`, `Jbig2Rows`): each square's black samples counted as its
+/// rows come, then made its gray, the rows after the last white. False when the page's
+/// time runs out first.
+fn bilevel_grays(
+    painter: *Painter,
+    bilevel: *const Bilevel,
+    rows: anytype,
     out: []u8,
 ) error{OutOfMemory}!bool {
+    const unpacking = bilevel.unpacking;
+    const info = bilevel.info;
     assert(out.len == @as(u64, unpacking.width) * unpacking.height);
     const work = painter.work;
-    var decoder: ccitt.Decoder = try .init(work, coded.bytes, coded.params);
-    defer decoder.deinit(work);
     const blacks = try work.alloc(u64, unpacking.width);
     defer work.free(blacks);
-    // Its rows reach no further than its `/Columns`: white past them
-    const reach = @min(info.width, coded.params.columns);
     const step = unpacking.step;
+    var ended = false;
     for (0..unpacking.height) |square_y| {
         @memset(blacks, 0);
         const top: u32 = @intCast(square_y * step);
-        const rows = @min(step, info.height - top);
-        for (0..rows) |_| {
-            const codes_before = decoder.codes;
-            const changes = decoder.next();
-            const reached = if (changes) |row| add_blacks(blacks, row, reach, step) else 0;
-            const codes = decoder.codes - codes_before;
-            const cost = codes * ccitt_code_work + reached * ccitt_square_work;
+        const rows_count = @min(step, info.height - top);
+        for (0..rows_count) |_| {
+            if (ended) break; // The rows after are white
+            const row = rows.next();
+            const changes = row.changes orelse &.{};
+            const reached = add_blacks(blacks, changes, bilevel.reach, step);
+            const cost = row.work + reached * bilevel_square_work;
             if (!painter.budget.spend(cost)) return false; // The page's time spent
-            if (changes == null) break; // The rows after are white
+            ended = row.changes == null;
         }
         const line = out[square_y * unpacking.width ..][0..unpacking.width];
-        squares_gray(line, blacks, info.width, step, rows, coded.ink);
+        squares_gray(line, blacks, info.width, step, rows_count, bilevel.ink);
     }
     return true;
 }
@@ -839,8 +984,7 @@ fn decoded(
             .components = components_of(info, asked.part),
             .budget = painter.budget,
         }, most),
-        .ccitt => unreachable, // Decoded a row at a time: `gray_of` makes its grays
-        .jbig2 => unreachable, // Not decoded yet: `gray_of` passes it over
+        .ccitt, .jbig2 => unreachable, // Bilevel: `gray_of` makes their grays a row at a time
     };
     const made = made_or catch |err| switch (err) {
         error.Undecodable => return null, // Damaged, past what's decoded or the page's time
@@ -1787,6 +1931,95 @@ test "a CCITT picture's grays are the means of its squares, a sample a gray when
                 try std.testing.expectEqual(ink.mean(black, count), drawn);
             }
         }
+    }
+}
+
+test "a JBIG2 picture's grays are the means of its page's squares, black a JBIG2 1" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // A page of 300 by 160 samples jbig2enc coded as a generic region, and its rows as a
+    // PBM keeps them, black 1
+    const pbm = @embedFile("../pdf/testdata/jbig2/blocks.pbm");
+    const width = 300;
+    const height = 160;
+    const row_bytes = (width + 7) / 8;
+    const rows = pbm[pbm.len - row_bytes * height ..];
+    const unpacked: pdf_document.Decoded = .{
+        .bytes = @embedFile("../pdf/testdata/jbig2/blocks.generic"),
+        .undecoded = .jbig2,
+        .codec_params = null,
+    };
+    const info: Info = .{
+        .width = width,
+        .height = height,
+        .samples = .{ .colour = .{ .space = .gray, .bits = 1, .named = true } },
+        .inverted = false,
+    };
+    var page_pixels: [1]u8 = undefined;
+    const page: Page = .{ .buf = &page_pixels, .width = 1, .height = 1, .stride = 1 };
+    var doc: Document = undefined; // Its globals aren't asked for: it names none
+    // As many grays as samples, then fewer: squares of 1, 2 and 3 samples a side
+    for ([_]u64{ width * height, 12_000, 6_000 }, [_]u32{ 1, 2, 3 }) |wanted, step| {
+        var budget: raster.Budget = .{ .left = page_work.page_work_max };
+        var painter = try test_painter(page, alloc, &budget);
+        const asked: Asked = .{ .wanted = wanted, .part = .picture };
+        const gray = (try jbig2_gray(&painter, &doc, info, unpacked, asked)).?;
+        try std.testing.expectEqual(div_ceil(u32, width, step), gray.width);
+        try std.testing.expectEqual(div_ceil(u32, height, step), gray.height);
+        try std.testing.expect(budget.left < page_work.page_work_max); // Its work taken
+        for (0..gray.height) |square_y| {
+            for (0..gray.width) |square_x| {
+                var black: u64 = 0;
+                var count: u64 = 0;
+                for (square_y * step..@min(height, (square_y + 1) * step)) |y| {
+                    for (square_x * step..@min(width, (square_x + 1) * step)) |x| {
+                        black += rows[y * row_bytes + x / 8] >> @intCast(7 - x % 8) & 1;
+                        count += 1;
+                    }
+                }
+                // Black a 0 sample, a 0 sample of DeviceGray black
+                const ink: Ink = .{ .white = 255, .black = 0 };
+                const drawn = gray.pixels[square_y * gray.width + square_x];
+                try std.testing.expectEqual(ink.mean(black, count), drawn);
+            }
+        }
+    }
+    // Past the page's budget: passed over, never drawn in part
+    var spent: raster.Budget = .{ .left = 1000 };
+    var painter = try test_painter(page, alloc, &spent);
+    const asked: Asked = .{ .wanted = width * height, .part = .picture };
+    try std.testing.expect(try jbig2_gray(&painter, &doc, info, unpacked, asked) == null);
+}
+
+test "a bilevel row's changing elements, found a byte or a change at a time" {
+    var prng = std.Random.DefaultPrng.init(0x6a62);
+    const random = prng.random();
+    var row: [9]u8 = undefined;
+    var found: [72]u32 = undefined;
+    var expected: [72]u32 = undefined;
+    for (0..500) |_| {
+        // Runs of any length, the bits past the width 0 as a decoded page keeps them
+        const width = random.intRangeAtMost(u32, 1, 72);
+        var colour: u8 = 0;
+        for (&row) |*byte| {
+            if (random.boolean()) colour = ~colour;
+            byte.* = if (random.uintLessThan(u8, 4) == 0) random.int(u8) else colour;
+        }
+        for (0..row.len * 8) |x| {
+            if (x >= width) row[x / 8] &= ~(@as(u8, 0x80) >> @intCast(x % 8));
+        }
+        var count: u32 = 0;
+        var black = false;
+        for (0..width) |x| {
+            const pixel = row[x / 8] >> @intCast(7 - x % 8) & 1 == 1;
+            if (pixel == black) continue;
+            expected[count] = @intCast(x);
+            count += 1;
+            black = pixel;
+        }
+        const found_count = changes_of(&row, width, &found);
+        try std.testing.expectEqualSlices(u32, expected[0..count], found[0..found_count]);
     }
 }
 

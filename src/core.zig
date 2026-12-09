@@ -85,6 +85,10 @@ pub const pdf_format = @import("pdf/format.zig");
 pub const pdf_info = @import("pdf/info.zig");
 /// CCITT fax data's rows, decoded straight for the fuzzer (tools/fuzz/ccitt.zig).
 pub const pdf_ccitt = @import("pdf/ccitt.zig");
+/// JBIG2 data's page, decoded straight for the fuzzer (tools/fuzz/jbig2.zig), in what a
+/// page's drawing may take (`page_work`).
+pub const pdf_jbig2 = @import("pdf/jbig2.zig");
+pub const page_work = @import("render/page_work.zig");
 pub const pdf_text = @import("pdf/text.zig");
 pub const pdf_render = @import("render/page.zig");
 pub const pdf_crop = @import("render/crop.zig");

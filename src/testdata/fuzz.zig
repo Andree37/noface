@@ -129,6 +129,27 @@ pub const webps = [_][]const u8{
     @embedFile("pictures/fuzz/s48x40_partitions.webp"),
 };
 
+/// JBIG2 data as a PDF's picture holds it (ISO 32000-1, 7.4.7): its `/JBIG2Globals`
+/// stream's segments, and its own.
+pub const Jbig2 = struct { globals: []const u8, data: []const u8 };
+
+/// The codings jbig2enc made of a page of made-up block glyphs (pdf/testdata/jbig2/): a
+/// generic region, the same with typical prediction, and a symbol dictionary in the
+/// globals with a text region of its symbols.
+pub const jbig2s = [_]Jbig2{
+    .{ .globals = "", .data = @embedFile("../pdf/testdata/jbig2/blocks.generic") },
+    .{ .globals = "", .data = @embedFile("../pdf/testdata/jbig2/blocks.tpgd") },
+    .{
+        .globals = @embedFile("../pdf/testdata/jbig2/blocks.symbols"),
+        .data = @embedFile("../pdf/testdata/jbig2/blocks.text"),
+    },
+};
+
+/// ITU-T T.88 H.1's datastream, a file of a global symbol dictionary and three pages
+/// using most of what JBIG2 codes (Huffman and MMR, arithmetic, refinement and
+/// aggregation, halftones), which the fuzzer takes apart into its pages' streams.
+pub const jbig2_datastream = @embedFile("../pdf/testdata/jbig2/t88_h1.jb2");
+
 /// Zip archives: EPUBs, a plain zip, and one as Go's archive/zip writes it (its sizes
 /// after each file's data, and each deflated file ending in an empty block).
 pub const archives = [_][]const u8{

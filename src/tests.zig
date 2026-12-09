@@ -19,8 +19,13 @@ test {
     _ = @import("base/xml.zig");
     _ = @import("epub/zip.zig");
     _ = @import("epub/zip_write.zig");
+    _ = @import("pdf/bits.zig");
     _ = @import("pdf/ccitt.zig");
     _ = @import("pdf/cmap.zig");
+    _ = @import("pdf/jbig2.zig");
+    _ = @import("pdf/jbig2_bitmap.zig");
+    _ = @import("pdf/jbig2_huffman.zig");
+    _ = @import("pdf/jbig2_integer.zig");
     _ = @import("pdf/content.zig");
     _ = @import("pdf/crypt.zig");
     _ = @import("pdf/document.zig");

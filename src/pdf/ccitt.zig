@@ -17,7 +17,10 @@ const std = @import("std");
 const assert = std.debug.assert;
 const object = @import("object.zig");
 const lexer = @import("lexer.zig");
+const bits_mod = @import("bits.zig");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Object = object.Object;
+const Bits = bits_mod.Bits;
 
 /// The widest row decoded: past an A0 sheet scanned at 1200 dpi (841 mm, under 40,000
 /// samples), so a row's changing elements, 4 bytes each, take 256 KB at most.
@@ -118,7 +121,7 @@ const makeup_step = 64;
 const code_bits_most = 13;
 /// A changing element past each row's last, three of them, at its width: so `b1` and
 /// `b2` are always found (T.4, two-dimensional coding), the row's end where it has none.
-const sentinels = 3;
+pub const sentinels = 3;
 
 /// A row's changing elements as it's decoded: each where the colour turns, in order,
 /// the first to black; then, once it's done, `sentinels` at its width.
@@ -158,72 +161,6 @@ const Line = struct {
     fn reset(line: *Line) void {
         line.count = 0;
         line.at = 0;
-    }
-};
-
-/// The data's bits, the first of each byte first, read no further than its end: 0s
-/// past it, which no row's codes end in (`past_end`).
-const Bits = struct {
-    data: []const u8,
-    at: u64 = 0,
-
-    fn total(bits: *const Bits) u64 {
-        return @as(u64, bits.data.len) * 8;
-    }
-
-    /// The next `count` bits, the first the highest, without reading them.
-    fn peek(bits: *const Bits, comptime count: u5) u16 {
-        comptime assert(count >= 1);
-        comptime assert(count <= 16);
-        const byte = bits.at / 8;
-        var window: u32 = 0;
-        for (0..3) |index| {
-            const at = byte + index;
-            const value: u32 = if (at < bits.data.len) bits.data[@intCast(at)] else 0;
-            window = window << 8 | value;
-        }
-        const shift: u5 = @intCast(24 - bits.at % 8 - count);
-        const mask = (@as(u32, 1) << count) - 1;
-        return @intCast(window >> shift & mask);
-    }
-
-    fn skip(bits: *Bits, count: u32) void {
-        assert(count <= code_bits_most + eol_zeros);
-        bits.at += count;
-    }
-
-    fn read_bit(bits: *Bits) u1 {
-        const bit: u1 = @intCast(bits.peek(1));
-        bits.skip(1);
-        return bit;
-    }
-
-    /// The 0 bits from here, to `most` at most, and only within the data.
-    fn zeros(bits: *const Bits, most: u64) u64 {
-        var count: u64 = 0;
-        while (count < most and bits.at + count < bits.total()) : (count += 1) {
-            if (bits.one_at(bits.at + count)) break;
-        }
-        assert(count <= most);
-        // Stopped by a 1, unless by `most` or the data's end
-        if (count < most and bits.at + count < bits.total()) assert(bits.one_at(bits.at + count));
-        return count;
-    }
-
-    /// Whether bit `at` of the data is a 1.
-    fn one_at(bits: *const Bits, at: u64) bool {
-        assert(at < bits.total());
-        return bits.data[@intCast(at / 8)] >> @intCast(7 - at % 8) & 1 == 1;
-    }
-
-    fn align_byte(bits: *Bits) void {
-        bits.at = std.mem.alignForward(u64, bits.at, 8);
-        assert(bits.at % 8 == 0);
-    }
-
-    /// Whether what was read ran past the data: into the 0s after it.
-    fn past_end(bits: *const Bits) bool {
-        return bits.at > bits.total();
     }
 };
 
@@ -276,6 +213,14 @@ pub const Decoder = struct {
         const coding = decoder.coding.changes.ptr;
         const start = if (@intFromPtr(reference) < @intFromPtr(coding)) reference else coding;
         alloc.free(start[0 .. 2 * room]);
+    }
+
+    /// The bytes read so far, the last begun among them: where the data a decoding used
+    /// ends, its end of block too once it's been read (JBIG2's MMR bitplanes, T.88 C.5).
+    pub fn bytes_read(decoder: *const Decoder) u64 {
+        const read = div_ceil(u64, decoder.bits.at, 8);
+        assert(decoder.bits.data.len <= std.math.maxInt(u32));
+        return @min(read, decoder.bits.data.len);
     }
 
     /// The next row's changing elements, each where its colour turns, the first to

@@ -387,6 +387,14 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## ITU-T T.88's datastream example (test data)
+
+`src/pdf/testdata/jbig2/t88_h1.jb2` is the 860-byte datastream of Annex H.1 of
+Recommendation ITU-T T.88 (02/2000) | ISO/IEC 14492, "Information technology – Lossy/
+lossless coding of bi-level images", © ITU, copied from the Recommendation to test
+noface's JBIG2 decoder against it. It is used by the unit tests and the fuzzer only, and
+is not part of any build that ships.
+
 ## Dictionaries (separate downloads)
 
 The dictionary files (`dict-en`, `dict-pt`) are not part of noface and not in this

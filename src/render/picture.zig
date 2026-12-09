@@ -19,13 +19,18 @@
 //! no more grays than they're drawn at, a JPEG 2000's components taken as the
 //! dictionary's colour space says (7.4.9) and its work taken from the page's budget as
 //! it's done; its own opacity (`/SMaskInData`) is its soft mask, made as any picture's
-//! mask is. CCITT and JBIG2 come later; until then they're passed over.
+//! mask is. A CCITT picture's (CCITTFaxDecode, 7.4.6) rows are decoded one at a time by
+//! noface's own decoder (pdf/ccitt.zig) into no more grays than it's drawn at, each
+//! the mean of the samples it stands for, so a scan's thin strokes keep their share
+//! however small it's drawn, its work taken from the page's budget as it's done. JBIG2
+//! comes later; until then it's passed over.
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const pdf_filters = @import("../pdf/filters.zig");
+const ccitt = @import("../pdf/ccitt.zig");
 const sample = pdf_filters.sample;
 const image = @import("../gfx/image.zig");
 const jpeg = @import("../gfx/jpeg.zig");
@@ -259,14 +264,14 @@ fn made_gray(
 }
 
 /// What a picture's grays depend on of the `wanted` it's drawn for, as `gray_of` makes
-/// them: a JPEG's and a JPEG 2000's are decoded to it, every other picture's samples
-/// unpacked whole.
+/// them: a JPEG's, a JPEG 2000's and a CCITT picture's are decoded to it, every other
+/// picture's samples unpacked whole.
 fn made_for(codec: ?pdf_filters.Codec, wanted: u64) u64 {
     assert(wanted > 0);
     const scaled = codec orelse return 0;
     return switch (scaled) {
-        .dct, .jpx => wanted,
-        .ccitt, .jbig2 => 0, // Not drawn yet: passed over at every size
+        .dct, .jpx, .ccitt => wanted,
+        .jbig2 => 0, // Not drawn yet: passed over at every size
     };
 }
 
@@ -604,11 +609,182 @@ fn gray_of(
     const gray: Gray = if (unpacked.undecoded) |codec| switch (codec) {
         .dct, .jpx => |coded| try decoded(painter, info, coded, unpacked.bytes, asked) orelse
             return null,
-        .ccitt, .jbig2 => return null, // Not drawn yet
+        .ccitt => try ccitt_gray(painter, info, unpacked, asked) orelse return null,
+        .jbig2 => return null, // Not drawn yet
     } else try samples(painter, info, unpacked.bytes) orelse return null;
     if (asked.part == .opacity) assert(unpacked.undecoded == .jpx);
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     return gray;
+}
+
+/// A CCITT picture's grays (7.4.6): its rows decoded one at a time (pdf/ccitt.zig), each
+/// gray the mean of the square of samples it stands for, as few as `asked` wants, so a
+/// scan's thin strokes keep their share however small it's drawn and none of it is held
+/// whole. Its samples are a bit each, as the filter always gives them whatever
+/// `/BitsPerComponent` says (8.9.5.1), a black pixel the sample `/BlackIs1` says, drawn
+/// as the picture draws that sample (`ink_of`). Rows past the last the data gives (its
+/// end, its end of block, a damaged row past those `/DamagedRowsBeforeError` stands in
+/// for) are white, as is a row past its `/Columns`: what the data gave is drawn. Each
+/// code read and each square a run reaches is a piece of the page's work, taken as it's
+/// done. Null past what's left, for a colour space of more than one component, which a
+/// bit a pixel can't be, or for a `/Columns` no row may have.
+fn ccitt_gray(
+    painter: *Painter,
+    info: Info,
+    unpacked: pdf_document.Decoded,
+    asked: Asked,
+) error{OutOfMemory}!?Gray {
+    assert(unpacked.undecoded == .ccitt);
+    assert(info.width > 0);
+    const params = ccitt.Params.of(unpacked.codec_params) orelse return null;
+    const ink = ink_of(info, params.black_is_1) orelse return null;
+    const most = @min(asked.wanted, grays_max, painter.budget.left / gray_work);
+    if (most == 0) return null;
+    const unpacking: Unpacking = .of(info, most);
+    const count = @as(u64, unpacking.width) * unpacking.height;
+    if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
+    const out = try painter.work.alloc(u8, @intCast(count));
+    const coded: Coded = .{ .bytes = unpacked.bytes, .params = params, .ink = ink };
+    if (!try ccitt_rows(painter, info, &coded, unpacking, out)) {
+        painter.work.free(out);
+        return null;
+    }
+    assert(count <= most);
+    return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
+}
+
+/// A CCITT picture's data, its parameters, and the grays its pixels are drawn in.
+const Coded = struct { bytes: []const u8, params: ccitt.Params, ink: Ink };
+
+/// The pieces of the page's work each code a CCITT picture's rows are read by takes, as
+/// does each row begun: measured against a piece's 1.74 ns (gfx/jpx.zig
+/// `pass_sample_work`) as the pdf.js corpus's scans (perf_codecs_ccitt, issue1015,
+/// issue5747, issue8076, issue10880) and a page of text scanned at 600 dpi decode, 6 to
+/// 15 ns a code with the rows' making ready: 8.6 pieces at the most, rounded up, so the
+/// budget sees more than is done, never less.
+const ccitt_code_work = 9;
+/// The pieces each square of its grays a row's black run reaches takes: under 0.3 ns,
+/// measured with the codes, so a piece is more than it takes.
+const ccitt_square_work = 1;
+
+/// `out`, the grays `unpacking` makes of a CCITT picture: each square's black samples
+/// counted as its rows are decoded, then made its gray. False when the page's time runs
+/// out first.
+fn ccitt_rows(
+    painter: *Painter,
+    info: Info,
+    coded: *const Coded,
+    unpacking: Unpacking,
+    out: []u8,
+) error{OutOfMemory}!bool {
+    assert(out.len == @as(u64, unpacking.width) * unpacking.height);
+    const work = painter.work;
+    var decoder: ccitt.Decoder = try .init(work, coded.bytes, coded.params);
+    defer decoder.deinit(work);
+    const blacks = try work.alloc(u64, unpacking.width);
+    defer work.free(blacks);
+    // Its rows reach no further than its `/Columns`: white past them
+    const reach = @min(info.width, coded.params.columns);
+    const step = unpacking.step;
+    for (0..unpacking.height) |square_y| {
+        @memset(blacks, 0);
+        const top: u32 = @intCast(square_y * step);
+        const rows = @min(step, info.height - top);
+        for (0..rows) |_| {
+            const codes_before = decoder.codes;
+            const changes = decoder.next();
+            const reached = if (changes) |row| add_blacks(blacks, row, reach, step) else 0;
+            const codes = decoder.codes - codes_before;
+            const cost = codes * ccitt_code_work + reached * ccitt_square_work;
+            if (!painter.budget.spend(cost)) return false; // The page's time spent
+            if (changes == null) break; // The rows after are white
+        }
+        const line = out[square_y * unpacking.width ..][0..unpacking.width];
+        squares_gray(line, blacks, info.width, step, rows, coded.ink);
+    }
+    return true;
+}
+
+/// One row's black samples added to the squares they fall in, `step` samples a side:
+/// its black runs, from each changing element at an even place to the next or the row's
+/// end, cut at `reach`. The squares the runs reach, counted: the work it took.
+fn add_blacks(blacks: []u64, changes: []const u32, reach: u32, step: u32) u64 {
+    assert(step > 0);
+    assert(reach <= @as(u64, blacks.len) * step);
+    var reached: u64 = 0;
+    var index: u32 = 0;
+    while (index < changes.len) : (index += 2) {
+        const first = changes[index];
+        const end = if (index + 1 < changes.len) @min(reach, changes[index + 1]) else reach;
+        if (first >= end) break; // Past `reach`, as every run after it
+        const first_square = first / step;
+        const last_square = (end - 1) / step;
+        if (first_square == last_square) {
+            blacks[first_square] += end - first;
+        } else {
+            blacks[first_square] += (first_square + 1) * step - first;
+            for (blacks[first_square + 1 .. last_square]) |*black| black.* += step;
+            blacks[last_square] += end - last_square * step;
+        }
+        reached += last_square - first_square + 1;
+    }
+    assert(reached <= changes.len + blacks.len);
+    return reached;
+}
+
+/// A row of squares' grays: each of `rows` rows and `step` columns (fewer at the
+/// picture's right edge), the mean of its samples, `blacks` of them black.
+fn squares_gray(
+    line: []u8,
+    blacks: []const u64,
+    width: u32,
+    step: u32,
+    rows: u32,
+    ink: Ink,
+) void {
+    assert(line.len == blacks.len);
+    assert(rows > 0);
+    for (line, blacks, 0..) |*gray, black, square| {
+        const across = @min(step, width - @as(u32, @intCast(square)) * step);
+        gray.* = ink.mean(black, @as(u64, across) * rows);
+    }
+}
+
+/// The grays a bilevel picture's white and black pixels are drawn in.
+const Ink = struct {
+    white: u8,
+    black: u8,
+
+    /// The mean of `samples` pixels, `black` of them black, rounded to a gray.
+    fn mean(ink: Ink, black: u64, samples_count: u64) u8 {
+        assert(samples_count > 0);
+        assert(black <= samples_count);
+        const white = samples_count - black;
+        const sum = @as(u64, ink.white) * white + @as(u64, ink.black) * black;
+        const gray = (sum + samples_count / 2) / samples_count;
+        assert(gray <= std.math.maxInt(u8));
+        return @intCast(gray);
+    }
+};
+
+/// The grays a CCITT picture's pixels are drawn in: a black pixel the sample
+/// `black_is_1` says (a 1, else a 0), a white one the other, each read as a sample of a
+/// bit is read for any picture (`any_samples`: through `/Decode`, by its colour space or
+/// as a stencil's). Null for a space of more than one component.
+fn ink_of(info: Info, black_is_1: bool) ?Ink {
+    if (info.components() != 1) return null;
+    const read: Samples = switch (info.samples) {
+        .stencil => .stencil,
+        .colour => |colour| .{
+            .colour = .{ .space = colour.space, .bits = 1, .named = colour.named },
+        },
+    };
+    const both: Info = .{ .width = 2, .height = 1, .samples = read, .inverted = info.inverted };
+    const zero_then_one = [1]u8{0b0100_0000};
+    var grays: [2]u8 = undefined;
+    any_samples(&grays, both, .{ .step = 1, .width = 2, .height = 1 }, 1, &zero_then_one);
+    const black = @intFromBool(black_is_1);
+    return .{ .white = grays[1 - black], .black = grays[black] };
 }
 
 /// A decoder's gray of a stencil mask: painted (0) where its sample is black, else left
@@ -663,7 +839,8 @@ fn decoded(
             .components = components_of(info, asked.part),
             .budget = painter.budget,
         }, most),
-        .ccitt, .jbig2 => unreachable, // Not decoded yet: `gray_of` passes them over
+        .ccitt => unreachable, // Decoded a row at a time: `gray_of` makes its grays
+        .jbig2 => unreachable, // Not decoded yet: `gray_of` passes it over
     };
     const made = made_or catch |err| switch (err) {
         error.Undecodable => return null, // Damaged, past what's decoded or the page's time
@@ -702,23 +879,25 @@ fn components_of(info: Info, part: Part) jpx.Components {
     return components;
 }
 
-/// How a picture's raw samples are unpacked into grays: every `step`th sample of every
-/// `step`th row, `width` by `height` of them.
+/// How a picture's samples are made grays: in squares of `step` samples a side, `width`
+/// by `height` of them, a gray each: the first sample of each, unpacked (`samples`), or
+/// the mean of all of them, a CCITT picture's (`ccitt_gray`).
 const Unpacking = struct {
     step: u32,
     width: u32,
     height: u32,
 
-    /// The fewest steps that make `info`'s samples no more than `grays_max` grays.
-    fn of(info: Info) Unpacking {
+    /// The fewest steps that make `info`'s samples no more than `most` grays.
+    fn of(info: Info, most: u64) Unpacking {
         assert(info.width > 0);
         assert(info.height > 0);
+        assert(most > 0);
         // A step more each turn: past the longer side, a gray alone
         for (1..@max(info.width, info.height) + 1) |step_count| {
             const step: u32 = @intCast(step_count);
             const width: u32 = @intCast(div_ceil(u64, info.width, step));
             const height: u32 = @intCast(div_ceil(u64, info.height, step));
-            if (@as(u64, width) * height <= grays_max) {
+            if (@as(u64, width) * height <= most) {
                 return .{ .step = step, .width = width, .height = height };
             }
         } else unreachable; // One gray for the whole picture is within any limit
@@ -738,7 +917,7 @@ fn samples(painter: *Painter, info: Info, bytes: []const u8) error{OutOfMemory}!
     const row_bits = @as(u64, info.width) * per * info.bits();
     const row_bytes = div_ceil(u64, row_bits, 8);
     if (row_bytes * info.height > bytes.len) return null; // Short data: not drawn
-    const unpacking: Unpacking = .of(info);
+    const unpacking: Unpacking = .of(info, grays_max);
     const count = @as(u64, unpacking.width) * unpacking.height;
     // Every sample a byte, every one read: a byte a component, a pixel's gray found by
     // its bytes as the space makes it, read through a table when a pixel is one byte
@@ -1548,13 +1727,87 @@ test "a picture of more samples than a page's grays is sampled down, never faili
     const gray = (try samples(&painter, info, bytes)).?;
     try std.testing.expect(gray.pixels.len <= grays_max);
     try std.testing.expect(gray.width < side);
-    const unpacking: Unpacking = .of(info);
+    const unpacking: Unpacking = .of(info, grays_max);
     try std.testing.expectEqual(unpacking.width, gray.width);
     // Every `step`th sample: a black one where its column falls in a black four
     for (0..gray.width) |column| {
         const black = (column * unpacking.step) % 8 < 4;
         try std.testing.expectEqual(black, gray.pixels[column] == 0);
     }
+}
+
+test "a CCITT picture's grays are the means of its squares, a sample a gray when it may" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // 155 by 29 samples of text, G4, and its rows as a PBM keeps them, black 1
+    const pbm = @embedFile("../pdf/testdata/ccitt/text.pbm");
+    const width = 155;
+    const height = 29;
+    const row_bytes = (width + 7) / 8;
+    const rows = pbm[pbm.len - row_bytes * height ..];
+    const entries = [_]pdf_object.Entry{
+        .{ .key = "K", .value = .{ .integer = -1 } },
+        .{ .key = "Columns", .value = .{ .integer = width } },
+    };
+    const unpacked: pdf_document.Decoded = .{
+        .bytes = @embedFile("../pdf/testdata/ccitt/text.g4"),
+        .undecoded = .ccitt,
+        .codec_params = .{ .dict = .{ .entries = &entries } },
+    };
+    const info: Info = .{
+        .width = width,
+        .height = height,
+        .samples = .{ .colour = .{ .space = .gray, .bits = 1, .named = true } },
+        .inverted = false,
+    };
+    var page_pixels: [1]u8 = undefined;
+    const page: Page = .{ .buf = &page_pixels, .width = 1, .height = 1, .stride = 1 };
+    // As many grays as samples, then fewer: squares of 1, 2 and 3 samples a side
+    for ([_]u64{ width * height, 1200, 600 }, [_]u32{ 1, 2, 3 }) |wanted, step| {
+        var budget: raster.Budget = .{ .left = page_work.page_work_max };
+        var painter = try test_painter(page, alloc, &budget);
+        const asked: Asked = .{ .wanted = wanted, .part = .picture };
+        const gray = (try ccitt_gray(&painter, info, unpacked, asked)).?;
+        try std.testing.expectEqual(div_ceil(u32, width, step), gray.width);
+        try std.testing.expectEqual(div_ceil(u32, height, step), gray.height);
+        for (0..gray.height) |square_y| {
+            for (0..gray.width) |square_x| {
+                var black: u64 = 0;
+                var count: u64 = 0;
+                for (square_y * step..@min(height, (square_y + 1) * step)) |y| {
+                    for (square_x * step..@min(width, (square_x + 1) * step)) |x| {
+                        black += rows[y * row_bytes + x / 8] >> @intCast(7 - x % 8) & 1;
+                        count += 1;
+                    }
+                }
+                // Black a 0 sample (/BlackIs1 false), a 0 sample of DeviceGray black
+                const ink: Ink = .{ .white = 255, .black = 0 };
+                const drawn = gray.pixels[square_y * gray.width + square_x];
+                try std.testing.expectEqual(ink.mean(black, count), drawn);
+            }
+        }
+    }
+}
+
+test "a CCITT picture's ink is its samples' as the picture reads them, black as /BlackIs1 says" {
+    const gray: Info = .{
+        .width = 1,
+        .height = 1,
+        .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
+        .inverted = false,
+    };
+    try std.testing.expectEqual(Ink{ .white = 255, .black = 0 }, ink_of(gray, false).?);
+    try std.testing.expectEqual(Ink{ .white = 0, .black = 255 }, ink_of(gray, true).?);
+    var turned = gray;
+    turned.inverted = true; // /Decode [1 0]
+    try std.testing.expectEqual(Ink{ .white = 0, .black = 255 }, ink_of(turned, false).?);
+    // A stencil paints where its sample is 0: a black pixel, unless /BlackIs1
+    const stencil: Info = .{ .width = 1, .height = 1, .samples = .stencil, .inverted = false };
+    try std.testing.expectEqual(Ink{ .white = 255, .black = 0 }, ink_of(stencil, false).?);
+    var rgb = gray;
+    rgb.samples.colour.space = .rgb;
+    try std.testing.expect(ink_of(rgb, false) == null);
 }
 
 test "a decoder's stencil is painted where black, the decoder reading it through /Decode" {

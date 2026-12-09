@@ -21,6 +21,7 @@
 const std = @import("std");
 const core = @import("core");
 const common = @import("fuzz/common.zig");
+const ccitt = @import("fuzz/ccitt.zig");
 const epub = @import("fuzz/epub.zig");
 const jpeg = @import("fuzz/jpeg.zig");
 const jpx = @import("fuzz/jpx.zig");
@@ -39,6 +40,7 @@ const Format = struct {
 
 /// Every format fuzzed: one more is a module in fuzz/ and its row here.
 const formats = [_]Format{
+    .{ .name = "ccitt", .fuzz = ccitt.fuzz, .replay = ccitt.replay },
     .{ .name = "epub", .fuzz = epub.fuzz, .replay = epub.replay },
     .{ .name = "jpeg", .fuzz = jpeg.fuzz, .replay = jpeg.replay },
     .{ .name = "jpx", .fuzz = jpx.fuzz, .replay = jpx.replay },
@@ -151,6 +153,7 @@ pub const debug = struct {
 
 test {
     _ = common;
+    _ = ccitt;
     _ = @import("fuzz/mutate.zig");
     _ = @import("fuzz/deflate.zig");
     _ = epub;

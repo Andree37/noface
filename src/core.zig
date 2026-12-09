@@ -83,6 +83,8 @@ pub const type1 = @import("gfx/type1.zig");
 pub const pdf_format = @import("pdf/format.zig");
 /// A PDF's title and author as the library reads them, for the fuzzer (tools/fuzz.zig).
 pub const pdf_info = @import("pdf/info.zig");
+/// CCITT fax data's rows, decoded straight for the fuzzer (tools/fuzz/ccitt.zig).
+pub const pdf_ccitt = @import("pdf/ccitt.zig");
 pub const pdf_text = @import("pdf/text.zig");
 pub const pdf_render = @import("render/page.zig");
 pub const pdf_crop = @import("render/crop.zig");

@@ -90,6 +90,28 @@ pub const pngs = [_][]const u8{
     @embedFile("pictures/fuzz/s33x65_pngRGBA.png"),
 };
 
+/// CCITT fax data and what it's decoded with: its row's width, and its `/K` (ISO
+/// 32000-1, table 11): negative for G4, 0 for G3, positive for G3 2-D.
+pub const Ccitt = struct { data: []const u8, columns: u16, k: i8 };
+
+/// CCITT fax data libtiff wrote (pdf/testdata/ccitt/): pictures of noise, of runs past
+/// 2560 in both colours, and of text, each as G4, G3 and G3 2-D, G3's with an EOL
+/// before each row, filled to end on a byte or not.
+pub const ccitts = ccitt_pictures("noise", 37) ++ ccitt_pictures("wide", 2700) ++
+    ccitt_pictures("text", 155);
+
+// Assertions: it lists files, each of which the compiler finds or fails on.
+fn ccitt_pictures(comptime name: []const u8, comptime columns: u16) [5]Ccitt {
+    const folder = "../pdf/testdata/ccitt/";
+    return .{
+        .{ .data = @embedFile(folder ++ name ++ ".g4"), .columns = columns, .k = -1 },
+        .{ .data = @embedFile(folder ++ name ++ ".g3"), .columns = columns, .k = 0 },
+        .{ .data = @embedFile(folder ++ name ++ ".g3fill"), .columns = columns, .k = 0 },
+        .{ .data = @embedFile(folder ++ name ++ ".g32d"), .columns = columns, .k = 1 },
+        .{ .data = @embedFile(folder ++ name ++ ".g32dfill"), .columns = columns, .k = 1 },
+    };
+}
+
 /// Zip archives: EPUBs, a plain zip, and one as Go's archive/zip writes it (its sizes
 /// after each file's data, and each deflated file ending in an empty block).
 pub const archives = [_][]const u8{

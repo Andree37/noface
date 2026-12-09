@@ -464,6 +464,9 @@ fn image(m: *Maker) !u32 {
         "/Filter /DCTDecode",
         "/Filter /RunLengthDecode",
         "/Filter /CCITTFaxDecode",
+        "/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 /BlackIs1 true >>",
+        "/Filter /CCITTFaxDecode /DecodeParms << /K 1 /EndOfLine true " ++
+            "/DamagedRowsBeforeError 2 /EndOfBlock false /Rows 4 >>",
         "/Filter /JPXDecode",
     };
     const data = try m.alloc.alloc(u8, m.random.uintLessThan(u32, 64));

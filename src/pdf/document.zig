@@ -552,14 +552,14 @@ pub const Document = struct {
         var bytes: []const u8 = data;
         for (chain.filters[0..chain.count], 0..) |filter, i| {
             if (filter.codec()) |codec| {
-                return .{ .bytes = bytes, .undecoded = codec, .params = chain.params[i] };
+                return .{ .bytes = bytes, .undecoded = codec, .codec_params = chain.given[i] };
             }
             const params = chain.params[i];
             const made = &doc.bytes_decoded;
             bytes = try filters.decode(alloc, bytes, filter, params, size_max, doc.window, made);
         }
         assert(bytes.len <= @max(size_max, data.len));
-        return .{ .bytes = bytes, .undecoded = null, .params = .{} };
+        return .{ .bytes = bytes, .undecoded = null, .codec_params = null };
     }
 
     /// The `/Filter` a stream's dictionary `dict` gives, one name or an array, each with its
@@ -599,6 +599,7 @@ pub const Document = struct {
             const filter = filters.Filter.of_name(name) orelse return error.Unsupported;
             chain.filters[chain.count] = filter;
             chain.params[chain.count] = filters.Params.of(one);
+            chain.given[chain.count] = one;
             chain.count += 1;
         }
         assert(chain.count <= names.len);
@@ -848,11 +849,11 @@ const Keys = enum { stream, inline_image };
 const nesting_max = 16;
 
 /// A stream's data, its general filters undone; `undecoded` the picture codec still to
-/// undo, with its parameters.
+/// undo, and the `/DecodeParms` its decoder reads (CCITT's, 7.4.6): null for none.
 pub const Decoded = struct {
     bytes: []const u8,
     undecoded: ?filters.Codec,
-    params: filters.Params,
+    codec_params: ?Object,
 };
 
 /// The most filters one stream is run through.
@@ -861,6 +862,8 @@ const chain_max = 8;
 const Chain = struct {
     filters: [chain_max]filters.Filter = undefined,
     params: [chain_max]filters.Params = undefined,
+    /// Each filter's `/DecodeParms` as given: a picture codec's, for its decoder.
+    given: [chain_max]?Object = undefined,
     count: u32 = 0,
     /// The crypt filter a `/Crypt` filter names: the stream's own encryption.
     crypt_filter: ?[]const u8 = null,

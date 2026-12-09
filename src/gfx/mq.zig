@@ -11,10 +11,10 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
-/// A context's state: its index into `states`, and its more probable symbol. A context
-/// starts at the state its decoding procedure gives it, its more probable symbol 0
-/// (T.88 E.3.7, T.800 table D.7).
-pub const Context = struct { state: u8, more_probable: u1 };
+/// A context's state: its more probable symbol and its index into `states`, in a byte,
+/// which is its index into `steps`. A context starts at the state its decoding procedure
+/// gives it, its more probable symbol 0 (T.88 E.3.7, T.800 table D.7).
+pub const Context = packed struct(u8) { more_probable: u1, state: u7 };
 
 /// A context at its first state, as each of JBIG2's starts (E.3.7, "reset to zero").
 pub const reset: Context = .{ .state = 0, .more_probable = 0 };
@@ -54,6 +54,33 @@ comptime {
         assert(state.next_less < states.len);
     }
 }
+
+/// A context's step on from each of its values (a `Context`'s byte): the less probable
+/// symbol's probability, and the context after the more and the less probable symbol,
+/// its more probable symbol switched where its state says (C.3.2, E.3.2). One read a
+/// decision, where `states` and the switch took three.
+const Step = struct { qe: u16, after_more: Context, after_less: Context };
+
+const steps: [256]Step = made: {
+    var made: [256]Step = @splat(.{ .qe = 0, .after_more = reset, .after_less = reset });
+    for (states, 0..) |state, index| {
+        for ([2]u1{ 0, 1 }) |more_probable| {
+            const context: Context = .{ .more_probable = more_probable, .state = index };
+            const switched = if (state.switches) 1 - more_probable else more_probable;
+            made[@as(u8, @bitCast(context))] = .{
+                .qe = state.qe,
+                .after_more = .{ .more_probable = more_probable, .state = state.next_more },
+                .after_less = .{ .more_probable = switched, .state = state.next_less },
+            };
+        }
+    }
+    // Every step from a state leads to a state: a context never leaves the table
+    for (made) |step| {
+        assert(step.after_more.state < states.len);
+        assert(step.after_less.state < states.len);
+    }
+    break :made made;
+};
 
 /// The byte a marker's second byte is above (T.800 C.3.4, T.88 E.3.4): the end of the
 /// coded data.
@@ -125,35 +152,34 @@ pub const Decoder = struct {
 
     /// DECODE (C.3.2, E.3.2): a symbol in context `index`.
     pub inline fn decode(mq: *Decoder, index: u32) u1 {
-        mq.decisions += 1;
+        mq.decisions +%= 1; // A count no decoding nears 2^64 of
         assert(index < mq.contexts.len);
         assert(mq.a >= interval_half);
         const context = &mq.contexts[index];
-        const state = states[context.state];
-        mq.a -= state.qe;
+        const step = steps[@as(u8, @bitCast(context.*))];
+        const more_probable = context.more_probable;
+        mq.a -= step.qe;
         var symbol: u1 = undefined;
-        if ((mq.c >> 16) < state.qe) {
+        if ((mq.c >> 16) < step.qe) {
             // LPS_EXCHANGE: the lower interval's
-            if (mq.a < state.qe) {
-                symbol = context.more_probable;
-                context.state = state.next_more;
+            if (mq.a < step.qe) {
+                symbol = more_probable;
+                context.* = step.after_more;
             } else {
-                symbol = 1 - context.more_probable;
-                if (state.switches) context.more_probable = 1 - context.more_probable;
-                context.state = state.next_less;
+                symbol = 1 - more_probable;
+                context.* = step.after_less;
             }
-            mq.a = state.qe;
+            mq.a = step.qe;
         } else {
-            mq.c -%= @as(u32, state.qe) << 16;
-            if (mq.a >= interval_half) return context.more_probable;
+            mq.c -%= @as(u32, step.qe) << 16;
+            if (mq.a >= interval_half) return more_probable;
             // MPS_EXCHANGE: the upper interval's
-            if (mq.a < state.qe) {
-                symbol = 1 - context.more_probable;
-                if (state.switches) context.more_probable = 1 - context.more_probable;
-                context.state = state.next_less;
+            if (mq.a < step.qe) {
+                symbol = 1 - more_probable;
+                context.* = step.after_less;
             } else {
-                symbol = context.more_probable;
-                context.state = state.next_more;
+                symbol = more_probable;
+                context.* = step.after_more;
             }
         }
         mq.renormalise();
@@ -163,7 +189,7 @@ pub const Decoder = struct {
     /// RENORMD (C.3.3, E.3.3): the interval doubled until it's at least half again.
     /// The doublings are made as many at once as the bits left in C allow, a byte read
     /// in between.
-    fn renormalise(mq: *Decoder) void {
+    inline fn renormalise(mq: *Decoder) void {
         mq.renormalisations += 1;
         assert(mq.a > 0);
         assert(mq.a < interval_half);

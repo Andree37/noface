@@ -132,10 +132,14 @@ fn read_corpus(io: std.Io, gpa: std.mem.Allocator, folder: []const u8) ![]const 
     return files.items;
 }
 
+/// Whether a crash's input has been saved: a crash in the saving itself goes straight to
+/// Zig's report, never round its handler again.
+var crashed: std.atomic.Value(bool) = .init(false);
+
 /// A crash says which input it was, and saves it, before Zig's own report.
 pub const panic = std.debug.FullPanic(struct {
     fn on_panic(msg: []const u8, first: ?usize) noreturn { // usize: Zig's panic handler signature
-        common.save_current("crash");
+        if (!crashed.swap(true, .acq_rel)) common.save_current("crash");
         std.debug.defaultPanic(msg, first);
     }
 }.on_panic);
@@ -148,7 +152,7 @@ pub const debug = struct {
         name: []const u8,
         registers: ?std.debug.CpuContextPtr,
     ) noreturn {
-        common.save_current("crash");
+        if (!crashed.swap(true, .acq_rel)) common.save_current("crash");
         std.debug.defaultHandleSegfault(addr, name, registers);
     }
 };

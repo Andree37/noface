@@ -41,6 +41,9 @@ const progress_every = 10_000;
 /// The input being run, for the watchdog and the crash handler to save: written before
 /// each input starts, read only once it has gone wrong.
 pub const Current = struct {
+    /// The folder the run is in, its whole path: where an input is saved, named whole as
+    /// `core.file` writes a file (it syncs the folder its path names).
+    folder: []const u8 = "",
     format: []const u8 = "",
     seed: u64 = 0,
     index: u64 = 0,
@@ -50,17 +53,22 @@ pub const Current = struct {
 };
 
 pub var current: Current = .{};
+/// What `current.folder` is kept in.
+var folder_buffer: [core.file.path_bytes_max]u8 = undefined;
 
 /// Writes the input being run to `fuzz-<format>-<why>.bin` in the folder the run is in,
 /// and says where: for a crash's handler or the watchdog, so nothing here may fail.
 pub fn save_current(why: []const u8) void {
     assert(why.len > 0);
-    var name_buffer: [256]u8 = undefined;
-    const name = std.fmt.bufPrintSentinel(&name_buffer, "fuzz-{s}-{s}.bin", .{
-        current.format, why,
-    }, 0) catch return; // Ignored: a name too long for the buffer is saved under none
-    assert(name.len > why.len);
-    const saved = current.input.len > 0 and core.file.write_small(name, current.input);
+    var name_buffer: [core.file.path_bytes_max]u8 = undefined;
+    const format = "{s}/fuzz-{s}-{s}.bin";
+    const arguments = .{ current.folder, current.format, why };
+    // A path too long for a file's is said, unsaved
+    const name = std.fmt.bufPrintSentinel(&name_buffer, format, arguments, 0) catch "";
+    // An input is run only in a run's `drive`, which names its folder
+    if (current.input.len > 0) assert(current.folder[0] == '/');
+    const saved = current.input.len > 0 and name.len > 0 and
+        core.file.write_small(name, current.input);
     std.debug.print("fuzz {s}: {s} at input {d} of seed {d}, {d} bytes{s}{s}\n", .{
         current.format,          why,               current.index,
         current.seed,            current.input.len, if (saved) ", saved to " else "",
@@ -121,7 +129,11 @@ pub fn drive(
         watchdog.stop.store(true, .release);
         thread.join();
     }
-    current = .{ .format = run.format, .seed = run.seed };
+    const folder_len = std.process.currentPath(run.io, &folder_buffer) catch {
+        return error.SystemResources; // A folder whose path can't be had, inputs unsaved
+    };
+    current = .{ .folder = folder_buffer[0..folder_len], .format = run.format, .seed = run.seed };
+    assert(current.folder[0] == '/');
     // Numbered past any input a run makes, so a regression's number says it's one
     for (kept, 0..) |input, index| try check_one(run, Format, format, input, kept_first + index);
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);

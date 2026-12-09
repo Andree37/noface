@@ -1,6 +1,6 @@
 //! A JPEG 2000 code-block's coefficients from its coded data (ITU-T T.800 | ISO/IEC
-//! 15444-1, Annexes C and D): the MQ arithmetic decoder (C.3) and the raw bits of the
-//! arithmetic coding bypass (D.6), and the three coding passes over each bit-plane
+//! 15444-1, Annexes C and D): through the MQ arithmetic decoder (C.3, mq.zig) or the raw
+//! bits of the arithmetic coding bypass (D.6), the three coding passes over each bit-plane
 //! (D.3): significance propagation, magnitude refinement and cleanup, with every
 //! code-block style (D.6, D.7, table A.19): the bypass, contexts reset at each pass,
 //! each pass terminated, vertically causal contexts and segmentation symbols.
@@ -13,6 +13,9 @@
 //! the step below them (E.1.1.2's reconstruction at one half).
 const std = @import("std");
 const assert = std.debug.assert;
+const mq_decoder = @import("mq.zig");
+const Mq = mq_decoder.Decoder;
+const Context = mq_decoder.Context;
 
 /// The widest or tallest a code-block is: 2 to the 10 samples (A.6.1, table A.18: an
 /// exponent of at most 8, plus 2).
@@ -113,47 +116,6 @@ fn plane_below_first(pass: u32) u32 {
     return (pass + 2) / 3;
 }
 
-// The MQ decoder (C.3).
-
-/// A context's state: its index into `states`, and its more probable symbol.
-const Context = struct { state: u8, more_probable: u1 };
-
-/// A row of the probability estimation table (C.2, table C.2): the less probable
-/// symbol's probability, the state after the more and the less probable symbol, and
-/// whether the less probable one switches which symbol is more probable.
-const State = struct { qe: u16, next_more: u8, next_less: u8, switches: bool };
-
-fn row(qe: u16, next_more: u8, next_less: u8, switches: u1) State {
-    return .{ .qe = qe, .next_more = next_more, .next_less = next_less, .switches = switches == 1 };
-}
-
-const states = [_]State{
-    row(0x5601, 1, 1, 1),   row(0x3401, 2, 6, 0),   row(0x1801, 3, 9, 0),
-    row(0x0ac1, 4, 12, 0),  row(0x0521, 5, 29, 0),  row(0x0221, 38, 33, 0),
-    row(0x5601, 7, 6, 1),   row(0x5401, 8, 14, 0),  row(0x4801, 9, 14, 0),
-    row(0x3801, 10, 14, 0), row(0x3001, 11, 17, 0), row(0x2401, 12, 18, 0),
-    row(0x1c01, 13, 20, 0), row(0x1601, 29, 21, 0), row(0x5601, 15, 14, 1),
-    row(0x5401, 16, 14, 0), row(0x5101, 17, 15, 0), row(0x4801, 18, 16, 0),
-    row(0x3801, 19, 17, 0), row(0x3401, 20, 18, 0), row(0x3001, 21, 19, 0),
-    row(0x2801, 22, 19, 0), row(0x2401, 23, 20, 0), row(0x2201, 24, 21, 0),
-    row(0x1c01, 25, 22, 0), row(0x1801, 26, 23, 0), row(0x1601, 27, 24, 0),
-    row(0x1401, 28, 25, 0), row(0x1201, 29, 26, 0), row(0x1101, 30, 27, 0),
-    row(0x0ac1, 31, 28, 0), row(0x09c1, 32, 29, 0), row(0x08a1, 33, 30, 0),
-    row(0x0521, 34, 31, 0), row(0x0441, 35, 32, 0), row(0x02a1, 36, 33, 0),
-    row(0x0221, 37, 34, 0), row(0x0141, 38, 35, 0), row(0x0111, 39, 36, 0),
-    row(0x0085, 40, 37, 0), row(0x0049, 41, 38, 0), row(0x0025, 42, 39, 0),
-    row(0x0015, 43, 40, 0), row(0x0009, 44, 41, 0), row(0x0005, 45, 42, 0),
-    row(0x0001, 45, 43, 0), row(0x5601, 46, 46, 0),
-};
-
-comptime {
-    assert(states.len == 47);
-    for (states) |state| {
-        assert(state.next_more < states.len);
-        assert(state.next_less < states.len);
-    }
-}
-
 /// The contexts (D.3, table D.7): nine for significance, five for signs, three for
 /// refinement, then the run-length context and the uniform one.
 const zero_first = 0;
@@ -166,135 +128,11 @@ const contexts_count = 19;
 /// Every context's first state (table D.7): the uniform context's 46, the run-length
 /// context's 3, the significance context of no significant neighbours 4, any other 0.
 const first_contexts: [contexts_count]Context = first: {
-    var contexts: [contexts_count]Context = @splat(.{ .state = 0, .more_probable = 0 });
+    var contexts: [contexts_count]Context = @splat(mq_decoder.reset);
     contexts[uniform_context].state = 46;
     contexts[run_context].state = 3;
     contexts[zero_first].state = 4;
     break :first contexts;
-};
-
-/// The byte a marker's second byte is above (C.3.4): the end of a segment's data.
-const marker_least = 0x8f;
-/// The interval's least register value, below which it's renormalised (C.3.2).
-const interval_half = 0x8000;
-
-/// The MQ decoder's registers (C.3, figure C.15's conventions): C, A, CT and the byte
-/// pointer, over one codeword segment's bytes, 0xff past their end.
-const Mq = struct {
-    bytes: []const u8,
-    at: u32,
-    c: u32,
-    a: u32,
-    ct: u32,
-    contexts: *[contexts_count]Context,
-
-    /// INITDEC (C.3.5).
-    fn init(bytes: []const u8, contexts: *[contexts_count]Context) Mq {
-        assert(bytes.len <= std.math.maxInt(u32));
-        var mq: Mq = .{ .bytes = bytes, .at = 0, .c = 0, .a = 0, .ct = 0, .contexts = contexts };
-        mq.c = @as(u32, mq.byte(0)) << 16;
-        mq.byte_in();
-        mq.c <<= 7;
-        mq.ct -= 7;
-        mq.a = interval_half;
-        assert(mq.ct <= 8);
-        return mq;
-    }
-
-    /// The segment's byte at `index`: 0xff past its end (C.3.4).
-    fn byte(mq: *const Mq, index: u32) u8 {
-        return if (index < mq.bytes.len) mq.bytes[index] else 0xff;
-    }
-
-    /// BYTEIN (C.3.4): a byte after 0xff gives seven bits, and a marker none.
-    fn byte_in(mq: *Mq) void {
-        assert(mq.at <= mq.bytes.len);
-        if (mq.byte(mq.at) == 0xff) {
-            if (mq.byte(mq.at + 1) > marker_least) {
-                mq.c +%= 0xff00;
-                mq.ct = 8;
-            } else {
-                mq.at += 1;
-                mq.c +%= @as(u32, mq.byte(mq.at)) << 9;
-                mq.ct = 7;
-            }
-        } else {
-            mq.at += 1;
-            mq.c +%= @as(u32, mq.byte(mq.at)) << 8;
-            mq.ct = 8;
-        }
-        assert(mq.at <= mq.bytes.len);
-    }
-
-    /// DECODE (C.3.2): a symbol in context `index`.
-    inline fn decode(mq: *Mq, index: u8) u1 {
-        assert(index < contexts_count);
-        assert(mq.a >= interval_half);
-        const context = &mq.contexts[index];
-        const state = states[context.state];
-        mq.a -= state.qe;
-        var symbol: u1 = undefined;
-        if ((mq.c >> 16) < state.qe) {
-            // LPS_EXCHANGE: the lower interval's
-            if (mq.a < state.qe) {
-                symbol = context.more_probable;
-                context.state = state.next_more;
-            } else {
-                symbol = 1 - context.more_probable;
-                if (state.switches) context.more_probable = 1 - context.more_probable;
-                context.state = state.next_less;
-            }
-            mq.a = state.qe;
-        } else {
-            mq.c -%= @as(u32, state.qe) << 16;
-            if (mq.a >= interval_half) return context.more_probable;
-            // MPS_EXCHANGE: the upper interval's
-            if (mq.a < state.qe) {
-                symbol = 1 - context.more_probable;
-                if (state.switches) context.more_probable = 1 - context.more_probable;
-                context.state = state.next_less;
-            } else {
-                symbol = context.more_probable;
-                context.state = state.next_more;
-            }
-        }
-        mq.renormalise();
-        return symbol;
-    }
-
-    /// RENORMD (C.3.3): the interval doubled until it's at least half again.
-    /// The doublings are made as many at once as the bits left in C allow, a byte read
-    /// in between.
-    fn renormalise(mq: *Mq) void {
-        assert(mq.a > 0);
-        assert(mq.a < interval_half);
-        // A is never 0 (Qe never is, nor A - Qe when kept): at most 15 doublings, each
-        // turn but the last taking all of CT's bits
-        var doublings: u32 = @clz(@as(u16, @intCast(mq.a)));
-        for (0..16) |_| {
-            if (mq.ct == 0) mq.byte_in();
-            const now = @min(doublings, mq.ct);
-            mq.a <<= @intCast(now);
-            mq.c <<= @intCast(now);
-            mq.ct -= now;
-            doublings -= now;
-            if (doublings == 0) break;
-        } else unreachable;
-        assert(mq.a >= interval_half);
-        assert(mq.a < 2 * interval_half);
-    }
-
-    fn zero_coding(mq: *Mq, context: u8) u1 {
-        return mq.decode(context);
-    }
-
-    fn sign(mq: *Mq, context: u8, flip: u1) u1 {
-        return mq.decode(context) ^ flip;
-    }
-
-    fn refinement(mq: *Mq, context: u8) u1 {
-        return mq.decode(context);
-    }
 };
 
 /// The raw bits of the arithmetic coding bypass (D.6): a byte's bits from the most
@@ -319,24 +157,24 @@ const Raw = struct {
         return @intCast((raw.current >> @intCast(raw.left)) & 1);
     }
 
-    fn zero_coding(raw: *Raw, context: u8) u1 {
-        assert(context < sign_first);
-        return raw.bit();
-    }
-
-    /// A raw sign is the sign itself: no context, nothing to flip (D.6).
-    fn sign(raw: *Raw, context: u8, flip: u1) u1 {
-        assert(context >= sign_first);
-        assert(context < refine_first);
-        _ = flip;
-        return raw.bit();
-    }
-
-    fn refinement(raw: *Raw, context: u8) u1 {
-        assert(context >= refine_first);
+    /// A raw bit coded where a context would be (D.6): a significance's or a
+    /// refinement's, never a sign's (`sign_of`).
+    fn decode(raw: *Raw, context: u32) u1 {
+        assert(context < contexts_count);
+        assert(context < sign_first or context >= refine_first);
         return raw.bit();
     }
 };
+
+/// A newly significant coefficient's sign (D.3.2): decoded in its context and flipped as
+/// table D.3 says, or, in the arithmetic coding bypass, its raw bit itself (D.6).
+fn sign_of(coder: anytype, coded: SignContext) u1 {
+    return switch (@TypeOf(coder)) {
+        *Raw => coder.bit(),
+        *Mq => coder.decode(coded.context) ^ coded.flip,
+        else => @compileError("a pass's coder: the MQ decoder or the bypass's raw bits"),
+    };
+}
 
 // The code-block's flags, and the contexts its neighbours give.
 
@@ -638,7 +476,7 @@ const Pass = struct {
         const all = &pass.scratch.flags;
         assert(all[index] & significant == 0);
         const coded = sign_contexts[sign_index(flags)];
-        const minus = coder.sign(coded.context, coded.flip) == 1;
+        const minus = sign_of(coder, coded) == 1;
         const s = pass.stride();
         all[index] |= significant | (if (minus) negative else 0);
         all[index - 1] |= east | (if (minus) east_negative else 0);
@@ -678,7 +516,7 @@ const Pass = struct {
         if (flags & significant != 0) return;
         if (flags & neighbours_any == 0) return;
         pass.scratch.flags[index] |= visited;
-        if (coder.zero_coding(pass.zero_context(flags)) == 1) {
+        if (coder.decode(pass.zero_context(flags)) == 1) {
             pass.become_significant(coder, index, y * pass.block.width + x, flags);
         }
         assert(pass.scratch.flags[index] & visited != 0);
@@ -699,7 +537,7 @@ const Pass = struct {
                     const y: u32 = @intCast(y_index);
                     const index = pass.at(x, y);
                     if (all[index] & (significant | visited) != significant) continue;
-                    const bit = coder.refinement(refine_context(pass.seen(index, y)));
+                    const bit = coder.decode(refine_context(pass.seen(index, y)));
                     all[index] |= refined;
                     const count = y * block.width + x;
                     pass.scratch.magnitudes[count] |= @as(u32, bit) << @intCast(pass.plane);
@@ -829,26 +667,4 @@ test "the significance and sign contexts are tables D.1 and D.3's" {
     try std.testing.expectEqual(@as(u8, 9), sign_contexts[sign_index(0)].context);
     // Positive east and positive north: 13, not flipped
     try std.testing.expectEqual(@as(u8, 13), sign_contexts[sign_index(east | north)].context);
-}
-
-test "the MQ decoder decodes T.800's own test sequence" {
-    // The example of ITU-T T.88 H.2 and T.800 J.10's encoder test: 256 bits coded in
-    // context 0 from its first state, which every MQ decoder reproduces
-    const coded = [_]u8{
-        0x84, 0xc7, 0x3b, 0xfc, 0xe1, 0xa1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0d,
-        0xbb, 0x86, 0xf4, 0x31, 0x7f, 0xff, 0x88, 0xff, 0x37, 0x47, 0x1a, 0xdb, 0x6a, 0xdf,
-        0xff, 0xac,
-    };
-    const expected = [_]u8{
-        0x00, 0x02, 0x00, 0x51, 0x00, 0x00, 0x00, 0xc0, 0x03, 0x52, 0x87, 0x2a, 0xaa, 0xaa,
-        0xaa, 0xaa, 0x82, 0xc0, 0x20, 0x00, 0xfc, 0xd7, 0x9e, 0xf6, 0xbf, 0x7f, 0xed, 0x90,
-        0x4f, 0x46, 0xa3, 0xbf,
-    };
-    var contexts: [contexts_count]Context = @splat(.{ .state = 0, .more_probable = 0 });
-    var mq: Mq = .init(&coded, &contexts);
-    for (expected) |byte| {
-        var decoded: u8 = 0;
-        for (0..8) |_| decoded = decoded << 1 | mq.decode(0);
-        try std.testing.expectEqual(byte, decoded);
-    }
 }

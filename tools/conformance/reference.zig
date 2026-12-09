@@ -2,9 +2,8 @@
 //! which draws a PDF's page and decodes a PNG with code that is neither noface's nor
 //! under the GPL. A small Swift program, kept here as its source, is built into the
 //! cache the first time it's needed (`swiftc`, from Xcode's command line tools) and run
-//! once for each picture. It writes the width and height, then two bytes a pixel: its
-//! gray, made from the colour with the weights noface uses, and whether that gray is
-//! known (a pixel CoreGraphics only gave premultiplied by a small alpha isn't).
+//! once for each picture. It writes the width and height, then a byte a pixel: its
+//! gray, made from the colour with the weights noface uses.
 const std = @import("std");
 const common = @import("common.zig");
 const driver = @import("driver.zig");
@@ -19,7 +18,9 @@ const picture_bytes_max = 64 << 20;
 
 /// The reference program. A PNG's samples are read as the file holds them, before any
 /// colour management, as noface reads them: gray from colour by 77, 150 and 29 out of
-/// 256, 16 bits taken to 8 by their high byte, alpha dropped. A PDF's page is drawn
+/// 256, 16 bits taken to 8 by their high byte, over white by their alpha (PNG 13.16,
+/// as noface shows a picture's transparency, gfx/decoded.zig `over_white`), from
+/// premultiplied samples exactly as CoreGraphics gives them. A PDF's page is drawn
 /// whole in RGB on white and made gray by the same 77, 150 and 29 out of 256, as noface
 /// makes every colour gray (gfx/decoded.zig `luma`), its fraction dropped.
 const swift_source =
@@ -70,7 +71,7 @@ const swift_source =
     \\    } else if model != .rgb && model != .monochrome { fail("model \(model.rawValue)") }
     \\    let top = bpc == 8 ? 255 : 65535
     \\    let size = bpp / 8
-    \\    var pixels = [UInt8](repeating: 0, count: w * h * 2)
+    \\    var pixels = [UInt8](repeating: 0, count: w * h)
     \\    for y in 0..<h {
     \\        for x in 0..<w {
     \\            let at = y * img.bytesPerRow + x * size
@@ -82,25 +83,23 @@ const swift_source =
     \\            var a = top
     \\            if hasAlpha { a = sample(p, (first ? 0 : colours) * bpc / 8, bpc, wide) }
     \\            var c = [Int](repeating: 0, count: colours)
-    \\            for k in 0..<colours {
-    \\                var v = sample(p, (start + k) * bpc / 8, bpc, wide)
-    \\                if premul && a > 0 { v = min(top, v * top / a) }
-    \\                c[k] = v
-    \\            }
-    \\            var gray: Int
+    \\            for k in 0..<colours { c[k] = sample(p, (start + k) * bpc / 8, bpc, wide) }
     \\            if model == .indexed {
     \\                let i = c[0] * 3
-    \\                let r = Int(table[i]), g = Int(table[i + 1]), b = Int(table[i + 2])
-    \\                gray = (r * 77 + g * 150 + b * 29) >> 8
-    \\            } else if colours == 3 {
+    \\                c = [Int(table[i]), Int(table[i + 1]), Int(table[i + 2])]
+    \\            }
+    \\            for k in 0..<c.count {
+    \\                if premul { c[k] = min(top, top - a + c[k]) }
+    \\                else { c[k] = top - ((top - c[k]) * a + top / 2) / top }
+    \\            }
+    \\            var gray: Int
+    \\            if c.count == 3 {
     \\                let l = (c[0] * 77 + c[1] * 150 + c[2] * 29) >> 8
     \\                gray = bpc == 8 ? l : l >> 8
     \\            } else {
     \\                gray = bpc == 8 ? c[0] : c[0] >> 8
     \\            }
-    \\            let known = !premul || a * 2 >= top
-    \\            pixels[(y * w + x) * 2] = UInt8(gray)
-    \\            pixels[(y * w + x) * 2 + 1] = known ? 1 : 0
+    \\            pixels[y * w + x] = UInt8(gray)
     \\        }
     \\    }
     \\    save(output, w, h, pixels)
@@ -123,11 +122,10 @@ const swift_source =
     \\    ctx.drawPDFPage(pg)
     \\    guard let raw = ctx.data else { fail("no pixels") }
     \\    let p = raw.bindMemory(to: UInt8.self, capacity: w * h * 4)
-    \\    var pixels = [UInt8](repeating: 0, count: w * h * 2)
+    \\    var pixels = [UInt8](repeating: 0, count: w * h)
     \\    for i in 0..<(w * h) {
     \\        let r = Double(p[i * 4]), g = Double(p[i * 4 + 1]), b = Double(p[i * 4 + 2])
-    \\        pixels[i * 2] = UInt8(min(255.0, ((r * 77 + g * 150 + b * 29) / 256).rounded(.down)))
-    \\        pixels[i * 2 + 1] = 1
+    \\        pixels[i] = UInt8(min(255.0, ((r * 77 + g * 150 + b * 29) / 256).rounded(.down)))
     \\    }
     \\    save(output, w, h, pixels)
     \\}
@@ -169,21 +167,16 @@ fn exists(ctx: *const common.Context, path: []const u8) bool {
     return true;
 }
 
-/// A picture the reference wrote: its size and, for each pixel, its gray and whether
-/// that's known.
+/// A picture the reference wrote: its size and each pixel's gray.
 pub const Picture = struct {
     width: u32,
     height: u32,
-    pairs: []const u8,
+    grays: []const u8,
 
     pub fn gray(p: *const Picture, index: u32) u8 {
         assert(index < p.width * p.height);
-        return p.pairs[index * 2];
-    }
-
-    pub fn known(p: *const Picture, index: u32) bool {
-        assert(index < p.width * p.height);
-        return p.pairs[index * 2 + 1] != 0;
+        assert(p.grays.len == @as(u64, p.width) * p.height);
+        return p.grays[index];
     }
 };
 
@@ -213,21 +206,20 @@ pub fn picture(
     return parsed(bytes);
 }
 
-/// The picture in `bytes`: "width height\n", then two bytes a pixel.
+/// The picture in `bytes`: "width height\n", then a byte a pixel.
 fn parsed(bytes: []const u8) ?Picture {
     const line_end = std.mem.indexOfScalar(u8, bytes, '\n') orelse return null;
     var fields = std.mem.tokenizeScalar(u8, bytes[0..line_end], ' ');
     const width = std.fmt.parseInt(u32, fields.next() orelse return null, 10) catch return null;
     const height = std.fmt.parseInt(u32, fields.next() orelse return null, 10) catch return null;
-    const pairs = bytes[line_end + 1 ..];
-    if (@as(u64, width) * height * 2 != pairs.len) return null;
-    const p: Picture = .{ .width = width, .height = height, .pairs = pairs };
-    assert(p.pairs.len == @as(u64, p.width) * p.height * 2);
+    const grays = bytes[line_end + 1 ..];
+    if (@as(u64, width) * height != grays.len) return null;
+    const p: Picture = .{ .width = width, .height = height, .grays = grays };
+    assert(p.grays.len == @as(u64, p.width) * p.height);
     return p;
 }
 
-/// How far noface's gray picture is from the reference's, pixel by pixel, over the
-/// pixels the reference knows.
+/// How far noface's gray picture is from the reference's, pixel by pixel.
 pub const Pixels = struct {
     compared: u32 = 0,
     /// Pixels further from the reference's than the tolerance.
@@ -240,7 +232,6 @@ pub fn compare_pixels(ours: []const u8, theirs: *const Picture, tolerance: u8) P
     assert(tolerance < 255);
     var result: Pixels = .{};
     for (ours, 0..) |value, index| {
-        if (!theirs.known(@intCast(index))) continue;
         const other = theirs.gray(@intCast(index));
         const apart: u8 = if (value > other) value - other else other - value;
         result.compared += 1;
@@ -333,13 +324,13 @@ fn block_mean_theirs(p: *const Picture, x: u32, y: u32) f32 {
 }
 
 test "a picture is read back as the reference writes it" {
-    const bytes = "2 1\n" ++ [_]u8{ 10, 1, 200, 0 };
+    const bytes = "2 1\n" ++ [_]u8{ 10, 200 };
     const p = parsed(bytes).?;
     try std.testing.expectEqual(@as(u32, 2), p.width);
     try std.testing.expectEqual(@as(u8, 200), p.gray(1));
-    try std.testing.expect(!p.known(1));
     const near = compare_pixels(&.{ 12, 0 }, &p, 4);
-    try std.testing.expectEqual(@as(u32, 1), near.compared);
-    try std.testing.expectEqual(@as(u32, 0), near.off);
+    try std.testing.expectEqual(@as(u32, 2), near.compared);
+    try std.testing.expectEqual(@as(u32, 1), near.off);
+    try std.testing.expectEqual(@as(u8, 200), near.most);
     try std.testing.expect(parsed("2 1\n\x00") == null);
 }

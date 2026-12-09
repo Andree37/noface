@@ -948,27 +948,27 @@ test "pictures millions of pixels long fit without overflowing" {
 }
 
 /// Small pictures of every kind the decoders read, with the size and grays stb_image
-/// decoded them to (a hash of the pixels).
+/// decoded them to, over white where they're transparent (a hash of the pixels).
 const test_pictures = [_]struct { []const u8, u32, u32, u64 }{
     .{ "baseline420.jpg", 41, 29, 0xaeef13c678bc8f28 },
     .{ "cmyk.jpg", 41, 29, 0x55656065ba7164ae },
-    .{ "gray_alpha16.png", 5, 70, 0x0ecf83ee1ef5f828 },
+    .{ "gray_alpha16.png", 5, 70, 0x4d7d4f2daacf3b82 },
     .{ "gray.jpg", 41, 29, 0xaeef13c678bc8f28 },
     .{ "gray2_interlaced.png", 37, 23, 0xad7efaf1d6b02989 },
     .{ "palette4_interlaced.png", 37, 23, 0x7691cc9c49076f77 },
-    .{ "palette8_transparent.png", 30, 20, 0x17d72d02550457bf },
+    .{ "palette8_transparent.png", 30, 20, 0x25dd0e219eb08c5d },
     .{ "progressive_restarts.jpg", 41, 29, 0xaeef13c678bc8f28 },
     .{ "restarts444.jpg", 41, 29, 0xaeef13c678bc8f28 },
     .{ "rgb_subsampled.jpg", 41, 29, 0xfd7f8cb5dbb11168 },
     .{ "rgb16.png", 37, 23, 0xe8f2973a35fb5967 },
-    .{ "rgba8_interlaced.png", 37, 23, 0xcb6bb63a35908269 },
+    .{ "rgba8_interlaced.png", 37, 23, 0x5615369f5411980e },
 };
 
 fn test_picture(comptime name: []const u8) []const u8 {
     return @embedFile("../testdata/pictures/" ++ name);
 }
 
-test "pictures decode to the grays stb_image gave" {
+test "pictures decode to the grays stb_image gave, over white where transparent" {
     inline for (test_pictures) |case| {
         const picture = test_decode(std.testing.allocator, test_picture(case[0])).?;
         defer std.testing.allocator.free(picture.pixels);

@@ -1,7 +1,8 @@
 //! PNG pictures, decoded to one gray byte per pixel: every colour type and bit depth,
-//! interlaced or not. Transparency is dropped (the page under a picture is white
-//! anyway), and colours become gray with stb_image's weights, 16-bit samples rounded as
-//! it did, so a picture looks exactly as it did when stb_image decoded it. A file
+//! interlaced or not. Colours become gray with stb_image's weights, 16-bit samples
+//! rounded as it did, and where a picture is transparent, by its alpha channel or its
+//! tRNS chunk (11.3.1.3), the page's white shows through as alpha asks (13.16), by the
+//! one compositing every picture's alpha takes (decoded.zig `over_white`). A file
 //! stb_image turned down is turned down here too; a damaged or cut-short one is an
 //! error, never a crash. Rows are inflated, unfiltered and handed on one at a time, so
 //! a picture of any size takes a few rows' memory.
@@ -189,6 +190,12 @@ const Header = struct {
     palette_count: u32 = 0,
     /// Each palette entry's gray, looked up per pixel. Entries past the palette are black.
     palette_gray: [palette_entries_max]u8 = @splat(0),
+    /// Each palette entry's alpha from tRNS (11.3.1.3): entries it leaves out are opaque.
+    palette_alpha: [palette_entries_max]u8 = @splat(std.math.maxInt(u8)),
+    /// The one gray or colour tRNS makes transparent in a picture without an alpha
+    /// channel or palette, as its samples are written at the picture's bit depth (gray's
+    /// in the first, the others 0). Null without a tRNS chunk.
+    key: ?Key = null,
     /// Apple's own PNG variant (a CgBI chunk first): its data has no zlib header.
     apple: bool = false,
     /// Bytes of compressed picture data, over all its IDAT chunks.
@@ -278,7 +285,7 @@ fn read_chunk(header: *Header, kind: u32, body: []const u8) Error!void {
     if (kind == chunk_type("IHDR")) return read_header(header, body);
     const ihdr = header.ihdr orelse return error.BadPng;
     if (kind == chunk_type("PLTE")) return read_palette(header, body);
-    if (kind == chunk_type("tRNS")) return check_transparency(header, &ihdr, body);
+    if (kind == chunk_type("tRNS")) return read_transparency(header, &ihdr, body);
     if (kind == chunk_type("IDAT")) {
         if (ihdr.paletted() and header.palette_count == 0) return error.BadPng;
         if (body.len > idat_size_max) return error.BadPng;
@@ -341,21 +348,65 @@ fn read_palette(header: *Header, body: []const u8) Error!void {
     assert(header.palette_count <= palette_entries_max);
 }
 
-/// Transparency means nothing to a gray picture, but a tRNS chunk stb_image found
-/// wrong made it turn the picture down, so it does here.
-fn check_transparency(header: *const Header, ihdr: *const Ihdr, body: []const u8) Error!void {
+/// A tRNS chunk (11.3.1.3): an alpha for each of the palette's first entries, or the
+/// one gray or colour that is transparent, each sample in two bytes. One stb_image
+/// found wrong made it turn the picture down, so it does here.
+fn read_transparency(header: *Header, ihdr: *const Ihdr, body: []const u8) Error!void {
     assert(ihdr.channels >= 1);
     assert(ihdr.channels <= 4);
     if (header.idat_count > 0) return error.BadPng;
     if (ihdr.paletted()) {
         if (header.palette_count == 0) return error.BadPng;
         if (body.len > header.palette_count) return error.BadPng;
+        header.palette_alpha = @splat(std.math.maxInt(u8));
+        @memcpy(header.palette_alpha[0..body.len], body);
         return;
     }
     // Only gray and colour without an alpha channel may have one
     if (ihdr.channels & 1 == 0) return error.BadPng;
     if (body.len != @as(u32, ihdr.channels) * 2) return error.BadPng;
+    var key: Key = @splat(0);
+    for (key[0..ihdr.channels], 0..) |*sample, index| {
+        sample.* = std.mem.readInt(u16, body[index * 2 ..][0..2], .big);
+    }
+    header.key = key;
 }
+
+/// A pixel's gray or colour samples, as wide as any depth's: gray's in the first, the
+/// others 0.
+const Key = [3]u32;
+
+/// What a row's samples are made gray by, beyond the samples themselves: the palette's
+/// entries each over white by its alpha, and the key tRNS makes transparent in the
+/// units the row's samples are compared in.
+const Look = struct {
+    palette_shown: [palette_entries_max]u8,
+    key: ?Key,
+
+    /// The look of the picture `header` read: a key of gray at under 8 bits is scaled
+    /// as its samples are (`depth_scale`), so one out of the depth's range, which
+    /// 11.3.1.3 doesn't allow, matches no sample.
+    fn of(header: *const Header, ihdr: *const Ihdr) Look {
+        assert(header.palette_count <= palette_entries_max);
+        assert(ihdr.channels >= 1);
+        var look: Look = .{ .palette_shown = undefined, .key = header.key };
+        for (&look.palette_shown, 0..) |*shown, entry| {
+            shown.* = decoded.over_white(header.palette_gray[entry], header.palette_alpha[entry]);
+        }
+        if (look.key) |*key| {
+            if (ihdr.depth < 8) key[0] *= depth_scale[ihdr.depth];
+        }
+        if (look.key != null) assert(!ihdr.paletted());
+        return look;
+    }
+
+    /// A pixel's alpha without an alpha channel (11.3.1.3): none where its samples are
+    /// the key's, all elsewhere.
+    fn key_alpha(look: *const Look, samples: Key) u8 {
+        const key = look.key orelse return std.math.maxInt(u8);
+        return if (std.mem.eql(u32, &key, &samples)) 0 else std.math.maxInt(u8);
+    }
+};
 
 /// Decodes a PNG row by row into `sink`, which `begin`s once the size is known. The
 /// picture data is inflated as the rows need it, straight from its chunks, so the
@@ -380,6 +431,7 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
     const window = try work.alloc(u8, flate.max_window_len);
     var inflater: flate.Decompress = .init(&idat.reader, .raw, window);
     const widest = row_size(&ihdr, ihdr.width);
+    const look: Look = .of(&header, &ihdr);
     const work_rows: Work = .{
         .line = try work.alloc(u8, widest + 1),
         .rows = try work.alloc(u8, widest * 2),
@@ -390,8 +442,7 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
         const pass: u8 = @intCast(pass_index);
         const size = pass_size(&ihdr, pass);
         if (size.width > 0 and size.height > 0) {
-            const palette_gray = &header.palette_gray;
-            try unfilter_pass(&ihdr, palette_gray, pass, &inflater.reader, sink, &work_rows);
+            try unfilter_pass(&ihdr, &look, pass, &inflater.reader, sink, &work_rows);
         }
         if (!ihdr.interlaced) break;
     }
@@ -516,7 +567,7 @@ const Work = struct { line: []u8, rows: []u8, samples: []u8, gray_row: []u8 };
 /// to `sink`.
 fn unfilter_pass(
     ihdr: *const Ihdr,
-    palette_gray: *const [palette_entries_max]u8,
+    look: *const Look,
     pass: u8,
     inflated: *std.Io.Reader,
     sink: *scaler.Sink,
@@ -543,7 +594,7 @@ fn unfilter_pass(
             png_filter.unfilter_row(filter, line[1..], current, prior, filter_bytes);
         }
         const gray = work.gray_row[0..size.width];
-        row_to_gray(ihdr, palette_gray, current, work.samples, gray);
+        row_to_gray(ihdr, look, current, work.samples, gray);
         if (ihdr.interlaced) {
             const y = @as(u32, @intCast(row)) * pass_y_step[pass] + pass_y_start[pass];
             sink.put_pass_row(y, pass_x_start[pass], pass_x_step[pass], gray);
@@ -553,10 +604,10 @@ fn unfilter_pass(
     }
 }
 
-/// Turns one unfiltered row into gray pixels.
+/// Turns one unfiltered row into gray pixels, each over white by its alpha.
 fn row_to_gray(
     ihdr: *const Ihdr,
-    palette_gray: *const [palette_entries_max]u8,
+    look: *const Look,
     row: []const u8,
     samples: []u8,
     gray: []u8,
@@ -566,7 +617,7 @@ fn row_to_gray(
     const count: u32 = @intCast(gray.len);
     const channels = ihdr.channels;
     if (ihdr.depth == 16) {
-        gray_from_16(row, channels, gray);
+        gray_from_16(row, channels, look, gray);
         return;
     }
     var bytes = row;
@@ -578,11 +629,11 @@ fn row_to_gray(
         bytes = used;
     }
     if (ihdr.paletted()) {
-        gray_from_palette(bytes[0..count], palette_gray, gray);
+        gray_from_palette(bytes[0..count], &look.palette_shown, gray);
     } else if (channels <= 2) {
-        gray_from_first(bytes, channels, gray);
+        gray_from_first(bytes, channels, look, gray);
     } else {
-        gray_from_colour(bytes, channels, gray);
+        gray_from_colour(bytes, channels, look, gray);
     }
 }
 
@@ -603,46 +654,135 @@ fn unpack(packed_row: []const u8, depth: u8, scale: u8, samples: []u8) void {
     }
 }
 
-fn gray_from_palette(indexes: []const u8, palette_gray: *const [256]u8, gray: []u8) void {
+/// Palette indexes, each its entry's gray over white (`Look.palette_shown`).
+fn gray_from_palette(indexes: []const u8, palette_shown: *const [256]u8, gray: []u8) void {
     assert(indexes.len == gray.len);
-    for (gray, indexes) |*pixel, index| pixel.* = palette_gray[index];
+    for (gray, indexes) |*pixel, index| pixel.* = palette_shown[index];
 }
 
-/// Gray, or gray and alpha: the first sample of each pixel.
-fn gray_from_first(bytes: []const u8, channels: u8, gray: []u8) void {
+/// Gray, by tRNS's key, or gray and alpha.
+fn gray_from_first(bytes: []const u8, channels: u8, look: *const Look, gray: []u8) void {
     assert(channels == 1 or channels == 2);
     assert(bytes.len >= gray.len * channels);
-    if (channels == 1) {
-        @memcpy(gray, bytes[0..gray.len]);
-        return;
+    for (gray, 0..) |*pixel, index| {
+        const own = bytes[index * channels];
+        const alpha = if (channels == 2) bytes[index * 2 + 1] else look.key_alpha(.{ own, 0, 0 });
+        pixel.* = decoded.over_white(own, alpha);
     }
-    for (gray, 0..) |*pixel, index| pixel.* = bytes[index * 2];
 }
 
-/// Colour, with or without alpha.
-fn gray_from_colour(bytes: []const u8, channels: u8, gray: []u8) void {
+/// Colour, by tRNS's key, or colour and alpha.
+fn gray_from_colour(bytes: []const u8, channels: u8, look: *const Look, gray: []u8) void {
     assert(channels == 3 or channels == 4);
     assert(bytes.len >= gray.len * channels);
     for (gray, 0..) |*pixel, index| {
-        const rgb = bytes[index * channels ..][0..3];
-        pixel.* = decoded.luma(rgb[0], rgb[1], rgb[2]);
+        const sample = bytes[index * channels ..][0..channels];
+        const own = decoded.luma(sample[0], sample[1], sample[2]);
+        const alpha = if (channels == 4)
+            sample[3]
+        else
+            look.key_alpha(.{ sample[0], sample[1], sample[2] });
+        pixel.* = decoded.over_white(own, alpha);
     }
 }
 
-/// 16-bit samples: gray in 16 bits, then its high byte, as stb_image rounded.
-fn gray_from_16(bytes: []const u8, channels: u8, gray: []u8) void {
+/// 16-bit samples: gray in 16 bits, then its high byte, as stb_image rounded, and the
+/// alpha's high byte; tRNS's key is compared in all 16 bits (11.3.1.3).
+fn gray_from_16(bytes: []const u8, channels: u8, look: *const Look, gray: []u8) void {
     assert(channels >= 1);
     assert(bytes.len >= gray.len * channels * 2);
     const stride = @as(u32, channels) * 2;
+    const colours: u8 = if (channels <= 2) 1 else 3;
     for (gray, 0..) |*pixel, index| {
-        const sample = bytes[index * stride ..];
-        if (channels <= 2) {
-            pixel.* = sample[0];
-        } else {
-            const red = std.mem.readInt(u16, sample[0..2], .big);
-            const green = std.mem.readInt(u16, sample[2..4], .big);
-            const blue = std.mem.readInt(u16, sample[4..6], .big);
-            pixel.* = @intCast(decoded.luma16(red, green, blue) >> 8);
+        var wide: [4]u16 = @splat(0);
+        for (wide[0..channels], 0..) |*value, channel| {
+            value.* = std.mem.readInt(u16, bytes[index * stride + channel * 2 ..][0..2], .big);
         }
+        const own: u8 = if (colours == 1)
+            @intCast(wide[0] >> 8)
+        else
+            @intCast(decoded.luma16(wide[0], wide[1], wide[2]) >> 8);
+        var key: Key = @splat(0);
+        for (key[0..colours], wide[0..colours]) |*sample, value| sample.* = value;
+        const alpha: u8 = if (channels > colours)
+            @intCast(wide[colours] >> 8)
+        else
+            look.key_alpha(key);
+        pixel.* = decoded.over_white(own, alpha);
     }
+}
+
+/// An IHDR two pixels wide and one high.
+fn test_ihdr(colour: ColourType, depth: u8, channels: u8) Ihdr {
+    return .{
+        .width = 2,
+        .height = 1,
+        .depth = depth,
+        .colour = colour,
+        .interlaced = false,
+        .channels = channels,
+    };
+}
+
+const test_white = std.math.maxInt(u8);
+const test_gray_alpha: ColourType = .{
+    .palette = false,
+    .colour = false,
+    .alpha = true,
+    .above = 0,
+};
+const test_rgb: ColourType = .{ .palette = false, .colour = true, .alpha = false, .above = 0 };
+const test_rgba: ColourType = .{ .palette = false, .colour = true, .alpha = true, .above = 0 };
+const test_palette: ColourType = .{ .palette = true, .colour = true, .alpha = false, .above = 0 };
+
+test "an alpha channel shows the page's white through, whatever colour a pixel holds" {
+    var samples: [8]u8 = undefined;
+    var gray: [2]u8 = undefined;
+    const look: Look = .{ .palette_shown = @splat(0), .key = null };
+    // A black pixel all transparent, then one half so
+    row_to_gray(&test_ihdr(test_gray_alpha, 8, 2), &look, &.{ 0, 0, 0, 128 }, &samples, &gray);
+    try std.testing.expectEqual(test_white, gray[0]);
+    try std.testing.expectEqual(decoded.over_white(0, 128), gray[1]);
+    const rgba_row = [_]u8{ 0, 0, 0, 0, 10, 20, 30, 255 };
+    row_to_gray(&test_ihdr(test_rgba, 8, 4), &look, &rgba_row, &samples, &gray);
+    try std.testing.expectEqual(test_white, gray[0]);
+    try std.testing.expectEqual(decoded.luma(10, 20, 30), gray[1]);
+    const wide_row = [_]u8{ 0, 0, 0, 0, 0, 0, 0, 0 } ++ [_]u8{ 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+    row_to_gray(&test_ihdr(test_rgba, 16, 4), &look, &wide_row, &samples, &gray);
+    try std.testing.expectEqual(test_white, gray[0]);
+    try std.testing.expectEqual(@as(u8, 0), gray[1]);
+}
+
+test "tRNS's key is transparent, every other sample shown as it is" {
+    var samples: [8]u8 = undefined;
+    var gray: [2]u8 = undefined;
+    // A 2-bit gray of 1 (0x55 at full range) is the key; 2 isn't
+    const gray2 = test_ihdr(gray_type, 2, 1);
+    var header: Header = .{ .ihdr = gray2 };
+    try read_transparency(&header, &gray2, &.{ 0, 1 });
+    const look_gray: Look = .of(&header, &gray2);
+    row_to_gray(&gray2, &look_gray, &.{0b0110_0000}, &samples, &gray);
+    try std.testing.expectEqual(test_white, gray[0]);
+    try std.testing.expectEqual(@as(u8, 0xaa), gray[1]);
+    // An RGB key matches all three samples, not some
+    const rgb = test_ihdr(test_rgb, 8, 3);
+    header = .{ .ihdr = rgb };
+    try read_transparency(&header, &rgb, &.{ 0, 1, 0, 2, 0, 3 });
+    const look_rgb: Look = .of(&header, &rgb);
+    row_to_gray(&rgb, &look_rgb, &.{ 1, 2, 3, 1, 2, 4 }, &samples, &gray);
+    try std.testing.expectEqual(test_white, gray[0]);
+    try std.testing.expectEqual(decoded.luma(1, 2, 4), gray[1]);
+}
+
+test "a palette's entries are over white by their alpha, those tRNS leaves out opaque" {
+    const paletted = test_ihdr(test_palette, 8, 1);
+    var header: Header = .{ .ihdr = paletted };
+    try read_palette(&header, &.{ 0, 0, 0, 0, 0, 0 });
+    try read_transparency(&header, &paletted, &.{0});
+    const look: Look = .of(&header, &paletted);
+    var samples: [8]u8 = undefined;
+    var gray: [2]u8 = undefined;
+    row_to_gray(&paletted, &look, &.{ 0, 1 }, &samples, &gray);
+    try std.testing.expectEqual(test_white, gray[0]);
+    try std.testing.expectEqual(@as(u8, 0), gray[1]);
 }

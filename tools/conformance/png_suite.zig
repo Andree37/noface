@@ -2,7 +2,8 @@
 //! PNG decoders: every file decoded by noface's own decoder, through the call a book's
 //! picture is decoded by (gfx/image.zig `decode_gray`). A file whose name starts with
 //! "x" is damaged on purpose and must be refused; every other must decode, to grays
-//! within a step or two of CoreGraphics' decoding of it, made gray as noface makes it.
+//! within a step or two of CoreGraphics' decoding of it, made gray as noface makes it
+//! and over white where it's transparent.
 const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");

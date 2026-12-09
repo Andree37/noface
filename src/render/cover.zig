@@ -41,7 +41,8 @@ const book_picture = @import("book_picture.zig");
 ///    transparency groups drawn as transparency asks (render/transparency.zig); JPEG
 ///    2000 pictures and CCITT fax pictures decoded and drawn (gfx/jpx.zig,
 ///    pdf/ccitt.zig), not passed over; an EPUB's SVG cover drawn (render/svg.zig), and
-///    its WebP cover decoded (gfx/webp.zig), not left without one.
+///    its WebP cover decoded (gfx/webp.zig), not left without one; a PNG cover's
+///    transparent parts over white, not the colour they hold (gfx/png.zig).
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

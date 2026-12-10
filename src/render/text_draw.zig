@@ -14,6 +14,7 @@ const text_state = @import("../pdf/text_state.zig");
 const walk = @import("../pdf/walk.zig");
 const Vertex = @import("../gfx/outline.zig").Vertex;
 const glyphs = @import("glyphs.zig");
+const stand_in_faces = @import("stand_in.zig");
 const painter_mod = @import("painter.zig");
 const path_mod = @import("path.zig");
 const raster = @import("../gfx/raster.zig");
@@ -38,18 +39,14 @@ const kept_fonts_max = 256;
 pub const Font = struct {
     text: text_font.Font,
     program: glyphs.Program,
-    /// Each glyph's outline as first drawn, by glyph, null for one not read yet: a page
-    /// sets its few dozen letters thousands of times, and a book the same ones on every
-    /// page; each is read once. A slot for each glyph up to the highest drawn, grown as
-    /// it's needed, so a font whose count of glyphs is unknown (no maxp table, taken as
-    /// 65535) takes no more than one that gives it.
-    outlines: []?[]const Vertex,
+    /// Each glyph's outline as first drawn, by glyph: a page sets its few dozen letters
+    /// thousands of times, and a book the same ones on every page; each is read once.
+    /// Only the glyphs drawn are held, whatever their numbers: a CJK face's run to
+    /// 65535, and a page draws a few hundred of them.
+    outlines: std.AutoHashMapUnmanaged(u32, []const Vertex),
     /// The glyphs its program has, read once: past them, none is drawn.
     glyph_count: u32,
     lifetime: Lifetime,
-
-    /// The fewest slots the outlines grow to at once.
-    const slots_least = 1 << 6;
 
     /// Font `text` and `program` in `alloc`, no outline read yet.
     fn made(
@@ -62,27 +59,13 @@ pub const Font = struct {
         font.* = .{
             .text = text,
             .program = program,
-            .outlines = &.{},
+            .outlines = .empty,
             .glyph_count = program.glyph_count(),
             .lifetime = lifetime,
         };
-        assert(font.outlines.len == 0);
+        assert(font.outlines.count() == 0);
         assert(font.program.em > 0); // As `glyphs.Program.of` makes it
         return font;
-    }
-
-    /// The outlines' slots grown in `alloc` to hold glyph `glyph`'s: twice as many at
-    /// least, as many as the font has at most.
-    fn slots_grown(font: *Font, alloc: std.mem.Allocator, glyph: u32) error{OutOfMemory}!void {
-        assert(glyph < font.glyph_count);
-        if (glyph < font.outlines.len) return;
-        const doubled = @max(glyph + 1, font.outlines.len * 2, slots_least);
-        const count = @min(font.glyph_count, doubled);
-        const slots = try alloc.alloc(?[]const Vertex, count);
-        @memcpy(slots[0..font.outlines.len], font.outlines);
-        @memset(slots[font.outlines.len..], null);
-        font.outlines = slots;
-        assert(glyph < font.outlines.len);
     }
 };
 
@@ -102,9 +85,9 @@ pub const Fonts = struct {
     map: std.AutoHashMapUnmanaged(u32, *Font),
     /// Where the fonts start in `kept`, past their table.
     fonts_from: u32,
-    /// Whether fonts with no program noface draws are drawn in a stand-in face
-    /// (stand_in.zig), or not at all.
-    stand_in: bool,
+    /// The stand-in faces fonts with no program noface draws are drawn in
+    /// (stand_in.zig), or null for none: those fonts not drawn at all.
+    stand_in: ?stand_in_faces.Faces,
     /// The letters drawn in the fonts kept, by the fonts' addresses: let go of with
     /// them.
     letters: letters_mod.Letters,
@@ -119,7 +102,10 @@ pub const Fonts = struct {
     /// Fonts kept in `kept_bytes` taken from `alloc`, which lasts as long as they're used.
     /// Their letters in `letters_mod.letters_bytes` more. Handed out from the start as
     /// fonts are kept, so only what's used becomes memory (`memory.untouched_in`).
-    pub fn init(alloc: std.mem.Allocator, stand_in: bool) error{OutOfMemory}!Fonts {
+    pub fn init(
+        alloc: std.mem.Allocator,
+        stand_in: ?stand_in_faces.Faces,
+    ) error{OutOfMemory}!Fonts {
         const kept_memory = try memory.untouched_in(alloc, u8, kept_bytes);
         return init_in(kept_memory, try .init(alloc), stand_in);
     }
@@ -129,7 +115,7 @@ pub const Fonts = struct {
     pub fn init_in(
         kept_memory: []u8,
         letters: letters_mod.Letters,
-        stand_in: bool,
+        stand_in: ?stand_in_faces.Faces,
     ) error{OutOfMemory}!Fonts {
         assert(kept_memory.len <= kept_bytes);
         var fonts: Fonts = .{
@@ -182,7 +168,8 @@ pub const Fonts = struct {
         const dict = try doc.dict_of(named) orelse return null;
         // Read in the page's memory, where its program is unpacked, then kept
         const text = try text_font.Font.of(doc, work, dict);
-        const program = try glyphs.Program.of(doc, work, dict, &text, fonts.stand_in);
+        const available = if (fonts.stand_in) |*faces| faces else null;
+        const program = try glyphs.Program.of(doc, work, dict, &text, available);
         if (program.outlines == .stand_in) fonts.stand_in_drawn = true;
         if (named == .ref) {
             if (fonts.keep(named.ref.num, text, program)) |kept_font| return kept_font;
@@ -229,25 +216,19 @@ pub const Fonts = struct {
     ) error{OutOfMemory}![]const Vertex {
         assert(glyph != 0); // `.notdef` is never drawn
         if (glyph >= font.glyph_count) return &.{}; // One the font hasn't
-        if (glyph < font.outlines.len) {
-            if (font.outlines[glyph]) |known| return known;
-        }
+        if (font.outlines.get(glyph)) |known| return known;
         // One of more points is refused as it's read, before its points are
         const read = try font.program.outline(work, glyph, outline_points_max);
         assert(read.len <= outline_points_max);
         switch (font.lifetime) {
-            .page => {
-                try font.slots_grown(work, glyph);
-                font.outlines[glyph] = read;
-            },
+            .page => try font.outlines.put(work, glyph, read),
             .kept => {
                 // A kept font's outlines stay in the kept memory; once it's full,
                 // they're read for each glyph until the next page
                 if (fonts.full) return read;
                 const kept = fonts.kept.allocator();
                 const copied = kept.dupe(Vertex, read) catch return fonts.outline_unkept(read);
-                font.slots_grown(kept, glyph) catch return fonts.outline_unkept(read);
-                font.outlines[glyph] = copied;
+                font.outlines.put(kept, glyph, copied) catch return fonts.outline_unkept(read);
                 assert(copied.len == read.len);
                 return copied;
             },

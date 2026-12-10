@@ -154,6 +154,7 @@ fn main_reader(init: std.process.Init.Minimal) !void {
         .files = &files,
         .library_path = argv[@backingInt(own_paths.ReaderArg.library)],
         .offered = offered,
+        .stand_in = setup.stand_in_faces(cjk_face),
     });
     platform.wifi_saver.restore(&shared.wifi_note); // Left off by a crash or a reboot mid-book
     try main_reader_configure(&shared, init, &files);
@@ -161,6 +162,10 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     try library_screen.run_library(&shared);
     log.info("quit", .{});
 }
+
+/// The file of the face PDF text in Chinese, Japanese and Korean is drawn in: beside
+/// the app, where its package puts it.
+const cjk_face: [:0]const u8 = platform.storage.app_dir ++ "/" ++ own_paths.app.cjk_face;
 
 /// Gives the fonts the device's typeface for characters they haven't got. A device
 /// without one draws those as the fonts' empty boxes, as before.

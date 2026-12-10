@@ -2,6 +2,8 @@ const std = @import("std");
 const models = @import("src/model/models.zig");
 const families = @import("src/model/families.zig");
 const family_reach = @import("tools/check/family_reach.zig");
+/// The names of what the app carries beside its program, the CJK face among them.
+const own_paths = @import("src/sys/paths.zig");
 /// The version of noface, said in one place: build.zig.zon.
 const version_said = @import("build.zig.zon").version;
 const assert = std.debug.assert;
@@ -23,6 +25,7 @@ const host_tool_names = [_][]const u8{
     "package",
     "zip_table",
     "strip",
+    "cjk_tables",
 };
 
 comptime {
@@ -60,6 +63,9 @@ const Packed = struct { mode: []const u8, zip_path: []const u8, source: []const 
 
 const executable_mode = "755";
 const plain_mode = "644";
+/// The CJK face PDF text is drawn in where its fonts are left out (render/stand_in.zig),
+/// packed beside the app and handed to the conformance tool.
+const cjk_face_source = "src/render/stand_in/cjk/" ++ own_paths.app.cjk_face;
 
 /// Every family's build, one row each: a new family fails here until it has one.
 const family_builds = std.EnumArray(families.Family, Build).init(.{
@@ -517,6 +523,8 @@ fn pack_for(
         pack_file(pack, executable_mode, zip_path, helper.getEmittedBin());
     }
     for (package) |file| pack_file(pack, file.mode, file.zip_path, b.path(file.source));
+    const cjk_face_path = "noface/" ++ own_paths.app.cjk_face;
+    pack_file(pack, plain_mode, cjk_face_path, b.path(cjk_face_source));
     pack_file(pack, plain_mode, "noface/LICENSE.md", b.path("LICENSE.md"));
     pack_file(pack, plain_mode, "noface/THIRD_PARTY_NOTICES.md", b.path("THIRD_PARTY_NOTICES.md"));
     assert(pack.argv.items.len > 2);
@@ -700,6 +708,8 @@ fn build_conformance(b: *std.Build) *std.Build.Step {
     const run = b.addRunArtifact(exe);
     run.addArg("--font");
     run.addFileArg(b.path("src/testdata/fonts/Go-Regular.ttf"));
+    run.addArg("--cjk-face");
+    run.addFileArg(b.path(cjk_face_source));
     // What follows `--` on the command line: the command, and options before it
     run.addPassthruArgs();
     step.dependOn(&run.step);

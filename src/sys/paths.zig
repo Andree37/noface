@@ -33,6 +33,14 @@ pub const data = struct {
     pub const boot_attempts = "boot-attempts";
 };
 
+/// The names of what noface carries beside its program, in the device's folder for
+/// the app (build.zig packs them there).
+pub const app = struct {
+    /// The face PDF text in Chinese, Japanese and Korean is drawn in where its font
+    /// isn't embedded (render/stand_in.zig).
+    pub const cjk_face = "NotoSansCJKjp-Regular.otf";
+};
+
 /// The variable naming a test run's books (`noface-launch e2e`): set only for a run on
 /// a test folder, never the reader's own.
 pub const test_documents_env: [:0]const u8 = "NOFACE_DOCUMENTS";

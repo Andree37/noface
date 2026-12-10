@@ -1,7 +1,8 @@
 //! Packs noface as one zip holding a single "noface" folder:
 //!
-//!   noface/                     the app, its launcher and picture helper, the startup
-//!                               file and notices, copied to the root of the Kindle's drive
+//!   noface/                     the app, its launcher and picture helper, the CJK face
+//!                               PDFs are drawn in, the startup file and notices,
+//!                               copied to the root of the Kindle's drive
 //!   noface/kpm/noface/          the launcher entry, copied into kmc/kpm/packages/
 //!
 //! Nothing in it shares a name with a folder already on the Kindle, so copying it
@@ -21,7 +22,7 @@ const flate = std.compress.flate;
 
 /// The most files a package holds: it has about a dozen.
 const files_max = 32;
-/// The largest file packed: the app is a few megabytes.
+/// The largest file packed: the CJK face, at 16.5 MB, past the app's few megabytes.
 const file_bytes_max = 64 << 20;
 const version_path = "noface/VERSION";
 

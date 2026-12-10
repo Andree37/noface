@@ -40,6 +40,10 @@ const settings_model = @import("model/settings.zig");
 const file = @import("sys/file.zig");
 const page_work = @import("render/page_work.zig");
 const pdf_cover = @import("render/cover.zig");
+const stand_in = @import("render/stand_in.zig");
+const truetype = @import("gfx/truetype.zig");
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.setup);
 
 /// What each memory region reserves, taken once at startup (`memory.Region`). Pages
 /// come in as they're first touched, so a region costs what's used, not its size.
@@ -279,6 +283,26 @@ pub fn use_glyph_cache() !void {
     glyph_cache.use(&glyphs.cache);
 }
 
+/// The faces PDF text is drawn in where its fonts aren't embedded (render/stand_in.zig):
+/// the CJK face mapped from `cjk_path` and kept mapped for good, when it's there and
+/// reads as a font; else none, its characters left out. Mapped, it's read in only as
+/// its glyphs are found and drawn, and the system lets those pages go as it needs.
+pub fn stand_in_faces(cjk_path: [*:0]const u8) stand_in.Faces {
+    assert(cjk_path[0] == '/'); // Found by where it is, never where noface was started
+    const data = file.map(cjk_path) catch |err| {
+        log.info("no CJK face: {s}", .{@errorName(err)});
+        return .{};
+    };
+    const face = if (truetype.tables_inside(data)) truetype.init(data) else null;
+    if (face == null) {
+        log.info("no CJK face: not a font", .{});
+        file.unmap(data);
+        return .{};
+    }
+    assert(face.?.glyph_count > 0);
+    return .{ .cjk = face };
+}
+
 /// The font files the interface and a book's fallback text are drawn with.
 pub const FontFiles = struct {
     book: []const u8, // The book's regular face, for text with no typeface of its own
@@ -358,6 +382,9 @@ pub const Parts = struct {
     library_path: [*:0]const u8,
     /// The typefaces on offer: the device's alone unless the reader's own were found.
     offered: font_files.Offered = .{},
+    /// The faces PDF text is drawn in where its fonts aren't embedded: the Latin ones
+    /// alone unless the CJK face's file was found (`stand_in_faces`).
+    stand_in: stand_in.Faces = .{},
 };
 
 /// An App with its buffers made and its saved settings, speed and journal read. The
@@ -415,6 +442,7 @@ pub fn assemble(parts: Parts) !app.App {
         .wifi_note = try NotePath.in(parts.data_dir),
         .languages = .{ .dir = parts.data_dir },
         .typefaces = .{ .offered = parts.offered },
+        .stand_in = parts.stand_in,
         .library_path = parts.library_path,
         .documents = platform.storage.documents,
         .battery_path = parts.files.battery,

@@ -90,6 +90,12 @@ pub const pdf_ccitt = @import("pdf/ccitt.zig");
 pub const pdf_jbig2 = @import("pdf/jbig2.zig");
 pub const page_work = @import("render/page_work.zig");
 pub const pdf_text = @import("pdf/text.zig");
+/// CMaps and character collections, read from Adobe's by tools/cjk_tables.zig.
+pub const pdf_cmap = @import("pdf/cmap.zig");
+pub const pdf_cjk = @import("pdf/cjk.zig");
+/// The faces PDF text is drawn in where its fonts are left out.
+pub const pdf_stand_in = @import("render/stand_in.zig");
+pub const pdf_text_font = @import("pdf/text_font.zig");
 pub const pdf_render = @import("render/page.zig");
 pub const pdf_crop = @import("render/crop.zig");
 pub const pdf_fit = @import("render/fit.zig");

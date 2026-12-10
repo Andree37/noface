@@ -5,8 +5,8 @@
 //! limit, so one that crashes or hangs is reported and the run goes on.
 //!
 //! Usage (`zig build conformance -- <command>`, which gives the font and builds it):
-//!   conformance --font <ttf> [--cache <dir>] [--jobs <n>] [--links <n>]
-//!               [--timeout-scale <n>] fetch | run [epub] [pdf] [png]
+//!   conformance --font <ttf> --cjk-face <otf> [--cache <dir>] [--jobs <n>]
+//!               [--links <n>] [--timeout-scale <n>] fetch | run [epub] [pdf] [png]
 //! `fetch` downloads the suites into the cache (~/.cache/noface-conformance unless
 //! asked) and builds the EPUB tests; `run` runs them, all unless named, and writes
 //! `report.txt` there. The test files stay in the cache, never in the repository.
@@ -28,8 +28,8 @@ const assert = std.debug.assert;
 const links_default = 60;
 
 const usage =
-    \\usage: conformance --font <ttf> [--cache <dir>] [--jobs <n>] [--links <n>]
-    \\                   [--timeout-scale <n>] fetch | run [epub] [pdf] [png]
+    \\usage: conformance --font <ttf> --cjk-face <otf> [--cache <dir>] [--jobs <n>]
+    \\                   [--links <n>] [--timeout-scale <n>] fetch | run [epub] [pdf] [png]
     \\
 ;
 
@@ -51,6 +51,7 @@ pub fn main(init: std.process.Init) !void {
         .io = init.io,
         .cache = "",
         .font = "",
+        .cjk_face = "",
         .self = try std.process.executablePathAlloc(init.io, gpa),
         .workers = @intCast(@min(driver.workers_max, std.Thread.getCpuCount() catch 4)),
         .links = links_default,
@@ -62,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("{s}", .{usage});
         std.process.exit(2);
     };
-    if (rest.len == 0 or ctx.font.len == 0) {
+    if (rest.len == 0 or ctx.font.len == 0 or ctx.cjk_face.len == 0) {
         std.debug.print("{s}", .{usage});
         std.process.exit(2);
     }
@@ -86,6 +87,8 @@ fn options(ctx: *common.Context, args: []const [:0]const u8) ![]const [:0]const 
         const value = args[index + 1];
         if (std.mem.eql(u8, name, "--font")) {
             ctx.font = value;
+        } else if (std.mem.eql(u8, name, "--cjk-face")) {
+            ctx.cjk_face = value;
         } else if (std.mem.eql(u8, name, "--cache")) {
             ctx.cache = value;
         } else if (std.mem.eql(u8, name, "--jobs")) {

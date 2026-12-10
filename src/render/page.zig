@@ -888,7 +888,7 @@ fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u
     const scale: f32 = @as(f32, @floatFromInt(size)) / 40;
     const to_device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(size) };
     var shape_raster = try Raster.init(alloc, size, size);
-    var fonts = try Fonts.init(alloc, false);
+    var fonts = try Fonts.init(alloc, null);
     try draw(&doc, alloc, 0, target, to_device, &fonts, &shape_raster, null);
     assert(pixels.len == @as(u64, size) * size);
     return pixels;
@@ -1010,8 +1010,8 @@ fn text_page(
     return test_files.pdf(alloc, bodies.items);
 }
 
-fn drawn(alloc: std.mem.Allocator, pdf: []const u8, stand_in: bool) ![]u8 {
-    var fonts = try Fonts.init(alloc, stand_in);
+fn drawn(alloc: std.mem.Allocator, pdf: []const u8) ![]u8 {
+    var fonts = try Fonts.init(alloc, null);
     return drawn_with(alloc, pdf, &fonts);
 }
 
@@ -1045,7 +1045,7 @@ test "a Type 3 font's glyphs are drawn by their descriptions, in any mode" {
         // Filled or invisible alike: the mode has no effect on a Type 3 glyph (9.3.6)
         for ([_]u8{ text_state.mode_fill, text_state.mode_invisible }) |mode| {
             const pdf = try text_page(alloc, mode, font, &.{description});
-            const pixels = try drawn(alloc, pdf, false);
+            const pixels = try drawn(alloc, pdf);
             // Each `H` 40 units square from (5, 10) on, the next after it, y flipped
             try std.testing.expectEqual(case.gray, pixels[(60 - 30) * 100 + 25]);
             try std.testing.expectEqual(case.gray, pixels[(60 - 30) * 100 + 65]);
@@ -1066,22 +1066,22 @@ test "text is drawn from its embedded TrueType font, or the stand-in face, invis
         "/FontDescriptor 6 0 R >>";
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
     const with_font = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
-    const embedded_ink = ink(try drawn(alloc, with_font, false));
+    const embedded_ink = ink(try drawn(alloc, with_font));
     try std.testing.expect(embedded_ink > 100); // Two big letters' worth
     const plain_font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " ++
         "/Encoding /WinAnsiEncoding >>";
     const without = try text_page(alloc, 0, plain_font, &.{});
-    var no_face = try Fonts.init(alloc, false);
+    var no_face = try Fonts.init(alloc, null);
     try std.testing.expectEqual(@as(u32, 0), ink(try drawn_with(alloc, without, &no_face)));
     try std.testing.expect(!no_face.stand_in_drawn); // None given, none drawn
-    var own = try Fonts.init(alloc, true);
+    var own = try Fonts.init(alloc, .{});
     try std.testing.expect(ink(try drawn_with(alloc, with_font, &own)) > 100);
     try std.testing.expect(!own.stand_in_drawn); // Its own program drawn
-    var standing = try Fonts.init(alloc, true);
+    var standing = try Fonts.init(alloc, .{});
     try std.testing.expect(ink(try drawn_with(alloc, without, &standing)) > 100);
     try std.testing.expect(standing.stand_in_drawn);
     const invisible = try text_page(alloc, 3, embedded_font, &.{ descriptor, program });
-    try std.testing.expectEqual(@as(u32, 0), ink(try drawn(alloc, invisible, false)));
+    try std.testing.expectEqual(@as(u32, 0), ink(try drawn(alloc, invisible)));
 }
 
 test "fonts are kept from page to page, and let go of whole when their memory fills" {
@@ -1096,7 +1096,7 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
     const pdf = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
     // Drawn twice with room to keep the font: the second time from what was kept
-    var roomy = try Fonts.init(alloc, false);
+    var roomy = try Fonts.init(alloc, null);
     const first = try drawn_with(alloc, pdf, &roomy);
     const kept = roomy.used();
     try std.testing.expect(kept > roomy.fonts_from + ttf.len); // The program, copied
@@ -1104,7 +1104,7 @@ test "fonts are kept from page to page, and let go of whole when their memory fi
     try std.testing.expectEqual(kept, roomy.used()); // Nothing read again
     // Room for the table alone: each page reads the font in its own memory, the same
     const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64)); // And alignment
-    var cramped = try Fonts.init_in(table_only, try .init(alloc), false);
+    var cramped = try Fonts.init_in(table_only, try .init(alloc), null);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
     try std.testing.expect(cramped.full);
     try std.testing.expectEqualSlices(u8, first, try drawn_with(alloc, pdf, &cramped));
@@ -1136,9 +1136,9 @@ test "a font that can't be kept is read once a page however often the page sets 
         });
         var doc = try Document.open(alloc, pdf, "");
         // Room for the fonts' table alone: each font this page's
-        const roomy = try Fonts.init(alloc, false);
+        const roomy = try Fonts.init(alloc, null);
         const table_only = try alloc.alloc(u8, roomy.fonts_from + @alignOf(u64));
-        var fonts = try Fonts.init_in(table_only, try .init(alloc), false);
+        var fonts = try Fonts.init_in(table_only, try .init(alloc), null);
         const pixels = try alloc.alloc(u8, 100 * 60);
         const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
         var shape_raster = try Raster.init(alloc, target.width, target.height);
@@ -1164,7 +1164,7 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
         "/FontDescriptor 6 0 R >>";
     const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
     const pdf = try text_page(alloc, 0, embedded_font, &.{ descriptor, program });
-    const want = try drawn(alloc, pdf, false);
+    const want = try drawn(alloc, pdf);
     var doc = try Document.open(alloc, pdf, "");
     const pixels = try alloc.alloc(u8, 100 * 60);
     const target: Page = .{ .buf = pixels, .width = 100, .height = 60, .stride = 100 };
@@ -1173,7 +1173,7 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
     // The page's memory runs out at each of its requests in turn, its font kept and
     // its letters drawn anew each time: once, a letter was kept before it was traced,
     // and when tracing ran out it stayed kept blank, missing from every page after
-    var fonts = try Fonts.init(alloc, false);
+    var fonts = try Fonts.init(alloc, null);
     try draw(&doc, alloc, 0, target, device, &fonts, &shape_raster, null);
     var failures: u32 = 0;
     for (0..1 << 12) |fail_index| {
@@ -1251,7 +1251,7 @@ test "the characters collected as a page is drawn are the page's text's, to the 
         const plain = try alloc.alloc(u8, pixels.len);
         const plain_target: Page = .{ .buf = plain, .width = 300, .height = 400, .stride = 300 };
         var shape_raster = try Raster.init(alloc, target.width, raster_rows);
-        var fonts = try Fonts.init(alloc, true);
+        var fonts = try Fonts.init(alloc, .{});
         for (doc.pages, 0..) |page, i| {
             const want = try pdf_text.chars(&doc, alloc, page);
             counted += want.len;
@@ -1361,7 +1361,7 @@ const CaseTools = struct {
         comptime assert(case_width <= raster_rows * raster_rows); // A raster holds a row
         comptime assert(case_height > 0);
         return .{
-            .fonts = try Fonts.init(alloc, false),
+            .fonts = try Fonts.init(alloc, null),
             .shape_raster = try Raster.init(alloc, case_width, raster_rows),
             .budget = .{ .left = page_work_max },
         };
@@ -1758,7 +1758,7 @@ test "a damaged glyph of more points than a letter's shape holds is read once, d
     // Read once and kept as none
     var kept = tools.fonts.map.valueIterator();
     const font = kept.next().?.*;
-    try std.testing.expectEqual(@as(usize, 0), font.outlines[1].?.len);
+    try std.testing.expectEqual(@as(usize, 0), font.outlines.get(1).?.len);
 }
 
 /// Now, in milliseconds, for a test that times itself.
@@ -1820,7 +1820,7 @@ fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet)
     const target: Page = .{ .buf = pixels, .width = width, .height = height, .stride = width };
     const memory = try alloc.alloc(u8, page_work.page_work_bytes);
     var fixed = std.heap.FixedBufferAllocator.init(memory);
-    var fonts = try Fonts.init(alloc, false);
+    var fonts = try Fonts.init(alloc, null);
     var shape_raster = try Raster.init(alloc, width, raster_rows);
     var budget: raster.Budget = .{ .left = page_work_max };
     const lent: Lent = .{ .fonts = &fonts, .shape_raster = &shape_raster, .budget = &budget };
@@ -2057,7 +2057,7 @@ test "a shading is painted over the clip by sh, and fills a shape as a pattern" 
         "<< /PatternType 2 /Shading 5 0 R >>",
         "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray >> >>",
     });
-    const pixels = try drawn(alloc, pdf, false);
+    const pixels = try drawn(alloc, pdf);
     const width = 100;
     // Row 50 is the page's 10 up, row 15 its 45 up: each gray as far across as it lies
     const gray = struct {
@@ -2101,7 +2101,7 @@ test "a page filling shapes many times with a small mesh's pattern is still draw
         "<< /PatternType 2 /Shading 8 0 R >>",
         try test_files.stream(alloc, mesh_dict ++ " /Background [0]", triangle),
     });
-    const pixels = try drawn(alloc, pdf, false);
+    const pixels = try drawn(alloc, pdf);
     const width = 100;
     try std.testing.expectEqual(@as(u8, 0), pixels[55 * width + 95]); // The square, drawn
     try std.testing.expectEqual(@as(u8, 255), pixels[30 * width + 50]); // No mesh there
@@ -2134,7 +2134,7 @@ test "tiling patterns repeat their cells, folded where they overlap, what they l
         try test_files.stream(alloc, box ++ "/BBox [0 0 10 10] " ++
             "/Resources << /Pattern << /C 6 0 R >> >>", "/Pattern cs /C scn 0 0 10 10 re f"),
     });
-    const pixels = try drawn(alloc, pdf, false);
+    const pixels = try drawn(alloc, pdf);
     const at = struct {
         fn gray(all: []const u8, x: u32, y_up: u32) u8 {
             return all[(59 - y_up) * 100 + x];
@@ -2173,7 +2173,7 @@ test "a tiling pattern whose cell can't be read stands in as its gray, its readi
         "<< " ++ box ++ " >>",
         try test_files.stream(alloc, box, "0 g 0 0 10 10 re f"),
     });
-    const pixels = try drawn(alloc, pdf, false);
+    const pixels = try drawn(alloc, pdf);
     try std.testing.expectEqual(@as(u8, color.pattern_gray), pixels[30 * 100 + 25]);
     try std.testing.expectEqual(@as(u8, 0), pixels[30 * 100 + 75]);
 }
@@ -2214,7 +2214,7 @@ test "blend modes, a group's alpha and soft masks paint as transparency asks" {
             "40 30 20 30 re f"),
         try test_files.stream(alloc, group ++ "/BBox [40 30 50 60]", "1 g 40 30 10 30 re f"),
     });
-    const pixels = try drawn(alloc, pdf, false);
+    const pixels = try drawn(alloc, pdf);
     const at = struct {
         fn gray(all: []const u8, x: u32, y_up: u32) u8 {
             return all[(59 - y_up) * 100 + x];

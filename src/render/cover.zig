@@ -43,7 +43,9 @@ const book_picture = @import("book_picture.zig");
 ///    (gfx/jpx.zig, pdf/ccitt.zig, pdf/jbig2.zig), not passed over; an EPUB's SVG cover
 ///    drawn (render/svg.zig), and its WebP cover decoded (gfx/webp.zig), not left without
 ///    one; a PNG cover's transparent parts over white, not the colour they hold
-///    (gfx/png.zig).
+///    (gfx/png.zig); a composite font's codes split by the predefined CJK CMap it names
+///    (pdf/cjk_tables.zig), not read as the identity, so its glyphs are the ones it
+///    selects.
 pub const drawn_by: u32 = 1;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.
@@ -146,7 +148,7 @@ pub fn first_page(
     // Its own raster and fonts: a cover is drawn once, at a size no view shares, and
     // its fonts let go of with `alloc`
     var shape_raster = try render.Raster.init(alloc, size.width, size.height);
-    var fonts = try render.Fonts.init(alloc, false);
+    var fonts = try render.Fonts.init(alloc, null);
     const device = fit.into(first, size.width, size.height);
     render.draw(&doc, alloc, 0, page, device, &fonts, &shape_raster, null) catch |err| {
         // Drawn as far as it got: still the page, and better than no cover

@@ -343,6 +343,58 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER
 DEALINGS IN THE FONT SOFTWARE.
 ```
 
+## Noto Sans CJK (the PDF stand-in face for Chinese, Japanese and Korean)
+
+noface carries Noto Sans CJK JP Regular 2.004 (<https://github.com/notofonts/noto-cjk>,
+`src/render/stand_in/cjk/NotoSansCJKjp-Regular.otf`) unchanged, beside the program as
+`noface/NotoSansCJKjp-Regular.otf`. PDF text in Chinese, Japanese or Korean in a font
+a file doesn't carry is drawn in it. It is under the SIL Open Font License 1.1, the
+same licence whose full text is given above for the Liberation fonts, and is also in
+`src/render/stand_in/cjk/LICENSE.txt`:
+
+```
+Copyright 2014-2021 Adobe (http://www.adobe.com/).
+Noto is a trademark of Google Inc.
+
+This Font Software is licensed under the SIL Open Font License,
+Version 1.1.
+```
+
+## Adobe's CMaps and character collections
+
+`src/pdf/cjk/*.table`, made by `tools/cjk_tables.zig` from Adobe's cmap-resources
+(<https://github.com/adobe-type-tools/cmap-resources>) and mapping-resources-pdf
+(<https://github.com/adobe-type-tools/mapping-resources-pdf>): the CMaps PDF predefines
+for Chinese, Japanese and Korean, and the Unicode character of each CID of the four
+collections. Their licence, also in `src/pdf/cjk/LICENSE.txt`:
+
+> Copyright 1990-2023 Adobe. All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without modification,
+> are permitted provided that the following conditions are met:
+>
+> Redistributions of source code must retain the above copyright notice, this list of
+> conditions and the following disclaimer.
+>
+> Redistributions in binary form must reproduce the above copyright notice, this list
+> of conditions and the following disclaimer in the documentation and/or other
+> materials provided with the distribution.
+>
+> Neither the name of Adobe nor the names of its contributors may be used to endorse
+> or promote products derived from this software without specific prior written
+> permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+> EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+> OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+> SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+> INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+> TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+> BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+> CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+> ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+> DAMAGE.
+
 ## Go fonts
 
 noface carries the Go Regular and Go Bold fonts inside the program, used only by

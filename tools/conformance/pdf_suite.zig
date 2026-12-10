@@ -183,7 +183,8 @@ pub fn child(
     var budget: memory.Budget = .{ .name = "pdf page", .region = &pages, .limit = pages.bytes.len };
     try stage(ctx, out, "book", 0);
     const area = pdf.place.device_area();
-    var view = try View.open(alloc, doc, true, ink, null, area, &budget);
+    const faces = core.setup.stand_in_faces(ctx.cjk_face);
+    var view = try View.open(alloc, doc, faces, ink, null, area, &budget);
     if (view.book == null) view.find_book(&budget);
     try draw_pages(ctx, &view, &budget, out, &report);
     const paths: Paths = .{ .file = file, .out = out, .program = program };

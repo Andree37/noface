@@ -7,16 +7,18 @@
 //! (screens/reader/fixed_store.zig), saved and read back as a book opened again reads
 //! it. Prints a table of milliseconds.
 //!
-//! Usage: pdf_bench <file.pdf> [pages]
+//! Usage: pdf_bench <file.pdf> [pages] [CJK face]
 //! Built by `zig build pdf-bench`: zig-out/bin/pdf_bench_host for this computer and
 //! zig-out/bin/pdf_bench for the device. Reads the book; writes only its saved file,
 //! `saved_name` in the folder it's run in, and removes it after.
 //!
 //! A page is shown through the reader's own view (render/view.zig), in the reader's area
 //! (screens/reader/pdf_place.zig): what's timed here is what the reader draws. Fonts
-//! noface can't draw are left out (no stand-in face is loaded), as the library's cover
-//! leaves them. A book's sample pages measured for its box are timed with the box, not
-//! among the pages measured as they're shown.
+//! noface can't draw are drawn in its stand-in faces, the CJK one read from the file
+//! given, else from where the reader finds it (beside the app on the device), as the
+//! reader draws them; the library's cover leaves them out. A book's sample pages
+//! measured for its box are timed with the box, not among the pages measured as
+//! they're shown.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -55,6 +57,8 @@ const file_page_bytes = 4096;
 /// beside the reader's own state. Made a whole path there (`main`), as a file is saved
 /// beside itself and its folder synced (sys/file.zig `Beside`).
 const saved_name = "pdf_bench.fixed";
+/// Where the reader finds its CJK face: beside the app (setup.zig `stand_in_faces`).
+const app_cjk_face = core.storage.app_dir ++ "/" ++ core.own_paths.app.cjk_face;
 
 comptime {
     assert(words_max > 0);
@@ -149,12 +153,13 @@ const moved_px = 2;
 pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
-    if (args.len < 2 or args.len > 3) {
-        std.debug.print("usage: pdf_bench <file.pdf> [pages]\n", .{});
+    if (args.len < 2 or args.len > 4) {
+        std.debug.print("usage: pdf_bench <file.pdf> [pages] [CJK face]\n", .{});
         std.process.exit(2);
     }
     assert(args.len >= 2);
-    const asked: ?u32 = if (args.len == 3) try std.fmt.parseInt(u32, args[2], 10) else null;
+    const asked: ?u32 = if (args.len >= 3) try std.fmt.parseInt(u32, args[2], 10) else null;
+    const faces = core.setup.stand_in_faces(if (args.len == 4) args[3] else app_cjk_face);
     var results: Results = .{};
     const t0 = core.os.now_us();
     const data = try core.file.map(args[1]);
@@ -183,7 +188,8 @@ pub fn main(init: std.process.Init) !void {
     @memset(results.column.left, std.math.nan(f32));
     @memset(results.column.right, std.math.nan(f32));
     @memset(results.column.scale, std.math.nan(f32));
-    const measured = try time_pages(&results, &pages, book_memory.allocator(), data, asked, ink);
+    const kept = book_memory.allocator();
+    const measured = try time_pages(&results, &pages, kept, data, asked, ink, faces);
     time_cover(&results, data);
     const here = try std.process.currentPathAlloc(init.io, gpa);
     const saved_path = try core.path.path_in_allocated(gpa, here, saved_name);
@@ -301,6 +307,7 @@ fn time_pages(
     data: []const u8,
     asked: ?u32,
     ink: []const ?pdf.ink.Shape,
+    faces: core.pdf_stand_in.Faces,
 ) ![]const ?pdf.crop.Measured {
     assert(results.pages > 0);
     assert(ink.len == results.pages);
@@ -322,7 +329,7 @@ fn time_pages(
     // The screen's buffer, as the display's slot is: not the page budget's
     const screen = try arena.allocator().alloc(u8, area.width * area.height);
     const t0 = core.os.now_us();
-    var view = try View.open(arena.allocator(), doc, true, ink, null, area, &budget);
+    var view = try View.open(arena.allocator(), doc, faces, ink, null, area, &budget);
     results.book_from_text = view.book != null;
     if (view.book == null) view.find_book(&budget);
     results.book = view.book.?;

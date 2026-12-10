@@ -584,6 +584,141 @@ fn kern_table_advance(data: []const u8, offset: u32, first: u32, second: u32) i3
     return 0;
 }
 
+/// A face's glyphs as a language writes them (OpenType, GSUB, feature 'locl'): the
+/// single substitutions (lookup type 1, or one an extension, type 7, holds) its 'locl'
+/// feature makes for a language of the Han script ('hani'), each lookup's subtables in
+/// the lookup list's order, found once by `localized_of` and applied to each glyph by
+/// `localized_glyph`. A face of Chinese, Japanese and Korean ideographs draws each in
+/// one region's form; text of another region takes its own region's through these.
+pub const Localized = struct {
+    /// Each subtable's offset in the face's data, and the lookup it's of.
+    subtables: [localized_subtables_max]u32 = undefined,
+    lookups: [localized_subtables_max]u32 = undefined,
+    count: u32 = 0,
+
+    pub const none: Localized = .{};
+};
+
+/// The most subtables of a language's 'locl' lookups kept: past any face's handful
+/// (Noto Sans CJK's are two lookups of one subtable each).
+const localized_subtables_max = 16;
+/// The GSUB lookups read: single substitution, and the extension that holds one.
+const lookup_single = 1;
+const lookup_extension = 7;
+/// The script and feature looked for.
+const script_han = "hani";
+const feature_localized = "locl";
+
+/// The 'locl' substitutions of face `info` for language system `language` (an
+/// OpenType language tag, as `JAN `) of the Han script: none for a face or language
+/// without them.
+// Assertions: it reads a font's tables, outside data: what it can't find is none.
+pub fn localized_of(info: *const Info, language: *const [4]u8) Localized {
+    const data = info.data;
+    const gsub: i64 = find_table(data, info.start, "GSUB") orelse return .none;
+    if (ushort(data, gsub) != 1) return .none; // Version 1.x
+    const scripts = gsub + ushort(data, gsub + 4);
+    const features = gsub + ushort(data, gsub + 6);
+    const lookups = gsub + ushort(data, gsub + 8);
+    const script = record_named(data, scripts, scripts, script_han) orelse return .none;
+    // The language's own system: past the script's default offset, its records
+    const system = record_named(data, script + 2, script, language) orelse return .none;
+    var indices: [localized_subtables_max]u16 = undefined;
+    const count = localized_lookups(data, system, features, &indices);
+    std.mem.sort(u16, indices[0..count], {}, std.sort.asc(u16)); // The list's order
+    var localized: Localized = .{};
+    for (indices[0..count]) |index| {
+        const lookup = lookups + ushort(data, lookups + 2 + 2 * @as(i64, index));
+        localized_subtables(data, lookup, index, &localized);
+    }
+    return localized;
+}
+
+/// The table a list at `list` (a count, then records of a tag and a 16-bit offset from
+/// `base`) names `tag`; null for none.
+fn record_named(data: []const u8, list: i64, base: i64, tag: *const [4]u8) ?i64 {
+    assert(list >= base);
+    const count = ushort(data, list);
+    for (0..count) |i| {
+        const record = list + 2 + 6 * @as(i64, @intCast(i));
+        if (tag_at(data, record, tag)) return base + ushort(data, record + 4);
+    }
+    return null;
+}
+
+/// The lookups language system `system`'s 'locl' features name (its feature indices
+/// into the feature list at `features`), into `indices`, as many as it holds: how many.
+fn localized_lookups(
+    data: []const u8,
+    system: i64,
+    features: i64,
+    indices: *[localized_subtables_max]u16,
+) u32 {
+    assert(system >= 0);
+    var count: u32 = 0;
+    const feature_count = ushort(data, system + 4);
+    for (0..feature_count) |i| {
+        const index = ushort(data, system + 6 + 2 * @as(i64, @intCast(i)));
+        const record = features + 2 + 6 * @as(i64, index);
+        if (!tag_at(data, record, feature_localized)) continue;
+        const feature = features + ushort(data, record + 4);
+        for (0..ushort(data, feature + 2)) |k| {
+            if (count == indices.len) return count;
+            indices[count] = ushort(data, feature + 4 + 2 * @as(i64, @intCast(k)));
+            count += 1;
+        }
+    }
+    assert(count <= indices.len);
+    return count;
+}
+
+/// Lookup `index`'s single substitution subtables, at `lookup`, added to `localized`
+/// while it has room; any other kind of lookup adds none.
+fn localized_subtables(data: []const u8, lookup: i64, index: u32, localized: *Localized) void {
+    assert(localized.count <= localized_subtables_max);
+    const kind = ushort(data, lookup);
+    for (0..ushort(data, lookup + 4)) |i| {
+        if (localized.count == localized_subtables_max) return;
+        var subtable = lookup + ushort(data, lookup + 6 + 2 * @as(i64, @intCast(i)));
+        if (kind == lookup_extension) {
+            if (ushort(data, subtable + 2) != lookup_single) continue;
+            subtable += ulong(data, subtable + 4);
+        } else if (kind != lookup_single) return;
+        if (subtable < 0 or subtable > std.math.maxInt(u32)) continue;
+        localized.subtables[localized.count] = @intCast(subtable);
+        localized.lookups[localized.count] = index;
+        localized.count += 1;
+    }
+}
+
+/// Glyph `glyph` of face `info` through `localized`: each lookup in turn, the first of
+/// its subtables that covers the glyph giving its substitute (format 1, by a delta;
+/// format 2, from a list).
+pub fn localized_glyph(info: *const Info, localized: *const Localized, glyph: Glyph) Glyph {
+    assert(localized.count <= localized_subtables_max);
+    const data = info.data;
+    var substituted = glyph;
+    var done_lookup: ?u32 = null; // The lookup that substituted last: its rest passed over
+    const count = localized.count;
+    for (localized.subtables[0..count], localized.lookups[0..count]) |at, lookup| {
+        if (done_lookup == lookup) continue;
+        const subtable: i64 = at;
+        const coverage = subtable + ushort(data, subtable + 2);
+        const covered = coverage_index(data, coverage, substituted) orelse continue;
+        switch (ushort(data, subtable)) {
+            // Its delta added, modulo 65536
+            1 => substituted +%= @bitCast(short(data, subtable + 4)),
+            2 => {
+                if (covered >= ushort(data, subtable + 4)) continue;
+                substituted = ushort(data, subtable + 6 + 2 * @as(i64, covered));
+            },
+            else => continue,
+        }
+        done_lookup = lookup;
+    }
+    return if (substituted < info.glyph_count) substituted else glyph;
+}
+
 /// Where `glyph` is in a coverage table, or null if it isn't.
 fn coverage_index(data: []const u8, table: i64, glyph: u32) ?u32 {
     assert(table >= 0);
@@ -1619,4 +1754,51 @@ test "a font's glyphs are named by its post table, and its Unicode map is found"
     try std.testing.expectEqualStrings("A", names[glyph_index(&info, 'A')]);
     try std.testing.expectEqualStrings("adieresis", names[glyph_index(&info, 0xE4)]);
     try std.testing.expect(find_unicode_map(&info) != null);
+}
+
+test "a language's 'locl' substitutions give its forms of the Han script's glyphs" {
+    // A GSUB table alone: Simplified Chinese's 'locl' lookup turns glyph 5 into 9
+    const gsub = 28; // Past the directory and its one record
+    var data: [gsub + 76]u8 = @splat(0);
+    const words = [_][2]u32{
+        .{ 4, 1 }, .{ 12, 1 }, // The directory: one table
+        .{ gsub + 0, 1 }, .{ gsub + 4, 10 }, // Version 1, scripts at 10
+        .{ gsub + 6, 36 }, .{ gsub + 8, 50 }, // Features at 36, lookups at 50
+        .{ gsub + 10, 1 }, .{ gsub + 16, 8 }, // One script, 'hani', at 18
+        .{ gsub + 20, 1 }, .{ gsub + 26, 10 }, // One language, 'ZHS ', at 28
+        .{ gsub + 30, 0xffff }, .{ gsub + 32, 1 }, // Its one feature, 0
+        .{ gsub + 36, 1 }, .{ gsub + 42, 8 }, // One feature, 'locl', at 44
+        .{ gsub + 46, 1 }, .{ gsub + 50, 1 }, // Its one lookup, 0; one lookup
+        .{ gsub + 52, 4 }, .{ gsub + 54, lookup_single }, // At 54, a single one
+        .{ gsub + 58, 1 }, .{ gsub + 60, 8 }, // Its one subtable, at 62
+        .{ gsub + 62, 2 }, .{ gsub + 64, 8 }, // Format 2, coverage at 70
+        .{ gsub + 66, 1 }, .{ gsub + 68, 9 }, // One substitute: 9
+        .{ gsub + 70, 1 }, .{ gsub + 72, 1 }, // Coverage of format 1: one glyph
+        .{ gsub + 74, 5 }, // Glyph 5
+    };
+    for (words) |word| std.mem.writeInt(u16, data[word[0]..][0..2], @intCast(word[1]), .big);
+    @memcpy(data[12..16], "GSUB");
+    std.mem.writeInt(u32, data[20..24], gsub, .big);
+    @memcpy(data[gsub + 12 ..][0..4], "hani");
+    @memcpy(data[gsub + 22 ..][0..4], "ZHS ");
+    @memcpy(data[gsub + 38 ..][0..4], "locl");
+    const info: Info = .{
+        .data = &data,
+        .start = 0,
+        .glyph_count = 16,
+        .head = 0,
+        .hhea = 0,
+        .hmtx = 0,
+        .kern = null,
+        .gpos = null,
+        .index_map = 0,
+        .outlines = .{ .truetype = .{ .glyf = 0, .loca = 0, .loc_format = loca_short } },
+    };
+    const chinese = localized_of(&info, "ZHS ");
+    try std.testing.expectEqual(@as(u32, 1), chinese.count);
+    try std.testing.expectEqual(@as(Glyph, 9), localized_glyph(&info, &chinese, 5));
+    try std.testing.expectEqual(@as(Glyph, 6), localized_glyph(&info, &chinese, 6)); // Not covered
+    const korean = localized_of(&info, "KOR "); // A language the face has no forms for
+    try std.testing.expectEqual(@as(u32, 0), korean.count);
+    try std.testing.expectEqual(@as(Glyph, 5), localized_glyph(&info, &korean, 5));
 }

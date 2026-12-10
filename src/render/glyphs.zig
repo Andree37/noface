@@ -17,6 +17,7 @@ const cff_strings = @import("../gfx/cff_strings.zig");
 const type1 = @import("../gfx/type1.zig");
 const mac_glyph_names = @import("../gfx/mac_glyph_names.zig");
 const encodings = @import("../pdf/encodings.zig");
+const cjk_tables = @import("../pdf/cjk_tables.zig");
 const stand_in_faces = @import("stand_in.zig");
 const Vertex = @import("../gfx/outline.zig").Vertex;
 const Document = pdf_document.Document;
@@ -73,15 +74,18 @@ pub const Program = struct {
     /// A composite font's CIDs are, through its `/CIDToGIDMap`, glyph numbers of a
     /// TrueType program in the standard Macintosh order (`cids_are_glyphs`).
     cids_are_glyphs: bool = false,
+    /// A stand-in face's glyphs in the forms of the region a font of CJK text writes
+    /// (truetype.zig `Localized`): none for any other.
+    localized: truetype.Localized = .none,
 
     /// The program for font `dict`, whose text `read_font` already read; for one with
-    /// none noface draws, a stand-in face when `stand_in`, else none.
+    /// none noface draws, a face of those `stand_in` gives, else none.
     pub fn of(
         doc: *Document,
         work: std.mem.Allocator,
         dict: Dict,
         read_font: *const text_font.Font,
-        stand_in: bool,
+        stand_in: ?*const stand_in_faces.Faces,
     ) pdf_document.Error!Program {
         const descendant = try descendant_of(doc, dict);
         const holder = descendant orelse dict;
@@ -94,9 +98,14 @@ pub const Program = struct {
             font_program.outlines = try embedded(doc, work, font_descriptor);
         }
         if (font_program.outlines == .none) {
-            if (!stand_in) return font_program;
-            const described = try described_by(doc, holder, descriptor);
-            font_program.outlines = .{ .stand_in = stand_in_faces.choose(described).* };
+            const available = stand_in orelse return font_program;
+            const described = try described_by(doc, holder, descriptor, read_font);
+            const chosen = stand_in_faces.choose(&described, available);
+            font_program.outlines = .{ .stand_in = chosen.* };
+            if (described.cjk_text()) |text| {
+                const language = stand_in_faces.language(text);
+                font_program.localized = truetype.localized_of(chosen, language);
+            }
         }
         font_program.em = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| @floatFromInt(truetype.units_per_em(info)),
@@ -156,10 +165,20 @@ pub const Program = struct {
         if (font_program.outlines == .stand_in) {
             const char = stand_in_cid_char(font_program, text_glyph, read_font);
             if (char == 0) return 0;
-            return truetype.glyph_index(&font_program.outlines.stand_in, char);
+            return font_program.stand_in_glyph(char);
         }
         const map = font_program.cid_to_gid orelse return text_glyph.cid;
         return if (text_glyph.cid < map.len) map[text_glyph.cid] else 0;
+    }
+
+    /// Character `char`'s glyph in the stand-in face, in the form of its font's
+    /// region (`localized`); 0 for one the face hasn't.
+    fn stand_in_glyph(font_program: *const Program, char: u21) u32 {
+        assert(font_program.outlines == .stand_in);
+        assert(char != 0);
+        const face = &font_program.outlines.stand_in;
+        const found = truetype.glyph_index(face, char);
+        return truetype.localized_glyph(face, &font_program.localized, found);
     }
 
     /// Glyph `glyph_index`'s outline in font units, allocated from `alloc`.
@@ -241,7 +260,7 @@ pub const Program = struct {
             },
             .cff => |*font| try cff_map(font_program, alloc, font, encoding, symbolic),
             .type1 => |*font| try type1_map(font_program, alloc, font, encoding),
-            .stand_in => |*face| for (&font_program.by_code, 0..) |*slot, code| {
+            .stand_in => for (&font_program.by_code, 0..) |*slot, code| {
                 // A symbolic font naming no encoding has its program's own, unknown
                 // here: its `ToUnicode` says more than Standard's guess at it
                 const wanted = Wanted.of(read_font, encoding, symbolic, @intCast(code));
@@ -249,7 +268,7 @@ pub const Program = struct {
                 const char = if (wanted.char != 0)
                     wanted.char
                 else if (wanted.text != 0) wanted.text else guess;
-                slot.* = if (char == 0) 0 else truetype.glyph_index(face, char);
+                slot.* = if (char == 0) 0 else font_program.stand_in_glyph(char);
             },
             .procs => |*procs| {
                 for (&font_program.by_code, encoding.differences) |*slot, name| {
@@ -263,11 +282,12 @@ pub const Program = struct {
 };
 
 /// The character a composite font's CID stands for, to find it in the stand-in face:
-/// its `ToUnicode` character, else, for CIDs that are TrueType glyph numbers (through
-/// its `/CIDToGIDMap`), the character of the glyph's standard Macintosh name. A
-/// TrueType font numbers its first glyphs in that order (Apple's 'post' table, format
-/// 1), as the fonts such a file leaves out (Windows' Arial, Times New Roman) keep. 0
-/// for none.
+/// the one it names in the font's Chinese, Japanese or Korean collection (9.7.3: the
+/// CID is the glyph, whatever its text is said to be); else its `ToUnicode`
+/// character; else, for CIDs that are TrueType glyph numbers (through its
+/// `/CIDToGIDMap`), the character of the glyph's standard Macintosh name. A TrueType
+/// font numbers its first glyphs in that order (Apple's 'post' table, format 1), as the
+/// fonts such a file leaves out (Windows' Arial, Times New Roman) keep. 0 for none.
 fn stand_in_cid_char(
     font_program: *const Program,
     text_glyph: text_font.Glyph,
@@ -275,6 +295,10 @@ fn stand_in_cid_char(
 ) u21 {
     assert(font_program.composite);
     assert(font_program.outlines == .stand_in);
+    if (read_font.kind.composite.ordering) |ordering| {
+        const named = cjk_tables.char(ordering, text_glyph.cid);
+        if (named != 0) return named;
+    }
     const text = text_char(read_font, text_glyph.code);
     if (text != 0) return text;
     if (!font_program.cids_are_glyphs) return 0;
@@ -690,16 +714,24 @@ fn descendant_of(doc: *Document, dict: Dict) pdf_document.Error!?Dict {
 }
 
 /// What font `holder` (a simple font, or a composite one's descendant) says of itself
-/// that a stand-in face is chosen by: its name, and its descriptor's flags, weight and
-/// slant, none for a standard font given without one (9.6.2.2).
+/// that a stand-in face is chosen by: its name, its descriptor's flags, weight and
+/// slant, none for a standard font given without one (9.6.2.2), and the collection
+/// its CIDs are of, as `read_font` read it.
 // Assertions: it reads the font's dictionaries, data from outside the code.
 fn described_by(
     doc: *Document,
     holder: Dict,
     descriptor: ?Dict,
+    read_font: *const text_font.Font,
 ) pdf_document.Error!stand_in_faces.Described {
     const base_font = try doc.deref(holder.get("BaseFont") orelse .null);
-    var described: stand_in_faces.Described = .{ .name = base_font.as_name() orelse "" };
+    var described: stand_in_faces.Described = .{
+        .name = base_font.as_name() orelse "",
+        .ordering = switch (read_font.kind) {
+            .composite => |*composite| composite.ordering,
+            .simple => null,
+        },
+    };
     const given = descriptor orelse return described;
     described.flags = flags(doc, given);
     described.weight = try number_in(doc, given, "FontWeight");

@@ -42,7 +42,7 @@ Needs [Zig](https://ziglang.org) 0.17.
   it has built and never removes one, so it grows by gigabytes as the code changes;
   everything is rebuilt as it's next needed.
 - `zig build host-tools`: the tools that run on this computer, in `zig-out/bin`: the
-  dictionary builder, the snapshot converter and the packer.
+  dictionary builder, the snapshot converter, the packer and the CJK tables' maker.
 - `zig build package -Dversion=1.2.3`: the release zips, one per shipped model (see
   Packaging).
 
@@ -206,6 +206,32 @@ zig-out/bin/build_dictionary kaikki.org-dictionary-Portuguese.jsonl.gz dict-pt
 
 Then put `dict-en` (about 95 MB) and `dict-pt` (about 38 MB) in `/mnt/us/noface-data/`.
 A book's language is worked out from its text.
+
+## Chinese, Japanese and Korean PDFs
+
+A PDF's Chinese, Japanese or Korean text is read through Adobe's tables, carried in the
+program (`src/pdf/cjk/`, about 1.2 MB): each CMap PDF predefines (`90ms-RKSJ-H`,
+`UniGB-UCS2-H` and the rest of ISO 32000-1's table 118), which splits a string into
+codes and gives each its CID, and each collection's CIDs' characters (`Adobe-Japan1`
+and the other three), which a font without a `ToUnicode` map is read by. A CMap is
+stored as what it changes of another's (`src/pdf/cjk.zig` `predefined`, its `base`),
+so a vertical CMap or a UTF-16 one costs a few kilobytes. They are made from Adobe's
+own files by `cjk_tables`, which reads them with noface's own CMap readers:
+
+```
+zig build host-tools
+curl -L https://codeload.github.com/adobe-type-tools/cmap-resources/tar.gz/refs/heads/master | tar -xz
+curl -L https://codeload.github.com/adobe-type-tools/mapping-resources-pdf/tar.gz/refs/heads/master | tar -xz
+zig-out/bin/cjk_tables cmap-resources-master mapping-resources-pdf-master src/pdf/cjk
+```
+
+Text in such a font that the file doesn't embed is drawn in Noto Sans CJK JP Regular
+(`src/render/stand_in/cjk/`), which a release carries beside the app
+(`/mnt/us/noface/NotoSansCJKjp-Regular.otf`, 16.5 MB) and the app maps as it starts
+(`setup.stand_in_faces`): it is never read whole, only the pages of it that the glyphs
+drawn are found in, which the system lets go of as it needs. Each region's forms of
+the ideographs come from the face's own `locl` substitutions (`gfx/truetype.zig`
+`Localized`). Without the file, those characters are left out, as before it.
 
 ## Reading places on a device
 

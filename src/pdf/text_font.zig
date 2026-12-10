@@ -16,6 +16,8 @@ const glyph_list = @import("glyph_list.zig");
 const hex = @import("hex.zig");
 const utf16 = @import("utf16.zig");
 const cmap_mod = @import("cmap.zig");
+const cjk = @import("cjk.zig");
+const cjk_tables = @import("cjk_tables.zig");
 const standard_widths = @import("standard_widths.zig");
 const ranges_mod = @import("ranges.zig");
 const matrix_mod = @import("matrix.zig");
@@ -39,7 +41,7 @@ const thousandths = 1000;
 const font_matrix_default: Matrix = .{ .a = 0.001, .d = 0.001 };
 
 /// A `ToUnicode` map: code to characters.
-const Map = std.AutoHashMapUnmanaged(u32, Chars);
+pub const Map = std.AutoHashMapUnmanaged(u32, Chars);
 
 pub const Chars = struct {
     len: u8 = 0,
@@ -105,11 +107,14 @@ pub const Font = struct {
         widths: [simple_codes]f32,
     };
 
-    /// A composite font: its CMap, and its descendant's metrics by CID (9.7.4.3), each
-    /// with the default for a CID they don't give: its widths (`/W`, `/DW`), and set
-    /// down, its vertical displacements and position vectors (`/W2`, `/DW2`).
+    /// A composite font: its CMap, the Chinese, Japanese or Korean collection its CIDs
+    /// are of (null for another, as `Identity`), and its descendant's metrics by CID
+    /// (9.7.4.3), each with the default for a CID they don't give: its widths (`/W`,
+    /// `/DW`), and set down, its vertical displacements and position vectors (`/W2`,
+    /// `/DW2`).
     pub const Composite = struct {
         cmap: cmap_mod.Cmap,
+        ordering: ?cjk.Ordering = null,
         widths: CidMetrics(1) = .{},
         width_default: f32 = width_default,
         verticals: CidMetrics(3) = .{},
@@ -177,6 +182,7 @@ pub const Font = struct {
             .simple => {},
             .composite => |composite| kept.kind = .{ .composite = .{
                 .cmap = try composite.cmap.copy(alloc),
+                .ordering = composite.ordering,
                 .widths = try composite.widths.copy(alloc),
                 .width_default = composite.width_default,
                 .verticals = try composite.verticals.copy(alloc),
@@ -207,7 +213,9 @@ pub const Font = struct {
     }
 
     /// Code `code`, `len` bytes long, as a glyph: its characters by the `ToUnicode` map,
-    /// else a simple font's encoding (a composite font's codes say nothing without one).
+    /// else a simple font's encoding, or the character a composite font's CID stands
+    /// for in its Chinese, Japanese or Korean collection (9.10.2); a composite font's
+    /// codes say nothing else.
     fn glyph(font: *const Font, code: u32, len: u8) Glyph {
         assert(len >= 1);
         assert(len <= cmap_mod.code_bytes_max);
@@ -230,7 +238,7 @@ pub const Font = struct {
                 break :composite .{
                     .code = code,
                     .cid = cid,
-                    .chars = text orelse .{},
+                    .chars = text orelse collection_chars(composite.ordering, cid),
                     .metrics = composite.metrics(cid),
                     // Word spacing widens a one-byte 32 alone, in any font (9.3.3)
                     .space = len == 1 and code == ' ',
@@ -239,6 +247,16 @@ pub const Font = struct {
         };
     }
 };
+
+/// The character CID `cid` of collection `ordering` stands for: none for none, or for
+/// a font of no Chinese, Japanese or Korean collection.
+fn collection_chars(ordering: ?cjk.Ordering, cid: u32) Chars {
+    const collection = ordering orelse return .{};
+    const char = cjk_tables.char(collection, cid);
+    if (char == 0) return .{};
+    assert(char <= code_point_max);
+    return Chars.one(char);
+}
 
 pub const Glyphs = struct {
     font: *const Font,
@@ -265,18 +283,18 @@ const cmap_size_max = 1 << 24;
 /// each vertical CJK CMap is named (9.7.5.2, table 118).
 const vertical_name_end = "-V";
 
-/// A composite font's `/Encoding`: `Identity-H` or `-V` by name, or an embedded CMap.
-/// A predefined CJK CMap by name is read as the identity (cmap.zig), set down when its
-/// name says so.
+/// A composite font's `/Encoding`: a predefined CJK CMap by name (cjk_tables.zig),
+/// `Identity-H` or `-V`, or an embedded CMap. A name the standard doesn't predefine is
+/// read as the identity, set down when its name says so.
 fn encoding_cmap(
     doc: *Document,
     work: std.mem.Allocator,
     dict: Dict,
 ) error{OutOfMemory}!cmap_mod.Cmap {
     const data = try optional_stream(doc, work, dict.get("Encoding")) orelse {
-        // A name: the identity, or one noface can't read
-        var named: cmap_mod.Cmap = .identity;
         const name = (try doc.deref(dict.get("Encoding") orelse .null)).as_name() orelse "";
+        if (cjk_tables.table(name)) |table| return .of_table(table);
+        var named: cmap_mod.Cmap = .identity;
         if (std.mem.endsWith(u8, name, vertical_name_end)) named.writing = .vertical;
         return named;
     };
@@ -286,16 +304,23 @@ fn encoding_cmap(
     return cmap;
 }
 
-/// A composite font's CMap and its descendant's metrics (9.7.4.3), read into `work`.
+/// A composite font's CMap, its collection, and its descendant's metrics (9.7.4.3),
+/// read into `work`. Its collection is its CMap's, a predefined one's, else its
+/// descendant's `/CIDSystemInfo`'s (9.10.2, its step b, and the font it applies to).
 fn read_composite(
     doc: *Document,
     work: std.mem.Allocator,
     dict: Dict,
 ) error{OutOfMemory}!Font.Composite {
     var composite: Font.Composite = .{ .cmap = try encoding_cmap(doc, work, dict) };
+    switch (composite.cmap.cids) {
+        .table => |*table| composite.ordering = table.ordering,
+        .identity, .ranges => {},
+    }
     const kids = try doc.deref(dict.get("DescendantFonts") orelse return composite);
     if (kids != .array or kids.array.len == 0) return composite;
     const descendant = try doc.dict_of(kids.array[0]) orelse return composite;
+    composite.ordering = composite.ordering orelse try system_ordering(doc, descendant);
     const dw = try doc.deref(descendant.get("DW") orelse .null);
     if (dw.number()) |given| composite.width_default = @floatCast(given);
     const dw2 = try doc.deref(descendant.get("DW2") orelse .null);
@@ -313,6 +338,16 @@ fn read_composite(
     assert(composite.cmap.spaces_count > 0);
     assert(composite.widths.runs.len <= 2 * ranges_mod.ranges_max);
     return composite;
+}
+
+/// The Chinese, Japanese or Korean collection CIDFont `descendant`'s `/CIDSystemInfo`
+/// names (9.7.3); null for another, or none.
+fn system_ordering(doc: *Document, descendant: Dict) error{OutOfMemory}!?cjk.Ordering {
+    const system = try doc.dict_of(descendant.get("CIDSystemInfo")) orelse return null;
+    const registry = try doc.deref(system.get("Registry") orelse .null);
+    const ordering = try doc.deref(system.get("Ordering") orelse .null);
+    if (registry != .string or ordering != .string) return null;
+    return cjk.Ordering.named(registry.string, ordering.string);
 }
 
 /// Whether `given` names an identity CMap (9.7.5.2): `Identity-H` or `Identity-V`.
@@ -743,7 +778,7 @@ fn hex_code(digits: []const u8) u21 {
 
 /// A `ToUnicode` CMap's `bfchar` and `bfrange` entries into `map` (9.10.3): codes to
 /// the UTF-16BE characters they stand for.
-fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) error{OutOfMemory}!void {
+pub fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) error{OutOfMemory}!void {
     assert(data.len <= lexer.file_size_max);
     var writer: MapWriter = .{ .alloc = alloc, .map = map };
     var tokens = Lexer.init(data, 0);
@@ -1059,6 +1094,44 @@ test "a composite font's codes are split by its own CMap, each width by its CID"
         try std.testing.expectEqual(Writing.horizontal, set.writing);
         try std.testing.expectEqual([2]f32{ 0, 0 }, set.origin);
     }
+}
+
+test "a predefined CJK CMap splits codes as Adobe's does, each CID its collection's character" {
+    // Shift-JIS by name, with no ToUnicode map: once read as the identity, two bytes a
+    // code, the half-width "A" and あ (82 A0) a glyph of no character, at no CID's width
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Font /Subtype /Type0 /Encoding /90ms-RKSJ-V /DescendantFonts [5 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Ryumin-Light " ++
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> " ++
+            "/W [231 [500]] >>",
+        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [7 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType2 " ++
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 2 >> >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const sjis = try Font.of(&doc, alloc, (try doc.dict_of(.{ .ref = .{ .num = 4, .gen = 0 } })).?);
+    try std.testing.expectEqual(Writing.vertical, sjis.writing());
+    try std.testing.expectEqual(cjk.Ordering.japan1, sjis.kind.composite.ordering.?);
+    var glyphs = sjis.glyphs(" \x82\xa0");
+    const space = glyphs.next().?;
+    try std.testing.expectEqual(@as(u32, 231), space.cid);
+    try std.testing.expectEqual(@as(u21, 0x2002), space.chars.slice()[0]); // Half-width
+    try std.testing.expect(space.space);
+    const hiragana = glyphs.next().?;
+    try std.testing.expectEqual(@as(u32, 0x82a0), hiragana.code);
+    try std.testing.expectEqual(@as(u21, 0x3042), hiragana.chars.slice()[0]); // あ
+    try std.testing.expect(glyphs.next() == null);
+    // The identity, its collection the descendant's: 가 is CID 1086 of Korea1
+    const korean_dict = (try doc.dict_of(.{ .ref = .{ .num = 6, .gen = 0 } })).?;
+    const korean = try Font.of(&doc, alloc, korean_dict);
+    var korean_glyphs = korean.glyphs("\x04\x3e");
+    try std.testing.expectEqual(@as(u21, 0xac00), korean_glyphs.next().?.chars.slice()[0]);
 }
 
 test "a font set down advances by its vertical metrics, its origin moved by their vector" {

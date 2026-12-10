@@ -116,9 +116,13 @@ const saved_file = @import("../../base/saved_file.zig");
 /// drawn as transparency asks (render/transparency.zig); JPEG 2000 pictures (JPXDecode)
 /// decoded and drawn (gfx/jpx.zig), and CCITT fax pictures (CCITTFaxDecode) and JBIG2
 /// pictures (JBIG2Decode), a scan's, decoded and drawn (pdf/ccitt.zig, pdf/jbig2.zig),
-/// not passed over: so a book's pages, their text and their ink measures can differ;
-/// every PDF read and measured once again. The test PDFs' print moves with the header
-/// alone, as they have none of these.
+/// not passed over; a composite font's codes split by the predefined CJK CMap it names
+/// and its text, without a `ToUnicode` map, read through its collection's characters
+/// (pdf/cjk_tables.zig), and a font of CJK text it leaves out drawn in the CJK face
+/// (render/stand_in.zig), whose file the face's print (`stand_in_print`) says whether
+/// pages were measured with: so a book's pages, their text and their ink measures can
+/// differ; every PDF read and measured once again. The test PDFs' print moves with the
+/// header alone, as they have none of these.
 const version: u32 = 13;
 
 /// A saved file's kind and version, keyed by `key`.
@@ -150,14 +154,16 @@ pub const Saved = struct {
 };
 
 /// The store for the book printed `print` (formats.zig `print`), kept as
-/// `state_path`'s, its path in `alloc`, its pages measured in the stand-in faces for
-/// fonts noface can't draw: null for one opened with a password, never saved.
+/// `state_path`'s, its path in `alloc`, its pages measured in the stand-in faces
+/// `faces` for fonts noface can't draw: null for one opened with a password, never
+/// saved.
 pub fn store_at(
     alloc: std.mem.Allocator,
     state_path: []const u8,
     print: u64,
     screen: Screen,
     password: []const u8,
+    faces: *const stand_in_faces.Faces,
 ) !?Store {
     assert(state_path.len > 0);
     assert(screen.width > 0);
@@ -167,18 +173,21 @@ pub fn store_at(
     return .{
         .path = try alloc.dupeSentinel(u8, path, 0),
         .key = key(print, screen),
-        .face = stand_in_print(),
+        .face = stand_in_print(faces),
     };
 }
 
 /// Which stand-in faces pages are measured in (render/stand_in.zig), as one number:
-/// each face's print (`face_print`) in turn, so a face changed in a later noface
-/// changes it, and pages measured in the old one are measured again.
-pub fn stand_in_print() u64 {
+/// each face's print (`face_print`) in turn, the CJK face's last, or none without its
+/// file, so a face changed in a later noface, or its file found or lost, changes it,
+/// and pages measured in the old ones are measured again.
+pub fn stand_in_print(faces: *const stand_in_faces.Faces) u64 {
     var print: u64 = 0;
     for (stand_in_faces.faces) |family| {
         for (family) |face| print = digest.of_numbers(print, &.{face_print(face)});
     }
+    const cjk_print = if (faces.cjk) |cjk_face| face_print(cjk_face) else 0;
+    print = digest.of_numbers(print, &.{cjk_print});
     assert(stand_in_faces.faces.len > 0);
     return print;
 }
@@ -502,7 +511,7 @@ fn read_as_reader(alloc: std.mem.Allocator, data: []const u8) !Saved {
     const book = try pdf_format.parse(alloc, &region, data);
     var doc = try pdf_document.Document.open(alloc, data, "");
     var shape_raster = try render.Raster.init(alloc, print_measure.width, print_measure.height);
-    var fonts = try render.Fonts.init(alloc, false);
+    var fonts = try render.Fonts.init(alloc, null);
     const measured = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     for (measured, 0..) |*page, i| {
         const width = print_measure.width;
@@ -686,19 +695,24 @@ test "a book opened with a password is never saved" {
     const state_path = "/d/state-0bee89b07a248e27";
     const alloc = std.testing.allocator;
     const print = formats.print(data, .pdf);
-    const locked = try store_at(alloc, state_path, print, print_measure, "pw");
+    const locked = try store_at(alloc, state_path, print, print_measure, "pw", &.{});
     try std.testing.expect(locked == null);
-    const store = (try store_at(alloc, state_path, print, print_measure, "")).?;
+    const store = (try store_at(alloc, state_path, print, print_measure, "", &.{})).?;
     defer alloc.free(store.path);
     try std.testing.expectEqualStrings("/d/fixed-0bee89b07a248e27", store.path);
-    try std.testing.expectEqual(stand_in_print(), store.face);
+    try std.testing.expectEqual(stand_in_print(&.{}), store.face);
 }
 
 test "the stand-in faces have a print of their own, the same each time" {
     const regular = face_print(truetype.init(test_fonts[0]).?);
-    try std.testing.expect(stand_in_print() != regular);
-    try std.testing.expect(stand_in_print() != 0);
-    try std.testing.expectEqual(stand_in_print(), stand_in_print());
+    const latin = stand_in_print(&.{});
+    try std.testing.expect(latin != regular);
+    try std.testing.expect(latin != 0);
+    try std.testing.expectEqual(latin, stand_in_print(&.{}));
+    // A CJK face found, or another one, is another print
+    const with_cjk = stand_in_print(&.{ .cjk = truetype.init(test_fonts[0]).? });
+    try std.testing.expect(with_cjk != latin);
+    try std.testing.expect(with_cjk != stand_in_print(&.{ .cjk = truetype.init(test_fonts[1]).? }));
 }
 
 /// Two faces a PDF's pages may be measured in, for fonts noface can't draw.

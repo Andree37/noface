@@ -17,6 +17,7 @@ const memory = @import("../base/memory.zig");
 const Page = @import("../gfx/page.zig").Page;
 const render = @import("page.zig");
 const fit = @import("fit.zig");
+const stand_in_faces = @import("stand_in.zig");
 const crop = @import("crop.zig");
 const raster = @import("../gfx/raster.zig");
 const Document = pdf_document.Document;
@@ -80,7 +81,7 @@ pub const View = struct {
     doc: Document,
     /// The fonts every page is measured and drawn in, kept from page to page in the
     /// book's memory, apart from any page's, and let go of with the book. Fonts noface
-    /// can't draw yet are drawn in the stand-in face given, or left out without one.
+    /// can't draw yet are drawn in the stand-in faces it's opened with.
     fonts: render.Fonts,
     /// The book's box, cropped to on every page: found from its text's ink as it opens,
     /// or, when it has too little text, measured as its first page is shown.
@@ -95,14 +96,15 @@ pub const View = struct {
     area: Area,
 
     /// The PDF `doc`, opened in the book's memory `alloc`, kept there for showing its
-    /// pages in `area`, its box found from `ink`, its pages' ink as their text lays it
-    /// out (the parse's), in `work`. Its pages as `saved` has them measured
+    /// pages in `area`, in the stand-in faces `stand_in` where its fonts need them, its
+    /// box found from `ink`, its pages' ink as their text lays it out (the parse's), in
+    /// `work`. Its pages as `saved` has them measured
     /// (screens/reader/fixed_store.zig), copied, are never measured again; none saved
     /// (null) is none measured.
     pub fn open(
         alloc: std.mem.Allocator,
         doc: Document,
-        stand_in: bool,
+        stand_in: stand_in_faces.Faces,
         ink: []const ?page_ink.Shape,
         saved: ?[]const ?crop.Measured,
         area: Area,

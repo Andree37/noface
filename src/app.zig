@@ -12,6 +12,7 @@ const book_model = @import("model/book.zig");
 const cover = @import("gfx/image.zig");
 const picture_cache = @import("gfx/picture_cache.zig");
 const book_picture = @import("render/book_picture.zig");
+const stand_in_faces = @import("render/stand_in.zig");
 const draw = @import("ui/draw.zig");
 const style = @import("ui/style.zig");
 const state = @import("sys/state.zig");
@@ -102,6 +103,9 @@ pub const App = struct {
     /// Where noface notes that it has the radio off while reading: in its data folder.
     wifi_note: NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages
+    /// The faces a PDF's text is drawn in where its fonts aren't embedded, the CJK one
+    /// among them when its file was found (setup.zig `stand_in_faces`).
+    stand_in: stand_in_faces.Faces = .{},
     /// The reader's settings, speed and journal, and their files (user_data.zig).
     user: user_data.UserData,
     /// The status as last read, with the offset from UTC every local time is read with.

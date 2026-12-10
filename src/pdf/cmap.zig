@@ -1,13 +1,16 @@
 //! A composite font's encoding CMap (ISO 32000-1, 9.7.5 and 9.7.6): how a string's bytes
 //! split into codes, by its codespace ranges, each code from one to four bytes, and the
 //! CID each code selects. `Identity-H` and `-V` are two bytes a code, each its own CID;
-//! a CMap the file embeds gives its own. The predefined CJK CMaps by name need Adobe's
-//! tables, which noface doesn't carry: they're read as the identity, as before them.
+//! a CMap the file embeds gives its own; one predefined for Chinese, Japanese or Korean
+//! by name (9.7.5.2, table 118) gives Adobe's, from its table as stored
+//! (cjk_tables.zig), in the form `table_bytes` writes and `Table.of` reads.
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
 const hex = @import("hex.zig");
 const ranges_mod = @import("ranges.zig");
+const cjk = @import("cjk.zig");
 const Lexer = lexer.Lexer;
 
 /// The longest code, in bytes (9.7.6.2).
@@ -33,10 +36,12 @@ pub const Cmap = struct {
     cids: Cids,
     writing: Writing = .horizontal,
 
-    /// Codes to CIDs: each its own, or by the ranges an embedded CMap gives.
+    /// Codes to CIDs: each its own, by the ranges an embedded CMap gives, or by a
+    /// predefined CMap's table.
     pub const Cids = union(enum) {
         identity,
         ranges: []const CidRange, // Sorted by `first`
+        table: Table,
     };
 
     /// `Identity-H` (and `-V`): two bytes a code, the code its own CID.
@@ -68,19 +73,25 @@ pub const Cmap = struct {
         return .{ .value = value_of(bytes[0..shortest]), .len = shortest };
     }
 
+    /// The predefined CMap `table`: its codespaces, the way it sets its glyphs, and its
+    /// CIDs, read from the table wherever they're looked for.
+    pub fn of_table(table: Table) Cmap {
+        assert(table.spaces.len > 0); // Every predefined CMap names its codespaces
+        assert(table.spaces.len <= spaces_max);
+        var cmap: Cmap = .{ .cids = .{ .table = table }, .writing = table.writing };
+        @memcpy(cmap.spaces[0..table.spaces.len], table.spaces);
+        cmap.spaces_count = @intCast(table.spaces.len);
+        return cmap;
+    }
+
     /// The CID `code` selects; 0 (`.notdef`) for one no range maps.
     pub fn cid(cmap: *const Cmap, code: u32) u32 {
         assert(cmap.spaces_count > 0);
-        const ranges = switch (cmap.cids) {
-            .identity => return code,
-            .ranges => |sorted| sorted,
+        return switch (cmap.cids) {
+            .identity => code,
+            .ranges => |sorted| found(sorted, code) orelse 0,
+            .table => |*table| table.cid(code),
         };
-        // The ranges starting at or before it, the last of them the one that may hold it
-        const before = std.sort.partitionPoint(CidRange, ranges, code, starts_by);
-        if (before == 0) return 0;
-        const range = ranges[before - 1];
-        assert(range.first <= code);
-        return if (code <= range.last) range.cid + (code - range.first) else 0;
     }
 
     /// The codespace range `<low> <high>`, when there's room and its ends are of one
@@ -104,7 +115,7 @@ pub const Cmap = struct {
         assert(cmap.spaces_count > 0);
         var kept = cmap.*;
         switch (cmap.cids) {
-            .identity => {},
+            .identity, .table => {}, // A table is the program's own, never copied
             .ranges => |ranges| kept.cids = .{ .ranges = try alloc.dupe(CidRange, ranges) },
         }
         assert(kept.spaces_count == cmap.spaces_count);
@@ -112,8 +123,96 @@ pub const Cmap = struct {
     }
 };
 
+/// A predefined CMap as stored (cjk_tables.zig): its codespaces, the way it sets its
+/// glyphs, its collection, and its CID ranges, each sorted and disjoint: its own, then
+/// those of the CMap it's stored as changes to, and so on (cjk.zig `Predefined.base`).
+/// A code selects the CID of the first that holds it, even 0: what a CMap gives a code
+/// its base maps and it doesn't.
+pub const Table = struct {
+    layers: [cjk.depth_max][]const CidRange,
+    spaces: []const Space,
+    writing: Writing,
+    ordering: cjk.Ordering,
+
+    /// The CID `code` selects; 0 (`.notdef`) for one no layer maps.
+    pub fn cid(table: *const Table, code: u32) u32 {
+        assert(table.spaces.len > 0);
+        assert(table.layers.len == cjk.depth_max);
+        for (table.layers) |layer| {
+            if (found(layer, code)) |selected| return selected;
+        }
+        return 0;
+    }
+};
+
+/// How a table is stored, little-endian as every machine noface runs on is: this head,
+/// its codespaces, then from the next four bytes on its own CID ranges, read in place.
+const TableHead = extern struct { writing: u32, spaces_count: u32 };
+
+comptime {
+    assert(builtin.cpu.arch.endian() == .little);
+    assert(@sizeOf(TableHead) == 8);
+    assert(@sizeOf(Space) == 1 + 2 * code_bytes_max);
+    assert(@sizeOf(CidRange) == 12);
+}
+
+/// Where a stored table's ranges start, past its head and `spaces_count` codespaces.
+fn ranges_at(spaces_count: u32) u32 {
+    assert(spaces_count <= spaces_max);
+    const end: u32 = @sizeOf(TableHead) + spaces_count * @sizeOf(Space);
+    return std.mem.alignForward(u32, end, @alignOf(CidRange));
+}
+
+/// A table as stored, in `alloc`: codespaces `spaces`, set the way `writing` says, its
+/// own ranges `ranges` (tools/cjk_tables.zig writes them).
+pub fn table_bytes(
+    alloc: std.mem.Allocator,
+    spaces: []const Space,
+    writing: Writing,
+    ranges: []const CidRange,
+) error{OutOfMemory}![]align(@alignOf(CidRange)) u8 {
+    assert(spaces.len > 0);
+    assert(spaces.len <= spaces_max);
+    const count: u32 = @intCast(spaces.len);
+    const start = ranges_at(count);
+    const size = start + ranges.len * @sizeOf(CidRange);
+    const bytes = try alloc.alignedAlloc(u8, .of(CidRange), size);
+    @memset(bytes, 0);
+    const head: TableHead = .{ .writing = @backingInt(writing), .spaces_count = count };
+    @memcpy(bytes[0..@sizeOf(TableHead)], std.mem.asBytes(&head));
+    @memcpy(bytes[@sizeOf(TableHead)..][0 .. count * @sizeOf(Space)], std.mem.sliceAsBytes(spaces));
+    @memcpy(bytes[start..], std.mem.sliceAsBytes(ranges));
+    assert(stored(bytes).ranges.len == ranges.len);
+    return bytes;
+}
+
+/// What a stored table holds: its codespaces, the way it sets its glyphs, and its own
+/// ranges, read in place from `bytes`, which are noface's own, four-byte aligned.
+pub const Stored = struct {
+    spaces: []const Space,
+    writing: Writing,
+    ranges: []const CidRange,
+};
+
+/// The table stored as `bytes`.
+pub fn stored(bytes: []align(@alignOf(CidRange)) const u8) Stored {
+    assert(bytes.len >= @sizeOf(TableHead));
+    const head = std.mem.bytesToValue(TableHead, bytes[0..@sizeOf(TableHead)]);
+    assert(head.spaces_count > 0);
+    assert(head.writing <= wmode_vertical);
+    const start = ranges_at(head.spaces_count);
+    const spaces_bytes = bytes[@sizeOf(TableHead)..][0 .. head.spaces_count * @sizeOf(Space)];
+    assert((bytes.len - start) % @sizeOf(CidRange) == 0);
+    return .{
+        .spaces = std.mem.bytesAsSlice(Space, spaces_bytes),
+        .writing = @fromBackingInt(@intCast(head.writing)),
+        .ranges = @alignCast(std.mem.bytesAsSlice(CidRange, bytes[start..])),
+    };
+}
+
 /// A codespace range: codes of `len` bytes, each byte within the range's own (9.7.6.2).
-const Space = struct {
+/// Laid out as a table stores it.
+pub const Space = extern struct {
     len: u8,
     low: [code_bytes_max]u8,
     high: [code_bytes_max]u8,
@@ -127,8 +226,8 @@ const Space = struct {
     }
 };
 
-/// Codes `first` to `last` selecting CIDs from `cid` on.
-pub const CidRange = struct {
+/// Codes `first` to `last` selecting CIDs from `cid` on. Laid out as a table stores it.
+pub const CidRange = extern struct {
     first: u32,
     last: u32,
     cid: u32,
@@ -140,6 +239,18 @@ pub const CidRange = struct {
         return .{ .first = first, .last = last, .cid = range.cid + (first - range.first) };
     }
 };
+
+/// The CID the range of `ranges` (sorted by `first`, disjoint) holding `code` gives it;
+/// null for none.
+pub fn found(ranges: []const CidRange, code: u32) ?u32 {
+    // The ranges starting at or before it, the last of them the one that may hold it
+    const before = std.sort.partitionPoint(CidRange, ranges, code, starts_by);
+    if (before == 0) return null;
+    const range = ranges[before - 1];
+    assert(range.first <= code);
+    assert(range.first <= range.last);
+    return if (code <= range.last) range.cid + (code - range.first) else null;
+}
 
 fn value_of(bytes: []const u8) u32 {
     assert(bytes.len <= code_bytes_max);
@@ -290,4 +401,39 @@ test "overlapping CID ranges give each code the last range's that holds it" {
     try std.testing.expectEqual(@as(u32, 105), cmap.cid(5));
     try std.testing.expectEqual(@as(u32, 505), cmap.cid(0x15));
     try std.testing.expectEqual(@as(u32, 100 + 0x30), cmap.cid(0x30));
+}
+
+test "a stored table reads back as written, its layers each code's first to hold it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Shift-JIS's codespaces: one byte below 0x81, two from it on
+    const base_text = "begincodespacerange <00> <80> <8140> <9ffc> endcodespacerange " ++
+        "2 begincidrange <20> <7e> 1 <8140> <817e> 633 endcidrange";
+    const base = try read(alloc, base_text);
+    const spaces = base.spaces[0..base.spaces_count];
+    const base_bytes = try table_bytes(alloc, spaces, .horizontal, base.cids.ranges);
+    // Set down: one code changed, one its base maps given none
+    const changes = [_]CidRange{
+        .{ .first = 0x8141, .last = 0x8141, .cid = 7887 },
+        .{ .first = 0x8142, .last = 0x8142, .cid = 0 },
+    };
+    const own_bytes = try table_bytes(alloc, spaces, .vertical, &changes);
+    const own = stored(own_bytes);
+    try std.testing.expectEqual(Writing.vertical, own.writing);
+    try std.testing.expectEqualSlices(Space, spaces, own.spaces);
+    const table: Table = .{
+        .layers = .{ own.ranges, stored(base_bytes).ranges, &.{} },
+        .spaces = own.spaces,
+        .writing = own.writing,
+        .ordering = .japan1,
+    };
+    const cmap = Cmap.of_table(table);
+    try std.testing.expectEqual(Writing.vertical, cmap.writing);
+    try std.testing.expectEqual(Code{ .value = 0x8141, .len = 2 }, cmap.next("\x81\x41").?);
+    try std.testing.expectEqual(@as(u32, 7887), cmap.cid(0x8141));
+    try std.testing.expectEqual(@as(u32, 0), cmap.cid(0x8142));
+    try std.testing.expectEqual(@as(u32, 636), cmap.cid(0x8143)); // The base's
+    try std.testing.expectEqual(@as(u32, 'A' - 0x20 + 1), cmap.cid('A'));
+    try std.testing.expectEqual(@as(u32, 0), cmap.cid(0x9000)); // In none
 }

@@ -120,7 +120,8 @@ fn read_fixed(
         .height = a.display.screen.height,
     };
     const state_path = book.state_path;
-    var store = try fixed_store.store_at(alloc, state_path, book.print, screen, password);
+    const faces = &a.stand_in;
+    var store = try fixed_store.store_at(alloc, state_path, book.print, screen, password, faces);
     // Opened once, in the book's memory, its pages drawn through it however its text is
     // found: as saved, or read from it now
     const doc = try pdf_document.Document.open(alloc, data, password);
@@ -319,7 +320,8 @@ fn fixed_pages(
     const budget = &a.regions.pages_budget;
     const area = pdf_place.area(a.display.screen.width, a.display.screen.height);
     const measured = fixed.measured;
-    view.* = try .open(alloc, fixed.document, true, fixed.ink, measured, area, budget);
+    const faces = a.stand_in;
+    view.* = try .open(alloc, fixed.document, faces, fixed.ink, measured, area, budget);
     const paging: pagination.Pagination = .{ .pages = pages, .kind = .{ .fixed = .{
         .view = view,
         .store = fixed.store,

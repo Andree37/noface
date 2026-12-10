@@ -288,7 +288,7 @@ pub fn use_glyph_cache() !void {
 /// reads as a font; else none, its characters left out. Mapped, it's read in only as
 /// its glyphs are found and drawn, and the system lets those pages go as it needs.
 pub fn stand_in_faces(cjk_path: [*:0]const u8) stand_in.Faces {
-    assert(cjk_path[0] == '/'); // Found by where it is, never where noface was started
+    assert(cjk_path[0] != 0); // A path, as file.map takes it
     const data = file.map(cjk_path) catch |err| {
         log.info("no CJK face: {s}", .{@errorName(err)});
         return .{};

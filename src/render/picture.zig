@@ -174,13 +174,19 @@ pub fn draw_grays(
     assert(width > 0);
     assert(pixels.len == @as(u64, width) * height);
     const gray: Gray = .{ .pixels = pixels, .width = width, .height = height };
-    const info: Info = .{
+    try blit(painter, ctm, paint, gray_info(width, height), gray, null);
+}
+
+/// A picture of grays already made, `width` by `height`, a byte each, as they are.
+fn gray_info(width: u32, height: u32) Info {
+    assert(width > 0);
+    assert(height > 0);
+    return .{
         .width = width,
         .height = height,
         .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
         .inverted = false,
     };
-    try blit(painter, ctm, paint, info, gray, null);
 }
 
 /// `draw`, but every picture appears: one the page's memory can't hold stands as a box
@@ -1212,12 +1218,7 @@ fn placeholder(painter: *Painter, ctm: Matrix, paint: *const Paint) void {
 
 /// The placeholder as a picture: one sample of its gray.
 const placeholder_pixels = [1]u8{placeholder_gray};
-const placeholder_info: Info = .{
-    .width = placeholder_pixels.len,
-    .height = 1,
-    .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
-    .inverted = false,
-};
+const placeholder_info: Info = gray_info(placeholder_pixels.len, 1);
 
 /// Where a picture placed by `ctm` lands: the pixels inside its clip's rectangle its
 /// unit square's corners bound, the transform back from the page into its square, and
@@ -1735,12 +1736,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
     var pixels: [35]u8 = undefined;
     for (&pixels, 0..) |*pixel, index| pixel.* = @intCast(index * 7);
     const gray: Gray = .{ .pixels = &pixels, .width = 7, .height = 5 };
-    const info: Info = .{
-        .width = 7,
-        .height = 5,
-        .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
-        .inverted = false,
-    };
+    const info = gray_info(7, 5);
     // A clip of the whole page as a shape: the general path, each sample blended in whole
     const whole = try alloc.alloc(u8, size * size);
     @memset(whole, 255);
@@ -2004,12 +2000,7 @@ test "a bilevel row's changing elements, found a byte or a change at a time" {
 }
 
 test "a CCITT picture's ink is its samples' as the picture reads them, black as /BlackIs1 says" {
-    const gray: Info = .{
-        .width = 1,
-        .height = 1,
-        .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
-        .inverted = false,
-    };
+    const gray = gray_info(1, 1);
     try std.testing.expectEqual(Ink{ .white = 255, .black = 0 }, ink_of(gray, false).?);
     try std.testing.expectEqual(Ink{ .white = 0, .black = 255 }, ink_of(gray, true).?);
     var turned = gray;

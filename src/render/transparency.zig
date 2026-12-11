@@ -104,6 +104,13 @@ pub const Layers = struct {
     /// group: never, when the walk refuses it.
     asked: ?Asked = null,
 
+    /// Whether another group or mask may begin inside those begun: as deep as the walk's
+    /// frames go, which an SVG's elements may go past (render/svg.zig).
+    pub fn holds_another(layers: *const Layers) bool {
+        assert(layers.count <= layers.stack.len);
+        return layers.count < layers.stack.len;
+    }
+
     /// A transparency group begun (11.6.6): a PDF form the walk begins, whose `/Group`
     /// says whether it's `isolated_said` (`isolated_flag`), or an SVG element drawn with
     /// an opacity (SVG 1.1, 14.5), which isn't; in `paint`, its state, clipped to its

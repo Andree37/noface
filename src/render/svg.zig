@@ -566,7 +566,8 @@ const Walk = struct {
         var opened: Opened = .{ .clip = within };
         if (style.clip_path) |id| opened = try walk.clip_path(opened, id, box, ctm);
         const layers = &walk.layers;
-        if (style.opacity < 1 and layers.count < layers.stack.len) {
+        // Past the groups the layers hold, drawn straight, its opacity left out
+        if (style.opacity < 1 and layers.holds_another()) {
             const under: Paint = .{ .clip = opened.clip, .fill_alpha = style.opacity };
             var inner = under;
             try layers.group_begun(walk.painter, &inner, false);

@@ -252,7 +252,7 @@ pub const Lexer = struct {
 
 /// A word as a number: an integer, or a real with one point. Null for anything else,
 /// as what a number parser also takes (an underscore, a base prefix) makes no PDF number.
-fn number(word: []const u8) ?Token {
+pub fn number(word: []const u8) ?Token {
     assert(word.len > 0);
     const first = word[0];
     if (!std.ascii.isDigit(first) and first != '+' and first != '-' and first != '.') return null;

@@ -8,6 +8,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const document = @import("document.zig");
+const lexer = @import("lexer.zig");
 const test_files = @import("test_files.zig");
 const filters = @import("filters.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
@@ -1035,15 +1036,15 @@ fn step_of(word: []const u8) ?Step {
     if (eq(word, "true")) return .{ .push = .boolean(true) };
     if (eq(word, "false")) return .{ .push = .boolean(false) };
     if (Operator.of(word)) |operator| return .{ .operator = operator };
-    const lead = word[0];
-    const numeric = std.ascii.isDigit(lead) or lead == '-' or lead == '+' or lead == '.';
-    if (!numeric) return null;
-    if (std.fmt.parseInt(i32, word, 10)) |integer| {
-        return .{ .push = .integer(@floatFromInt(integer)) };
-    } else |_| {} // Ignored: not an integer, read as a real
-    const real = std.fmt.parseFloat(f64, word) catch return null;
-    if (!std.math.isFinite(real)) return null;
-    return .{ .push = .real(real) };
+    // A number as PDF writes one (7.3.3), as the file's own numbers are read
+    const read = lexer.number(word) orelse return null;
+    return switch (read) {
+        .integer => |value| .{ .push = .integer(@floatFromInt(value)) },
+        .real => |value| .{ .push = .real(value) },
+        .name, .literal, .hex, .array_open, .array_close, .dict_open, .dict_close, .keyword => {
+            unreachable; // A word read as a number is one
+        },
+    };
 }
 
 fn eq(left: []const u8, right: []const u8) bool {
@@ -1058,9 +1059,6 @@ const Tokens = struct {
 
     const Token = union(enum) { open, close, word: []const u8 };
 
-    /// PDF's white space (7.2.2, table 1).
-    const white_space = " \t\r\n\x00\x0c";
-
     /// The next token, null at the end.
     fn next(tokens: *Tokens) ?Token {
         assert(tokens.at <= tokens.text.len);
@@ -1071,7 +1069,7 @@ const Tokens = struct {
             if (byte == '%') {
                 const end = std.mem.indexOfAnyPos(u8, text, tokens.at, "\r\n") orelse text.len;
                 tokens.at = @intCast(end);
-            } else if (std.mem.indexOfScalar(u8, white_space, byte) != null) {
+            } else if (lexer.is_space(byte)) {
                 tokens.at += 1;
             } else break;
         }
@@ -1080,13 +1078,10 @@ const Tokens = struct {
         tokens.at += 1;
         if (text[start] == '{') return .open;
         if (text[start] == '}') return .close;
-        while (tokens.at < text.len and !ends_word(text[tokens.at])) tokens.at += 1;
+        // A word ends at white space or a delimiter (7.2.2), a brace among them
+        while (tokens.at < text.len and lexer.is_regular(text[tokens.at])) tokens.at += 1;
         assert(tokens.at > start);
         return .{ .word = text[start..tokens.at] };
-    }
-
-    fn ends_word(byte: u8) bool {
-        return std.mem.indexOfScalar(u8, white_space ++ "{}%", byte) != null;
     }
 };
 

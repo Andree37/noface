@@ -283,6 +283,10 @@ pub fn use_glyph_cache() !void {
     glyph_cache.use(&glyphs.cache);
 }
 
+/// The file of the face PDF text in Chinese, Japanese and Korean is drawn in: beside
+/// the app, where its package puts it.
+pub const cjk_face_path: [:0]const u8 = platform.storage.app_dir ++ "/" ++ paths.app.cjk_face;
+
 /// The faces PDF text is drawn in where its fonts aren't embedded (render/stand_in.zig):
 /// the CJK face mapped from `cjk_path` and kept mapped for good, when it's there and
 /// reads as a font; else none, its characters left out. Mapped, it's read in only as

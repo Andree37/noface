@@ -57,8 +57,6 @@ const file_page_bytes = 4096;
 /// beside the reader's own state. Made a whole path there (`main`), as a file is saved
 /// beside itself and its folder synced (sys/file.zig `Beside`).
 const saved_name = "pdf_bench.fixed";
-/// Where the reader finds its CJK face: beside the app (setup.zig `stand_in_faces`).
-const app_cjk_face = core.storage.app_dir ++ "/" ++ core.own_paths.app.cjk_face;
 
 comptime {
     assert(words_max > 0);
@@ -159,7 +157,8 @@ pub fn main(init: std.process.Init) !void {
     }
     assert(args.len >= 2);
     const asked: ?u32 = if (args.len >= 3) try std.fmt.parseInt(u32, args[2], 10) else null;
-    const faces = core.setup.stand_in_faces(if (args.len == 4) args[3] else app_cjk_face);
+    const cjk_face = if (args.len == 4) args[3] else core.setup.cjk_face_path;
+    const faces = core.setup.stand_in_faces(cjk_face);
     var results: Results = .{};
     const t0 = core.os.now_us();
     const data = try core.file.map(args[1]);

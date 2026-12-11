@@ -60,15 +60,19 @@ var folder_buffer: [core.file.path_bytes_max]u8 = undefined;
 /// and says where: for a crash's handler or the watchdog, so nothing here may fail.
 pub fn save_current(why: []const u8) void {
     assert(why.len > 0);
+    var file_buffer: [core.file.path_bytes_max]u8 = undefined;
     var name_buffer: [core.file.path_bytes_max]u8 = undefined;
-    const format = "{s}/fuzz-{s}-{s}.bin";
-    const arguments = .{ current.folder, current.format, why };
-    // A path too long for a file's is said, unsaved
-    const name = std.fmt.bufPrintSentinel(&name_buffer, format, arguments, 0) catch "";
+    // A name or a path too long for a file's is said, unsaved
+    const file = std.fmt.bufPrint(&file_buffer, "fuzz-{s}-{s}.bin", .{ current.format, why }) catch
+        "";
     // An input is run only in a run's `drive`, which names its folder
     if (current.input.len > 0) assert(current.folder[0] == '/');
-    const saved = current.input.len > 0 and name.len > 0 and
-        core.file.write_small(name, current.input);
+    const saving = current.input.len > 0 and file.len > 0;
+    const name: [:0]const u8 = if (saving)
+        core.path.path_in(&name_buffer, current.folder, file) catch ""
+    else
+        "";
+    const saved = name.len > 0 and core.file.write_small(name, current.input);
     std.debug.print("fuzz {s}: {s} at input {d} of seed {d}, {d} bytes{s}{s}\n", .{
         current.format,          why,               current.index,
         current.seed,            current.input.len, if (saved) ", saved to " else "",

@@ -243,13 +243,10 @@ pub const CidRange = extern struct {
 /// The CID the range of `ranges` (sorted by `first`, disjoint) holding `code` gives it;
 /// null for none.
 pub fn found(ranges: []const CidRange, code: u32) ?u32 {
-    // The ranges starting at or before it, the last of them the one that may hold it
-    const before = std.sort.partitionPoint(CidRange, ranges, code, starts_by);
-    if (before == 0) return null;
-    const range = ranges[before - 1];
+    const range = ranges_mod.find(CidRange, ranges, code) orelse return null;
     assert(range.first <= code);
-    assert(range.first <= range.last);
-    return if (code <= range.last) range.cid + (code - range.first) else null;
+    assert(code <= range.last);
+    return range.cid + (code - range.first);
 }
 
 fn value_of(bytes: []const u8) u32 {
@@ -257,11 +254,6 @@ fn value_of(bytes: []const u8) u32 {
     var value: u32 = 0;
     for (bytes) |byte| value = value << 8 | byte;
     return value;
-}
-
-/// Whether `range` starts at or before `code`: true for a sorted list's first ones.
-fn starts_by(code: u32, range: CidRange) bool {
-    return range.first <= code;
 }
 
 /// The CMap a stream embeds (9.7.5.3): its codespace ranges and its CIDs, from `cidrange`

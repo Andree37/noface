@@ -452,13 +452,9 @@ fn CidMetrics(comptime count: u32) type {
 
         /// The metric the font gives CID `cid`; null for one it gives none.
         fn of(table: *const Table, cid: u32) ?Metric {
-            // The runs starting at or before it, the last of them the one that may hold it
-            const before = std.sort.partitionPoint(CidRun, table.runs, cid, starts_by);
-            assert(before <= table.runs.len);
-            if (before == 0) return null;
-            const run = table.runs[before - 1];
+            const run = ranges_mod.find(CidRun, table.runs, cid) orelse return null;
             assert(run.first <= cid);
-            if (cid > run.last) return null;
+            assert(cid <= run.last);
             return table.values[if (run.each) run.at + (cid - run.first) else run.at];
         }
 
@@ -580,11 +576,6 @@ fn metric_numbers(
         value.* = @floatCast((try doc.deref(item)).number() orelse return null);
     }
     return metric;
-}
-
-/// Whether `run` starts at or before `cid`: true for a sorted list's first ones.
-fn starts_by(cid: u32, run: CidRun) bool {
-    return run.first <= cid;
 }
 
 /// The highest CID there is (9.7.4.1).

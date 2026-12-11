@@ -65,6 +65,28 @@ pub fn disjoint(
 }
 
 /// The ranges started, by their place in the order given: the last given on top.
+/// The range of `ranges`, disjoint and sorted by `first` as `disjoint` makes them, that
+/// holds `code`, found by halves: null for none.
+pub fn find(comptime Range: type, ranges: []const Range, code: u32) ?Range {
+    // The ranges starting at or before it, the last of them the one that may hold it
+    const before = std.sort.partitionPoint(Range, ranges, code, Starts(Range).by);
+    assert(before <= ranges.len);
+    if (before == 0) return null;
+    const range = ranges[before - 1];
+    assert(range.first <= code);
+    assert(range.first <= range.last);
+    return if (code <= range.last) range else null;
+}
+
+/// Whether a range starts at or before a code: true for a sorted list's first ones.
+fn Starts(comptime Range: type) type {
+    return struct {
+        fn by(code: u32, range: Range) bool {
+            return range.first <= code;
+        }
+    };
+}
+
 const Started = std.PriorityQueue(u32, void, later_first);
 
 fn later_first(_: void, left: u32, right: u32) std.math.Order {

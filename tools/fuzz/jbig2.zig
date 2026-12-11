@@ -16,6 +16,7 @@ const core = @import("core");
 const common = @import("common.zig");
 const mutate = @import("mutate.zig");
 const pdf = @import("pdf.zig");
+const pdf_make = @import("pdf_make.zig");
 
 const jbig2 = core.pdf_jbig2;
 const Allocator = std.mem.Allocator;
@@ -52,33 +53,16 @@ const Read = struct { flags: Flags, globals: []const u8, data: []const u8 };
 
 /// The JBIG2 format of the fuzz tool (common.zig): each input decoded straight in a
 /// checked allocator, then drawn as a PDF's picture in the device's memory (`pdf`).
-pub const Format = struct {
-    pdf: pdf.Format,
-    debug_allocator: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init,
-    /// The PDF an input is drawn as, made again for each.
-    made: std.heap.ArenaAllocator,
-    tally: common.Tally = .{},
-
-    pub fn init(f: *Format) !void {
-        f.* = .{ .pdf = undefined, .made = .init(std.heap.page_allocator) };
-        try f.pdf.init(std.heap.page_allocator);
-        assert(f.tally.counts.get(.read) == 0);
-    }
-
-    pub fn deinit(f: *Format) void {
-        f.made.deinit();
-        assert(f.debug_allocator.deinit() == .ok);
-    }
+pub const Format = pdf.DrawnFormat(struct {
+    pub const name = "jbig2";
 
     /// An input: one of the starts (or a corpus file, its globals none), damaged.
-    pub fn make(
-        f: *Format,
+    pub fn made(
         alloc: Allocator,
         random: *std.Random,
         corpus: []const []const u8,
     ) error{OutOfMemory}![]const u8 {
         assert(corpus.len <= std.math.maxInt(u32));
-        _ = f;
         const start = if (corpus.len > 0)
             any_start(random, corpus)
         else
@@ -96,21 +80,10 @@ pub const Format = struct {
         return input_of(alloc, flags, damaged.globals, damaged.data);
     }
 
-    pub fn check(f: *Format, input: []const u8) void {
-        assert(input.len <= std.math.maxInt(u32));
-        const held_before = f.debug_allocator.total_requested_bytes;
-        const outcome = f.checked(input) catch |err| {
-            std.debug.panic("fuzz jbig2: {t}", .{err});
-        };
-        assert(f.debug_allocator.total_requested_bytes == held_before); // None leaked
-        f.tally.note(outcome);
-    }
-
-    /// `input` decoded straight and checked, then drawn: an error only for the check's
-    /// own memory running out, never the input's.
-    fn checked(f: *Format, input: []const u8) !common.Outcome {
-        const read = read_of(input) orelse return .refused;
-        const gpa = f.debug_allocator.allocator();
+    /// `input` decoded straight in `gpa` and checked, and the PDF it's drawn as made in
+    /// `alloc`: an error only for the check's own memory running out, never the input's.
+    pub fn checked(gpa: Allocator, alloc: Allocator, input: []const u8) !pdf.Checked {
+        const read = read_of(input) orelse return .{ .outcome = .refused, .pdf = null };
         var first_memory: jbig2.Memory = .init(gpa, memory_max);
         defer first_memory.deinit();
         var first_work: jbig2.Work = .{ .left = work_max };
@@ -129,12 +102,10 @@ pub const Format = struct {
         var half_work: jbig2.Work = .{ .left = first_work.done / 2 };
         _ = try jbig2.decode(&half_memory, read.globals, read.data, &half_work);
         assert(half_work.done <= first_work.done / 2);
-        const page = first orelse return .refused;
-        _ = f.made.reset(.retain_capacity);
-        f.pdf.check(try pdf_of(f.made.allocator(), &read, page.width, page.height));
-        return .read;
+        const page = first orelse return .{ .outcome = .refused, .pdf = null };
+        return .{ .outcome = .read, .pdf = try pdf_of(alloc, &read, page.width, page.height) };
     }
-};
+});
 
 /// The bytes of a segment's header a damage may best be made in: its number, flags,
 /// referred-to segments, page and data length.
@@ -303,58 +274,30 @@ fn read_of(input: []const u8) ?Read {
 /// mask or a picture of gray, as its flags say, its globals a stream `/JBIG2Globals`
 /// names.
 fn pdf_of(alloc: Allocator, read: *const Read, width: u32, height: u32) ![]const u8 {
-    const files = core.pdf_test_files;
     // Drawn no larger than a screen's worth of pages, sampled down past it
     const drawn_width = std.math.clamp(width, 1, core.style.screen_width * 4);
     const drawn_height = std.math.clamp(height, 1, core.style.screen_height * 4);
-    assert(drawn_height > 0);
-    const kind = if (read.flags.stencil) "/ImageMask true" else "/ColorSpace /DeviceGray";
-    const decode = if (read.flags.inverted) "/Decode [1 0]" else "";
-    const dict = try std.fmt.allocPrint(alloc, "/Type /XObject /Subtype /Image " ++
-        "/Width {d} /Height {d} /BitsPerComponent 1 {s} {s} " ++
-        "/Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >>", .{
-        @max(width, 1), @max(height, 1), kind, decode,
-    });
-    const content = try std.fmt.allocPrint(alloc, "q {d} 0 0 {d} 0 0 cm /I Do Q", .{
-        drawn_width, drawn_height,
-    });
-    const page = try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R " ++
-        "/MediaBox [0 0 {d} {d}] /Resources << /XObject << /I 5 0 R >> >> " ++
-        "/Contents 4 0 R >>", .{ drawn_width, drawn_height });
     assert(drawn_width > 0);
-    return files.pdf(alloc, &.{
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        page,
-        try files.stream(alloc, "", content),
-        try files.stream(alloc, dict, read.data),
-        try files.stream(alloc, "", read.globals),
+    assert(drawn_height > 0);
+    return pdf_make.picture_page(alloc, &.{
+        .width = @max(width, 1),
+        .height = @max(height, 1),
+        .stencil = read.flags.stencil,
+        .inverted = read.flags.inverted,
+        .filter = "/Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >>",
+        .data = read.data,
+        .drawn_width = drawn_width,
+        .drawn_height = drawn_height,
+        .streams_after = &.{read.globals},
     });
 }
 
 pub fn fuzz(run: *const common.Run) common.Error!void {
-    _ = try fuzz_tally(run);
-}
-
-/// The run `run` asks for, its outcomes counted.
-fn fuzz_tally(run: *const common.Run) common.Error!common.Tally {
-    assert(run.input_ms_max > 0);
-    var f: Format = undefined;
-    f.init() catch return error.OutOfMemory;
-    defer f.deinit();
-    try common.drive(run, Format, &f, &.{});
-    const counted = f.tally.counts.get(.read) + f.tally.counts.get(.refused);
-    assert(counted == run.iterations); // Each input told
-    if (run.verbose) f.tally.print(run.format);
-    return f.tally;
+    _ = try common.fuzz_format(Format, run, &.{});
 }
 
 pub fn replay(input: []const u8) common.Error!void {
-    var f: Format = undefined;
-    f.init() catch return error.OutOfMemory;
-    defer f.deinit();
-    f.check(input);
-    f.tally.print("replay");
+    return common.replay_format(Format, input);
 }
 
 test "the starts decode to their pages: jbig2enc's codings and H.1's three" {
@@ -378,7 +321,7 @@ test "the starts decode to their pages: jbig2enc's codings and H.1's three" {
 }
 
 test "a short run of damaged JBIG2 data: none crashes, hangs, leaks or reads wrong" {
-    const tally = try fuzz_tally(&test_run);
+    const tally = try common.fuzz_format(Format, &test_run, &.{});
     try std.testing.expect(tally.counts.get(.read) > 0);
 }
 

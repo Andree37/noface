@@ -15,6 +15,7 @@ const core = @import("core");
 const common = @import("common.zig");
 const mutate = @import("mutate.zig");
 const pdf = @import("pdf.zig");
+const pdf_make = @import("pdf_make.zig");
 
 const ccitt = core.pdf_ccitt;
 const Allocator = std.mem.Allocator;
@@ -51,34 +52,17 @@ const Read = struct { params: ccitt.Params, flags: Flags, data: []const u8 };
 
 /// The CCITT format of the fuzz tool (common.zig): its rows decoded straight in a
 /// checked allocator, then drawn as a PDF's picture in the device's memory (`pdf`).
-pub const Format = struct {
-    pdf: pdf.Format,
-    debug_allocator: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init,
-    /// The PDF an input is drawn as, made again for each.
-    made: std.heap.ArenaAllocator,
-    tally: common.Tally = .{},
-
-    pub fn init(f: *Format) !void {
-        f.* = .{ .pdf = undefined, .made = .init(std.heap.page_allocator) };
-        try f.pdf.init(std.heap.page_allocator);
-        assert(f.tally.counts.get(.read) == 0);
-    }
-
-    pub fn deinit(f: *Format) void {
-        f.made.deinit();
-        assert(f.debug_allocator.deinit() == .ok);
-    }
+pub const Format = pdf.DrawnFormat(struct {
+    pub const name = "ccitt";
 
     /// An input: one of the starting pictures (or a corpus file, under parameters made
     /// at random), its head kept or changed and its data damaged.
-    pub fn make(
-        f: *Format,
+    pub fn made(
         alloc: Allocator,
         random: *std.Random,
         corpus: []const []const u8,
     ) error{OutOfMemory}![]const u8 {
         assert(corpus.len <= std.math.maxInt(u32));
-        _ = f;
         const start = if (corpus.len > 0) any_start(random, corpus) else own_start(random);
         assert(start.data.len <= std.math.maxInt(u32));
         var head = start.head;
@@ -94,21 +78,10 @@ pub const Format = struct {
         return input;
     }
 
-    pub fn check(f: *Format, input: []const u8) void {
-        assert(input.len <= std.math.maxInt(u32));
-        const held_before = f.debug_allocator.total_requested_bytes;
-        const outcome = f.checked(input) catch |err| {
-            std.debug.panic("fuzz ccitt: {t}", .{err});
-        };
-        assert(f.debug_allocator.total_requested_bytes == held_before); // None leaked
-        f.tally.note(outcome);
-    }
-
-    /// `input` decoded straight and checked, then drawn: an error only for the check's
-    /// own memory running out, never the input's.
-    fn checked(f: *Format, input: []const u8) !common.Outcome {
-        const read = read_of(input) orelse return .refused;
-        const gpa = f.debug_allocator.allocator();
+    /// `input` decoded straight in `gpa` and checked, and the PDF it's drawn as made in
+    /// `alloc`: an error only for the check's own memory running out, never the input's.
+    pub fn checked(gpa: Allocator, alloc: Allocator, input: []const u8) !pdf.Checked {
+        const read = read_of(input) orelse return .{ .outcome = .refused, .pdf = null };
         const rows = try decoded_rows(gpa, read.data, read.params);
         defer gpa.free(rows);
         // Without damaged rows stood in for: the rows before the first damaged one
@@ -125,12 +98,13 @@ pub const Format = struct {
         defer gpa.free(counted_rows);
         if (counted.rows > 0) assert(std.mem.startsWith(u64, rows, counted_rows));
         if (counted.rows > 0) assert(counted_rows.len <= counted.rows);
-        _ = f.made.reset(.retain_capacity);
         const drawn_rows: u32 = @intCast(std.math.clamp(rows.len, 1, drawn_rows_max));
-        f.pdf.check(try pdf_of(f.made.allocator(), &read, drawn_rows));
-        return if (rows.len > 0) .read else .refused;
+        return .{
+            .outcome = if (rows.len > 0) .read else .refused,
+            .pdf = try pdf_of(alloc, &read, drawn_rows),
+        };
     }
-};
+});
 
 /// What an input is made from: a head and data.
 const Start = struct { head: [head_bytes]u8, data: []const u8 };
@@ -240,10 +214,8 @@ fn pdf_of(alloc: Allocator, read: *const Read, rows: u32) ![]const u8 {
         .one_dimensional => 0,
         .mixed => 1,
     };
-    const kind = if (read.flags.stencil) "/ImageMask true" else "/ColorSpace /DeviceGray";
-    const decode = if (read.flags.inverted) "/Decode [1 0]" else "";
-    const files = core.pdf_test_files;
-    const decode_parms = try std.fmt.allocPrint(alloc, "<< /K {d} /Columns {d} " ++
+    const filter = try std.fmt.allocPrint(alloc, "/Filter /CCITTFaxDecode " ++
+        "/DecodeParms << /K {d} /Columns {d} " ++
         "/EndOfLine {} /EncodedByteAlign {} /EndOfBlock {} /BlackIs1 {} " ++
         "/DamagedRowsBeforeError {d} >>", .{
         k,                                columns,
@@ -251,48 +223,25 @@ fn pdf_of(alloc: Allocator, read: *const Read, rows: u32) ![]const u8 {
         params.end_of_block,              params.black_is_1,
         params.damaged_rows_before_error,
     });
-    const dict = try std.fmt.allocPrint(alloc, "/Type /XObject /Subtype /Image " ++
-        "/Width {d} /Height {d} /BitsPerComponent 1 {s} {s} " ++
-        "/Filter /CCITTFaxDecode /DecodeParms {s}", .{ columns, rows, kind, decode, decode_parms });
-    const picture = try files.stream(alloc, dict, read.data);
-    const content = try std.fmt.allocPrint(alloc, "q {d} 0 0 {d} 0 0 cm /I Do Q", .{
-        columns, rows,
-    });
-    const page = try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R " ++
-        "/MediaBox [0 0 {d} {d}] /Resources << /XObject << /I 5 0 R >> >> " ++
-        "/Contents 4 0 R >>", .{ columns, rows });
-    return files.pdf(alloc, &.{
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        page,
-        try files.stream(alloc, "", content),
-        picture,
+    return pdf_make.picture_page(alloc, &.{
+        .width = columns,
+        .height = rows,
+        .stencil = read.flags.stencil,
+        .inverted = read.flags.inverted,
+        .filter = filter,
+        .data = read.data,
+        .drawn_width = columns,
+        .drawn_height = rows,
+        .streams_after = &.{},
     });
 }
 
 pub fn fuzz(run: *const common.Run) common.Error!void {
-    _ = try fuzz_tally(run);
-}
-
-/// The run `run` asks for, its outcomes counted.
-fn fuzz_tally(run: *const common.Run) common.Error!common.Tally {
-    assert(run.input_ms_max > 0);
-    var f: Format = undefined;
-    f.init() catch return error.OutOfMemory;
-    defer f.deinit();
-    try common.drive(run, Format, &f, &.{});
-    const counted = f.tally.counts.get(.read) + f.tally.counts.get(.refused);
-    assert(counted == run.iterations); // Each input told
-    if (run.verbose) f.tally.print(run.format);
-    return f.tally;
+    _ = try common.fuzz_format(Format, run, &.{});
 }
 
 pub fn replay(input: []const u8) common.Error!void {
-    var f: Format = undefined;
-    f.init() catch return error.OutOfMemory;
-    defer f.deinit();
-    f.check(input);
-    f.tally.print("replay");
+    return common.replay_format(Format, input);
 }
 
 test "the starting pictures decode with their own parameters, damaged rows or none" {
@@ -312,7 +261,7 @@ test "the starting pictures decode with their own parameters, damaged rows or no
 }
 
 test "a short run of damaged CCITT data: none crashes, hangs, leaks or reads wrong" {
-    const tally = try fuzz_tally(&test_run);
+    const tally = try common.fuzz_format(Format, &test_run, &.{});
     try std.testing.expect(tally.counts.get(.read) > 0);
     try std.testing.expect(tally.counts.get(.refused) > 0);
 }

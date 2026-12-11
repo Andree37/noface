@@ -10,8 +10,12 @@
 //! Then, or to one of the corpus's files, a few changes a file's own damage could make:
 //! a number or a name swapped, nesting deeper than any reader takes, a range cut,
 //! repeated or overwritten, a keyword put in, the end cut off.
+//!
+//! Also the PDF of one page a picture fuzzer's input is drawn as (`picture_page`):
+//! its picture at a size it's drawn at.
 const std = @import("std");
 const assert = std.debug.assert;
+const core = @import("core");
 const objects = @import("pdf_objects.zig");
 const mutate = @import("mutate.zig");
 const Allocator = std.mem.Allocator;
@@ -24,6 +28,9 @@ const whole_percent = 30;
 const input_bytes_max = 16 << 20;
 /// Deeper than any nesting noface reads (object.zig `depth_max`, 32).
 const nesting_max = 40;
+/// The objects of a picture's page before the streams after its picture: the catalog,
+/// the page tree, the page, its content and the picture.
+const page_objects = 5;
 
 /// An input made from `random`: one of `corpus`'s files or a PDF made whole, changed in
 /// a few places, in `alloc`.
@@ -97,6 +104,58 @@ fn is_regular(c: u8) bool {
         0, '\t', '\n', 0x0c, '\r', ' ', '(', ')', '<', '>', '[', ']', '{', '}', '/', '%' => false,
         else => true,
     };
+}
+
+/// A picture of one bit a sample, drawn alone on a page (`picture_page`).
+pub const Picture = struct {
+    /// Its size in samples.
+    width: u32,
+    height: u32,
+    /// Drawn as a stencil mask, else as a picture of gray.
+    stencil: bool,
+    /// Its samples read the other way round, `/Decode [1 0]`.
+    inverted: bool,
+    /// Its `/Filter` and `/DecodeParms`.
+    filter: []const u8,
+    data: []const u8,
+    /// The size it's drawn at, the page's.
+    drawn_width: u32,
+    drawn_height: u32,
+    /// The data of streams after the picture's, objects 6 on, which `filter` may name.
+    streams_after: []const []const u8,
+};
+
+/// A PDF of one page, `picture` drawn on it at its drawn size (ISO 32000-1, 8.9.5), in
+/// `alloc`.
+pub fn picture_page(alloc: Allocator, picture: *const Picture) error{OutOfMemory}![]const u8 {
+    assert(picture.width > 0);
+    assert(picture.height > 0);
+    assert(picture.drawn_width > 0);
+    assert(picture.drawn_height > 0);
+    const files = core.pdf_test_files;
+    const kind = if (picture.stencil) "/ImageMask true" else "/ColorSpace /DeviceGray";
+    const decode = if (picture.inverted) "/Decode [1 0]" else "";
+    const dict = try std.fmt.allocPrint(alloc, "/Type /XObject /Subtype /Image " ++
+        "/Width {d} /Height {d} /BitsPerComponent 1 {s} {s} {s}", .{
+        picture.width, picture.height, kind, decode, picture.filter,
+    });
+    const content = try std.fmt.allocPrint(alloc, "q {d} 0 0 {d} 0 0 cm /I Do Q", .{
+        picture.drawn_width, picture.drawn_height,
+    });
+    const page = try std.fmt.allocPrint(alloc, "<< /Type /Page /Parent 2 0 R " ++
+        "/MediaBox [0 0 {d} {d}] /Resources << /XObject << /I 5 0 R >> >> " ++
+        "/Contents 4 0 R >>", .{ picture.drawn_width, picture.drawn_height });
+    var bodies: std.ArrayList([]const u8) = .empty;
+    try bodies.appendSlice(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        page,
+        try files.stream(alloc, "", content),
+        try files.stream(alloc, dict, picture.data),
+    });
+    for (picture.streams_after) |data| try bodies.append(alloc, try files.stream(alloc, "", data));
+    assert(bodies.items.len == page_objects + picture.streams_after.len);
+    return files.pdf(alloc, bodies.items);
 }
 
 test "a made input is made again from the same seed, and changes stay in bounds" {

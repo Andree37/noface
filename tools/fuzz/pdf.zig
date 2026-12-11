@@ -12,6 +12,9 @@
 //! (pdf_regressions.zig), each kept so it never does again. The first input to run an
 //! entry point out of its memory is saved too, to look at: a small file that needs
 //! the whole of a region is how a bound left out shows.
+//!
+//! The pictures only a PDF holds (ccitt.zig, jbig2.zig) are decoded straight and then
+//! drawn through the same entry points, as `DrawnFormat`s.
 const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");
@@ -143,6 +146,71 @@ pub const Format = struct {
         }
     }
 };
+
+/// What a format drawn through `Format` makes of an input: how it came out, and the PDF
+/// it's drawn as (pdf_make.zig `picture_page`), when there's one.
+pub const Checked = struct { outcome: common.Outcome, pdf: ?[]const u8 };
+
+/// A format whose inputs are decoded straight in the fuzzer's `Memory`, which each must
+/// leave as it found it, then drawn as a PDF's picture through `Format`, in the device's
+/// memory, their outcome tallied. `Kind` declares its `name` and:
+///   made(alloc, random, corpus) error{OutOfMemory}![]const u8: an input;
+///   checked(gpa, alloc, input) !Checked: the input decoded in `gpa` and checked, and the
+///     PDF it's drawn as made in `alloc`, emptied for each; an error only for the
+///     check's own memory running out, never the input's.
+/// The CCITT and JBIG2 fuzzers are one.
+pub fn DrawnFormat(comptime Kind: type) type {
+    comptime assert(Kind.name.len > 0);
+    comptime assert(@hasDecl(Kind, "made"));
+    comptime assert(@hasDecl(Kind, "checked"));
+    return struct {
+        memory: common.Memory,
+        pdf: Format,
+        /// The PDF an input is drawn as, made again for each.
+        made: std.heap.ArenaAllocator,
+        tally: common.Tally = .{},
+
+        const Self = @This();
+
+        pub fn init(f: *Self) !void {
+            const page_allocator = std.heap.page_allocator;
+            f.* = .{ .memory = undefined, .pdf = undefined, .made = .init(page_allocator) };
+            try f.memory.init();
+            try f.pdf.init(page_allocator);
+            assert(f.memory.decoders == f.pdf.decoders);
+            assert(f.tally.counts.get(.read) == 0);
+        }
+
+        pub fn deinit(f: *Self) void {
+            f.made.deinit();
+            f.memory.deinit();
+        }
+
+        pub fn make(
+            f: *Self,
+            alloc: std.mem.Allocator,
+            random: *std.Random,
+            corpus: []const []const u8,
+        ) error{OutOfMemory}![]const u8 {
+            assert(f.memory.decoders.live == 0);
+            assert(corpus.len <= std.math.maxInt(u32));
+            return Kind.made(alloc, random, corpus);
+        }
+
+        pub fn check(f: *Self, input: []const u8) void {
+            assert(input.len <= std.math.maxInt(u32));
+            f.memory.begin();
+            defer f.memory.end();
+            _ = f.made.reset(.retain_capacity);
+            const drawn = Kind.checked(f.memory.gpa(), f.made.allocator(), input) catch |err| {
+                std.debug.panic("fuzz {s}: {t}", .{ Kind.name, err });
+            };
+            if (drawn.pdf) |file| f.pdf.check(file);
+            f.tally.note(drawn.outcome);
+            assert(f.pdf.book.empty());
+        }
+    };
+}
 
 /// How an entry point came out: read whole, refused by the file, out of the memory it
 /// was given.

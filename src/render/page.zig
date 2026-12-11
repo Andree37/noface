@@ -6,6 +6,7 @@
 //! drawn by text_draw.zig; what this can't draw yet is passed over, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const pdf_document = @import("../pdf/document.zig");
 const test_files = @import("../pdf/test_files.zig");
 const pdf_object = @import("../pdf/object.zig");
@@ -70,7 +71,7 @@ pub fn draw(
 ) Error!void {
     assert(page_index < doc.pages.len);
     // What the page's drawing may do in its time (page_work.zig): past it, passed over
-    var budget: raster.Budget = .{ .left = page_work_max };
+    var budget: Budget = .{ .left = page_work_max };
     const lent: Lent = .{ .fonts = fonts, .shape_raster = shape_raster, .budget = &budget };
     try draw_lent(picture.draw, doc, work, page_index, target, device, lent, collector);
     assert(budget.left <= page_work_max);
@@ -123,7 +124,7 @@ pub fn draw_shown(
     collector: ?*walk.Collector,
 ) Error!void {
     assert(page_index < doc.pages.len);
-    var budget: raster.Budget = .{ .left = page_work_max };
+    var budget: Budget = .{ .left = page_work_max };
     const lent: Lent = .{ .fonts = fonts, .shape_raster = shape_raster, .budget = &budget };
     const boxed = picture.draw_or_box;
     try draw_lent(boxed, doc, work, page_index, target, device, lent, collector);
@@ -135,7 +136,7 @@ pub fn draw_shown(
 const Lent = struct {
     fonts: *text_draw.Fonts,
     shape_raster: *Raster,
-    budget: *raster.Budget,
+    budget: *Budget,
 };
 
 /// `draw` or `draw_shown`, its pictures drawn by `draw_picture`, its work charged to
@@ -1336,7 +1337,7 @@ fn case_draw(
 const CaseTools = struct {
     fonts: Fonts,
     shape_raster: Raster,
-    budget: raster.Budget,
+    budget: Budget,
 
     fn init(alloc: std.mem.Allocator) !CaseTools {
         comptime assert(case_width <= raster_rows * raster_rows); // A raster holds a row
@@ -1803,7 +1804,7 @@ fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet)
     var fixed = std.heap.FixedBufferAllocator.init(memory);
     var fonts = try Fonts.init(alloc, null);
     var shape_raster = try Raster.init(alloc, width, raster_rows);
-    var budget: raster.Budget = .{ .left = page_work_max };
+    var budget: Budget = .{ .left = page_work_max };
     const lent: Lent = .{ .fonts = &fonts, .shape_raster = &shape_raster, .budget = &budget };
     const scale: f32 = @floatFromInt(sheet.pixels_per_unit);
     const device: Matrix = .{ .a = scale, .d = -scale, .f = @floatFromInt(height) };

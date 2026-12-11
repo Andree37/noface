@@ -21,6 +21,7 @@
 //! far as it reads; one that isn't an SVG, or whose memory runs out, is no picture.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const Box = @import("../pdf/matrix.zig").Box;
 const book = @import("../model/book.zig");
 const inflate = @import("../base/inflate.zig");
@@ -110,7 +111,7 @@ pub fn draw(out: std.mem.Allocator, source: *const Source, size: image.Size) Err
         return error.OutOfMemory;
     defer lent.deinit(parent);
     lent.raster.resize(size.width, size.height); // Its band moves down the picture
-    var budget: raster.Budget = .{ .left = page_work.page_work_max };
+    var budget: Budget = .{ .left = page_work.page_work_max };
     var masks: painter_mod.Masks = .{};
     var painter = Painter.init(page, &lent.raster, &lent.rooms, &masks, work, &budget) catch
         return pixels; // No room for its rows' counts: blank, as drawn so far

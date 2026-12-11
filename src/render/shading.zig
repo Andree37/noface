@@ -9,6 +9,7 @@
 //! read paints nothing, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_object = @import("../pdf/object.zig");
@@ -96,7 +97,7 @@ pub const Shaded = struct {
     shading: *const Shading,
     to_shading: Matrix,
     pattern: bool,
-    budget: *raster.Budget,
+    budget: *Budget,
     /// The pixels of the page it may paint: those the corners of its reach bound
     /// through the transform, or every one for a shading that reaches without end.
     reach: raster.Box,
@@ -107,7 +108,7 @@ pub const Shaded = struct {
         shading: *const Shading,
         to_device: Matrix,
         pattern: bool,
-        budget: *raster.Budget,
+        budget: *Budget,
         page: Page,
     ) Shaded {
         const shaded: Shaded = .{
@@ -178,7 +179,7 @@ pub fn kept(
     shadings: *Shadings,
     given: Object,
     scale: f32,
-    budget: *raster.Budget,
+    budget: *Budget,
 ) pdf_document.Error!?*const Shading {
     assert(scale >= 0 or std.math.isNan(scale));
     const key: Key = switch (given) {

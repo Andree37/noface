@@ -8,6 +8,7 @@
 //! gives zeros, missing glyphs and blank bitmaps, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("work_budget.zig").Budget;
 const unicode = @import("../text/unicode.zig");
 const cff = @import("cff.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
@@ -1459,7 +1460,7 @@ fn draw_outline(
     const room = try alloc.alloc(raster.Edge, flat.points.len);
     defer alloc.free(room);
     // A font's glyph is drawn on no page's time
-    var budget: raster.Budget = .unlimited;
+    var budget: Budget = .unlimited;
     var shape: raster.Shape = .init(room, width, height, &budget);
     var start: u32 = 0;
     for (flat.contour_lengths) |length| {

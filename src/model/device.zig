@@ -140,7 +140,7 @@ pub fn refreshes(model: Model) Refreshes {
 }
 
 /// The work a model's processor does drawing a page in a millisecond, in the pieces a
-/// page's budget counts (render/raster.zig `Budget`: about a pixel blended), at the
+/// page's budget counts (gfx/work_budget.zig `Budget`: about a pixel blended), at the
 /// slowest: measured on the Paperwhite (12th generation) drawing pages made to be slow
 /// each a different way, the slowest a page of shapes as large as it blended with what's
 /// under them, 17.5 thousand a millisecond, taken a little lower to leave room. Every

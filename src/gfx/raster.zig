@@ -46,6 +46,7 @@
 //! instead, giving the very same numbers.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("work_budget.zig").Budget;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 
 pub const Rule = enum { nonzero, even_odd };
@@ -93,27 +94,6 @@ comptime {
     assert(word_marks == 1 << @bitSizeOf(u6)); // A mark's place in its word is a u6
     assert(coverage_least * std.math.maxInt(u8) < 0.5);
 }
-
-/// What drawing one page may still do, in pieces of work (a page's starts at
-/// render/page_work.zig `page_work_max`): a piece is a cell an edge steps through, a pixel a
-/// shape's rows and columns reach, a step along a dash pattern, a sample of a picture.
-/// Once something asks more than is left, the page's time is spent: nothing more is
-/// drawn.
-pub const Budget = struct {
-    left: u64,
-
-    /// Work done on no page's time (a book's picture, a cover, a font's glyph, a test's
-    /// shape): all the work there is.
-    pub const unlimited: Budget = .{ .left = std.math.maxInt(u64) };
-
-    /// Whether `cost` more pieces fit, taken when they do; when they don't, none are
-    /// left for anything after.
-    pub fn spend(budget: *Budget, cost: u64) bool {
-        const fits = cost <= budget.left;
-        budget.left = if (fits) budget.left - cost else 0;
-        return fits;
-    }
-};
 
 /// One edge of a shape as the raster steps it down the rows it crosses: where it is
 /// across at the top of the next row it adds to, how far it moves across a row, its

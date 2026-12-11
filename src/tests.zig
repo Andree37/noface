@@ -201,6 +201,7 @@ test {
     _ = @import("gfx/jpx_wavelet.zig");
     _ = @import("gfx/mq.zig");
     _ = @import("gfx/webp.zig");
+    _ = @import("gfx/work_budget.zig");
     _ = @import("gfx/webp_prefix.zig");
     _ = @import("model/highlights.zig");
     _ = @import("ui/icons.zig");

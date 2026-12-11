@@ -78,7 +78,7 @@ fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, reading: Rea
         else => .own,
     };
     const most = std.math.maxInt(u64);
-    var budget: core.jpx.Budget = .{
+    var budget: core.work_budget.Budget = .{
         .left = if (random.boolean()) most else random.uintLessThan(u64, work_most),
     };
     const jpx_reading: core.jpx.Reading = .{

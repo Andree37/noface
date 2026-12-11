@@ -26,6 +26,7 @@
 //! YCC, CMYK and a palette of them.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("work_budget.zig").Budget;
 const Allocator = std.mem.Allocator;
 const decoded = @import("decoded.zig");
 const scaler = @import("rows.zig");
@@ -37,7 +38,6 @@ const codestream = @import("jpx_codestream.zig");
 const jpx_file = @import("jpx_file.zig");
 const packets = @import("jpx_packets.zig");
 const wavelet = @import("jpx_wavelet.zig");
-pub const Budget = @import("raster.zig").Budget;
 
 /// What decoding a picture can fail with: data it can't read, memory it can't have, or
 /// more work than its budget has left.
@@ -84,7 +84,7 @@ pub const Reading = struct {
     budget: *Budget,
 };
 
-/// The pieces of a page's work (gfx/raster.zig `Budget`) each sample of a code-block's
+/// The pieces of a page's work (gfx/work_budget.zig `Budget`) each sample of a code-block's
 /// coding pass takes, each pass visiting every sample of its block, its share of the
 /// packets read and the block's data gathered with it. Measured against a JPEG's
 /// decoding, which a PDF page charges two pieces a gray (render/picture.zig

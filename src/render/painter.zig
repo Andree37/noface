@@ -12,6 +12,7 @@
 //! pictures (picture.zig) all paint through this, which knows none of them.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const Page = @import("../gfx/page.zig").Page;
 const raster = @import("../gfx/raster.zig");
 const page_work = @import("page_work.zig");
@@ -835,8 +836,8 @@ pub const Painter = struct {
     /// The page's own memory, emptied when the page is drawn: one allocator for all
     /// that lives as long as the page.
     work: std.mem.Allocator,
-    /// The page's budget of work (gfx/raster.zig), lent by whoever draws the page.
-    budget: *raster.Budget,
+    /// The page's budget of work (gfx/work_budget.zig), lent by whoever draws the page.
+    budget: *Budget,
     /// The shape every path, glyph and letter is made into, one at a time, its edges in
     /// the rooms lent.
     shape: raster.Shape,
@@ -870,7 +871,7 @@ pub const Painter = struct {
         rooms: *Rooms,
         masks: *Masks,
         work: std.mem.Allocator,
-        budget: *raster.Budget,
+        budget: *Budget,
     ) error{OutOfMemory}!Painter {
         assert(page.width > 0);
         assert(page.height > 0);
@@ -1426,7 +1427,7 @@ test "a clip's mask holds what its rectangle holds, however far a damaged path r
     rooms.* = try .init(work);
     for (damaged_clips) |points| {
         @memset(pixels, byte_full);
-        var budget: raster.Budget = .{ .left = page_work.page_work_max };
+        var budget: Budget = .{ .left = page_work.page_work_max };
         var masks: Masks = .{};
         var painter: Painter = try .init(page, &shape_raster, rooms, &masks, work, &budget);
         painter.path.move_to(points[0]);

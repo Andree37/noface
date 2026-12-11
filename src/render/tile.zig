@@ -10,6 +10,7 @@
 //! 3 are drawn as 1 is: their spacing differs from it by less than a device pixel.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_object = @import("../pdf/object.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
@@ -346,7 +347,7 @@ pub const Tile = struct {
     /// Its shares and grays from its runs: each pixel's share what turned it from white
     /// and from black alike, its gray what the black showed of it; folded into the
     /// tile where the cells overlap. Charged to `budget`: past it, never made.
-    pub fn finish(tile: *Tile, budget: *raster.Budget) void {
+    pub fn finish(tile: *Tile, budget: *Budget) void {
         assert(!tile.made);
         const coloured = tile.plan.coloured;
         const cell_size: u64 = tile.runs[0].len;

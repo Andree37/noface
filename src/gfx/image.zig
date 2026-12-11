@@ -2,6 +2,7 @@
 //! dithering and zooming them for the panel.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("work_budget.zig").Budget;
 const memory = @import("../base/memory.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const check = @import("../base/check.zig");
@@ -17,7 +18,6 @@ const picture_header = @import("picture_header.zig");
 const png_decoder = @import("png.zig");
 const webp_decoder = @import("webp.zig");
 const scaler = @import("rows.zig");
-const Budget = @import("raster.zig").Budget;
 const workspace = @import("workspace.zig");
 
 /// Lines for noface's log, which the tests keep quiet (logging.zig).

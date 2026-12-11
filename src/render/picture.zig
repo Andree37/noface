@@ -29,6 +29,7 @@
 //! made grays a row at a time as a CCITT picture's are.
 const std = @import("std");
 const assert = std.debug.assert;
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
@@ -1716,7 +1717,7 @@ fn stencil_share(value: u8) f32 {
 }
 
 /// A painter on `page` for a test that draws no shape: no raster.
-fn test_painter(page: Page, work: std.mem.Allocator, budget: *raster.Budget) !Painter {
+fn test_painter(page: Page, work: std.mem.Allocator, budget: *Budget) !Painter {
     assert(page.width > 0);
     const rooms = try work.create(painter_mod.Rooms);
     rooms.* = try .init(work);
@@ -1756,7 +1757,7 @@ test "an upright picture's samples land as the general path puts them, flipped o
         for (&drawn, [2]?painter_mod.Mask{ null, mask }) |*buffer, clip_mask| {
             @memset(buffer, 0x80);
             const page: Page = .{ .buf = buffer, .width = size, .height = size, .stride = size };
-            var budget: raster.Budget = .{ .left = page_work.page_work_max };
+            var budget: Budget = .{ .left = page_work.page_work_max };
             var painter = try test_painter(page, alloc, &budget);
             const clip: painter_mod.Clip = .{
                 .x0 = 2,
@@ -1785,7 +1786,7 @@ test "a stencil drawn smaller than its samples paints each pixel the share its s
     const info: Info = .{ .width = 8, .height = 8, .samples = .stencil, .inverted = false };
     var buffer: [4]u8 = @splat(255);
     const page: Page = .{ .buf = &buffer, .width = 2, .height = 2, .stride = 2 };
-    var budget: raster.Budget = .{ .left = page_work.page_work_max };
+    var budget: Budget = .{ .left = page_work.page_work_max };
     var painter = try test_painter(page, alloc, &budget);
     const clip: painter_mod.Clip = .{ .x0 = 0, .y0 = 0, .x1 = 2, .y1 = 2, .mask = null };
     const paint: Paint = .{ .clip = clip, .fill = .{ .gray = 0 } };
@@ -1817,7 +1818,7 @@ test "byte samples of gray, an index and RGB read through tables as the general 
             .samples = .{ .colour = .{ .space = space, .bits = 8, .named = true } },
             .inverted = false,
         };
-        var budget: raster.Budget = .{ .left = page_work.page_work_max };
+        var budget: Budget = .{ .left = page_work.page_work_max };
         var painter = try test_painter(page, alloc, &budget);
         const fast = (try samples(&painter, info, bytes)).?;
         const general = try alloc.alloc(u8, width * height);
@@ -1845,7 +1846,7 @@ test "a picture of more samples than a page's grays is sampled down, never faili
     };
     var page_pixels: [1]u8 = undefined;
     const page: Page = .{ .buf = &page_pixels, .width = 1, .height = 1, .stride = 1 };
-    var budget: raster.Budget = .{ .left = page_work.page_work_max };
+    var budget: Budget = .{ .left = page_work.page_work_max };
     var painter = try test_painter(page, alloc, &budget);
     const gray = (try samples(&painter, info, bytes)).?;
     try std.testing.expect(gray.pixels.len <= grays_max);
@@ -1888,7 +1889,7 @@ test "a CCITT picture's grays are the means of its squares, a sample a gray when
     const page: Page = .{ .buf = &page_pixels, .width = 1, .height = 1, .stride = 1 };
     // As many grays as samples, then fewer: squares of 1, 2 and 3 samples a side
     for ([_]u64{ width * height, 1200, 600 }, [_]u32{ 1, 2, 3 }) |wanted, step| {
-        var budget: raster.Budget = .{ .left = page_work.page_work_max };
+        var budget: Budget = .{ .left = page_work.page_work_max };
         var painter = try test_painter(page, alloc, &budget);
         const asked: Asked = .{ .wanted = wanted, .part = .picture };
         const gray = (try ccitt_gray(&painter, info, unpacked, asked)).?;
@@ -1940,7 +1941,7 @@ test "a JBIG2 picture's grays are the means of its page's squares, black a JBIG2
     var doc: Document = undefined; // Its globals aren't asked for: it names none
     // As many grays as samples, then fewer: squares of 1, 2 and 3 samples a side
     for ([_]u64{ width * height, 12_000, 6_000 }, [_]u32{ 1, 2, 3 }) |wanted, step| {
-        var budget: raster.Budget = .{ .left = page_work.page_work_max };
+        var budget: Budget = .{ .left = page_work.page_work_max };
         var painter = try test_painter(page, alloc, &budget);
         const asked: Asked = .{ .wanted = wanted, .part = .picture };
         const gray = (try jbig2_gray(&painter, &doc, info, unpacked, asked)).?;
@@ -1965,7 +1966,7 @@ test "a JBIG2 picture's grays are the means of its page's squares, black a JBIG2
         }
     }
     // Past the page's budget: passed over, never drawn in part
-    var spent: raster.Budget = .{ .left = 1000 };
+    var spent: Budget = .{ .left = 1000 };
     var painter = try test_painter(page, alloc, &spent);
     const asked: Asked = .{ .wanted = width * height, .part = .picture };
     try std.testing.expect(try jbig2_gray(&painter, &doc, info, unpacked, asked) == null);

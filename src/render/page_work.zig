@@ -26,7 +26,7 @@ pub const page_work_max: u64 =
 /// (painter.zig `Rooms`, which with its paths takes five sixteenths), so the page's
 /// own memory is left whole for its content, fonts and pictures. A shape of more is
 /// drawn in windows of rows.
-pub const shape_edges_bytes: u32 = page_work_bytes / 16;
+const shape_edges_bytes: u32 = page_work_bytes / 16;
 /// The memory one page's drawing is given (setup.zig's `pages` region, which checks it
 /// holds this): its content unpacked, its fonts, its pictures, its patterns' tiles and
 /// its transparency's layers, each kind held to its share below. Its shapes' edges and

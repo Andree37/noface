@@ -35,7 +35,7 @@ pub const ColourReading = enum {
 };
 
 /// The panel shows this many grays, black to white, evenly apart: steps of this.
-pub const panel_grays = 16;
+const panel_grays = 16;
 pub const panel_gray_step = std.math.maxInt(u8) / (panel_grays - 1);
 
 /// The gray of a picture's place, or of the part of one, that can't be shown: one of the
@@ -84,7 +84,7 @@ comptime {
 /// makes gray is made gray by them, a picture's and a PDF page's alike.
 pub const luma_weights = [3]u32{ 77, 150, 29 };
 const luma_shift = 8;
-pub const luma_whole = 1 << luma_shift;
+const luma_whole = 1 << luma_shift;
 
 comptime {
     // The weights add up to the whole, so the gray of white is white

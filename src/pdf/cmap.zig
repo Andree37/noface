@@ -38,7 +38,7 @@ pub const Cmap = struct {
 
     /// Codes to CIDs: each its own, by the ranges an embedded CMap gives, or by a
     /// predefined CMap's table.
-    pub const Cids = union(enum) {
+    const Cids = union(enum) {
         identity,
         ranges: []const CidRange, // Sorted by `first`
         table: Table,

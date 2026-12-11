@@ -153,7 +153,7 @@ pub const Painting = struct {
 pub const Target = enum { fill, stroke };
 
 /// The device spaces `g`, `rg` and `k` set with their colour.
-pub const DeviceSpace = enum { gray, rgb, cmyk };
+const DeviceSpace = enum { gray, rgb, cmyk };
 
 /// A colour set (8.6.8): its components, in the device space the operator names, or
 /// in the target's current space (`sc`, `scn`).

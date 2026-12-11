@@ -20,7 +20,7 @@ const stand_in = @import("stand_in.zig");
 
 /// The most rules a document's style sheets give, each selector of a group one: those
 /// past it are passed over. More than a drawing program writes.
-pub const rules_max = 256;
+const rules_max = 256;
 /// The most classes a selector names at once, and an element's `class` read for.
 const selector_classes_max = 4;
 /// The most a dash array holds (path.zig's), its lengths given twice over when it has
@@ -41,7 +41,7 @@ comptime {
 }
 
 /// The properties read: each named as CSS and a presentation attribute name it.
-pub const Property = enum {
+const Property = enum {
     fill,
     fill_opacity,
     fill_rule,
@@ -108,7 +108,7 @@ pub const Painting = union(enum) {
 pub const Family = stand_in.Family;
 
 /// How a text chunk sits on its start (10.9.1, `text-anchor`).
-pub const Anchor = enum { start, middle, end };
+const Anchor = enum { start, middle, end };
 
 /// An element's style, computed: each property as it's drawn by.
 pub const Style = struct {
@@ -526,7 +526,7 @@ fn painting_of(value: []const u8, current: Color) ?Painting {
 
 /// The id a local IRI reference names (`url(#id)`, 5.3.2): null for anything else.
 // Assertions: it reads the file's own style, which may hold anything.
-pub fn url_id(value: []const u8) ?[]const u8 {
+fn url_id(value: []const u8) ?[]const u8 {
     const prefix = "url(";
     if (!std.mem.startsWith(u8, value, prefix)) return null;
     const close = std.mem.indexOfScalar(u8, value, ')') orelse return null;
@@ -541,7 +541,7 @@ pub fn url_id(value: []const u8) ?[]const u8 {
 /// keywords, 4.4), `#rgb`, `#rrggbb`, `rgb()` or `rgba()` of numbers or percentages,
 /// `transparent`, or `currentColor`, `current`; null for anything else.
 // Assertions: it reads the file's own style, which may hold anything.
-pub fn color_of(value: []const u8, current: Color) ?Color {
+fn color_of(value: []const u8, current: Color) ?Color {
     if (std.ascii.eqlIgnoreCase(value, "currentColor")) return current;
     if (std.ascii.eqlIgnoreCase(value, "transparent")) return .{ .gray = 0, .alpha = 0 };
     if (value.len > 0 and value[0] == '#') return hex_color(value[1..]);

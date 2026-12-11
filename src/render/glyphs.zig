@@ -30,7 +30,7 @@ const program_size_max = 16 << 20;
 /// FontDescriptor flag 3: the font's glyphs aren't the standard Latin set (9.8.2).
 const flag_symbolic = 1 << 2;
 
-pub const Outlines = union(enum) {
+const Outlines = union(enum) {
     sfnt: truetype.Info, // TrueType, or OpenType with CFF outlines
     cff: cff.Font, // A bare CFF font
     type1: type1.Font, // A Type 1 font

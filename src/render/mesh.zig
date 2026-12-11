@@ -14,7 +14,7 @@ const Bits = @import("../pdf/bits.zig").Bits;
 /// The most triangles a mesh is read into, ~2.4 MB of them: a patch mesh is cut finer
 /// while its patches are few, coarser when they're many; a triangle mesh past it is
 /// drawn as far as it reaches.
-pub const triangles_max = 1 << 16;
+const triangles_max = 1 << 16;
 /// The most cells along a side of the grid the triangles are found through.
 const grid_side_max = 1 << 8;
 /// The most entries the grid's cells list, a triangle counted once for each cell it
@@ -68,7 +68,7 @@ pub const Format = struct {
 pub const Colouring = union(enum) { t, gray: color.Space };
 
 /// A triangle of the mesh: its corners in shading space and the value at each.
-pub const Triangle = struct { points: [3][2]f32, values: [3]f32 };
+const Triangle = struct { points: [3][2]f32, values: [3]f32 };
 
 pub const Mesh = struct {
     triangles: []const Triangle,

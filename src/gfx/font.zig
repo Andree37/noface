@@ -90,7 +90,7 @@ pub const Font = struct {
     /// The band a line on `baseline` takes, from its tallest letters' tops to its lowest
     /// letters' feet: what a tint behind faded text covers, so it reaches every glyph
     /// of the line and none of the lines around it.
-    pub fn line_band(f: *const Font, baseline: i32) struct { top: u32, height: u32 } {
+    fn line_band(f: *const Font, baseline: i32) struct { top: u32, height: u32 } {
         assert(baseline >= f.ascent);
         assert(f.descent >= 0);
         return .{ .top = @intCast(baseline - f.ascent), .height = @intCast(f.ascent + f.descent) };

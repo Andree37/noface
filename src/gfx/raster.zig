@@ -75,12 +75,12 @@ const row_past: u32 = 2;
 /// sum's rounding, as across a stroked frame's empty inside, which would otherwise be
 /// blended pixel by pixel for nothing. Half of a 256th, a little under half of a
 /// 255th, so a product's own rounding can't carry it to a step.
-pub const coverage_least: f32 = 0.5 / @as(f32, std.math.maxInt(u8) + 1);
+const coverage_least: f32 = 0.5 / @as(f32, std.math.maxInt(u8) + 1);
 
 /// The work making an edge takes before any of its rows, as much as blending a dozen
 /// or so pixels, measured: so a pattern of millions of dashes, each a few edges, is
 /// work as much as it takes time. Its rows and columns are charged as it's stepped.
-pub const edge_work_made = 16;
+const edge_work_made = 16;
 /// The work looking at an edge that adds nothing: lying flat, outside the rows a shape
 /// is made for, held by a batch before, or counted. A piece, so a path of millions of
 /// edges past the page is work too, while a shape made again window by window pays
@@ -165,7 +165,7 @@ pub const Over = enum {
 
 /// How a shape's work is charged to the page's budget: edge by edge as it's made and
 /// stepped, or as a whole by whoever made it (a letter's, whose size bounds its work).
-pub const Charge = enum { each_edge, as_whole };
+const Charge = enum { each_edge, as_whole };
 
 /// What making a shape keeps: its edges, after the first `skip` of those in its rows
 /// (a row of more edges than a shape holds is drawn in batches), or a count of the rows
@@ -299,7 +299,7 @@ pub const Shape = struct {
 
     /// Work done drawing it charged to the page's budget: all that's left when it's
     /// more, so nothing after it is drawn. It was drawn whole all the same.
-    pub fn charge_drawn(shape: *Shape, cost: u64) void {
+    fn charge_drawn(shape: *Shape, cost: u64) void {
         assert(shape.over == null);
         if (shape.charge == .as_whole) return;
         const budget = shape.budget;

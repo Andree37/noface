@@ -409,8 +409,8 @@ pub fn stroke_of(
 /// On e-ink every gray that comes or goes blinks black as a page turns, and a book's
 /// thin face drawn small is mostly gray edges, so fewer grays turn more quietly; the
 /// letters come out darker and sharper too. Pictures and shapes keep their grays.
-pub const text_ink_from: f32 = 1.0 / 8.0;
-pub const text_ink_full: f32 = 5.0 / 8.0;
+const text_ink_from: f32 = 1.0 / 8.0;
+const text_ink_full: f32 = 5.0 / 8.0;
 
 comptime {
     assert(0 < text_ink_from);
@@ -419,7 +419,7 @@ comptime {
 }
 
 /// How much of a pixel text inks, from how much of it a glyph covers.
-pub fn text_ink(coverage: f32) f32 {
+fn text_ink(coverage: f32) f32 {
     assert(coverage >= 0);
     assert(coverage <= 1);
     const stretched = (coverage - text_ink_from) / (text_ink_full - text_ink_from);
@@ -429,7 +429,7 @@ pub fn text_ink(coverage: f32) f32 {
 /// Text's gray with text's contrast: its darkness stretched as its ink is. The stretch
 /// is to make text darker: a light gray, which it would take lighter (to white, faint
 /// enough), keeps its own darkness instead, so light text stays as light as it's set.
-pub fn text_gray(gray: u8) u8 {
+fn text_gray(gray: u8) u8 {
     const darkness = 1 - @as(f32, @floatFromInt(gray)) / byte_full;
     const inked = raster.most(text_ink(darkness), darkness);
     const shown: u8 = @intCast(raster.round_whole((1 - inked) * byte_full));
@@ -566,7 +566,7 @@ pub const Sink = struct {
 
 /// Puts a glyph's coverage onto a surface as text: its ink (`text_ink`) through `sink`,
 /// which paints it in the text's gray (`text_gray`), or a shading's grays as they are.
-pub const TextSink = struct {
+const TextSink = struct {
     sink: Sink,
 
     /// Text in `paint`'s fill on `surface`.
@@ -615,7 +615,7 @@ pub const TextSink = struct {
 };
 
 /// How a path is made a shape: its inside filled, or its line stroked in a style.
-pub const Outline = union(enum) {
+const Outline = union(enum) {
     fill,
     stroke: path_mod.Stroke,
 };

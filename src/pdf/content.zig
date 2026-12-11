@@ -105,7 +105,7 @@ pub const Operator = enum {
     /// The operands the operator takes (annex A, table A.1, and each operator's own
     /// section): null for one taking any number, a colour's components or a later
     /// PDF's operator.
-    pub fn operand_count(operator: Operator) ?u8 {
+    fn operand_count(operator: Operator) ?u8 {
         return switch (operator) {
             .b, .B, .@"b*", .@"B*", .BI, .BT, .BX, .EI, .EMC, .ET, .EX, .f, .F => 0,
             .@"f*", .h, .ID, .n, .q, .Q, .s, .S, .@"T*", .W, .@"W*" => 0,

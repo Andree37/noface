@@ -29,10 +29,10 @@ pub const ways: u32 = 16;
 const uses_max = 3;
 /// A segment of the log, and the header before each bitmap in it: the glyph's place in
 /// the table, plus one, and the bitmap's length.
-pub const segment_bytes: u32 = 64 << 10;
+const segment_bytes: u32 = 64 << 10;
 const record_header_bytes: u32 = 8;
 /// The largest bitmap kept: one more is drawn each time it shows.
-pub const bitmap_bytes_max = segment_bytes - record_header_bytes;
+const bitmap_bytes_max = segment_bytes - record_header_bytes;
 const code_point_max = @import("../text/unicode.zig").code_point_max;
 
 comptime {

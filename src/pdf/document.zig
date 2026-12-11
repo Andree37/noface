@@ -59,7 +59,7 @@ pub const Rotation = enum(u16) {
     three_quarters = 270,
 
     /// `/Rotate`'s degrees as a rotation: a multiple of 90, any other read down to one.
-    pub fn of_degrees(degrees: i64) Rotation {
+    fn of_degrees(degrees: i64) Rotation {
         const quarters = @mod(@divTrunc(degrees, 90), 4);
         assert(quarters >= 0);
         assert(quarters < 4);

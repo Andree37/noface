@@ -16,7 +16,7 @@ pub const bytes_max: u64 = 96 << 20;
 /// The most pixels of a progressive gray JPEG decoded whole within `bytes_max`: its
 /// coefficients take two bytes a pixel, and each block's mask a bit a coefficient,
 /// which leaves room for its tables and a few rows of samples.
-pub const progressive_whole_pixels: u64 = 44_000_000;
+const progressive_whole_pixels: u64 = 44_000_000;
 const progressive_bits_per_pixel = 2 * 8 + 1;
 /// What that picture's decoding holds besides its coefficients and masks: tables, rows
 /// of samples, the scaler's sums. Far more than they come to, at its widest.

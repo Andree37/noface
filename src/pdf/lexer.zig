@@ -298,11 +298,11 @@ pub fn is_space(byte: u8) bool {
     return byte == 0 or byte == '\t' or byte == '\n' or byte == 0x0c or byte == '\r' or byte == ' ';
 }
 
-pub fn is_eol(byte: u8) bool {
+fn is_eol(byte: u8) bool {
     return byte == '\n' or byte == '\r';
 }
 
-pub fn is_delimiter(byte: u8) bool {
+fn is_delimiter(byte: u8) bool {
     return switch (byte) {
         '(', ')', '<', '>', '[', ']', '{', '}', '/', '%' => true,
         else => false,

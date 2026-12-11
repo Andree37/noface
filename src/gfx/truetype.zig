@@ -503,7 +503,7 @@ fn glyph_index_groups(data: []const u8, map: i64, code_point: u32, format: u16) 
     return 0;
 }
 
-pub const VerticalMetrics = struct { ascent: i32, descent: i32, line_gap: i32 };
+const VerticalMetrics = struct { ascent: i32, descent: i32, line_gap: i32 };
 
 pub fn vertical_metrics(info: *const Info) VerticalMetrics {
     assert(info.hhea != 0);
@@ -528,7 +528,7 @@ pub fn scale_for_pixel_height(info: *const Info, height: f32) f32 {
 }
 
 /// A glyph's advance (unsigned, as `hmtx` keeps it: never back) and left side bearing.
-pub const HorizontalMetrics = struct { advance: u16, left_side_bearing: i32 };
+const HorizontalMetrics = struct { advance: u16, left_side_bearing: i32 };
 
 pub fn horizontal_metrics(info: *const Info, glyph: Glyph) HorizontalMetrics {
     assert(info.hmtx != 0);
@@ -927,7 +927,7 @@ fn glyph_box(info: *const Info, glyph: u32) GlyphBox {
 /// The most vertices a glyph is read with when its reader has no limit of its own: a
 /// simple glyph's most, a vertex for each of its points and two for each contour, as
 /// many as it has points.
-pub const glyph_vertices_most: u32 = 3 * glyph_points_max;
+const glyph_vertices_most: u32 = 3 * glyph_points_max;
 
 /// A glyph's outline, allocated from `alloc` (the caller frees it). Empty for a glyph
 /// with none, a damaged one, or one of more than `vertices_max` vertices, which is

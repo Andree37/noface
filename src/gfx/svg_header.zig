@@ -21,8 +21,8 @@ pub const Length = numbers.Length;
 /// The size CSS gives a replaced element that says none of its own (CSS 2.1, 10.3.2
 /// and 10.6.2: 300 pixels wide, or as large as fits a 2:1 box when only its shape is
 /// known).
-pub const default_width = 300;
-pub const default_height = 150;
+const default_width = 300;
+const default_height = 150;
 
 comptime {
     assert(default_width == 2 * default_height);
@@ -144,7 +144,7 @@ fn whole_side(side: f32) u32 {
 /// A view box as written (7.7: four numbers, its width and height more than none);
 /// null for anything else, which leaves the element without one.
 // Assertions: it reads the file's own attribute, which may hold anything.
-pub fn view_box_of(text: []const u8) ?ViewBox {
+fn view_box_of(text: []const u8) ?ViewBox {
     var s: numbers.Scanner = .{ .text = text };
     var values: [4]f32 = undefined;
     for (&values, 0..) |*value, index| {

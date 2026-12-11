@@ -7,7 +7,7 @@ const assert = std.debug.assert;
 
 /// The coefficient probabilities' shape (13.3): by block type, band, context and the
 /// token tree's node.
-pub const block_types = 4;
+const block_types = 4;
 pub const bands = 8;
 pub const contexts = 3;
 pub const token_nodes = 11;
@@ -326,7 +326,7 @@ const subblock_mode_probabilities_flat = [_]u8{
     32,  41,  20,  117, 151, 142, 20,  21,  163,
     112, 19,  12,  61,  195, 128, 48,  4,   24,
 };
-pub const SubblockProbabilities = [subblock_modes][subblock_modes][subblock_nodes]u8;
+const SubblockProbabilities = [subblock_modes][subblock_modes][subblock_nodes]u8;
 pub const subblock_mode_probabilities: SubblockProbabilities =
     @bitCast(subblock_mode_probabilities_flat);
 

@@ -41,7 +41,7 @@ pub const TileComponent = struct {
 };
 
 /// A resolution level (B.5): its rectangle, its precincts (B.6), and its subbands.
-pub const Resolution = struct {
+const Resolution = struct {
     rect: Rect,
     precinct_x: u5,
     precinct_y: u5,
@@ -139,7 +139,7 @@ pub const Geometry = struct {
 };
 
 /// The tile-component of component `component` of a tile `rect` (B.3, B-12).
-pub fn component_rect(rect: Rect, component: codestream.Component) Rect {
+fn component_rect(rect: Rect, component: codestream.Component) Rect {
     assert(component.dx > 0);
     assert(component.dy > 0);
     return .{
@@ -165,7 +165,7 @@ fn ceil_shift(value: u32, shift: u32) u32 {
 /// (B.6) and subbands (B.5, B-15, as halves of the resolution's samples) with their
 /// code-blocks (B.7); its slots and blocks counted from `slots_first` and
 /// `blocks_first`.
-pub fn resolution_of(
+fn resolution_of(
     rect: Rect,
     coding: *const codestream.Coding,
     r: u32,
@@ -272,7 +272,7 @@ fn half(value: u32, high: bool) u32 {
 
 /// The blocks of band `band` in precinct `across`, `down` of `resolution`: their
 /// rectangle in the band's grid of blocks, from its first.
-pub fn precinct_blocks(
+fn precinct_blocks(
     resolution: *const Resolution,
     band: *const Band,
     r: u32,
@@ -306,7 +306,7 @@ pub fn precinct_blocks(
 
 /// The nodes of a tag tree over `across` by `down` leaves (B.10.2): each level's, a
 /// node for each two by two below, up to the root.
-pub fn tree_nodes(across: u32, down: u32) u32 {
+fn tree_nodes(across: u32, down: u32) u32 {
     if (across == 0 or down == 0) return 0;
     var nodes: u64 = 0;
     var w: u64 = across;
@@ -399,7 +399,7 @@ const units_max = 1 << 26;
 
 /// The resolutions of a component decoded: none for one the gray isn't made of, else
 /// all but `reduce`, at least its lowest.
-pub fn kept_of(coding: *const codestream.Coding, kept: bool, reduce: u32) u32 {
+fn kept_of(coding: *const codestream.Coding, kept: bool, reduce: u32) u32 {
     if (!kept) return 0;
     const all = @as(u32, coding.levels) + 1;
     const resolutions = all - @min(reduce, coding.levels);
@@ -965,7 +965,7 @@ const Volume = struct {
 };
 
 /// The codeword segment pass `pass` is in, counted from the block's first.
-pub fn segment_of(style: blocks.Style, pass: u32) u32 {
+fn segment_of(style: blocks.Style, pass: u32) u32 {
     assert(pass < blocks.passes_max);
     var segment: u32 = 0;
     var end = blocks.segment_end(style, 0);

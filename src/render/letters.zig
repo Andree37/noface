@@ -22,7 +22,7 @@ pub const letters_bytes: u32 = 1 << 20;
 /// it's placed at, an eighth of a pixel off at most, which no eye sees at the device's
 /// resolution. Eighths kept a letter's edges closer to where it's set but were drawn
 /// so rarely again that they saved next to nothing; whole pixels moved letters visibly.
-pub const quarters = 4;
+const quarters = 4;
 /// The table's slots, made once at their full size in the kept memory: a power of two,
 /// as the table rounds up to one. A third of what's kept; letters drawn at the device's
 /// size and at the size a page is measured at average about 100 bytes of coverage

@@ -409,7 +409,7 @@ pub fn charset(
 }
 
 /// The glyph the charset gives SID `sid`, 0 (`.notdef`) for none.
-pub fn glyph_of_sid(font: *const Font, glyphs: Glyphs, sid: u16) u32 {
+fn glyph_of_sid(font: *const Font, glyphs: Glyphs, sid: u16) u32 {
     assert(glyphs.count <= glyphs_max);
     var walk: CharsetWalk = .init(font, glyphs);
     // Each turn names one glyph
@@ -493,7 +493,7 @@ pub const standard_encoding: [codes]u16 = standard: {
 
 /// CFF's Expert encoding (5176, appendix B): each code's SID, 0 for a code it leaves
 /// out. Generated from the note's table.
-pub const expert_encoding: [codes]u16 = .{
+const expert_encoding: [codes]u16 = .{
     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
     1,   229, 230, 0,   231, 232, 233, 234, 235, 236, 237, 238, 13,  14,  15,  99,

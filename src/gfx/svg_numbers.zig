@@ -9,7 +9,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 /// CSS pixels to an inch (CSS 2.1, 4.3.2): what every absolute unit is measured by.
-pub const px_per_inch: f32 = 96;
+const px_per_inch: f32 = 96;
 /// A font's size when none is set (CSS 2.1, 15.7, `medium`), which `em` and `ex` are
 /// taken from where nothing sets it.
 pub const font_size_default: f32 = 16;

@@ -30,7 +30,7 @@ const paint_type_uncoloured = 2;
 
 /// How often a cell is drawn: on white, and a coloured one on black too, so where it
 /// paints and the grays it paints there are told apart (`Tile.finish`).
-pub const runs_max = 2;
+const runs_max = 2;
 
 const byte_full = raster.byte_full;
 
@@ -42,7 +42,7 @@ pub const Dab = struct { gray: u8, share: f32 };
 /// the box's lower edge and holds `pixels` pixels, `scale` a unit; the cell is drawn
 /// in `cell_pixels`, `cell_scale` a unit, more than the tile's where cells overlap and
 /// are folded into it.
-pub const Axis = struct {
+const Axis = struct {
     step: f32,
     from: f32,
     scale: f32,
@@ -147,7 +147,7 @@ pub const Axis = struct {
 };
 
 /// What planning gives: the plan, or nothing to draw, or too large to.
-pub fn Planned(comptime Plan_: type) type {
+fn Planned(comptime Plan_: type) type {
     return union(enum) { planned: Plan_, nothing, too_large };
 }
 
@@ -451,7 +451,7 @@ pub const Tiled = struct {
 /// The pixels of a row a pattern paints, found one after another: where each falls in
 /// a step along each axis moved on by a pixel's way through the pattern's matrix, so
 /// each is found by an add and a compare, not a division.
-pub const Cursor = struct {
+const Cursor = struct {
     tiled: *const Tiled,
     /// Where the next pixel's centre falls within a step along each axis.
     within: [2]f32,

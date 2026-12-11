@@ -54,7 +54,7 @@ pub const Device = enum {
 
 /// A separation or DeviceN space (8.6.6.4, 8.6.6.5): its tints, ink on white, mapped by
 /// its tint transform into its alternate space.
-pub const Tint = struct {
+const Tint = struct {
     count: u32,
     transform: function.Functions,
     alternate: Device,
@@ -291,7 +291,7 @@ pub const Spaces = std.AutoHashMapUnmanaged(SpaceKey, Space);
 
 /// A space as the file gives it: an object by number, or an array in place, by its
 /// address, as the document keeps what it reads.
-pub const SpaceKey = union(enum) {
+const SpaceKey = union(enum) {
     ref: u32,
     array: usize, // usize: an address
 };

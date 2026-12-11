@@ -48,11 +48,11 @@ pub const Level = struct {
     }
 
     /// The low-pass samples across: the level below's width (B.5).
-    pub fn low_width(level: Level) u32 {
+    fn low_width(level: Level) u32 {
         return ceil_half(level.x1) - ceil_half(level.x0);
     }
 
-    pub fn low_height(level: Level) u32 {
+    fn low_height(level: Level) u32 {
         return ceil_half(level.y1) - ceil_half(level.y0);
     }
 };

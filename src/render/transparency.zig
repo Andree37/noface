@@ -55,10 +55,10 @@ comptime {
 
 /// What a soft mask's value is taken from (11.6.5.2, table 144, `/S`): its group's
 /// luminosity over its backdrop, or its group's alpha.
-pub const MaskKind = enum { luminosity, alpha };
+const MaskKind = enum { luminosity, alpha };
 
 /// A soft mask a graphics state sets (11.6.5.2), until its group is drawn.
-pub const Asked = struct {
+const Asked = struct {
     kind: MaskKind,
     /// The gray of its backdrop (`/BC`), a luminosity mask's group drawn over it.
     backdrop: u8,

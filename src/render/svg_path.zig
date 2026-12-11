@@ -21,7 +21,7 @@ const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// The most commands one path data's commands may give: as many as its path holds
 /// points, each command a point at least, so past it nothing more could be drawn.
-pub const commands_max: u32 = painter_mod.path_room.points;
+const commands_max: u32 = painter_mod.path_room.points;
 /// The most functions a transform list gives (7.6): more than a drawing program writes.
 const transforms_max = 64;
 /// The longest a curve's quarter turns: an arc is cut into cubics of no more.

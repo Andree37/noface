@@ -403,7 +403,7 @@ pub const Stream = struct {
 };
 
 /// What sits at an offset: `num gen obj`, then an object, then perhaps its stream.
-pub const Indirect = struct {
+const Indirect = struct {
     num: u32,
     gen: u16,
     value: Object,

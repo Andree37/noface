@@ -21,7 +21,7 @@ pub const BitReader = struct {
     /// Bits the buffer is kept above when it's filled: a read of up to 32 always fits.
     const filled_least = @bitSizeOf(u64) - byte_bits;
     /// The most bits read at once.
-    pub const read_most = 32;
+    const read_most = 32;
 
     pub fn init(data: []const u8) BitReader {
         assert(data.len <= std.math.maxInt(u32));
@@ -84,7 +84,7 @@ pub const BitReader = struct {
 };
 
 /// The longest code (3.7.2.1.2: code lengths 1 to 15).
-pub const length_most = 15;
+const length_most = 15;
 /// Codes this long or shorter are looked up in one step.
 const fast_bits = 8;
 const fast_size = 1 << fast_bits;

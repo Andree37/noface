@@ -49,7 +49,7 @@ pub fn parse(
 
 /// `parse` for a PDF locked with a password: `NeedsPassword` when `password` opens
 /// neither of its locks.
-pub fn parse_locked(
+fn parse_locked(
     alloc: std.mem.Allocator,
     scratch: *memory.Region,
     data: []const u8,

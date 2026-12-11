@@ -34,7 +34,7 @@ const margin_share_max = 0.45;
 
 /// The share of the page's crop box left bare on each side, from 0 (ink to its edge)
 /// to under a half, as the page is shown (turned as `/Rotate` asks).
-pub const Margins = struct {
+const Margins = struct {
     left: f32 = 0,
     top: f32 = 0,
     right: f32 = 0,

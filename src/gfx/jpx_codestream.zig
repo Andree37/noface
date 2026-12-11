@@ -53,7 +53,7 @@ const block_exponents_max = 12;
 const sot_length = 10;
 const tile_part_least = 2 + sot_length + 2;
 /// A tile-part's header and data, and a tile's, are found among at most this many.
-pub const tiles_max = 65535;
+const tiles_max = 65535;
 
 comptime {
     assert(bands_max == 97);
@@ -114,7 +114,7 @@ fn div_ceil_64(a: u64, b: u64) u64 {
 pub const Order = enum(u8) { lrcp, rlcp, rpcl, pcrl, cprl };
 
 /// A precinct's size at a resolution: exponents across and down (A.6.1, table A.21).
-pub const Precinct = struct { x: u4, y: u4 };
+const Precinct = struct { x: u4, y: u4 };
 
 /// A component's coding style (A.6.1 and A.6.2, SPcod and SPcoc).
 pub const Coding = struct {
@@ -129,7 +129,7 @@ pub const Coding = struct {
 };
 
 /// How a component's subbands are quantized (A.6.4, table A.28).
-pub const QuantizationStyle = enum(u8) { none, derived, expounded };
+const QuantizationStyle = enum(u8) { none, derived, expounded };
 
 /// A subband's step size: its exponent, and its mantissa out of 2^11 (A.6.4, table A.30).
 pub const Step = struct { exponent: u8, mantissa: u16 };
@@ -174,7 +174,7 @@ pub const Params = struct {
 };
 
 /// Where a tile-part is: its tile, its header's marker segments, and its data.
-pub const TilePart = struct { tile: u16, header: Span, data: Span };
+const TilePart = struct { tile: u16, header: Span, data: Span };
 pub const Span = struct { first: u32, end: u32 };
 
 /// The main header read: the grid, what every tile starts from, the packed packet

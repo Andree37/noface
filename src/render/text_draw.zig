@@ -71,7 +71,7 @@ pub const Font = struct {
 
 /// How long a font lasts: kept with the document's fonts, its outlines and letters too,
 /// or read in a page's memory, let go of with it, its letters never kept.
-pub const Lifetime = enum { kept, page };
+const Lifetime = enum { kept, page };
 
 /// The fonts a document's pages are drawn in, each read once and kept, with its glyphs'
 /// outlines and its letters as drawn, from page to page in memory of their own, outside

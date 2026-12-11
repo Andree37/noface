@@ -58,7 +58,7 @@ const Node = svg_tree.Node;
 const work_bytes: u32 = page_work.page_work_bytes;
 /// The most `use`s drawn inside each other (5.6): past them, one draws nothing, so a
 /// `use` naming itself or an element around it ends.
-pub const uses_max = 4;
+const uses_max = 4;
 /// The most elements drawn inside each other: the tree's depth, again for each `use`.
 const frames_max = svg_tree.depth_max * (uses_max + 1);
 

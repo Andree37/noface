@@ -9,6 +9,7 @@ const log = std.log.scoped(.picture);
 const book_model = @import("../../model/book.zig");
 const memory = @import("../../base/memory.zig");
 const image = @import("../../gfx/image.zig");
+const picture_zoom = @import("../../gfx/picture_zoom.zig");
 const book_picture = @import("../../render/book_picture.zig");
 const device = @import("../../model/device.zig");
 const Page = @import("../../gfx/page.zig").Page;
@@ -25,7 +26,7 @@ const os = @import("../../sys/os.zig");
 comptime {
     // A picture fills the screen at most: on every model, as wide as the view can be
     for (std.enums.values(device.Model)) |model| {
-        assert(device.screen(model).width_px <= image.view_width_max);
+        assert(device.screen(model).width_px <= picture_zoom.view_width_max);
     }
 }
 
@@ -107,8 +108,8 @@ const View = struct {
     fn clamp(v: *View) void {
         const width: f32 = @floatFromInt(v.picture.width);
         const height: f32 = @floatFromInt(v.picture.height);
-        v.center_x = image.clamp_centre(v.center_x, width, style.screen_width, v.zoom());
-        v.center_y = image.clamp_centre(v.center_y, height, style.screen_height, v.zoom());
+        v.center_x = picture_zoom.clamp_centre(v.center_x, width, style.screen_width, v.zoom());
+        v.center_y = picture_zoom.clamp_centre(v.center_y, height, style.screen_height, v.zoom());
         assert(v.center_x >= 0);
         assert(v.center_x <= width);
         assert(v.center_y >= 0);
@@ -147,7 +148,7 @@ fn draw_view(a: *app.App, v: *const View, settled: bool) !void {
     const zoom = v.zoom();
     const width = a.display.screen.width;
     const height = a.display.screen.height;
-    image.zoomed(v.picture, page, .{
+    picture_zoom.zoomed(v.picture, page, .{
         .centre_x = v.center_x,
         .centre_y = v.center_y,
         .zoom = zoom,

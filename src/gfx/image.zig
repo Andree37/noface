@@ -218,9 +218,6 @@ pub fn decode_gray(alloc: std.mem.Allocator, encoded: []const u8) ?Gray {
     return decode_gray_from(alloc, .{ .bytes = encoded }, decoded.pixels_max) catch null;
 }
 
-/// A picture's size from its header alone (picture_header.zig `size`).
-pub const header_size = picture_header.size;
-
 /// The size a picture is decoded to.
 const Target = union(enum) {
     /// This size, whatever the picture's shape.
@@ -286,7 +283,6 @@ pub const Scale = decoded.Scale;
 /// generic decoding below asks nothing else of a format.
 const Jpeg = struct {
     const sniff = jpeg_decoder.is_jpeg;
-    const header_size = jpeg_decoder.frame_size;
     /// Straight from each block's coarsest coefficients.
     const least: Scale = .eighth;
     const decode = jpeg_decoder.decode_rows;
@@ -303,7 +299,6 @@ fn colour_alone(colour: decoded.ColourReading, budget: *Budget) decoded.ColourRe
 
 const Png = struct {
     const sniff = png_decoder.is_png;
-    const header_size = png_decoder.header_size;
     /// Always whole: a sink keeping a smaller size scales it as its rows come.
     const least: Scale = .whole;
 
@@ -325,7 +320,6 @@ const Png = struct {
 
 const Jpx = struct {
     const sniff = jpx_decoder.is_jpx;
-    const header_size = jpx_decoder.frame_size;
     /// By leaving out its resolution levels above (T.800, B.5).
     const least: Scale = .eighth;
     const decode = jpx_decoder.decode_rows;
@@ -340,7 +334,6 @@ const Jpx = struct {
 
 const Webp = struct {
     const sniff = webp_decoder.is_webp;
-    const header_size = webp_decoder.frame_size;
     /// Always whole: each sample is predicted from those decoded before it, so a
     /// smaller picture takes the same work; the sink scales the rows as they come.
     const least: Scale = .whole;
@@ -425,7 +418,7 @@ fn decoded_as(
     work: *workspace.Workspace,
 ) Error!Gray {
     assert(Format.sniff(encoded));
-    const whole = Format.header_size(encoded) orelse return error.Undecodable;
+    const whole = picture_header.size(encoded) orelse return error.Undecodable;
     const first = target.scale_first(whole, Format.least);
     const kept = work.mark();
     var tried: ?Attempt = null;
@@ -997,7 +990,7 @@ test "a JPEG cut off is prepared, fitted and decoded as far as its data goes, gr
     decoder_memory.use(&decoders);
     defer decoder_memory.stop_using(&decoders);
     const data = test_picture("baseline420.jpg");
-    const size = header_size(data).?;
+    const size = picture_header.size(data).?;
     const whole = Encoded{ .bytes = data };
     const prepared = try prepare_from(alloc, whole, size);
     defer alloc.free(prepared);
@@ -1269,7 +1262,7 @@ fn test_decode_at(
     var budget: Budget = .unlimited;
     inline for (formats) |Format| {
         if (Format.sniff(encoded)) {
-            const whole = Format.header_size(encoded) orelse return error.Undecodable;
+            const whole = picture_header.size(encoded) orelse return error.Undecodable;
             const reading = Format.reading_of(.adobe, &budget);
             if (scale == .whole) {
                 return decoded_as(Format, alloc, encoded, reading, target, &work);

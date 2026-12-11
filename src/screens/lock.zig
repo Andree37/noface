@@ -7,6 +7,7 @@ const log = std.log.scoped(.lock);
 const catalog = @import("../model/catalog.zig");
 const os = @import("../sys/os.zig");
 const cover = @import("../gfx/image.zig");
+const picture_header = @import("../gfx/picture_header.zig");
 const png_format = @import("../gfx/png.zig");
 const file = @import("../sys/file.zig");
 const formats = @import("../formats.zig");
@@ -315,8 +316,8 @@ fn draw_cover(a: *app.App, e: *const catalog.Entry, target: []u8) bool {
 /// Whether two pictures have the same proportions, within a few percent. Unknown
 /// sizes count as the same, so nothing is turned down for want of a header.
 fn same_shape(first: []const u8, second: []const u8) bool {
-    const first_size = cover.header_size(first) orelse return true;
-    const second_size = cover.header_size(second) orelse return true;
+    const first_size = picture_header.size(first) orelse return true;
+    const second_size = picture_header.size(second) orelse return true;
     const lhs = @as(u64, first_size.width) * second_size.height;
     const rhs = @as(u64, second_size.width) * first_size.height;
     const difference = if (lhs > rhs) lhs - rhs else rhs - lhs;

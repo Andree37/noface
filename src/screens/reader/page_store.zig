@@ -71,14 +71,16 @@ const saved_file = @import("../../base/saved_file.zig");
 /// size, a file in the spine or named by `img`, or written into a chapter, which is one
 /// picture where each `image` inside it was one (epub/epub.zig `add_inline_svg`). A
 /// WebP is a picture laid out at its canvas's size (gfx/webp.zig), not left out.
-const layout_version: u32 = 17;
+/// 18: a JPEG 2000 picture is laid out at its size (gfx/picture_header.zig), not left
+/// out, as it was drawn all along but never sized.
+const layout_version: u32 = 18;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).
 const file_format: saved_file.Format = .{ .magic = "NFPG".*, .version = layout_version };
 
 /// The print of what the test "a pages file is written as its version's recorded
 /// print" writes, recorded with `layout_version` and raised with it.
-const made_by_print: u64 = 0x1fef5f8475bfda13;
+const made_by_print: u64 = 0x31e8caddd34e32fc;
 
 /// The sets of breaks a book's file keeps. A reader trying a size or typeface and
 /// going back, or switching between two they like, finds both; a few more cover a

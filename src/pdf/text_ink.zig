@@ -5,6 +5,7 @@
 //! reader's measure of each page it shows takes in.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("matrix.zig").Box;
 const document = @import("document.zig");
 const text = @import("text.zig");
 const page_ink = @import("../model/page_ink.zig");
@@ -179,7 +180,7 @@ fn shown(page: document.Page, size: [2]f32, x: f32, y: f32) [2]f32 {
 }
 
 test "a page's text lays out its ink: a running head apart, the column past a number" {
-    const box: document.Box = .{ .x0 = 0, .y0 = 0, .x1 = 500, .y1 = 600 };
+    const box: Box = .{ .x0 = 0, .y0 = 0, .x1 = 500, .y1 = 600 };
     const page: document.Page = .{
         .dict = .{},
         .media = box,

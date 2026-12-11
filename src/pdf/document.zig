@@ -14,6 +14,7 @@ const test_files = @import("test_files.zig");
 const crypt = @import("crypt.zig");
 const matrix = @import("matrix.zig");
 const Matrix = matrix.Matrix;
+const Box = matrix.Box;
 const Lexer = lexer.Lexer;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -46,36 +47,6 @@ const object_stream_max = 64 << 20;
 const sniff_bytes = 1024;
 /// The fewest bytes an object stream's number and offset pair takes: `0 0 `.
 const object_stream_pair_min = 4;
-
-/// A rectangle in the page's own units (1/72 inch): its lower left corner, then its
-/// upper right. Finite, its corners in order with room between, as `Document` reads a
-/// page's and the reader's crop cuts one (`checked`), so whoever reads it needn't sort
-/// its corners or look for a NaN.
-pub const Box = struct {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-
-    /// `box`, its invariants asserted: what any box made from numbers must pass.
-    pub fn checked(box: Box) Box {
-        assert(box.x0 < box.x1);
-        assert(box.y0 < box.y1);
-        assert(std.math.isFinite(box.x1 - box.x0));
-        assert(std.math.isFinite(box.y1 - box.y0));
-        return box;
-    }
-
-    pub fn width(box: Box) f32 {
-        assert(box.x0 < box.x1);
-        return box.x1 - box.x0;
-    }
-
-    pub fn height(box: Box) f32 {
-        assert(box.y0 < box.y1);
-        return box.y1 - box.y0;
-    }
-};
 
 /// US Letter, the box a page without any is given, as other readers do.
 const letter: Box = .{ .x0 = 0, .y0 = 0, .x1 = 612, .y1 = 792 };

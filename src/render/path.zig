@@ -17,6 +17,7 @@
 //! its room holds is over, drawn as nothing, and it never takes more memory than that.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const raster = @import("../gfx/raster.zig");
 const Point = raster.Point;
 const Shape = raster.Shape;
@@ -63,9 +64,6 @@ pub const Stroke = struct {
     phase: f32 = 0,
 };
 
-/// A rectangle lying square to the page, in device pixels: its least and most x and y.
-pub const Rectangle = struct { x0: f32, y0: f32, x1: f32, y1: f32 };
-
 /// How much a path holds: its points, and its contours, each a point or more.
 pub const Room = struct {
     points: u32,
@@ -90,7 +88,7 @@ pub const Path = struct {
     /// Where the path is: its last point. None before the first.
     current: ?Point = null,
     /// The rectangle its first contour is when `re` made it one lying square to the page.
-    rectangle_first: ?Rectangle = null,
+    rectangle_first: ?Box = null,
     /// It gave more points or contours than its room holds: drawn as nothing, as the
     /// shape it gave would be another.
     over: bool = false,
@@ -275,7 +273,7 @@ pub const Path = struct {
     /// The rectangle the path is, lying square to the page, when it's that and nothing
     /// else: one `re` made, or four corners given in turn, each side running across
     /// and down by turns, as producers draw a page's frame by lines.
-    pub fn rectangle_only(path: *const Path) ?Rectangle {
+    pub fn rectangle_only(path: *const Path) ?Box {
         if (path.over) return null;
         if (path.contours.items.len != 1) return null;
         if (path.rectangle_first) |kept| {
@@ -308,14 +306,14 @@ pub const Path = struct {
 /// The rectangle `corners` bound when each side runs straight across or down, as
 /// a rectangle's do through a transform that neither turns it nor slants it but by
 /// quarter turns; null for any other, or a corner no number gives.
-fn square_to_page(corners: [4]Point) ?Rectangle {
+fn square_to_page(corners: [4]Point) ?Box {
     for (corners, 0..) |corner, i| {
         const next_corner = corners[(i + 1) % corners.len];
         if (!std.math.isFinite(corner.x) or !std.math.isFinite(corner.y)) return null;
         // A side running aslant
         if (corner.x != next_corner.x and corner.y != next_corner.y) return null;
     }
-    const bounds: Rectangle = .{
+    const bounds: Box = .{
         .x0 = @min(@min(corners[0].x, corners[1].x), @min(corners[2].x, corners[3].x)),
         .y0 = @min(@min(corners[0].y, corners[1].y), @min(corners[2].y, corners[3].y)),
         .x1 = @max(@max(corners[0].x, corners[1].x), @max(corners[2].x, corners[3].x)),
@@ -330,7 +328,7 @@ fn square_to_page(corners: [4]Point) ?Rectangle {
 /// turns, none of no length: so each corner is one, and the four close a rectangle.
 /// Null for any other four points: a bowtie's sit on a box's corners but run aslant,
 /// and a line folded back on itself runs across twice.
-fn turning_rectangle(corners: [4]Point) ?Rectangle {
+fn turning_rectangle(corners: [4]Point) ?Box {
     var across: [4]bool = undefined;
     for (corners, &across, 0..) |corner, *side, i| {
         const next_corner = corners[(i + 1) % corners.len];
@@ -897,7 +895,7 @@ test "a rectangle re made is kept as one, a bowtie or a slanted one never" {
         .{ .x = 2, .y = 8 }, .{ .x = 6, .y = 8 }, .{ .x = 6, .y = 3 }, .{ .x = 2, .y = 3 },
     });
     const rectangle = path.rectangle_only().?;
-    try std.testing.expectEqual(Rectangle{ .x0 = 2, .y0 = 3, .x1 = 6, .y1 = 8 }, rectangle);
+    try std.testing.expectEqual(Box{ .x0 = 2, .y0 = 3, .x1 = 6, .y1 = 8 }, rectangle);
     // A second contour: no longer only a rectangle
     path.line_to(.{ .x = 9, .y = 9 });
     try std.testing.expect(path.rectangle_only() == null);
@@ -924,7 +922,7 @@ test "a rectangle re made is kept as one, a bowtie or a slanted one never" {
     path.line_to(.{ .x = 5, .y = 1 });
     path.line_to(.{ .x = 1, .y = 1 });
     const lined = path.rectangle_only().?;
-    try std.testing.expectEqual(Rectangle{ .x0 = 1, .y0 = 1, .x1 = 5, .y1 = 4 }, lined);
+    try std.testing.expectEqual(Box{ .x0 = 1, .y0 = 1, .x1 = 5, .y1 = 4 }, lined);
     // A rectangle turned a little is a polygon
     path.clear();
     path.rectangle(.{

@@ -1,7 +1,7 @@
 //! Places and rectangles on the screen, in its pixels, from its top left: where a touch
 //! lands, where something is drawn and so takes taps, and what a refresh covers. One
 //! of each for every folder, so a rectangle drawn is the one hit-tested and refreshed.
-//! A page's own boxes, in its units or in shares of it, are the page's (pdf/document.zig
+//! A page's own boxes, in its units or in shares of it, are the page's (pdf/matrix.zig
 //! `Box`, model/page_ink.zig `Box`); a glyph's bitmap, placed off its origin, is the
 //! font's (gfx/truetype.zig `Bitmap`), and the pixels a shape reaches the raster's
 //! (gfx/raster.zig `Box`).

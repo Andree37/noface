@@ -3,10 +3,10 @@
 //! lays out with, then its words found where they're drawn, for taps and highlights.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../../pdf/matrix.zig").Box;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.pdf_view);
 const app = @import("../../app.zig");
-const pdf_document = @import("../../pdf/document.zig");
 const pdf_text = @import("../../pdf/text.zig");
 const book_model = @import("../../model/book.zig");
 const layout_text = @import("../../layout/text.zig");
@@ -99,7 +99,7 @@ fn place_words(
 fn on_screen(device: Matrix, word: pdf_text.Word, held: Held) ?style.Rect {
     assert(held.x0 < held.x1);
     assert(held.y0 < held.y1);
-    const page_box: pdf_document.Box = .{
+    const page_box: Box = .{
         .x0 = word.x0,
         .y0 = word.y0,
         .x1 = word.x1,

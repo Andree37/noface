@@ -12,6 +12,7 @@
 //! gradient's `objectBoundingBox` units are of (13.2.2).
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const raster = @import("../gfx/raster.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
 const path_mod = @import("path.zig");
@@ -28,9 +29,6 @@ const quarter_turn = std.math.pi / 2.0;
 /// A cubic's control points along the tangent at its ends, for the arc of a quarter of a
 /// circle it draws, of the radius: 4/3 tan(θ/4) for θ a quarter turn.
 const quarter_control = 4.0 / 3.0 * @tan(quarter_turn / 4.0);
-
-/// A user-space bounding box: the least and most each way.
-pub const Box = struct { x0: f32, y0: f32, x1: f32, y1: f32 };
 
 /// Draws an element's geometry into a path, each point through `ctm` as it's added.
 /// The geometry's functions here take it, or `Bounds`, alike: each has the current

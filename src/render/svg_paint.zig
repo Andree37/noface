@@ -11,6 +11,7 @@
 //! shading is made once a picture, however many elements it paints.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const raster = @import("../gfx/raster.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
 const painter_mod = @import("painter.zig");
@@ -38,7 +39,7 @@ pub const Inked = struct {
 /// Where an element is painted: its bounding box in user space (null for one of no
 /// geometry), the transform to the page, and the viewport its lengths are of.
 pub const Placed = struct {
-    box: ?svg_path.Box,
+    box: ?Box,
     ctm: Matrix,
     viewport: svg_style.Viewport,
 };
@@ -237,7 +238,7 @@ fn units_are_box(doc: *const svg_tree.Document, node: u32) bool {
 /// The transform from the gradient's units to user space: its element's box, or none
 /// in user space. Null for a box of no width or height, which no gradient in its units
 /// paints (13.2.2), or no box.
-fn units_of(doc: *const svg_tree.Document, node: u32, given: ?svg_path.Box) ?Matrix {
+fn units_of(doc: *const svg_tree.Document, node: u32, given: ?Box) ?Matrix {
     if (!units_are_box(doc, node)) return .{};
     const box = given orelse return null;
     const width = box.x1 - box.x0;

@@ -9,6 +9,7 @@
 //! lies on a page is read by model/page_ink.zig's rules.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
 const page_ink = @import("../model/page_ink.zig");
 const Page = @import("../gfx/page.zig").Page;
@@ -481,7 +482,7 @@ test "a page measured short of memory for its picture failed, never cropped to t
 
 /// A page 100 points square.
 fn square() pdf_document.Page {
-    const box: pdf_document.Box = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 100 };
+    const box: Box = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 100 };
     return .{ .dict = .{}, .media = box, .crop = box, .rotate = .none, .resources = .{} };
 }
 

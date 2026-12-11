@@ -10,6 +10,7 @@
 //! (screens/reader/pdf_place.zig).
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_text = @import("../pdf/text.zig");
 const page_ink = @import("../model/page_ink.zig");
@@ -247,7 +248,7 @@ fn clip(device: Matrix, p: pdf_document.Page, shown: pdf_document.Page, area: Ar
 
 /// The pixels box `b` covers through `device`: its corners' least and most x and y.
 // Assertions: arithmetic on the file's own numbers, which may be anything finite.
-pub fn on_device(device: Matrix, b: pdf_document.Box) [4]f32 {
+pub fn on_device(device: Matrix, b: Box) [4]f32 {
     const corners = [4][2]f32{
         device.apply(b.x0, b.y0), device.apply(b.x1, b.y0),
         device.apply(b.x0, b.y1), device.apply(b.x1, b.y1),

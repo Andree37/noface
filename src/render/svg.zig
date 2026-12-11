@@ -21,6 +21,7 @@
 //! far as it reads; one that isn't an SVG, or whose memory runs out, is no picture.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const book = @import("../model/book.zig");
 const inflate = @import("../base/inflate.zig");
 const memory = @import("../base/memory.zig");
@@ -379,7 +380,7 @@ const Walk = struct {
             inner = matrix_of(svg_header.placement(box, header.fit, width, height)).then(at);
             viewport = .{ .width = box.width, .height = box.height };
         }
-        const bounds: svg_path.Box = .{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
+        const bounds: Box = .{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
         var opened = try walk.open(style, null, parent.opened_clip(), placing.ctm);
         opened = try walk.clip_box(opened, bounds, at);
         walk.push(.{
@@ -495,7 +496,7 @@ const Walk = struct {
         if (!(width > 0) or !(height > 0) or !style.visible) return;
         const scale = @sqrt(@abs(ctm.a * ctm.d - ctm.b * ctm.c));
         const gray = try walk.decoded_part(index, width * scale, height * scale) orelse return;
-        const box: svg_path.Box = .{ .x0 = x, .y0 = y, .x1 = x + width, .y1 = y + height };
+        const box: Box = .{ .x0 = x, .y0 = y, .x1 = x + width, .y1 = y + height };
         var opened = try walk.open(style, box, placing.parent.opened_clip(), ctm);
         defer walk.close(&opened);
         const fit = svg_header.fit_of(node.attribute("preserveAspectRatio") orelse "");
@@ -557,7 +558,7 @@ const Walk = struct {
     fn open(
         walk: *Walk,
         style: *const Style,
-        box: ?svg_path.Box,
+        box: ?Box,
         within: Clip,
         ctm: Matrix,
     ) error{OutOfMemory}!Opened {
@@ -591,7 +592,7 @@ const Walk = struct {
         walk: *Walk,
         opened: Opened,
         id: []const u8,
-        box: ?svg_path.Box,
+        box: ?Box,
         ctm: Matrix,
     ) error{OutOfMemory}!Opened {
         assert(id.len > 0);
@@ -649,7 +650,7 @@ const Walk = struct {
     fn clip_box(
         walk: *Walk,
         opened: Opened,
-        bounds: svg_path.Box,
+        bounds: Box,
         ctm: Matrix,
     ) error{OutOfMemory}!Opened {
         assert(bounds.x0 <= bounds.x1);

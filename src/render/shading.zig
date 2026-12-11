@@ -9,6 +9,7 @@
 //! read paints nothing, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_object = @import("../pdf/object.zig");
 const function = @import("../pdf/function.zig");
@@ -42,7 +43,7 @@ const kinds = [_]mesh.Kind{ .free_form, .lattice, .coons, .tensor };
 /// doesn't, as a pattern), its bounding box in shading space, and how it's worked out.
 pub const Shading = struct {
     background: ?u8,
-    bbox: ?mesh.Box,
+    bbox: ?Box,
     kind: Kind,
     /// The pieces of work one gray takes.
     work: u32,
@@ -65,22 +66,17 @@ pub const Shading = struct {
     /// its mesh's box, or everywhere when it has a background, which it paints where
     /// the shading doesn't; `sh`'s its mesh's box, its bounding box, or where they
     /// meet. Null where it reaches without end, as an extended axial one does.
-    fn reach(shading: *const Shading, pattern: bool) ?mesh.Box {
+    fn reach(shading: *const Shading, pattern: bool) ?Box {
         assert(shading.work >= 1);
-        const own: ?mesh.Box = switch (shading.kind) {
+        const own: ?Box = switch (shading.kind) {
             .mesh => |meshed| meshed.mesh.box,
             .function_based, .axial, .radial => null,
         };
         if (pattern) return if (shading.background == null) own else null;
         const box = shading.bbox orelse return own;
         const other = own orelse return box;
-        const both: mesh.Box = .{
-            .x0 = @max(box.x0, other.x0),
-            .y0 = @max(box.y0, other.y0),
-            .x1 = @max(@max(box.x0, other.x0), @min(box.x1, other.x1)),
-            .y1 = @max(@max(box.y0, other.y0), @min(box.y1, other.y1)),
-        };
-        assert(both.x0 <= both.x1);
+        const both = box.intersection(other);
+        assert(both.x0 >= box.x0); // Inside the bounding box
         return both;
     }
 };
@@ -145,7 +141,7 @@ pub const Shaded = struct {
 
 /// The pixels of `page` the corners of `box` in shading space bound through
 /// `to_device`: every one for none.
-fn device_box(box_given: ?mesh.Box, to_device: Matrix, page: Page) raster.Box {
+fn device_box(box_given: ?Box, to_device: Matrix, page: Page) raster.Box {
     const whole: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
     const box = box_given orelse return whole;
     var low: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) };
@@ -290,11 +286,11 @@ fn background_of(doc: *Document, dict: Dict, space: color.Space) error{OutOfMemo
 
 /// `/BBox` (8.7.4.5.1): a rectangle in shading space, its corners in order; null for
 /// none, or one that isn't four numbers.
-fn bbox_of(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemory}!?mesh.Box {
+fn bbox_of(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemory}!?Box {
     const given = dict.get("BBox") orelse return null;
     const corners = try function.numbers(doc, work, given) orelse return null;
     if (corners.len != 4) return null;
-    const box: mesh.Box = .{
+    const box: Box = .{
         .x0 = @floatCast(@min(corners[0], corners[2])),
         .y0 = @floatCast(@min(corners[1], corners[3])),
         .x1 = @floatCast(@max(corners[0], corners[2])),

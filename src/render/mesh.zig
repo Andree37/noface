@@ -7,6 +7,7 @@
 //! over the earlier as the mesh paints them.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const color = @import("color.zig");
 const Bits = @import("../pdf/bits.zig").Bits;
 
@@ -68,19 +69,6 @@ pub const Colouring = union(enum) { t, gray: color.Space };
 
 /// A triangle of the mesh: its corners in shading space and the value at each.
 pub const Triangle = struct { points: [3][2]f32, values: [3]f32 };
-
-/// A rectangle in shading space: its least corner, then its most.
-pub const Box = struct {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-
-    /// Whether `x`, `y` lies in it, its edges too.
-    pub fn holds(box: Box, x: f32, y: f32) bool {
-        return x >= box.x0 and x <= box.x1 and y >= box.y0 and y <= box.y1;
-    }
-};
 
 pub const Mesh = struct {
     triangles: []const Triangle,

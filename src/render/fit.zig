@@ -2,6 +2,7 @@
 //! asks, scaled to fit, and centred. For the reader's pages and the library's covers.
 const std = @import("std");
 const assert = std.debug.assert;
+const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 
@@ -55,7 +56,7 @@ pub fn into(page: pdf_document.Page, width: u32, height: u32) Matrix {
 }
 
 test "a page is fitted whole and centred, turned as it asks" {
-    const box: pdf_document.Box = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 200 };
+    const box: Box = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 200 };
     const upright: pdf_document.Page = .{
         .dict = .{},
         .media = box,

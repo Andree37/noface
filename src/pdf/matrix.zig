@@ -1,6 +1,7 @@
 //! A 2D affine transformation (ISO 32000-1, 8.3.3 and 8.3.4): how a PDF's spaces map
-//! one onto the next, from glyph to text to user space to the page and the device. Plain
-//! geometry, shared by the text the walk places and the renderer that draws it.
+//! one onto the next, from glyph to text to user space to the page and the device, and
+//! a rectangle lying square to one of them. Plain geometry, shared by the text the walk
+//! places and the renderer that draws it.
 const std = @import("std");
 const assert = std.debug.assert;
 const Object = @import("object.zig").Object;
@@ -63,6 +64,54 @@ pub const Matrix = struct {
             .e = values[4],
             .f = values[5],
         };
+    }
+};
+
+/// A rectangle lying square to a space (a page's units, user space, a shading's space,
+/// device pixels): its least corner, then its most. A page's boxes are also finite, with
+/// room between their corners (`checked`), as the document reads them.
+pub const Box = struct {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+
+    /// `box`, a page's box's invariants asserted: what any made from numbers must pass.
+    pub fn checked(box: Box) Box {
+        assert(box.x0 < box.x1);
+        assert(box.y0 < box.y1);
+        assert(std.math.isFinite(box.x1 - box.x0));
+        assert(std.math.isFinite(box.y1 - box.y0));
+        return box;
+    }
+
+    pub fn width(box: Box) f32 {
+        assert(box.x0 < box.x1);
+        return box.x1 - box.x0;
+    }
+
+    pub fn height(box: Box) f32 {
+        assert(box.y0 < box.y1);
+        return box.y1 - box.y0;
+    }
+
+    /// Whether `x`, `y` lies in it, its edges too.
+    pub fn holds(box: Box, x: f32, y: f32) bool {
+        return x >= box.x0 and x <= box.x1 and y >= box.y0 and y <= box.y1;
+    }
+
+    /// The part of `box` inside `other`: empty, its corners together, where they don't
+    /// meet.
+    pub fn intersection(box: Box, other: Box) Box {
+        const both: Box = .{
+            .x0 = @max(box.x0, other.x0),
+            .y0 = @max(box.y0, other.y0),
+            .x1 = @max(@max(box.x0, other.x0), @min(box.x1, other.x1)),
+            .y1 = @max(@max(box.y0, other.y0), @min(box.y1, other.y1)),
+        };
+        if (!std.math.isNan(both.x0) and !std.math.isNan(both.x1)) assert(both.x0 <= both.x1);
+        if (!std.math.isNan(both.y0) and !std.math.isNan(both.y1)) assert(both.y0 <= both.y1);
+        return both;
     }
 };
 

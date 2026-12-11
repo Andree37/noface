@@ -473,15 +473,7 @@ pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix
         switch (vertex.kind) {
             .move => glyph_path.move_to(to),
             .line => glyph_path.line_to(to),
-            .curve => {
-                const control = at(matrix, vertex.cx, vertex.cy);
-                const from = glyph_path.current orelse to;
-                glyph_path.curve_to(
-                    two_thirds(from, control),
-                    two_thirds(to, control),
-                    to,
-                );
-            },
+            .curve => glyph_path.quad_to(at(matrix, vertex.cx, vertex.cy), to),
             .cubic => glyph_path.curve_to(
                 at(matrix, vertex.cx, vertex.cy),
                 at(matrix, vertex.cx1, vertex.cy1),
@@ -492,15 +484,6 @@ pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix
     // Each vertex a point, or a curve's lines at most
     assert(glyph_path.points.items.len <= outline.len * path_mod.curve_segments_max);
     assert(!glyph_path.over);
-}
-
-/// Two thirds of the way from `start` to `end`: a quadratic curve's control point as one of
-/// the cubic's that draws the same curve.
-fn two_thirds(start: raster.Point, end: raster.Point) raster.Point {
-    return .{
-        .x = start.x + 2.0 / 3.0 * (end.x - start.x),
-        .y = start.y + 2.0 / 3.0 * (end.y - start.y),
-    };
 }
 
 fn at(matrix: Matrix, x: i16, y: i16) raster.Point {

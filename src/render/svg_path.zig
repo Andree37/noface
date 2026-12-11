@@ -226,7 +226,14 @@ fn quadratic(pen: anytype, s: *numbers.Scanner, reading: *Reading, origin: [2]f3
         pair(s, origin) orelse return false;
     if (!smooth) s.skip_separator();
     const to = pair(s, origin) orelse return false;
-    pen.cubic_to(two_thirds(from, control), two_thirds(to, control), to);
+    const controls = path_mod.cubic_controls(
+        .{ .x = from[0], .y = from[1] },
+        .{ .x = control[0], .y = control[1] },
+        .{ .x = to[0], .y = to[1] },
+    );
+    const first = controls[0];
+    const second = controls[1];
+    pen.cubic_to(.{ first.x, first.y }, .{ second.x, second.y }, to);
     reading.control = control;
     assert(pen.at[1] == to[1]);
     return true;
@@ -237,13 +244,6 @@ fn quadratic(pen: anytype, s: *numbers.Scanner, reading: *Reading, origin: [2]f3
 fn reflected(at: [2]f32, reading: *const Reading, kind: @TypeOf(reading.control_of)) [2]f32 {
     if (reading.control_of != kind) return at;
     return .{ 2 * at[0] - reading.control[0], 2 * at[1] - reading.control[1] };
-}
-
-fn two_thirds(end: [2]f32, control: [2]f32) [2]f32 {
-    return .{
-        end[0] + 2.0 / 3.0 * (control[0] - end[0]),
-        end[1] + 2.0 / 3.0 * (control[1] - end[1]),
-    };
 }
 
 /// A pair of numbers past `origin`: null where they don't read.

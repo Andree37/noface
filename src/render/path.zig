@@ -64,6 +64,20 @@ pub const Stroke = struct {
     phase: f32 = 0,
 };
 
+/// The control points of the cubic Bézier that draws the quadratic one from `from`
+/// through `control` to `to`: two thirds of the way from each end to `control`.
+// Assertions: arithmetic on the file's own numbers, which may be anything finite.
+pub fn cubic_controls(from: Point, control: Point, to: Point) [2]Point {
+    const two_thirds = 2.0 / 3.0;
+    return .{ .{
+        .x = from.x + two_thirds * (control.x - from.x),
+        .y = from.y + two_thirds * (control.y - from.y),
+    }, .{
+        .x = to.x + two_thirds * (control.x - to.x),
+        .y = to.y + two_thirds * (control.y - to.y),
+    } };
+}
+
 /// How much a path holds: its points, and its contours, each a point or more.
 pub const Room = struct {
     points: u32,
@@ -216,6 +230,14 @@ pub const Path = struct {
         }
         path.current = last;
         assert(pieces >= 1);
+    }
+
+    /// A quadratic Bézier from the current point through `control` to `to`, as the
+    /// cubic that draws it (`cubic_controls`).
+    pub fn quad_to(path: *Path, control: Point, to: Point) void {
+        const from = path.current orelse to;
+        const controls = cubic_controls(from, control, to);
+        path.curve_to(controls[0], controls[1], to);
     }
 
     /// Where a segment to `to` starts: the current point, in a new contour when the

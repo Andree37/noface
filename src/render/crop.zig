@@ -9,13 +9,13 @@
 //! lies on a page is read by model/page_ink.zig's rules.
 const std = @import("std");
 const assert = std.debug.assert;
+const Size = @import("../gfx/rows.zig").Size;
 const text_draw = @import("text_draw.zig");
 const painter_mod = @import("painter.zig");
 const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
 const page_ink = @import("../model/page_ink.zig");
 const Page = @import("../gfx/page.zig").Page;
-const fit = @import("fit.zig");
 const render = @import("page.zig");
 const pdf_cover = @import("cover.zig");
 
@@ -365,7 +365,7 @@ pub fn measure(
     assert(index < doc.pages.len);
     assert(width > 0);
     assert(height > 0);
-    const size: fit.Size = .{ .width = width, .height = height };
+    const size: Size = .{ .width = width, .height = height };
     // Run out of memory, it may have stopped short of ink it has: not known
     const page = render.draw_fitted(doc, work, index, size, fonts, raster) catch return .failed;
     // Counts it can't make: nothing known, so nothing cropped

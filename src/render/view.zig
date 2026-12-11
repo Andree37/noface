@@ -10,6 +10,7 @@
 //! (screens/reader/pdf_place.zig).
 const std = @import("std");
 const assert = std.debug.assert;
+const Size = @import("../gfx/rows.zig").Size;
 const text_draw = @import("text_draw.zig");
 const painter_mod = @import("painter.zig");
 const pdf_document = @import("../pdf/document.zig");
@@ -38,7 +39,7 @@ pub const Area = struct {
 
     /// The size a page is measured at (crop.measure): the area shrunk, a pixel at least
     /// each way.
-    pub fn measured(area: Area) fit.Size {
+    pub fn measured(area: Area) Size {
         assert(area.width > 0);
         assert(area.height > 0);
         return .{

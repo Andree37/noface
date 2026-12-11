@@ -7,6 +7,7 @@
 //! passed over, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
+const Size = @import("../gfx/rows.zig").Size;
 const Budget = @import("../gfx/work_budget.zig").Budget;
 const pdf_document = @import("../pdf/document.zig");
 const test_files = @import("../pdf/test_files.zig");
@@ -87,7 +88,7 @@ pub fn draw_fitted(
     doc: *Document,
     work: std.mem.Allocator,
     page_index: u32,
-    size_most: fit.Size,
+    size_most: Size,
     fonts: *text_draw.Fonts,
     shape_raster: *Raster,
 ) error{OutOfMemory}!Page {

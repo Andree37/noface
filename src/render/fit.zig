@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
+const Size = @import("../gfx/rows.zig").Size;
 
 /// The pixels `page` takes fitted into `width` by `height`, turned as it asks: the
 /// whole area along one side, at least a pixel along the other.
@@ -27,9 +28,6 @@ pub fn size(page: pdf_document.Page, width: u32, height: u32) Size {
     assert(fitted.height <= height);
     return fitted;
 }
-
-/// A page's size in pixels as it's fitted.
-pub const Size = struct { width: u32, height: u32 };
 
 /// The matrix taking the page's units to pixels: its crop box turned as `/Rotate` asks,
 /// scaled to fit `width` by `height` whole, and centred.

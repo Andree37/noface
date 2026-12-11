@@ -31,10 +31,10 @@ const device_profile = @import("../model/device.zig");
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Dict = pdf_object.Dict;
-pub const Matrix = @import("../pdf/matrix.zig").Matrix;
+const Matrix = @import("../pdf/matrix.zig").Matrix;
 const Cell = walk.Cell;
 const Command = walk.Command;
-pub const Fonts = text_draw.Fonts;
+const Fonts = text_draw.Fonts;
 const Point = raster.Point;
 const Painter = painter_mod.Painter;
 const Raster = painter_mod.Raster;
@@ -1707,7 +1707,7 @@ test "a damaged glyph of more points than a letter's shape holds is read once, d
     // outline every time it was set, unbounded: seconds on a computer, a minute on the
     // device. Now an outline past the points a shape holds is kept as none when it's
     // first read, and the page takes no time to speak of
-    const points: u16 = text_draw.outline_points_max + 1;
+    const points: u16 = painter_mod.outline_points_max + 1;
     const program = try truetype.test_font(alloc, &.{ "", try damaged_glyph(alloc, points) });
     var content: std.ArrayList(u8) = .empty;
     for (0..400) |index| {

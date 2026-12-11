@@ -13,7 +13,7 @@ const layout_text = @import("../../layout/text.zig");
 const render_view = @import("../../render/view.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const style = @import("../../ui/style.zig");
-const Matrix = @import("../../render/page.zig").Matrix;
+const Matrix = @import("../../pdf/matrix.zig").Matrix;
 const Held = render_view.Held;
 const View = render_view.View;
 

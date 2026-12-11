@@ -37,7 +37,7 @@ const pdf = struct {
     const view = core.pdf_view;
 };
 const Document = pdf.document.Document;
-const Matrix = pdf.render.Matrix;
+const Matrix = core.pdf_matrix.Matrix;
 const Page = core.page.Page;
 const memory = core.memory;
 

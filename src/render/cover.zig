@@ -71,7 +71,7 @@ pub const first_page_bytes: u32 = std.mem.alignForward(
 );
 /// The rooms a cover's page is drawn with, made once for it (`painter.Raster`).
 const rooms_bytes: u32 = painter.Rooms.bytes;
-/// The fonts a cover's page keeps (`render.Fonts`): their table and programs, and the
+/// The fonts a cover's page keeps (`text_draw.Fonts`): their table and programs, and the
 /// letters they draw with the one they're drawn in.
 const fonts_bytes: u32 = text_draw.kept_bytes + letters.letters_bytes + letters.letter_bytes_max;
 /// The document's own beside its page: its table, the objects its first page reads and
@@ -140,7 +140,7 @@ pub fn first_page(
     // Its own raster and fonts: a cover is drawn once, at a size no view shares, and
     // its fonts let go of with `alloc`
     var shape_raster = try painter.Raster.init(alloc, size.width, painter.raster_rows);
-    var fonts = try render.Fonts.init(alloc, null);
+    var fonts = try text_draw.Fonts.init(alloc, null);
     // A damaged page drawn as far as it got: still the page, and better than no cover
     const page = try render.draw_fitted(&doc, alloc, 0, size, &fonts, &shape_raster);
     const file = try png_write.gray(alloc, page, &.{drawn_by_note});

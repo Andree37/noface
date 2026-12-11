@@ -27,6 +27,7 @@
 //! unlocked.
 const std = @import("std");
 const assert = std.debug.assert;
+const text_draw = @import("../../render/text_draw.zig");
 const painter_mod = @import("../../render/painter.zig");
 const digest = @import("../../base/digest.zig");
 const book_model = @import("../../model/book.zig");
@@ -39,7 +40,6 @@ const test_paths = @import("../../sys/test_paths.zig");
 const memory = @import("../../base/memory.zig");
 const pdf_format = @import("../../pdf/format.zig");
 const pdf_document = @import("../../pdf/document.zig");
-const render = @import("../../render/page.zig");
 const truetype = @import("../../gfx/truetype.zig");
 const stand_in_faces = @import("../../render/stand_in.zig");
 const formats = @import("../../formats.zig");
@@ -236,7 +236,8 @@ pub fn load(store: *Store, alloc: std.mem.Allocator, pages: u32) ?Saved {
 /// Saves the book's pages' text `paragraphs`, their ink `ink` and `measured`, when the
 /// file on the drive holds less than they do: none yet, or fewer pages measured.
 /// `stand_in` says whether the fonts they were measured in drew any in the stand-in
-/// face (render.Fonts `stand_in_drawn`). Its records made in `alloc`, let go of after.
+/// face (render/text_draw.zig Fonts `stand_in_drawn`). Its records made in `alloc`, let
+/// go of after.
 /// Not saved only costs reading the book again next time.
 pub fn save(
     store: *Store,
@@ -513,7 +514,7 @@ fn read_as_reader(alloc: std.mem.Allocator, data: []const u8) !Saved {
     var doc = try pdf_document.Document.open(alloc, data, "");
     const measure = print_measure;
     var shape_raster = try painter_mod.Raster.init(alloc, measure.width, measure.height);
-    var fonts = try render.Fonts.init(alloc, null);
+    var fonts = try text_draw.Fonts.init(alloc, null);
     const measured = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     for (measured, 0..) |*page, i| {
         const width = print_measure.width;

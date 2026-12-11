@@ -308,7 +308,7 @@ fn draw_piece(
             face.info,
             outlines.allocator(),
             glyph,
-            text_draw.outline_points_max,
+            painter_mod.outline_points_max,
         );
         // `.notdef`, a character the face hasn't, is drawn as nothing, as a PDF's is
         if (glyph != 0 and outline.len > 0) {

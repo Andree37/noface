@@ -55,7 +55,7 @@ const Node = svg_tree.Node;
 /// drawing is given (its content, fonts and pictures), here the document's tree, its
 /// gradients, clips, layers and pictures. Made once a picture in the decoders' memory,
 /// as a picture is decoded there, and let go of whole as it's drawn.
-pub const work_bytes: u32 = page_work.page_work_bytes;
+const work_bytes: u32 = page_work.page_work_bytes;
 /// The most `use`s drawn inside each other (5.6): past them, one draws nothing, so a
 /// `use` naming itself or an element around it ends.
 pub const uses_max = 4;

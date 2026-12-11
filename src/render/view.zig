@@ -10,6 +10,7 @@
 //! (screens/reader/pdf_place.zig).
 const std = @import("std");
 const assert = std.debug.assert;
+const text_draw = @import("text_draw.zig");
 const painter_mod = @import("painter.zig");
 const pdf_document = @import("../pdf/document.zig");
 const pdf_text = @import("../pdf/text.zig");
@@ -22,7 +23,7 @@ const stand_in_faces = @import("stand_in.zig");
 const crop = @import("crop.zig");
 const raster = @import("../gfx/raster.zig");
 const Document = pdf_document.Document;
-const Matrix = render.Matrix;
+const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// The gray of the paper round a page, as the renderer puts a page on (page.zig `draw`).
 const paper = std.math.maxInt(u8);
@@ -83,7 +84,7 @@ pub const View = struct {
     /// The fonts every page is measured and drawn in, kept from page to page in the
     /// book's memory, apart from any page's, and let go of with the book. Fonts noface
     /// can't draw yet are drawn in the stand-in faces it's opened with.
-    fonts: render.Fonts,
+    fonts: text_draw.Fonts,
     /// The book's box, cropped to on every page: found from its text's ink as it opens,
     /// or, when it has too little text, measured as its first page is shown.
     book: ?crop.Book,
@@ -124,7 +125,7 @@ pub const View = struct {
         }
         return .{
             .doc = doc,
-            .fonts = try render.Fonts.init(alloc, stand_in),
+            .fonts = try text_draw.Fonts.init(alloc, stand_in),
             .book = try book_from_text(work, ink),
             .measured = pages,
             .raster = try painter_mod.Raster.init(alloc, area.width, painter_mod.raster_rows),

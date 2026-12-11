@@ -97,6 +97,7 @@ pub const pdf_cjk = @import("pdf/cjk.zig");
 pub const pdf_stand_in = @import("render/stand_in.zig");
 pub const pdf_text_font = @import("pdf/text_font.zig");
 pub const pdf_render = @import("render/page.zig");
+pub const pdf_matrix = @import("pdf/matrix.zig");
 pub const pdf_crop = @import("render/crop.zig");
 pub const pdf_fit = @import("render/fit.zig");
 pub const pdf_cover = @import("render/cover.zig");

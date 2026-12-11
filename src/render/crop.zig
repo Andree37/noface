@@ -9,6 +9,7 @@
 //! lies on a page is read by model/page_ink.zig's rules.
 const std = @import("std");
 const assert = std.debug.assert;
+const text_draw = @import("text_draw.zig");
 const painter_mod = @import("painter.zig");
 const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
@@ -358,7 +359,7 @@ pub fn measure(
     index: u32,
     width: u32,
     height: u32,
-    fonts: *render.Fonts,
+    fonts: *text_draw.Fonts,
     raster: *painter_mod.Raster,
 ) Measured {
     assert(index < doc.pages.len);
@@ -438,7 +439,7 @@ test "a page's margins are what its ink leaves bare, as shares of its box" {
     // Drawn without a face for its text, the page's ink is its gray box alone: from 30
     // to 270 across its 300, and 40 to 60 up its 400
     var raster = try painter_mod.Raster.init(alloc, 300, 400);
-    var fonts = try render.Fonts.init(alloc, null);
+    var fonts = try text_draw.Fonts.init(alloc, null);
     const ink_shape = switch (measure(&doc, alloc, 0, 300, 400, &fonts, &raster)) {
         .ink => |ink_shape| ink_shape,
         .blank, .failed => return error.NoInk,
@@ -461,7 +462,7 @@ test "a page measured short of memory for its picture failed, never cropped to t
     const scan = try pdf_cover.test_picture_pdf(alloc, 3400, 4600, 1); // 15 MB of samples
     var doc = try pdf_document.Document.open(alloc, scan, "");
     var raster = try painter_mod.Raster.init(alloc, 300, 400);
-    var fonts = try render.Fonts.init(alloc, null);
+    var fonts = try text_draw.Fonts.init(alloc, null);
     // Far less than the picture's 15 MB of samples
     const work = try alloc.alloc(u8, 4 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(work);

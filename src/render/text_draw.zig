@@ -206,7 +206,7 @@ pub const Fonts = struct {
     }
 
     /// Glyph `glyph`'s outline in `font`, read in the page's memory `work` the first
-    /// time and kept with the font: none for one of more than `outline_points_max`
+    /// time and kept with the font: none for one of more than `painter_mod.outline_points_max`
     /// points, a damaged font's, kept as none so it's never read or traced again.
     fn outline(
         fonts: *Fonts,
@@ -218,8 +218,8 @@ pub const Fonts = struct {
         if (glyph >= font.glyph_count) return &.{}; // One the font hasn't
         if (font.outlines.get(glyph)) |known| return known;
         // One of more points is refused as it's read, before its points are
-        const read = try font.program.outline(work, glyph, outline_points_max);
-        assert(read.len <= outline_points_max);
+        const read = try font.program.outline(work, glyph, painter_mod.outline_points_max);
+        assert(read.len <= painter_mod.outline_points_max);
         switch (font.lifetime) {
             .page => try font.outlines.put(work, glyph, read),
             .kept => {
@@ -243,10 +243,6 @@ pub const Fonts = struct {
         return read;
     }
 };
-
-/// The most points a glyph's outline may have, as its path holds them all
-/// (painter.zig). Past it, a damaged font's: drawn as none.
-pub const outline_points_max = painter_mod.outline_points_max;
 
 /// What a glyph is set with: its font, the text's rendering mode, the transformation to
 /// the device, and the fill it's painted in.
@@ -467,7 +463,7 @@ fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
 /// `glyph_path`, which the glyph is drawn from and cleared after.
 pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix) void {
     assert(glyph_path.points.items.len == 0);
-    assert(outline.len <= outline_points_max); // Its path holds every point it makes
+    assert(outline.len <= painter_mod.outline_points_max); // Its path holds every point it makes
     for (outline) |vertex| {
         const to = at(matrix, vertex.x, vertex.y);
         switch (vertex.kind) {

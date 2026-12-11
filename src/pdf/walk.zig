@@ -849,7 +849,7 @@ fn shown(reading: anytype, frame: anytype, entry: ?Object) document.Error!bool {
         reading.groups = try optional.Groups.read(reading.doc, reading.work);
     }
     const groups = &reading.groups.?;
-    assert(groups.states.count() <= reading.doc.table.entries.len);
+    groups.invariants();
     return groups.shown(reading.doc, named);
 }
 

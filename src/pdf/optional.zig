@@ -82,7 +82,7 @@ pub const Groups = struct {
     objects: u64 = 0,
 
     /// What holds between calls: no more groups set than the document has objects.
-    fn invariants(groups: *const Groups) void {
+    pub fn invariants(groups: *const Groups) void {
         assert(groups.states.count() <= groups.objects);
     }
 

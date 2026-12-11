@@ -396,6 +396,11 @@ pub const Document = struct {
         return read;
     }
 
+    /// Whether it's a document `open` made: one with pages, or a table of objects.
+    pub fn is_open(doc: *const Document) bool {
+        return doc.pages.len > 0 or doc.table.entries.len > 0;
+    }
+
     /// Object `ref`'s stream, when it is one, as the file holds it, read into `alloc`:
     /// a page's memory, as what a page reads isn't kept. Null for none (`locate`), or
     /// for one that can't be read, as `deref` reads it.

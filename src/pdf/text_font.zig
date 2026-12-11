@@ -158,7 +158,7 @@ pub const Font = struct {
     /// damaged, its filter unknown) is passed over: the font kept without it, as its
     /// glyphs are still drawn, its codes read as the font says without the map.
     pub fn of(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemory}!Font {
-        assert(doc.pages.len > 0 or doc.table.entries.len > 0); // An open document's
+        assert(doc.is_open());
         const subtype_object: Object = dict.get("Subtype") orelse .null;
         const subtype = subtype_object.as_name() orelse "";
         var font: Font = .{ .kind = if (std.mem.eql(u8, subtype, "Type0")) .{
@@ -657,7 +657,7 @@ pub const Encoding = struct {
     /// The encoding of simple font `dict`: its `/Encoding` name, or its dictionary's
     /// `/BaseEncoding` and `/Differences`; and its own, by its `/BaseFont`.
     pub fn of(doc: *Document, dict: Dict) error{OutOfMemory}!Encoding {
-        assert(doc.pages.len > 0 or doc.table.entries.len > 0); // An open document's
+        assert(doc.is_open());
         var encoding: Encoding = .{};
         const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
         const font_name = without_subset_tag(base_font.as_name() orelse "");

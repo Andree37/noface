@@ -33,6 +33,7 @@ const pdf_document = @import("../pdf/document.zig");
 const pdf_content = @import("../pdf/content.zig");
 const pdf_object = @import("../pdf/object.zig");
 const pdf_filters = @import("../pdf/filters.zig");
+const inline_keys = @import("../pdf/inline_keys.zig");
 const ccitt = @import("../pdf/ccitt.zig");
 const jbig2 = @import("../pdf/jbig2.zig");
 const sample = pdf_filters.sample;
@@ -515,10 +516,10 @@ const Info = struct {
         dict: Dict,
         resources: Dict,
     ) Error!Info {
-        const width = (try doc.deref(entry_of(dict, "Width", "W"))).number() orelse 0;
-        const height = (try doc.deref(entry_of(dict, "Height", "H"))).number() orelse 0;
-        const mask = (try doc.deref(entry_of(dict, "ImageMask", "IM")));
-        const decode = try doc.deref(entry_of(dict, "Decode", "D"));
+        const width = (try doc.deref(inline_keys.entry(dict, "Width", "W"))).number() orelse 0;
+        const height = (try doc.deref(inline_keys.entry(dict, "Height", "H"))).number() orelse 0;
+        const mask = (try doc.deref(inline_keys.entry(dict, "ImageMask", "IM")));
+        const decode = try doc.deref(inline_keys.entry(dict, "Decode", "D"));
         const inverted = decode == .array and decode.array.len >= 2 and
             (decode.array[0].number() orelse 0) > (decode.array[1].number() orelse 1);
         const stencil = mask == .boolean and mask.boolean;
@@ -565,10 +566,11 @@ fn colour_of(
     dict: Dict,
     resources: Dict,
 ) Error!Colour {
-    const bits = (try doc.deref(entry_of(dict, "BitsPerComponent", "BPC"))).number() orelse 8;
-    const named = try doc.deref(entry_of(dict, "ColorSpace", "CS"));
+    const bits_given = try doc.deref(inline_keys.entry(dict, "BitsPerComponent", "BPC"));
+    const bits = bits_given.number() orelse 8;
+    const named = try doc.deref(inline_keys.entry(dict, "ColorSpace", "CS"));
     const space: color.Space = if (named == .name)
-        try color.named(doc, work, spaces, resources, inline_space(named))
+        try color.named(doc, work, spaces, resources, named)
     else
         try color.space_of(doc, work, spaces, named);
     const colour: Colour = .{
@@ -579,19 +581,6 @@ fn colour_of(
     assert(colour.bits >= 1);
     assert(colour.bits <= bits_max);
     return colour;
-}
-
-fn entry_of(dict: Dict, long: []const u8, short: []const u8) Object {
-    return dict.get(long) orelse dict.get(short) orelse .null;
-}
-
-/// An inline picture's abbreviated colour space names, as their full ones.
-fn inline_space(named: Object) Object {
-    const name = named.name;
-    if (std.mem.eql(u8, name, "G")) return .{ .name = "DeviceGray" };
-    if (std.mem.eql(u8, name, "RGB")) return .{ .name = "DeviceRGB" };
-    if (std.mem.eql(u8, name, "CMYK")) return .{ .name = "DeviceCMYK" };
-    return named;
 }
 
 /// The picture's grays, a codec's `wanted` at most: its making, each byte unpacked and

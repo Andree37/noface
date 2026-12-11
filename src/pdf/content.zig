@@ -7,6 +7,9 @@ const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
 const object = @import("object.zig");
+const inline_keys = @import("inline_keys.zig");
+const sample_bits_max = @import("filters.zig").sample_bits_max;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Lexer = lexer.Lexer;
 const Object = object.Object;
 
@@ -425,32 +428,28 @@ fn sized_end(data: []const u8, begin: u32, size: ?u32) ?Sized {
 /// what an operator may take (`operands_bytes_max`).
 // Assertions: a reading of the file's own dictionary, whatever it holds.
 fn inline_size(dict: object.Dict) ?u32 {
-    if (inline_entry(dict, "Filter", "F") != .null) return null;
+    if (inline_keys.entry(dict, "Filter", "F") != .null) return null;
     const side: lexer.Bounds = .{ .min = 1, .max = operands_bytes_max };
-    const width = inline_entry(dict, "Width", "W").int_in(u64, side) orelse return null;
-    const height = inline_entry(dict, "Height", "H").int_in(u64, side) orelse return null;
-    const mask = inline_entry(dict, "ImageMask", "IM");
+    const width = inline_keys.entry(dict, "Width", "W").int_in(u64, side) orelse return null;
+    const height = inline_keys.entry(dict, "Height", "H").int_in(u64, side) orelse return null;
+    const mask = inline_keys.entry(dict, "ImageMask", "IM");
     const is_mask = mask == .boolean and mask.boolean;
     const components = if (is_mask) 1 else inline_components(dict) orelse return null;
-    const bits_given = inline_entry(dict, "BitsPerComponent", "BPC");
-    const bits_bounds: lexer.Bounds = .{ .min = 1, .max = bits_per_component_max };
+    const bits_given = inline_keys.entry(dict, "BitsPerComponent", "BPC");
+    const bits_bounds: lexer.Bounds = .{ .min = 1, .max = sample_bits_max };
     const bits = if (is_mask) 1 else bits_given.int_in(u64, bits_bounds) orelse return null;
     const row_bits = width * components * bits;
-    const row_bytes = @divFloor(row_bits + bits_per_byte - 1, bits_per_byte); // Rounded up
+    const row_bytes = div_ceil(u64, row_bits, 8); // Rounded up to whole bytes
     const size = row_bytes * height;
     if (size > operands_bytes_max) return null;
     return @intCast(size);
 }
 
-/// The most bits a picture's component has (8.9.5.1, table 89).
-const bits_per_component_max = 16;
-const bits_per_byte = 8;
-
 /// An inline picture's colour space's components, when it names one by itself: a
 /// device space, or an indexed one's index (8.9.7, table 94); null for any other.
 // Assertions: a reading of the file's own dictionary, whatever it holds.
 fn inline_components(dict: object.Dict) ?u64 {
-    const given = inline_entry(dict, "ColorSpace", "CS");
+    const given = inline_keys.entry(dict, "ColorSpace", "CS");
     const named = switch (given) {
         .name => |name| name,
         // `[/Indexed base hival lookup]`: a sample is an index
@@ -460,20 +459,12 @@ fn inline_components(dict: object.Dict) ?u64 {
         },
         .null, .boolean, .integer, .real, .string, .dict, .ref => return null,
     };
-    const one = [_][]const u8{ "G", "DeviceGray", "I", "Indexed" };
-    for (one) |name| {
-        if (std.mem.eql(u8, named, name)) return 1;
-    }
+    const full = inline_keys.space_name(named);
+    if (std.mem.eql(u8, full, "DeviceGray") or std.mem.eql(u8, full, "Indexed")) return 1;
     if (given == .array) return null; // Only an indexed space is an array of one
-    if (std.mem.eql(u8, named, "RGB") or std.mem.eql(u8, named, "DeviceRGB")) return 3;
-    if (std.mem.eql(u8, named, "CMYK") or std.mem.eql(u8, named, "DeviceCMYK")) return 4;
+    if (std.mem.eql(u8, full, "DeviceRGB")) return 3;
+    if (std.mem.eql(u8, full, "DeviceCMYK")) return 4;
     return null;
-}
-
-/// An inline picture's entry by its full key or its abbreviation (8.9.7, table 93).
-fn inline_entry(dict: object.Dict, full: []const u8, short: []const u8) object.Object {
-    assert(full.len > short.len);
-    return dict.get(full) orelse dict.get(short) orelse .null;
 }
 
 /// Where an inline picture's bytes starting at `begin` end: at an `EI` with white space

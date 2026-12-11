@@ -10,6 +10,7 @@ const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const test_files = @import("../pdf/test_files.zig");
 const pdf_object = @import("../pdf/object.zig");
+const inline_keys = @import("../pdf/inline_keys.zig");
 const function = @import("../pdf/function.zig");
 const decoded = @import("../gfx/decoded.zig");
 const Document = pdf_document.Document;
@@ -305,10 +306,13 @@ fn by_name(name: []const u8) ?Space {
 
 /// A space whose components are given directly, by its name alone: a device space, or
 /// a calibrated one taken as it, or Lab.
-fn device_by_name(name: []const u8) ?Device {
-    if (eq(name, "DeviceGray") or eq(name, "G") or eq(name, "CalGray")) return .gray;
-    if (eq(name, "DeviceRGB") or eq(name, "RGB") or eq(name, "CalRGB")) return .rgb;
-    if (eq(name, "DeviceCMYK") or eq(name, "CMYK")) return .cmyk;
+// Assertions: a lookup of the file's names, each answer valid.
+fn device_by_name(given: []const u8) ?Device {
+    // An inline picture's space may be abbreviated, an indexed one's base too (8.9.7)
+    const name = inline_keys.space_name(given);
+    if (eq(name, "DeviceGray") or eq(name, "CalGray")) return .gray;
+    if (eq(name, "DeviceRGB") or eq(name, "CalRGB")) return .rgb;
+    if (eq(name, "DeviceCMYK")) return .cmyk;
     if (eq(name, "Lab")) return .lab;
     return null;
 }

@@ -37,6 +37,7 @@ test {
     _ = @import("pdf/function.zig");
     _ = @import("pdf/hex.zig");
     _ = @import("pdf/info.zig");
+    _ = @import("pdf/inline_keys.zig");
     _ = @import("pdf/lexer.zig");
     _ = @import("pdf/matrix.zig");
     _ = @import("pdf/object.zig");

@@ -35,18 +35,51 @@ pub const Matrix = struct {
         };
     }
 
+    /// Its determinant: the area a unit square takes through it, negative where it
+    /// turns the plane over.
+    pub fn determinant(matrix: Matrix) f32 {
+        return matrix.a * matrix.d - matrix.b * matrix.c;
+    }
+
+    /// The area a unit square takes through it.
+    pub fn area(matrix: Matrix) f32 {
+        return @abs(matrix.determinant());
+    }
+
+    /// How much it stretches a length, as one number: the side of the square whose
+    /// area a unit square's takes, as a line's width and a picture's size are drawn.
+    pub fn scale(matrix: Matrix) f32 {
+        return @sqrt(matrix.area());
+    }
+
+    /// The box the corners of `box` bound through it: their least and most x and y.
+    // Assertions: arithmetic on the file's own numbers, which may be anything finite.
+    pub fn bounds(matrix: Matrix, box: Box) Box {
+        const corners = [4][2]f32{
+            matrix.apply(box.x0, box.y0), matrix.apply(box.x1, box.y0),
+            matrix.apply(box.x0, box.y1), matrix.apply(box.x1, box.y1),
+        };
+        var low = corners[0];
+        var high = corners[0];
+        for (corners[1..]) |corner| {
+            low = .{ @min(low[0], corner[0]), @min(low[1], corner[1]) };
+            high = .{ @max(high[0], corner[0]), @max(high[1], corner[1]) };
+        }
+        return .{ .x0 = low[0], .y0 = low[1], .x1 = high[0], .y1 = high[1] };
+    }
+
     /// The matrix undoing `matrix`; null for one that squashes the plane flat.
     // Assertions: arithmetic on the file's own numbers, which may be anything finite.
     pub fn inverted(matrix: Matrix) ?Matrix {
-        const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
-        if (!(@abs(determinant) > 0)) return null; // None, or a NaN
+        const signed_area = matrix.determinant();
+        if (!(@abs(signed_area) > 0)) return null; // None, or a NaN
         return .{
-            .a = matrix.d / determinant,
-            .b = -matrix.b / determinant,
-            .c = -matrix.c / determinant,
-            .d = matrix.a / determinant,
-            .e = (matrix.c * matrix.f - matrix.d * matrix.e) / determinant,
-            .f = (matrix.b * matrix.e - matrix.a * matrix.f) / determinant,
+            .a = matrix.d / signed_area,
+            .b = -matrix.b / signed_area,
+            .c = -matrix.c / signed_area,
+            .d = matrix.a / signed_area,
+            .e = (matrix.c * matrix.f - matrix.d * matrix.e) / signed_area,
+            .f = (matrix.b * matrix.e - matrix.a * matrix.f) / signed_area,
         };
     }
 

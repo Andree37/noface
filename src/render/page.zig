@@ -651,7 +651,7 @@ const Drawing = struct {
     ) Error!?shading.Shaded {
         if (to_device.inverted() == null) return null; // Squashed flat: nowhere
         // Device pixels to a unit of shading space, as a mesh is cut by
-        const scale = @sqrt(@abs(to_device.a * to_device.d - to_device.b * to_device.c));
+        const scale = to_device.scale();
         const painter = &drawing.painter;
         const doc = drawing.doc;
         const budget = painter.budget;

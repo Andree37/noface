@@ -494,7 +494,7 @@ const Walk = struct {
         const width = length_of(node, "width", style, whole.width, own_width);
         const height = length_of(node, "height", style, whole.height, own_height);
         if (!(width > 0) or !(height > 0) or !style.visible) return;
-        const scale = @sqrt(@abs(ctm.a * ctm.d - ctm.b * ctm.c));
+        const scale = ctm.scale();
         const gray = try walk.decoded_part(index, width * scale, height * scale) orelse return;
         const box: Box = .{ .x0 = x, .y0 = y, .x1 = x + width, .y1 = y + height };
         var opened = try walk.open(style, box, placing.parent.opened_clip(), ctm);

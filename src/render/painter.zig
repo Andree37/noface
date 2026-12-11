@@ -386,7 +386,7 @@ pub fn stroke_of(
     ctm: Matrix,
     dashes: *[path_mod.dash_max]f32,
 ) path_mod.Stroke {
-    const scale = @sqrt(@abs(ctm.a * ctm.d - ctm.b * ctm.c));
+    const scale = ctm.scale();
     for (dashes[0..paint.dash_count], paint.dashes[0..paint.dash_count]) |*dash, user_length| {
         dash.* = user_length * scale;
     }

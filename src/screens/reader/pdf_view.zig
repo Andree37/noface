@@ -105,11 +105,11 @@ fn on_screen(device: Matrix, word: pdf_text.Word, held: Held) ?style.Rect {
         .x1 = word.x1,
         .y1 = word.y1,
     };
-    const bounds = render_view.on_device(device, page_box);
-    const x0 = @max(bounds[0], @as(f32, @floatFromInt(held.x0)));
-    const y0 = @max(bounds[1], @as(f32, @floatFromInt(held.y0)));
-    const x1 = @min(bounds[2], @as(f32, @floatFromInt(held.x1)));
-    const y1 = @min(bounds[3], @as(f32, @floatFromInt(held.y1)));
+    const bounds = device.bounds(page_box);
+    const x0 = @max(bounds.x0, @as(f32, @floatFromInt(held.x0)));
+    const y0 = @max(bounds.y0, @as(f32, @floatFromInt(held.y0)));
+    const x1 = @min(bounds.x1, @as(f32, @floatFromInt(held.x1)));
+    const y1 = @min(bounds.y1, @as(f32, @floatFromInt(held.y1)));
     // A NaN or a word outside what's drawn: not found by a tap
     if (!(x0 < x1 and y0 < y1)) return null;
     // Within what's held, so on the screen: never at a negative place

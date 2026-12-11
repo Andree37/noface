@@ -933,7 +933,7 @@ fn stencil_of_gray(pixels: []u8) void {
 
 /// The pixels a picture placed by `ctm` covers: its unit square's area on the page.
 fn drawn_pixels(ctm: Matrix) u64 {
-    const area = @abs(ctm.a * ctm.d - ctm.b * ctm.c);
+    const area = ctm.area();
     // A NaN or a picture past the screen many times over: decoded as big as it may be
     if (!(area < @as(f32, @floatFromInt(image_pixels_max)))) return image_pixels_max;
     const pixels: u64 = @intFromFloat(@ceil(area));
@@ -1230,25 +1230,16 @@ const Placed = struct { inverse: Matrix, held: raster.Box, reach: [2]f32 };
 /// Where a picture placed by `ctm` lands, its pixels' work paid from the page's budget.
 /// Null when it lands on none, is squashed to nothing, or the page's time is spent.
 fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
-    const determinant = ctm.a * ctm.d - ctm.b * ctm.c;
-    if (!(@abs(determinant) > squashed_area)) return null; // Squashed to nothing: none drawn
+    if (!(ctm.area() > squashed_area)) return null; // Squashed to nothing: none drawn
     const inverse = ctm.inverted().?; // Not flat, as just checked
-    const inf = std.math.inf(f32);
-    var bounds = [4]f32{ inf, inf, -inf, -inf };
-    for ([_][2]f32{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } }) |corner| {
-        const point = ctm.apply(corner[0], corner[1]);
-        bounds = .{
-            @min(bounds[0], point[0]), @min(bounds[1], point[1]),
-            @max(bounds[2], point[0]), @max(bounds[3], point[1]),
-        };
-    }
+    const bounds = ctm.bounds(.{ .x0 = 0, .y0 = 0, .x1 = 1, .y1 = 1 }); // Its unit square
     const width = painter.page.width;
     const height = painter.page.height;
     const held: raster.Box = .{
-        .x0 = @max(clip.x0, raster.whole_pixel(bounds[0], width, .down)),
-        .y0 = @max(clip.y0, raster.whole_pixel(bounds[1], height, .down)),
-        .x1 = @min(clip.x1, raster.whole_pixel(bounds[2], width, .down) + 1),
-        .y1 = @min(clip.y1, raster.whole_pixel(bounds[3], height, .down) + 1),
+        .x0 = @max(clip.x0, raster.whole_pixel(bounds.x0, width, .down)),
+        .y0 = @max(clip.y0, raster.whole_pixel(bounds.y0, height, .down)),
+        .x1 = @min(clip.x1, raster.whole_pixel(bounds.x1, width, .down) + 1),
+        .y1 = @min(clip.y1, raster.whole_pixel(bounds.y1, height, .down) + 1),
     };
     if (held.x0 >= held.x1 or held.y0 >= held.y1) return null;
     const area = @as(u64, held.x1 - held.x0) * (held.y1 - held.y0);

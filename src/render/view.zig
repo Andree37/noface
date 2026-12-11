@@ -10,7 +10,6 @@
 //! (screens/reader/pdf_place.zig).
 const std = @import("std");
 const assert = std.debug.assert;
-const Box = @import("../pdf/matrix.zig").Box;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_text = @import("../pdf/text.zig");
 const page_ink = @import("../model/page_ink.zig");
@@ -224,14 +223,14 @@ fn placed(shown: pdf_document.Page, area: Area) Matrix {
 fn clip(device: Matrix, p: pdf_document.Page, shown: pdf_document.Page, area: Area) ?Held {
     area.invariants();
     const side: f32 = @floatFromInt(area.side);
-    const own = on_device(device, p.crop);
-    const kept = on_device(device, shown.crop);
+    const own = device.bounds(p.crop);
+    const kept = device.bounds(shown.crop);
     const w: f32 = @floatFromInt(area.width);
     const h: f32 = @floatFromInt(area.height);
-    const x0 = @max(@max(own[0], kept[0] - side), 0);
-    const y0 = @max(@max(own[1], kept[1] - side), 0);
-    const x1 = @min(@min(own[2], kept[2] + side), w);
-    const y1 = @min(@min(own[3], kept[3] + side), h);
+    const x0 = @max(@max(own.x0, kept.x0 - side), 0);
+    const y0 = @max(@max(own.y0, kept.y0 - side), 0);
+    const x1 = @min(@min(own.x1, kept.x1 + side), w);
+    const y1 = @min(@min(own.y1, kept.y1 + side), h);
     // A NaN, or nothing left: nothing drawn
     if (!(x0 < x1 and y0 < y1)) return null;
     const held: Held = .{
@@ -244,22 +243,6 @@ fn clip(device: Matrix, p: pdf_document.Page, shown: pdf_document.Page, area: Ar
     assert(held.x1 <= area.width);
     assert(held.y1 <= area.height);
     return held;
-}
-
-/// The pixels box `b` covers through `device`: its corners' least and most x and y.
-// Assertions: arithmetic on the file's own numbers, which may be anything finite.
-pub fn on_device(device: Matrix, b: Box) [4]f32 {
-    const corners = [4][2]f32{
-        device.apply(b.x0, b.y0), device.apply(b.x1, b.y0),
-        device.apply(b.x0, b.y1), device.apply(b.x1, b.y1),
-    };
-    var low = corners[0];
-    var high = corners[0];
-    for (corners[1..]) |c| {
-        low = .{ @min(low[0], c[0]), @min(low[1], c[1]) };
-        high = .{ @max(high[0], c[0]), @max(high[1], c[1]) };
-    }
-    return .{ low[0], low[1], high[0], high[1] };
 }
 
 /// Paper on `page` outside `held`, all of it when nothing is held: inside it, the

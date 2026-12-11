@@ -273,20 +273,13 @@ pub const Plan = struct {
 fn seen_range(to_cell: Matrix, seen: raster.Box) [2][2]f64 {
     assert(seen.x0 <= seen.x1);
     assert(seen.y0 <= seen.y1);
-    const inf = std.math.inf(f64);
-    var ranges: [2][2]f64 = .{ .{ inf, -inf }, .{ inf, -inf } };
-    const xs = [2]f32{ @floatFromInt(seen.x0), @floatFromInt(seen.x1) };
-    const ys = [2]f32{ @floatFromInt(seen.y0), @floatFromInt(seen.y1) };
-    for (xs) |x| {
-        for (ys) |y| {
-            const at = to_cell.apply(x, y);
-            for (&ranges, at) |*range, value| {
-                range[0] = @min(range[0], value);
-                range[1] = @max(range[1], value);
-            }
-        }
-    }
-    return ranges;
+    const bounds = to_cell.bounds(.{
+        .x0 = @floatFromInt(seen.x0),
+        .y0 = @floatFromInt(seen.y0),
+        .x1 = @floatFromInt(seen.x1),
+        .y1 = @floatFromInt(seen.y1),
+    });
+    return .{ .{ bounds.x0, bounds.x1 }, .{ bounds.y0, bounds.y1 } };
 }
 
 /// A pattern's tile: each pixel's share of it the cell covers, and for a coloured cell

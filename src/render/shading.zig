@@ -144,21 +144,12 @@ pub const Shaded = struct {
 fn device_box(box_given: ?Box, to_device: Matrix, page: Page) raster.Box {
     const whole: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
     const box = box_given orelse return whole;
-    var low: [2]f32 = .{ std.math.inf(f32), std.math.inf(f32) };
-    var high: [2]f32 = .{ -std.math.inf(f32), -std.math.inf(f32) };
-    const corners = [_][2]f32{
-        .{ box.x0, box.y0 }, .{ box.x1, box.y0 }, .{ box.x0, box.y1 }, .{ box.x1, box.y1 },
-    };
-    for (corners) |corner| {
-        const at = to_device.apply(corner[0], corner[1]);
-        low = .{ @min(low[0], at[0]), @min(low[1], at[1]) };
-        high = .{ @max(high[0], at[0]), @max(high[1], at[1]) };
-    }
+    const bounds = to_device.bounds(box);
     const reach: raster.Box = .{
-        .x0 = raster.whole_pixel(low[0], page.width, .down),
-        .y0 = raster.whole_pixel(low[1], page.height, .down),
-        .x1 = raster.whole_pixel(high[0] + 1, page.width, .down),
-        .y1 = raster.whole_pixel(high[1] + 1, page.height, .down),
+        .x0 = raster.whole_pixel(bounds.x0, page.width, .down),
+        .y0 = raster.whole_pixel(bounds.y0, page.height, .down),
+        .x1 = raster.whole_pixel(bounds.x1 + 1, page.width, .down),
+        .y1 = raster.whole_pixel(bounds.y1 + 1, page.height, .down),
     };
     assert(reach.x1 <= page.width);
     assert(reach.y1 <= page.height);

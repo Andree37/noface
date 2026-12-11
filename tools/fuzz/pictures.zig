@@ -34,7 +34,7 @@ const own_pixels_max = side_max * side_max;
 pub fn own_or_any(
     random: std.Random,
     own: ?core.rows.Size,
-    scale: core.cover.Scale,
+    scale: core.decoded.Scale,
 ) core.rows.Size {
     const whole = own orelse return any_size(random);
     const size = at_scale(whole, scale);
@@ -43,7 +43,7 @@ pub fn own_or_any(
 }
 
 /// A picture's size at `scale`, as its decoder makes it: each side divided, rounded up.
-pub fn at_scale(whole: core.rows.Size, scale: core.cover.Scale) core.rows.Size {
+pub fn at_scale(whole: core.rows.Size, scale: core.decoded.Scale) core.rows.Size {
     assert(whole.width > 0);
     assert(whole.height > 0);
     const size = core.rows.Size{
@@ -58,7 +58,7 @@ pub fn at_scale(whole: core.rows.Size, scale: core.cover.Scale) core.rows.Size {
 /// How a picture is decoded straight: at a scale, its components read as a JPEG's are
 /// asked to be (a PNG's are read as they are, whatever's asked).
 pub const Reading = struct {
-    scale: core.cover.Scale,
+    scale: core.decoded.Scale,
     colour: core.decoded.ColourReading,
 };
 

@@ -5,6 +5,7 @@
 //! on a Paperwhite to decode at each library use, saved as it was.
 const std = @import("std");
 const assert = std.debug.assert;
+const rows = @import("../gfx/rows.zig");
 const pdf_document = @import("../pdf/document.zig");
 const test_files = @import("../pdf/test_files.zig");
 const xref = @import("../pdf/xref.zig");
@@ -103,7 +104,7 @@ pub fn of_picture(
 ) error{ OutOfMemory, NotAPicture }![]const u8 {
     assert(width > 0);
     assert(height > 0);
-    const box = image.Size{ .width = width, .height = height };
+    const box = rows.Size{ .width = width, .height = height };
     const gray = book_picture.fitted(alloc, picture, box) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Undecodable => return error.NotAPicture,

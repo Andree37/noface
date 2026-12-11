@@ -26,9 +26,9 @@ const log = std.log.scoped(.image);
 /// The panel's grays (decoded.zig).
 const panel_gray_step = decoded.panel_gray_step;
 /// A size in pixels.
-pub const Size = scaler.Size;
+const Size = scaler.Size;
 /// The largest size with a picture's shape that fits inside a box.
-pub const fitted = scaler.fitted;
+const fitted = scaler.fitted;
 
 /// Half a panel step: a gray rounds to the panel gray nearest it, no further off.
 const half_step = panel_gray_step / 2;
@@ -266,7 +266,7 @@ const Target = union(enum) {
     }
 };
 
-pub const Scale = decoded.Scale;
+const Scale = decoded.Scale;
 
 /// The picture formats noface decodes, each the same few things: how it's known, its
 /// size from its header alone, the smallest scale it decodes at itself, how it's asked
@@ -550,7 +550,7 @@ pub fn load_into(out: []u8, path: [*:0]const u8, size: Size) bool {
 }
 
 /// A decoded picture at its own size, one gray byte per pixel.
-pub const Gray = decoded.Gray;
+const Gray = decoded.Gray;
 
 test "dithering keeps only panel grays and the overall tone" {
     var pixels: [64 * 64]u8 = undefined;

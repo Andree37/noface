@@ -42,7 +42,7 @@ const wavelet = @import("jpx_wavelet.zig");
 /// What decoding a picture can fail with: data it can't read, memory it can't have, or
 /// more work than its budget has left.
 pub const Error = codestream.Error || error{WorkSpent};
-pub const Scale = decoded.Scale;
+const Scale = decoded.Scale;
 
 /// A codestream's first two markers: SOC, then SIZ (A.4.1).
 const codestream_start = "\xff\x4f\xff\x51";

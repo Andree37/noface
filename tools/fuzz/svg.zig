@@ -59,7 +59,7 @@ pub const Format = common.FileFormat(struct {
         var prng = common.input_random(input);
         const random = prng.random();
         const own = core.svg_header.size(input);
-        const size: core.cover.Size = .{
+        const size: core.rows.Size = .{
             .width = 1 + random.uintLessThan(u32, side_most),
             .height = 1 + random.uintLessThan(u32, side_most),
         };
@@ -75,7 +75,7 @@ pub const Format = common.FileFormat(struct {
         };
         assert(pixels.len == size.width * size.height);
         gpa.free(pixels);
-        const box: core.cover.Size = .{ .width = side_most, .height = side_most };
+        const box: core.rows.Size = .{ .width = side_most, .height = side_most };
         const cover = core.book_picture.fitted(gpa, input, box) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Undecodable => return .read, // Drawn at its size, a cover or not

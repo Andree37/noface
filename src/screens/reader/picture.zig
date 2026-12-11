@@ -4,6 +4,7 @@
 //! the round button closes it.
 const std = @import("std");
 const assert = std.debug.assert;
+const decoded = @import("../../gfx/decoded.zig");
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.picture);
 const book_model = @import("../../model/book.zig");
@@ -81,9 +82,9 @@ fn decodable(width: u64, height: u64) bool {
     return ok;
 }
 
-fn decode(alloc: std.mem.Allocator, img: book_model.Image) ?image.Gray {
+fn decode(alloc: std.mem.Allocator, img: book_model.Image) ?decoded.Gray {
     if (!decodable(img.width, img.height)) return null;
-    const g: image.Gray = if (formats.device_picture(img.data))
+    const g: decoded.Gray = if (formats.device_picture(img.data))
         formats.decode_device_picture(alloc, img.data, img.width, img.height) orelse return null
     else
         book_picture.whole(alloc, &img, pixels_max) catch return null; // Either way, none shown
@@ -92,7 +93,7 @@ fn decode(alloc: std.mem.Allocator, img: book_model.Image) ?image.Gray {
 }
 
 const View = struct {
-    picture: image.Gray,
+    picture: decoded.Gray,
     step: u32 = 0,
     center_x: f32,
     center_y: f32,

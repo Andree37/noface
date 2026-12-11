@@ -21,6 +21,8 @@
 //! far as it reads; one that isn't an SVG, or whose memory runs out, is no picture.
 const std = @import("std");
 const assert = std.debug.assert;
+const decoded = @import("../gfx/decoded.zig");
+const rows = @import("../gfx/rows.zig");
 const Budget = @import("../gfx/work_budget.zig").Budget;
 const Box = @import("../pdf/matrix.zig").Box;
 const book = @import("../model/book.zig");
@@ -84,7 +86,7 @@ pub const Source = struct {
 /// won't inflate; `OutOfMemory` for one whose drawing can't be given its memory now,
 /// which may come later. Its own memory running short as it's drawn leaves it drawn
 /// as far as it got, as memory that's always the same size will be short again.
-pub fn draw(out: std.mem.Allocator, source: *const Source, size: image.Size) Error![]u8 {
+pub fn draw(out: std.mem.Allocator, source: *const Source, size: rows.Size) Error![]u8 {
     assert(size.width > 0);
     assert(size.height > 0);
     // A picture shown, of a screen's pixels or a viewer's at the most: they fit 32 bits
@@ -188,13 +190,13 @@ const Walk = struct {
     layers: transparency.Layers = .{},
     parts: []const book.Part,
     /// Each part's grays, made the first time it's drawn: null for one that won't decode.
-    decoded: std.AutoHashMapUnmanaged(u32, ?image.Gray) = .empty,
+    decoded: std.AutoHashMapUnmanaged(u32, ?decoded.Gray) = .empty,
     work: std.mem.Allocator,
     frames: [frames_max]Frame = undefined,
     count: u32 = 0,
 
     /// The document drawn from its root, filling `size`.
-    fn run(walk: *Walk, size: image.Size) error{OutOfMemory}!void {
+    fn run(walk: *Walk, size: rows.Size) error{OutOfMemory}!void {
         assert(walk.count == 0);
         const root = &walk.doc.nodes[0];
         assert(root.kind == .svg);
@@ -536,13 +538,13 @@ const Walk = struct {
         index: u32,
         width: f32,
         height: f32,
-    ) error{OutOfMemory}!?image.Gray {
+    ) error{OutOfMemory}!?decoded.Gray {
         assert(index < walk.parts.len);
         const found = try walk.decoded.getOrPut(walk.work, index);
         if (found.found_existing) return found.value_ptr.*;
         found.value_ptr.* = null;
         const own = walk.parts[index].image;
-        const box: image.Size = .{ .width = whole_pixels(width), .height = whole_pixels(height) };
+        const box: rows.Size = .{ .width = whole_pixels(width), .height = whole_pixels(height) };
         const encoded: image.Encoded = .{ .bytes = own.data, .inflate_to = own.inflate_to };
         const gray = image.decode_fitted(walk.work, encoded, box) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

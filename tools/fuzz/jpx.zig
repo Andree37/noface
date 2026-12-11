@@ -99,7 +99,7 @@ const work_most = 1 << 20;
 /// the decoder, to its own size there or any other.
 fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
     const reading = Reading{
-        .scale = random.enumValue(core.cover.Scale),
+        .scale = random.enumValue(core.decoded.Scale),
         .colour = random.enumValue(core.decoded.ColourReading),
     };
     const own = core.jpx.frame_size(input);

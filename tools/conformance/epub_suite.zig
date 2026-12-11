@@ -318,7 +318,7 @@ const Pictures = struct {
     ) void {
         const p: *Pictures = @ptrCast(@alignCast(ctx));
         assert(page.holds_rows());
-        const size = core.cover.Size{ .width = w, .height = h };
+        const size = core.rows.Size{ .width = w, .height = h };
         const box: core.style.Rect = .{ .x = x, .y = y, .w = w, .h = h };
         const ready = core.book_picture.prepare(p.alloc, &image, size) catch {
             p.failed += 1;

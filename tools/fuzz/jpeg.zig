@@ -70,7 +70,7 @@ fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Re
 /// the decoder, to its own size there or any other.
 fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
     const reading = Reading{
-        .scale = random.enumValue(core.cover.Scale),
+        .scale = random.enumValue(core.decoded.Scale),
         .colour = random.enumValue(core.decoded.ColourReading),
     };
     const own = core.jpeg.frame_size(input);

@@ -95,7 +95,7 @@ const picture_side = 32;
 fn drawn(gpa: Allocator, picture: *const core.book.Image) error{OutOfMemory}!void {
     assert(picture.width > 0);
     assert(picture.height > 0);
-    const size: core.cover.Size = .{ .width = picture_side, .height = picture_side };
+    const size: core.rows.Size = .{ .width = picture_side, .height = picture_side };
     const pixels = core.book_picture.prepare(gpa, picture, size) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Undecodable => return, // Refused, as the page shows a box for it

@@ -35,7 +35,7 @@ const Workspace = @import("workspace.zig").Workspace;
 const idct = @import("jpeg_idct.zig");
 
 pub const Error = error{ BadJpeg, OutOfMemory };
-pub const Scale = decoded.Scale;
+const Scale = decoded.Scale;
 
 /// Huffman codes this long or shorter are looked up in one step.
 const fast_bits = 9;

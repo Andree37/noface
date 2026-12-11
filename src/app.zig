@@ -1,6 +1,7 @@
 //! What every screen shares: the screen, input, fonts, settings and page buffers.
 const std = @import("std");
 const assert = std.debug.assert;
+const rows = @import("gfx/rows.zig");
 const wifi_pause_policy = @import("model/wifi_pause.zig");
 const memory = @import("base/memory.zig");
 const typefaces = @import("typefaces.zig");
@@ -212,7 +213,7 @@ pub const App = struct {
             if (image.inflate_to == null and formats.device_picture(image.data)) {
                 made = prepared_device_picture(a.alloc, image.data, w, h);
             } else {
-                const size = cover.Size{ .width = w, .height = h };
+                const size = rows.Size{ .width = w, .height = h };
                 made = book_picture.prepare(a.alloc, &image, size) catch |err| failed: {
                     log.info("picture not drawn: {s}", .{@errorName(err)});
                     break :failed null;

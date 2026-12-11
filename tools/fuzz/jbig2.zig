@@ -187,11 +187,11 @@ fn any_start(random: *std.Random, corpus: []const []const u8) Start {
 }
 
 /// A damage of a segment's own shape.
-const SegmentDamage = enum { drop, repeat, swap, to_globals, data_length, region_size };
+const SegmentDamage = enum { moved, to_globals, data_length, region_size };
 
-/// `start` with its segments damaged as a whole: one dropped, repeated, swapped with
-/// another, moved to the globals, or its data's length or its region's size made
-/// anything, often a small or a huge one.
+/// `start` with its segments damaged as a whole: a few dropped, repeated or swapped
+/// (mutate.zig `moved`), one moved to the globals, or one's data's length or its
+/// region's size made anything, often a small or a huge one.
 fn segments_damaged(
     alloc: Allocator,
     random: *std.Random,
@@ -201,28 +201,21 @@ fn segments_damaged(
     const count = try split(alloc, start.data, &pieces);
     if (count == 0) return start;
     assert(count <= segments_max);
-    var globals: std.ArrayList(u8) = .empty;
-    try globals.appendSlice(alloc, start.globals);
-    const chosen = random.uintLessThan(u32, count);
-    const other = random.uintLessThan(u32, count);
-    var order: [segments_max]u32 = undefined;
-    for (0..count) |index| order[index] = @intCast(index);
-    var listed = count;
+    const chosen = pieces[random.uintLessThan(u32, count)];
+    var globals = start.globals;
     switch (random.enumValue(SegmentDamage)) {
-        .drop => order[chosen] = order[listed - 1],
-        .repeat => if (listed < segments_max) {
-            order[listed] = chosen;
-            listed += 1;
+        .moved => {
+            const frame: mutate.Frame = .{ .head = "", .tail = "" };
+            const again = try mutate.reassembled(alloc, random, frame, &pieces, count);
+            return .{ .globals = start.globals, .data = again.bytes };
         },
-        .swap => std.mem.swap(u32, &order[chosen], &order[other]),
-        .to_globals => try globals.appendSlice(alloc, pieces[chosen]),
-        .data_length => field_damaged(random, pieces[chosen], data_length_at(pieces[chosen])),
-        .region_size => field_damaged(random, pieces[chosen], region_at(pieces[chosen], random)),
+        .to_globals => globals = try std.mem.concat(alloc, u8, &.{ start.globals, chosen }),
+        .data_length => field_damaged(random, chosen, data_length_at(chosen)),
+        .region_size => field_damaged(random, chosen, region_at(chosen, random)),
     }
-    var data: std.ArrayList(u8) = .empty;
-    for (order[0..listed]) |index| try data.appendSlice(alloc, pieces[index]);
-    assert(listed <= segments_max);
-    return .{ .globals = globals.items, .data = data.items };
+    const data = try std.mem.concat(alloc, u8, pieces[0..count]);
+    assert(data.len <= start.data.len);
+    return .{ .globals = globals, .data = data };
 }
 
 /// `data` taken apart into its segments, each copied into `alloc`: their count, up to

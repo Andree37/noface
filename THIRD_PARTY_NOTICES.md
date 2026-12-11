@@ -439,6 +439,39 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## RFC 6386's VP8 tables
+
+`src/gfx/webp_lossy_tables.zig` holds the constant tables of VP8's key frames as RFC
+6386 gives them (its coefficient probabilities and their updates, its subblock modes'
+probabilities and its quantizers), for noface's own WebP decoder. Code components of
+the RFC are under the revised BSD licence, as the IETF Trust's Legal Provisions say for
+code in RFCs:
+
+> Copyright (c) 2011 IETF Trust and the persons identified as authors of the code. All
+> rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without modification, are
+> permitted provided that the following conditions are met:
+>
+> - Redistributions of source code must retain the above copyright notice, this list of
+>   conditions and the following disclaimer.
+> - Redistributions in binary form must reproduce the above copyright notice, this list
+>   of conditions and the following disclaimer in the documentation and/or other
+>   materials provided with the distribution.
+> - Neither the name of Internet Society, IETF or IETF Trust, nor the names of specific
+>   contributors, may be used to endorse or promote products derived from this software
+>   without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+> EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+> MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+> THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+> SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+> PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+> BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+> CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY
+> WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 ## ITU-T T.88's datastream example (test data)
 
 `src/pdf/testdata/jbig2/t88_h1.jb2` is the 860-byte datastream of Annex H.1 of

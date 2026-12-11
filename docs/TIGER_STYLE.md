@@ -224,8 +224,9 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   declaration named like a size or given to a drawing call; a divisor, an array's
   length, a number in an assertion and a number times a dotted name, taken for a
   count of a size named elsewhere (`3 * style.fingertip`, `2 * line.height`), are left
-  alone. The icons draw in their own grid, and the file formats' decoders (JPEG, PNG,
-  TrueType, CFF, Type 1) keep the formats' own numbers. `src/layout/` may not import the
+  alone. The icons draw in their own grid, and the file formats' readers (JPEG, PNG,
+  TrueType, CFF, Type 1, an SVG's header and its numbers: tools/check/style.zig
+  `layout_exempt`) keep the formats' own numbers. `src/layout/` may not import the
   scale, so the page's sizes reach it in its `Layout`, set from the scale by whoever
   lays out. The touch zones (`src/input/touch.zig`), below the interface, are written
   in points too, turned into pixels by the same density (`model/device.zig`) with a
@@ -241,9 +242,11 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   by hand they were partial (Latin only) and went stale. It is pinned by commit and
   hash in `build.zig.zon`, only the fields noface reads are built in (build.zig
   `unicode_fields`), and only `src/text/unicode.zig` imports it **[checked]**, so it
-  is one file to read when it's bumped. Nothing else comes from outside: fonts and
+  is one file to read when it's bumped. No other code comes from outside: fonts and
   pictures are read by noface's own Zig in `src/gfx/`, ports of stb_truetype and
-  stb_image (see `THIRD_PARTY_NOTICES.md`).
+  stb_image among it. What ships beside the code (the stand-in fonts, Adobe's CMaps
+  and character collections, the hyphenation patterns) and the ports and tables the
+  code follows are listed with their terms in `THIRD_PARTY_NOTICES.md`.
 - **Tooling is Zig.** Scripts that aren't Zig are counted **[checked]**, and there are
   none: the tools that run on a computer (`tools/build_dictionary.zig`,
   `tools/pgm2png.zig`, `tools/package.zig`) and everything that runs on the Kindle

@@ -35,14 +35,16 @@ Needs [Zig](https://ziglang.org) 0.17.
   suites run against noface's code on a Mac, opt-in and not a gate (see
   [Conformance suites](#conformance-suites)); the tool's build and its own unit tests
   are gates.
-- `zig build fuzz -- <ccitt|epub|jbig2|jpeg|jpx|pdf|png|svg|webp|zip> [iterations] [seed] [corpus folder]`:
+- `zig build fuzz -- <ccitt|epub|jbig2|jpeg|jpx|pdf|png|svg|webp|zip> [iterations] [seed] [corpus folder] [input ms]`,
+  or `-- <format> replay <file>`:
   inputs made to break a format's readers, run until one crashes, hangs, leaks or reads
   a file wrong (see [Fuzzing](#fuzzing)); a short run of each is part of `zig build test`.
 - `zig build clean`: empties the build cache (`.zig-cache`). Zig keeps every version
   it has built and never removes one, so it grows by gigabytes as the code changes;
   everything is rebuilt as it's next needed.
 - `zig build host-tools`: the tools that run on this computer, in `zig-out/bin`: the
-  dictionary builder, the snapshot converter, the packer and the CJK tables' maker.
+  dictionary builder, the snapshot converter, the packer, the release's table of
+  models, the symbol stripper and the CJK tables' maker.
 - `zig build package -Dversion=1.2.3`: the release zips, one per shipped model (see
   Packaging).
 
@@ -697,7 +699,7 @@ the code the suites read can't break the tool unseen.
 
 ### Fuzzing
 
-`zig build fuzz -- <format> [iterations] [seed] [corpus folder]` runs noface's readers
+`zig build fuzz -- <format> [iterations] [seed] [corpus folder] [input ms]` runs noface's readers
 of outside files on inputs made to break them (`tools/fuzz.zig`), built with the app's
 own safety checks, and stops at the first that crashes, takes longer than it may,
 leaks, or reads a file wrong. The formats are `ccitt` (a PDF's CCITT fax pictures),

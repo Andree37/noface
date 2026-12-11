@@ -58,6 +58,12 @@ pub const Context = struct {
         return joined.toOwnedSliceSentinel(ctx.gpa, 0);
     }
 
+    /// Whether there's a file or a folder at `whole_path`.
+    pub fn exists(ctx: *const Context, whole_path: []const u8) bool {
+        std.Io.Dir.cwd().access(ctx.io, whole_path, .{}) catch return false;
+        return true;
+    }
+
     /// The command that runs one test in a child of this program: its options as
     /// this one has them, then `one` and `arguments`.
     pub fn child_argv(ctx: *const Context, arguments: []const []const u8) ![]const []const u8 {
@@ -70,6 +76,12 @@ pub const Context = struct {
         return std.mem.concat(ctx.gpa, []const u8, &.{ &head, arguments });
     }
 };
+
+/// The order names are listed and run in, by their bytes: a run's order is the same on
+/// any computer, whatever order its folders list them in.
+pub fn less_than(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
 
 /// Prints a child's result line on its standard output, for its parent: tabs and line
 /// ends in `detail` made spaces, so the line stays one line of four fields.

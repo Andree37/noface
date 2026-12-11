@@ -30,7 +30,7 @@ pub fn plan(ctx: *const common.Context, names: *std.ArrayList([]const u8)) ![]dr
     try std.Io.Dir.cwd().createDirPath(ctx.io, scratch);
     const jobs = try ctx.gpa.alloc(driver.Job, names.items.len);
     for (names.items, jobs) |name, *job| {
-        const file = try std.fmt.allocPrint(ctx.gpa, "{s}/{s}", .{ folder, name });
+        const file = try core.path.path_in_allocated(ctx.gpa, folder, name);
         const argv = try ctx.child_argv(&.{ "png", file, program, scratch });
         job.* = .{ .argv = argv, .timeout_ms = timeout_ms };
     }
@@ -54,12 +54,8 @@ fn list_pngs(
         if (!std.mem.endsWith(u8, entry.name, ".png")) continue;
         try names.append(ctx.gpa, try ctx.gpa.dupe(u8, entry.name));
     }
-    std.mem.sortUnstable([]const u8, names.items, {}, less_than);
+    std.mem.sortUnstable([]const u8, names.items, {}, common.less_than);
     assert(names.items.len > 0);
-}
-
-fn less_than(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.lessThan(u8, a, b);
 }
 
 /// What the suite's name says a file tests, by its first letters (the suite's own

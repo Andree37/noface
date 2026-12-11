@@ -151,20 +151,15 @@ pub fn built(ctx: *const common.Context) ![]const u8 {
     try cwd.createDirPath(ctx.io, try ctx.path(&.{"bin"}));
     const kept = cwd.readFileAlloc(ctx.io, source, ctx.gpa, .limited(1 << 20)) catch "";
     const current = std.mem.eql(u8, kept, swift_source);
-    if (current and exists(ctx, program)) return program;
+    if (current and ctx.exists(program)) return program;
     try cwd.writeFile(ctx.io, .{ .sub_path = source, .data = swift_source });
     std.debug.print("building the CoreGraphics reference (swiftc)\n", .{});
     try driver.must(ctx, .{
         .argv = &.{ "swiftc", "-O", source, "-o", program },
         .timeout_ms = build_timeout_ms,
     });
-    assert(exists(ctx, program));
+    assert(ctx.exists(program));
     return program;
-}
-
-fn exists(ctx: *const common.Context, path: []const u8) bool {
-    std.Io.Dir.cwd().access(ctx.io, path, .{}) catch return false;
-    return true;
 }
 
 /// A picture the reference wrote: its size and each pixel's gray.

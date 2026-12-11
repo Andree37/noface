@@ -245,7 +245,8 @@ fn test_of(ctx: *const common.Context, folder: []const u8, id: []const u8) !Test
     assert(id.len > 0);
     const cwd = std.Io.Dir.cwd();
     const limit: std.Io.Limit = .limited(metadata_bytes_max);
-    const container_path = try said(ctx, "{s}/{s}/META-INF/container.xml", .{ folder, id });
+    const container_name = "{s}/{s}/META-INF/container.xml";
+    const container_path = try std.fmt.allocPrint(ctx.gpa, container_name, .{ folder, id });
     const container = try cwd.readFileAlloc(ctx.io, container_path, ctx.gpa, limit);
     const package = between(container, "full-path=\"", "\"") orelse return error.NoRootfile;
     const package_path = try std.fmt.allocPrint(ctx.gpa, "{s}/{s}/{s}", .{ folder, id, package });
@@ -362,16 +363,16 @@ pub fn child(ctx: *const common.Context, id: []const u8, file: []const u8, out: 
     try std.Io.Dir.cwd().createDirPath(ctx.io, out);
     const check = expectation_of(id);
     const data = core.file.map(try ctx.gpa.dupeSentinel(u8, file, 0)) catch |err| {
-        return common.print_result(.fail, "", try said(ctx, "not built: {t}", .{err}));
+        const why = try std.fmt.allocPrint(ctx.gpa, "not built: {t}", .{err});
+        return common.print_result(.fail, "", why);
     };
     var book_memory = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     const alloc = book_memory.allocator();
     var scratch = try core.memory.Region.reserve("scratch", .bump, core.setup.region_bytes.scratch);
     const book = open_flowing(alloc, &scratch, data) catch |err| {
-        if (check != null and check.? == .refused) {
-            return common.print_result(.pass, "", try said(ctx, "refused: {t}", .{err}));
-        }
-        return common.print_result(.fail, "", try said(ctx, "refused: {t}", .{err}));
+        const why = try std.fmt.allocPrint(ctx.gpa, "refused: {t}", .{err});
+        if (check != null and check.? == .refused) return common.print_result(.pass, "", why);
+        return common.print_result(.fail, "", why);
     };
     if (check != null and check.? == .refused) {
         return common.print_result(.fail, "", "opened, where it must be refused");
@@ -383,16 +384,13 @@ pub fn child(ctx: *const common.Context, id: []const u8, file: []const u8, out: 
     const info = core.epub.info(alloc, data, false) catch null;
     const facts: Facts = .{ .book = &book, .shown = &shown, .pictures = &pictures, .info = info };
     const ended = if (check) |c| judge(c, &facts) else Verdict{ .status = .needs_eyes, .why = "" };
-    const counts = try said(ctx, "{d} pages, {d} words, {d} pictures drawn, {d} not", .{
+    const counted = "{d} pages, {d} words, {d} pictures drawn, {d} not";
+    const counts = try std.fmt.allocPrint(ctx.gpa, counted, .{
         shown.pages, shown.words, pictures.drawn, pictures.failed,
     });
-    common.print_result(ended.status, "", try said(ctx, "{s}{s}{s}", .{
+    common.print_result(ended.status, "", try std.fmt.allocPrint(ctx.gpa, "{s}{s}{s}", .{
         ended.why, if (ended.why.len > 0) "; " else "", counts,
     }));
-}
-
-fn said(ctx: *const common.Context, comptime format: []const u8, args: anytype) ![]const u8 {
-    return std.fmt.allocPrint(ctx.gpa, format, args);
 }
 
 /// Lays `book` out on the device's screen at the reader's default settings, drawing
@@ -466,7 +464,7 @@ fn keep_page(ctx: *const common.Context, page: Page, out: []const u8, number: u3
     assert(number > 0);
     assert(page.holds_rows());
     const png = try core.png_write.gray(ctx.gpa, page, &.{});
-    const path = try said(ctx, "{s}/page-{d}.png", .{ out, number });
+    const path = try std.fmt.allocPrint(ctx.gpa, "{s}/page-{d}.png", .{ out, number });
     try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = png });
 }
 

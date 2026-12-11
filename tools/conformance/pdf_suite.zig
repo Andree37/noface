@@ -114,14 +114,10 @@ fn list_pdfs(
     var it = dir.iterate();
     while (try it.next(ctx.io)) |entry| {
         if (entry.kind != .file or !std.ascii.endsWithIgnoreCase(entry.name, ".pdf")) continue;
-        try names.append(ctx.gpa, try said(ctx, "{s}/{s}", .{ folder, entry.name }));
+        try names.append(ctx.gpa, try core.path.path_in_allocated(ctx.gpa, folder, entry.name));
     }
-    std.mem.sortUnstable([]const u8, names.items[first..], {}, less_than);
+    std.mem.sortUnstable([]const u8, names.items[first..], {}, common.less_than);
     assert(names.items.len >= first);
-}
-
-fn less_than(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.lessThan(u8, a, b);
 }
 
 /// What a file came to, as it's opened and drawn.
@@ -153,7 +149,8 @@ pub fn child(
     assert(out.len > 0);
     try std.Io.Dir.cwd().createDirPath(ctx.io, out);
     const data = core.file.map(try ctx.gpa.dupeSentinel(u8, file, 0)) catch |err| {
-        return common.print_result(.fail, "", try said(ctx, "not read: {t}", .{err}));
+        const why = try std.fmt.allocPrint(ctx.gpa, "not read: {t}", .{err});
+        return common.print_result(.fail, "", why);
     };
     if (!pdf.document.sniff(data)) return common.print_result(.fail, "", "refused: not a PDF");
     core.decoder_memory.use(try core.setup.decoders());
@@ -200,19 +197,16 @@ pub fn child(
 fn refused(ctx: *const common.Context, paths: Paths, err: anyerror) !void {
     assert(paths.file.len > 0);
     assert(paths.program.len > 0);
-    const out = try said(ctx, "{s}/refused.gray", .{paths.out});
+    const out = try core.path.path_in_allocated(ctx.gpa, paths.out, "refused.gray");
     const arguments = [_][]const u8{ "pdf", paths.file, "1", "8", "8", out };
     var why: []const u8 = "";
     const drawn = try reference.picture(ctx, paths.program, &arguments, &why);
     if (drawn == null) {
-        const both = try said(ctx, "damaged: noface says {t}, CoreGraphics {s}", .{ err, why });
+        const said = "damaged: noface says {t}, CoreGraphics {s}";
+        const both = try std.fmt.allocPrint(ctx.gpa, said, .{ err, why });
         return common.print_result(.out_of_scope, "", both);
     }
-    common.print_result(.fail, "", try said(ctx, "refused: {t}", .{err}));
-}
-
-fn said(ctx: *const common.Context, comptime format: []const u8, args: anytype) ![]const u8 {
-    return std.fmt.allocPrint(ctx.gpa, format, args);
+    common.print_result(.fail, "", try std.fmt.allocPrint(ctx.gpa, "refused: {t}", .{err}));
 }
 
 /// Writes where the child is (`stage`, and the page), for the parent to read when it
@@ -348,14 +342,14 @@ fn reference_page(
 ) !?reference.Picture {
     assert(height > 0);
     assert(paths.program.len > 0);
-    const number = try said(ctx, "{d}", .{index + 1});
-    const width = try said(ctx, "{d}", .{compare_width});
-    const tall = try said(ctx, "{d}", .{height});
-    const out = try said(ctx, "{s}/p{d}.gray", .{ paths.out, index + 1 });
+    const number = try std.fmt.allocPrint(ctx.gpa, "{d}", .{index + 1});
+    const width = try std.fmt.allocPrint(ctx.gpa, "{d}", .{compare_width});
+    const tall = try std.fmt.allocPrint(ctx.gpa, "{d}", .{height});
+    const out = try std.fmt.allocPrint(ctx.gpa, "{s}/p{d}.gray", .{ paths.out, index + 1 });
     const arguments = [_][]const u8{ "pdf", paths.file, number, width, tall, out };
     var why: []const u8 = "";
     const theirs = try reference.picture(ctx, paths.program, &arguments, &why) orelse {
-        report.not_compared = try said(ctx, "no reference: {s}", .{why});
+        report.not_compared = try std.fmt.allocPrint(ctx.gpa, "no reference: {s}", .{why});
         return null;
     };
     if (theirs.width != compare_width or theirs.height != height) return null;
@@ -387,8 +381,10 @@ fn keep_pictures(
         .stride = ours.width,
     };
     const cwd = std.Io.Dir.cwd();
-    const ours_path = try said(ctx, "{s}/p{d}-noface.png", .{ out, index + 1 });
-    const theirs_path = try said(ctx, "{s}/p{d}-coregraphics.png", .{ out, index + 1 });
+    const number = index + 1;
+    const ours_path = try std.fmt.allocPrint(ctx.gpa, "{s}/p{d}-noface.png", .{ out, number });
+    const theirs_name = "{s}/p{d}-coregraphics.png";
+    const theirs_path = try std.fmt.allocPrint(ctx.gpa, theirs_name, .{ out, number });
     const ours_png = try core.png_write.gray(ctx.gpa, ours, &.{});
     const theirs_png = try core.png_write.gray(ctx.gpa, their_page, &.{});
     try cwd.writeFile(ctx.io, .{ .sub_path = ours_path, .data = ours_png });
@@ -406,26 +402,27 @@ fn finish(ctx: *const common.Context, report: *const Report) !void {
         try group.appendSlice(ctx.gpa, @tagName(feature));
     }
     const ms = (core.os.now_us() - report.started_us) / std.time.us_per_ms;
-    const counts = try said(ctx, "{d} pages, {d} drawn, {d} words, {d} ms", .{
+    const counts = try std.fmt.allocPrint(ctx.gpa, "{d} pages, {d} drawn, {d} words, {d} ms", .{
         report.pages, report.drawn, report.words, ms,
     });
     var status: common.Status = .fail;
     var why: []const u8 = undefined;
     if (report.parse_error.len > 0) {
-        why = try said(ctx, "text not read: {s}", .{report.parse_error});
+        why = try std.fmt.allocPrint(ctx.gpa, "text not read: {s}", .{report.parse_error});
     } else if (report.failed > 0) {
-        why = try said(ctx, "not drawn whole: {s} ({d} pages, first p{d})", .{
+        why = try std.fmt.allocPrint(ctx.gpa, "not drawn whole: {s} ({d} pages, first p{d})", .{
             report.first_failure, report.failed, report.first_failed_page,
         });
     } else if (first_wrong(report)) |w| {
-        why = try said(ctx, "looks wrong (p{d}: {d:.0}% of inked blocks off)", .{
+        why = try std.fmt.allocPrint(ctx.gpa, "looks wrong (p{d}: {d:.0}% of inked blocks off)", .{
             w.page, w.share * 100,
         });
     } else {
         status = .pass;
         why = report.not_compared;
     }
-    common.print_result(status, group.items, try said(ctx, "{s}; {s}", .{ why, counts }));
+    const detail = try std.fmt.allocPrint(ctx.gpa, "{s}; {s}", .{ why, counts });
+    common.print_result(status, group.items, detail);
 }
 
 const Wrong = struct { page: u32, share: f32 };

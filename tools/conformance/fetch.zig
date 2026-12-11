@@ -4,6 +4,7 @@
 //! pdf.js project and the files' authors, Willem van Schaik's), and none is committed.
 //! `curl`, `tar` and `zip` do the work, as macOS has them.
 const std = @import("std");
+const core = @import("core");
 const common = @import("common.zig");
 const driver = @import("driver.zig");
 const assert = std.debug.assert;
@@ -49,9 +50,9 @@ fn archive(
     assert(url.len > 0);
     assert(folder.len > 0);
     const target = try ctx.path(&.{folder});
-    if (exists(ctx, target)) return;
+    if (ctx.exists(target)) return;
     const file = try ctx.path(&.{ "downloads", name });
-    if (!exists(ctx, file)) {
+    if (!ctx.exists(file)) {
         std.debug.print("downloading {s}\n", .{url});
         const partial = try std.fmt.allocPrint(ctx.gpa, "{s}.part", .{file});
         try driver.must(ctx, .{
@@ -67,12 +68,7 @@ fn archive(
     try driver.must(ctx, .{ .argv = argv, .timeout_ms = archive_timeout_ms });
     // Renamed whole once unpacked, so a run cut short unpacks again
     try std.Io.Dir.cwd().rename(unpacking, std.Io.Dir.cwd(), target, ctx.io);
-    assert(exists(ctx, target));
-}
-
-fn exists(ctx: *const common.Context, path: []const u8) bool {
-    std.Io.Dir.cwd().access(ctx.io, path, .{}) catch return false;
-    return true;
+    assert(ctx.exists(target));
 }
 
 /// Each EPUB test's folder zipped into a book as tests/generateEpubs.sh zips it: its
@@ -89,13 +85,13 @@ fn build_epubs(ctx: *const common.Context) !void {
     while (try it.next(ctx.io)) |entry| {
         if (entry.kind != .directory) continue;
         const book = try std.fmt.allocPrint(ctx.gpa, "{s}/{s}.epub", .{ books, entry.name });
-        if (exists(ctx, book)) continue;
-        const source = try std.fmt.allocPrint(ctx.gpa, "{s}/{s}", .{ folder, entry.name });
+        if (ctx.exists(book)) continue;
+        const source = try core.path.path_in_allocated(ctx.gpa, folder, entry.name);
         try zip_book(ctx, source, book);
         built += 1;
     }
     std.debug.print("built {d} EPUB tests\n", .{built});
-    assert(exists(ctx, books));
+    assert(ctx.exists(books));
 }
 
 fn zip_book(ctx: *const common.Context, source: []const u8, book: []const u8) !void {
@@ -136,8 +132,8 @@ fn linked_pdfs(ctx: *const common.Context) !void {
     for (0..count) |k| {
         const name = links[k * links.len / count];
         const pdf_name = name[0 .. name.len - ".link".len];
-        const file = try std.fmt.allocPrint(ctx.gpa, "{s}/{s}", .{ target, pdf_name });
-        if (exists(ctx, file)) continue;
+        const file = try core.path.path_in_allocated(ctx.gpa, target, pdf_name);
+        if (ctx.exists(file)) continue;
         const url = link_url(ctx, name) catch continue;
         const argv = try ctx.gpa.dupe([]const u8, &.{
             "curl", "-sSfL", "--max-filesize", linked_bytes_max, "-o", file, url,
@@ -170,13 +166,9 @@ fn link_names(ctx: *const common.Context) ![]const []const u8 {
         if (!std.mem.endsWith(u8, entry.name, ".pdf.link")) continue;
         try names.append(ctx.gpa, try ctx.gpa.dupe(u8, entry.name));
     }
-    std.mem.sortUnstable([]const u8, names.items, {}, less_than);
+    std.mem.sortUnstable([]const u8, names.items, {}, common.less_than);
     assert(names.items.len <= std.math.maxInt(u32));
     return names.items;
-}
-
-fn less_than(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.lessThan(u8, a, b);
 }
 
 /// The URL a `.link` file holds: its first line.

@@ -35,6 +35,7 @@ test {
     _ = @import("pdf/filters.zig");
     _ = @import("pdf/format.zig");
     _ = @import("pdf/function.zig");
+    _ = @import("pdf/function_calculator.zig");
     _ = @import("pdf/hex.zig");
     _ = @import("pdf/info.zig");
     _ = @import("pdf/inline_keys.zig");

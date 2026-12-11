@@ -122,15 +122,11 @@ fn restructured(alloc: Allocator, random: *std.Random, source: []const u8) ![]co
     var pieces: [pieces_max][]const u8 = undefined;
     const count = segments(source, &pieces);
     if (count < 2) return mutate.damaged(alloc, random, source, head_bytes);
-    var order: [pieces_max]u8 = undefined;
-    for (order[0..count], 0..) |*place, index| place.* = @intCast(index);
-    const length = mutate.moved(random, &order, count);
-    assert(length >= 1);
-    assert(length <= pieces_max);
-    var bytes: std.ArrayList(u8) = .empty;
-    try bytes.appendSlice(alloc, &start_of_codestream);
-    for (order[0..length]) |index| try bytes.appendSlice(alloc, pieces[index]);
-    return bytes.items;
+    const frame: mutate.Frame = .{ .head = &start_of_codestream, .tail = "" };
+    const again = try mutate.reassembled(alloc, random, frame, &pieces, count);
+    assert(again.count >= 1);
+    assert(again.bytes.len >= start_of_codestream.len);
+    return again.bytes;
 }
 
 /// The codestream's pieces after SOC: each marker segment of its main header, then each
@@ -172,10 +168,11 @@ test "a codestream cut into its pieces and joined again in order is itself" {
         if (count == 0) continue; // A JP2 file
         cut += 1;
         try std.testing.expect(count >= 3);
-        var joined: std.ArrayList(u8) = .empty;
-        try joined.appendSlice(arena.allocator(), &start_of_codestream);
-        for (pieces[0..count]) |piece| try joined.appendSlice(arena.allocator(), piece);
-        try std.testing.expectEqualSlices(u8, source, joined.items);
+        var order: [pieces_max]u8 = undefined;
+        for (order[0..count], 0..) |*place, index| place.* = @intCast(index);
+        const frame: mutate.Frame = .{ .head = &start_of_codestream, .tail = "" };
+        const again = try mutate.joined(arena.allocator(), frame, &pieces, order[0..count]);
+        try std.testing.expectEqualSlices(u8, source, again);
     }
     try std.testing.expect(cut > 0);
 }

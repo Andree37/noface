@@ -1,6 +1,8 @@
 //! Damage of the plain kind, any format's: bytes changed, a range cut out, repeated or
-//! overwritten, the end cut off. Each format adds damage of its own shape besides
-//! (pdf_make.zig, jpeg.zig, png.zig, zip.zig).
+//! overwritten, the end cut off, and a file's pieces put together again in another
+//! order. Each format adds damage of its own shape besides (pdf_make.zig, png.zig,
+//! zip.zig), and cuts its files into the pieces it's made of (jpeg.zig, jpx.zig,
+//! webp.zig, jbig2.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -45,6 +47,54 @@ pub fn moved(random: *std.Random, order: []u8, length_first: u32) u32 {
     assert(length >= 1);
     assert(length <= order.len);
     return length;
+}
+
+/// The most pieces `reassembled` puts a file together from.
+pub const pieces_max = 64;
+
+/// What a file's pieces are put between: the bytes before the first and after the last.
+pub const Frame = struct { head: []const u8, tail: []const u8 };
+
+/// A file put together again: its bytes, and the count of pieces in them.
+pub const Reassembled = struct { bytes: []u8, count: u32 };
+
+/// A file's pieces put together again between `frame`'s head and tail, in `alloc`, with
+/// a few of them dropped, repeated or swapped (`moved`): the first `count` of `pieces`
+/// are the file's, the rest room for repeats.
+pub fn reassembled(
+    alloc: Allocator,
+    random: *std.Random,
+    frame: Frame,
+    pieces: []const []const u8,
+    count: u32,
+) error{OutOfMemory}!Reassembled {
+    assert(count >= 1);
+    assert(count <= pieces.len);
+    assert(pieces.len <= pieces_max);
+    var order_buffer: [pieces_max]u8 = undefined;
+    const order = order_buffer[0..pieces.len];
+    for (order[0..count], 0..) |*place, index| place.* = @intCast(index);
+    const length = moved(random, order, count);
+    const bytes = try joined(alloc, frame, pieces, order[0..length]);
+    assert(length <= pieces.len);
+    return .{ .bytes = bytes, .count = length };
+}
+
+/// `pieces` in `order` between `frame`'s head and tail, in `alloc`.
+pub fn joined(
+    alloc: Allocator,
+    frame: Frame,
+    pieces: []const []const u8,
+    order: []const u8,
+) error{OutOfMemory}![]u8 {
+    assert(order.len <= pieces_max);
+    assert(pieces.len <= pieces_max);
+    var bytes: std.ArrayList(u8) = .empty;
+    try bytes.appendSlice(alloc, frame.head);
+    for (order) |index| try bytes.appendSlice(alloc, pieces[index]);
+    try bytes.appendSlice(alloc, frame.tail);
+    assert(bytes.items.len >= frame.head.len + frame.tail.len);
+    return bytes.items;
 }
 
 /// `source` in `alloc`, with between one and `changes_max` plain changes, half of them

@@ -18,12 +18,11 @@ const head_bytes = 700;
 /// The most segments a picture is cut into to be put together again: more than any
 /// starting file has.
 const pieces_max = 64;
-/// The most segments dropped, repeated or swapped in one picture.
-const moves_max = 3;
 
 /// The start and end of the picture, the markers its segments are put between.
 const start_of_image = [_]u8{ 0xff, 0xd8 };
 const end_of_image = [_]u8{ 0xff, 0xd9 };
+const frame: mutate.Frame = .{ .head = &start_of_image, .tail = &end_of_image };
 
 pub const Format = common.FileFormat(struct {
     pub const name = "jpeg";
@@ -95,27 +94,10 @@ fn restructured(alloc: Allocator, random: *std.Random, source: []const u8) ![]co
     var pieces: [pieces_max][]const u8 = undefined;
     const count = segments(source, &pieces);
     if (count < 2) return mutate.damaged(alloc, random, source, head_bytes);
-    var order: [pieces_max]u8 = undefined;
-    for (order[0..count], 0..) |*place, index| place.* = @intCast(index);
-    var length = count;
-    for (0..1 + random.uintLessThan(u32, moves_max)) |_| {
-        const first = random.uintLessThan(u32, length);
-        const second = random.uintLessThan(u32, length);
-        switch (random.uintLessThan(u8, 3)) {
-            0 => if (length > 1) {
-                std.mem.copyForwards(u8, order[first .. length - 1], order[first + 1 .. length]);
-                length -= 1;
-            },
-            1 => if (length < pieces_max) {
-                order[length] = order[first];
-                length += 1;
-            },
-            else => std.mem.swap(u8, &order[first], &order[second]),
-        }
-    }
-    assert(length >= 1);
-    assert(length <= pieces_max);
-    return joined(alloc, order[0..length], &pieces);
+    const again = try mutate.reassembled(alloc, random, frame, &pieces, count);
+    assert(again.count >= 1);
+    assert(again.bytes.len >= start_of_image.len + end_of_image.len);
+    return again.bytes;
 }
 
 /// The picture's segments after its start marker as the decoder meets them
@@ -134,17 +116,6 @@ fn segments(source: []const u8, pieces: *[pieces_max][]const u8) u32 {
     return count;
 }
 
-/// The pieces in `order`, between a start and an end marker, in `alloc`.
-fn joined(alloc: Allocator, order: []const u8, pieces: *const [pieces_max][]const u8) ![]u8 {
-    assert(order.len <= pieces_max);
-    var bytes: std.ArrayList(u8) = .empty;
-    try bytes.appendSlice(alloc, &start_of_image);
-    for (order) |index| try bytes.appendSlice(alloc, pieces[index]);
-    try bytes.appendSlice(alloc, &end_of_image);
-    assert(bytes.items.len >= start_of_image.len + end_of_image.len);
-    return bytes.items;
-}
-
 test "a picture cut into its segments and joined again in order is itself" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -154,7 +125,7 @@ test "a picture cut into its segments and joined again in order is itself" {
         try std.testing.expect(count >= 3);
         var order: [pieces_max]u8 = undefined;
         for (order[0..count], 0..) |*place, index| place.* = @intCast(index);
-        const again = try joined(arena.allocator(), order[0..count], &pieces);
+        const again = try mutate.joined(arena.allocator(), frame, &pieces, order[0..count]);
         try std.testing.expectEqualSlices(u8, source, again);
     }
 }

@@ -86,21 +86,18 @@ fn restructured(alloc: Allocator, random: *std.Random, source: []const u8) ![]co
     var pieces: [pieces_max][]const u8 = undefined;
     const count = chunks(source, &pieces);
     if (count < 1) return mutate.damaged(alloc, random, source, head_bytes);
-    var order: [pieces_max]u8 = undefined;
-    for (order[0..count], 0..) |*place, index| place.* = @intCast(index);
-    const length = mutate.moved(random, &order, count);
-    assert(length >= 1);
-    assert(length <= pieces_max);
-    var bytes: std.ArrayList(u8) = .empty;
-    try bytes.appendSlice(alloc, source[0..file_header_bytes]);
-    for (order[0..length]) |index| try bytes.appendSlice(alloc, pieces[index]);
+    const frame: mutate.Frame = .{ .head = source[0..file_header_bytes], .tail = "" };
+    const again = try mutate.reassembled(alloc, random, frame, &pieces, count);
+    const bytes = again.bytes;
+    assert(again.count >= 1);
+    assert(again.count <= pieces_max);
     if (random.boolean()) {
-        const size: u32 = @intCast(bytes.items.len - 8);
-        std.mem.writeInt(u32, bytes.items[4..8], size, .little);
+        const size: u32 = @intCast(bytes.len - 8);
+        std.mem.writeInt(u32, bytes[4..8], size, .little);
     }
-    if (random.boolean()) resized(random, bytes.items, length);
-    assert(bytes.items.len >= file_header_bytes);
-    return bytes.items;
+    if (random.boolean()) resized(random, bytes, again.count);
+    assert(bytes.len >= file_header_bytes);
+    return bytes;
 }
 
 /// One chunk's size, among the first `count`, made another: none, a little more or
@@ -156,10 +153,11 @@ test "a file cut into its chunks and joined again in order is itself" {
         var pieces: [pieces_max][]const u8 = undefined;
         const count = chunks(source, &pieces);
         try std.testing.expect(count >= 1);
-        var joined: std.ArrayList(u8) = .empty;
-        try joined.appendSlice(arena.allocator(), source[0..file_header_bytes]);
-        for (pieces[0..count]) |piece| try joined.appendSlice(arena.allocator(), piece);
-        try std.testing.expectEqualSlices(u8, source, joined.items);
+        var order: [pieces_max]u8 = undefined;
+        for (order[0..count], 0..) |*place, index| place.* = @intCast(index);
+        const frame: mutate.Frame = .{ .head = source[0..file_header_bytes], .tail = "" };
+        const again = try mutate.joined(arena.allocator(), frame, &pieces, order[0..count]);
+        try std.testing.expectEqualSlices(u8, source, again);
     }
 }
 

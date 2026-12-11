@@ -485,6 +485,29 @@ pub const Document = struct {
         };
     }
 
+    /// The data of stream object `ref` with its filters undone into `alloc`, up to
+    /// `size_max` bytes, and its dictionary: null for none there, for one that can't be
+    /// undone or undoes past `size_max` (passed over, as a part of a page that can't be
+    /// read is), and for a picture codec's bytes, which are no stream's content. Data no
+    /// filter packs is the file's own, as long as it is.
+    pub fn stream_bytes(
+        doc: *Document,
+        alloc: std.mem.Allocator,
+        ref: Ref,
+        size_max: u32,
+    ) error{OutOfMemory}!?StreamBytes {
+        assert(size_max > 0);
+        const given = try doc.stream(alloc, ref) orelse return null;
+        assert(given.num == ref.num); // Its key the table's, as `stream` gives it
+        const unfiltered_data = doc.decoded(alloc, given, size_max) catch |err| {
+            try pass_over(err);
+            return null;
+        };
+        if (unfiltered_data.undecoded != null) return null;
+        assert(unfiltered_data.bytes.len <= @max(size_max, given.data.len));
+        return .{ .bytes = unfiltered_data.bytes, .dict = given.dict };
+    }
+
     /// `decoded`, the stream decoded: decrypted, then through its filters.
     fn decoded_once(
         doc: *Document,
@@ -854,6 +877,12 @@ pub const Decoded = struct {
     bytes: []const u8,
     undecoded: ?filters.Codec,
     codec_params: ?Object,
+};
+
+/// A stream's data unpacked (`Document.stream_bytes`), and its dictionary.
+pub const StreamBytes = struct {
+    bytes: []const u8,
+    dict: Dict,
 };
 
 /// The most filters one stream is run through.

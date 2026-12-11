@@ -701,10 +701,8 @@ fn program(
 ) pdf_document.Error!?[]const u8 {
     const ref = descriptor.get(key) orelse return null;
     if (ref != .ref) return null;
-    const font_stream = try doc.stream(work, ref.ref) orelse return null;
-    const decoded = doc.decoded(work, font_stream, program_size_max) catch return null;
-    if (decoded.undecoded != null) return null;
-    return decoded.bytes;
+    const unpacked = try doc.stream_bytes(work, ref.ref, program_size_max) orelse return null;
+    return unpacked.bytes;
 }
 
 fn descendant_of(doc: *Document, dict: Dict) pdf_document.Error!?Dict {

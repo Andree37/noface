@@ -671,12 +671,7 @@ fn read_mesh(
     const decode = try function.pairs(doc, common.work, dict.get("Decode")) orelse return null;
     if (decode.len != 2 + format.components) return null;
     @memcpy(format.decode[0..decode.len], decode);
-    const stream = try doc.stream(common.work, ref) orelse return null;
-    const unpacked = doc.decoded(common.work, stream, mesh_bytes_max) catch |err| {
-        try pdf_document.pass_over(err);
-        return null;
-    };
-    if (unpacked.undecoded != null) return null;
+    const unpacked = try doc.stream_bytes(common.work, ref, mesh_bytes_max) orelse return null;
     const colouring: mesh.Colouring = if (functions != null) .t else .{ .gray = common.space };
     const work = common.work;
     const made = try mesh.read(work, unpacked.bytes, &format, colouring, scale) orelse return null;

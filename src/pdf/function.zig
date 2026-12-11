@@ -455,12 +455,7 @@ fn read_sampled(
     for (encode_made, size, 0..) |*pair, s, i| {
         pair.* = if (encode.len == size.len) encode[i] else .{ 0, @floatFromInt(s - 1) };
     }
-    const stream = try doc.stream(work, ref) orelse return null;
-    const unpacked = doc.decoded(work, stream, samples_bytes_max) catch |err| {
-        try document.pass_over(err);
-        return null;
-    };
-    if (unpacked.undecoded != null) return null;
+    const unpacked = try doc.stream_bytes(work, ref, samples_bytes_max) orelse return null;
     if (unpacked.bytes.len < div_ceil(u64, count * bits, 8)) {
         return null; // Short: fewer samples than its grid
     }
@@ -939,12 +934,7 @@ fn read_calculator(
     work: std.mem.Allocator,
     ref: object.Ref,
 ) error{OutOfMemory}!?Calculator {
-    const stream = try doc.stream(work, ref) orelse return null;
-    const unpacked = doc.decoded(work, stream, program_bytes_max) catch |err| {
-        try document.pass_over(err);
-        return null;
-    };
-    if (unpacked.undecoded != null) return null;
+    const unpacked = try doc.stream_bytes(work, ref, program_bytes_max) orelse return null;
     if (unpacked.bytes.len > program_bytes_max) return null; // Unfiltered, the file's own
     const steps = try compile(work, unpacked.bytes) orelse return null;
     return .{ .steps = steps };

@@ -359,6 +359,7 @@ fn identity_named(given: Object) bool {
 
 /// The stream `given` refers to, a font's optional map, unpacked into `work`; null for
 /// none, or for one that can't be read, which is passed over.
+// Assertions: it reads the file's own stream, which may hold anything.
 fn optional_stream(
     doc: *Document,
     work: std.mem.Allocator,
@@ -366,15 +367,11 @@ fn optional_stream(
 ) error{OutOfMemory}!?[]const u8 {
     const map_object = given orelse return null;
     if (map_object != .ref) return null; // A map is a stream, which only a reference can be
-    const stream = try doc.stream(work, map_object.ref) orelse return null;
-    assert(stream.num == map_object.ref.num); // Its key the table's, as `stream` gives it
-    const decoded = doc.decoded(work, stream, cmap_size_max) catch |err| {
-        try document.pass_over(err);
-        return null; // Damaged, or of a filter noface can't undo
-    };
-    if (decoded.undecoded != null) return null; // A picture codec's bytes are no map
-    assert(decoded.bytes.len <= cmap_size_max);
-    return decoded.bytes;
+    // Damaged, of a filter noface can't undo, or a picture codec's: no map
+    const unpacked = try doc.stream_bytes(work, map_object.ref, cmap_size_max) orelse return null;
+    // Unfiltered, the file's own, as long as it is: past what a map may hold, none
+    if (unpacked.bytes.len > cmap_size_max) return null;
+    return unpacked.bytes;
 }
 
 /// A simple font's code: one byte (9.6.6), so 256 of them.

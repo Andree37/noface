@@ -294,15 +294,11 @@ pub fn page_contents(
     for (refs) |part| {
         if (part != .ref) continue;
         if (size_left == 0) break; // Every part after is too large
-        const stream = try doc.stream(work, part.ref) orelse continue;
-        const unpacked = doc.decoded(work, stream, size_left) catch |err| {
-            try document.pass_over(err);
-            continue; // A broken part, or too large: the rest
-        };
-        if (unpacked.undecoded != null) continue;
+        // A broken part, or too large, passed over: the rest read
+        const unpacked = try doc.stream_bytes(work, part.ref, size_left) orelse continue;
         // An unfiltered part is the file's own, as long as it is
-        assert(unpacked.bytes.len <= @max(size_left, stream.data.len));
         size_left -= @intCast(@min(size_left, unpacked.bytes.len));
+        assert(count < streams.len); // A stream for each part at most
         streams[count] = unpacked.bytes;
         count += 1;
     }
@@ -996,6 +992,7 @@ fn content_read(
     assert(left <= @max(forms_walked_max, glyphs_walked_max));
     if (left == 0) return .other; // No content can be drawn any more
     const size_max: u32 = @intCast(@min(content_size_max, left));
+    assert(size_max > 0); // Some of its kind left to read
     const read = try content_of(doc, work, ref, size_max) orelse return .other;
     return .{ .content = read };
 }
@@ -1010,14 +1007,9 @@ pub fn content_of(
 ) error{OutOfMemory}!?Content {
     assert(size_max > 0);
     assert(size_max <= content_size_max);
-    const stream = try doc.stream(alloc, ref) orelse return null;
-    const unpacked = doc.decoded(alloc, stream, size_max) catch |err| {
-        try document.pass_over(err); // Damaged, or longer than can be drawn
-        return null;
-    };
-    if (unpacked.undecoded != null) return null; // A picture codec's bytes are no content
-    assert(unpacked.bytes.len <= @max(size_max, stream.data.len)); // Unfiltered, the file's own
-    return .{ .bytes = unpacked.bytes, .dict = stream.dict };
+    // Damaged, longer than can be drawn, or a picture codec's: no content
+    const unpacked = try doc.stream_bytes(alloc, ref, size_max) orelse return null;
+    return .{ .bytes = unpacked.bytes, .dict = unpacked.dict };
 }
 
 /// Form `num`, its content `form`, read next from a frame of `resources`: through its

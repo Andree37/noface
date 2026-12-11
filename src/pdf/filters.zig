@@ -14,6 +14,7 @@ const hex = @import("hex.zig");
 const base_inflate = @import("../base/inflate.zig");
 const png_filter = @import("../base/png_filter.zig");
 const test_files = @import("test_files.zig");
+const Bits = @import("bits.zig").Bits;
 
 pub const Error = error{ Malformed, Unsupported, TooLarge, OutOfMemory };
 
@@ -475,7 +476,7 @@ fn lzw(
     var previous: ?u16 = null;
     // Each turn takes at least the narrowest code's bits
     for (0..data.len * bits_per_byte / lzw_width_min + 1) |_| {
-        const code = bits.take(table.width(early)) orelse break;
+        const code: u16 = @intCast(bits.read_within(table.width(early)) orelse break);
         if (code == lzw_end) break;
         if (code == lzw_clear) {
             table.clear();
@@ -569,27 +570,6 @@ const Lzw = struct {
             out.appendAssumeCapacity(stack[i]);
         }
         assert(length <= stack.len);
-    }
-};
-
-/// Bits taken high bit first, as LZW's codes are packed.
-const Bits = struct {
-    data: []const u8,
-    at: u64 = 0, // In bits
-
-    fn take(bits: *Bits, width: u4) ?u16 {
-        assert(width >= lzw_width_min);
-        assert(width <= lzw_width_max);
-        if (bits.at + width > @as(u64, bits.data.len) * bits_per_byte) return null;
-        var code: u16 = 0;
-        for (0..width) |_| {
-            const byte = bits.data[@intCast(bits.at / bits_per_byte)];
-            const bit_shift = bits_per_byte - 1 - bits.at % bits_per_byte; // High bit first
-            const bit: u1 = @truncate(byte >> @intCast(bit_shift));
-            code = (code << 1) | bit;
-            bits.at += 1;
-        }
-        return code;
     }
 };
 

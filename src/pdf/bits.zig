@@ -1,7 +1,9 @@
 //! Coded data's bits, the first of each byte first (T.4 and T.6's codes, T.88 5.4.1's bit
-//! packing): read no further than the data's end, 0s past it, which a reader tells by
-//! `past_end`. CCITT fax data (ccitt.zig) and JBIG2's Huffman coded data
-//! (jbig2_huffman.zig and the procedures reading through it) are read through it.
+//! packing, LZW's codes, 7.4.4.2, and a shading's mesh, 8.7.4.5.5): read no further than
+//! the data's end, 0s past it, which a reader tells by `past_end`, or none at all when
+//! fewer are left (`read_within`). CCITT fax data (ccitt.zig), JBIG2's Huffman coded data
+//! (jbig2_huffman.zig and the procedures reading through it), LZW's codes (filters.zig)
+//! and a mesh's vertices (render/mesh.zig) are read through it.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -64,6 +66,16 @@ pub const Bits = struct {
         return value;
     }
 
+    /// The next `count` bits read, as `read` reads them: null, and nothing read, when
+    /// fewer than `count` are left in the data.
+    pub fn read_within(bits: *Bits, count: u6) ?u32 {
+        assert(count <= read_bits_most);
+        if (bits.at + count > bits.total()) return null;
+        const value = bits.read(count);
+        assert(!bits.past_end());
+        return value;
+    }
+
     /// The 0 bits from here, to `most` at most, and only within the data.
     pub fn zeros(bits: *const Bits, most: u64) u64 {
         var count: u64 = 0;
@@ -115,4 +127,9 @@ test "bits read across bytes, 32 at once, and 0s past the end" {
     var aligned: Bits = .{ .data = &.{ 0xff, 1, 2, 3 }, .at = 3 };
     try std.testing.expectEqualSlices(u8, &.{ 1, 2 }, aligned.bytes(2));
     try std.testing.expectEqual(@as(u32, 3), aligned.read(8));
+    var within: Bits = .{ .data = &.{ 0xab, 0xcd } };
+    try std.testing.expectEqual(@as(?u32, 0xabc), within.read_within(12));
+    try std.testing.expectEqual(@as(?u32, null), within.read_within(5)); // Four are left
+    try std.testing.expectEqual(@as(?u32, 0xd), within.read_within(4));
+    try std.testing.expect(!within.past_end());
 }

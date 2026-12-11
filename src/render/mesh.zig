@@ -8,7 +8,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const color = @import("color.zig");
-const pdf_filters = @import("../pdf/filters.zig");
+const Bits = @import("../pdf/bits.zig").Bits;
 
 /// The most triangles a mesh is read into, ~2.4 MB of them: a patch mesh is cut finer
 /// while its patches are few, coarser when they're many; a triangle mesh past it is
@@ -217,28 +217,6 @@ const Collector = struct {
 /// A vertex: its point in shading space and its value.
 const Vertex = struct { x: f32, y: f32, value: f32 };
 
-/// The bits of a mesh's stream read in turn.
-const Bits = struct {
-    data: []const u8,
-    at: u64 = 0,
-
-    /// The next `count` bits, high first: null past the end.
-    fn read(bits: *Bits, count: u32) ?u32 {
-        assert(count >= 1);
-        if (bits.at + count > @as(u64, bits.data.len) * 8) return null;
-        const value = pdf_filters.sample(bits.data, bits.at, count);
-        bits.at += count;
-        return value;
-    }
-
-    /// On to the next byte's first bit, where each free-form vertex and each patch
-    /// begins.
-    fn to_byte(bits: *Bits) void {
-        bits.at = (bits.at + 7) / 8 * 8;
-        assert(bits.at % 8 == 0);
-    }
-};
-
 /// A mesh's stream read: its layout, how its components are kept, and how finely its
 /// patches are cut.
 const Reading = struct {
@@ -274,9 +252,9 @@ const Reading = struct {
         var held: u32 = 0;
         // A vertex a turn, a byte at least, while there are any
         for (0..bits.data.len) |_| {
-            const flag = bits.read(reading.format.bits_flag) orelse return;
+            const flag = bits.read_within(@intCast(reading.format.bits_flag)) orelse return;
             const next = reading.vertex(bits) orelse return;
-            bits.to_byte();
+            bits.align_byte(); // Each free-form vertex and each patch begins a byte
             if (held < 3) {
                 // A triangle's first three vertices, their flags but the first's unread
                 if (held == 0 and flag != 0) return; // A mesh must start a triangle
@@ -334,9 +312,9 @@ const Reading = struct {
         var last: ?Patch = null;
         // A patch a turn, a byte at least each, while there are any
         for (0..bits.data.len) |_| {
-            const flag = bits.read(reading.format.bits_flag) orelse return;
+            const flag = bits.read_within(@intCast(reading.format.bits_flag)) orelse return;
             const made = reading.patch(bits, flag, last) orelse return;
-            bits.to_byte();
+            bits.align_byte(); // Each free-form vertex and each patch begins a byte
             collector.patch(made.cells_across(reading.scale));
             made.cut(across, collector);
             last = made;
@@ -380,8 +358,9 @@ const Reading = struct {
     /// A point next in `bits`, decoded: null past the end.
     fn point(reading: *const Reading, bits: *Bits) ?[2]f32 {
         const format = reading.format;
-        const x = decoded(bits.read(format.bits_coordinate) orelse return null, format, 0);
-        const y = decoded(bits.read(format.bits_coordinate) orelse return null, format, 1);
+        const width: u6 = @intCast(format.bits_coordinate);
+        const x = decoded(bits.read_within(width) orelse return null, format, 0);
+        const y = decoded(bits.read_within(width) orelse return null, format, 1);
         return .{ @floatCast(x), @floatCast(y) };
     }
 
@@ -392,7 +371,7 @@ const Reading = struct {
         assert(format.components <= color.components_max);
         var components: [color.components_max]f64 = undefined;
         for (components[0..format.components], 0..) |*component, k| {
-            const raw = bits.read(format.bits_component) orelse return null;
+            const raw = bits.read_within(@intCast(format.bits_component)) orelse return null;
             component.* = decoded(raw, format, @intCast(2 + k));
         }
         const value: f64 = switch (reading.colouring) {

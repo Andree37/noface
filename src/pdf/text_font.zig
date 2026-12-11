@@ -778,35 +778,9 @@ fn hex_code(digits: []const u8) u21 {
 pub fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) error{OutOfMemory}!void {
     assert(data.len <= lexer.file_size_max);
     var writer: MapWriter = .{ .alloc = alloc, .map = map };
-    var tokens = Lexer.init(data, 0);
-    var mode: enum { none, char, range } = .none;
-    var held: [3]lexer.Token = undefined;
-    var count: u32 = 0;
-    for (0..data.len) |_| {
-        if (writer.full()) return;
-        const token = (tokens.next() catch return) orelse return;
-        if (token == .keyword) {
-            const keyword = token.keyword;
-            if (std.mem.eql(u8, keyword, "beginbfchar")) mode = .char;
-            if (std.mem.eql(u8, keyword, "beginbfrange")) mode = .range;
-            if (std.mem.startsWith(u8, keyword, "end")) mode = .none;
-            count = 0;
-            continue;
-        }
-        if (mode == .none) continue;
-        if (mode == .range and token == .array_open) {
-            if (count == 2) try range_array(&writer, &tokens, held[0], held[1]);
-            count = 0;
-            continue;
-        }
-        assert(count < held.len);
-        held[count] = token;
-        count += 1;
-        const needed: u32 = if (mode == .char) 2 else 3;
-        if (count < needed) continue;
-        count = 0;
-        if (mode == .char) try put_char(&writer, held[0], held[1]) else try range(&writer, held);
-    }
+    // Which way its glyphs are set is the font's encoding's to say, not its characters'
+    _ = try cmap_mod.scan(data, &writer);
+    assert(writer.written <= map_writes_max);
 }
 
 /// The most codes a whole `ToUnicode` map is read for: a font selects 65536 glyphs at
@@ -823,10 +797,33 @@ const MapWriter = struct {
     map: *Map,
     written: u32 = 0,
 
-    fn full(writer: *const MapWriter) bool {
+    pub fn full(writer: *const MapWriter) bool {
         assert(writer.written <= map_writes_max);
         assert(writer.map.count() <= map_codes_max);
         return writer.written == map_writes_max or writer.map.count() == map_codes_max;
+    }
+
+    /// A `bfchar` or `bfrange` entry of the map, as `cmap.scan` hands it, its
+    /// characters put in the map; an encoding's entries, of CIDs, have none.
+    pub fn entry(
+        writer: *MapWriter,
+        section: cmap_mod.Section,
+        held: []const lexer.Token,
+        tokens: *Lexer,
+    ) error{OutOfMemory}!void {
+        assert(held.len <= section.entry_tokens());
+        assert(!writer.full());
+        switch (section) {
+            .bf_char => try put_char(writer, held[0], held[1]),
+            // Two codes alone: its destination an array, its strings next in `tokens`
+            .bf_range => if (held.len == 2) {
+                try range_array(writer, tokens, held[0], held[1]);
+            } else {
+                try range(writer, held[0..3].*);
+            },
+            .codespace, .cid_range, .cid_char => {}, // An encoding's: no characters
+            .none => unreachable, // `scan` hands only a section's entries
+        }
     }
 
     /// `code`'s characters put in the map, unless it's full.

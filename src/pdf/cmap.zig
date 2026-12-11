@@ -270,52 +270,120 @@ fn starts_by(code: u32, range: CidRange) bool {
 /// names no codespace, set the way it says.
 pub fn read(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}!Cmap {
     assert(data.len <= lexer.file_size_max);
-    var cmap: Cmap = .{ .cids = .identity };
-    var ranges: std.ArrayList(CidRange) = .empty;
+    var reader: CidReader = .{ .alloc = alloc };
+    const writing = try scan(data, &reader);
+    if (reader.cmap.spaces_count == 0) {
+        var identity: Cmap = .identity;
+        identity.writing = writing;
+        return identity;
+    }
+    var cmap = reader.cmap;
+    cmap.writing = writing;
+    const ranges = reader.ranges.items;
+    if (ranges.len > 0) {
+        cmap.cids = .{ .ranges = try ranges_mod.disjoint(CidRange, alloc, ranges) };
+    }
+    assert(cmap.spaces_count <= spaces_max);
+    assert(ranges.len <= ranges_mod.ranges_max);
+    return cmap;
+}
+
+/// What `read` keeps of a CMap's entries as `scan` hands them: its codespaces and its
+/// CIDs' ranges, the first `ranges.ranges_max` of them.
+const CidReader = struct {
+    alloc: std.mem.Allocator,
+    cmap: Cmap = .{ .cids = .identity },
+    ranges: std.ArrayList(CidRange) = .empty,
+
+    pub fn full(reader: *const CidReader) bool {
+        assert(reader.ranges.items.len <= ranges_mod.ranges_max);
+        return reader.ranges.items.len == ranges_mod.ranges_max;
+    }
+
+    pub fn entry(
+        reader: *CidReader,
+        section: Section,
+        held: []const lexer.Token,
+        _: *Lexer,
+    ) error{OutOfMemory}!void {
+        assert(held.len <= section.entry_tokens());
+        assert(!reader.full());
+        switch (section) {
+            .codespace => reader.cmap.add_space(held[0], held[1]),
+            .cid_range => if (range_of(held[0], held[1], held[2])) |range| {
+                try reader.ranges.append(reader.alloc, range);
+            },
+            .cid_char => if (range_of(held[0], held[0], held[1])) |range| {
+                try reader.ranges.append(reader.alloc, range);
+            },
+            .bf_char, .bf_range => {}, // A `ToUnicode` map's characters: no CIDs
+            .none => unreachable, // `scan` hands only a section's entries
+        }
+    }
+};
+
+/// The sections of a CMap whose entries are read (9.7.5.3, 9.10.3): its codespace
+/// ranges, its CIDs by range and by code, and a `ToUnicode` map's characters by code
+/// and by range.
+pub const Section = enum {
+    none,
+    codespace,
+    cid_range,
+    cid_char,
+    bf_char,
+    bf_range,
+
+    /// The tokens an entry of the section takes: two codes and a value for a range, a
+    /// code and a value for one code, a range's ends for a codespace.
+    pub fn entry_tokens(section: Section) u32 {
+        assert(section != .none);
+        return switch (section) {
+            .codespace, .cid_char, .bf_char => 2,
+            .cid_range, .bf_range => 3,
+            .none => unreachable, // No entries outside a section
+        };
+    }
+};
+
+/// Each entry of the sections of the CMap in `data`, handed whole to `reader` as its
+/// tokens (`reader.entry`), until `reader.full()`, `data`'s end or a token that can't
+/// be read: a `bfrange` whose destination is an array of strings (9.10.3) handed as its
+/// two codes, the lexer just past the array's `[` for `reader` to read the strings
+/// from. The way the CMap's last `/WMode` sets its glyphs given back.
+pub fn scan(data: []const u8, reader: anytype) error{OutOfMemory}!Writing {
+    assert(data.len <= lexer.file_size_max);
     var tokens = Lexer.init(data, 0);
-    var mode: Mode = .none;
+    var section: Section = .none;
     var held: [3]lexer.Token = undefined;
     var count: u32 = 0;
+    var writing: Writing = .horizontal;
     var after_wmode = false; // The token before was the name `/WMode`
     // Each turn takes a token, and a stream has no more tokens than bytes
     for (0..data.len) |_| {
-        if (ranges.items.len == ranges_mod.ranges_max) break;
+        if (reader.full()) break;
         const token = (tokens.next() catch break) orelse break;
-        if (after_wmode) cmap.writing = writing_of(token);
+        if (after_wmode) writing = writing_of(token);
         after_wmode = token == .name and std.mem.eql(u8, token.name, "WMode");
         if (token == .keyword) {
-            mode = mode_of(token.keyword) orelse mode;
+            section = section_of(token.keyword) orelse section;
             count = 0;
             continue;
         }
-        if (mode == .none) continue;
+        if (section == .none) continue;
+        if (section == .bf_range and token == .array_open) {
+            if (count == 2) try reader.entry(section, held[0..2], &tokens);
+            count = 0;
+            continue;
+        }
+        assert(count < held.len);
         held[count] = token;
         count += 1;
-        const needed: u32 = if (mode == .range) 3 else 2;
+        const needed = section.entry_tokens();
         if (count < needed) continue;
         count = 0;
-        switch (mode) {
-            .none => unreachable, // Passed over above
-            .space => cmap.add_space(held[0], held[1]),
-            .range => if (range_of(held[0], held[1], held[2])) |range| {
-                try ranges.append(alloc, range);
-            },
-            .char => if (range_of(held[0], held[0], held[1])) |range| {
-                try ranges.append(alloc, range);
-            },
-        }
+        try reader.entry(section, held[0..needed], &tokens);
     }
-    if (cmap.spaces_count == 0) {
-        var identity: Cmap = .identity;
-        identity.writing = cmap.writing;
-        return identity;
-    }
-    if (ranges.items.len > 0) {
-        cmap.cids = .{ .ranges = try ranges_mod.disjoint(CidRange, alloc, ranges.items) };
-    }
-    assert(cmap.spaces_count <= spaces_max);
-    assert(ranges.items.len <= ranges_mod.ranges_max);
-    return cmap;
+    return writing;
 }
 
 /// The way `/WMode`'s value `token` sets a CMap's glyphs: down for 1, else across.
@@ -325,16 +393,15 @@ fn writing_of(token: lexer.Token) Writing {
     return if (wmode == wmode_vertical) .vertical else .horizontal;
 }
 
-/// What a CMap's entries are, by the section they're in.
-const Mode = enum { none, space, range, char };
-
 /// The section `keyword` starts or ends; null for any other word, which leaves it.
 // Assertions: a lookup of the file's words, each answer valid.
-fn mode_of(keyword: []const u8) ?Mode {
+fn section_of(keyword: []const u8) ?Section {
     assert(keyword.len > 0);
-    if (std.mem.eql(u8, keyword, "begincodespacerange")) return .space;
-    if (std.mem.eql(u8, keyword, "begincidrange")) return .range;
-    if (std.mem.eql(u8, keyword, "begincidchar")) return .char;
+    if (std.mem.eql(u8, keyword, "begincodespacerange")) return .codespace;
+    if (std.mem.eql(u8, keyword, "begincidrange")) return .cid_range;
+    if (std.mem.eql(u8, keyword, "begincidchar")) return .cid_char;
+    if (std.mem.eql(u8, keyword, "beginbfchar")) return .bf_char;
+    if (std.mem.eql(u8, keyword, "beginbfrange")) return .bf_range;
     if (std.mem.startsWith(u8, keyword, "end")) return .none;
     return null;
 }

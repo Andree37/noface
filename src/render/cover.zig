@@ -136,24 +136,13 @@ pub fn first_page(
         else => return error.NotDrawn,
     };
     if (doc.pages.len == 0) return error.NotDrawn;
-    const first = doc.pages[0];
-    const size = fit.size(first, width, height);
-    const pixels = try alloc.alloc(u8, size.width * size.height); // A cover's, in 32 bits
-    const page: Page = .{
-        .buf = pixels,
-        .width = size.width,
-        .height = size.height,
-        .stride = size.width,
-    };
+    const size = fit.size(doc.pages[0], width, height);
     // Its own raster and fonts: a cover is drawn once, at a size no view shares, and
     // its fonts let go of with `alloc`
-    var shape_raster = try render.Raster.init(alloc, size.width, size.height);
+    var shape_raster = try render.Raster.init(alloc, size.width, render.raster_rows);
     var fonts = try render.Fonts.init(alloc, null);
-    const device = fit.into(first, size.width, size.height);
-    render.draw(&doc, alloc, 0, page, device, &fonts, &shape_raster, null) catch |err| {
-        // Drawn as far as it got: still the page, and better than no cover
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-    };
+    // A damaged page drawn as far as it got: still the page, and better than no cover
+    const page = try render.draw_fitted(&doc, alloc, 0, size, &fonts, &shape_raster);
     const file = try png_write.gray(alloc, page, &.{drawn_by_note});
     assert(file.len > 0);
     return file;

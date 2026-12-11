@@ -13,6 +13,7 @@ const text_state = @import("../pdf/text_state.zig");
 const walk = @import("../pdf/walk.zig");
 const pdf_text = @import("../pdf/text.zig");
 const truetype = @import("../gfx/truetype.zig");
+const fit = @import("fit.zig");
 const text_draw = @import("text_draw.zig");
 const letters = @import("letters.zig");
 const Page = @import("../gfx/page.zig").Page;
@@ -105,6 +106,39 @@ pub fn draw(
     const lent: Lent = .{ .fonts = fonts, .shape_raster = shape_raster, .budget = &budget };
     try draw_lent(Whole, doc, work, page_index, target, device, lent, collector);
     assert(budget.left <= page_work_max);
+}
+
+/// Page `page_index` of `doc` drawn on white within `width` by `height`, at its own
+/// shape (fit.zig), its pixels and all it reads in `work`, as `draw` draws it: as a
+/// library's cover and a page measured for its margins see it. A part of it that can't
+/// be read leaves it drawn as far as it got, still the page; memory running out goes up,
+/// as what's left out may be ink it has.
+pub fn draw_fitted(
+    doc: *Document,
+    work: std.mem.Allocator,
+    page_index: u32,
+    size_most: fit.Size,
+    fonts: *text_draw.Fonts,
+    shape_raster: *Raster,
+) error{OutOfMemory}!Page {
+    assert(page_index < doc.pages.len);
+    assert(size_most.width > 0);
+    assert(size_most.height > 0);
+    const pdf_page = doc.pages[page_index];
+    const size = fit.size(pdf_page, size_most.width, size_most.height);
+    const pixels = try work.alloc(u8, size.width * size.height); // Small: its size in 32 bits
+    const target: Page = .{
+        .buf = pixels,
+        .width = size.width,
+        .height = size.height,
+        .stride = size.width,
+    };
+    const device = fit.into(pdf_page, size.width, size.height);
+    draw(doc, work, page_index, target, device, fonts, shape_raster, null) catch |err| {
+        try pdf_document.pass_over(err);
+    };
+    assert(target.width <= size_most.width);
+    return target;
 }
 
 /// `draw`, for a page shown to read: every picture appears, as itself or, where the

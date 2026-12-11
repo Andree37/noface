@@ -363,21 +363,9 @@ pub fn measure(
     assert(index < doc.pages.len);
     assert(width > 0);
     assert(height > 0);
-    const pdf_page = doc.pages[index];
-    const size = fit.size(pdf_page, width, height);
-    // Small: its size in 32 bits
-    const pixels = work.alloc(u8, size.width * size.height) catch return .failed;
-    const page: Page = .{
-        .buf = pixels,
-        .width = size.width,
-        .height = size.height,
-        .stride = size.width,
-    };
-    const device = fit.into(pdf_page, size.width, size.height);
-    render.draw(doc, work, index, page, device, fonts, raster, null) catch |err| {
-        // Run out of memory, it may have stopped short of ink it has: not known
-        if (err == error.OutOfMemory) return .failed;
-    };
+    const size: fit.Size = .{ .width = width, .height = height };
+    // Run out of memory, it may have stopped short of ink it has: not known
+    const page = render.draw_fitted(doc, work, index, size, fonts, raster) catch return .failed;
     // Counts it can't make: nothing known, so nothing cropped
     const shape = shape_of(work, page) catch return .failed;
     return if (shape) |ink_shape| .{ .ink = ink_shape } else .blank;

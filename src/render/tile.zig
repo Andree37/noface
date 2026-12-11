@@ -20,10 +20,9 @@ const page_work = @import("page_work.zig");
 const Document = pdf_document.Document;
 const Dict = pdf_object.Dict;
 
-/// The memory a page's tiles take at most: a quarter of its own, so its content, fonts
-/// and pictures keep the rest. A pattern whose tile doesn't fit what's left stands in
-/// as the pattern gray (color.zig `pattern_gray`).
-pub const tile_bytes_max: u32 = page_work.page_work_bytes / 4;
+/// The memory a page's tiles take at most (page_work.zig's share): a pattern whose tile
+/// doesn't fit what's left stands in as the pattern gray (color.zig `pattern_gray`).
+const tile_bytes_max: u32 = page_work.tile_bytes_max;
 
 /// A pattern's `/PaintType` for an uncoloured one (8.7.3.2, table 75): its cell is a
 /// shape, painted in the colour the pattern is set with.

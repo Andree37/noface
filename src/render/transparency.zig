@@ -41,10 +41,8 @@ const Paint = painter_mod.Paint;
 const Surface = painter_mod.Surface;
 const Laying = painter_mod.Laying;
 
-/// The most memory a page's layers take at once: three eighths of the page's own, so
-/// a whole page's layer with its alphas fits on the largest device, and its content,
-/// fonts and pictures keep the rest.
-pub const layer_bytes_max: u32 = page_work.page_work_bytes / 8 * 3;
+/// The most memory a page's layers take at once (page_work.zig's share).
+const layer_bytes_max: u32 = page_work.layer_bytes_max;
 
 const byte_full = raster.byte_full;
 /// The entries of a mask's transfer table: one for each value a byte takes.
@@ -53,7 +51,6 @@ const byte_values = raster.byte_values;
 comptime {
     // A layer of the largest device's whole page, its grays and alphas, fits
     assert(2 * @as(u64, page_work.device_pixels_most) <= layer_bytes_max);
-    assert(layer_bytes_max <= page_work.page_work_bytes / 2);
 }
 
 /// What a soft mask's value is taken from (11.6.5.2, table 144, `/S`): its group's

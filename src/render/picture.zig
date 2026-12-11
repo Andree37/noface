@@ -61,21 +61,20 @@ const Paint = painter_mod.Paint;
 const Laying = painter_mod.Laying;
 const Error = pdf_document.Error;
 
-/// The most bytes a picture's samples may take unpacked: half of a page's memory, the
-/// rest left for its content, fonts and the grays made of them. A page-sized scan at
-/// the highest resolution one uses, a bit a sample, takes a small part of it.
-const unpacked_bytes_max: u32 = page_work.page_work_bytes / 2;
+/// The most bytes a picture's samples may take unpacked (page_work.zig's share). A
+/// page-sized scan at the highest resolution one uses, a bit a sample, takes a small
+/// part of it.
+const unpacked_bytes_max: u32 = page_work.picture_unpacked_bytes_max;
 /// The most samples a picture may have across or down: as many as its bytes hold at a
 /// bit a sample.
 const side_max: u32 = unpacked_bytes_max * 8;
-/// The most grays a picture's samples are made into: a quarter of a page's memory, a
-/// byte each. A picture of more samples is sampled down as it's unpacked, every
-/// second, third or so sample of every second, third or so row: no page shows more
-/// than a few screens' grays of one picture.
-const grays_max: u32 = page_work.page_work_bytes / 4;
+/// The most grays a picture's samples are made into (page_work.zig's share). A picture
+/// of more samples is sampled down as it's unpacked, every second, third or so sample
+/// of every second, third or so row: no page shows more than a few screens' grays of
+/// one picture.
+const grays_max: u32 = page_work.picture_grays_max;
 
 comptime {
-    assert(unpacked_bytes_max + grays_max <= page_work.page_work_bytes);
     // An inline picture's bytes joined from the parts of a page's content they run
     // across are held to its operator's room: no more than a picture unpacks to
     assert(pdf_content.operands_bytes_max <= unpacked_bytes_max);

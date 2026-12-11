@@ -28,9 +28,37 @@ pub const page_work_max: u64 =
 /// drawn in windows of rows.
 pub const shape_edges_bytes: u32 = page_work_bytes / 16;
 /// The memory one page's drawing is given (setup.zig's `pages` region, which checks it
-/// holds this): its content unpacked, its fonts and pictures. Its shapes' edges and
+/// holds this): its content unpacked, its fonts, its pictures, its patterns' tiles and
+/// its transparency's layers, each kind held to its share below. Its shapes' edges and
 /// paths are made apart from it (painter.zig `Rooms`).
 pub const page_work_bytes: u32 = 32 << 20;
+
+/// The shares of a page's memory each kind of what it draws may take at most. They add
+/// up to more than the whole, on purpose: each is the most one kind may take, not a
+/// part kept for it, as a page seldom draws large pictures, tiles and layers at once,
+/// and one asking for more than is left is passed over as any part of a page that
+/// can't be drawn (a picture boxed, a tile its pattern's gray, a group drawn straight).
+/// A picture's samples unpacked: half the page's, the rest for its content, fonts and
+/// the grays made of them (render/picture.zig).
+pub const picture_unpacked_bytes_max: u32 = page_work_bytes / 2;
+/// The grays a picture's samples are made into, a byte each: a quarter
+/// (render/picture.zig).
+pub const picture_grays_max: u32 = page_work_bytes / 4;
+/// A page's patterns' tiles: a quarter (render/tile.zig).
+pub const tile_bytes_max: u32 = page_work_bytes / 4;
+/// A page's transparency groups' and soft masks' layers at once: three eighths, so a
+/// whole page's layer with its alphas fits on the largest device (render/transparency.zig).
+pub const layer_bytes_max: u32 = page_work_bytes / 8 * 3;
+
+comptime {
+    // One picture's samples and its grays are held at once
+    assert(picture_unpacked_bytes_max + picture_grays_max <= page_work_bytes);
+    // Each kind alone fits; together they don't, as the shares above say
+    assert(tile_bytes_max <= page_work_bytes);
+    assert(layer_bytes_max <= page_work_bytes / 2);
+    assert(picture_unpacked_bytes_max + picture_grays_max + tile_bytes_max +
+        layer_bytes_max > page_work_bytes);
+}
 /// The most edges one shape holds in the rows it's made for: past it, it's made again
 /// in windows of rows each holding no more (`window_from`), so a map's coastline of a
 /// million edges is drawn whole, band by band, in bounded memory.

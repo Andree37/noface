@@ -76,7 +76,10 @@ pub const Format = common.FileFormat(struct {
         assert(pixels.len == size.width * size.height);
         gpa.free(pixels);
         const box: core.cover.Size = .{ .width = side_most, .height = side_most };
-        const cover = core.book_picture.fitted(gpa, input, box) catch return .read;
+        const cover = core.book_picture.fitted(gpa, input, box) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Undecodable => return .read, // Drawn at its size, a cover or not
+        };
         // In its own shape, within the box
         assert(cover.width <= box.width);
         assert(cover.height <= box.height);

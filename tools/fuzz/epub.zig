@@ -74,7 +74,9 @@ pub const Format = struct {
             for (book.chapters) |chapter| assert(chapter.para <= book.paragraphs.len);
             for (book.paragraphs) |paragraph| {
                 const picture = paragraph.image orelse continue;
-                drawn(f.memory.gpa(), &picture);
+                drawn(f.memory.gpa(), &picture) catch |err| {
+                    std.debug.panic("fuzz epub: {t}", .{err});
+                };
             }
         } else |_| {} // Ignored: refused, as `info` was or not
         // Its chapters' markup read and let go of, as the app's is between books
@@ -88,12 +90,16 @@ pub const Format = struct {
 const picture_side = 32;
 
 /// A book's picture drawn as its page draws it (render/book_picture.zig): decoded, or an
-/// SVG drawn with the pictures it names, as the book read them. Either way an answer.
-fn drawn(gpa: Allocator, picture: *const core.book.Image) void {
+/// SVG drawn with the pictures it names, as the book read them, or refused: either way
+/// an answer. An error only for the check's own memory running out, never the book's.
+fn drawn(gpa: Allocator, picture: *const core.book.Image) error{OutOfMemory}!void {
     assert(picture.width > 0);
     assert(picture.height > 0);
     const size: core.cover.Size = .{ .width = picture_side, .height = picture_side };
-    const pixels = core.book_picture.prepare(gpa, picture, size) catch return;
+    const pixels = core.book_picture.prepare(gpa, picture, size) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Undecodable => return, // Refused, as the page shows a box for it
+    };
     assert(pixels.len == picture_side * picture_side);
     gpa.free(pixels);
 }

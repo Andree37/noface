@@ -87,7 +87,7 @@ pub const Program = struct {
         read_font: *const text_font.Font,
         stand_in: ?*const stand_in_faces.Faces,
     ) pdf_document.Error!Program {
-        const descendant = try descendant_of(doc, dict);
+        const descendant = try text_font.descendant_of(doc, dict);
         const holder = descendant orelse dict;
         const descriptor = try doc.dict_of(holder.get("FontDescriptor"));
         const composite = read_font.kind == .composite;
@@ -345,10 +345,8 @@ fn procs_glyph(procs: *const Procs, name: []const u8) u32 {
 fn cids_are_glyphs(doc: *Document, descendant: Dict) pdf_document.Error!bool {
     const subtype = try doc.deref(descendant.get("Subtype") orelse .null);
     if (!std.mem.eql(u8, subtype.as_name() orelse "", "CIDFontType2")) return false;
-    const system = try doc.dict_of(descendant.get("CIDSystemInfo")) orelse return false;
-    const ordering = try doc.deref(system.get("Ordering") orelse .null);
-    if (ordering != .string) return false;
-    if (!std.mem.eql(u8, ordering.string, "Identity")) return false;
+    const ordering = try text_font.ordering_of(doc, descendant) orelse return false;
+    if (!std.mem.eql(u8, ordering, "Identity")) return false;
     const base_font = try doc.deref(descendant.get("BaseFont") orelse .null);
     const family = text_font.without_subset_tag(base_font.as_name() orelse "");
     for (mac_ordered_families) |known| {
@@ -703,12 +701,6 @@ fn program(
     if (ref != .ref) return null;
     const unpacked = try doc.stream_bytes(work, ref.ref, program_size_max) orelse return null;
     return unpacked.bytes;
-}
-
-fn descendant_of(doc: *Document, dict: Dict) pdf_document.Error!?Dict {
-    const kids = try doc.deref(dict.get("DescendantFonts") orelse return null);
-    if (kids != .array or kids.array.len == 0) return null;
-    return doc.dict_of(kids.array[0]);
 }
 
 /// What font `holder` (a simple font, or a composite one's descendant) says of itself

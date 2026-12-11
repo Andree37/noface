@@ -317,9 +317,7 @@ fn read_composite(
         .table => |*table| composite.ordering = table.ordering,
         .identity, .ranges => {},
     }
-    const kids = try doc.deref(dict.get("DescendantFonts") orelse return composite);
-    if (kids != .array or kids.array.len == 0) return composite;
-    const descendant = try doc.dict_of(kids.array[0]) orelse return composite;
+    const descendant = try descendant_of(doc, dict) orelse return composite;
     composite.ordering = composite.ordering orelse try system_ordering(doc, descendant);
     const dw = try doc.deref(descendant.get("DW") orelse .null);
     if (dw.number()) |given| composite.width_default = @floatCast(given);
@@ -340,14 +338,31 @@ fn read_composite(
     return composite;
 }
 
+/// Composite font `dict`'s descendant, the CIDFont its `/DescendantFonts` array holds
+/// (9.7.6.1); null for none, as a simple font has.
+pub fn descendant_of(doc: *Document, dict: Dict) error{OutOfMemory}!?Dict {
+    const kids = try doc.deref(dict.get("DescendantFonts") orelse return null);
+    if (kids != .array or kids.array.len == 0) return null;
+    return doc.dict_of(kids.array[0]);
+}
+
 /// The Chinese, Japanese or Korean collection CIDFont `descendant`'s `/CIDSystemInfo`
 /// names (9.7.3); null for another, or none.
 fn system_ordering(doc: *Document, descendant: Dict) error{OutOfMemory}!?cjk.Ordering {
     const system = try doc.dict_of(descendant.get("CIDSystemInfo")) orelse return null;
     const registry = try doc.deref(system.get("Registry") orelse .null);
+    if (registry != .string) return null;
+    const ordering = try ordering_of(doc, descendant) orelse return null;
+    return cjk.Ordering.named(registry.string, ordering);
+}
+
+/// The character collection CIDFont `descendant`'s `/CIDSystemInfo` names by its
+/// `/Ordering` (9.7.3, table 116): `Identity`, a CJK collection's or another; null
+/// for none given as a string.
+pub fn ordering_of(doc: *Document, descendant: Dict) error{OutOfMemory}!?[]const u8 {
+    const system = try doc.dict_of(descendant.get("CIDSystemInfo")) orelse return null;
     const ordering = try doc.deref(system.get("Ordering") orelse .null);
-    if (registry != .string or ordering != .string) return null;
-    return cjk.Ordering.named(registry.string, ordering.string);
+    return if (ordering == .string) ordering.string else null;
 }
 
 /// Whether `given` names an identity CMap (9.7.5.2): `Identity-H` or `Identity-V`.

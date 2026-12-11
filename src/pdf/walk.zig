@@ -46,8 +46,8 @@ const Object = object.Object;
 const Dict = object.Dict;
 const Matrix = matrix.Matrix;
 
-/// Forms, Type 3 glyphs and pattern cells drawn inside each other this deep at most:
-/// deeper ones are passed over.
+/// Forms, Type 3 glyphs, pattern cells and soft masks' groups drawn inside each other
+/// this deep at most: deeper ones are passed over.
 pub const forms_depth_max = 8;
 /// Graphics states saved (`q`) at once, at most; past it a `q` saves nothing.
 const saved_max = 64;
@@ -338,7 +338,7 @@ fn Frame(comptime State: type) type {
         /// It reads a glyph's description, a pattern's cell or a soft mask's group, or is
         /// drawn inside one: the text it places draws them, none of it the page's
         /// characters.
-        in_glyph: bool,
+        not_page_text: bool,
         /// It reads a form that is a transparency group (11.6.6), begun as one.
         group: bool = false,
         /// It reads an uncoloured glyph's description (`d1`), or is drawn inside one:
@@ -391,7 +391,7 @@ pub fn walk(
         .resources = resources,
         .source = .page,
         .stream = null,
-        .in_glyph = false,
+        .not_page_text = false,
         .uncolored = false,
         .gs = gs,
     };
@@ -431,7 +431,7 @@ pub fn walk(
         };
         assert(depth <= forms_depth_max);
         if (entered) |next| {
-            assert(depth < forms_depth_max); // As `enterable` checks
+            assert(depth < forms_depth_max); // As `paid_to_enter` checks
             const into = &frames[depth];
             frame_entered(WalkFrame, &frames[depth - 1], into, next);
             depth += 1;
@@ -703,7 +703,7 @@ fn shown_next(
     // Optional content not shown: its text moves the text on, but no reader sees it, so
     // it's neither drawn nor read as the page's (8.11.3.2)
     if (frame.hidden_from != null) return null;
-    if (!frame.in_glyph) {
+    if (!frame.not_page_text) {
         if (reading.collector) |collector| try collector.add(placed, frame.gs.page_ctm);
     }
     const description = try reading.sink.glyph(&frame.gs, placed) orelse return null;
@@ -711,7 +711,7 @@ fn shown_next(
     const read = try stream_read(reading, ref, .content, reading.glyphs_left) orelse return null;
     if (read != .content) return null; // A picture's stream, as a form names it
     const left = &reading.glyphs_left;
-    if (!enterable(WalkFrame, frames, ref.num, read.content, left)) return null;
+    if (!paid_to_enter(WalkFrame, frames, ref.num, read.content, left)) return null;
     return .{
         .num = ref.num,
         .source = .glyph,
@@ -737,7 +737,7 @@ fn set_font(
 }
 
 /// `Do` with its `operands`: a picture handed to the sink, or the frame of the form it
-/// names, read once a page; null for anything else, or a form `enterable` refuses.
+/// names, read once a page; null for anything else, or a form `paid_to_enter` refuses.
 fn xobject(
     comptime WalkFrame: type,
     reading: anytype,
@@ -755,7 +755,7 @@ fn xobject(
         },
         .content => |form| {
             if (!try shown(reading, frame, form.dict.get("OC"))) return null; // Nothing seen
-            if (!enterable(WalkFrame, frames, ref.num, form, &reading.forms_left)) return null;
+            if (!paid_to_enter(WalkFrame, frames, ref.num, form, &reading.forms_left)) return null;
             if (reading.collector) |counting| counting.bytes_walked += form.bytes.len;
             return try form_next(reading.doc, frame.resources, ref.num, form);
         },
@@ -854,7 +854,7 @@ fn shown(reading: anytype, frame: anytype, entry: ?Object) document.Error!bool {
 }
 
 /// The frame of `cell`, handed back by the sink for the top frame of `frames`, its
-/// content charged to the forms' bytes on each run; null for one `enterable` refuses,
+/// content charged to the forms' bytes on each run; null for one `paid_to_enter` refuses,
 /// inside itself, too deep or too long, which the sink never begins.
 fn cell_next(
     comptime WalkFrame: type,
@@ -866,7 +866,7 @@ fn cell_next(
     assert(reading.forms_left <= forms_walked_max);
     const frame = &frames[frames.len - 1];
     const num = cell.ref.num;
-    if (!enterable(WalkFrame, frames, num, cell.content, &reading.forms_left)) return null;
+    if (!paid_to_enter(WalkFrame, frames, num, cell.content, &reading.forms_left)) return null;
     return .{
         .num = num,
         .source = .pattern,
@@ -904,11 +904,11 @@ fn stream_read(
     return found.value_ptr.*;
 }
 
-/// Whether content `num` may be drawn from the top frame of `frames`, its bytes then
-/// charged to `left`, what the page's walk may still read of its kind: not one too
+/// Whether content `num` may be drawn from the top frame of `frames`, and if so its
+/// bytes paid from `left`, what the page's walk may still read of its kind: not one too
 /// deep, one already being read in `frames`, which would draw itself without end, or
 /// one longer than the bytes left (`forms_walked_max`, `glyphs_walked_max`).
-fn enterable(
+fn paid_to_enter(
     comptime WalkFrame: type,
     frames: []const WalkFrame,
     num: u32,
@@ -1070,7 +1070,7 @@ fn graphics_state(
 
 /// The frame of the soft mask group form `ref` (11.6.5.2), handed back by the sink for
 /// `gs` in the top frame of `frames`: read as a form `Do` names is, its content charged
-/// to the forms' bytes; null for a stream that isn't a form, or one `enterable` refuses.
+/// to the forms' bytes; null for a stream that isn't a form, or one `paid_to_enter` refuses.
 fn mask_next(
     comptime WalkFrame: type,
     reading: anytype,
@@ -1082,7 +1082,7 @@ fn mask_next(
     const frame = &frames[frames.len - 1];
     const read = try stream_read(reading, ref, .xobject, reading.forms_left) orelse return null;
     if (read != .content) return null; // A picture, or no stream
-    if (!enterable(WalkFrame, frames, ref.num, read.content, &reading.forms_left)) return null;
+    if (!paid_to_enter(WalkFrame, frames, ref.num, read.content, &reading.forms_left)) return null;
     var next = try form_next(reading.doc, frame.resources, ref.num, read.content);
     // A mask's group is begun as the mask, never as a group painted
     next.source = .mask;
@@ -1100,7 +1100,7 @@ fn frame_entered(
     into: *WalkFrame,
     next: Next,
 ) void {
-    assert(frame.stream != next.num); // Never inside itself, as `enterable` checks
+    assert(frame.stream != next.num); // Never inside itself, as `paid_to_enter` checks
     assert(frame != into);
     var gs = frame.gs;
     switch (next.source) {
@@ -1118,7 +1118,7 @@ fn frame_entered(
         .resources = next.resources,
         .source = next.source,
         .stream = next.num,
-        .in_glyph = frame.in_glyph or next.source != .form,
+        .not_page_text = frame.not_page_text or next.source != .form,
         .uncolored = frame.uncolored or next.uncolored,
         .group = next.group != null,
         .gs = gs,

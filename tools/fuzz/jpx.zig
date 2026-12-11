@@ -99,7 +99,7 @@ const work_most = 1 << 20;
 fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
     const reading = Reading{
         .scale = random.enumValue(core.cover.Scale),
-        .colour = random.enumValue(core.jpeg.ColourReading),
+        .colour = random.enumValue(core.decoded.ColourReading),
     };
     const own = core.jpx.frame_size(input);
     const size = pictures.own_or_any(random, own, reading.scale);

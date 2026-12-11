@@ -118,6 +118,7 @@ pub const epub = @import("epub/epub.zig");
 pub const png_write = @import("gfx/png_write.zig");
 // The readers the fuzzers damage files for (tools/fuzz.zig), and the files they start from.
 pub const jpeg = @import("gfx/jpeg.zig");
+pub const decoded = @import("gfx/decoded.zig");
 pub const jpx = @import("gfx/jpx.zig");
 pub const work_budget = @import("gfx/work_budget.zig");
 pub const png = @import("gfx/png.zig");

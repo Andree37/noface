@@ -39,7 +39,6 @@ const ccitt = @import("../pdf/ccitt.zig");
 const jbig2 = @import("../pdf/jbig2.zig");
 const sample = pdf_filters.sample;
 const image = @import("../gfx/image.zig");
-const jpeg = @import("../gfx/jpeg.zig");
 const jpx = @import("../gfx/jpx.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Page = @import("../gfx/page.zig").Page;
@@ -47,6 +46,7 @@ const luma = @import("../gfx/decoded.zig").luma;
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
 const image_side_max = @import("../gfx/decoded.zig").side_max;
 const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
+const ColourReading = @import("../gfx/decoded.zig").ColourReading;
 const color = @import("color.zig");
 const painter_mod = @import("painter.zig");
 const xref = @import("../pdf/xref.zig");
@@ -963,7 +963,7 @@ fn decoded(
     const most = @min(asked.wanted, painter.budget.left / gray_work);
     if (most == 0) return null;
     const decoded_inverted = codec == .dct or info.samples == .stencil;
-    const colour: jpeg.ColourReading = if (info.inverted and decoded_inverted) .inverted else .raw;
+    const colour: ColourReading = if (info.inverted and decoded_inverted) .inverted else .raw;
     const made_or = switch (codec) {
         .dct => image.decode_gray_from(painter.work, .{ .bytes = bytes, .colour = colour }, most),
         .jpx => image.decode_jpx_gray(painter.work, bytes, .{

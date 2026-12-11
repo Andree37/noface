@@ -19,6 +19,21 @@ comptime {
     assert(@as(u64, pixels_max) * 4 <= std.math.maxInt(u32) + 1);
 }
 
+/// How a picture's components are read into its gray, by the JPEG and JPEG 2000
+/// decoders alike.
+pub const ColourReading = enum {
+    /// As pictures outside a PDF are, as stb_image read them: a CMYK picture's inks
+    /// stored turned round, as Adobe's programs write them; four components with no
+    /// Adobe marker, the first alone.
+    adobe,
+    /// As a PDF stores them (ISO 32000-1, 8.9.5.2, as pdf.js reads them): each
+    /// component its colour space's own, a CMYK picture's inks as they are, four
+    /// components with no Adobe marker CMYK.
+    raw,
+    /// As `raw`, each component turned round, as a PDF's `/Decode [1 0 ...]` maps it.
+    inverted,
+};
+
 /// The panel shows this many grays, black to white, evenly apart: steps of this.
 pub const panel_grays = 16;
 pub const panel_gray_step = std.math.maxInt(u8) / (panel_grays - 1);

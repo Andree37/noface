@@ -158,11 +158,11 @@ pub fn prepare(alloc: std.mem.Allocator, picture: Gray, size: Size) error{OutOfM
 /// A picture's bytes as its book keeps them: the picture itself, or that deflated
 /// (as an EPUB may keep it), to be inflated to `inflate_to` bytes when it's drawn; and
 /// how a JPEG's components are read, as a book's pictures are unless a PDF says how
-/// (jpeg.zig `ColourReading`). A PNG's are read as they are.
+/// (decoded.zig `ColourReading`). A PNG's are read as they are.
 pub const Encoded = struct {
     bytes: []const u8,
     inflate_to: ?u32 = null, // Null: kept as it is
-    colour: jpeg_decoder.ColourReading = .adobe,
+    colour: decoded.ColourReading = .adobe,
 };
 
 /// What decoding a picture can fail with: data that isn't a picture noface reads, or
@@ -290,13 +290,13 @@ const Jpeg = struct {
     /// Straight from each block's coarsest coefficients.
     const least: Scale = .eighth;
     const decode = jpeg_decoder.decode_rows;
-    const Reading = jpeg_decoder.ColourReading;
+    const Reading = decoded.ColourReading;
     const reading_of = colour_alone;
 };
 
 /// A format's reading of its samples that's its colour reading alone: its work is the
 /// caller's to charge, by each gray it makes.
-fn colour_alone(colour: jpeg_decoder.ColourReading, budget: *Budget) jpeg_decoder.ColourReading {
+fn colour_alone(colour: decoded.ColourReading, budget: *Budget) decoded.ColourReading {
     _ = budget;
     return colour;
 }
@@ -312,14 +312,14 @@ const Png = struct {
         data: []const u8,
         sink: *scaler.Sink,
         scale: Scale,
-        reading: jpeg_decoder.ColourReading,
+        reading: decoded.ColourReading,
     ) png_decoder.Error!void {
         assert(scale == least);
         assert(sink.mode == .waiting);
         _ = reading; // No CMYK, nor a /Decode: a PNG's samples are what they are
         return png_decoder.decode_rows(work, data, sink);
     }
-    const Reading = jpeg_decoder.ColourReading;
+    const Reading = decoded.ColourReading;
     const reading_of = colour_alone;
 };
 
@@ -332,7 +332,7 @@ const Jpx = struct {
     const Reading = jpx_decoder.Reading;
 
     /// Its components as its own file says, its work taken from `budget`.
-    fn reading_of(colour: jpeg_decoder.ColourReading, budget: *Budget) Reading {
+    fn reading_of(colour: decoded.ColourReading, budget: *Budget) Reading {
         assert(budget.left > 0);
         return .{ .colour = colour, .components = .own, .budget = budget };
     }
@@ -350,14 +350,14 @@ const Webp = struct {
         data: []const u8,
         sink: *scaler.Sink,
         scale: Scale,
-        reading: jpeg_decoder.ColourReading,
+        reading: decoded.ColourReading,
     ) webp_decoder.Error!void {
         assert(scale == least);
         assert(sink.mode == .waiting);
         _ = reading; // A WebP's samples are what they are: an EPUB's, never a PDF's
         return webp_decoder.decode_rows(work, data, sink);
     }
-    const Reading = jpeg_decoder.ColourReading;
+    const Reading = decoded.ColourReading;
     const reading_of = colour_alone;
 };
 

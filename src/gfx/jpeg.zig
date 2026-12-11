@@ -28,6 +28,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const decoded = @import("decoded.zig");
+const ColourReading = decoded.ColourReading;
 const scaler = @import("rows.zig");
 const arithmetic = @import("../base/arithmetic.zig");
 const Workspace = @import("workspace.zig").Workspace;
@@ -787,20 +788,6 @@ const GrayFrom = enum {
             .cmyk, .ycck => 4,
         };
     }
-};
-
-/// How a picture's components are read into its gray.
-pub const ColourReading = enum {
-    /// As pictures outside a PDF are, as stb_image read them: a CMYK picture's inks
-    /// stored turned round, as Adobe's programs write them; four components with no
-    /// Adobe marker, the first alone.
-    adobe,
-    /// As a PDF stores them (ISO 32000-1, 8.9.5.2, as pdf.js reads them): each
-    /// component its colour space's own, a CMYK picture's inks as they are, four
-    /// components with no Adobe marker CMYK.
-    raw,
-    /// As `raw`, each component turned round, as a PDF's `/Decode [1 0 ...]` maps it.
-    inverted,
 };
 
 fn gray_from_of(frame: *const Frame, colour: Colour, reading: ColourReading) GrayFrom {

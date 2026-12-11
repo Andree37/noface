@@ -59,7 +59,7 @@ pub fn at_scale(whole: core.rows.Size, scale: core.cover.Scale) core.rows.Size {
 /// asked to be (a PNG's are read as they are, whatever's asked).
 pub const Reading = struct {
     scale: core.cover.Scale,
-    colour: core.jpeg.ColourReading,
+    colour: core.decoded.ColourReading,
 };
 
 /// A decoder's rows, the way each format's is called.
@@ -125,7 +125,7 @@ pub fn through_image(
         else => .{ .own = 1 + random.uintLessThan(u64, pixels_max) },
     };
     // Read as a book's pictures are, or as a PDF says
-    const colour = random.enumValue(core.jpeg.ColourReading);
+    const colour = random.enumValue(core.decoded.ColourReading);
     const plain = asked(gpa, .{ .bytes = input, .colour = colour }, ask);
     defer if (plain) |pixels| gpa.free(pixels);
     var deflated: std.ArrayList(u8) = .empty;

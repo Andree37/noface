@@ -457,12 +457,9 @@ fn indexed(
     var bytes: []const u8 = "";
     if (lookup == .string) bytes = lookup.string;
     if (array[3] == .ref) {
-        if (try doc.stream(work, array[3].ref)) |lookup_stream| {
-            const size_max = components_max * index_max;
-            if (doc.decoded(work, lookup_stream, size_max)) |lookup_decoded| {
-                bytes = lookup_decoded.bytes;
-            } else |err| try pdf_document.pass_over(err); // Damaged: a lookup of none
-        }
+        // A stream that's damaged, or a picture codec's bytes: a lookup of none
+        const size_max = components_max * index_max;
+        if (try doc.stream_bytes(work, array[3].ref, size_max)) |unpacked| bytes = unpacked.bytes;
     }
     const table = try work.create([index_max]u8);
     @memset(table, 0);

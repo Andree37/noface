@@ -63,21 +63,21 @@ pub const Shading = struct {
         };
     }
 
-    /// Where it may paint in shading space, as a `pattern`'s or as `sh`'s: a pattern's
-    /// its mesh's box, or everywhere when it has a background, which it paints where
-    /// the shading doesn't; `sh`'s its mesh's box, its bounding box, or where they
-    /// meet. Null where it reaches without end, as an extended axial one does.
-    fn reach(shading: *const Shading, pattern: bool) ?Box {
+    /// Where it may paint in shading space, as `painted` lays it: everywhere with a
+    /// background, which it paints where the shading doesn't; else its mesh's box, the
+    /// box it's clipped to, or where they meet. Null where it reaches without end, as an
+    /// extended axial one does.
+    fn reach(shading: *const Shading, painted: Painted) ?Box {
         assert(shading.work >= 1);
+        if (painted.background != null) return null;
         const own: ?Box = switch (shading.kind) {
             .mesh => |meshed| meshed.mesh.box,
             .function_based, .axial, .radial => null,
         };
-        if (pattern) return if (shading.background == null) own else null;
-        const box = shading.bbox orelse return own;
+        const box = painted.clip_box orelse return own;
         const other = own orelse return box;
         const both = box.intersection(other);
-        assert(both.x0 >= box.x0); // Inside the bounding box
+        assert(both.x0 >= box.x0); // Inside the box it's clipped to
         return both;
     }
 };
@@ -89,34 +89,50 @@ const Kind = union(enum) {
     mesh: Meshed,
 };
 
+/// How a shading is laid on the page: the gray it paints where it paints nothing, and the
+/// box in shading space it's clipped to. A pattern's paints its background (8.7.4.3) and
+/// isn't clipped; `sh`'s paints nothing there and is clipped by its bounding box, as
+/// other readers take 8.7.4.5.1's `/BBox` (`of_pattern`, `of_sh`).
+pub const Painted = struct {
+    background: ?u8,
+    clip_box: ?Box,
+
+    pub fn of_pattern(shading: *const Shading) Painted {
+        return .{ .background = shading.background, .clip_box = null };
+    }
+
+    pub fn of_sh(shading: *const Shading) Painted {
+        return .{ .background = null, .clip_box = shading.bbox };
+    }
+};
+
 /// A shading as it's painted on the device: through `to_shading`, from the device's
-/// pixels to the shading's space, each gray a piece of the page's `budget`. A pattern's
-/// paints its background where it paints nothing (8.7.4.3); `sh`'s is clipped by its
-/// bounding box, a pattern's not, as other readers take 8.7.4.5.1's `/BBox`.
+/// pixels to the shading's space, as `painted` lays it, each gray a piece of the page's
+/// `budget`.
 pub const Shaded = struct {
     shading: *const Shading,
     to_shading: Matrix,
-    pattern: bool,
+    painted: Painted,
     budget: *Budget,
     /// The pixels of the page it may paint: those the corners of its reach bound
     /// through the transform, or every one for a shading that reaches without end.
     reach: raster.Box,
 
-    /// `shading` painted through `to_device`, which undoes, onto `page`: as a
-    /// `pattern`'s or as `sh`'s, its grays charged to `budget`.
+    /// `shading` painted through `to_device`, which undoes, onto `page`, as `painted`
+    /// lays it, its grays charged to `budget`.
     pub fn of(
         shading: *const Shading,
         to_device: Matrix,
-        pattern: bool,
+        painted: Painted,
         budget: *Budget,
         page: Page,
     ) Shaded {
         const shaded: Shaded = .{
             .shading = shading,
             .to_shading = to_device.inverted().?, // As whoever places it checks
-            .pattern = pattern,
+            .painted = painted,
             .budget = budget,
-            .reach = device_box(shading.reach(pattern), to_device, page),
+            .reach = device_box(shading.reach(painted), to_device, page),
         };
         assert(shaded.reach.x1 <= page.width);
         assert(shaded.reach.y1 <= page.height);
@@ -133,10 +149,11 @@ pub const Shaded = struct {
         const centre_x = @as(f32, @floatFromInt(x)) + 0.5;
         const centre_y = @as(f32, @floatFromInt(y)) + 0.5;
         const at = shaded.to_shading.apply(centre_x, centre_y);
-        if (shaded.pattern) return shading.at(at[0], at[1]) orelse shading.background;
-        const box = shading.bbox orelse return shading.at(at[0], at[1]);
-        if (!box.holds(at[0], at[1])) return null;
-        return shading.at(at[0], at[1]);
+        const background = shaded.painted.background;
+        if (shaded.painted.clip_box) |box| {
+            if (!box.holds(at[0], at[1])) return background;
+        }
+        return shading.at(at[0], at[1]) orelse background;
     }
 };
 

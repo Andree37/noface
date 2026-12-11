@@ -109,7 +109,7 @@ pub const Servers = struct {
                 const to_device = own.then(units).then(placed.ctm);
                 if (to_device.inverted() == null) return null; // Squashed flat: nothing
                 const shaded: shading.Shaded =
-                    .of(made, to_device, true, painter.budget, painter.page);
+                    .of(made, to_device, .of_pattern(made), painter.budget, painter.page);
                 return .{ .ink = .{ .shaded = shaded }, .alpha = opacity };
             },
         }

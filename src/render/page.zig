@@ -453,7 +453,10 @@ const Drawing = struct {
         }
         if (kind != shading_pattern) return flat;
         const given = pattern.get("Shading") orelse return .nothing;
-        const shaded = try drawing.shaded_of(given, to_device, true) orelse return .nothing;
+        const read = try drawing.shading_read(given, to_device) orelse return .nothing;
+        const painted: shading.Painted = .of_pattern(read);
+        const painter = &drawing.painter;
+        const shaded: shading.Shaded = .of(read, to_device, painted, painter.budget, painter.page);
         return .{ .shaded = shaded };
     }
 
@@ -609,19 +612,19 @@ const Drawing = struct {
         const named = try drawing.doc.dict_of(resources.get("Shading")) orelse return;
         const given = named.get(name.as_name() orelse return) orelse return;
         const ctm = graphics.ctm;
-        const shaded = try drawing.shaded_of(given, ctm, false) orelse return;
+        const read = try drawing.shading_read(given, ctm) orelse return;
+        const painter = &drawing.painter;
+        const shaded: shading.Shaded = .of(read, ctm, .of_sh(read), painter.budget, painter.page);
         drawing.painter.paint_shading(&shaded, &graphics.paint);
     }
 
-    /// The shading `given` as painted through `to_device`, as a `pattern`'s or `sh`'s,
-    /// read once a page: null for one that can't be read, or placed by a transform that
-    /// squashes it flat.
-    fn shaded_of(
+    /// The shading `given`, to be painted through `to_device`, read once a page: null
+    /// for one that can't be read, or placed by a transform that squashes it flat.
+    fn shading_read(
         drawing: *Drawing,
         given: Object,
         to_device: Matrix,
-        pattern: bool,
-    ) Error!?shading.Shaded {
+    ) Error!?*const shading.Shading {
         if (to_device.inverted() == null) return null; // Squashed flat: nowhere
         // Device pixels to a unit of shading space, as a mesh is cut by
         const scale = to_device.scale();
@@ -634,7 +637,7 @@ const Drawing = struct {
         const read = try shading.kept(doc, work, spaces, shadings, given, scale, budget) orelse
             return null;
         assert(read.work >= 1);
-        return .of(read, to_device, pattern, budget, painter.page);
+        return read;
     }
 };
 

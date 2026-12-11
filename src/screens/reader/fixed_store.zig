@@ -27,6 +27,7 @@
 //! unlocked.
 const std = @import("std");
 const assert = std.debug.assert;
+const painter_mod = @import("../../render/painter.zig");
 const digest = @import("../../base/digest.zig");
 const book_model = @import("../../model/book.zig");
 const page_ink = @import("../../model/page_ink.zig");
@@ -510,7 +511,8 @@ fn read_as_reader(alloc: std.mem.Allocator, data: []const u8) !Saved {
     defer region.release();
     const book = try pdf_format.parse(alloc, &region, data);
     var doc = try pdf_document.Document.open(alloc, data, "");
-    var shape_raster = try render.Raster.init(alloc, print_measure.width, print_measure.height);
+    const measure = print_measure;
+    var shape_raster = try painter_mod.Raster.init(alloc, measure.width, measure.height);
     var fonts = try render.Fonts.init(alloc, null);
     const measured = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     for (measured, 0..) |*page, i| {

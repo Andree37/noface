@@ -32,7 +32,6 @@ const image = @import("../gfx/image.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
 const svg_header = @import("../gfx/svg_header.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
-const page_mod = @import("page.zig");
 const page_work = @import("page_work.zig");
 const painter_mod = @import("painter.zig");
 const path_mod = @import("path.zig");
@@ -107,7 +106,7 @@ pub fn draw(out: std.mem.Allocator, source: *const Source, size: image.Size) Err
         .height = size.height,
         .stride = size.width,
     };
-    var lent = page_mod.Raster.init(parent, size.width, page_mod.raster_rows) catch
+    var lent = painter_mod.Raster.init(parent, size.width, painter_mod.raster_rows) catch
         return error.OutOfMemory;
     defer lent.deinit(parent);
     lent.raster.resize(size.width, size.height); // Its band moves down the picture

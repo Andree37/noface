@@ -710,7 +710,7 @@ pub const Masks = struct {
 /// (`page_work.page_work_bytes`) though apart from it: a shape's edges (gfx/raster.zig
 /// `shape_edges_bytes`, a sixteenth of it), the path a page builds (three sixteenths)
 /// and the path a glyph is traced into (a sixteenth). Made once at its full size by
-/// whoever draws pages, with the raster (page.zig `Raster`), and lent to each page:
+/// whoever draws pages, with the raster (`Raster`), and lent to each page:
 /// never grown, never more, however large what's drawn, as a path past its room is
 /// drawn as nothing and a shape past its room in windows. A page's own memory is left
 /// whole for its content, fonts and pictures.
@@ -749,6 +749,39 @@ comptime {
     // Thousands of points: a CJK glyph has hundreds at most
     assert(outline_points_max >= 1 << 11);
 }
+
+/// The rows of the band a raster made to draw a reader's pages holds (gfx/raster.zig): as
+/// tall as the largest letter kept (letters.zig), drawn at the raster's top, so each
+/// is filled in one band. A page's taller shapes are filled in more bands, each pixel
+/// the same as in one band of the whole screen, which took several times the memory.
+pub const raster_rows: u32 = letters.letter_side_max;
+
+/// What a reader's pages' shapes are drawn with, lent by whoever draws them and kept
+/// from page to page: the raster that fills them (gfx/raster.zig), and the room their edges
+/// and paths are made in (`Rooms`), each made once at its full size, apart
+/// from any page's memory.
+pub const Raster = struct {
+    raster: raster.Raster,
+    rooms: Rooms,
+
+    /// A raster for pages up to `width` wide, its band `rows` rows of it, and its rooms,
+    /// in `alloc`: whoever keeps them lets go of them with it, or by `deinit`.
+    pub fn init(alloc: std.mem.Allocator, width: u32, rows: u32) error{OutOfMemory}!Raster {
+        assert(width > 0);
+        assert(rows > 0);
+        var made: raster.Raster = try .init(alloc, width, rows);
+        errdefer made.deinit(alloc);
+        return .{ .raster = made, .rooms = try .init(alloc) };
+    }
+
+    /// Lets go of the raster and its rooms, made in `alloc` by `init`.
+    pub fn deinit(lent: *Raster, alloc: std.mem.Allocator) void {
+        assert(lent.raster.between_shapes());
+        lent.rooms.deinit(alloc);
+        lent.raster.deinit(alloc);
+        lent.* = undefined;
+    }
+};
 
 /// The room a page's shapes and paths are made in (`path_room` and those beside it),
 /// made once by whoever draws pages and lent to each page's painting.

@@ -10,6 +10,7 @@
 //! (screens/reader/pdf_place.zig).
 const std = @import("std");
 const assert = std.debug.assert;
+const painter_mod = @import("painter.zig");
 const pdf_document = @import("../pdf/document.zig");
 const pdf_text = @import("../pdf/text.zig");
 const page_ink = @import("../model/page_ink.zig");
@@ -91,7 +92,7 @@ pub const View = struct {
     /// The raster every page's shapes are filled in, measured or drawn: made once, as
     /// wide as the area, the most a page is drawn on, a band of its rows at a time, and
     /// kept while the book is open, as it's left empty after each shape.
-    raster: render.Raster,
+    raster: painter_mod.Raster,
     /// Where pages are shown.
     area: Area,
 
@@ -126,7 +127,7 @@ pub const View = struct {
             .fonts = try render.Fonts.init(alloc, stand_in),
             .book = try book_from_text(work, ink),
             .measured = pages,
-            .raster = try render.Raster.init(alloc, area.width, render.raster_rows),
+            .raster = try painter_mod.Raster.init(alloc, area.width, painter_mod.raster_rows),
             .area = area,
         };
     }

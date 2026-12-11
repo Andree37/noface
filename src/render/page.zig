@@ -15,7 +15,6 @@ const pdf_text = @import("../pdf/text.zig");
 const truetype = @import("../gfx/truetype.zig");
 const fit = @import("fit.zig");
 const text_draw = @import("text_draw.zig");
-const letters = @import("letters.zig");
 const Page = @import("../gfx/page.zig").Page;
 const raster = @import("../gfx/raster.zig");
 const page_work = @import("page_work.zig");
@@ -37,45 +36,14 @@ const Command = walk.Command;
 pub const Fonts = text_draw.Fonts;
 const Point = raster.Point;
 const Painter = painter_mod.Painter;
+const Raster = painter_mod.Raster;
+const raster_rows = painter_mod.raster_rows;
 const Paint = painter_mod.Paint;
 const Ink = painter_mod.Ink;
 const Clip = painter_mod.Clip;
 const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
 
 pub const Error = pdf_document.Error;
-
-/// The rows of the band a raster made to draw a reader's pages holds (gfx/raster.zig): as
-/// tall as the largest letter kept (letters.zig), drawn at the raster's top, so each
-/// is filled in one band. A page's taller shapes are filled in more bands, each pixel
-/// the same as in one band of the whole screen, which took several times the memory.
-pub const raster_rows: u32 = letters.letter_side_max;
-
-/// What a reader's pages' shapes are drawn with, lent by whoever draws them and kept
-/// from page to page: the raster that fills them (gfx/raster.zig), and the room their edges
-/// and paths are made in (painter.zig `Rooms`), each made once at its full size, apart
-/// from any page's memory.
-pub const Raster = struct {
-    raster: raster.Raster,
-    rooms: painter_mod.Rooms,
-
-    /// A raster for pages up to `width` wide, its band `rows` rows of it, and its rooms,
-    /// in `alloc`: whoever keeps them lets go of them with it, or by `deinit`.
-    pub fn init(alloc: std.mem.Allocator, width: u32, rows: u32) error{OutOfMemory}!Raster {
-        assert(width > 0);
-        assert(rows > 0);
-        var made: raster.Raster = try .init(alloc, width, rows);
-        errdefer made.deinit(alloc);
-        return .{ .raster = made, .rooms = try .init(alloc) };
-    }
-
-    /// Lets go of the raster and its rooms, made in `alloc` by `init`.
-    pub fn deinit(lent: *Raster, alloc: std.mem.Allocator) void {
-        assert(lent.raster.between_shapes());
-        lent.rooms.deinit(alloc);
-        lent.raster.deinit(alloc);
-        lent.* = undefined;
-    }
-};
 
 /// The graphics state as a page is drawn: the walk's (pdf/walk.zig), in fonts that keep
 /// their glyphs' outlines as they're first drawn, and how it paints.

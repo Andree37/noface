@@ -35,7 +35,7 @@ const width_unknown = 500;
 /// no `/MissingWidth` (9.8.1, table 122).
 const missing_width_default = 0;
 /// Widths are in thousandths of a unit of text space (9.2.4).
-const thousandths = 1000;
+const thousandths = @import("text_state.zig").thousandths;
 /// A Type 3 font's glyph space when it gives none that can be read: the thousandth of
 /// a unit of text space other fonts' glyphs are in (9.6.5, table 112).
 const font_matrix_default: Matrix = .{ .a = 0.001, .d = 0.001 };
@@ -208,7 +208,7 @@ pub const Font = struct {
         if (font.to_unicode.get(code)) |chars| return chars;
         if (!font.identity_text) return null;
         assert(font.kind == .composite); // Only a composite font's codes are UTF-16's
-        if (code > 0xffff or code == 0 or utf16.is_surrogate(@intCast(code))) return null;
+        if (code > utf16.unit_max or code == 0 or utf16.is_surrogate(@intCast(code))) return null;
         return Chars.one(@intCast(code));
     }
 

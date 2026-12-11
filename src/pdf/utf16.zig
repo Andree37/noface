@@ -48,6 +48,8 @@ const low_first = 0xdc00;
 const low_last = 0xdfff;
 /// The first character a pair stands for, past the 16-bit plane.
 const pairs_first = 0x10000;
+/// The most one unit holds: the last character of the 16-bit plane.
+pub const unit_max = pairs_first - 1;
 
 test "pairs are joined, a surrogate alone comes as itself, an odd byte is left" {
     var decoder: Decoder = .{ .bytes = "\x00D\xD8\x3D\xDE\x00\xD8\x00\x00A\x00" };

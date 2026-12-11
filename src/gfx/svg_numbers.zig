@@ -10,6 +10,12 @@ const assert = std.debug.assert;
 
 /// CSS pixels to an inch (CSS 2.1, 4.3.2): what every absolute unit is measured by.
 const px_per_inch: f32 = 96;
+/// The absolute units in an inch (CSS Values 3, 6.2): points, picas, millimetres and
+/// centimetres.
+const pt_per_inch = 72;
+const pc_per_inch = 6;
+const mm_per_inch = 25.4;
+const cm_per_inch = 2.54;
 /// A font's size when none is set (CSS 2.1, 15.7, `medium`), which `em` and `ex` are
 /// taken from where nothing sets it.
 pub const font_size_default: f32 = 16;
@@ -43,10 +49,10 @@ pub const Length = struct {
         const value = length.value;
         return switch (length.unit) {
             .none, .px => value,
-            .pt => value * px_per_inch / 72,
-            .pc => value * px_per_inch / 6,
-            .mm => value * px_per_inch / 25.4,
-            .cm => value * px_per_inch / 2.54,
+            .pt => value * px_per_inch / pt_per_inch,
+            .pc => value * px_per_inch / pc_per_inch,
+            .mm => value * px_per_inch / mm_per_inch,
+            .cm => value * px_per_inch / cm_per_inch,
             .in => value * px_per_inch,
             .em => value * font_size,
             .ex => value * font_size * ex_per_em,

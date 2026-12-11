@@ -987,13 +987,14 @@ const Decoder = struct {
 /// placeholder's gray for those a file cut off doesn't. On an error, one cut off before
 /// its first row of MCUs or damaged, the sink is as it was given.
 pub fn decode_rows(
-    work: Allocator,
+    workspace: *Workspace,
     data: []const u8,
     sink: *scaler.Sink,
     scale: Scale,
     reading: ColourReading,
 ) Error!void {
     assert(sink.mode == .waiting);
+    const work = workspace.allocator();
     errdefer sink.abandon();
     if (!is_jpeg(data)) return error.BadJpeg;
     if (data.len > std.math.maxInt(u32)) return error.BadJpeg;
@@ -3060,7 +3061,7 @@ fn test_decode_read(data: []const u8, reading: ColourReading) !TestDecoded {
     var work = Workspace.init(alloc, 1 << 20);
     defer work.reset();
     var sink = scaler.Sink{ .size = frame_size(data).?, .out = alloc };
-    try decode_rows(work.allocator(), data, &sink, .whole, reading);
+    try decode_rows(&work, data, &sink, .whole, reading);
     return .{ .pixels = sink.finish(), .peak = work.peak };
 }
 
@@ -3295,7 +3296,7 @@ test "a small file whose frame is huge is turned down at the first MCU its data 
         .height = arithmetic.div_ceil(u32, size.height, scale.divisor()),
     };
     var sink = scaler.Sink{ .size = scaled, .out = alloc };
-    const decoding = decode_rows(work.allocator(), huge, &sink, scale, .adobe);
+    const decoding = decode_rows(&work, huge, &sink, scale, .adobe);
     try std.testing.expectError(error.BadJpeg, decoding);
 }
 
@@ -3347,7 +3348,7 @@ test "a picture's size is read from its frame as decoding reads it, or not at al
     var work = Workspace.init(alloc, 1 << 20);
     defer work.reset();
     var sink = scaler.Sink{ .size = frame_size(data).?, .out = alloc };
-    const decoding = decode_rows(work.allocator(), broken, &sink, .whole, .adobe);
+    const decoding = decode_rows(&work, broken, &sink, .whole, .adobe);
     try std.testing.expectError(error.BadJpeg, decoding);
 }
 

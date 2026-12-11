@@ -64,7 +64,7 @@ pub const Reading = struct {
 
 /// A decoder's rows, the way each format's is called.
 pub const Decode = *const fn (
-    work: std.mem.Allocator,
+    work: *core.workspace.Workspace,
     data: []const u8,
     sink: *core.rows.Sink,
     reading: Reading,
@@ -89,7 +89,7 @@ pub fn decoded_at(
     var work = core.workspace.Workspace.init(gpa, core.workspace.bytes_max);
     defer work.reset();
     var sink = core.rows.Sink{ .size = size, .out = gpa };
-    if (!decode(work.allocator(), data, &sink, reading)) {
+    if (!decode(&work, data, &sink, reading)) {
         assert(sink.mode == .waiting);
         return null;
     }

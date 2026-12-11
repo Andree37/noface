@@ -10,6 +10,7 @@ const mutate = @import("mutate.zig");
 const pictures = @import("pictures.zig");
 const regressions = @import("jpeg_regressions.zig");
 const Allocator = std.mem.Allocator;
+const Workspace = core.workspace.Workspace;
 const Reading = pictures.Reading;
 
 /// A JPEG's tables and frame are in its first few hundred bytes: half the damage goes
@@ -60,7 +61,7 @@ pub fn replay(input: []const u8) common.Error!void {
     return common.replay_format(Format, input);
 }
 
-fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
+fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
     core.jpeg.decode_rows(work, data, sink, reading.scale, reading.colour) catch return false;
     return true;
 }

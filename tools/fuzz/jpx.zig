@@ -12,6 +12,7 @@ const common = @import("common.zig");
 const mutate = @import("mutate.zig");
 const pictures = @import("pictures.zig");
 const Allocator = std.mem.Allocator;
+const Workspace = core.workspace.Workspace;
 const Reading = pictures.Reading;
 
 /// A codestream's main header is in its first few hundred bytes: half the damage goes
@@ -60,7 +61,7 @@ pub fn replay(input: []const u8) common.Error!void {
     return common.replay_format(Format, input);
 }
 
-fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
+fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
     // The input's own bytes choose what its components are taken as, and how much
     // work it may do: as a PDF asks, and down to none
     assert(data.len <= std.math.maxInt(u32));

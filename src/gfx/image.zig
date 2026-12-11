@@ -303,7 +303,7 @@ const Png = struct {
     const least: Scale = .whole;
 
     fn decode(
-        work: std.mem.Allocator,
+        work: *workspace.Workspace,
         data: []const u8,
         sink: *scaler.Sink,
         scale: Scale,
@@ -312,7 +312,7 @@ const Png = struct {
         assert(scale == least);
         assert(sink.mode == .waiting);
         _ = reading; // No CMYK, nor a /Decode: a PNG's samples are what they are
-        return png_decoder.decode_rows(work, data, sink);
+        return png_decoder.decode_rows(work.allocator(), data, sink);
     }
     const Reading = decoded.ColourReading;
     const reading_of = colour_alone;
@@ -339,7 +339,7 @@ const Webp = struct {
     const least: Scale = .whole;
 
     fn decode(
-        work: std.mem.Allocator,
+        work: *workspace.Workspace,
         data: []const u8,
         sink: *scaler.Sink,
         scale: Scale,
@@ -348,7 +348,7 @@ const Webp = struct {
         assert(scale == least);
         assert(sink.mode == .waiting);
         _ = reading; // A WebP's samples are what they are: an EPUB's, never a PDF's
-        return webp_decoder.decode_rows(work, data, sink);
+        return webp_decoder.decode_rows(work.allocator(), data, sink);
     }
     const Reading = decoded.ColourReading;
     const reading_of = colour_alone;
@@ -470,7 +470,7 @@ fn decoded_at(
     assert(attempt.size.width > 0);
     assert(attempt.size.height > 0);
     var sink = scaler.Sink{ .size = attempt.size, .out = out };
-    Format.decode(work.allocator(), encoded, &sink, attempt.scale, reading) catch |err| {
+    Format.decode(work, encoded, &sink, attempt.scale, reading) catch |err| {
         // Each decoder gives the sink back as it was, on an error
         assert(sink.mode == .waiting);
         const any: anyerror = err;
@@ -1191,7 +1191,7 @@ test "a picture too large for the workspace is decoded smaller, not dropped" {
         const own = Target{ .own = decoded.pixels_max };
         const size = own.size_at(.{ .width = 41, .height = 29 }, scale);
         var sink = scaler.Sink{ .size = size, .out = alloc };
-        try jpeg_decoder.decode_rows(work.allocator(), data, &sink, scale, .adobe);
+        try jpeg_decoder.decode_rows(&work, data, &sink, scale, .adobe);
         alloc.free(sink.finish());
         peak.* = work.peak;
     }

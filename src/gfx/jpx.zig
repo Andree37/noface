@@ -207,10 +207,11 @@ fn flip_of(gray_from: GrayFrom, reading: ColourReading) u8 {
     };
 }
 
-/// Decodes a picture's gray rows into `sink` at `scale`, its working memory from
-/// `work`; the sink given back as it was on an error.
+/// Decodes a picture's gray rows into `sink` at `scale`, its working memory in
+/// `workspace`, each tile's given back as it's done; the sink given back as it was on an
+/// error.
 pub fn decode_rows(
-    work: Allocator,
+    workspace: *Workspace,
     data: []const u8,
     sink: *scaler.Sink,
     scale: Scale,
@@ -220,11 +221,12 @@ pub fn decode_rows(
     errdefer sink.abandon();
     if (data.len > std.math.maxInt(u32)) return error.BadJpx;
     const file = try jpx_file.read(data);
+    const work = workspace.allocator();
     const main = try codestream.read_main(work, file.codestream);
     // An opacity asked of a picture without one is refused whole, not tile by tile
     const count: u32 = @intCast(main.size.components.len);
     if (reading.components == .opacity) _ = try plan_opacity(&file, count);
-    var decoder: Decoder = try .init(work, &file, &main, scale, reading);
+    var decoder: Decoder = try .init(workspace, &file, &main, scale, reading);
     // The picture's work measured before any's done: past the budget, a smaller scale
     // may be tried instead, the budget only paying for the packets read
     if (try decoder.work_whole() > reading.budget.left) return error.WorkSpent;
@@ -236,7 +238,7 @@ pub fn decode_rows(
 /// A picture under way: its codestream, what it's decoded at, and the rows of the row
 /// of tiles under way.
 const Decoder = struct {
-    work: Allocator,
+    workspace: *Workspace,
     file: *const jpx_file.File,
     main: *const codestream.Main,
     reading: Reading,
@@ -249,7 +251,7 @@ const Decoder = struct {
     band: []u8,
 
     fn init(
-        work: Allocator,
+        workspace: *Workspace,
         file: *const jpx_file.File,
         main: *const codestream.Main,
         scale: Scale,
@@ -266,7 +268,7 @@ const Decoder = struct {
         if (@as(u64, size.width) * size.height > decoded.pixels_max) return error.BadJpx;
         const band_rows = @min(size.height, shrunk(grid.tile_height, reduce) + 1);
         const decoder: Decoder = .{
-            .work = work,
+            .workspace = workspace,
             .file = file,
             .main = main,
             .reading = reading,
@@ -274,7 +276,7 @@ const Decoder = struct {
             .size = size,
             .x0 = x0,
             .y0 = y0,
-            .band = try work.alloc(u8, @intCast(@as(u64, size.width) * band_rows)),
+            .band = try workspace.allocator().alloc(u8, @intCast(@as(u64, size.width) * band_rows)),
         };
         assert(decoder.size.width > 0);
         assert(decoder.size.height > 0);
@@ -314,9 +316,11 @@ const Decoder = struct {
         };
         assert(out.x1 <= decoder.size.width);
         if (out.x0 == out.x1) return; // Narrower than a pixel at this scale
-        var memory = Workspace.init(decoder.work, workspace_bytes_max);
-        defer memory.reset();
-        decode_tile(decoder, memory.allocator(), index, &out) catch |err| switch (err) {
+        // Its memory given back as it's done, for the next tile's
+        const kept = decoder.workspace.mark();
+        defer decoder.workspace.rewind(kept);
+        const memory = decoder.workspace.allocator();
+        decode_tile(decoder, memory, index, &out) catch |err| switch (err) {
             error.OutOfMemory, error.WorkSpent => |given_up| return given_up,
             error.BadJpx => decoder.fill(&out, decoded.placeholder_gray),
         };
@@ -330,10 +334,11 @@ const Decoder = struct {
         assert(tiles > 0);
         var total: u64 = 0;
         for (0..tiles) |index| {
-            var memory = Workspace.init(decoder.work, workspace_bytes_max);
-            defer memory.reset();
+            const kept = decoder.workspace.mark();
+            defer decoder.workspace.rewind(kept);
+            const memory = decoder.workspace.allocator();
             var prepared: Prepared = undefined;
-            prepared.read_packets(decoder, memory.allocator(), @intCast(index)) catch |err| {
+            prepared.read_packets(decoder, memory, @intCast(index)) catch |err| {
                 switch (err) {
                     error.OutOfMemory, error.WorkSpent => |given_up| return given_up,
                     error.BadJpx => continue,
@@ -1152,7 +1157,7 @@ fn test_decode_as(
     };
     assert(size.width > 0);
     var sink: scaler.Sink = .{ .size = size, .out = std.testing.allocator };
-    try decode_rows(work.allocator(), picture, &sink, scale, reading);
+    try decode_rows(&work, picture, &sink, scale, reading);
     return .{ sink.finish(), size };
 }
 

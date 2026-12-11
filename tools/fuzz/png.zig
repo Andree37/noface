@@ -13,6 +13,7 @@ const deflate = @import("deflate.zig");
 const mutate = @import("mutate.zig");
 const pictures = @import("pictures.zig");
 const Allocator = std.mem.Allocator;
+const Workspace = core.workspace.Workspace;
 const Reading = pictures.Reading;
 
 /// IHDR and PLTE come first: half the damage goes there.
@@ -65,9 +66,9 @@ pub fn replay(input: []const u8) common.Error!void {
     return common.replay_format(Format, input);
 }
 
-fn decode(work: Allocator, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
+fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
     assert(reading.scale == .whole); // A PNG is decoded whole, made smaller by the sink
-    core.png.decode_rows(work, data, sink) catch return false;
+    core.png.decode_rows(work.allocator(), data, sink) catch return false;
     return true;
 }
 

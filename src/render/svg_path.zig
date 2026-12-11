@@ -418,10 +418,15 @@ pub fn ellipse_shape(pen: anytype, centre: [2]f32, radii: [2]f32) void {
     assert(pen.at[0] == pen.start[0]);
 }
 
-/// A polyline's or polygon's points (9.6, 9.7): pairs of numbers, a last odd one
-/// passed over (F.2's error drawn up to); closed for a polygon.
+/// A polygon (9.7): its points joined by lines, as a polyline's, and closed.
+pub fn polygon(pen: anytype, points: []const u8) void {
+    if (polyline(pen, points) > 0) pen.close();
+}
+
+/// A polyline (9.6): its points joined by lines, pairs of numbers, a last odd one
+/// passed over (F.2's error drawn up to). How many points there were.
 // Assertions: it reads the file's own points, which may hold anything.
-pub fn polyline(pen: anytype, points: []const u8, closed: bool) void {
+pub fn polyline(pen: anytype, points: []const u8) u32 {
     var s: numbers.Scanner = .{ .text = points };
     var count: u32 = 0;
     for (0..commands_max) |_| {
@@ -430,8 +435,8 @@ pub fn polyline(pen: anytype, points: []const u8, closed: bool) void {
         count += 1;
         s.skip_separator();
     }
-    if (closed and count > 0) pen.close();
     assert(count <= commands_max);
+    return count;
 }
 
 /// A transform list (7.6): each function, the first outermost, made one matrix that
@@ -585,6 +590,6 @@ test "shapes and transforms are drawn where SVG puts them" {
     ellipse_shape(&circle, .{ 0, 0 }, .{ 5, 5 });
     try std.testing.expectApproxEqAbs(@as(f32, -5), circle.box().?.x0, 1e-4);
     var points: Bounds = .{};
-    polyline(&points, "0,0 10,0 10,10 5", true);
+    polygon(&points, "0,0 10,0 10,10 5");
     try std.testing.expectEqual(@as(f32, 10), points.box().?.y1);
 }

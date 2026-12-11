@@ -758,8 +758,8 @@ fn geometry(node: *const Node, style: *const Style, viewport: Viewport, pen: any
             pen.move_to(length_of(node, "x1", style, w, 0), length_of(node, "y1", style, h, 0));
             pen.line_to(length_of(node, "x2", style, w, 0), length_of(node, "y2", style, h, 0));
         },
-        .polyline => svg_path.polyline(pen, node.attribute("points") orelse "", false),
-        .polygon => svg_path.polyline(pen, node.attribute("points") orelse "", true),
+        .polyline => _ = svg_path.polyline(pen, node.attribute("points") orelse ""),
+        .polygon => svg_path.polygon(pen, node.attribute("points") orelse ""),
         // Only shapes have geometry, as asserted above
         .svg, .g, .a, .@"switch", .symbol, .defs, .use, .text, .tspan, .image => unreachable,
         .clip_path, .linear_gradient, .radial_gradient, .stop, .chars => unreachable,

@@ -927,7 +927,7 @@ pub const Painter = struct {
         assert(!(paint.fill_alpha < 0));
         var sink: Sink = .of(painter.surface, paint.fill, paint.fill_alpha, paint);
         const area = sink.area_work();
-        _ = painter.draw_path(painter.path, .fill, rule, area, &sink);
+        painter.draw_path(painter.path, .fill, rule, area, &sink);
         assert(painter.raster.between_shapes());
     }
 
@@ -937,7 +937,7 @@ pub const Painter = struct {
         var sink: Sink = .of(painter.surface, paint.stroke, paint.stroke_alpha, paint);
         const outline: Outline = .{ .stroke = style };
         const area = sink.area_work();
-        _ = painter.draw_path(painter.path, outline, .nonzero, area, &sink);
+        painter.draw_path(painter.path, outline, .nonzero, area, &sink);
         assert(painter.raster.between_shapes());
     }
 
@@ -960,8 +960,7 @@ pub const Painter = struct {
     /// `path` made a shape as `outline` and drawn by `rule` into `sink`: at once, as
     /// nearly every shape is, or, its edges more than a shape holds, counted row by row
     /// and drawn in the windows of rows the counts choose (`draw_windows`). A path over
-    /// its room is drawn as nothing. False when the page's budget ran out, nothing more
-    /// drawn.
+    /// its room is drawn as nothing, and nothing once the page's budget runs out.
     fn draw_path(
         painter: *Painter,
         path: *const path_mod.Path,
@@ -969,20 +968,18 @@ pub const Painter = struct {
         rule: raster.Rule,
         area: raster.AreaWork,
         sink: anytype,
-    ) bool {
+    ) void {
         assert(painter.raster.between_shapes());
-        if (path.over) return true; // Another shape than it gave: drawn as nothing
+        if (path.over) return; // Another shape than it gave: drawn as nothing
         const shape = &painter.shape;
         shape.begin(shape.whole(), .each_edge);
         shaped(path, outline, shape);
-        const over = shape.over orelse {
-            painter.raster.draw(shape, rule, area, sink);
-            return shape.over == null;
-        };
-        return switch (over) {
-            .work_spent => false,
-            .edges_full => painter.draw_windows(path, outline, rule, area, sink),
-        };
+        const over = shape.over orelse return painter.raster.draw(shape, rule, area, sink);
+        switch (over) {
+            .work_spent => {}, // The page's time spent: nothing more drawn
+            // Whether drawn whole or the page's time ran out, it's drawn as far as it went
+            .edges_full => _ = painter.draw_windows(path, outline, rule, area, sink),
+        }
     }
 
     /// `path`, more edges than a shape holds, drawn as `draw_path` draws it: its edges'
@@ -1091,7 +1088,7 @@ pub const Painter = struct {
         assert(painter.raster.between_shapes());
         var sink: TextSink = .of(painter.surface, paint);
         const area = sink.sink.area_work();
-        _ = painter.draw_path(painter.glyph_path, .fill, .nonzero, area, &sink);
+        painter.draw_path(painter.glyph_path, .fill, .nonzero, area, &sink);
         assert(painter.raster.between_shapes());
     }
 
@@ -1129,7 +1126,7 @@ pub const Painter = struct {
     pub fn clip_glyph(painter: *Painter) void {
         assert(painter.text_clip != null);
         var sink: TextClipSink = .{ .painter = painter };
-        _ = painter.draw_path(painter.glyph_path, .fill, .nonzero, .blended, &sink);
+        painter.draw_path(painter.glyph_path, .fill, .nonzero, .blended, &sink);
         assert(painter.raster.between_shapes());
     }
 

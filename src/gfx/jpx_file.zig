@@ -133,7 +133,7 @@ fn read_colour(content: []const u8) Error!Colour {
             colour.opacity = opacity_of(box.content);
         }
     }
-    if (palette) |entries| colour.palette = try read_palette(entries, indexing);
+    if (palette) |entries| colour.palette = try read_palette(entries, indexing, colour.space);
     return colour;
 }
 
@@ -178,9 +178,9 @@ fn opacity_of(content: []const u8) ?u16 {
     return null;
 }
 
-/// A palette box (I.5.3.4): each entry made a gray of its columns, one alone, three as
-/// RGB, four as CMYK, the rest left out.
-fn read_palette(content: []const u8, component: u16) Error!Palette {
+/// A palette box (I.5.3.4): each entry made a gray of its columns as the colour
+/// specification's `space` says (`gray_of_channels`).
+fn read_palette(content: []const u8, component: u16, space: Space) Error!Palette {
     var reader: codestream.Reader = .{ .bytes = content };
     const entries = try reader.int(u16);
     const columns = try reader.byte();
@@ -202,7 +202,7 @@ fn read_palette(content: []const u8, component: u16) Error!Palette {
             for (0..(depth + 7) / 8) |_| value = value << 8 | try reader.byte();
             if (index < depths.len) channels[index] = Levels.of(depth).level(value);
         }
-        gray.* = gray_of_channels(channels[0..read_columns]);
+        gray.* = gray_of_channels(space, channels[0..read_columns]);
     }
     assert(read_columns >= 1);
     assert(read_columns <= palette_columns_max);
@@ -244,14 +244,28 @@ pub const Levels = struct {
     }
 };
 
-/// The gray of a palette entry's channels: a gray, RGB, or CMYK inks.
-fn gray_of_channels(channels: []const u8) u8 {
+/// The gray of a palette entry's channels in `space` (I.5.3.3): a gray, or YCC's luma,
+/// its first; RGB's luma; CMYK's inks. A space the file names none of, or one of more
+/// channels than the entry has, is taken by the channels' count: one alone (and an
+/// opacity), three RGB, four CMYK.
+fn gray_of_channels(space: Space, channels: []const u8) u8 {
     assert(channels.len >= 1);
     assert(channels.len <= palette_columns_max);
-    return switch (channels.len) {
-        1, 2 => channels[0],
-        3 => decoded.luma(channels[0], channels[1], channels[2]),
-        else => decoded.cmyk_gray(.{ ~channels[0], ~channels[1], ~channels[2], ~channels[3] }),
+    const named: Space = switch (space) {
+        .gray, .ycc => .gray,
+        .rgb => if (channels.len >= 3) .rgb else .unknown,
+        .cmyk => if (channels.len >= 4) .cmyk else .unknown,
+        .unknown => .unknown,
+    };
+    const taken: Space = if (named != .unknown) named else switch (channels.len) {
+        1, 2 => .gray,
+        3 => .rgb,
+        else => .cmyk,
+    };
+    return switch (taken) {
+        .gray, .ycc, .unknown => channels[0],
+        .rgb => decoded.luma(channels[0], channels[1], channels[2]),
+        .cmyk => decoded.cmyk_gray(.{ ~channels[0], ~channels[1], ~channels[2], ~channels[3] }),
     };
 }
 

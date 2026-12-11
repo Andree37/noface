@@ -114,7 +114,7 @@ pub const Program = struct {
             .procs, .none => 1000,
         };
         const symbolic = if (descriptor) |font_descriptor|
-            flags(doc, font_descriptor) & flag_symbolic != 0
+            try flags(doc, font_descriptor) & flag_symbolic != 0
         else
             false;
         switch (read_font.kind) {
@@ -723,7 +723,7 @@ fn described_by(
         },
     };
     const given = descriptor orelse return described;
-    described.flags = flags(doc, given);
+    described.flags = try flags(doc, given);
     described.weight = try number_in(doc, given, "FontWeight");
     described.italic_angle = try number_in(doc, given, "ItalicAngle");
     assert(described.name.len <= doc.data.len);
@@ -741,9 +741,9 @@ fn number_in(doc: *Document, dict: Dict, key: []const u8) pdf_document.Error!f32
 /// Past any weight (1000 at most) or slant (90 degrees) a font may give.
 const number_size_max = 1000;
 
-fn flags(doc: *Document, descriptor: Dict) u32 {
+fn flags(doc: *Document, descriptor: Dict) pdf_document.Error!u32 {
     const flags_object = descriptor.get("Flags") orelse return 0;
-    const value = (doc.deref(flags_object) catch return 0).number() orelse return 0;
+    const value = (try doc.deref(flags_object)).number() orelse return 0;
     if (!(value >= 0 and value <= std.math.maxInt(u32))) return 0;
     return @intFromFloat(value);
 }

@@ -102,6 +102,10 @@ comptime {
 pub const Budget = struct {
     left: u64,
 
+    /// Work done on no page's time (a book's picture, a cover, a font's glyph, a test's
+    /// shape): all the work there is.
+    pub const unlimited: Budget = .{ .left = std.math.maxInt(u64) };
+
     /// Whether `cost` more pieces fit, taken when they do; when they don't, none are
     /// left for anything after.
     pub fn spend(budget: *Budget, cost: u64) bool {
@@ -193,8 +197,8 @@ pub const Making = union(enum) {
 
 /// A shape as its edges, added once (`line`) and drawn band by band (`Raster.draw`), in
 /// room made once by whoever draws (render/painter.zig's for a page), emptied for each
-/// shape (`begin`). The work it takes is charged to the page's budget edge by edge, but
-/// a PDF letter's, charged as a whole, and a font's glyph's, to none.
+/// shape (`begin`). The work it takes is charged to its budget edge by edge, but a PDF
+/// letter's, charged as a whole by whoever made it.
 pub const Shape = struct {
     /// Its edges, in room made once (a page's, render/page_work.zig `shape_edges_max`): full,
     /// the shape is over.
@@ -211,8 +215,9 @@ pub const Shape = struct {
     /// The least and most across any edge reaches, on the page.
     left: f32,
     right: f32,
-    /// The page's budget, lent by whoever draws the page; null for a test's.
-    budget: ?*Budget,
+    /// The page's budget, lent by whoever draws the page, or one of all the work there is
+    /// (`Budget.unlimited`) for a shape drawn on no page's time.
+    budget: *Budget,
     charge: Charge,
     making: Making,
     /// The edges in the window it has looked at, those a batch passes over too.
@@ -221,8 +226,8 @@ pub const Shape = struct {
     over: ?Over,
 
     /// A page's shapes, `width` by `height` pixels, their edges in `room`, their work
-    /// charged to `budget` when given.
-    pub fn init(room: []Edge, width: u32, height: u32, budget: ?*Budget) Shape {
+    /// charged to `budget`.
+    pub fn init(room: []Edge, width: u32, height: u32, budget: *Budget) Shape {
         assert(width > 0);
         assert(height > 0);
         assert(room.len > 0);
@@ -298,7 +303,7 @@ pub const Shape = struct {
     /// stepping edges already made. When it can't, the shape is over, its time spent.
     fn paid(shape: *Shape, cost: u64) bool {
         if (shape.charge == .as_whole) return true;
-        const budget = shape.budget orelse return true;
+        const budget = shape.budget;
         if (budget.spend(cost)) return true;
         shape.over = .work_spent;
         assert(budget.left == 0);
@@ -309,8 +314,7 @@ pub const Shape = struct {
     /// charged edge by edge.
     fn work_left(shape: *const Shape) u64 {
         if (shape.charge == .as_whole) return std.math.maxInt(u64);
-        const budget = shape.budget orelse return std.math.maxInt(u64);
-        return budget.left;
+        return shape.budget.left;
     }
 
     /// Work done drawing it charged to the page's budget: all that's left when it's
@@ -318,7 +322,7 @@ pub const Shape = struct {
     pub fn charge_drawn(shape: *Shape, cost: u64) void {
         assert(shape.over == null);
         if (shape.charge == .as_whole) return;
-        const budget = shape.budget orelse return;
+        const budget = shape.budget;
         if (!budget.spend(cost)) assert(budget.left == 0);
     }
 
@@ -1118,7 +1122,7 @@ const test_work_max = 1 << 30;
 
 /// A test's shape, `width` by `height`, room for `test_edges_max` edges made in `alloc`:
 /// let go of with `shape.edges.deinit(alloc)`.
-fn test_shape(alloc: std.mem.Allocator, width: u32, height: u32, budget: ?*Budget) !Shape {
+fn test_shape(alloc: std.mem.Allocator, width: u32, height: u32, budget: *Budget) !Shape {
     const room = try alloc.alloc(Edge, test_edges_max);
     return .init(room, width, height, budget);
 }
@@ -1131,15 +1135,17 @@ fn add_polygons(shape: *Shape, polygons: []const []const Point) void {
     }
 }
 
-/// Polygons, each closed, as a test's shape for `raster`, in `alloc`.
+/// Polygons, each closed, as a test's shape for `raster`, in `alloc`, its work charged to
+/// `budget`.
 fn shape_of(
     alloc: std.mem.Allocator,
     raster: *const Raster,
     polygons: []const []const Point,
+    budget: *Budget,
 ) !Shape {
     assert(polygons.len > 0);
-    var shape = try test_shape(alloc, raster.width, raster.height, null);
-    assert(shape.budget == null); // A test's: no page pays for it
+    var shape = try test_shape(alloc, raster.width, raster.height, budget);
+    assert(shape.budget == budget);
     add_polygons(&shape, polygons);
     return shape;
 }
@@ -1151,7 +1157,8 @@ fn draw_polygons(
     sink: anytype,
 ) !void {
     assert(raster.between_shapes());
-    var shape = try shape_of(std.testing.allocator, raster, polygons);
+    var budget: Budget = .unlimited; // A test's: no page pays for it
+    var shape = try shape_of(std.testing.allocator, raster, polygons, &budget);
     defer shape.edges.deinit(std.testing.allocator);
     raster.draw(&shape, rule, .blended, sink);
     assert(raster.between_shapes());
@@ -1322,7 +1329,8 @@ test "only the chunks edges added to are read, the runs those of every cell" {
         raster.resize(width, @intCast(raster.cells.len / (width + row_past)));
         var points: [11]Point = undefined;
         const polygons = random_shape(rand, width, raster.height, &points);
-        var shape = try shape_of(std.testing.allocator, &raster, &polygons);
+        var budget: Budget = .unlimited;
+        var shape = try shape_of(std.testing.allocator, &raster, &polygons, &budget);
         defer shape.edges.deinit(std.testing.allocator);
         const rule: Rule = if (rand.boolean()) .nonzero else .even_odd;
         if (shape.top >= shape.bottom) continue;
@@ -1381,7 +1389,8 @@ test "a shape's reach holds every pixel it covers" {
     for (0..500) |_| {
         var points: [11]Point = undefined;
         const polygons = random_shape(rand, raster.width, raster.height, &points);
-        var shape = try shape_of(alloc, &raster, &polygons);
+        var budget: Budget = .unlimited;
+        var shape = try shape_of(alloc, &raster, &polygons, &budget);
         defer shape.edges.deinit(alloc);
         const reach = shape.reach();
         var got: RunList = .{};
@@ -1478,9 +1487,10 @@ test "a row of more edges than a shape holds, drawn in batches, is drawn as in o
     const rand = prng.random();
     // A room of a few edges, so each row's edges take several batches
     const small = try alloc.alloc(Edge, 3);
-    var batched: Shape = .init(small, width, height, null);
+    var unlimited: Budget = .unlimited;
+    var batched: Shape = .init(small, width, height, &unlimited);
     defer batched.edges.deinit(alloc);
-    var whole = try test_shape(alloc, width, height, null);
+    var whole = try test_shape(alloc, width, height, &unlimited);
     defer whole.edges.deinit(alloc);
     for (0..100) |_| {
         var points: [11]Point = undefined;

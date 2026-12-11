@@ -1458,7 +1458,9 @@ fn draw_outline(
     // A line each point at most: each contour's points, its last back to its first
     const room = try alloc.alloc(raster.Edge, flat.points.len);
     defer alloc.free(room);
-    var shape: raster.Shape = .init(room, width, height, null);
+    // A font's glyph is drawn on no page's time
+    var budget: raster.Budget = .unlimited;
+    var shape: raster.Shape = .init(room, width, height, &budget);
     var start: u32 = 0;
     for (flat.contour_lengths) |length| {
         const contour = flat.points[start..][0..length];

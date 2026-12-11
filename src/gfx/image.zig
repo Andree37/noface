@@ -376,7 +376,7 @@ fn decoded_into(
     var encoded = source.bytes;
     if (source.inflate_to) |size| encoded = try inflated(&work, source.bytes, size);
     // A book's picture or a cover isn't drawn on a page's time: all the work there is
-    var budget: Budget = .{ .left = std.math.maxInt(u64) };
+    var budget: Budget = .unlimited;
     inline for (formats) |Format| {
         if (Format.sniff(encoded)) {
             const reading = Format.reading_of(source.colour, &budget);
@@ -1266,7 +1266,7 @@ fn test_decode_at(
     var work = workspace.Workspace.init(alloc, bytes_max);
     defer work.reset();
     const target = Target{ .own = decoded.pixels_max };
-    var budget: Budget = .{ .left = std.math.maxInt(u64) };
+    var budget: Budget = .unlimited;
     inline for (formats) |Format| {
         if (Format.sniff(encoded)) {
             const whole = Format.header_size(encoded) orelse return error.Undecodable;

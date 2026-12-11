@@ -1129,7 +1129,7 @@ test "a region of interest's coefficients are scaled back down, the background's
 /// `picture` decoded at `scale` to its size there, as the sink's source: the caller owns
 /// the pixels.
 fn test_decode(picture: []const u8, scale: Scale) !struct { []u8, scaler.Size } {
-    var budget: Budget = .{ .left = std.math.maxInt(u64) };
+    var budget: Budget = .unlimited;
     const reading: Reading = .{ .colour = .raw, .components = .own, .budget = &budget };
     const decoded_test = try test_decode_as(picture, scale, reading);
     assert(budget.left < std.math.maxInt(u64)); // Its work taken
@@ -1203,7 +1203,7 @@ test "a reversible RGB picture's gray is each pixel's luma, exactly" {
 
 test "a picture's decoding past its budget is given up, and fits it at a smaller scale" {
     const picture = @embedFile("../testdata/pictures/fuzz/s33x65_rgb.j2k");
-    var whole: Budget = .{ .left = std.math.maxInt(u64) };
+    var whole: Budget = .unlimited;
     const all = try test_decode_as(picture, .whole, .{
         .colour = .raw,
         .components = .own,
@@ -1221,7 +1221,7 @@ test "a picture's decoding past its budget is given up, and fits it at a smaller
 }
 
 test "a picture's opacity is decoded alone, as a PDF's colour space says otherwise" {
-    var budget: Budget = .{ .left = std.math.maxInt(u64) };
+    var budget: Budget = .unlimited;
     const alpha = @embedFile("../testdata/pictures/fuzz/s41x23_alpha.jp2");
     const opacity = try test_decode_as(alpha, .whole, .{
         .colour = .raw,

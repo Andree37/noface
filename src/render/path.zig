@@ -778,7 +778,8 @@ fn test_stroke(shape_raster: *raster.Raster, path: *const Path, style: Stroke, p
     assert(path.points.items.len > 0);
     const room = try std.testing.allocator.alloc(raster.Edge, test_edges_max);
     defer std.testing.allocator.free(room);
-    var shape: Shape = .init(room, shape_raster.width, shape_raster.height, null);
+    var budget: raster.Budget = .unlimited;
+    var shape: Shape = .init(room, shape_raster.width, shape_raster.height, &budget);
     stroke(path, style, &shape);
     @memset(pixels, 0);
     var sink: TestSink = .{ .pixels = pixels, .width = shape_raster.width };
@@ -868,7 +869,8 @@ test "a filled curve and rectangle, and a path with no start, draw safely" {
     path.close();
     const room = try alloc.alloc(raster.Edge, test_edges_max);
     defer alloc.free(room);
-    var shape: Shape = .init(room, 20, 20, null);
+    var budget: raster.Budget = .unlimited;
+    var shape: Shape = .init(room, 20, 20, &budget);
     fill(&path, &shape);
     var pixels: [400]u8 = @splat(0);
     var sink: TestSink = .{ .pixels = &pixels, .width = 20 };

@@ -15,7 +15,7 @@
 //! License 1.1, stand_in/cjk/LICENSE.txt), whose 65535 glyphs draw every collection's
 //! characters in one sans face. At 16 MB it isn't carried in the program but beside it,
 //! read in place as its glyphs are drawn (`Faces`); without its file those characters
-//! are left out, as before it.
+//! are left out.
 const std = @import("std");
 const assert = std.debug.assert;
 const truetype = @import("../gfx/truetype.zig");

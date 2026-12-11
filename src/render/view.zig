@@ -248,7 +248,7 @@ fn clip(device: Matrix, p: pdf_document.Page, shown: pdf_document.Page, area: Ar
 }
 
 /// Paper on `page` outside `held`, all of it when nothing is held: inside it, the
-/// page renderer draws on white of its own (render.draw).
+/// page renderer draws on white of its own (page.zig `draw_shown`).
 fn fill_around(page: Page, held: ?Held) void {
     const h = held orelse return page.fill_rect(0, 0, page.width, page.height, paper);
     assert(h.x1 <= page.width);

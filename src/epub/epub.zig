@@ -1363,8 +1363,8 @@ fn drawable(
 ) !?book.Image {
     assert(files.len <= std.math.maxInt(u16)); // An archive's count of files is 16 bits
     const entry = zip.find(files, path) orelse return null;
-    // The book's own bytes, read only as far as their size: only JPEG and PNG can be
-    // drawn
+    // The book's own bytes, read only as far as their size: only a picture whose size
+    // gfx/picture_header.zig reads can be drawn
     const image = try picture.image(scratch, &entry) orelse return null;
     assert(image.data.ptr == entry.data.ptr); // Never a copy
     return image;

@@ -3,7 +3,8 @@
 //! through the painter (painter.zig): paths filled and stroked through the raster,
 //! clipped by rectangles or masks, colours of any space taken as the gray an e-ink
 //! panel shows, and pictures sampled through their transform (picture.zig). Text is
-//! drawn by text_draw.zig; what this can't draw yet is passed over, never a crash.
+//! drawn by text_draw.zig. What can't be read, or is past what a page may take, is
+//! passed over, never a crash.
 const std = @import("std");
 const assert = std.debug.assert;
 const Budget = @import("../gfx/work_budget.zig").Budget;

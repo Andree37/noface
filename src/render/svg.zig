@@ -111,7 +111,8 @@ pub fn draw(out: std.mem.Allocator, source: *const Source, size: image.Size) Err
     defer lent.deinit(parent);
     lent.raster.resize(size.width, size.height); // Its band moves down the picture
     var budget: raster.Budget = .{ .left = page_work.page_work_max };
-    var painter = Painter.init(page, &lent.raster, &lent.rooms, work, &budget) catch
+    var masks: painter_mod.Masks = .{};
+    var painter = Painter.init(page, &lent.raster, &lent.rooms, &masks, work, &budget) catch
         return pixels; // No room for its rows' counts: blank, as drawn so far
     // Its frames, a few hundred kilobytes, in its own memory rather than on the stack
     const walk = work.create(Walk) catch return pixels;

@@ -158,9 +158,11 @@ fn draw_lent(
     // Every shape drawn whole, as `Raster.draw` draws them: empty for the next draw
     defer assert(shape_raster.raster.between_shapes());
     const rooms = &shape_raster.rooms;
+    // The page's clips' masks, its cells' too, as long as the page is drawn
+    var masks: painter_mod.Masks = .{};
     var sink: PageSink = .{ .drawing = .{
         .doc = doc,
-        .painter = try .init(target, &shape_raster.raster, rooms, work, lent.budget),
+        .painter = try .init(target, &shape_raster.raster, rooms, &masks, work, lent.budget),
         .fonts = fonts,
         .device = device,
     } };
@@ -285,8 +287,15 @@ const Drawing = struct {
     /// Its content lies in the cells' room from `mark` on.
     const CellRun = struct { tile: *tile.Tile, cell: walk.Cell, run: u32, mark: u32 };
     /// A cell's run being drawn, the painter and device it was begun from, put back as
-    /// it ends, and the path its painter builds, in the room that painter's leaves.
-    const CellDrawn = struct { run: CellRun, under: Painter, device: Matrix, path: path_mod.Path };
+    /// it ends, how deeply the states were saved as it began, and the path its painter
+    /// builds, in the room that painter's leaves.
+    const CellDrawn = struct {
+        run: CellRun,
+        under: Painter,
+        device: Matrix,
+        saved_depth: u32,
+        path: path_mod.Path,
+    };
 
     /// Picture `source` the content asks drawn in `graphics`, by `draw_picture`, its
     /// grays made once a page.
@@ -553,6 +562,7 @@ const Drawing = struct {
             .run = run,
             .under = drawing.painter,
             .device = drawing.device,
+            .saved_depth = drawing.painter.masks.depth,
             .path = drawing.painter.path.rest(),
         };
         drawing.cells_drawn += 1;
@@ -570,11 +580,9 @@ const Drawing = struct {
         assert(drawing.painter.raster.between_shapes());
         drawing.cells_drawn -= 1;
         const ended = drawing.cells[drawing.cells_drawn];
-        // The masks' pieces handed back, those the cell made too, its own let go of
-        const masks = drawing.painter.masks;
-        assert(masks.depth == ended.under.masks.depth); // Each save of the cell's put back
+        assert(drawing.painter.masks == ended.under.masks); // One page's masks
+        assert(drawing.painter.masks.depth == ended.saved_depth); // The cell's saves put back
         drawing.painter = ended.under;
-        drawing.painter.masks = masks;
         drawing.device = ended.device;
         const page = drawing.painter.page;
         drawing.painter.raster.resize(page.width, page.height);

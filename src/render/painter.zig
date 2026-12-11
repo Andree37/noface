@@ -816,7 +816,9 @@ pub const Painter = struct {
     pending_clip: ?raster.Rule = null,
     /// The path a glyph is traced into, in the rooms lent.
     glyph_path: *path_mod.Path,
-    masks: Masks = .{},
+    /// The clips' masks, lent by whoever draws the page: one for the page and every
+    /// pattern cell drawn in it, so every cell clips in the memory of the deepest.
+    masks: *Masks,
     /// Text set in a clipping mode (`Tr` 4 to 7) since `BT`: the pixels its glyphs
     /// cover, applied to the clip at `ET` (`text_clip_end`). Null while none is set.
     text_clip: ?raster.Box = null,
@@ -826,18 +828,20 @@ pub const Painter = struct {
     text_clip_bytes: []u8 = &.{},
 
     /// Painting onto `page`, its shapes filled in `raster_lent`, set to the page's size,
-    /// and made in `rooms`, both lent by whoever draws the page, what the page makes kept
-    /// in `work`, its work charged to `budget`. The rooms' paths are emptied, as a page
-    /// before may have left one built.
+    /// and made in `rooms`, its clips' masks kept in `masks`, all lent by whoever draws
+    /// the page, what the page makes kept in `work`, its work charged to `budget`. The
+    /// rooms' paths are emptied, as a page before may have left one built.
     pub fn init(
         page: Page,
         raster_lent: *raster.Raster,
         rooms: *Rooms,
+        masks: *Masks,
         work: std.mem.Allocator,
         budget: *raster.Budget,
     ) error{OutOfMemory}!Painter {
         assert(page.width > 0);
         assert(page.height > 0);
+        assert(masks.depth == 0); // A page begins with no state saved
         rooms.path.clear();
         rooms.glyph_path.clear();
         return .{
@@ -850,6 +854,7 @@ pub const Painter = struct {
             .counts = try .init(work, page.height),
             .path = &rooms.path,
             .glyph_path = &rooms.glyph_path,
+            .masks = masks,
         };
     }
 
@@ -857,10 +862,9 @@ pub const Painter = struct {
     /// paints: through the same raster, set to the cell's size, edges' room, glyph
     /// path, memory and budget, building its paths in `path`, the room the painter's
     /// own leaves (`Path.rest`), so a path being built as its pattern is set is kept;
-    /// its clips' masks taken from the painter's pieces, so every cell of a page clips
-    /// in the memory of its deepest. Whoever made it hands the masks back as it's done
-    /// (`masks`, every piece the cell's state held let go of by its `Q`s), and sets the
-    /// raster back.
+    /// its clips' masks in the painter's, saved deeper than the painter's own, every
+    /// piece the cell's state held let go of by its `Q`s. Whoever made it sets the
+    /// raster back as it's done.
     pub fn for_cell(
         painter: *const Painter,
         page: Page,
@@ -880,7 +884,6 @@ pub const Painter = struct {
             .counts = try .init(painter.work, page.height),
             .path = path,
             .glyph_path = painter.glyph_path,
-            // Its clips' masks in the same pieces, saved deeper than the painter's
             .masks = painter.masks,
         };
     }
@@ -1391,7 +1394,8 @@ test "a clip's mask holds what its rectangle holds, however far a damaged path r
     for (damaged_clips) |points| {
         @memset(pixels, byte_full);
         var budget: raster.Budget = .{ .left = page_work.page_work_max };
-        var painter: Painter = try .init(page, &shape_raster, rooms, work, &budget);
+        var masks: Masks = .{};
+        var painter: Painter = try .init(page, &shape_raster, rooms, &masks, work, &budget);
         painter.path.move_to(points[0]);
         for (points[1..]) |point| painter.path.line_to(point);
         painter.path.close();

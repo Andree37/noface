@@ -1744,7 +1744,9 @@ fn test_painter(page: Page, work: std.mem.Allocator, budget: *raster.Budget) !Pa
     assert(page.width > 0);
     const rooms = try work.create(painter_mod.Rooms);
     rooms.* = try .init(work);
-    return .init(page, undefined, rooms, work, budget);
+    const masks = try work.create(painter_mod.Masks);
+    masks.* = .{};
+    return .init(page, undefined, rooms, masks, work, budget);
 }
 
 test "an upright picture's samples land as the general path puts them, flipped or not" {

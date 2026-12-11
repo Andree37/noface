@@ -265,7 +265,7 @@ fn time_saved(
     // No stand-in face is loaded, so none is drawn: its print is never read
     const no_face = 0;
     const k = pdf.store.key(core.formats.print(data, .pdf), on);
-    var store: pdf.store.Store = .{ .path = saved_path, .key = k, .face = no_face };
+    var store: pdf.store.Store = .{ .path = saved_path, .key = k, .faces_print = no_face };
     defer _ = core.calls.unlink(saved_path); // Ignored: only the bench's folder is left fuller
     const none = try alloc.alloc(?pdf.crop.Measured, measured.len);
     @memset(none, null);
@@ -274,7 +274,7 @@ fn time_saved(
     const t1 = core.os.now_us();
     pdf.store.save(&store, alloc, book.paragraphs, book.page_ink, measured, false);
     const t2 = core.os.now_us();
-    var again: pdf.store.Store = .{ .path = saved_path, .key = k, .face = no_face };
+    var again: pdf.store.Store = .{ .path = saved_path, .key = k, .faces_print = no_face };
     const pages: u32 = @intCast(book.paragraphs.len);
     const back = pdf.store.load(&again, alloc, pages) orelse return error.NotSaved;
     const t3 = core.os.now_us();

@@ -140,7 +140,7 @@ const made_by_print: u64 = 0xf73477393c8bed27;
 pub const Store = struct {
     path: [:0]const u8,
     key: u64,
-    face: u64,
+    faces_print: u64,
     measured: ?u32 = null,
     stand_in: bool = false,
 };
@@ -174,7 +174,7 @@ pub fn store_at(
     return .{
         .path = try alloc.dupeSentinel(u8, path, 0),
         .key = key(print, screen),
-        .face = stand_in_print(faces),
+        .faces_print = stand_in_print(faces),
     };
 }
 
@@ -182,7 +182,7 @@ pub fn store_at(
 /// each face's print (`face_print`) in turn, the CJK face's last, or none without its
 /// file, so a face changed in a later noface, or its file found or lost, changes it,
 /// and pages measured in the old ones are measured again.
-pub fn stand_in_print(faces: *const stand_in_faces.Faces) u64 {
+fn stand_in_print(faces: *const stand_in_faces.Faces) u64 {
     var print: u64 = 0;
     for (stand_in_faces.faces) |family| {
         for (family) |face| print = digest.of_numbers(print, &.{face_print(face)});
@@ -198,7 +198,7 @@ pub fn stand_in_print(faces: *const stand_in_faces.Faces) u64 {
 /// directory, each table's checksum in it, so another face, or the same one changed,
 /// almost always reads another there, without reading all of it (a face for every
 /// script runs to megabytes) at every open.
-pub fn face_print(face: truetype.Info) u64 {
+fn face_print(face: truetype.Info) u64 {
     assert(face.data.len > 0);
     assert(face.start < face.data.len);
     return digest.of_numbers(0, &.{ face.data.len, face.start, formats.ends_print(face.data) });
@@ -223,7 +223,7 @@ pub fn load(store: *Store, alloc: std.mem.Allocator, pages: u32) ?Saved {
     assert(store.measured == null); // Read once, as the book opens
     assert(pages > 0);
     const data = file.read_whole(alloc, store.path) catch return null;
-    const want: Want = .{ .key = store.key, .face = store.face, .pages = pages };
+    const want: Want = .{ .key = store.key, .faces_print = store.faces_print, .pages = pages };
     const saved = decode(alloc, data, want) orelse {
         alloc.free(data);
         return null;
@@ -252,7 +252,7 @@ pub fn save(
     const count = measured_count(measured);
     if (store.measured) |held| if (count <= held) return;
     // Pages read as saved in it keep depending on it, whatever this opening drew
-    const face: Face = .{ .used = store.stand_in or stand_in, .print = store.face };
+    const face: Face = .{ .used = store.stand_in or stand_in, .print = store.faces_print };
     const head = encode_head(alloc, store.key, face, paragraphs, ink, measured) catch return;
     defer alloc.free(head);
     const parts = alloc.alloc([]const u8, paragraphs.len + 1) catch return;
@@ -284,7 +284,7 @@ const Header = extern struct {
     head: saved_file.Head,
     page_count: u32,
     text_bytes: u32,
-    face_print: u64,
+    faces_print: u64,
     stand_in: u8, // 1 when used, else 0
     /// Zeros, written so: the header a whole 8 bytes, never bytes left as memory had
     /// them.
@@ -342,7 +342,7 @@ fn encode_head(
         .head = file_format.head(book_key),
         .page_count = @intCast(paragraphs.len),
         .text_bytes = @intCast(text_bytes),
-        .face_print = face.print,
+        .faces_print = face.print,
         .stand_in = @intFromBool(face.used),
     };
     @memcpy(out[0..header_len], std.mem.asBytes(&header));
@@ -388,11 +388,11 @@ fn put_slot(slot: *[slot_len]u8, held: Held, shape: ?page_ink.Shape) void {
 
 /// What a saved file must be to be read: of the file and screen keyed `key`, measured
 /// in the stand-in face printed `face`, and of the file's own count of `pages`.
-pub const Want = struct { key: u64, face: u64, pages: u32 };
+pub const Want = struct { key: u64, faces_print: u64, pages: u32 };
 
 /// Reads a saved file, `data`, kept in `alloc`, which the pages' text points into. It
 /// comes from the drive, so anything off reads as nothing saved: another key, pages
-/// measured in another stand-in face than `want.face` prints, another count of pages
+/// measured in another stand-in face than `want.faces_print` prints, another count of pages
 /// than the file has (its key looks at the file's print, not at how its pages are
 /// found), a length that doesn't add up, a slot holding what no slot holds, or a shape
 /// not as page_ink makes them. Its count is read before anything is made, so a file of
@@ -409,7 +409,7 @@ pub fn decode(alloc: std.mem.Allocator, data: []const u8, want: Want) ?Saved {
     if (header.stand_in > 1) return null; // Used or not, nothing else
     if (!std.mem.allEqual(u8, &header.padding, 0)) return null; // Never written so
     const stand_in = header.stand_in == 1;
-    if (stand_in and header.face_print != want.face) return null;
+    if (stand_in and header.faces_print != want.faces_print) return null;
     if (data.len != header_len + @as(u64, count) * record_len + text_bytes) return null;
     const paragraphs = alloc.alloc(book_model.Paragraph, count) catch return null;
     const ink = alloc.alloc(?page_ink.Shape, count) catch {
@@ -577,7 +577,7 @@ fn test_pages(read: Saved) u32 {
 
 /// What a file saved from `read` under key `book_key`, in face `face`, is read back as.
 fn test_want(book_key: u64, face: u64, read: Saved) Want {
-    return .{ .key = book_key, .face = face, .pages = test_pages(read) };
+    return .{ .key = book_key, .faces_print = face, .pages = test_pages(read) };
 }
 
 test "a saved PDF reads back as a fresh parse; another key, or a damaged file, as none" {
@@ -645,14 +645,14 @@ test "saved and read back through the drive; a store saves only what it lacks" {
     const fresh = try read_as_reader(alloc, data);
     const book = fresh.book;
     const book_key = key(formats.print(data, .pdf), print_measure);
-    var store: Store = .{ .path = path, .key = book_key, .face = test_face };
+    var store: Store = .{ .path = path, .key = book_key, .faces_print = test_face };
     try std.testing.expect(load(&store, alloc, test_pages(fresh)) == null);
     // Its text first, nothing measured
     const none = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     @memset(none, null);
     save(&store, alloc, book.paragraphs, book.page_ink, none, false);
     try std.testing.expectEqual(@as(?u32, 0), store.measured);
-    var again: Store = .{ .path = path, .key = store.key, .face = test_face };
+    var again: Store = .{ .path = path, .key = store.key, .faces_print = test_face };
     const back = load(&again, alloc, test_pages(fresh)).?;
     try std.testing.expectEqual(@as(?u32, 0), again.measured);
     try std.testing.expectEqualStrings(book.paragraphs[0].text, back.book.paragraphs[0].text);
@@ -660,11 +660,11 @@ test "saved and read back through the drive; a store saves only what it lacks" {
     save(&again, alloc, book.paragraphs, book.page_ink, fresh.measured, false);
     const count: u32 = @intCast(book.paragraphs.len);
     try std.testing.expectEqual(@as(?u32, count), again.measured);
-    var third: Store = .{ .path = path, .key = store.key, .face = test_face };
+    var third: Store = .{ .path = path, .key = store.key, .faces_print = test_face };
     const measured = load(&third, alloc, test_pages(fresh)).?.measured;
     try std.testing.expectEqualSlices(?crop.Measured, fresh.measured, measured);
     // Under another key, none
-    var stale: Store = .{ .path = path, .key = store.key +% 1, .face = test_face };
+    var stale: Store = .{ .path = path, .key = store.key +% 1, .faces_print = test_face };
     try std.testing.expect(load(&stale, alloc, test_pages(fresh)) == null);
 }
 
@@ -685,7 +685,12 @@ test "a page whose measure ran out of memory is saved unmeasured, to be measured
     try std.testing.expectEqual(measured_count(fresh.measured) - 1, measured_count(measured));
     // Saved after such a page alone, a store that holds none writes nothing more
     const nowhere = "/nonexistent/noface-fixed";
-    var store: Store = .{ .path = nowhere, .key = book_key, .face = test_face, .measured = 0 };
+    var store: Store = .{
+        .path = nowhere,
+        .key = book_key,
+        .faces_print = test_face,
+        .measured = 0,
+    };
     const none = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     @memset(none, null);
     none[0] = .failed;
@@ -703,7 +708,7 @@ test "a book opened with a password is never saved" {
     const store = (try store_at(alloc, state_path, print, print_measure, "", &.{})).?;
     defer alloc.free(store.path);
     try std.testing.expectEqualStrings("/d/fixed-0bee89b07a248e27", store.path);
-    try std.testing.expectEqual(stand_in_print(&.{}), store.face);
+    try std.testing.expectEqual(stand_in_print(&.{}), store.faces_print);
 }
 
 test "the stand-in faces have a print of their own, the same each time" {
@@ -768,13 +773,13 @@ test "a store saving pages measured in the stand-in says so, and keeps saying so
     const first = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     @memset(first, null);
     first[0] = fresh.measured[0];
-    var store: Store = .{ .path = path, .key = book_key, .face = regular };
+    var store: Store = .{ .path = path, .key = book_key, .faces_print = regular };
     save(&store, alloc, book.paragraphs, book.page_ink, first, true);
     try std.testing.expect(store.stand_in);
-    var again: Store = .{ .path = path, .key = book_key, .face = regular };
+    var again: Store = .{ .path = path, .key = book_key, .faces_print = regular };
     _ = load(&again, alloc, test_pages(fresh)).?;
     try std.testing.expect(again.stand_in);
     save(&again, alloc, book.paragraphs, book.page_ink, fresh.measured, false);
-    var other: Store = .{ .path = path, .key = book_key, .face = bold };
+    var other: Store = .{ .path = path, .key = book_key, .faces_print = bold };
     try std.testing.expect(load(&other, alloc, test_pages(fresh)) == null);
 }

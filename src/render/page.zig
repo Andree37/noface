@@ -477,9 +477,8 @@ const Drawing = struct {
         const clip = graphics.paint.clip;
         // All it paints is inside the clip it's set under, which only narrows after
         const seen: raster.Box = .{ .x0 = clip.x0, .y0 = clip.y0, .x1 = clip.x1, .y1 = clip.y1 };
-        const most = tile.tile_bytes_max;
         const flat: Ink = .{ .gray = color_mod.pattern_gray };
-        const plan = switch (try tile.Plan.of(doc, ref.num, pattern, to_device, seen, most)) {
+        const plan = switch (try tile.Plan.of(doc, ref.num, pattern, to_device, seen)) {
             .planned => |plan| plan,
             .nothing => return .nothing,
             .too_large => return flat,

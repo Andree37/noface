@@ -169,7 +169,7 @@ pub const Plan = struct {
     /// Pattern `pattern`, its dictionary `dict`, placed by `to_device`, which already
     /// holds its `/Matrix`, as seen through the device pixels of `seen`: nothing for a
     /// box or steps that draw nothing, or a placing that squashes it flat; too large
-    /// for a tile past `bytes_most`.
+    /// for a tile past `tile_bytes_max`.
     // Assertions: it reads the file's own dictionary, which may hold anything.
     pub fn of(
         doc: *Document,
@@ -177,8 +177,8 @@ pub const Plan = struct {
         dict: Dict,
         to_device: Matrix,
         seen: raster.Box,
-        bytes_most: u32,
     ) pdf_document.Error!Planned(Plan) {
+        const bytes_most = tile_bytes_max;
         const box = try numbers(doc, dict.get("BBox"), 4) orelse return .nothing;
         const step_x = @abs(try number(doc, dict.get("XStep")) orelse return .nothing);
         const step_y = @abs(try number(doc, dict.get("YStep")) orelse return .nothing);

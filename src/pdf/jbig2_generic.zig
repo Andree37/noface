@@ -343,15 +343,6 @@ fn put_bits(row: []u8, x: u32, bits: u32, count: u32) void {
     if (x % 8 + count > 8) row[x / 8 + 1] |= @truncate(placed);
 }
 
-/// The pixel of `row` at `x`: 0 outside it. A row's bits past its width are 0, so its
-/// bytes bound it.
-inline fn bit_at(row: []const u8, x: i64) u32 {
-    if (x < 0) return 0;
-    const index: u64 = @intCast(x >> 3);
-    if (index >= row.len) return 0;
-    return row[@intCast(index)] >> @intCast(7 - (x & 7)) & 1;
-}
-
 /// `region` decoded by MMR coding (6.2.6, T.6) from `data`, black 1: rows past those
 /// the data gives left 0; its codes paid for a row at a time. The bytes read, through
 /// its end of block when it has one: so a gray-scale image's next bitplane begins after
@@ -543,10 +534,11 @@ inline fn refinement_context(
     threes: [3]u32,
 ) u32 {
     const above: u32 = bitmap.bits_at(rows.above, x - 1) >> 5;
-    const left = bit_at(rows.own, x - 1);
+    const left = bitmap.pixel_at(rows.own, x - 1);
     const context: u32 = switch (template) {
-        0 => bit_at(rows.at_own, x + params.at[0].x) << 12 | (above & 3) << 10 | left << 9 |
-            bit_at(rows.at_reference, x - params.dx + params.at[1].x) << 8 |
+        0 => bitmap.pixel_at(rows.at_own, x + params.at[0].x) << 12 |
+            (above & 3) << 10 | left << 9 |
+            bitmap.pixel_at(rows.at_reference, x - params.dx + params.at[1].x) << 8 |
             (threes[0] & 3) << 6 | threes[1] << 3 | threes[2],
         1 => above << 7 | left << 6 | (threes[0] >> 1 & 1) << 5 | threes[1] << 2 |
             (threes[2] & 3),
@@ -590,11 +582,11 @@ test "a context moved on a pixel at a time is the one its pixels make, wherever 
                     var expected: u32 = 0;
                     for (slide.places[0..slide.count], 0..) |place, bit| {
                         const row = row_at(&region, @as(i64, y) + place.y);
-                        expected |= bit_at(row, @as(i64, x) + place.x) << @intCast(bit);
+                        expected |= bitmap.pixel_at(row, @as(i64, x) + place.x) << @intCast(bit);
                     }
                     try std.testing.expectEqual(expected, context);
                     try std.testing.expectEqual(expected, slide.context_at(&region, x, y));
-                    const pixel: u1 = @intCast(bit_at(pixels.row(y), x));
+                    const pixel: u1 = @intCast(bitmap.pixel_at(pixels.row(y), x));
                     region.set(x, y, pixel);
                     context = slide.moved(context, bits, pixel);
                     x += 1;

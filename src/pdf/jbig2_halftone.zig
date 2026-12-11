@@ -224,7 +224,7 @@ fn add_plane(values: []u32, plane: *const Bitmap, index: u5) void {
         const row = plane.row(@intCast(y));
         const line = values[y * plane.width ..][0..plane.width];
         for (line, 0..) |*value, x| {
-            const bit: u32 = row[x / 8] >> @intCast(7 - x % 8) & 1;
+            const bit = bitmap.pixel_at(row, @intCast(x));
             value.* |= bit << index;
         }
     }

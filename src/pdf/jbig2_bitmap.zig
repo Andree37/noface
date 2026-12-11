@@ -275,6 +275,15 @@ fn draw_row(into: []u8, from: []const u8, columns: Columns, operator: Operator) 
     }
 }
 
+/// The pixel of `row` at `x`, the first of each byte its highest bit (6.2.5.1): 0
+/// outside it. A row's bits past its width are 0, so its bytes bound it.
+pub inline fn pixel_at(row: []const u8, x: i64) u32 {
+    if (x < 0) return 0;
+    const index: u64 = @intCast(x >> 3);
+    if (index >= row.len) return 0;
+    return row[@intCast(index)] >> @intCast(7 - (x & 7)) & 1;
+}
+
 /// The eight bits of `row` from bit `start` on, the first the highest: 0 for those
 /// outside it.
 pub fn bits_at(row: []const u8, start: i64) u8 {
@@ -298,7 +307,7 @@ fn byte_or_zero(row: []const u8, index: i64) u8 {
 fn test_pixel(bitmap: *const Bitmap, x: i64, y: i64) u8 {
     assert(x >= 0);
     assert(y >= 0);
-    return bits_at(bitmap.row(@intCast(y)), x) >> 7;
+    return @intCast(pixel_at(bitmap.row(@intCast(y)), x));
 }
 
 test "a bitmap drawn at any offset combines each of its pixels with the one under it" {

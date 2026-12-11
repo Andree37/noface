@@ -195,6 +195,7 @@ test {
     _ = @import("layout/page_cache.zig");
     _ = @import("gfx/image.zig");
     _ = @import("gfx/jpeg.zig");
+    _ = @import("gfx/jpeg_idct.zig");
     _ = @import("gfx/jpx.zig");
     _ = @import("gfx/jpx_blocks.zig");
     _ = @import("gfx/jpx_codestream.zig");

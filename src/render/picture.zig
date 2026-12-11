@@ -128,8 +128,7 @@ const Part = enum { picture, opacity };
 /// A JPEG is decoded to at most this many times the pixels it's drawn on: twice its
 /// drawn width and height, so sampling it down stays smooth, never more than it shows.
 const decoded_per_drawn = 4;
-/// The values a byte sample may take.
-const byte_values = std.math.maxInt(u8) + 1;
+const byte_values = raster.byte_values;
 
 /// A picture to draw: an XObject's stream `Do` named, or an inline picture, its data
 /// already decrypted with the content stream.

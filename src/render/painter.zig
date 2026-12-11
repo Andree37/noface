@@ -308,8 +308,7 @@ pub const Laying = struct {
     }
 };
 
-/// A byte's most: a pixel covered whole, or white.
-const byte_full = std.math.maxInt(u8);
+const byte_full = raster.byte_full;
 
 /// What a shape, a glyph or a stencil is painted in: a gray (0 black, 255 white), a
 /// shading's grays, each pixel its own (8.7.3.3, a shading pattern), a tiling

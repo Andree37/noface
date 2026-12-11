@@ -27,8 +27,7 @@ const Painter = painter_mod.Painter;
 const chain_max = 8;
 /// The most stops a gradient's ramp is made of: past them, the rest are passed over.
 const stops_max = 64;
-/// A byte's most: white.
-const byte_full = std.math.maxInt(u8);
+const byte_full = raster.byte_full;
 
 /// An ink, and how much of each pixel it paints.
 pub const Inked = struct {

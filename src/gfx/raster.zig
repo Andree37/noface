@@ -1001,6 +1001,10 @@ pub const Raster = struct {
 
 /// A byte of coverage when the pixel is covered whole.
 pub const coverage_full = std.math.maxInt(u8);
+/// A byte's most, as a page's bytes hold both grays and shares: white, or a pixel
+/// covered whole. And the values a byte takes.
+pub const byte_full = std.math.maxInt(u8);
+pub const byte_values = byte_full + 1;
 
 /// Writes a shape's coverage as the raster gives it, a byte a pixel, rounded to the
 /// nearest of `coverage_full` steps, into a bitmap cleared before it: a PDF's letter

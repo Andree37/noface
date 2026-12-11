@@ -33,8 +33,7 @@ const paint_type_uncoloured = 2;
 /// paints and the grays it paints there are told apart (`Tile.finish`).
 pub const runs_max = 2;
 
-/// A byte's most: a pixel covered whole, or white.
-const byte_full = std.math.maxInt(u8);
+const byte_full = raster.byte_full;
 
 /// What a gray and how much of a pixel a pattern paints there.
 pub const Dab = struct { gray: u8, share: f32 };

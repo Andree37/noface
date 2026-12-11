@@ -46,10 +46,9 @@ const Laying = painter_mod.Laying;
 /// fonts and pictures keep the rest.
 pub const layer_bytes_max: u32 = page_work.page_work_bytes / 8 * 3;
 
-/// A byte's most: white, or a pixel covered whole.
-const byte_full = std.math.maxInt(u8);
-/// The values a byte takes: the entries of a mask's transfer table.
-const byte_values = byte_full + 1;
+const byte_full = raster.byte_full;
+/// The entries of a mask's transfer table: one for each value a byte takes.
+const byte_values = raster.byte_values;
 
 comptime {
     // A layer of the largest device's whole page, its grays and alphas, fits

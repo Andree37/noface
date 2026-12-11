@@ -134,10 +134,6 @@ const byte_values = std.math.maxInt(u8) + 1;
 /// already decrypted with the content stream.
 pub const Source = union(enum) { stream: xref.Stream, inline_image: pdf_content.Inline };
 
-/// What drawing a picture can fail with, memory running out aside: `draw_or_box`'s
-/// errors, whose exhaustive switch on `draw`'s says they're all of the rest.
-pub const BoxedError = error{ Malformed, Unsupported, TooLarge };
-
 /// Draws a picture through `ctm` in `paint`'s clip; what it reads, read into the
 /// painter's work memory. One whose data can't be read, or is past what a picture may
 /// unpack to or what's left of the page's budget, is passed over and the rest of the page
@@ -198,7 +194,7 @@ pub fn draw_or_box(
     paint: *const Paint,
     resources: Dict,
     source: Source,
-) BoxedError!void {
+) Error!void {
     draw(painter, made, spaces, doc, ctm, paint, resources, source) catch |err| switch (err) {
         error.OutOfMemory => placeholder(painter, ctm, paint),
         error.Malformed, error.Unsupported, error.TooLarge => |damaged| return damaged,

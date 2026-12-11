@@ -121,7 +121,7 @@ const makeup_step = 64;
 const code_bits_most = 13;
 /// A changing element past each row's last, three of them, at its width: so `b1` and
 /// `b2` are always found (T.4, two-dimensional coding), the row's end where it has none.
-pub const sentinels = 3;
+const sentinels = 3;
 
 /// A row's changing elements as it's decoded: each where the colour turns, in order,
 /// the first to black; then, once it's done, `sentinels` at its width.
@@ -187,11 +187,19 @@ pub const Decoder = struct {
     codes: u64 = 0,
 
     /// A decoder of `data` as `params` says, its two rows' room one block of `alloc`.
+    /// The memory `init` takes for rows of `columns`: its two rows of changing
+    /// elements, the sentinels with them, in one block.
+    pub fn memory_bytes(columns: u32) u64 {
+        assert(columns >= 1);
+        return 2 * (@as(u64, columns) + sentinels) * @sizeOf(u32);
+    }
+
     pub fn init(alloc: std.mem.Allocator, data: []const u8, params: Params) !Decoder {
         assert(params.columns >= 1);
         assert(params.columns <= columns_max);
         const room = params.columns + sentinels;
         const rows = try alloc.alloc(u32, 2 * room);
+        assert(rows.len * @sizeOf(u32) == memory_bytes(params.columns));
         var decoder: Decoder = .{
             .params = params,
             .bits = .{ .data = data },

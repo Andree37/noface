@@ -355,8 +355,7 @@ pub fn decode_mmr(memory: *Memory, data: []const u8, region: *Bitmap, work: *Wor
         .columns = region.width,
         .end_of_block = true,
     };
-    const rows_bytes = 2 * (@as(u64, region.width) + ccitt.sentinels) * @sizeOf(u32);
-    const alloc = try memory.lend(rows_bytes);
+    const alloc = try memory.lend(ccitt.Decoder.memory_bytes(region.width));
     var decoder: ccitt.Decoder = try .init(alloc, data, params);
     assert(decoder.codes == 0);
     for (0..region.height) |y| {

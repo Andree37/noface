@@ -173,9 +173,11 @@ pub fn main(init: std.process.Init) !void {
     }
     assert(args.len >= 2);
     const asked: ?u32 = if (args.len >= 3) try std.fmt.parseInt(u32, args[2], 10) else null;
-    const cjk_face = if (args.len >= 4) args[3] else core.setup.cjk_face_path;
+    const cjk_face = if (args.len >= 4) args[3].ptr else core.setup.stand_in_paths.cjk;
     const broken: ?u32 = if (args.len == 5) try std.fmt.parseInt(u32, args[4], 10) else null;
-    const faces = core.setup.stand_in_faces(cjk_face);
+    // The symbols face where the device keeps it, beside the app
+    const symbols_face = core.setup.stand_in_paths.symbols;
+    const faces = core.setup.stand_in_faces(.{ .cjk = cjk_face, .symbols = symbols_face });
     var results: Results = .{};
     const t0 = core.os.now_us();
     const data = try core.file.map(args[1]);

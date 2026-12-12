@@ -31,15 +31,17 @@ pub const result_tag = "RESULT\t";
 pub const line_bytes_max = 4096;
 
 /// What every part is given: the computer's allocator (safe across threads), its I/O,
-/// the folder the suites are kept and run in, the face text is drawn with, the CJK face
-/// a PDF's fonts left out are drawn in where they need it (render/stand_in.zig), this
-/// program's own path (each test runs in a child process of it), and the knobs.
+/// the folder the suites are kept and run in, the face text is drawn with, the CJK and
+/// symbols faces a PDF's fonts left out are drawn in where they need them
+/// (render/stand_in.zig), this program's own path (each test runs in a child process
+/// of it), and the knobs.
 pub const Context = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     cache: []const u8,
     font: []const u8,
     cjk_face: [:0]const u8,
+    symbols_face: [:0]const u8,
     self: []const u8,
     workers: u32,
     links: u32,
@@ -70,8 +72,10 @@ pub const Context = struct {
         assert(ctx.self.len > 0);
         assert(arguments.len > 0);
         const head = [_][]const u8{
-            ctx.self,     "--font",  ctx.font,  "--cjk-face",
-            ctx.cjk_face, "--cache", ctx.cache, "one",
+            ctx.self,         "--font",     ctx.font,
+            "--cjk-face",     ctx.cjk_face, "--symbols-face",
+            ctx.symbols_face, "--cache",    ctx.cache,
+            "one",
         };
         return std.mem.concat(ctx.gpa, []const u8, &.{ &head, arguments });
     }

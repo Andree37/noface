@@ -137,6 +137,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// and `cidchar` read as codes to characters (pdf/text_font.zig `read_cmap`), and a
 /// font called fixed-pitch whose widths differ drawn in a proportional stand-in face
 /// (render/stand_in.zig `choose`): so such a book's text, and its ink measures, differ.
+/// And a ZapfDingbats font's codes read by its own encoding and glyph names
+/// (pdf/encodings.zig `zapf_dingbats`), and drawn in the symbols face, whose file the
+/// faces' print says whether pages were measured with.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.
@@ -192,16 +195,17 @@ pub fn store_at(
 }
 
 /// Which stand-in faces pages are measured in (render/stand_in.zig), as one number:
-/// each face's print (`face_print`) in turn, the CJK face's last, or none without its
-/// file, so a face changed in a later noface, or its file found or lost, changes it,
-/// and pages measured in the old ones are measured again.
+/// each face's print (`face_print`) in turn, the CJK face's and the symbols face's
+/// last, or none without its file, so a face changed in a later noface, or its file
+/// found or lost, changes it, and pages measured in the old ones are measured again.
 fn stand_in_print(faces: *const stand_in_faces.Faces) u64 {
     var print: u64 = 0;
     for (stand_in_faces.faces) |family| {
         for (family) |face| print = digest.of_numbers(print, &.{face_print(face)});
     }
     const cjk_print = if (faces.cjk) |cjk_face| face_print(cjk_face) else 0;
-    print = digest.of_numbers(print, &.{cjk_print});
+    const symbols_print = if (faces.symbols) |symbols_face| face_print(symbols_face) else 0;
+    print = digest.of_numbers(print, &.{ cjk_print, symbols_print });
     assert(stand_in_faces.faces.len > 0);
     return print;
 }

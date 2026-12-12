@@ -105,7 +105,8 @@ pub const App = struct {
     wifi_note: NotePath,
     pictures: picture_cache.Pictures = .{}, // Pictures of the open book, ready to copy onto pages
     /// The faces a PDF's text is drawn in where its fonts aren't embedded, the CJK one
-    /// among them when its file was found (setup.zig `stand_in_faces`).
+    /// and the symbols one among them when their files were found (setup.zig
+    /// `stand_in_faces`).
     stand_in: stand_in_faces.Faces = .{},
     /// The reader's settings, speed and journal, and their files (user_data.zig).
     user: user_data.UserData,

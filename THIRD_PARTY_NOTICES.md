@@ -33,9 +33,11 @@ at your choice; its MIT notice:
 
 ## Adobe Glyph List
 
-`src/pdf/glyph_list.zig`, made from `glyphlist.txt` in Adobe's agl-aglfn
+`src/pdf/glyph_list.zig`, made from `glyphlist.txt` and `zapfdingbats.txt` (the ITC
+Zapf Dingbats Glyph List, table version 2.0) in Adobe's agl-aglfn
 (<https://github.com/adobe-type-tools/agl-aglfn>): the Unicode character each glyph
-name a PDF font may use stands for.
+name a PDF font may use stands for, and each of the ZapfDingbats font's own names.
+Both lists carry this notice:
 
 > Copyright 2002-2019 Adobe (http://www.adobe.com/).
 > Redistribution and use in source and binary forms, with or
@@ -359,6 +361,39 @@ Noto is a trademark of Google Inc.
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1.
 ```
+
+## Noto Sans Symbols 2 (the PDF stand-in face for dingbats)
+
+noface carries Noto Sans Symbols 2 Regular 2.008, unhinted TrueType
+(<https://github.com/notofonts/symbols>, release `NotoSansSymbols2-v2.008`,
+<https://github.com/notofonts/symbols/releases/download/NotoSansSymbols2-v2.008/NotoSansSymbols2-v2.008.zip>,
+`NotoSansSymbols2/unhinted/ttf/NotoSansSymbols2-Regular.ttf`), as
+`src/render/stand_in/symbols/NotoSansSymbols2-Regular.ttf`, unchanged, beside the
+program as `noface/NotoSansSymbols2-Regular.ttf`. A PDF's ZapfDingbats text, in a font
+the file doesn't carry, is drawn in it. It is under the SIL Open Font License 1.1, the
+same licence whose full text is given above for the Liberation fonts, and is also in
+`src/render/stand_in/symbols/LICENSE.txt`:
+
+```
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+```
+
+## Adobe's Core 14 font metrics
+
+`src/pdf/standard_widths.zig`, the 14 standard fonts' widths, and
+`src/pdf/encodings.zig` `zapf_dingbats`, the ZapfDingbats font's own encoding, are made
+from Adobe's Core 14 AFM files (modified: only the widths and the codes kept, by
+Unicode character), under the notice of their ReadMe:
+
+> This file and the 14 PostScript(R) AFM files it accompanies may be used, copied, and
+> distributed for any purpose and without charge, with or without modification,
+> provided that all copyright notices are retained; that the AFM files are not
+> distributed without this file; that all modifications to this file or any of the AFM
+> files are prominently noted in the modified file(s); and that this paragraph is not
+> modified. Adobe Systems has no responsibility or obligation to support the use of the
+> AFM files.
 
 ## Adobe's CMaps and character collections
 

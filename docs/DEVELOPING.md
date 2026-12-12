@@ -235,6 +235,14 @@ drawn are found in, which the system lets go of as it needs. Each region's forms
 the ideographs come from the face's own `locl` substitutions (`gfx/truetype.zig`
 `Localized`). Without the file, those characters are left out, as before it.
 
+A ZapfDingbats font (one of the 14 standard fonts, 9.6.2.2) is read by its own
+encoding (annex D.6, `src/pdf/encodings.zig` `zapf_dingbats`) and its own glyph names
+(Adobe's ITC Zapf Dingbats Glyph List, `src/pdf/glyph_list.zig` `dingbats_entries`),
+and drawn where the file leaves it out in Noto Sans Symbols 2 Regular
+(`src/render/stand_in/symbols/`), which a release carries and the app maps the same
+way (`/mnt/us/noface/NotoSansSymbols2-Regular.ttf`, 0.7 MB). Its circled digits, three
+arrows and the crosses from U+271D on aren't in that face, and are left out.
+
 ## Reading places on a device
 
 Where a book was left is kept by the device's own software too, so its reader and

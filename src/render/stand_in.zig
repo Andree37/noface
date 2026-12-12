@@ -16,10 +16,19 @@
 //! characters in one sans face. At 16 MB it isn't carried in the program but beside it,
 //! read in place as its glyphs are drawn (`Faces`); without its file those characters
 //! are left out.
+//!
+//! A font of dingbats, the standard ZapfDingbats (9.6.2.2) or one named for it, is drawn
+//! in a face of symbols: Noto Sans Symbols 2 Regular (Google's, SIL Open Font License
+//! 1.1, stand_in/symbols/LICENSE.txt), whose glyphs draw Unicode's dingbats, arrows,
+//! card suits and other signs. It is carried beside the program as the CJK face is, and
+//! read the same way; without its file those fonts' glyphs are left out. It hasn't
+//! every dingbat: ZapfDingbats' circled digits, its three arrows and its crosses from
+//! U+271D on are in none of these faces, and are left out too.
 const std = @import("std");
 const assert = std.debug.assert;
 const truetype = @import("../gfx/truetype.zig");
 const cjk = @import("../pdf/cjk.zig");
+const encodings = @import("../pdf/encodings.zig");
 
 pub const Family = enum { sans, serif, mono };
 
@@ -71,11 +80,13 @@ pub fn face(family: Family, style: Style) *const truetype.Info {
 }
 
 /// The faces fonts with no program noface draws are drawn in: the ones above, in the
-/// program, and the CJK face, read from its file when it was found (null without it).
-/// The file is mapped, never read whole: only the parts of it a page's glyphs are
-/// found and drawn from are read in, and the system lets them go as it needs.
+/// program, and the CJK face and the symbols face, each read from its file when it was
+/// found (null without it). Each file is mapped, never read whole: only the parts of it
+/// a page's glyphs are found and drawn from are read in, and the system lets them go as
+/// it needs.
 pub const Faces = struct {
     cjk: ?truetype.Info = null,
+    symbols: ?truetype.Info = null,
 };
 
 /// What a font says of itself, that a face is chosen by: its name (`/BaseFont`, its
@@ -180,7 +191,8 @@ const weight_bold_min = 600;
 
 /// The face for the font `described`, of those `available`: the CJK face for a font of
 /// Chinese, Japanese or Korean text when there is one (its Latin letters too: they're
-/// its own, set as the font sets them); else monospaced for a fixed-pitch font whose
+/// its own, set as the font sets them); the symbols face for a font of dingbats, by its
+/// name (`dingbats_names`), when there is one; else monospaced for a fixed-pitch font whose
 /// widths don't differ (a flag its widths belie is wrong: monospaced letters set at
 /// Arial's widths run into each other) or a Courier, serif for a serif font, a Times
 /// or Symbol (the standard ones, 9.6.2.2,
@@ -191,6 +203,10 @@ pub fn choose(described: *const Described, available: *const Faces) *const truet
     if (available.cjk) |*cjk_face| {
         assert(cjk_face.glyph_count > 0); // Read as a font, or not given
         if (described.cjk_text() != null) return cjk_face;
+    }
+    if (available.symbols) |*symbols_face| {
+        assert(symbols_face.glyph_count > 0); // Read as a font, or not given
+        if (named(described.name, &dingbats_names)) return symbols_face;
     }
     const name = described.name;
     const flags = described.flags;
@@ -212,6 +228,9 @@ pub fn choose(described: *const Described, available: *const Faces) *const truet
 /// The parts of a font's name that say what it is: the standard fonts' own (9.6.2.2)
 /// and their usual stand-ins' (Courier New, Times New Roman).
 const mono_names = [_][]const u8{ "Courier", "Mono" };
+/// The part of the standard ZapfDingbats font's name its copies' names share
+/// (`ITC Zapf Dingbats`, `ZapfDingbatsITC`).
+const dingbats_names = [_][]const u8{"Dingbats"};
 const serif_names = [_][]const u8{ "Times", "Symbol" };
 const bold_names = [_][]const u8{ "Bold", "Black", "Heavy", "Semibold", "Demi" };
 const italic_names = [_][]const u8{ "Italic", "Oblique" };
@@ -253,6 +272,30 @@ test "a face is chosen by a descriptor's flags, weight and slant" {
     // into each other at the widths it gives them
     const belied = choose(&.{ .name = "Times", .flags = flags, .widths_vary = true }, &.{});
     try std.testing.expectEqual(face(.serif, .{ .bold = true, .italic = false }), belied);
+}
+
+test "a font of dingbats is drawn in the symbols face, when there is one" {
+    // Any face stands for it here: which is chosen is all that's looked at
+    const with_symbols: Faces = .{ .symbols = faces[1][0] };
+    const dingbats: Described = .{ .name = "ZapfDingbats" };
+    try std.testing.expectEqual(&with_symbols.symbols.?, choose(&dingbats, &with_symbols));
+    const sans = face(.sans, .{ .bold = false, .italic = false });
+    try std.testing.expectEqual(sans, choose(&dingbats, &.{})); // None: as before it
+    const letters: Described = .{ .name = "Helvetica" };
+    try std.testing.expectEqual(sans, choose(&letters, &with_symbols));
+}
+
+test "the symbols face draws ZapfDingbats' card suits, checks, crosses, stars and shapes" {
+    // Carried beside the program, not in it: read here from where the build packs it
+    const data = @embedFile("stand_in/symbols/NotoSansSymbols2-Regular.ttf");
+    const symbols = truetype.init(data).?;
+    // By their codes in the font's own encoding (annex D.6)
+    const codes = [_]u8{ 0xa8, 0xa9, 0xaa, 0xab, 0x33, 0x34, 0x37, 0x38, 0x48, 0xa4, 0x6c, 0x6e };
+    for (codes) |code| {
+        const char = encodings.zapf_dingbats[code];
+        assert(char != 0); // Each a glyph of the font
+        try std.testing.expect(truetype.glyph_index(&symbols, char) != 0);
+    }
 }
 
 test "a font of CJK text is drawn in the CJK face, when there is one" {

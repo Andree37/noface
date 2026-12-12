@@ -283,28 +283,50 @@ pub fn use_glyph_cache() !void {
     glyph_cache.use(&glyphs.cache);
 }
 
-/// The file of the face PDF text in Chinese, Japanese and Korean is drawn in: beside
-/// the app, where its package puts it.
-pub const cjk_face_path: [:0]const u8 = platform.storage.app_dir ++ "/" ++ paths.app.cjk_face;
+/// The files of the faces PDF text is drawn in where its fonts aren't embedded and the
+/// program doesn't carry them (render/stand_in.zig `Faces`): the CJK face's and the
+/// symbols face's.
+pub const StandInPaths = struct {
+    cjk: [*:0]const u8,
+    symbols: [*:0]const u8,
+};
+
+/// Those files beside the app, where its package puts them.
+pub const stand_in_paths: StandInPaths = .{
+    .cjk = platform.storage.app_dir ++ "/" ++ paths.app.cjk_face,
+    .symbols = platform.storage.app_dir ++ "/" ++ paths.app.symbols_face,
+};
 
 /// The faces PDF text is drawn in where its fonts aren't embedded (render/stand_in.zig):
-/// the CJK face mapped from `cjk_path` and kept mapped for good, when it's there and
-/// reads as a font; else none, its characters left out. Mapped, it's read in only as
-/// its glyphs are found and drawn, and the system lets those pages go as it needs.
-pub fn stand_in_faces(cjk_path: [*:0]const u8) stand_in.Faces {
-    assert(cjk_path[0] != 0); // A path, as file.map takes it
-    const data = file.map(cjk_path) catch |err| {
-        log.info("no CJK face: {s}", .{@errorName(err)});
-        return .{};
+/// the CJK face and the symbols face mapped from the files `files` names and kept
+/// mapped for good, each when it's there and reads as a font; else none, its glyphs
+/// left out. Mapped, each is read in only as its glyphs are found and drawn, and the
+/// system lets those pages go as it needs.
+pub fn stand_in_faces(files: StandInPaths) stand_in.Faces {
+    const faces: stand_in.Faces = .{
+        .cjk = mapped_face(files.cjk, "CJK"),
+        .symbols = mapped_face(files.symbols, "symbols"),
+    };
+    if (faces.cjk) |face| assert(face.glyph_count > 0);
+    if (faces.symbols) |face| assert(face.glyph_count > 0);
+    return faces;
+}
+
+/// The face in the file at `face_path`, mapped and kept mapped for good; null, said in
+/// the log as the `what` face, when it isn't there or doesn't read as a font.
+fn mapped_face(face_path: [*:0]const u8, what: []const u8) ?truetype.Info {
+    assert(face_path[0] != 0); // A path, as file.map takes it
+    assert(what.len > 0);
+    const data = file.map(face_path) catch |err| {
+        log.info("no {s} face: {s}", .{ what, @errorName(err) });
+        return null;
     };
     const face = if (truetype.tables_inside(data)) truetype.init(data) else null;
     if (face == null) {
-        log.info("no CJK face: not a font", .{});
+        log.info("no {s} face: not a font", .{what});
         file.unmap(data);
-        return .{};
     }
-    assert(face.?.glyph_count > 0);
-    return .{ .cjk = face };
+    return face;
 }
 
 /// The font files the interface and a book's fallback text are drawn with.
@@ -387,7 +409,7 @@ pub const Parts = struct {
     /// The typefaces on offer: the device's alone unless the reader's own were found.
     offered: font_files.Offered = .{},
     /// The faces PDF text is drawn in where its fonts aren't embedded: the Latin ones
-    /// alone unless the CJK face's file was found (`stand_in_faces`).
+    /// alone unless the CJK and symbols faces' files were found (`stand_in_faces`).
     stand_in: stand_in.Faces = .{},
 };
 

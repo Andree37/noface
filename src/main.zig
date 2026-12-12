@@ -154,7 +154,7 @@ fn main_reader(init: std.process.Init.Minimal) !void {
         .files = &files,
         .library_path = argv[@backingInt(own_paths.ReaderArg.library)],
         .offered = offered,
-        .stand_in = setup.stand_in_faces(setup.cjk_face_path),
+        .stand_in = setup.stand_in_faces(setup.stand_in_paths),
     });
     platform.wifi_saver.restore(&shared.wifi_note); // Left off by a crash or a reboot mid-book
     try main_reader_configure(&shared, init, &files);

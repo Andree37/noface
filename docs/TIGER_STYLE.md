@@ -119,9 +119,10 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   decoders have no memory until they're given a budget (`decoder_memory.use`). A
   glyph the cache can't keep is drawn again when next needed, so text never depends
   on what fits. A font file is mapped, never read into a region: the reading fonts and
-  the 16.5 MB CJK face PDFs fall back to come in a page at a time as their glyphs are
-  read, and the system can let those pages go; the outlines drawn from them are kept
-  in the PDF fonts' own fixed memory (render/text_draw.zig `kept_bytes`).
+  the faces PDFs fall back to (the 16.5 MB CJK face, the symbols face) come in a page
+  at a time as their glyphs are read, and the system can let those pages go; the
+  outlines drawn from them are kept in the PDF fonts' own fixed memory
+  (render/text_draw.zig `kept_bytes`).
 
 - **Smallest possible scope** for every variable, and as few in scope as possible.
 

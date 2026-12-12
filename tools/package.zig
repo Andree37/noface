@@ -1,8 +1,8 @@
 //! Packs noface as one zip holding a single "noface" folder:
 //!
-//!   noface/                     the app, its launcher and picture helper, the CJK face
-//!                               PDFs are drawn in, the startup file and notices,
-//!                               copied to the root of the Kindle's drive
+//!   noface/                     the app, its launcher and picture helper, the CJK and
+//!                               symbols faces PDFs are drawn in, the startup file
+//!                               and notices, copied to the root of the Kindle's drive
 //!   noface/kpm/noface/          the launcher entry, copied into kmc/kpm/packages/
 //!
 //! Nothing in it shares a name with a folder already on the Kindle, so copying it

@@ -180,7 +180,7 @@ pub fn child(
     var budget: memory.Budget = .{ .name = "pdf page", .region = &pages, .limit = pages.bytes.len };
     try stage(ctx, out, "book", 0);
     const area = pdf.place.device_area();
-    const faces = core.setup.stand_in_faces(ctx.cjk_face);
+    const faces = core.setup.stand_in_faces(.{ .cjk = ctx.cjk_face, .symbols = ctx.symbols_face });
     var view = try View.open(alloc, doc, faces, ink, null, area, &budget);
     if (view.book == null) view.find_book(&budget);
     try draw_pages(ctx, &view, &budget, out, &report);

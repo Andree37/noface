@@ -39,6 +39,9 @@ pub const app = struct {
     /// The face PDF text in Chinese, Japanese and Korean is drawn in where its font
     /// isn't embedded (render/stand_in.zig).
     pub const cjk_face = "NotoSansCJKjp-Regular.otf";
+    /// The face a font of dingbats is drawn in where it isn't embedded
+    /// (render/stand_in.zig).
+    pub const symbols_face = "NotoSansSymbols2-Regular.ttf";
 };
 
 /// The variable naming a test run's books (`noface-launch e2e`): set only for a run on

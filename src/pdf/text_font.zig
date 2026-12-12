@@ -674,8 +674,8 @@ pub const Encoding = struct {
     pub const Base = enum { standard, win_ansi, mac_roman };
 
     /// A font's own encoding, as far as it's known without its program: the standard
-    /// Symbol font's (9.6.2.2), else taken for Standard.
-    pub const Own = enum { standard, symbol };
+    /// Symbol and ZapfDingbats fonts' (9.6.2.2), else taken for Standard.
+    pub const Own = enum { standard, symbol, zapf_dingbats };
 
     /// The encoding of simple font `dict`: its `/Encoding` name, or its dictionary's
     /// `/BaseEncoding` and `/Differences`; and its own, by its `/BaseFont`.
@@ -685,6 +685,7 @@ pub const Encoding = struct {
         const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
         const font_name = without_subset_tag(base_font.as_name() orelse "");
         if (std.mem.eql(u8, font_name, "Symbol")) encoding.own = .symbol;
+        if (std.mem.eql(u8, font_name, "ZapfDingbats")) encoding.own = .zapf_dingbats;
         const given = try doc.deref(dict.get("Encoding") orelse return encoding);
         const base_name: ?[]const u8 = switch (given) {
             .name => |name| name,
@@ -718,6 +719,7 @@ pub const Encoding = struct {
         const named = encoding.base orelse return switch (encoding.own) {
             .standard => encodings.standard,
             .symbol => encodings.symbol,
+            .zapf_dingbats => encodings.zapf_dingbats,
         };
         const table = switch (named) {
             .standard => encodings.standard,
@@ -730,16 +732,20 @@ pub const Encoding = struct {
     }
 
     /// Each code's character: its base's, or its difference's name read through the
-    /// Adobe Glyph List.
+    /// Adobe Glyph List; a ZapfDingbats font's through its own list first, which names
+    /// the glyphs only that font has (`a1` to `a191`).
     pub fn chars(encoding: *const Encoding) [simple_codes]u21 {
         var table = encoding.base_chars();
         for (&table, encoding.differences) |*char, name| {
-            if (name) |given| char.* = from_glyph_name(given);
+            const given = name orelse continue;
+            const dingbat = if (encoding.own == .zapf_dingbats) dingbat_listed(given) else null;
+            char.* = dingbat orelse from_glyph_name(given);
         }
         // Every encoding has the space: only a difference names another glyph there
         assert(table[' '] == ' ' or encoding.differences[' '] != null);
         // As do the encodings of Latin letters
-        assert(encoding.own == .symbol or table['A'] == 'A' or encoding.differences['A'] != null);
+        const latin = encoding.own == .standard or encoding.base != null;
+        if (latin) assert(table['A'] == 'A' or encoding.differences['A'] != null);
         return table;
     }
 };
@@ -788,6 +794,13 @@ pub fn from_glyph_name(name: []const u8) u21 {
 /// The character the Adobe Glyph List gives `name`.
 fn listed(name: []const u8) ?u21 {
     const list = &glyph_list.entries;
+    const found = std.sort.binarySearch(glyph_list.Entry, list, name, order_name);
+    return if (found) |index| list[index].code else null;
+}
+
+/// The character the ITC Zapf Dingbats Glyph List gives `name`.
+fn dingbat_listed(name: []const u8) ?u21 {
+    const list = &glyph_list.dingbats_entries;
     const found = std.sort.binarySearch(glyph_list.Entry, list, name, order_name);
     return if (found) |index| list[index].code else null;
 }
@@ -1121,6 +1134,34 @@ test "the standard Symbol font's codes are its own encoding's Greek and signs" {
     // A base encoding named is the font's, whatever its own
     const named = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F2"))).?);
     try std.testing.expectEqual(@as(u21, 'a'), named.kind.simple.chars['a']);
+}
+
+test "the standard ZapfDingbats font's codes are its own encoding's dingbats, its names too" {
+    // Once read as Standard's letters, and its glyph names `a1` to `a191` as nothing:
+    // its card suits and checks were drawn as letters, or not at all
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats " ++
+            "/Encoding << /Differences [1 /a109 /a112] >> >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const fonts = (try doc.dict_of(doc.pages[0].resources.get("Font"))).?;
+    const own = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F1"))).?);
+    var glyphs = own.glyphs("\x34\xab ");
+    try std.testing.expectEqual(@as(u21, 0x2714), glyphs.next().?.chars.slice()[0]); // Check
+    const spade = glyphs.next().?;
+    try std.testing.expectEqual(@as(u21, 0x2660), spade.chars.slice()[0]);
+    try std.testing.expectEqual(@as(f32, 626), spade.metrics.advance); // Its own width
+    try std.testing.expect(glyphs.next().?.space);
+    const named = try Font.of(&doc, alloc, (try doc.dict_of(fonts.get("F2"))).?);
+    try std.testing.expectEqual(@as(u21, 0x2660), named.kind.simple.chars[1]);
+    try std.testing.expectEqual(@as(u21, 0x2663), named.kind.simple.chars[2]);
 }
 
 test "a Type 3 font's widths are in its glyph space, a code they don't cover none wide" {

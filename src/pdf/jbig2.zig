@@ -363,7 +363,9 @@ const Decoding = struct {
         const end_row = std.mem.readInt(u32, data[0..4], .big);
         if (!page.growing) return;
         if (end_row >= std.math.maxInt(u32) - page.stripe_most) return error.Damaged;
-        page.rows_ended = @max(page.rows_ended, end_row + 1);
+        // Its rows ended only once the bitmap holds them: one it can't be grown to hold
+        // (past the page's work or memory) leaves the page as it was
+        defer page.rows_ended = @max(page.rows_ended, @min(end_row + 1, page.bitmap.height));
         const rows = end_row + 1 + page.stripe_most;
         if (rows <= page.bitmap.height) return;
         const doubled = @min(@as(u64, page.bitmap.height) * 2, std.math.maxInt(u32));

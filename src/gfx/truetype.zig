@@ -106,8 +106,8 @@ const Outlines = union(enum) {
 const Glyf = struct {
     glyf: u32,
     loca: u32,
-    /// From head: `loca_short` for loca's offsets as halved 16-bit ones, `loca_long`
-    /// for 32-bit ones. A font naming any other is refused (`find_outlines`).
+    /// `loca_short` for loca's offsets as halved 16-bit ones, `loca_long` for 32-bit
+    /// ones (`loca_format`).
     loc_format: u16,
 };
 
@@ -115,6 +115,9 @@ const Glyf = struct {
 const head_index_to_loc_format_at = 50;
 const loca_short = 0;
 const loca_long = 1;
+/// The bytes of an offset in each format.
+const loca_short_bytes = 2;
+const loca_long_bytes = 4;
 
 /// A font's table directory: version, table count and search hints, then a record a
 /// table: its tag, checksum, offset and length.
@@ -175,16 +178,21 @@ fn first_font_offset(data: []const u8) ?u32 {
 
 /// The offset of table `tag`, or null if the font has none. Offset 0, where the font
 /// itself starts, is no table: stb_truetype took it as none, and so does this.
-// Assertions: it reads a font's directory, outside data: a table it lacks is null.
 fn find_table(data: []const u8, start: u32, tag: *const [4]u8) ?u32 {
+    const record = find_record(data, start, tag) orelse return null;
+    const offset = ulong(data, record + 8);
+    return if (offset == 0) null else offset;
+}
+
+/// Where table `tag`'s record is in the font's directory: its tag, checksum, offset and
+/// length. Null for a font without one.
+// Assertions: it reads a font's directory, outside data: a table it lacks is null.
+fn find_record(data: []const u8, start: u32, tag: *const [4]u8) ?i64 {
     const tables = ushort(data, @as(i64, start) + 4);
     const directory = @as(i64, start) + table_directory_size;
     for (0..tables) |i| {
         const record = directory + table_record_size * @as(i64, @intCast(i));
-        if (tag_at(data, record, tag)) {
-            const offset = ulong(data, record + 8);
-            return if (offset == 0) null else offset;
-        }
+        if (tag_at(data, record, tag)) return record;
     }
     return null;
 }
@@ -196,18 +204,18 @@ pub fn init(data: []const u8) ?Info {
     const start = first_font_offset(data) orelse return null;
     const cmap = find_table(data, start, "cmap") orelse return null;
     const head = find_table(data, start, "head") orelse return null;
-    const maxp = find_table(data, start, "maxp");
+    const glyph_count = glyph_count_of(data, find_table(data, start, "maxp"));
     const info: Info = .{
         .data = data,
         .start = start,
-        .glyph_count = glyph_count_of(data, maxp),
+        .glyph_count = glyph_count,
         .head = head,
         .hhea = find_table(data, start, "hhea") orelse return null,
         .hmtx = find_table(data, start, "hmtx") orelse return null,
         .kern = find_table(data, start, "kern"),
         .gpos = find_table(data, start, "GPOS"),
         .index_map = find_index_map(data, cmap),
-        .outlines = find_outlines(data, start, head) orelse return null,
+        .outlines = find_outlines(data, start, head, glyph_count) orelse return null,
     };
     if (info.index_map == 0) return null;
     // A font sized by its ascent less its descent needs that to be a height: one whose
@@ -239,19 +247,19 @@ pub fn init_embedded(data: []const u8) ?Info {
     if (data.len > std.math.maxInt(u32)) return null;
     const start = first_font_offset(data) orelse return null;
     const head = find_table(data, start, "head") orelse return null;
-    const maxp = find_table(data, start, "maxp");
+    const glyph_count = glyph_count_of(data, find_table(data, start, "maxp"));
     const cmap = find_table(data, start, "cmap");
     return .{
         .data = data,
         .start = start,
-        .glyph_count = glyph_count_of(data, maxp),
+        .glyph_count = glyph_count,
         .head = head,
         .hhea = find_table(data, start, "hhea") orelse 0,
         .hmtx = find_table(data, start, "hmtx") orelse 0,
         .kern = null,
         .gpos = null,
         .index_map = if (cmap) |c| find_index_map(data, c) else 0,
-        .outlines = find_outlines(data, start, head) orelse return null,
+        .outlines = find_outlines(data, start, head, glyph_count) orelse return null,
     };
 }
 
@@ -362,21 +370,38 @@ pub fn units_per_em(info: *const Info) u16 {
 }
 
 /// The font's outlines: TrueType's when it has a glyf table, else CFF's. Null for a
-/// font with neither, or with glyf but no loca to find its glyphs by, or a loca of a
-/// format head doesn't name (a damaged font, none of whose glyphs can be found).
+/// font with neither, or with glyf but no loca to find its glyphs by, or a loca of no
+/// format (`loca_format`): a damaged font, none of whose glyphs can be found.
 // Assertions: it reads a font, outside data: what it can't use gives null.
-fn find_outlines(data: []const u8, start: u32, head: u32) ?Outlines {
+fn find_outlines(data: []const u8, start: u32, head: u32, glyph_count: u32) ?Outlines {
     if (find_table(data, start, "glyf")) |glyf| {
-        const loc_format = ushort(data, @as(i64, head) + head_index_to_loc_format_at);
-        if (loc_format > loca_long) return null;
+        const loca = find_record(data, start, "loca") orelse return null;
+        const offset = ulong(data, loca + 8);
+        if (offset == 0) return null; // No table, as `find_table` takes it
         return .{ .truetype = .{
             .glyf = glyf,
-            .loca = find_table(data, start, "loca") orelse return null,
-            .loc_format = loc_format,
+            .loca = offset,
+            .loc_format = loca_format(data, head, ulong(data, loca + 12), glyph_count) orelse
+                return null,
         } };
     }
     const table = find_table(data, start, "CFF ") orelse return null;
     return .{ .cff = cff.init(data, table) orelse return null };
+}
+
+/// The format of a font's loca, whose `length` bytes hold an offset for each of its
+/// `glyph_count` glyphs and one past the last (OpenType, 'loca'): the one head's
+/// indexToLocFormat names. A damaged head naming neither, the one those offsets fit
+/// loca's own length in, 32-bit before 16-bit. Null for a loca too short for either.
+fn loca_format(data: []const u8, head: u32, length: u32, glyph_count: u32) ?u16 {
+    assert(glyph_count <= glyphs_max);
+    assert(head != 0);
+    const named = ushort(data, @as(i64, head) + head_index_to_loc_format_at);
+    if (named == loca_short or named == loca_long) return named;
+    const offsets = @as(u64, glyph_count) + 1;
+    if (offsets * loca_long_bytes <= length) return loca_long;
+    if (offsets * loca_short_bytes <= length) return loca_short;
+    return null;
 }
 
 /// The character map to use: the last Unicode one, as stb_truetype chose.
@@ -890,11 +915,13 @@ fn glyf_offset(info: *const Info, tables: *const Glyf, glyph: u32) ?i64 {
     var g1: i64 = undefined;
     var g2: i64 = undefined;
     if (tables.loc_format == loca_short) {
-        g1 = glyf + @as(i64, ushort(info.data, loca + g * 2)) * 2;
-        g2 = glyf + @as(i64, ushort(info.data, loca + g * 2 + 2)) * 2;
+        const at = loca + g * loca_short_bytes;
+        g1 = glyf + @as(i64, ushort(info.data, at)) * 2;
+        g2 = glyf + @as(i64, ushort(info.data, at + loca_short_bytes)) * 2;
     } else {
-        g1 = glyf + ulong(info.data, loca + g * 4);
-        g2 = glyf + ulong(info.data, loca + g * 4 + 4);
+        const at = loca + g * loca_long_bytes;
+        g1 = glyf + ulong(info.data, at);
+        g2 = glyf + ulong(info.data, at + loca_long_bytes);
     }
     assert(g1 >= 0);
     return if (g1 == g2) null else g1;
@@ -1724,13 +1751,24 @@ test "a format 4 map finds its segments by their ends, whatever search hints it 
     try std.testing.expectEqual(@as(Glyph, 0), glyph_index_in(&info, map_at, '@'));
 }
 
-test "a font whose head names no loca format is refused" {
+test "a font whose head names no loca format has it read by loca's length" {
     const alloc = std.testing.allocator;
     const data = try test_font(alloc, &.{ "", "" });
     defer alloc.free(data);
-    try std.testing.expect(init_embedded(data) != null);
     const head = find_table(data, 0, "head").?;
     std.mem.writeInt(u16, data[head + head_index_to_loc_format_at ..][0..2], 256, .big);
+    // Three 32-bit offsets: the two glyphs' and one past the last
+    const loca = find_record(data, 0, "loca").?;
+    const length: u32 = @intCast(loca + 12);
+    try std.testing.expectEqual(@as(u32, 3 * loca_long_bytes), ulong(data, length));
+    const read = init_embedded(data).?;
+    try std.testing.expectEqual(@as(u16, loca_long), read.outlines.truetype.loc_format);
+    // Too short for three 32-bit offsets, three 16-bit ones fit
+    std.mem.writeInt(u32, data[length..][0..4], 3 * loca_short_bytes, .big);
+    const halved = init_embedded(data).?;
+    try std.testing.expectEqual(@as(u16, loca_short), halved.outlines.truetype.loc_format);
+    // Too short for either: no glyph can be found, and the font is refused
+    std.mem.writeInt(u32, data[length..][0..4], 3 * loca_short_bytes - 1, .big);
     try std.testing.expect(init_embedded(data) == null);
 }
 

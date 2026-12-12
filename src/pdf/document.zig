@@ -179,7 +179,7 @@ pub const Document = struct {
     /// What every Flate stream is inflated through, the table's own first: made once in
     /// `alloc` and kept, as one made for each stream in `work` would be stranded there.
     window: *filters.Window,
-    /// Whether the window is lent to a stream read as it's inflated (`begin_reading`),
+    /// Whether the window is lent to a stream read as it's undone (`begin_reading`),
     /// until it ends: nothing else is inflated meanwhile.
     window_lent: bool = false,
     /// An encrypted document's handler, and its `/Encrypt` dictionary's object, whose
@@ -524,11 +524,11 @@ pub const Document = struct {
 
     /// The stream's data to be read as its filters undo it, into `reading`: a picture's
     /// samples, its filters none of a picture codec's (`codec_of`). Its last filter, when
-    /// it's Flate (the filter nearly every picture's samples are packed by), inflated as
-    /// it's read (filters.zig `Inflating`), through the document's window, lent to it
-    /// until it ends (`Reading.end`), so its data is never held whole; the filters
-    /// before it, or another last one, undone whole into `alloc` first, up to
-    /// `size_max` bytes, as `decoded` undoes them.
+    /// it's one whose data grows as it's undone (Flate, LZW, run length), undone as it's
+    /// read (filters.zig `Streamed`), the document's window lent to it until it ends
+    /// (`Reading.end`), so its data is never held whole; the filters before it, or
+    /// another last one, undone whole into `alloc` first, up to `size_max` bytes, as
+    /// `decoded` undoes them.
     pub fn begin_reading(
         doc: *Document,
         alloc: std.mem.Allocator,
@@ -541,21 +541,22 @@ pub const Document = struct {
         const chain = try doc.filter_chain(given.dict, .stream);
         for (chain.filters[0..chain.count]) |filter| assert(filter.codec() == null);
         const bytes = try doc.decrypted(alloc, given, chain);
-        if (chain.count == 0 or chain.filters[chain.count - 1] != .flate) {
+        if (chain.count == 0 or !filters.Streamed.streams(chain.filters[chain.count - 1])) {
             reading.* = .of_decoded(try doc.unfiltered_by(alloc, chain, bytes, size_max));
             return;
         }
         var before = chain;
         before.count -= 1;
-        const deflated = (try doc.unfiltered_by(alloc, before, bytes, size_max)).bytes;
+        const last_input = (try doc.unfiltered_by(alloc, before, bytes, size_max)).bytes;
         reading.* = .{
-            .source = .{ .inflating = undefined },
+            .source = .{ .streamed = undefined },
             .packed_bytes = bytes.len,
             .lent = .{ .doc = doc, .alloc = alloc },
         };
+        const last = chain.filters[chain.count - 1];
         const params = chain.params[chain.count - 1];
-        const inflating = &reading.source.inflating;
-        try inflating.begin(alloc, deflated, params, doc.window, &doc.bytes_decoded);
+        const streamed = &reading.source.streamed;
+        try streamed.begin(alloc, last_input, last, params, doc.window, &doc.bytes_decoded);
         doc.window_lent = true;
         assert(reading.lent != null);
     }
@@ -948,12 +949,12 @@ pub const Decoded = struct {
 /// A stream's data read a piece at a time as its filters undo it
 /// (`Document.begin_reading`), or bytes already undone read the same way (`of_bytes`).
 pub const Reading = struct {
-    source: union(enum) { inflating: filters.Inflating, whole: []const u8 },
+    source: union(enum) { streamed: filters.Streamed, whole: []const u8 },
     /// The bytes its filters read, as `Decoded.packed_bytes`.
     packed_bytes: u64,
     /// How much of whole bytes is read.
     at: u64 = 0,
-    /// The document whose window an inflating source holds, and where its room was made.
+    /// The document whose window a streamed source holds, and where its room was made.
     lent: ?struct { doc: *Document, alloc: std.mem.Allocator } = null,
 
     /// Data already undone (`Document.unfiltered`), read as it is.
@@ -966,7 +967,7 @@ pub const Reading = struct {
     /// data its filter finds damaged past what it gave.
     pub fn read(reading: *Reading, out: []u8) Error!u32 {
         switch (reading.source) {
-            .inflating => |*inflating| return inflating.read(out),
+            .streamed => |*streamed| return streamed.read(out),
             .whole => |bytes| {
                 assert(reading.at <= bytes.len);
                 const count: u32 = @intCast(@min(out.len, bytes.len - reading.at));
@@ -977,11 +978,11 @@ pub const Reading = struct {
         }
     }
 
-    /// Done with: an inflating source's room given back, and the window it held.
+    /// Done with: a streamed source's room given back, and the window it held.
     pub fn end(reading: *Reading) void {
         const lent = reading.lent orelse return;
         assert(lent.doc.window_lent);
-        reading.source.inflating.deinit(lent.alloc);
+        reading.source.streamed.deinit(lent.alloc);
         lent.doc.window_lent = false;
         reading.lent = null;
     }

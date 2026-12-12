@@ -214,77 +214,126 @@ fn kept(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) Error![]u8 {
     return bytes;
 }
 
-/// A Flate stream inflated as it's read (`read`), its predictor's rows undone one at a
-/// time (7.4.4.4): the bytes `decode` makes of it whole, a piece at a time, so a
-/// picture's samples are read a row at a time and never held whole. As `decode` gives
-/// them, the bytes before any damage, and a PNG predictor's whole rows alone. Inflated
-/// through the caller's window, which it holds until it's done with it; made where it
-/// stays (`begin`), as its inflating reads from its own input.
-pub const Inflating = struct {
-    in: std.Io.Reader,
-    decompress: flate.Decompress,
+/// A stream's data undone as it's read (`read`) through its last filter, Flate, LZW or
+/// run length, a predictor's rows (7.4.4.4) undone one at a time: the bytes `decode`
+/// makes of it whole, a piece at a time, so a picture's samples are read a row at a time
+/// and never held whole. As `decode` gives them, a Flate stream's bytes before any
+/// damage, and a PNG predictor's whole rows alone. Flate is inflated through the
+/// caller's window, which it holds until it's done with it; made where it stays
+/// (`begin`), as its inflating reads from its own input.
+pub const Streamed = struct {
+    source: Source,
     /// Its predictor's rows, null for none.
     rows: ?PredictedRows,
-    /// The bytes inflated so far are added here as they're given (document.zig
+    /// The bytes made so far are added here as they're given (document.zig
     /// `bytes_decoded`).
     made_bytes: *u64,
-    /// Whether the inflating has met the data's end or damage: what it made before
-    /// is still given, then nothing.
-    ended: bool,
 
-    /// `data` to be inflated through `window`, its predictor's rows in `alloc`: refused
-    /// as `decode` refuses a predictor it doesn't take.
+    /// What each filter it undoes holds between reads: Flate's input and inflating;
+    /// LZW's codes and the string its last code stands for; run length's runs and the
+    /// run under way; and how much of that string or run is given.
+    const Source = union(enum) {
+        flate: struct { in: std.Io.Reader, decompress: flate.Decompress, ended: bool },
+        lzw: struct { codes: LzwCodes, string: [lzw_string_max]u8, length: u32, given: u32 },
+        run_length: struct { runs: Runs, run: ?Run, given: u32 },
+    };
+
+    /// Whether `filter` is undone as it's read: the filters whose data grows as it's
+    /// undone. The ASCII ones give no more than they're given.
+    pub fn streams(filter: Filter) bool {
+        return switch (filter) {
+            .flate, .lzw, .run_length => true,
+            .ascii_hex, .ascii85, .dct, .jpx, .ccitt, .jbig2 => false,
+        };
+    }
+
+    /// `data` to be undone through `filter`, Flate's inflating through `window`, its
+    /// predictor's rows in `alloc`: refused as `decode` refuses a predictor it doesn't
+    /// take. Run length takes none (7.4.5).
     pub fn begin(
-        inflating: *Inflating,
+        streamed: *Streamed,
         alloc: std.mem.Allocator,
         data: []const u8,
+        filter: Filter,
         params: Params,
         window: *Window,
         made_bytes: *u64,
     ) Error!void {
         assert(data.len <= std.math.maxInt(u32));
-        const predictor = try predictor_of(params);
-        inflating.* = .{
-            .in = .fixed(data),
-            .decompress = undefined,
-            .rows = null,
-            .made_bytes = made_bytes,
-            .ended = false,
-        };
-        inflating.decompress = .init(&inflating.in, .zlib, window);
-        if (predictor) |each| inflating.rows = try .init(alloc, each);
-        assert(inflating.in.seek == 0);
+        assert(streams(filter));
+        streamed.* = .{ .source = undefined, .rows = null, .made_bytes = made_bytes };
+        switch (filter) {
+            .flate => {
+                streamed.source = .{ .flate = .{
+                    .in = .fixed(data),
+                    .decompress = undefined,
+                    .ended = false,
+                } };
+                const inflating = &streamed.source.flate;
+                inflating.decompress = .init(&inflating.in, .zlib, window);
+            },
+            .lzw => streamed.source = .{ .lzw = .{
+                .codes = .of(data, params),
+                .string = undefined,
+                .length = 0,
+                .given = 0,
+            } },
+            .run_length => {
+                const runs: Runs = .{ .data = data };
+                streamed.source = .{ .run_length = .{ .runs = runs, .run = null, .given = 0 } };
+                return;
+            },
+            .ascii_hex, .ascii85, .dct, .jpx, .ccitt, .jbig2 => unreachable, // Asserted above
+        }
+        const predictor = try predictor_of(params) orelse return;
+        streamed.rows = try .init(alloc, predictor);
     }
 
     /// The rows' room given back to `alloc`, as `begin` took it.
-    pub fn deinit(inflating: *Inflating, alloc: std.mem.Allocator) void {
-        if (inflating.rows) |*rows| rows.deinit(alloc);
-        inflating.rows = null;
+    pub fn deinit(streamed: *Streamed, alloc: std.mem.Allocator) void {
+        if (streamed.rows) |*rows| rows.deinit(alloc);
+        streamed.rows = null;
     }
 
     /// The next bytes into `out`: all of it, or fewer at the data's end.
-    pub fn read(inflating: *Inflating, out: []u8) Error!u32 {
+    pub fn read(streamed: *Streamed, out: []u8) Error!u32 {
+        const made_before = streamed.made_bytes.*;
         var given: u32 = 0;
         // Each turn gives a byte at least, or the data has ended
         for (0..out.len + 1) |_| {
             if (given == out.len) break;
-            const more = if (inflating.rows) |*rows|
-                try inflating.predicted(rows, out[given..])
+            const more = if (streamed.rows) |*rows|
+                try streamed.predicted(rows, out[given..])
             else
-                inflating.inflated(out[given..]);
+                try streamed.undone(out[given..]);
             if (more == 0) break;
             given += more;
         } else unreachable; // Filled, or ended
         assert(given <= out.len);
+        assert(streamed.made_bytes.* >= made_before);
         return given;
     }
 
-    /// Bytes inflated into `out`, as many as come at once: none past the data's end.
-    fn inflated(inflating: *Inflating, out: []u8) u32 {
+    /// Bytes undone by the filter into `out`, as many as come at once: none past the
+    /// data's end.
+    fn undone(streamed: *Streamed, out: []u8) Error!u32 {
+        assert(out.len > 0);
+        const count = switch (streamed.source) {
+            .flate => |*inflating| inflated(inflating, out),
+            .lzw => |*lzw_state| try lzw_given(lzw_state, out),
+            .run_length => |*runs_state| try runs_given(runs_state, out),
+        };
+        streamed.made_bytes.* += count;
+        assert(count <= out.len);
+        return count;
+    }
+
+    /// Inflated bytes into `out`: none past the data's end. At its end, or damaged past
+    /// here, what it made before stands, the last of it still in its buffer, as
+    /// `inflate` keeps it.
+    fn inflated(inflating: *@FieldType(Source, "flate"), out: []u8) u32 {
         assert(out.len > 0);
         const reader = &inflating.decompress.reader;
-        // At its end, or damaged past here: what it made before stands, the last of it
-        // still in its buffer, as `inflate` keeps it
         const made = if (inflating.ended) reader.buffered() else reader.peekGreedy(1) catch |err|
             switch (err) {
                 error.EndOfStream, error.ReadFailed => made: {
@@ -295,17 +344,55 @@ pub const Inflating = struct {
         const count: u32 = @intCast(@min(made.len, out.len));
         @memcpy(out[0..count], made[0..count]);
         reader.toss(count);
-        inflating.made_bytes.* += count;
         assert(count > 0 or inflating.ended);
+        return count;
+    }
+
+    /// The next code's string's bytes into `out`, the next code read when the last's
+    /// are all given: none past the data's end.
+    fn lzw_given(lzw_state: *@FieldType(Source, "lzw"), out: []u8) Error!u32 {
+        assert(out.len > 0);
+        if (lzw_state.given == lzw_state.length) {
+            const string = try lzw_state.codes.next(&lzw_state.string) orelse return 0;
+            lzw_state.length = @intCast(string.len);
+            lzw_state.given = 0;
+        }
+        const left = lzw_state.length - lzw_state.given;
+        const count: u32 = @intCast(@min(left, out.len));
+        @memcpy(out[0..count], lzw_state.string[lzw_state.given..][0..count]);
+        lzw_state.given += count;
+        assert(lzw_state.given <= lzw_state.length);
+        return count;
+    }
+
+    /// The run under way's bytes into `out`, the next run read when the last's are all
+    /// given: none past the data's end.
+    fn runs_given(runs_state: *@FieldType(Source, "run_length"), out: []u8) Error!u32 {
+        assert(out.len > 0);
+        const run = if (runs_state.run) |run| run else run: {
+            const next = try runs_state.runs.next() orelse return 0;
+            runs_state.run = next;
+            runs_state.given = 0;
+            break :run next;
+        };
+        const left = run.length() - runs_state.given;
+        const count: u32 = @min(left, @as(u32, @intCast(out.len)));
+        switch (run) {
+            .bytes => |bytes| @memcpy(out[0..count], bytes[runs_state.given..][0..count]),
+            .repeated => |repeated| @memset(out[0..count], repeated.byte),
+        }
+        runs_state.given += count;
+        if (runs_state.given == run.length()) runs_state.run = null;
+        assert(count > 0);
         return count;
     }
 
     /// The undone rows' bytes into `out`, the next row undone when the last is all
     /// given: none past the data's last row.
-    fn predicted(inflating: *Inflating, rows: *PredictedRows, out: []u8) Error!u32 {
+    fn predicted(streamed: *Streamed, rows: *PredictedRows, out: []u8) Error!u32 {
         assert(out.len > 0);
         if (rows.held == 0) {
-            rows.held = try inflating.next_row(rows);
+            rows.held = try streamed.next_row(rows);
             rows.length = rows.held;
         }
         const count = @min(rows.held, @as(u32, @intCast(out.len)));
@@ -316,11 +403,12 @@ pub const Inflating = struct {
         return count;
     }
 
-    /// The next row inflated and undone into `rows.line`, the last one its row above:
-    /// its bytes, none past the last. A row cut short is given as it is with TIFF's
-    /// predictor and dropped with PNG's, as `predicted` leaves them whole.
-    fn next_row(inflating: *Inflating, rows: *PredictedRows) Error!u32 {
+    /// The next row undone by the filter and its predictor into `rows.line`, the last
+    /// one its row above: its bytes, none past the last. A row cut short is given as it
+    /// is with TIFF's predictor and dropped with PNG's, as `predicted` leaves them whole.
+    fn next_row(streamed: *Streamed, rows: *PredictedRows) Error!u32 {
         const predictor = rows.predictor;
+        assert(rows.held == 0); // The last row all given
         std.mem.swap([]u8, &rows.line, &rows.above);
         const raw = switch (predictor.kind) {
             .tiff => rows.line,
@@ -330,10 +418,11 @@ pub const Inflating = struct {
         // Each turn fills a byte at least, or the data has ended
         for (0..raw.len + 1) |_| {
             if (filled == raw.len) break;
-            const more = inflating.inflated(raw[filled..]);
+            const more = try streamed.undone(raw[filled..]);
             if (more == 0) break;
             filled += more;
         } else unreachable; // Filled, or ended
+        assert(filled <= raw.len);
         switch (predictor.kind) {
             .tiff => {
                 if (filled == raw.len) tiff_row(rows.line, predictor.params);
@@ -357,7 +446,7 @@ pub const Inflating = struct {
     }
 };
 
-/// A predictor's rows as they're undone (`Inflating`): a row as stored, the row undone
+/// A predictor's rows as they're undone (`Streamed`): a row as stored, the row undone
 /// and the one above it, and how much of the row undone is still to be given.
 const PredictedRows = struct {
     predictor: Predictor,
@@ -616,7 +705,7 @@ comptime {
 }
 
 /// A length byte then that many bytes and one more, as they are, or one byte repeated
-/// (see `run_end`), each run at most `run_end` bytes.
+/// (see `run_end`), each run at most `run_end` bytes (`Runs`).
 fn run_length(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -627,27 +716,67 @@ fn run_length(
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     errdefer made_bytes.* += out.items.len; // Made before it failed
-    var at: u32 = 0;
-    while (at < data.len) {
-        const length = data[at];
-        at += 1;
-        if (length == run_end) break;
-        if (length < run_end) {
-            const end = at + @as(u32, length) + 1;
-            if (end > data.len) return error.Malformed;
-            try out.appendSlice(alloc, data[at..end]);
-            at = end;
-        } else {
-            if (at >= data.len) return error.Malformed;
-            try out.appendNTimes(alloc, data[at], run_repeated_from - @as(u32, length));
-            at += 1;
+    var runs: Runs = .{ .data = data };
+    // Each run takes a byte of the data at least
+    for (0..data.len + 1) |_| {
+        const run = try runs.next() orelse break;
+        switch (run) {
+            .bytes => |bytes| try out.appendSlice(alloc, bytes),
+            .repeated => |repeated| try out.appendNTimes(alloc, repeated.byte, repeated.count),
         }
         if (out.items.len > size_max) return error.TooLarge;
-    }
+    } else unreachable; // The data's end, or its end marker
     assert(out.items.len <= size_max);
     made_bytes.* += out.items.len;
     return kept(alloc, &out);
 }
+
+/// A run of run length's data: bytes as they are, or one byte repeated.
+const Run = union(enum) {
+    bytes: []const u8,
+    repeated: struct { byte: u8, count: u32 },
+
+    fn length(run: Run) u32 {
+        const count: u32 = switch (run) {
+            .bytes => |bytes| @intCast(bytes.len),
+            .repeated => |repeated| repeated.count,
+        };
+        assert(count >= 1);
+        assert(count <= run_end);
+        return count;
+    }
+};
+
+/// Run length's runs, read one at a time: each a length byte and what it says.
+const Runs = struct {
+    data: []const u8,
+    at: u32 = 0,
+
+    /// The next run: null past the data's end, or at its end marker. Refused for a run
+    /// the data cuts short.
+    fn next(runs: *Runs) Error!?Run {
+        assert(runs.at <= runs.data.len);
+        if (runs.at == runs.data.len) return null;
+        const length = runs.data[runs.at];
+        runs.at += 1;
+        if (length == run_end) {
+            runs.at = @intCast(runs.data.len); // Nothing after the end is read
+            return null;
+        }
+        assert(runs.at <= runs.data.len);
+        if (length < run_end) {
+            const end = runs.at + @as(u32, length) + 1;
+            if (end > runs.data.len) return error.Malformed;
+            const bytes = runs.data[runs.at..end];
+            runs.at = end;
+            return .{ .bytes = bytes };
+        }
+        if (runs.at >= runs.data.len) return error.Malformed;
+        const byte = runs.data[runs.at];
+        runs.at += 1;
+        return .{ .repeated = .{ .byte = byte, .count = run_repeated_from - @as(u32, length) } };
+    }
+};
 
 /// LZW's codes (7.4.4.2): the 256 bytes, then `lzw_clear`, which empties the table,
 /// `lzw_end`, which ends the data, and the strings the table adds from `lzw_first` on,
@@ -665,7 +794,12 @@ comptime {
     assert(lzw_literals == 1 << (lzw_width_min - 1)); // A byte and one bit more at first
 }
 
-/// LZW's codes, as wide as the table needs: `lzw_clear` clears it, `lzw_end` ends.
+/// The longest string an LZW code stands for: a byte for each code the table holds,
+/// and one more.
+const lzw_string_max = lzw_codes_max + 1;
+
+/// LZW's codes, as wide as the table needs: `lzw_clear` clears it, `lzw_end` ends
+/// (`LzwCodes`).
 fn lzw(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -674,30 +808,60 @@ fn lzw(
     made_bytes: *u64,
 ) Error![]u8 {
     assert(size_max > 0);
-    const early: u32 = if (params.early_change == 0) 0 else 1;
-    var table: Lzw = .{};
+    var codes: LzwCodes = .of(data, params);
+    var string: [lzw_string_max]u8 = undefined;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
     errdefer made_bytes.* += out.items.len; // Made before it failed
-    var bits: Bits = .{ .data = data };
-    var previous: ?u16 = null;
-    // Each turn takes at least the narrowest code's bits
+    // Each code takes at least the narrowest code's bits
     for (0..data.len * bits_per_byte / lzw_width_min + 1) |_| {
-        const code: u16 = @intCast(bits.read_within(table.width(early)) orelse break);
-        if (code == lzw_end) break;
-        if (code == lzw_clear) {
-            table.clear();
-            previous = null;
-            continue;
-        }
-        try table.emit(alloc, &out, code, previous);
-        previous = code;
+        const bytes = try codes.next(&string) orelse break;
+        try out.appendSlice(alloc, bytes);
         if (out.items.len > size_max) return error.TooLarge;
-    }
+    } else unreachable; // The data's end, or its end code
     assert(out.items.len <= size_max);
     made_bytes.* += out.items.len;
     return kept(alloc, &out);
 }
+
+/// LZW's codes read one at a time, each the string it stands for, the table they're
+/// read through built as they come.
+const LzwCodes = struct {
+    bits: Bits,
+    table: Lzw = .{},
+    previous: ?u16 = null,
+    /// Whether codes widen a code early, as most writers do (`/EarlyChange`).
+    early: u32,
+
+    fn of(data: []const u8, params: Params) LzwCodes {
+        const codes: LzwCodes = .{
+            .bits = .{ .data = data },
+            .early = if (params.early_change == 0) 0 else 1,
+        };
+        assert(codes.early <= 1);
+        assert(codes.bits.at == 0);
+        return codes;
+    }
+
+    /// The next code's string, written into `string`: null at the data's end or its end
+    /// code. The table cleared by a clear code on the way.
+    fn next(codes: *LzwCodes, string: *[lzw_string_max]u8) Error!?[]const u8 {
+        // Clears one after another, each its code's bits
+        for (0..codes.bits.data.len * bits_per_byte / lzw_width_min + 1) |_| {
+            const width = codes.table.width(codes.early);
+            const code: u16 = @intCast(codes.bits.read_within(width) orelse return null);
+            if (code == lzw_end) return null;
+            if (code == lzw_clear) {
+                codes.table.clear();
+                codes.previous = null;
+                continue;
+            }
+            const length = try codes.table.emit(string, code, codes.previous);
+            codes.previous = code;
+            return string[0..length];
+        } else return null; // Past every code the data holds
+    }
+};
 
 /// LZW's table of strings, each a code's string before it plus one byte.
 const Lzw = struct {
@@ -722,65 +886,62 @@ const Lzw = struct {
         return lzw_width_max;
     }
 
-    /// Writes `code`'s string onto `out` and adds the string it makes with the one before.
+    /// Writes `code`'s string into `string`, its length returned, and adds the string it
+    /// makes with the one before.
     fn emit(
         table: *Lzw,
-        alloc: std.mem.Allocator,
-        out: *std.ArrayList(u8),
+        string: *[lzw_string_max]u8,
         code: u16,
         previous: ?u16,
-    ) Error!void {
+    ) Error!u32 {
         assert(table.count <= lzw_codes_max);
         if (code > table.count or (code == table.count and previous == null)) {
             return error.Malformed;
         }
-        const start = out.items.len;
         const known = code < table.count;
         if (!known) assert(previous != null); // KwKwK follows a code, as checked above
         // The code's own string, or (KwKwK) the previous one's and its first byte
-        try table.write(alloc, out, if (known) code else previous.?);
-        if (!known) try out.append(alloc, out.items[start]);
-        const before = previous orelse return; // The first code after a clear adds none
-        if (table.count == lzw_codes_max) return; // Full: codes stay widest until a clear
+        var length = try table.write(string, if (known) code else previous.?);
+        if (!known) {
+            string[length] = string[0];
+            length += 1;
+        }
+        const before = previous orelse return length; // The first after a clear adds none
+        // Full: codes stay widest until a clear
+        if (table.count == lzw_codes_max) return length;
         table.prefix[table.count] = before;
-        table.last[table.count] = out.items[start];
+        table.last[table.count] = string[0];
         table.first[table.count] = table.first_of(before);
         table.count += 1;
+        assert(length <= lzw_string_max);
+        return length;
     }
 
     fn first_of(table: *const Lzw, code: u16) u8 {
         return if (code < lzw_literals) @intCast(code) else table.first[code];
     }
 
-    /// `code`'s string, written from its end back through its prefixes.
-    fn write(
-        table: *const Lzw,
-        alloc: std.mem.Allocator,
-        out: *std.ArrayList(u8),
-        code: u16,
-    ) Error!void {
-        // Its length first, along its prefixes to the byte the chain ends at, then its
-        // bytes put straight into `out` from its end back: no string held on the way,
-        // whose room the safe build would fill as undefined for every code
+    /// `code`'s string written into `string` from its end back through its prefixes: its
+    /// length. Its length found first, along its prefixes to the byte the chain ends at.
+    fn write(table: *const Lzw, string: *[lzw_string_max]u8, code: u16) Error!u32 {
+        assert(table.count <= lzw_codes_max);
         var length: u32 = 1;
         var link = code;
         while (link >= lzw_literals) : (length += 1) {
             if (link == lzw_clear or link == lzw_end) return error.Malformed;
-            if (length > lzw_codes_max) return error.Malformed; // A chain no table holds
+            if (length >= lzw_codes_max) return error.Malformed; // A chain no table holds
             link = table.prefix[link];
         }
-        try out.ensureUnusedCapacity(alloc, length);
-        const start = out.items.len;
-        out.items.len += length;
-        var at = start + length;
+        var at = length;
         link = code;
         while (link >= lzw_literals) {
             at -= 1;
-            out.items[at] = table.last[link];
+            string[at] = table.last[link];
             link = table.prefix[link];
         }
-        out.items[start] = @intCast(link);
-        assert(at == start + 1);
+        string[0] = @intCast(link);
+        assert(at == 1);
+        return length;
     }
 };
 
@@ -800,7 +961,7 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     try std.testing.expectError(error.TooLarge, small);
 }
 
-test "a Flate stream read a piece at a time gives the bytes it gives whole" {
+test "a Flate stream read a piece at a time gives the bytes it gives whole, its predictor too" {
     var prng = std.Random.DefaultPrng.init(0x696e666c);
     const random = prng.random();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -824,25 +985,59 @@ test "a Flate stream read a piece at a time gives the bytes it gives whole" {
             }
             if (ending == 2 and number >= 10) plain[stored] = 7; // No filter's
             const compressed = try test_files.flate(alloc, plain);
-            var made: u64 = 0; // What it made, not looked at here
-            const whole = decode(alloc, compressed, .flate, params, 1 << 20, window, &made);
-            var inflating: Inflating = undefined;
-            try inflating.begin(alloc, compressed, params, window, &made);
-            defer inflating.deinit(alloc);
-            var pieces: std.ArrayList(u8) = .empty;
-            const got: Error![]const u8 = for (0..plain.len + 1) |_| {
-                var piece: [11]u8 = undefined;
-                const asked = 1 + random.uintLessThan(u32, piece.len);
-                const count = inflating.read(piece[0..asked]) catch |err| break err;
-                try pieces.appendSlice(alloc, piece[0..count]);
-                if (count < asked) break pieces.items;
-            } else unreachable;
-            if (whole) |expected| {
-                try std.testing.expectEqualSlices(u8, expected, try got);
-            } else |err| {
-                try std.testing.expectError(err, got);
-            }
+            try test_streamed_as_whole(alloc, random, compressed, .flate, params, window);
         }
+    }
+}
+
+test "LZW and run length read a piece at a time give the bytes they give whole" {
+    var prng = std.Random.DefaultPrng.init(0x6c7a7772);
+    const random = prng.random();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const window = try alloc.create(Window);
+    // The spec's own LZW example (7.4.4.2), with and without a predictor, then damage
+    const example = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
+    const up: Params = .{ .predictor = 12, .columns = 4 };
+    try test_streamed_as_whole(alloc, random, &example, .lzw, .{}, window);
+    try test_streamed_as_whole(alloc, random, &example, .lzw, up, window);
+    var data: [300]u8 = undefined;
+    for (0..200) |_| {
+        random.bytes(&data);
+        const length = 1 + random.uintLessThan(u32, data.len);
+        try test_streamed_as_whole(alloc, random, data[0..length], .lzw, .{}, window);
+        try test_streamed_as_whole(alloc, random, data[0..length], .run_length, .{}, window);
+    }
+}
+
+/// `data` read through `filter` in pieces of any size, as `Streamed` reads it, is what
+/// `decode` makes of it whole, or fails as it does.
+fn test_streamed_as_whole(
+    alloc: std.mem.Allocator,
+    random: std.Random,
+    data: []const u8,
+    filter: Filter,
+    params: Params,
+    window: *Window,
+) !void {
+    var made: u64 = 0; // What it made, not looked at here
+    const whole = decode(alloc, data, filter, params, 1 << 20, window, &made);
+    var streamed: Streamed = undefined;
+    try streamed.begin(alloc, data, filter, params, window, &made);
+    defer streamed.deinit(alloc);
+    var pieces: std.ArrayList(u8) = .empty;
+    const got: Error![]const u8 = for (0..(1 << 20) + 1) |_| {
+        var piece: [11]u8 = undefined;
+        const asked = 1 + random.uintLessThan(u32, piece.len);
+        const count = streamed.read(piece[0..asked]) catch |err| break err;
+        try pieces.appendSlice(alloc, piece[0..count]);
+        if (count < asked) break pieces.items;
+    } else unreachable;
+    if (whole) |expected| {
+        try std.testing.expectEqualSlices(u8, expected, try got);
+    } else |err| {
+        try std.testing.expectError(err, got);
     }
 }
 

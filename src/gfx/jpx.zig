@@ -1032,19 +1032,29 @@ const Plane = struct {
 
     /// Each sample made its 8-bit level: the DC level shift (G.1.2) undone, so a
     /// signed component's middle is gray too, held to its depth, and scaled to a byte.
+    /// Each sample is read before the byte at its index is written, and never after.
     fn levels(plane: *const Plane, component: codestream.Component) void {
         assert(component.depth >= 1);
         assert(component.depth <= codestream.depth_max);
         const middle: i64 = @as(i64, 1) << @intCast(component.depth - 1);
         const scaling: jpx_file.Levels = .of(component.depth);
         const out = plane.out;
-        for (out, 0..) |*byte, index| {
-            const value = plane.sample(@intCast(index)) + middle;
-            byte.* = scaling.level(@intCast(std.math.clamp(value, 0, scaling.most)));
+        assert(out.len == plane.samples.len);
+        if (plane.reversible) {
+            for (out, plane.samples) |*byte, sample| {
+                const value = sample + middle;
+                byte.* = scaling.level(@intCast(std.math.clamp(value, 0, scaling.most)));
+            }
+        } else {
+            for (out, plane.reals()) |*byte, real| {
+                const value = nearest(real) + middle;
+                byte.* = scaling.level(@intCast(std.math.clamp(value, 0, scaling.most)));
+            }
         }
     }
 
-    /// Each sample made a palette's index (I.5.3.4): its value, held to a byte's.
+    /// Each sample made a palette's index (I.5.3.4): its value, held to a byte's. Each
+    /// is read before the byte at its index is written, and never after.
     fn indices(plane: *const Plane, component: codestream.Component) void {
         assert(component.depth >= 1);
         const out = plane.out;
@@ -1052,26 +1062,83 @@ const Plane = struct {
         // An unsigned component's DC level shift undone (G.1.2), a signed one's as it is
         const middle = @as(i64, 1) << @intCast(component.depth - 1);
         const shift: i64 = if (component.signed) 0 else middle;
-        for (out, 0..) |*byte, index| {
-            const value = plane.sample(@intCast(index)) + shift;
-            byte.* = @intCast(std.math.clamp(value, 0, std.math.maxInt(u8)));
+        if (plane.reversible) {
+            for (out, plane.samples) |*byte, sample| {
+                const value = sample + shift;
+                byte.* = @intCast(std.math.clamp(value, 0, std.math.maxInt(u8)));
+            }
+        } else {
+            for (out, plane.reals()) |*byte, real| {
+                const value = nearest(real) + shift;
+                byte.* = @intCast(std.math.clamp(value, 0, std.math.maxInt(u8)));
+            }
         }
-    }
-
-    /// Sample `index`, a real one rounded to the nearest whole number. Read before the
-    /// byte at the same index is written, and never again after.
-    fn sample(plane: *const Plane, index: u32) i64 {
-        assert(index < plane.samples.len);
-        if (plane.reversible) return plane.samples[index];
-        const real = plane.reals()[index];
-        const held = std.math.clamp(real, -level_real_most, level_real_most);
-        return @intFromFloat(@round(held));
     }
 };
 
-/// The most a real sample is held to before it's rounded: past any depth's levels, and
-/// inside an i64.
-const level_real_most: f32 = 1 << 24;
+/// The bits of an f32 a real sample is rounded by (IEEE 754 binary32): its fraction's,
+/// its exponent's, and the exponent of 1.
+const real_fraction_bits = std.math.floatMantissaBits(f32);
+const real_exponent_all: u32 = (1 << std.math.floatExponentBits(f32)) - 1;
+const real_exponent_one: u32 = real_exponent_all >> 1;
+/// The exponents of a half, of the least real whose every bit is whole, and of the
+/// least held (`level_real_most`).
+const real_exponent_half = real_exponent_one - 1;
+const real_exponent_whole = real_exponent_one + real_fraction_bits;
+const real_exponent_held = real_exponent_whole + 1;
+
+/// The most a real sample's magnitude is held to before it's rounded: 2 to the 24, past
+/// any depth's levels (`codestream.depth_max`), and the least f32 whose step is 2.
+const level_real_most: u32 = 1 << (real_fraction_bits + 1);
+
+comptime {
+    assert(level_real_most > 1 << codestream.depth_max);
+    assert(@as(f32, level_real_most) == @as(f32, @floatFromInt(level_real_most)));
+}
+
+/// A real sample held to `level_real_most` either way and rounded to the nearest whole
+/// number, a half away from 0, from its bits alone: so the device, whose processor has
+/// no rounding instruction (an f32's `@round` is a call) and waits on each comparison
+/// of reals, makes the same whole numbers with none. A NaN, which no wavelet of finite
+/// coefficients makes, is 0.
+fn nearest(real: f32) i64 {
+    const bits: u32 = @bitCast(real);
+    const exponent = bits >> real_fraction_bits & real_exponent_all;
+    const fraction = bits & ((1 << real_fraction_bits) - 1);
+    if (exponent == real_exponent_all and fraction != 0) return 0; // NaN
+    var magnitude: u32 = level_real_most; // Held there, infinity too
+    if (exponent < real_exponent_half) {
+        magnitude = 0; // Less than a half
+    } else if (exponent < real_exponent_held) {
+        // The fraction with its leading 1, a whole number times 2 to the exponent's
+        // distance below the whole reals', from 24 (a half to 1) down to 0
+        const whole = fraction | 1 << real_fraction_bits;
+        const shift: u5 = @intCast(real_exponent_whole - exponent);
+        const half = (@as(u32, 1) << shift) >> 1;
+        magnitude = (whole + half) >> shift;
+    }
+    assert(magnitude <= level_real_most);
+    const signed: i64 = magnitude;
+    return if (bits >> (real_fraction_bits + std.math.floatExponentBits(f32)) == 1)
+        -signed
+    else
+        signed;
+}
+
+test "a real sample is rounded as @round rounds it, held to the most" {
+    const most: f32 = @floatFromInt(level_real_most);
+    const reals = [_]f32{
+        0,     -0.0,      0.49999997,        0.5,                -0.5,     1.5,         2.5,
+        -2.5,  8388607.5, 8388608,           16777215,           16777216, 3.4e38,      -3.4e38,
+        1e-40, -1e-40,    std.math.inf(f32), -std.math.inf(f32), 254.5,    -0.50000006,
+    };
+    for (reals) |real| {
+        const held = std.math.clamp(real, -most, most);
+        const rounded: i64 = @intFromFloat(@round(held));
+        try std.testing.expectEqual(rounded, nearest(real));
+    }
+    try std.testing.expectEqual(@as(i64, 0), nearest(std.math.nan(f32)));
+}
 
 /// A subband's dequantization (E.1): its magnitude bit-planes (E-2, the region of
 /// interest's shift with them), and its step size (E-3).

@@ -669,9 +669,10 @@ fn read_mesh(
         format.bits_flag = try bits_of(doc, dict, "BitsPerFlag") orelse return null;
         if (!mesh.Format.allows(format.bits_flag, .flag)) return null;
     } else {
-        const per_row = try bits_of(doc, dict, "VerticesPerRow") orelse return null;
-        if (per_row < 2 or per_row > mesh.lattice_row_max) return null;
-        format.vertices_per_row = per_row;
+        const given = try doc.deref(dict.get("VerticesPerRow") orelse return null);
+        // At least two (8.7.4.5.7, table 85), at most what a lattice's row holds
+        const per_row = given.int_in(u32, .{ .min = 2, .max = mesh.lattice_row_max });
+        format.vertices_per_row = per_row orelse return null;
     }
     const decode = try function.pairs(doc, common.work, dict.get("Decode")) orelse return null;
     if (decode.len != 2 + format.components) return null;
@@ -685,12 +686,13 @@ fn read_mesh(
     return .{ .mesh = made, .ramp = ramp };
 }
 
-/// A whole number the dictionary gives under `key`, from 1 to a lattice's longest row:
-/// null for none, or one that isn't.
+/// A depth in bits the dictionary gives under `key`, from 1 to the 32 a value is read in
+/// at most (table 84's deepest): null for none, or one that isn't, which the format's
+/// own depths (`mesh.Format.allows`) then narrow.
 fn bits_of(doc: *Document, dict: Dict, key: []const u8) error{OutOfMemory}!?u32 {
     const given = try doc.deref(dict.get(key) orelse return null);
-    const number = given.int_in(u32, .{ .min = 1, .max = mesh.lattice_row_max }) orelse return null;
+    const number = given.int_in(u32, .{ .min = 1, .max = @bitSizeOf(u32) }) orelse return null;
     assert(number >= 1);
-    assert(number <= mesh.lattice_row_max);
+    assert(number <= @bitSizeOf(u32));
     return number;
 }

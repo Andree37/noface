@@ -230,17 +230,23 @@ pub const Levels = struct {
         assert(depth >= 1);
         assert(depth <= codestream.depth_max);
         const most: u64 = (@as(u64, 1) << @intCast(depth)) - 1;
-        const scaled: u64 = @as(u64, std.math.maxInt(u8)) << fraction_bits;
-        return .{ .most = @intCast(most), .factor = (scaled + most / 2) / most };
+        const byte_most: u64 = @as(u64, std.math.maxInt(u8)) << fraction_bits;
+        const levels: Levels = .{ .most = @intCast(most), .factor = (byte_most + most / 2) / most };
+        // The most sample's level is a byte's most, so every level is a byte: checked
+        // once a depth, not as each sample is made one
+        assert(levels.scaled(levels.most) == std.math.maxInt(u8));
+        return levels;
     }
 
     /// A sample's level, held to the most there is first.
     pub fn level(levels: Levels, value: u32) u8 {
-        const held = @min(value, levels.most);
+        return @intCast(levels.scaled(@min(value, levels.most)));
+    }
+
+    /// A sample at most the most there is, scaled to a byte's levels and rounded.
+    fn scaled(levels: Levels, held: u32) u64 {
         const half: u64 = 1 << (fraction_bits - 1);
-        const shown = (held * levels.factor + half) >> fraction_bits;
-        assert(shown <= std.math.maxInt(u8));
-        return @intCast(shown);
+        return (held * levels.factor + half) >> fraction_bits;
     }
 };
 

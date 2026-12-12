@@ -939,21 +939,55 @@ fn make_gray(
             row.* = plane.out[sample_y * plane.width ..][0..plane.width];
         }
         const line = decoder.band[y * width ..][out.x0..out.x1];
-        for (line, 0..) |*pixel, x| {
-            var values: [codestream.kept_max]u8 = undefined;
-            for (rows[0..planes.len], values[0..planes.len], 0..) |row, *value, c| {
-                value.* = row[columns[c * across + x]] ^ flip;
-            }
-            pixel.* = gray_of(plan, &values, flip);
+        switch (plan.gray_from) {
+            inline else => |from| line_gray(from, plan, rows[0..planes.len], columns, flip, line),
         }
     }
 }
 
-/// A pixel's gray from its kept components' bytes, each turned round by `flip`.
-fn gray_of(plan: *const Plan, values: *const [codestream.kept_max]u8, flip: u8) u8 {
-    if (plan.gray_from == .table) assert(plan.table != null);
-    assert(plan.count <= values.len);
-    return switch (plan.gray_from) {
+/// A line's grays, each pixel's from its components' bytes in the planes' rows `rows`
+/// at its `columns`, each turned round by `flip`, made as `from` says: what a gray's
+/// made of chosen once a line, not at each pixel, and only the components it reads.
+fn line_gray(
+    comptime from: GrayFrom,
+    plan: *const Plan,
+    rows: []const []const u8,
+    columns: []const u32,
+    flip: u8,
+    line: []u8,
+) void {
+    const read = comptime components_read(from);
+    assert(rows.len >= read);
+    assert(columns.len == rows.len * line.len);
+    if (from == .table) assert(plan.table != null);
+    const across = line.len;
+    for (line, 0..) |*pixel, x| {
+        var values: [codestream.kept_max]u8 = undefined;
+        inline for (0..read) |c| values[c] = rows[c][columns[c * across + x]] ^ flip;
+        pixel.* = gray_of(from, plan, &values, flip);
+    }
+}
+
+/// The components a gray is made of, the first of them: a gray's or an index's one,
+/// RGB's three, CMYK's four.
+fn components_read(comptime from: GrayFrom) u32 {
+    return switch (from) {
+        .y, .table => 1,
+        .rgb => 3,
+        .cmyk => 4,
+    };
+}
+
+/// A pixel's gray from its components' bytes, each turned round by `flip`: the first
+/// `components_read(from)` of `values`.
+fn gray_of(
+    comptime from: GrayFrom,
+    plan: *const Plan,
+    values: *const [codestream.kept_max]u8,
+    flip: u8,
+) u8 {
+    comptime assert(components_read(from) <= codestream.kept_max);
+    return switch (from) {
         .y => values[0],
         .rgb => decoded.luma(values[0], values[1], values[2]),
         .cmyk => decoded.cmyk_gray(values.*),

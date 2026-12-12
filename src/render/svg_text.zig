@@ -18,6 +18,7 @@ const numbers = @import("../gfx/svg_numbers.zig");
 const truetype = @import("../gfx/truetype.zig");
 const painter_mod = @import("painter.zig");
 const stand_in = @import("stand_in.zig");
+const text_font = @import("../pdf/text_font.zig");
 const text_draw = @import("text_draw.zig");
 const svg_paint = @import("svg_paint.zig");
 const svg_style = @import("svg_style.zig");
@@ -236,7 +237,7 @@ const Face = struct {
     scale: f32,
 
     fn of(style: *const Style) Face {
-        const weight: stand_in.Style = .{ .bold = style.bold, .italic = style.italic };
+        const weight: text_font.Style = .{ .bold = style.bold, .italic = style.italic };
         const info = stand_in.face(style.family, weight);
         const em: f32 = @floatFromInt(truetype.units_per_em(info));
         assert(em > 0);

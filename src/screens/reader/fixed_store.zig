@@ -152,7 +152,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// such text is set narrower. And a graphics state's `/Font` set as `Tf` sets one
 /// (pdf/walk.zig), so such text is read and set in its own font. And a picture's colour
 /// key leaving its samples out (render/picture.zig `key_gray`), so such a page inks
-/// less.
+/// less. And a font giving no widths, or too few, as wide as the standard font of its
+/// kind (pdf/text_font.zig `own_widths`), where each code was half an em, so such text
+/// is read and set otherwise.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

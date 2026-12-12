@@ -16,7 +16,7 @@ const numbers = @import("../gfx/svg_numbers.zig");
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const raster = @import("../gfx/raster.zig");
-const stand_in = @import("stand_in.zig");
+const text_font = @import("../pdf/text_font.zig");
 
 /// The most rules a document's style sheets give, each selector of a group one: those
 /// past it are passed over. More than a drawing program writes.
@@ -105,7 +105,7 @@ pub const Painting = union(enum) {
 /// The family a `font-family` comes to among the faces noface has (stand_in.zig): the
 /// first of its names that's a generic family or names one noface knows the kind of,
 /// sans-serif otherwise, as most drawings set their text in it.
-pub const Family = stand_in.Family;
+pub const Family = text_font.Family;
 
 /// How a text chunk sits on its start (10.9.1, `text-anchor`).
 const Anchor = enum { start, middle, end };

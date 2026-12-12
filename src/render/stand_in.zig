@@ -29,11 +29,9 @@ const assert = std.debug.assert;
 const truetype = @import("../gfx/truetype.zig");
 const cjk = @import("../pdf/cjk.zig");
 const encodings = @import("../pdf/encodings.zig");
-
-pub const Family = enum { sans, serif, mono };
-
-/// A face's weight and slant.
-pub const Style = struct { bold: bool, italic: bool };
+const text_font = @import("../pdf/text_font.zig");
+const Family = text_font.Family;
+const Style = text_font.Style;
 
 /// Each family's files: regular, bold, italic, bold italic.
 const files = [3][4][]const u8{
@@ -89,17 +87,11 @@ pub const Faces = struct {
     symbols: ?truetype.Info = null,
 };
 
-/// What a font says of itself, that a face is chosen by: its name (`/BaseFont`, its
-/// subset tag left on or off), its descriptor's flags, weight and slant (9.8.2), those
-/// it doesn't give 0, whether the widths it gives its glyphs differ
-/// (pdf/text_font.zig `Font.widths_vary`), and the Chinese, Japanese or Korean
-/// collection its CIDs are of (`Composite.ordering`), null for another.
+/// What a font says of itself, that a face is chosen by: its name, descriptor and
+/// whether its widths differ (pdf/text_font.zig `Described`), and the Chinese, Japanese
+/// or Korean collection its CIDs are of (`Composite.ordering`), null for another.
 pub const Described = struct {
-    name: []const u8,
-    flags: u32 = 0,
-    weight: f32 = 0,
-    italic_angle: f32 = 0,
-    widths_vary: bool = false,
+    font: text_font.Described,
     ordering: ?cjk.Ordering = null,
 
     /// The Chinese, Japanese or Korean text the font is of, by its collection, else by
@@ -110,12 +102,12 @@ pub const Described = struct {
     pub fn cjk_text(described: *const Described) ?cjk.Ordering {
         if (described.ordering) |ordering| return ordering;
         var compact_bytes: [name_compact_max]u8 = undefined;
-        const name = compact(described.name, &compact_bytes);
+        const name = compact(described.font.name, &compact_bytes);
         assert(name.len <= name_compact_max);
         for (cjk_names) |typeface| {
             if (std.mem.indexOf(u8, name, typeface[0]) != null) return typeface[1];
         }
-        for (described.name) |byte| {
+        for (described.font.name) |byte| {
             if (byte > ascii_max) return .japan1;
         }
         return null;
@@ -180,25 +172,12 @@ comptime {
     for (cjk_names) |typeface| assert(typeface[0].len <= name_compact_max);
 }
 
-/// The descriptor's flags (9.8.2, table 123), each its bit's value.
-const flag_fixed_pitch = 1 << 0;
-const flag_serif = 1 << 1;
-const flag_italic = 1 << 6;
-const flag_force_bold = 1 << 18;
-/// The lightest weight that's bold (9.8.1, `/FontWeight`: 700 bold, 400 normal), and
-/// semibold's, 600, with it.
-const weight_bold_min = 600;
-
 /// The face for the font `described`, of those `available`: the CJK face for a font of
 /// Chinese, Japanese or Korean text when there is one (its Latin letters too: they're
 /// its own, set as the font sets them); the symbols face for a font of dingbats, by its
-/// name (`dingbats_names`), when there is one; else monospaced for a fixed-pitch font whose
-/// widths don't differ (a flag its widths belie is wrong: monospaced letters set at
-/// Arial's widths run into each other) or a Courier, serif for a serif font, a Times
-/// or Symbol (the standard ones, 9.6.2.2,
-/// whose fonts may come with no descriptor at all), else sans; bold and italic as its
-/// flags, weight and slant say, or its name does (`Helvetica-BoldOblique`,
-/// `Arial,Bold`: 9.6.2.2 and 9.6.3).
+/// name (`dingbats_names`), when there is one; else the one of its family and style
+/// (pdf/text_font.zig `Described`), whose letters are as wide as the standard font's of
+/// that kind it's measured by when it gives no widths.
 pub fn choose(described: *const Described, available: *const Faces) *const truetype.Info {
     if (available.cjk) |*cjk_face| {
         assert(cjk_face.glyph_count > 0); // Read as a font, or not given
@@ -206,82 +185,40 @@ pub fn choose(described: *const Described, available: *const Faces) *const truet
     }
     if (available.symbols) |*symbols_face| {
         assert(symbols_face.glyph_count > 0); // Read as a font, or not given
-        if (named(described.name, &dingbats_names)) return symbols_face;
+        if (text_font.name_holds(described.font.name, &dingbats_names)) return symbols_face;
     }
-    const name = described.name;
-    const flags = described.flags;
-    var family: Family = .sans;
-    if (flags & flag_serif != 0 or named(name, &serif_names)) family = .serif;
-    const fixed_pitch = flags & flag_fixed_pitch != 0 and !described.widths_vary;
-    if (fixed_pitch or named(name, &mono_names)) family = .mono;
-    const style: Style = .{
-        .bold = flags & flag_force_bold != 0 or described.weight >= weight_bold_min or
-            named(name, &bold_names),
-        .italic = flags & flag_italic != 0 or described.italic_angle != 0 or
-            named(name, &italic_names),
-    };
-    const chosen = face(family, style);
+    const chosen = face(described.font.family(), described.font.style());
     assert(chosen.glyph_count > 0);
     return chosen;
 }
 
-/// The parts of a font's name that say what it is: the standard fonts' own (9.6.2.2)
-/// and their usual stand-ins' (Courier New, Times New Roman).
-const mono_names = [_][]const u8{ "Courier", "Mono" };
 /// The part of the standard ZapfDingbats font's name its copies' names share
 /// (`ITC Zapf Dingbats`, `ZapfDingbatsITC`).
 const dingbats_names = [_][]const u8{"Dingbats"};
-const serif_names = [_][]const u8{ "Times", "Symbol" };
-const bold_names = [_][]const u8{ "Bold", "Black", "Heavy", "Semibold", "Demi" };
-const italic_names = [_][]const u8{ "Italic", "Oblique" };
-
-/// Whether `name` holds any of `parts`.
-fn named(name: []const u8, parts: []const []const u8) bool {
-    assert(parts.len > 0);
-    for (parts) |part| {
-        assert(part.len > 0);
-        if (std.mem.indexOf(u8, name, part) != null) return true;
-    }
-    return false;
-}
 
 test "a face is chosen by the standard fonts' names, with no descriptor" {
     try std.testing.expectEqual(face(.serif, .{ .bold = false, .italic = false }), choose(&.{
-        .name = "Times-Roman",
+        .font = .{ .name = "Times-Roman" },
     }, &.{}));
     try std.testing.expectEqual(face(.sans, .{ .bold = true, .italic = true }), choose(&.{
-        .name = "Helvetica-BoldOblique",
+        .font = .{ .name = "Helvetica-BoldOblique" },
     }, &.{}));
     try std.testing.expectEqual(face(.mono, .{ .bold = false, .italic = true }), choose(&.{
-        .name = "Courier-Oblique",
+        .font = .{ .name = "Courier-Oblique" },
     }, &.{}));
     try std.testing.expectEqual(face(.sans, .{ .bold = true, .italic = false }), choose(&.{
-        .name = "ABCDEF+Arial,Bold",
+        .font = .{ .name = "ABCDEF+Arial,Bold" },
     }, &.{}));
-}
-
-test "a face is chosen by a descriptor's flags, weight and slant" {
-    const serif_italic = choose(&.{ .name = "Minion", .flags = flag_serif | flag_italic }, &.{});
-    try std.testing.expectEqual(face(.serif, .{ .bold = false, .italic = true }), serif_italic);
-    const heavy = choose(&.{ .name = "Gill", .weight = 700, .italic_angle = -12 }, &.{});
-    try std.testing.expectEqual(face(.sans, .{ .bold = true, .italic = true }), heavy);
-    const flags = flag_fixed_pitch | flag_force_bold;
-    const fixed = choose(&.{ .name = "Letter", .flags = flags }, &.{});
-    try std.testing.expectEqual(face(.mono, .{ .bold = true, .italic = false }), fixed);
-    // Called fixed-pitch, its widths differing: once drawn monospaced, its letters ran
-    // into each other at the widths it gives them
-    const belied = choose(&.{ .name = "Times", .flags = flags, .widths_vary = true }, &.{});
-    try std.testing.expectEqual(face(.serif, .{ .bold = true, .italic = false }), belied);
 }
 
 test "a font of dingbats is drawn in the symbols face, when there is one" {
     // Any face stands for it here: which is chosen is all that's looked at
     const with_symbols: Faces = .{ .symbols = faces[1][0] };
-    const dingbats: Described = .{ .name = "ZapfDingbats" };
+    const dingbats: Described = .{ .font = .{ .name = "ZapfDingbats" } };
     try std.testing.expectEqual(&with_symbols.symbols.?, choose(&dingbats, &with_symbols));
     const sans = face(.sans, .{ .bold = false, .italic = false });
     try std.testing.expectEqual(sans, choose(&dingbats, &.{})); // None: as before it
-    const letters: Described = .{ .name = "Helvetica" };
+    const letters: Described = .{ .font = .{ .name = "Helvetica" } };
     try std.testing.expectEqual(sans, choose(&letters, &with_symbols));
 }
 
@@ -301,7 +238,10 @@ test "the symbols face draws ZapfDingbats' card suits, checks, crosses, stars an
 test "a font of CJK text is drawn in the CJK face, when there is one" {
     // Any face stands for it here: which is chosen is all that's looked at
     const with_cjk: Faces = .{ .cjk = faces[0][0] };
-    const by_collection: Described = .{ .name = "ABCDEF+Arial", .ordering = .korea1 };
+    const by_collection: Described = .{
+        .font = .{ .name = "ABCDEF+Arial" },
+        .ordering = .korea1,
+    };
     try std.testing.expectEqual(&with_cjk.cjk.?, choose(&by_collection, &with_cjk));
     const sans = face(.sans, .{ .bold = false, .italic = false });
     try std.testing.expectEqual(sans, choose(&by_collection, &.{})); // None: as before it
@@ -312,7 +252,7 @@ test "a font of CJK text is drawn in the CJK face, when there is one" {
         .{ "Century Gothic", null },        .{ "Arial", null },
     };
     for (names) |typeface| {
-        const described: Described = .{ .name = typeface[0] };
+        const described: Described = .{ .font = .{ .name = typeface[0] } };
         try std.testing.expectEqual(typeface[1], described.cjk_text());
     }
 }

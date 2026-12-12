@@ -29,8 +29,6 @@ const Matrix = matrix_mod.Matrix;
 
 /// The most characters one code stands for: a ligature's letters.
 pub const chars_max = 4;
-/// The width a glyph is given when its font says none: half an em.
-const width_unknown = 500;
 /// The width of a code a simple font's `/Widths` doesn't cover when its descriptor gives
 /// no `/MissingWidth` (9.8.1, table 122).
 const missing_width_default = 0;
@@ -421,39 +419,55 @@ const simple_codes = 256;
 const simple_code_bounds: lexer.Bounds = .{ .min = 0, .max = simple_codes - 1 };
 
 /// A simple font's characters, its encoding's (`Encoding`), and its widths: its
-/// `/Widths` from `/FirstChar`, or a standard font's own by character when it gives
-/// none.
+/// `/Widths` from `/FirstChar`; a code past `/FirstChar` to `/LastChar` the list leaves
+/// out, or every code when it gives none, as wide as its character in the font's own
+/// metrics, which a standard font's are and a font drawn in a stand-in face (one not
+/// embedded) takes from the standard font of its kind (`own_widths`), as other readers
+/// fall back to a font's own (9.6.2.1 asks for widths but of the standard fonts).
 fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
     var simple: Font.Simple = .{
         .chars = (try Encoding.of(doc, dict)).chars(),
-        .widths = @splat(width_unknown),
+        .widths = undefined,
     };
+    const own = try own_widths(doc, dict);
+    for (&simple.widths, simple.chars) |*width, char| width.* = standard_width(own, char);
     const first_object = try doc.deref(dict.get("FirstChar") orelse .null);
     const list = try doc.deref(dict.get("Widths") orelse .null);
-    if (first_object != .integer or list != .array) {
-        // None given: a standard font's own, by each code's character
-        const base_font = try doc.deref(dict.get("BaseFont") orelse .null);
-        if (standard(base_font.as_name() orelse "")) |font| {
-            for (&simple.widths, simple.chars) |*width, char| width.* = standard_width(font, char);
-        }
-        return simple;
-    }
+    if (list != .array) return simple; // None given
     const first = first_object.int_in(u32, simple_code_bounds) orelse return simple;
+    assert(first < simple_codes);
+    const count: u32 = @intCast(@min(list.array.len, simple_codes - first));
+    // The codes it covers: to `/LastChar`, else as far as the list goes
+    const last_object = try doc.deref(dict.get("LastChar") orelse .null);
+    const last_listed = first + @max(count, 1) - 1;
+    const last = @max(first, last_object.int_in(u32, simple_code_bounds) orelse last_listed);
     // A Type 3 font's widths are in its glyph space (9.6.5), the others' in thousandths
     const glyph_space = try type3_matrix(doc, dict) orelse font_matrix_default;
     const scale = glyph_space.a * thousandths;
-    // A code the list doesn't cover is as wide as `/MissingWidth` says, 0 when it says
+    // A code past those it covers is as wide as `/MissingWidth` says, 0 when it says
     // none (9.6.2.1, table 122), not half an em: the font gives its widths
     const missing = try missing_width(doc, dict) orelse missing_width_default;
-    simple.widths = @splat(missing * scale);
-    assert(first < simple_codes);
-    const count = @min(list.array.len, simple_codes - first);
+    for (&simple.widths, 0..) |*width, code| {
+        if (code < first or code > last) width.* = missing * scale;
+    }
     for (list.array[0..count], first..) |item, code| {
         const width = (try doc.deref(item)).number() orelse continue;
         simple.widths[code] = @as(f32, @floatCast(width)) * scale;
     }
     assert(first + count <= simple_codes);
+    assert(last < simple_codes);
     return simple;
+}
+
+/// The metrics a simple font's codes take where it gives no widths: a standard font's
+/// own (9.6.2.2), else those of the standard font of its kind (`Described`), which its
+/// stand-in face is as wide as (render/stand_in.zig).
+fn own_widths(doc: *Document, dict: Dict) error{OutOfMemory}!*const standard_widths.Font {
+    const descriptor = try doc.dict_of(dict.get("FontDescriptor"));
+    const described: Described = try .of(doc, dict, descriptor);
+    const own = standard(described.name) orelse described.standard_like();
+    assert(own.widths.len > 0);
+    return own;
 }
 
 /// The width a composite font's glyph has when neither `/W` nor `/DW` gives one
@@ -671,6 +685,139 @@ fn missing_width(doc: *Document, dict: Dict) error{OutOfMemory}!?f32 {
     const missing = (try doc.deref(descriptor.get("MissingWidth") orelse return null)).number();
     return if (missing) |width| @floatCast(width) else null;
 }
+
+/// The kinds of face a font is drawn in when its own program isn't (9.6.2.2, 9.8.2):
+/// sans, serif or monospaced, as the standard fonts are Helvetica, Times and Courier.
+pub const Family = enum { sans, serif, mono };
+
+/// A face's weight and slant.
+pub const Style = struct { bold: bool, italic: bool };
+
+/// What a font says of itself that the kind of face it's drawn in without its program
+/// is chosen by: its name (`/BaseFont`, its subset tag left on or off), its
+/// descriptor's flags, weight and slant (9.8.2), those it doesn't give 0, and whether
+/// the widths it gives its glyphs differ (`Font.widths_vary`), none known while its
+/// widths are being read.
+pub const Described = struct {
+    name: []const u8,
+    flags: u32 = 0,
+    weight: f32 = 0,
+    italic_angle: f32 = 0,
+    widths_vary: bool = false,
+
+    /// What font `holder` (a simple font, or a composite one's descendant) and its
+    /// `descriptor` say: none of the descriptor's for a standard font given without one
+    /// (9.6.2.2).
+    // Assertions: it reads the font's dictionaries, data from outside the code.
+    pub fn of(doc: *Document, holder: Dict, descriptor: ?Dict) error{OutOfMemory}!Described {
+        const base_font = try doc.deref(holder.get("BaseFont") orelse .null);
+        var described: Described = .{ .name = base_font.as_name() orelse "" };
+        const given = descriptor orelse return described;
+        described.flags = try flags_of(doc, given);
+        described.weight = try number_in(doc, given, "FontWeight");
+        described.italic_angle = try number_in(doc, given, "ItalicAngle");
+        return described;
+    }
+
+    /// Monospaced for a fixed-pitch font whose widths don't differ (a flag its widths
+    /// belie is wrong: monospaced letters set at Arial's widths run into each other) or
+    /// a Courier, serif for a serif font, a Times or Symbol (the standard ones, whose
+    /// fonts may come with no descriptor at all), else sans.
+    pub fn family(described: *const Described) Family {
+        const name = described.name;
+        const flags = described.flags;
+        var chosen: Family = .sans;
+        if (flags & flag_serif != 0 or name_holds(name, &serif_names)) chosen = .serif;
+        const fixed_pitch = flags & flag_fixed_pitch != 0 and !described.widths_vary;
+        if (fixed_pitch or name_holds(name, &mono_names)) chosen = .mono;
+        if (chosen == .sans) assert(!fixed_pitch);
+        return chosen;
+    }
+
+    /// Bold and italic as its flags, weight and slant say, or its name does
+    /// (`Helvetica-BoldOblique`, `Arial,Bold`: 9.6.2.2 and 9.6.3).
+    pub fn style(described: *const Described) Style {
+        const name = described.name;
+        const flags = described.flags;
+        const chosen: Style = .{
+            .bold = flags & flag_force_bold != 0 or described.weight >= weight_bold_min or
+                name_holds(name, &bold_names),
+            .italic = flags & flag_italic != 0 or described.italic_angle != 0 or
+                name_holds(name, &italic_names),
+        };
+        if (flags & flag_italic != 0) assert(chosen.italic);
+        return chosen;
+    }
+
+    /// The standard font of its kind (9.6.2.2), whose widths are those of the face it's
+    /// drawn in without its program (render/stand_in.zig, whose faces are as wide).
+    fn standard_like(described: *const Described) *const standard_widths.Font {
+        const kind = described.style();
+        const index = @as(u32, @intFromBool(kind.bold)) | @as(u32, @intFromBool(kind.italic)) << 1;
+        const font = standard(standard_names[@backingInt(described.family())][index]).?;
+        assert(font.widths.len > 0);
+        return font;
+    }
+};
+
+/// The standard fonts (9.6.2.2) of each `Family`: regular, bold, italic, bold italic.
+const standard_names = [3][4][]const u8{
+    .{ "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique" },
+    .{ "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic" },
+    .{ "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique" },
+};
+
+comptime {
+    @setEvalBranchQuota(1 << 16);
+    for (standard_names) |names| {
+        for (names) |name| assert(standard(name) != null);
+    }
+}
+
+/// The descriptor's flags (9.8.2, table 123), each its bit's value.
+const flag_fixed_pitch = 1 << 0;
+const flag_serif = 1 << 1;
+const flag_italic = 1 << 6;
+const flag_force_bold = 1 << 18;
+/// The lightest weight that's bold (9.8.1, `/FontWeight`: 700 bold, 400 normal), and
+/// semibold's, 600, with it.
+const weight_bold_min = 600;
+
+/// The parts of a font's name that say what it is: the standard fonts' own (9.6.2.2)
+/// and their usual stand-ins' (Courier New, Times New Roman).
+const mono_names = [_][]const u8{ "Courier", "Mono" };
+const serif_names = [_][]const u8{ "Times", "Symbol" };
+const bold_names = [_][]const u8{ "Bold", "Black", "Heavy", "Semibold", "Demi" };
+const italic_names = [_][]const u8{ "Italic", "Oblique" };
+
+/// Whether `name` holds any of `parts`.
+pub fn name_holds(name: []const u8, parts: []const []const u8) bool {
+    assert(parts.len > 0);
+    for (parts) |part| {
+        assert(part.len > 0);
+        if (std.mem.indexOf(u8, name, part) != null) return true;
+    }
+    return false;
+}
+
+/// A font descriptor's flags (9.8.2), 0 for none or one no flags can be.
+pub fn flags_of(doc: *Document, descriptor: Dict) error{OutOfMemory}!u32 {
+    const flags_object = descriptor.get("Flags") orelse return 0;
+    const value = (try doc.deref(flags_object)).number() orelse return 0;
+    if (!(value >= 0 and value <= std.math.maxInt(u32))) return 0;
+    return @intFromFloat(value);
+}
+
+/// The number `dict` gives `key`, 0 for none, or one of no sensible size.
+fn number_in(doc: *Document, dict: Dict, key: []const u8) error{OutOfMemory}!f32 {
+    assert(key.len > 0);
+    const value = (try doc.deref(dict.get(key) orelse .null)).number() orelse return 0;
+    if (!(@abs(value) <= number_size_max)) return 0;
+    return @floatCast(value);
+}
+
+/// Past any weight (1000 at most) or slant (90 degrees) a font may give.
+const number_size_max = 1000;
 
 /// A simple font's encoding as its dictionary gives it (9.6.6.1): the base encoding it
 /// names, if any, and the glyph names its `/Differences` put over that. With no base
@@ -1356,6 +1503,52 @@ test "a standard font with no widths given takes its own, by character" {
     try std.testing.expectEqual(@as(f32, 722), standard_width(helvetica, 'H'));
     try std.testing.expectEqual(@as(f32, 600), standard_width(standard("Courier").?, 'i'));
     try std.testing.expect(standard("NotAFont") == null);
+}
+
+test "a font's kind is found by a descriptor's flags, weight and slant, or by its name" {
+    const serif_italic: Described = .{ .name = "Minion", .flags = flag_serif | flag_italic };
+    try std.testing.expectEqual(Family.serif, serif_italic.family());
+    try std.testing.expectEqual(Style{ .bold = false, .italic = true }, serif_italic.style());
+    const heavy: Described = .{ .name = "Gill", .weight = 700, .italic_angle = -12 };
+    try std.testing.expectEqual(Family.sans, heavy.family());
+    try std.testing.expectEqual(Style{ .bold = true, .italic = true }, heavy.style());
+    const fixed: Described = .{ .name = "Letter", .flags = flag_fixed_pitch | flag_force_bold };
+    try std.testing.expectEqual(Family.mono, fixed.family());
+    try std.testing.expectEqual(Style{ .bold = true, .italic = false }, fixed.style());
+    // Called fixed-pitch, its widths differing: once drawn monospaced, its letters ran
+    // into each other at the widths it gives them
+    const flags = flag_fixed_pitch | flag_force_bold;
+    const belied: Described = .{ .name = "Times", .flags = flags, .widths_vary = true };
+    try std.testing.expectEqual(Family.serif, belied.family());
+    const named_only: Described = .{ .name = "ABCDEF+Arial,Bold" };
+    try std.testing.expectEqualStrings("Helvetica-Bold", named_only.standard_like().name);
+}
+
+test "a font giving no widths, or too few, is as wide as its own metrics, not half an em each" {
+    // Tahoma not embedded, `/FirstChar 32 /LastChar 255` and no `/Widths`: once, every
+    // code half an em, so its narrow letters stood apart and its wide ones overlapped
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Tahoma /FirstChar 32 /LastChar 255 >>",
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Tahoma /FirstChar 72 /LastChar 105 " ++
+            "/Widths [700] /Encoding /WinAnsiEncoding >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const helvetica = standard("Helvetica").?;
+    const none_dict = (try doc.dict_of(.{ .ref = .{ .num = 3, .gen = 0 } })).?;
+    const none = try Font.of(&doc, alloc, none_dict);
+    try std.testing.expectEqual(standard_width(helvetica, 'l'), none.kind.simple.widths['l']);
+    try std.testing.expectEqual(standard_width(helvetica, 'W'), none.kind.simple.widths['W']);
+    const short_dict = (try doc.dict_of(.{ .ref = .{ .num = 4, .gen = 0 } })).?;
+    const short = try Font.of(&doc, alloc, short_dict);
+    const widths = short.kind.simple.widths;
+    try std.testing.expectEqual(@as(f32, 700), widths['H']); // Its own
+    try std.testing.expectEqual(standard_width(helvetica, 'i'), widths['i']); // Left out
+    try std.testing.expectEqual(@as(f32, missing_width_default), widths['j']); // Past LastChar
 }
 
 test "a standard font's non-breaking space and soft hyphen are as wide as its space and hyphen" {

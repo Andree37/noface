@@ -106,7 +106,7 @@ pub const Program = struct {
             }
         }
         const symbolic = if (descriptor) |font_descriptor|
-            try flags(doc, font_descriptor) & flag_symbolic != 0
+            try text_font.flags_of(doc, font_descriptor) & flag_symbolic != 0
         else
             false;
         switch (read_font.kind) {
@@ -772,49 +772,27 @@ fn program(
 }
 
 /// What font `holder` (a simple font, or a composite one's descendant) says of itself
-/// that a stand-in face is chosen by: its name, its descriptor's flags, weight and
-/// slant, none for a standard font given without one (9.6.2.2), and the collection
-/// its CIDs are of, as `read_font` read it.
-// Assertions: it reads the font's dictionaries, data from outside the code.
+/// that a stand-in face is chosen by: its name and descriptor (pdf/text_font.zig
+/// `Described`), whether its widths differ, and the collection its CIDs are of, as
+/// `read_font` read them.
 fn described_by(
     doc: *Document,
     holder: Dict,
     descriptor: ?Dict,
     read_font: *const text_font.Font,
 ) pdf_document.Error!stand_in_faces.Described {
-    const base_font = try doc.deref(holder.get("BaseFont") orelse .null);
-    var described: stand_in_faces.Described = .{
-        .name = base_font.as_name() orelse "",
-        .widths_vary = read_font.widths_vary(),
+    var font: text_font.Described = try .of(doc, holder, descriptor);
+    font.widths_vary = read_font.widths_vary();
+    const described: stand_in_faces.Described = .{
+        .font = font,
         .ordering = switch (read_font.kind) {
             .composite => |*composite| composite.ordering,
             .simple => null,
         },
     };
-    const given = descriptor orelse return described;
-    described.flags = try flags(doc, given);
-    described.weight = try number_in(doc, given, "FontWeight");
-    described.italic_angle = try number_in(doc, given, "ItalicAngle");
-    assert(described.name.len <= doc.data.len);
+    assert(described.font.name.len <= doc.data.len);
+    if (read_font.kind == .simple) assert(described.ordering == null);
     return described;
-}
-
-/// The number `dict` gives `key`, 0 for none, or one of no sensible size.
-fn number_in(doc: *Document, dict: Dict, key: []const u8) pdf_document.Error!f32 {
-    assert(key.len > 0);
-    const value = (try doc.deref(dict.get(key) orelse .null)).number() orelse return 0;
-    if (!(@abs(value) <= number_size_max)) return 0;
-    return @floatCast(value);
-}
-
-/// Past any weight (1000 at most) or slant (90 degrees) a font may give.
-const number_size_max = 1000;
-
-fn flags(doc: *Document, descriptor: Dict) pdf_document.Error!u32 {
-    const flags_object = descriptor.get("Flags") orelse return 0;
-    const value = (try doc.deref(flags_object)).number() orelse return 0;
-    if (!(value >= 0 and value <= std.math.maxInt(u32))) return 0;
-    return @intFromFloat(value);
 }
 
 /// A glyph's outline in a font of charstrings, a bare CFF font's or a Type 1 font's,

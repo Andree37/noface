@@ -385,9 +385,11 @@ pub const Paint = struct {
 /// The line width a page starts with (ISO 32000-1, 8.4.1, table 52).
 pub const line_width_default = 1;
 
-/// The stroke `paint` asks for in pixels, through `ctm`: the line width through the
-/// transform's scale, a hairline (width 0, or thinner than a pixel) drawn a pixel wide.
-/// Its dashes are put in the caller's `dashes`, which it borrows.
+/// The stroke `paint` asks for through `ctm` (8.4.3.2), in the space of its pen
+/// (path.zig `through`): the ellipse its width in user space makes on the page, each
+/// way a pixel at least, so a hairline (width 0, or thinner than a pixel) is a pixel
+/// wide; its dashes in user space through the transform's scale. Its dashes are put in
+/// the caller's `dashes`, which it borrows.
 pub fn stroke_of(
     paint: *const Paint,
     ctm: Matrix,
@@ -397,15 +399,16 @@ pub fn stroke_of(
     for (dashes[0..paint.dash_count], paint.dashes[0..paint.dash_count]) |*dash, user_length| {
         dash.* = user_length * scale;
     }
-    const width = paint.line_width * scale;
+    const drawn = path_mod.through(paint.line_width, scale, ctm.a, ctm.b, ctm.c, ctm.d);
     assert(paint.dash_count <= path_mod.dash_max);
     const stroke: path_mod.Stroke = .{
-        .width = if (width >= 1) width else 1,
+        .width = drawn.width,
         .cap = paint.cap,
         .join = paint.join,
         .miter_limit = paint.miter_limit,
         .dashes = dashes[0..paint.dash_count],
         .phase = paint.dash_phase * scale,
+        .pen = drawn.pen,
     };
     assert(stroke.width >= 1); // A hairline is a pixel wide
     return stroke;

@@ -143,7 +143,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// stroked, its outline alone where it isn't filled (render/text_draw.zig), where it
 /// was filled: so such a page's ink, and its measure, differ. And a `W` no painting
 /// follows in a form clipping nothing after it (pdf/walk.zig), so such a page inks what
-/// it hid.
+/// it hid. And a line stroked through a transform that stretches one way more than
+/// another as wide as it makes it each way (render/path.zig `through`), so such a
+/// page's lines ink otherwise.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

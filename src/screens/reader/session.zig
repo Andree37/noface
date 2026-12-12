@@ -156,16 +156,22 @@ pub const Session = struct {
         // Counted as the book opened, whichever pages are saved
         assert(s.pace.words.before.len == s.paragraphs.len + 1);
         s.paging.save(alloc, s.paragraphs, s.pace.words);
-        switch (s.paging.kind) {
-            // The page it's left on, as shown, so opening it again shows it at once
-            .fixed => |*f| {
-                const screen = s.app.display.screen;
-                const size: shown_store.Size = .{ .width = screen.width, .height = screen.height };
-                const para = s.paging.pages[s.current].para;
-                f.save_shown(alloc, &s.app.regions.pages_budget, para, size);
-            },
-            .flowing => {},
-        }
+    }
+
+    /// Saves the page a book laid out by its file is left on, as shown, so opening it
+    /// again shows it at once (shown_store.zig), drawn and packed in `alloc`: as the
+    /// book closes, where its time is the library's opening, never the lock screen's.
+    pub fn save_shown(s: *Session, alloc: std.mem.Allocator) void {
+        assert(s.current < s.paging.pages.len);
+        const f = switch (s.paging.kind) {
+            .fixed => |*f| f,
+            .flowing => return, // Laid out by noface: its pages are drawn as they're laid
+        };
+        const screen = s.app.display.screen;
+        const size: shown_store.Size = .{ .width = screen.width, .height = screen.height };
+        assert(size.width == f.view.area.width);
+        const para = s.paging.pages[s.current].para;
+        f.save_shown(alloc, &s.app.regions.pages_budget, para, size);
     }
 
     /// Puts the page number on the page on screen once it's known: only the footer

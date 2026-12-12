@@ -1,5 +1,5 @@
 //! The page a book laid out by its file (a PDF) was left on, as its view showed it,
-//! saved beside the book's state where the reader stops (closing, locking), so opening
+//! saved beside the book's state as the book closes, so opening
 //! the book again shows that page from the drive instead of drawing it: drawing it
 //! makes every letter on it afresh, the most of a book's opening.
 //!
@@ -7,11 +7,21 @@
 //! reader puts over it (highlights' underlines, the bookmark's ribbon, the footer), so
 //! it's the page itself, the same pixels, whatever the reader's marks are by the time
 //! it's opened again. It depends on the file, the screen, the stand-in faces its fonts
-//! may be drawn in and the code that draws it: the head's key is the book's fixed
-//! store's (fixed_store.zig `key`, the file's print and the screen), with the faces'
-//! print and the renderer's own version (render/cover.zig `drawn_by`); `version` is
-//! raised by hand when what a page shows changes otherwise, as the test "what the test
-//! PDFs show is what saved pages were made by" fails until it is.
+//! may be drawn in and the code that draws it, and on nothing the reader sets: a PDF's
+//! page is shown whole, in an area worked out from the screen alone (pdf_place.zig),
+//! never zoomed, turned or tinted; a night mode is the panel driver's, past the pixels.
+//! The head's key is the book's fixed store's (fixed_store.zig `key`, the file's print
+//! and the screen), with the faces' print, the renderer's own version
+//! (render/cover.zig `drawn_by`) and the program's build (sys/crash.zig `build_id`),
+//! so a page drawn by another noface is never shown; and it's read only with the
+//! pages' measures it was shown by (book_open.zig). `version` is raised by hand when
+//! what's written changes, as the test "what the test PDFs show is what saved pages
+//! were made by" fails until it is.
+//!
+//! It's saved as the book closes, not as the device locks: written to the user drive,
+//! a page takes a tenth of a second and more, which the lock screen would wait for. A
+//! book left locked and opened again after noface stopped shows the page saved when it
+//! last closed, if that's the page, else draws it.
 //!
 //! Its pixels are packed in runs (`pack`), as a page is mostly paper: a byte below
 //! `literal_most` says that many and one more bytes follow as they are, one from it up
@@ -27,6 +37,7 @@ const memory = @import("../../base/memory.zig");
 const file = @import("../../sys/file.zig");
 const state = @import("../../sys/state.zig");
 const calls = @import("../../sys/calls.zig");
+const crash = @import("../../sys/crash.zig");
 const test_paths = @import("../../sys/test_paths.zig");
 const cover = @import("../../render/cover.zig");
 const render_view = @import("../../render/view.zig");
@@ -113,10 +124,12 @@ pub fn store_at(
 }
 
 /// What a saved page depends on but `version`: the book and its screen (`book_key`, the
-/// fixed store's), the stand-in faces it may be drawn in (`faces_print`), and the
-/// renderer's own version.
+/// fixed store's), the stand-in faces it may be drawn in (`faces_print`), the
+/// renderer's own version, and the build of the program drawing it (none off Linux).
 fn key(book_key: u64, faces_print: u64) u64 {
-    return digest.of_numbers(0, &.{ book_key, faces_print, cover.drawn_by });
+    var id_buffer: [crash.build_id_bytes_max]u8 = undefined;
+    const build = std.hash.Wyhash.hash(0, crash.build_id(&id_buffer));
+    return digest.of_numbers(0, &.{ book_key, faces_print, cover.drawn_by, build });
 }
 
 /// The page saved under `store`'s key, read whole into `alloc`, which keeps it: null

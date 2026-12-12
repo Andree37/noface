@@ -617,9 +617,10 @@ pub const Reader = struct {
                 .sends = r.outside.book != null,
             };
         }
-        // What's derived of it still to save (its breaks, a PDF's pages measured), before
-        // the memory it's in is let go of
+        // What's derived of it still to save (its breaks, a PDF's pages measured, the
+        // page a PDF is left on), before the memory it's in is let go of
         r.s.save_derived(r.scratch);
+        r.s.save_shown(r.scratch);
         r.release();
         assert(r.a.regions.book.empty());
         return .{ .done = outcome };

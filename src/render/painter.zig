@@ -15,6 +15,7 @@ const assert = std.debug.assert;
 const Budget = @import("../gfx/work_budget.zig").Budget;
 const Page = @import("../gfx/page.zig").Page;
 const raster = @import("../gfx/raster.zig");
+const memory = @import("../base/memory.zig");
 const page_work = @import("page_work.zig");
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
@@ -842,7 +843,9 @@ pub const Rooms = struct {
     /// Rooms made in `alloc`, which keeps them as long as pages are drawn with them:
     /// freed with it, or by `deinit`.
     pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!Rooms {
-        const edges = try alloc.alloc(raster.Edge, page_work.shape_edges_max);
+        // Taken as they come, never written: a shape fills them from the start, and the
+        // safe build would otherwise fill their megabytes as undefined as each book opens
+        const edges = try memory.untouched_in(alloc, raster.Edge, page_work.shape_edges_max);
         errdefer alloc.free(edges);
         var path: path_mod.Path = try .init(alloc, path_room);
         errdefer path.deinit(alloc);

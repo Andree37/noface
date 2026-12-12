@@ -22,6 +22,7 @@ const Budget = @import("../gfx/work_budget.zig").Budget;
 const Box = @import("../pdf/matrix.zig").Box;
 const flatten = @import("../gfx/flatten.zig");
 const raster = @import("../gfx/raster.zig");
+const memory = @import("../base/memory.zig");
 const Point = raster.Point;
 const Shape = raster.Shape;
 
@@ -105,9 +106,11 @@ pub const Path = struct {
     pub fn init(alloc: std.mem.Allocator, room: Room) error{OutOfMemory}!Path {
         assert(room.points > 0);
         assert(room.contours <= room.points);
-        const points = try alloc.alloc(Point, room.points);
+        // Taken as they come, never written: a path fills them from the start, and its
+        // room runs to megabytes, which the safe build would otherwise fill as undefined
+        const points = try memory.untouched_in(alloc, Point, room.points);
         errdefer alloc.free(points);
-        const contours = try alloc.alloc(Contour, room.contours);
+        const contours = try memory.untouched_in(alloc, Contour, room.contours);
         return .{ .points = .initBuffer(points), .contours = .initBuffer(contours) };
     }
 

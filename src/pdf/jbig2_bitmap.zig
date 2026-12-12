@@ -87,13 +87,19 @@ pub const Memory = struct {
 /// step is counted in as many as it takes of those, measured with the pdf.js corpus's
 /// JBIG2 pictures and a page-sized scan, so a page's budget sees what its picture takes.
 /// A step is paid for once it's done, a row or a value at a time: past what's left, the
-/// decoding stops there.
+/// decoding stops there, and the work says it was spent: what was decoded is the page
+/// so far, not the whole of it.
 pub const Work = struct {
     left: u64,
     done: u64 = 0,
+    spent: bool = false,
 
     pub fn spend(work: *Work, pieces: u64) error{Spent}!void {
-        if (pieces > work.left) return error.Spent;
+        if (pieces > work.left) {
+            work.spent = true;
+            return error.Spent;
+        }
+        assert(!work.spent); // Nothing is decoded past the first step it can't pay for
         work.left -= pieces;
         work.done += pieces;
         assert(work.done >= pieces);

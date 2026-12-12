@@ -16,6 +16,7 @@ const decoder_memory = @import("../gfx/decoder_memory.zig");
 const memory = @import("../base/memory.zig");
 const fit = @import("fit.zig");
 const render = @import("page.zig");
+const Kept = @import("picture_kept.zig").Kept;
 const page_work = @import("page_work.zig");
 const painter = @import("painter.zig");
 const text_draw = @import("text_draw.zig");
@@ -145,11 +146,12 @@ pub fn first_page(
     if (doc.pages.len == 0) return error.NotDrawn;
     const size = fit.size(doc.pages[0], width, height);
     // Its own raster and fonts: a cover is drawn once, at a size no view shares, and
-    // its fonts let go of with `alloc`
+    // its fonts let go of with `alloc`; its pictures kept for no drawing after
     var shape_raster = try painter.Raster.init(alloc, size.width, painter.raster_rows);
     var fonts = try text_draw.Fonts.init(alloc, null);
+    var pictures: Kept = .none;
     // A damaged page drawn as far as it got: still the page, and better than no cover
-    const page = try render.draw_fitted(&doc, alloc, 0, size, &fonts, &shape_raster);
+    const page = try render.draw_fitted(&doc, alloc, 0, size, &fonts, &pictures, &shape_raster);
     const file = try png_write.gray(alloc, page, &.{drawn_by_note});
     assert(file.len > 0);
     return file;

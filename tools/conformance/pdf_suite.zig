@@ -324,8 +324,11 @@ fn compare_page(
     const device = pdf.fit.into(p, page.width, page.height);
     const doc = &view.doc;
     const fonts = &view.fonts;
+    const pictures = &view.pictures;
+    const raster_lent = &view.raster;
+    const draw = pdf.render.draw_shown;
     // Ignored: a page not drawn whole was counted as it was drawn at the device's size
-    pdf.render.draw_shown(doc, work, index, page, device, fonts, &view.raster, null) catch {};
+    draw(doc, work, index, page, device, fonts, pictures, raster_lent, null) catch {};
     const theirs = try reference_page(ctx, paths, index, height, report) orelse return null;
     const blocks = reference.compare_blocks(pixels, &theirs);
     if (looks_wrong(&blocks)) try keep_pictures(ctx, paths.out, index, page, &theirs);

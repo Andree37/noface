@@ -17,6 +17,7 @@ const pdf_document = @import("../pdf/document.zig");
 const page_ink = @import("../model/page_ink.zig");
 const Page = @import("../gfx/page.zig").Page;
 const render = @import("page.zig");
+const Kept = @import("picture_kept.zig").Kept;
 const pdf_cover = @import("cover.zig");
 
 /// A page is measured drawn this many times smaller than it's shown: its ink found to
@@ -352,7 +353,8 @@ fn span(lo: f32, hi: f32, ink_lo: f32, ink_hi: f32, slack: f32) [2]f32 {
 
 /// Page `index`, measured: drawn in `work` within `width` by `height` (already shrunk
 /// by the caller), its pictures decoded no bigger than they're drawn, its text in the
-/// caller's `fonts`, its shapes filled in the caller's `raster`.
+/// caller's `fonts`, its JBIG2 pictures found in and kept in the caller's `pictures`
+/// for the page drawn after, its shapes filled in the caller's `raster`.
 pub fn measure(
     doc: *pdf_document.Document,
     work: std.mem.Allocator,
@@ -360,6 +362,7 @@ pub fn measure(
     width: u32,
     height: u32,
     fonts: *text_draw.Fonts,
+    pictures: *Kept,
     raster: *painter_mod.Raster,
 ) Measured {
     assert(index < doc.pages.len);
@@ -367,7 +370,8 @@ pub fn measure(
     assert(height > 0);
     const size: Size = .{ .width = width, .height = height };
     // Run out of memory, it may have stopped short of ink it has: not known
-    const page = render.draw_fitted(doc, work, index, size, fonts, raster) catch return .failed;
+    const page = render.draw_fitted(doc, work, index, size, fonts, pictures, raster) catch
+        return .failed;
     // Counts it can't make: nothing known, so nothing cropped
     const shape = shape_of(work, page) catch return .failed;
     return if (shape) |ink_shape| .{ .ink = ink_shape } else .blank;
@@ -440,7 +444,8 @@ test "a page's margins are what its ink leaves bare, as shares of its box" {
     // to 270 across its 300, and 40 to 60 up its 400
     var raster = try painter_mod.Raster.init(alloc, 300, 400);
     var fonts = try text_draw.Fonts.init(alloc, null);
-    const ink_shape = switch (measure(&doc, alloc, 0, 300, 400, &fonts, &raster)) {
+    var kept_none: Kept = .none;
+    const ink_shape = switch (measure(&doc, alloc, 0, 300, 400, &fonts, &kept_none, &raster)) {
         .ink => |ink_shape| ink_shape,
         .blank, .failed => return error.NoInk,
     };
@@ -463,10 +468,11 @@ test "a page measured short of memory for its picture failed, never cropped to t
     var doc = try pdf_document.Document.open(alloc, scan, "");
     var raster = try painter_mod.Raster.init(alloc, 300, 400);
     var fonts = try text_draw.Fonts.init(alloc, null);
+    var kept_none: Kept = .none;
     // Far less than the picture's 15 MB of samples
     const work = try alloc.alloc(u8, 4 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(work);
-    const measured = measure(&doc, fixed.allocator(), 0, 300, 400, &fonts, &raster);
+    const measured = measure(&doc, fixed.allocator(), 0, 300, 400, &fonts, &kept_none, &raster);
     try std.testing.expectEqual(Measured.failed, measured);
 }
 

@@ -22,6 +22,8 @@ const render = @import("page.zig");
 const fit = @import("fit.zig");
 const stand_in_faces = @import("stand_in.zig");
 const crop = @import("crop.zig");
+const Kept = @import("picture_kept.zig").Kept;
+const page_work = @import("page_work.zig");
 const raster = @import("../gfx/raster.zig");
 const Document = pdf_document.Document;
 const Matrix = @import("../pdf/matrix.zig").Matrix;
@@ -84,6 +86,10 @@ pub const Showing = struct {
 /// part of the screen it's held to (null when none of it is on the screen).
 pub const Placed = struct { device: Matrix, held: ?Held };
 
+/// The room a view keeps decoded JBIG2 pictures in: the most one picture's samples may
+/// unpack to on a page, so any picture a page decodes may be kept.
+const kept_bytes = page_work.picture_unpacked_bytes_max;
+
 pub const View = struct {
     doc: Document,
     /// The fonts every page is measured and drawn in, kept from page to page in the
@@ -99,6 +105,10 @@ pub const View = struct {
     /// wide as the area, the most a page is drawn on, a band of its rows at a time, and
     /// kept while the book is open, as it's left empty after each shape.
     raster: painter_mod.Raster,
+    /// The JBIG2 pictures decoded whole, kept from a page measured to the page shown, and
+    /// as it's shown again: room for one picture's samples at the most a page may unpack
+    /// (page_work.zig), so a scan's page is decoded once.
+    pictures: Kept,
     /// Where pages are shown.
     area: Area,
 
@@ -134,6 +144,8 @@ pub const View = struct {
             .book = try book_from_text(work, ink),
             .measured = pages,
             .raster = try painter_mod.Raster.init(alloc, area.width, painter_mod.raster_rows),
+            // Taken as they come, never written: a picture kept is copied in whole
+            .pictures = .{ .room = try memory.untouched_in(alloc, u8, kept_bytes) },
             .area = area,
         };
     }
@@ -181,8 +193,11 @@ pub const View = struct {
         const work = budget.allocator();
         const small = view.area.measured();
         const doc = &view.doc;
+        const fonts = &view.fonts;
+        const pictures = &view.pictures;
+        const raster_lent = &view.raster;
         const measured =
-            crop.measure(doc, work, index, small.width, small.height, &view.fonts, &view.raster);
+            crop.measure(doc, work, index, small.width, small.height, fonts, pictures, raster_lent);
         budget.reset(.keep);
         view.measured[index] = measured;
         return measured;
@@ -220,7 +235,11 @@ fn draw_held(
     var collector: pdf_text.Collector = .{ .alloc = work };
     const into = target.page;
     const at = target.device;
-    try render.draw_shown(&view.doc, work, index, into, at, &view.fonts, &view.raster, &collector);
+    const fonts = &view.fonts;
+    const pictures = &view.pictures;
+    const raster_lent = &view.raster;
+    const doc = &view.doc;
+    try render.draw_shown(doc, work, index, into, at, fonts, pictures, raster_lent, &collector);
     return collector.list.items;
 }
 

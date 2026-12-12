@@ -33,6 +33,7 @@ const digest = @import("../../base/digest.zig");
 const book_model = @import("../../model/book.zig");
 const page_ink = @import("../../model/page_ink.zig");
 const crop = @import("../../render/crop.zig");
+const Kept = @import("../../render/picture_kept.zig").Kept;
 const file = @import("../../sys/file.zig");
 const state = @import("../../sys/state.zig");
 const calls = @import("../../sys/calls.zig");
@@ -523,11 +524,13 @@ fn read_as_reader(alloc: std.mem.Allocator, data: []const u8) !Saved {
     const measure = print_measure;
     var shape_raster = try painter_mod.Raster.init(alloc, measure.width, measure.height);
     var fonts = try text_draw.Fonts.init(alloc, null);
+    var pictures: Kept = .none;
     const measured = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     for (measured, 0..) |*page, i| {
         const width = print_measure.width;
         const height = print_measure.height;
-        page.* = crop.measure(&doc, alloc, @intCast(i), width, height, &fonts, &shape_raster);
+        const index: u32 = @intCast(i);
+        page.* = crop.measure(&doc, alloc, index, width, height, &fonts, &pictures, &shape_raster);
     }
     assert(measured.len == doc.pages.len); // Read from the same file
     assert(!fonts.stand_in_drawn); // None given

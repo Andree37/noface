@@ -51,6 +51,7 @@ const ColourReading = @import("../gfx/decoded.zig").ColourReading;
 const color = @import("color.zig");
 const painter_mod = @import("painter.zig");
 const xref = @import("../pdf/xref.zig");
+const Kept = @import("picture_kept.zig").Kept;
 const raster = @import("../gfx/raster.zig");
 const page_work = @import("page_work.zig");
 const Document = pdf_document.Document;
@@ -107,8 +108,12 @@ const picture_work_least = 1 << 11;
 /// A page's pictures' grays, made once a page however often the page draws each: by
 /// where its data is, and, for a codec that decodes to the size it's drawn at, the most
 /// grays it was made for (a JPEG drawn at another size is made again at that one; any
-/// other picture's grays are the same at every size, made once).
-pub const Made = std.AutoHashMapUnmanaged(MadeKey, Making);
+/// other picture's grays are the same at every size, made once). With them, the JBIG2
+/// pictures whoever draws the page keeps from one drawing to the next (picture_kept.zig).
+pub const Made = struct {
+    grays: std.AutoHashMapUnmanaged(MadeKey, Making) = .empty,
+    kept: *Kept,
+};
 
 /// What making a picture's grays came to: made; passed over each time it's drawn; or
 /// short of the page's memory, as each drawing of it after is too.
@@ -254,15 +259,16 @@ fn made_gray(
     if (part == .opacity) assert(codec == .jpx);
     const data = @intFromPtr(stream.data.ptr);
     const key: MadeKey = .{ .data = data, .wanted = made_for(codec, wanted), .part = part };
-    const found = try made.getOrPut(painter.work, key);
+    const found = try made.grays.getOrPut(painter.work, key);
     if (!found.found_existing) {
         // Short of memory until it's made: none half made, and memory running out as
         // it's made is what each drawing of it after meets too
         found.value_ptr.* = .short_of_memory;
         const asked: Asked = .{ .wanted = wanted, .part = part };
-        found.value_ptr.* = try making_of(painter, doc, info, stream, asked);
+        const keeping: Keeping = .{ .kept = made.kept, .data = data };
+        found.value_ptr.* = try making_of(painter, doc, info, stream, asked, keeping);
     }
-    assert(made.count() > 0);
+    assert(made.grays.count() > 0);
     return switch (found.value_ptr.*) {
         .made => |gray| gray,
         .passed_over => null,
@@ -437,13 +443,16 @@ fn making_of(
     info: Info,
     stream: xref.Stream,
     asked: Asked,
+    keeping: Keeping,
 ) Error!Making {
+    assert(keeping.data == @intFromPtr(stream.data.ptr));
     const limit = unpacked_limit(painter) orelse return .passed_over;
     const unpacked = doc.decoded(painter.work, stream, limit) catch |err| {
         try pdf_document.pass_over(err); // Damaged, or too large to unpack
         return .passed_over;
     };
-    const gray = try gray_of(painter, doc, info, unpacked, asked) orelse return .passed_over;
+    const gray = try gray_of(painter, doc, info, unpacked, asked, keeping) orelse
+        return .passed_over;
     return .{ .made = gray };
 }
 
@@ -466,7 +475,10 @@ fn draw_inline(
         return;
     };
     const asked: Asked = .{ .wanted = wanted_of(ctm), .part = .picture };
-    const gray = try gray_of(painter, doc, info, unpacked, asked) orelse return;
+    // Its bytes are the page content's, which lasts no longer than the page's drawing
+    var none: Kept = .none;
+    const keeping: Keeping = .{ .kept = &none, .data = @intFromPtr(data.ptr) };
+    const gray = try gray_of(painter, doc, info, unpacked, asked, keeping) orelse return;
     try blit(painter, ctm, paint, info, gray, null); // An inline picture has no mask (8.9.7)
 }
 
@@ -588,13 +600,15 @@ fn colour_of(
 /// The picture's grays, a codec's `wanted` at most: its making, each byte unpacked and
 /// each gray made pieces of the page's work, asked for before. Null for one passed
 /// over: a picture that can't be decoded, short data, or past the page's budget. `doc`
-/// holds what a codec's parameters name: a JBIG2 picture's globals.
+/// holds what a codec's parameters name: a JBIG2 picture's globals; `keeping` where a
+/// JBIG2 picture decoded whole is kept, and found again.
 fn gray_of(
     painter: *Painter,
     doc: *Document,
     info: Info,
     unpacked: pdf_document.Decoded,
     asked: Asked,
+    keeping: Keeping,
 ) error{OutOfMemory}!?Gray {
     assert(info.bits() >= 1);
     assert(info.components() >= 1);
@@ -605,7 +619,8 @@ fn gray_of(
         .dct, .jpx => |coded| try decoded(painter, info, coded, unpacked.bytes, asked) orelse
             return null,
         .ccitt => try ccitt_gray(painter, info, unpacked, asked) orelse return null,
-        .jbig2 => try jbig2_gray(painter, doc, info, unpacked, asked) orelse return null,
+        .jbig2 => try jbig2_gray(painter, doc, info, unpacked, asked, keeping) orelse
+            return null,
     } else try samples(painter, info, unpacked.bytes) orelse return null;
     if (asked.part == .opacity) assert(unpacked.undecoded == .jpx);
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
@@ -688,26 +703,41 @@ const bilevel_square_work = 1;
 /// (`ink_of`). Rows and columns past the page the data gives are white. Its decoding's
 /// work is taken from the page's budget, as the decoder counts it. Null past what's left,
 /// for a colour space of more than one component, for globals that can't be read, and
-/// for a page past its memory or of no page information.
+/// for a page past its memory or of no page information. A page decoded whole is kept
+/// as `keeping` says, and one kept is taken from there when this drawing's budget would
+/// have decoded it whole, charged what its decoding took.
 fn jbig2_gray(
     painter: *Painter,
     doc: *Document,
     info: Info,
     unpacked: pdf_document.Decoded,
     asked: Asked,
+    keeping: Keeping,
 ) error{OutOfMemory}!?Gray {
     assert(unpacked.undecoded == .jbig2);
     assert(info.width > 0);
     const ink = ink_of(info, false) orelse return null;
-    const globals = jbig2_globals(painter, doc, unpacked.codec_params) catch |err| {
-        try pdf_document.pass_over(err); // Damaged, or too large to unpack
-        return null;
-    };
     var memory: jbig2.Memory = .init(painter.work, unpacked_bytes_max);
     defer memory.deinit();
-    var work: jbig2.Work = .{ .left = painter.budget.left * jbig2_work_per / jbig2_work };
-    const page = try jbig2.decode(&memory, globals, unpacked.bytes, &work) orelse return null;
-    const pieces = div_ceil(u64, work.done * jbig2_work, jbig2_work_per);
+    const work_left = painter.budget.left * jbig2_work_per / jbig2_work;
+    const kept_or_decoded: Kept.Entry = found: {
+        if (keeping.kept.get(keeping.data)) |entry| {
+            if (entry.pieces <= work_left) break :found entry; // Decoded whole here too
+        }
+        const globals = jbig2_globals(painter, doc, unpacked.codec_params) catch |err| {
+            try pdf_document.pass_over(err); // Damaged, or too large to unpack
+            return null;
+        };
+        var work: jbig2.Work = .{ .left = work_left };
+        const page = try jbig2.decode(&memory, globals, unpacked.bytes, &work) orelse
+            return null;
+        if (!work.spent and keeping.kept.get(keeping.data) == null) {
+            keeping.kept.put(keeping.data, &page, work.done);
+        }
+        break :found .{ .data = keeping.data, .page = page, .pieces = work.done };
+    };
+    const page = kept_or_decoded.page;
+    const pieces = div_ceil(u64, kept_or_decoded.pieces * jbig2_work, jbig2_work_per);
     if (!painter.budget.spend(pieces)) return null; // As counted
     const most = @min(asked.wanted, grays_max, painter.budget.left / gray_work);
     if (most == 0) return null;
@@ -941,6 +971,10 @@ fn drawn_pixels(ctm: Matrix) u64 {
     assert(pixels <= image_pixels_max);
     return @max(1, pixels);
 }
+
+/// Where a JBIG2 picture decoded whole is kept from drawing to drawing, and the address
+/// of its data, which it's kept by.
+const Keeping = struct { kept: *Kept, data: usize }; // usize: an address
 
 /// What a picture's grays are asked for: the most there may be, as `wanted_of` has it,
 /// and what of its data they're made of.
@@ -1805,7 +1839,9 @@ test "a JBIG2 picture's grays are the means of its page's squares, black a JBIG2
         var budget: Budget = .{ .left = page_work.page_work_max };
         var painter = try test_painter(page, alloc, &budget);
         const asked: Asked = .{ .wanted = wanted, .part = .picture };
-        const gray = (try jbig2_gray(&painter, &doc, info, unpacked, asked)).?;
+        var none: Kept = .none;
+        const keeping: Keeping = .{ .kept = &none, .data = @intFromPtr(unpacked.bytes.ptr) };
+        const gray = (try jbig2_gray(&painter, &doc, info, unpacked, asked, keeping)).?;
         try std.testing.expectEqual(div_ceil(u32, width, step), gray.width);
         try std.testing.expectEqual(div_ceil(u32, height, step), gray.height);
         try std.testing.expect(budget.left < page_work.page_work_max); // Its work taken
@@ -1830,7 +1866,9 @@ test "a JBIG2 picture's grays are the means of its page's squares, black a JBIG2
     var spent: Budget = .{ .left = 1000 };
     var painter = try test_painter(page, alloc, &spent);
     const asked: Asked = .{ .wanted = width * height, .part = .picture };
-    try std.testing.expect(try jbig2_gray(&painter, &doc, info, unpacked, asked) == null);
+    var none: Kept = .none;
+    const keeping: Keeping = .{ .kept = &none, .data = @intFromPtr(unpacked.bytes.ptr) };
+    try std.testing.expect(try jbig2_gray(&painter, &doc, info, unpacked, asked, keeping) == null);
 }
 
 test "a bilevel row's changing elements, found a byte or a change at a time" {

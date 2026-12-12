@@ -124,14 +124,18 @@ const saved_file = @import("../../base/saved_file.zig");
 /// pages were measured with: so a book's pages, their text and their ink measures can
 /// differ; every PDF read and measured once again. The test PDFs' print moves with the
 /// header alone, as they have none of these.
-const version: u32 = 13;
+/// 14: every curve cut into lines within the device's flatness tolerance
+/// (gfx/flatten.zig), where a page's paths and glyphs were cut by their length, so its
+/// curves and letters ink their pixels otherwise, and its ink measure with them; every
+/// PDF measured once again. The test PDFs' print moves with the header alone.
+const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.
 const file_format: saved_file.Format = .{ .magic = "NFFX".*, .version = version };
 
 /// The print of what the test PDFs are read and measured to hold (`print_of`) by the code
 /// that made `version`'s files. Recorded by hand with `version`, raised with it.
-const made_by_print: u64 = 0xf73477393c8bed27;
+const made_by_print: u64 = 0xf027facd8420e9fc;
 
 /// Where a book's saved file is, the key it's saved under, the stand-in faces its
 /// pages are measured in today (`stand_in_print`), how many of its pages the file on

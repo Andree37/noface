@@ -1,10 +1,11 @@
 //! A path as a page builds it (ISO 32000-1, 8.5.2): moves, lines, Bézier curves and
 //! rectangles, each point put through the current transformation as it's added (the
-//! transform can't change while a path is built), curves cut into lines short enough
-//! to look round, and a point where the path already is left out, so no line drawn has
-//! no length. Each contour counts whether the page gave it a segment all the same, as a
-//! subpath of segments of no length is stroked (8.5.3.2: a dot with round caps, nothing
-//! with others) where one of a move alone never is, and a move straight after a move
+//! transform can't change while a path is built), curves cut into lines within the
+//! device's flatness tolerance (gfx/flatten.zig), and a point where the path already is
+//! left out, so no line drawn has no length. Each contour counts whether the page gave
+//! it a segment all the same, as a subpath of segments of no length is stroked
+//! (8.5.3.2: a dot with round caps, nothing with others) where one of a move alone
+//! never is, and a move straight after a move
 //! takes its place (8.5.2.1). A rectangle (`re`) is kept as one, and four corners drawn
 //! by lines are one only when their sides run across and down by turns, so a clip by
 //! either is a rectangle of pixels and a bowtie never is. Filling hands its edges to a
@@ -19,14 +20,11 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Budget = @import("../gfx/work_budget.zig").Budget;
 const Box = @import("../pdf/matrix.zig").Box;
+const flatten = @import("../gfx/flatten.zig");
 const raster = @import("../gfx/raster.zig");
 const Point = raster.Point;
 const Shape = raster.Shape;
 
-/// The most lines a curve is cut into: a page-wide circle stays round at this many.
-pub const curve_segments_max = 64;
-/// A curve is cut so each line spans about this many pixels.
-const curve_step_px = 3;
 /// The most dash lengths a pattern may give; a longer one is drawn solid.
 pub const dash_max = 16;
 /// The work a step along a dash pattern takes, a dash begun or ended at each, as much
@@ -64,20 +62,6 @@ pub const Stroke = struct {
     dashes: []const f32 = &.{}, // In pixels, on and off in turn
     phase: f32 = 0,
 };
-
-/// The control points of the cubic Bézier that draws the quadratic one from `from`
-/// through `control` to `to`: two thirds of the way from each end to `control`.
-// Assertions: arithmetic on the file's own numbers, which may be anything finite.
-pub fn cubic_controls(from: Point, control: Point, to: Point) [2]Point {
-    const two_thirds = 2.0 / 3.0;
-    return .{ .{
-        .x = from.x + two_thirds * (control.x - from.x),
-        .y = from.y + two_thirds * (control.y - from.y),
-    }, .{
-        .x = to.x + two_thirds * (control.x - to.x),
-        .y = to.y + two_thirds * (control.y - to.y),
-    } };
-}
 
 /// How much a path holds: its points, and its contours, each a point or more.
 pub const Room = struct {
@@ -210,34 +194,31 @@ pub const Path = struct {
     }
 
     /// A cubic Bézier from the current point through `control_first` and `control_second`
-    /// to `to`, as lines.
+    /// to `to`, as the lines its cut gives (gfx/flatten.zig `Cut`). A path out of room
+    /// takes none past it, so its work is its room's at most, whatever curves it's given.
     pub fn curve_to(path: *Path, control_first: Point, control_second: Point, to: Point) void {
         const from = path.start_of(to) orelse return;
         path.segment_counted();
-        const length = dist(from, control_first) + dist(control_first, control_second) +
-            dist(control_second, to);
-        const wanted = @ceil(length / curve_step_px);
-        const pieces: u32 = if (wanted >= 1 and wanted <= curve_segments_max)
-            @intFromFloat(wanted)
-        else if (wanted > curve_segments_max) curve_segments_max else 1;
-        assert(pieces <= curve_segments_max);
+        var cut: flatten.Cut = .of(.{ from, control_first, control_second, to });
+        const before = path.points.items.len;
         var last = from;
-        for (1..pieces + 1) |i| {
-            const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(pieces));
-            const on_curve = bezier(from, control_first, control_second, to, t);
+        // Bounded: a cut gives `flatten.pieces_max` lines at most
+        while (cut.next()) |on_curve| {
+            if (path.over) break; // Drawn as nothing: the rest needn't be worked out
             if (same(on_curve, last)) continue; // There already: no segment
             path.add(on_curve);
             last = on_curve;
         }
         path.current = last;
-        assert(pieces >= 1);
+        assert(path.contours.items.len > 0); // In the contour `start_of` gave
+        assert(path.points.items.len - before <= flatten.pieces_max); // A point a line
     }
 
     /// A quadratic Bézier from the current point through `control` to `to`, as the
-    /// cubic that draws it (`cubic_controls`).
+    /// cubic that draws it (gfx/flatten.zig `cubic_controls`).
     pub fn quad_to(path: *Path, control: Point, to: Point) void {
         const from = path.current orelse to;
-        const controls = cubic_controls(from, control, to);
+        const controls = flatten.cubic_controls(from, control, to);
         path.curve_to(controls[0], controls[1], to);
     }
 
@@ -710,20 +691,6 @@ fn polygon(shape: *Shape, points: []const Point) void {
         const end = points[(i + 1) % points.len];
         if (area >= 0) shape.line(start, end) else shape.line(end, start);
     }
-}
-
-fn bezier(a: Point, b: Point, c: Point, d: Point, t: f32) Point {
-    assert(t >= 0);
-    assert(t <= 1);
-    const u = 1 - t;
-    const w0 = u * u * u;
-    const w1 = 3 * u * u * t;
-    const w2 = 3 * u * t * t;
-    const w3 = t * t * t;
-    return .{
-        .x = w0 * a.x + w1 * b.x + w2 * c.x + w3 * d.x,
-        .y = w0 * a.y + w1 * b.y + w2 * c.y + w3 * d.y,
-    };
 }
 
 /// Whether two points are the one point.

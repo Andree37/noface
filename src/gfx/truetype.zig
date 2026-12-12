@@ -1380,28 +1380,25 @@ pub fn glyph_bitmap(
     assert(std.math.isFinite(scale));
     const vertices = try glyph_shape(info, alloc, glyph, glyph_vertices_most);
     defer alloc.free(vertices);
-    const flatness = outline.flatness_px / scale;
-    const flat = try outline.flatten(alloc, vertices, flatness * flatness);
+    const flat = try outline.flatten(alloc, vertices, scale);
     defer flat.free(alloc);
-    var bitmap = outline_box(flat.points, scale);
+    var bitmap = outline_box(flat.points);
     // A box with no pixels draws nothing
     if (bitmap.width <= 0 or bitmap.height <= 0) return bitmap;
-    bitmap.pixels = try draw_outline(alloc, &flat, scale, &bitmap);
+    bitmap.pixels = try draw_outline(alloc, &flat, &bitmap);
     return bitmap;
 }
 
-/// The bitmap holding every point of a glyph's lines at `scale`: the whole pixels they
-/// reach, its top left from the pen. None, at the pen, for no lines, or for lines
-/// reaching further than `bitmap_side_max` pixels from the pen or a box wider or
+/// The bitmap holding every point of a glyph's lines, in pixels from the pen: the whole
+/// pixels they reach, its top left from the pen. None, at the pen, for no lines, or for
+/// lines reaching further than `bitmap_side_max` pixels from the pen or a box wider or
 /// taller than that (a damaged glyph's), so placing it can't overflow a page's numbers.
-fn outline_box(points: []const outline.Point, scale: f32) Bitmap {
-    assert(scale > 0);
+fn outline_box(points: []const raster.Point) Bitmap {
     if (points.len == 0) return no_bitmap;
     const inf = std.math.inf(f32);
     var least: raster.Point = .{ .x = inf, .y = inf };
     var most: raster.Point = .{ .x = -inf, .y = -inf };
-    for (points) |point| {
-        const at = pixel_place(point, scale);
+    for (points) |at| {
         least = .{ .x = @min(least.x, at.x), .y = @min(least.y, at.y) };
         most = .{ .x = @max(most.x, at.x), .y = @max(most.y, at.y) };
     }
@@ -1418,17 +1415,9 @@ fn outline_box(points: []const outline.Point, scale: f32) Bitmap {
     return .{ .pixels = null, .width = width, .height = height, .x_offset = x0, .y_offset = y0 };
 }
 
-/// A point of a glyph's lines in pixels from the pen at `scale`, y flipped, so up the
-/// font is down the bitmap. Its box (`outline_box`) and its edges (`in_box`) take each
-/// point from here alike, so every edge lies within the box.
-fn pixel_place(point: outline.Point, scale: f32) raster.Point {
-    return .{ .x = point.x * scale, .y = point.y * -scale };
-}
-
-/// A point of a glyph's lines in its bitmap `box`, from its top left: within it, as the
-/// box holds every point (`outline_box`).
-fn in_box(point: outline.Point, scale: f32, box: *const Bitmap) raster.Point {
-    const at = pixel_place(point, scale);
+/// A point of a glyph's lines, in pixels from the pen, in its bitmap `box`, from its
+/// top left: within it, as the box holds every point (`outline_box`).
+fn in_box(at: raster.Point, box: *const Bitmap) raster.Point {
     const placed: raster.Point = .{
         .x = at.x - @as(f32, @floatFromInt(box.x_offset)),
         .y = at.y - @as(f32, @floatFromInt(box.y_offset)),
@@ -1440,13 +1429,12 @@ fn in_box(point: outline.Point, scale: f32, box: *const Bitmap) raster.Point {
     return placed;
 }
 
-/// A glyph's lines, `flat` at `scale`, filled by the nonzero rule into the pixels of
-/// `box`, allocated from `alloc`: its shape made of every line, none clipped, and drawn
-/// whole, as no budget is charged for it.
+/// A glyph's lines, `flat`, filled by the nonzero rule into the pixels of `box`,
+/// allocated from `alloc`: its shape made of every line, none clipped, and drawn whole,
+/// as no budget is charged for it.
 fn draw_outline(
     alloc: std.mem.Allocator,
     flat: *const outline.Flat,
-    scale: f32,
     box: *const Bitmap,
 ) Error![]u8 {
     assert(box.width > 0);
@@ -1469,7 +1457,7 @@ fn draw_outline(
         if (length == 0) continue;
         var previous = contour[length - 1];
         for (contour) |point| {
-            shape.line(in_box(previous, scale, box), in_box(point, scale, box));
+            shape.line(in_box(previous, box), in_box(point, box));
             previous = point;
         }
     }

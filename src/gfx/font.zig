@@ -490,11 +490,11 @@ test "fonts draw the glyphs they drew: their metrics and bitmaps, as digests" {
     // without fused multiply-adds (with them, a pixel in a few million comes out one
     // gray apart). A change to them is a change to every page of text
     const cases = .{
-        .{ "Go-Regular.ttf", 712, 0x304e8e7b86aaf19c },
-        .{ "Go-Bold.ttf", 712, 0xd7e0dc36d8de7f7a },
-        .{ "GoKernGpos.ttf", 13, 0xadcec50d0956fde0 },
-        .{ "GoKernTable.ttf", 13, 0xadcec50d0956fde0 },
-        .{ "GoCubic.otf", 13, 0x0844da099a8643b9 },
+        .{ "Go-Regular.ttf", 712, 0x76459fca2f79cedf },
+        .{ "Go-Bold.ttf", 712, 0x048e2424db319f85 },
+        .{ "GoKernGpos.ttf", 13, 0x4ca5ca4a8c2fde37 },
+        .{ "GoKernTable.ttf", 13, 0x4ca5ca4a8c2fde37 },
+        .{ "GoCubic.otf", 13, 0x859fb78dc41897bb },
     };
     inline for (cases) |case| {
         const info = truetype.init(@embedFile("../testdata/fonts/" ++ case[0])).?;

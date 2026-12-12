@@ -47,7 +47,10 @@ const book_picture = @import("book_picture.zig");
 ///    (gfx/png.zig); a composite font's codes split by the predefined CJK CMap it names
 ///    (pdf/cjk_tables.zig), not read as the identity, so its glyphs are the ones it
 ///    selects.
-pub const drawn_by: u32 = 1;
+/// 2: every curve cut into lines within the device's flatness tolerance
+///    (gfx/flatten.zig), a glyph's as a path's, so a PDF cover's curves and letters, and
+///    an SVG cover's curves, come out otherwise.
+pub const drawn_by: u32 = 2;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.
 pub const drawn_by_note: png_write.Note = .{ .kind = "nfDb", .data = &drawn_by_bytes };

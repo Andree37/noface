@@ -304,6 +304,9 @@ pub fn draw(
     }
     const outline = try fonts.outline(font, painter.work, glyph);
     if (outline.len == 0) return null;
+    // Wholly off what's drawn, it has no pixel there, nor any in text's clip, which that
+    // bounds: its lines would be the page's work for nothing
+    if (!painter.reaches(box_of(outline, matrix))) return null;
     trace(painter.glyph_path, outline, matrix);
     if (uses.fills) painter.paint_glyph(set.paint);
     if (uses.clips) painter.clip_glyph();
@@ -419,8 +422,9 @@ fn put_letter(
 }
 
 /// The whole pixels `outline` through `matrix` may touch, its control points' too, as the
-/// least and one past the most x and y; none for no outline. Bounded, as a letter
-/// placed within `letters_mod.reach` of the origin and no larger than a page is.
+/// least and one past the most x and y; none for no outline. Bounded, each side within
+/// twice `letters_mod.reach` of the origin, beyond any page, so a glyph off the page
+/// lies off it still.
 fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
     if (outline.len == 0) return @splat(0);
     const inf = std.math.inf(f32);
@@ -460,10 +464,11 @@ fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
 }
 
 /// A glyph's outline as a path through `matrix`, its quadratic curves made cubic, into
-/// `glyph_path`, which the glyph is drawn from and cleared after.
+/// `glyph_path`, which the glyph is drawn from and cleared after: over its room, and
+/// drawn as nothing, when its curves are cut into more lines than it holds.
 pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix) void {
     assert(glyph_path.points.items.len == 0);
-    assert(outline.len <= painter_mod.outline_points_max); // Its path holds every point it makes
+    assert(outline.len <= painter_mod.outline_points_max); // A contour for each, at most
     for (outline) |vertex| {
         const to = at(matrix, vertex.x, vertex.y);
         switch (vertex.kind) {
@@ -477,9 +482,9 @@ pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix
             ),
         }
     }
-    // Each vertex a point, or a curve's lines at most
-    assert(glyph_path.points.items.len <= outline.len * path_mod.curve_segments_max);
-    assert(!glyph_path.over);
+    // Each vertex a contour at most, which its path holds: only its lines can run out
+    assert(glyph_path.contours.items.len <= outline.len);
+    assert(glyph_path.contours.items.len <= painter_mod.outline_points_max);
 }
 
 fn at(matrix: Matrix, x: i16, y: i16) raster.Point {

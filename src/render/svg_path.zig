@@ -14,6 +14,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Box = @import("../pdf/matrix.zig").Box;
 const raster = @import("../gfx/raster.zig");
+const flatten = @import("../gfx/flatten.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
 const path_mod = @import("path.zig");
 const painter_mod = @import("painter.zig");
@@ -226,7 +227,7 @@ fn quadratic(pen: anytype, s: *numbers.Scanner, reading: *Reading, origin: [2]f3
         pair(s, origin) orelse return false;
     if (!smooth) s.skip_separator();
     const to = pair(s, origin) orelse return false;
-    const controls = path_mod.cubic_controls(
+    const controls = flatten.cubic_controls(
         .{ .x = from[0], .y = from[1] },
         .{ .x = control[0], .y = control[1] },
         .{ .x = to[0], .y = to[1] },

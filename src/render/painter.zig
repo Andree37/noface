@@ -728,16 +728,18 @@ pub const path_room: path_mod.Room = room: {
     break :room .{ .points = points, .contours = points / 2 };
 };
 
-/// The most points a glyph's outline may have: each a curve at most, cut into at most
-/// `path_mod.curve_segments_max` lines, so the glyph's path holds all a glyph makes, with
-/// a contour for each point. Past it, a damaged font's: drawn as none.
-pub const outline_points_max: u32 = glyph_path_bytes /
-    (path_mod.curve_segments_max * @sizeOf(raster.Point) + path_mod.contour_bytes);
+/// The most points a glyph's outline may have: thousands, where a CJK glyph has
+/// hundreds at most. Past it, a damaged font's: drawn as none.
+pub const outline_points_max: u32 = 1 << 12;
 
-/// The glyph's path: room for `outline_points_max` points' lines and contours.
-const glyph_path_room: path_mod.Room = .{
-    .points = outline_points_max * path_mod.curve_segments_max,
-    .contours = outline_points_max,
+/// The glyph's path: a contour for each point of its outline, and the rest of its room
+/// for the lines its curves are cut into (gfx/flatten.zig), dozens for each point. A
+/// glyph cut into more, a damaged or a huge one's, is over its room and drawn as
+/// nothing, as a page's path past its room is.
+const glyph_path_room: path_mod.Room = room: {
+    const contours_bytes = outline_points_max * path_mod.contour_bytes;
+    const points = (glyph_path_bytes - contours_bytes) / @sizeOf(raster.Point);
+    break :room .{ .points = points, .contours = outline_points_max };
 };
 
 comptime {
@@ -746,8 +748,9 @@ comptime {
     assert(Rooms.bytes <= page_work.page_work_bytes / 16 * 5); // Ten megabytes
     // A path holds more than a shape: one of more edges is drawn in windows
     assert(path_room.points > page_work.shape_edges_max);
-    // Thousands of points: a CJK glyph has hundreds at most
-    assert(outline_points_max >= 1 << 11);
+    // An outline of lines alone, as many as a glyph may have, is never over its room,
+    // and its curves are cut into dozens of lines a point
+    assert(glyph_path_room.points >= outline_points_max * 32);
 }
 
 /// The rows of the band a raster made to draw a reader's pages holds (gfx/raster.zig): as
@@ -1060,11 +1063,22 @@ pub const Painter = struct {
         } else unreachable; // As counted: each batch holds a shape's, the last the rest
     }
 
+    /// Whether whole pixels `box` (the least x and y, and one past the most) reach what's
+    /// drawn, the page or a pattern's cell: a shape off it has no pixel there.
+    pub fn reaches(painter: *const Painter, box: [4]i32) bool {
+        assert(box[0] <= box[2]);
+        assert(box[1] <= box[3]);
+        const shape = &painter.shape;
+        if (box[2] <= 0 or box[3] <= 0) return false; // Left of it, or above
+        if (box[0] >= shape.width or box[1] >= shape.height) return false; // Right, or below
+        return true;
+    }
+
     /// The glyph traced into `glyph_path` as the shape to draw a letter from, made
     /// before a letter is kept, its edges' making charged to the page's budget as a
     /// whole. The path is left as it is.
     pub fn letter_made(painter: *Painter) Letter {
-        assert(!painter.glyph_path.over); // Its outline's points are few enough
+        if (painter.glyph_path.over) return .too_many; // More lines than its path holds
         const shape = &painter.shape;
         shape.begin(shape.whole(), .as_whole);
         path_mod.fill(painter.glyph_path, shape);
@@ -1078,8 +1092,9 @@ pub const Painter = struct {
     }
 
     /// What making a letter gave: its shape; nothing, as the page's budget can't pay
-    /// for it and nothing more is drawn; or too many edges for a shape, a damaged or
-    /// huge glyph's, traced and filled where it's set instead.
+    /// for it and nothing more is drawn; or too many lines for the glyph's path or
+    /// edges for a shape, a damaged or huge glyph's, traced and filled where it's set
+    /// instead.
     pub const Letter = union(enum) { made: *raster.Shape, spent, too_many };
 
     /// Paints the glyph traced into `glyph_path` as text in `paint`'s fill.

@@ -38,26 +38,75 @@ pub fn chars(
 ) document.Error![]const Char {
     assert(doc.pages.len > 0);
     var collector: Collector = .{ .alloc = work };
-    try collect(doc, work, page, &collector);
+    try collect(doc, work, page, &collector, null);
     assert(collector.list.items.len <= std.math.maxInt(u32));
     return collector.list.items;
 }
 
 /// The page's characters put in `collector`, as `chars` reads them: all of them once it
 /// returns, some of them when it fails, and the bytes walked for them counted either
-/// way.
+/// way. Its fonts found in `kept` when they're there, and kept there when there's room,
+/// for a book's pages read one after another (format.zig); null reads each in `work`.
 pub fn collect(
     doc: *Document,
     work: std.mem.Allocator,
     page: document.Page,
     collector: *Collector,
+    kept: ?*KeptFonts,
 ) document.Error!void {
     assert(doc.pages.len > 0);
     assert(collector.list.items.len == 0);
-    var reading: Reading = .{ .doc = doc, .work = work };
+    var reading: Reading = .{ .doc = doc, .work = work, .kept = kept };
     const contents = try walk.page_contents(doc, work, page);
     try walk.walk(doc, work, &reading, collector, contents, page.resources, Reading.start);
 }
+
+/// The fonts a book's pages are read in, kept from page to page while they're read one
+/// after another (format.zig), each read once, by its object's number, in memory of
+/// its own: a book sets the same few fonts on every page, and reading a font's
+/// `ToUnicode` map was a third of reading a page's text. A font's text never changes
+/// once read, so a kept one reads every page as one read for it would. Past its room,
+/// or its table's, fonts are read in each page's memory, as before.
+pub const KeptFonts = struct {
+    memory: std.heap.FixedBufferAllocator,
+    map: std.AutoHashMapUnmanaged(u32, *Reading.Font),
+    /// The room or the table ran out: no more kept.
+    full: bool = false,
+
+    /// The most fonts kept: the table is made once, at its full size.
+    const fonts_max = 256;
+    /// The memory fonts are kept in, a book's few dozen's room several times over: a
+    /// simple font's text is two kilobytes, its `ToUnicode` map a few more.
+    pub const bytes: u32 = 256 << 10;
+
+    /// Fonts kept in `buffer`, `bytes` long, which lasts as long as they're read.
+    pub fn init(buffer: []u8) error{OutOfMemory}!KeptFonts {
+        assert(buffer.len == bytes);
+        var kept: KeptFonts = .{ .memory = .init(buffer), .map = .empty };
+        try kept.map.ensureTotalCapacity(kept.memory.allocator(), fonts_max);
+        assert(kept.map.count() == 0);
+        return kept;
+    }
+
+    /// Font `read`, object `num`, copied into the kept memory: null when it's full.
+    fn keep(kept: *KeptFonts, num: u32, read: *const text_font.Font) ?*Reading.Font {
+        assert(!kept.map.contains(num)); // Kept once, else found
+        if (kept.full) return null;
+        if (kept.map.count() == fonts_max) return kept.filled();
+        const alloc = kept.memory.allocator();
+        const font = alloc.create(Reading.Font) catch return kept.filled();
+        font.* = .{ .text = read.copy(alloc) catch return kept.filled() };
+        kept.map.putAssumeCapacityNoClobber(num, font);
+        assert(kept.map.count() <= fonts_max);
+        return font;
+    }
+
+    fn filled(kept: *KeptFonts) ?*Reading.Font {
+        assert(kept.map.count() <= fonts_max);
+        kept.full = true;
+        return null;
+    }
+};
 
 /// The walk's sink for a page's text: it reads the fonts' text and draws nothing, the
 /// characters collected by the walk itself.
@@ -67,6 +116,8 @@ const Reading = struct {
     work: std.mem.Allocator,
     /// Each font the page names, made once, by reference or in place alike.
     fonts: std.AutoHashMapUnmanaged(walk.FontName, *Font) = .empty,
+    /// The fonts kept from page to page, when there are: those named by reference.
+    kept: ?*KeptFonts,
 
     /// A font as text is read in: its text's alone.
     const Font = struct { text: text_font.Font };
@@ -82,12 +133,29 @@ const Reading = struct {
         assert(reading.fonts.count() <= std.math.maxInt(u32));
         const name = walk.FontName.of(named) orelse return null;
         if (reading.fonts.get(name)) |found| return found;
-        const dict = try reading.doc.dict_of(named) orelse return null;
-        const made = try reading.work.create(Font);
-        made.* = .{ .text = try text_font.Font.of(reading.doc, reading.work, dict) };
+        const font_made = try reading.font_of(named) orelse return null;
         assert(!reading.fonts.contains(name)); // Made once, else found above
-        try reading.fonts.putNoClobber(reading.work, name, made);
-        return made;
+        try reading.fonts.putNoClobber(reading.work, name, font_made);
+        return font_made;
+    }
+
+    /// The font `named` gives, from the fonts kept when it's there, else read in the
+    /// page's memory and kept when there's room: null for no font.
+    fn font_of(reading: *Reading, named: Object) document.Error!?*Font {
+        const number: ?u32 = if (named == .ref) named.ref.num else null;
+        if (reading.kept) |kept| assert(kept.map.count() <= KeptFonts.fonts_max);
+        if (reading.kept) |kept| {
+            if (number) |num| if (kept.map.get(num)) |found| return found;
+        }
+        const dict = try reading.doc.dict_of(named) orelse return null;
+        const read = try text_font.Font.of(reading.doc, reading.work, dict);
+        if (reading.kept) |kept| {
+            if (number) |num| if (kept.keep(num, &read)) |kept_font| return kept_font;
+        }
+        const page_font = try reading.work.create(Font);
+        page_font.* = .{ .text = read };
+        assert(page_font.text.kind == std.meta.activeTag(read.kind));
+        return page_font;
     }
 
     /// The walk has collected the glyph's characters, all that's read of it: a Type 3

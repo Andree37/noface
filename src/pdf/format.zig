@@ -108,12 +108,20 @@ fn read_pages(
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
     var walked: u64 = 0;
     const decoded_before = doc.bytes_decoded;
+    // The fonts kept from page to page, in the book's memory, let go of once its pages
+    // are read: never the pages' own, which a page as large as they hold needs whole.
+    // None when it can't spare their room, each page then reading its own
+    const room = memory.untouched_in(alloc, u8, text.KeptFonts.bytes) catch null;
+    defer if (room) |bytes| alloc.free(bytes);
+    var kept_fonts: ?text.KeptFonts = null;
+    if (room) |bytes| kept_fonts = text.KeptFonts.init(bytes) catch null;
+    const kept = if (kept_fonts) |*fonts| fonts else null;
     for (paragraphs, ink, 0..) |*paragraph, *shape, i| {
         const at = work.mark();
         defer work.rewind(at);
         const decoded = doc.bytes_decoded - decoded_before;
         const read = if (walked + decoded < walked_max)
-            try read_page_kept(alloc, &doc, &work, @intCast(i), &walked)
+            try read_page_kept(alloc, &doc, &work, kept, @intCast(i), &walked)
         else
             unread;
         paragraph.* = .{ .text = read.text };
@@ -138,12 +146,13 @@ fn read_page_kept(
     alloc: std.mem.Allocator,
     doc: *Document,
     work: *memory.Budget,
+    kept: ?*text.KeptFonts,
     page_index: u32,
     walked: *u64,
 ) error{OutOfMemory}!Read {
     assert(page_index < doc.pages.len);
     const refused = work.refused;
-    const read = read_page(doc, work, page_index, walked) catch |err| switch (err) {
+    const read = read_page(doc, work, kept, page_index, walked) catch |err| switch (err) {
         error.OutOfMemory => {
             if (work.refused > refused) return unread; // The page's: too large
             return err; // The book's
@@ -158,6 +167,7 @@ fn read_page_kept(
 fn read_page(
     doc: *Document,
     work: *memory.Budget,
+    kept: ?*text.KeptFonts,
     page_index: u32,
     walked: *u64,
 ) error{OutOfMemory}!Read {
@@ -165,7 +175,7 @@ fn read_page(
     const page = doc.pages[page_index];
     var collector: text.Collector = .{ .alloc = work.allocator() };
     defer walked.* += collector.bytes_walked;
-    text.collect(doc, work.allocator(), page, &collector) catch |err| {
+    text.collect(doc, work.allocator(), page, &collector, kept) catch |err| {
         try document.pass_over(err);
         return unread; // A damaged page: drawn as far as it goes
     };

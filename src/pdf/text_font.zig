@@ -168,7 +168,11 @@ pub const Font = struct {
         const named = try doc.deref(dict.get("ToUnicode") orelse .null);
         font.identity_text = font.kind == .composite and identity_named(named);
         const data = try optional_stream(doc, work, dict.get("ToUnicode")) orelse return font;
-        try read_cmap(work, data, &font.to_unicode);
+        const selects = switch (font.kind) {
+            .simple => &cmap_mod.Cmap.identity, // A simple font's code is its glyph's
+            .composite => |*composite| &composite.cmap,
+        };
+        try read_cmap(work, data, &font.to_unicode, selects);
         assert(font.to_unicode.count() <= map_codes_max);
         return font;
     }
@@ -818,29 +822,51 @@ fn hex_code(digits: []const u8) u21 {
 /// A `ToUnicode` CMap's `bfchar` and `bfrange` entries into `map` (9.10.3): codes to
 /// the UTF-16BE characters they stand for. A map written with an encoding's operators,
 /// `cidchar` and `cidrange` (9.7.5.3), as some writers write one, is read as readers
-/// read it: each code the character its number gives (`put_cid_ranges`).
-pub fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) error{OutOfMemory}!void {
+/// read it: each code the character its number gives (`put_cid_ranges`), unless they
+/// are the CIDs `selects`, the font's own encoding, gives the codes.
+pub fn read_cmap(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    map: *Map,
+    selects: *const cmap_mod.Cmap,
+) error{OutOfMemory}!void {
     assert(data.len <= lexer.file_size_max);
+    assert(selects.spaces_count > 0);
     var writer: MapWriter = .{ .alloc = alloc, .map = map };
     // Which way its glyphs are set is the font's encoding's to say, not its characters'
     _ = try cmap_mod.scan(data, &writer);
-    try put_cid_ranges(&writer);
+    if (!encoding_again(writer.cid_ranges.items, selects)) try put_cid_ranges(&writer);
     assert(writer.written <= map_writes_max);
     assert(writer.cid_ranges.items.len <= ranges_mod.ranges_max);
 }
 
+/// Whether `ranges`, a `ToUnicode` map's `cidchar` and `cidrange` entries, give each
+/// code the CID `selects` gives it: the font's own encoding written again where the
+/// map belongs (its `Identity-H`, or the CMap it embeds), as writers do, which says
+/// nothing of what the codes are. None given is no encoding.
+fn encoding_again(ranges: []const cmap_mod.CidRange, selects: *const cmap_mod.Cmap) bool {
+    assert(ranges.len <= ranges_mod.ranges_max);
+    if (ranges.len == 0) return false;
+    var checked: u32 = 0;
+    for (ranges) |cid_range| {
+        assert(cid_range.first <= cid_range.last);
+        // As many codes as the map is ever written for: past them, taken as the same
+        const count = @min(cid_range.last - cid_range.first, map_writes_max - checked);
+        for (0..count + 1) |i| {
+            const code = cid_range.first + @as(u32, @intCast(i));
+            if (selects.cid(code) != cid_range.cid +| (code - cid_range.first)) return false;
+        }
+        checked += count;
+        if (checked == map_writes_max) break;
+    }
+    return true;
+}
+
 /// The `cidchar` and `cidrange` entries a `ToUnicode` map was written with put in the
-/// map, each code the character its number gives, from the range's number on; none
-/// when every entry gives each code its own number: the Identity CMap, which writers
-/// put where the map belongs, saying nothing of what the codes are (they're a
-/// TrueType program's glyph numbers, not characters).
+/// map, each code the character its number gives, from the range's number on.
 fn put_cid_ranges(writer: *MapWriter) error{OutOfMemory}!void {
     const ranges = writer.cid_ranges.items;
     for (ranges) |cid_range| assert(cid_range.first <= cid_range.last);
-    const moved = for (ranges) |cid_range| {
-        if (cid_range.cid != cid_range.first) break true;
-    } else false;
-    if (!moved) return;
     for (ranges) |cid_range| {
         // Each turn but the last writes a code: no more turns than the map has room for
         for (0..map_writes_max + 1) |i| {
@@ -1016,7 +1042,7 @@ test "a ToUnicode map's chars, ranges and arrays, surrogates joined" {
     const cmap = "begincmap 2 beginbfchar <0003> <0020> <0011> <D83DDE00> endbfchar " ++
         "1 beginbfrange <0024> <0026> <0041> endbfrange " ++
         "1 beginbfrange <0050> <0051> [<0066006C> <00E9>] endbfrange endcmap";
-    try read_cmap(alloc, cmap, &map);
+    try read_cmap(alloc, cmap, &map, &cmap_mod.Cmap.identity);
     try std.testing.expectEqual(@as(u21, ' '), map.get(3).?.slice()[0]);
     try std.testing.expectEqual(@as(u21, 0x1F600), map.get(0x11).?.slice()[0]);
     try std.testing.expectEqual(@as(u21, 'C'), map.get(0x26).?.slice()[0]);
@@ -1035,16 +1061,21 @@ test "a ToUnicode map written as CID ranges gives their numbers; the identity, n
     const moved = "begincmap 1 begincodespacerange <0003> <0ce6> endcodespacerange " ++
         "2 begincidrange <0003> <0003> 32 <0024> <0026> 65 endcidrange " ++
         "1 begincidchar <0044> 233 endcidchar endcmap";
-    try read_cmap(alloc, moved, &map);
+    try read_cmap(alloc, moved, &map, &cmap_mod.Cmap.identity);
     try std.testing.expectEqual(@as(u21, ' '), map.get(3).?.slice()[0]);
     try std.testing.expectEqual(@as(u21, 'C'), map.get(0x26).?.slice()[0]);
     try std.testing.expectEqual(@as(u21, 0xE9), map.get(0x44).?.slice()[0]);
     try std.testing.expectEqual(@as(u32, 5), map.count());
-    // The Identity CMap where the map belongs: each code its own number, said nothing of
+    // The font's own encoding where the map belongs, the identity or another, each
+    // code the CID it selects: nothing said of its characters
     var identity: Map = .empty;
     const same = "begincmap 2 begincidrange <0000> <00ff> 0 <0100> <01ff> 256 endcidrange";
-    try read_cmap(alloc, same, &identity);
+    try read_cmap(alloc, same, &identity, &cmap_mod.Cmap.identity);
     try std.testing.expectEqual(@as(u32, 0), identity.count());
+    const encoding = try cmap_mod.read(alloc, moved);
+    var again: Map = .empty;
+    try read_cmap(alloc, moved, &again, &encoding);
+    try std.testing.expectEqual(@as(u32, 0), again.count());
 }
 
 test "a font's widths vary when two it gives differ, the 0s it gives none left out" {

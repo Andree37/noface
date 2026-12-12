@@ -181,7 +181,7 @@ fn unique_spaces(gpa: std.mem.Allocator, spaces: []const cmap.Space) ![]const cm
 /// for), stands for none.
 fn chars_table(gpa: std.mem.Allocator, text: []const u8) ![]const u8 {
     var map: text_font.Map = .empty;
-    try text_font.read_cmap(gpa, text, &map);
+    try text_font.read_cmap(gpa, text, &map, &cmap.Cmap.identity);
     if (map.count() == 0) return error.NoCharacters;
     var last: u32 = 0;
     var keys = map.keyIterator();

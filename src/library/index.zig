@@ -227,13 +227,16 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// objects found, a file without its header read), so a PDF's title, author and
 /// whether it's read at all can differ; and an EPUB's title and author have their
 /// whitespace stripped and collapsed (EPUB 3.3 Reading Systems 5.3), so it's listed by
-/// its tidied name: every book read again, once for both.
-pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 15 };
+/// its tidied name: every book read again, once for both. 16: a PDF the reader now
+/// opens where it was refused (pdf/: an object stream's objects found where its header
+/// numbers them, fonts and pictures read that weren't), so a cover found unmakeable
+/// (`catalog.CoverState.failed`) is tried again: every book read again once.
+pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 16 };
 
 /// The print of what the test "an index is written as its version's recorded print"
 /// (builder.zig) builds from its folder of books, recorded with `file_format`'s version
 /// and raised with it.
-pub const made_by_print: u64 = 0xddd11bdf44216b0e;
+pub const made_by_print: u64 = 0x788984aaf8e0de0d;
 
 pub const file_head_bytes: u32 = saved_file.head_bytes;
 

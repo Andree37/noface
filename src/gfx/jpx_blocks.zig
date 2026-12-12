@@ -511,9 +511,12 @@ const Pass = struct {
     /// significant neighbour is coded, and marked as coded in this bit-plane. A column
     /// none of whose coefficients has a significant neighbour codes none: one made
     /// significant in it gives its neighbours theirs only once it's coded.
-    fn significance(pass: *Pass, coder: anytype) void {
+    fn significance(pass: *Pass, coder_lent: anytype) void {
         const block = pass.block;
         assert(block.height > 0);
+        // The coder's registers kept here for the pass, where nothing else reaches them
+        var coder = coder_lent.*;
+        defer coder_lent.* = coder;
         const all = &pass.scratch.flags;
         const s = pass.stride();
         const masks = pass.row_masks();
@@ -536,7 +539,7 @@ const Pass = struct {
                         assert(context < sign_first);
                         if (coder.decode(context) == 1) {
                             const at_count = count + row * block.width;
-                            pass.become_significant(coder, here, at_count, flags);
+                            pass.become_significant(&coder, here, at_count, flags);
                         }
                     }
                 }
@@ -550,9 +553,12 @@ const Pass = struct {
 
     /// Magnitude refinement (D.3.3): each coefficient significant before this bit-plane
     /// gets its bit there. A column with none significant has none to refine.
-    fn refinement(pass: *Pass, coder: anytype) void {
+    fn refinement(pass: *Pass, coder_lent: anytype) void {
         const block = pass.block;
         assert(block.width > 0);
+        // The coder's registers kept here for the pass, where nothing else reaches them
+        var coder = coder_lent.*;
+        defer coder_lent.* = coder;
         const all = &pass.scratch.flags;
         const magnitudes = &pass.scratch.magnitudes;
         const s = pass.stride();
@@ -588,9 +594,12 @@ const Pass = struct {
     /// marks of this bit-plane cleared, as nothing reads them again before the next
     /// bit-plane's significance pass, and the segmentation symbol read when the style
     /// has it.
-    fn cleanup(pass: *Pass, mq: *Mq) void {
+    fn cleanup(pass: *Pass, mq_lent: *Mq) void {
         const block = pass.block;
         assert(block.height > 0);
+        // The coder's registers kept here for the pass, where nothing else reaches them
+        var mq = mq_lent.*;
+        defer mq_lent.* = mq;
         const all = &pass.scratch.flags;
         const s = pass.stride();
         const masks = pass.row_masks();
@@ -603,7 +612,7 @@ const Pass = struct {
             for (0..block.width) |_| {
                 var first: u32 = 0;
                 if (rows == stripe_rows and pass.column_quiet(index, masks)) {
-                    first = pass.run_length(mq, index, count, masks) orelse stripe_rows;
+                    first = pass.run_length(&mq, index, count, masks) orelse stripe_rows;
                 }
                 for (first..rows) |row_index| {
                     const row: u32 = @intCast(row_index);
@@ -613,7 +622,7 @@ const Pass = struct {
                     const context = zeros[(flags & neighbours_any) >> neighbour_shift];
                     assert(context < sign_first);
                     if (mq.decode(context) == 1) {
-                        pass.become_significant(mq, here, count + row * block.width, flags);
+                        pass.become_significant(&mq, here, count + row * block.width, flags);
                     }
                 }
                 for (0..rows) |row| all[index + @as(u32, @intCast(row)) * s] &= ~visited;

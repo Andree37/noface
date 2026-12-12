@@ -329,8 +329,9 @@ const units_per_em_max = 16384;
 const charsets_predefined = 3;
 const encodings_predefined = 2;
 /// An encoding's format byte: its format in the low bits, the high one marking
-/// supplements, which aren't read.
+/// supplements, more codes given glyphs after its own (`encoding_supplements`).
 const encoding_format_mask = 0x7f;
+const encoding_has_supplements = 0x80;
 /// A code a simple font's encoding gives a glyph: a byte.
 const codes = 256;
 
@@ -540,7 +541,8 @@ pub fn encoding(font: *const Font, glyphs: Glyphs) ?[codes]u16 {
     assert(glyphs.count <= glyphs_max);
     var buffer = font.cff;
     buffer.seek(glyphs.encoding_at);
-    const format = buffer.get8() & encoding_format_mask;
+    const format_byte = buffer.get8();
+    const format = format_byte & encoding_format_mask;
     if (buffer.cursor >= buffer.data.len) return out;
     const count = buffer.get8();
     var glyph: u16 = 1;
@@ -563,7 +565,25 @@ pub fn encoding(font: *const Font, glyphs: Glyphs) ?[codes]u16 {
     }
     // Each code read names one glyph past `.notdef`: no more than a byte's codes a turn
     assert(glyph <= 1 + @as(u32, count) * codes);
+    if (format_byte & encoding_has_supplements != 0) {
+        encoding_supplements(font, glyphs, &buffer, &out);
+    }
     return out;
+}
+
+/// An encoding's supplements, read from `buffer`'s cursor into `out` (5176, 12): their
+/// count, then each a code and the SID of the glyph it's given, found in the charset;
+/// a code given a SID the charset hasn't, `.notdef`.
+fn encoding_supplements(font: *const Font, glyphs: Glyphs, buffer: *Buffer, out: *[codes]u16) void {
+    assert(glyphs.count <= glyphs_max);
+    assert(buffer.cursor <= buffer.data.len);
+    const count = buffer.get8();
+    for (0..count) |_| {
+        if (buffer.cursor + 3 > buffer.data.len) break; // A code and its SID
+        const code = buffer.get8();
+        const sid: u16 = @intCast(buffer.get(2));
+        out[code] = @intCast(glyph_of_sid(font, glyphs, sid));
+    }
 }
 
 /// A subroutine by its biased number.
@@ -1097,6 +1117,28 @@ test "a font's charset names its glyphs, by standard strings and its own" {
     try std.testing.expectEqual(@as(u32, 0), glyph_of_sid(&font, glyphs, 390));
     // Its FontMatrix in 2048ths, as the TrueType Go font it was made from has them
     try std.testing.expectEqual(@as(f32, 2048), units_per_em(&font));
+}
+
+test "an encoding's supplements give codes glyphs by SID, past its own codes" {
+    const table = cff_table(@embedFile("../testdata/fonts/GoCubic.otf"));
+    // The font's table, then an encoding of format 0 with supplements: code 'B' its
+    // first glyph, then 'A' and 'C' given the glyphs of their SIDs
+    const sids_font = init(table, 0).?;
+    const sids = try charset(std.testing.allocator, &sids_font, glyphs_of(&sids_font));
+    defer std.testing.allocator.free(sids);
+    const own = [_]u8{ encoding_has_supplements, 1, 'B', 2 };
+    // 'C' given SID 0x180, a standard string none of its glyphs is named
+    const supplements = [_]u8{ 'A', 0, @intCast(sids[3]), 'C', 0x01, 0x80 };
+    const data = try std.mem.concat(std.testing.allocator, u8, &.{ table, &own, &supplements });
+    defer std.testing.allocator.free(data);
+    const font = init(data, 0).?;
+    var glyphs = glyphs_of(&font);
+    glyphs.encoding_at = @intCast(table.len);
+    const codes_glyphs = encoding(&font, glyphs).?;
+    try std.testing.expectEqual(@as(u16, 1), codes_glyphs['B']);
+    try std.testing.expectEqual(@as(u16, 3), codes_glyphs['A']);
+    try std.testing.expectEqual(@as(u16, 0), codes_glyphs['C']);
+    try std.testing.expectEqual(@as(u16, 0), codes_glyphs['D']);
 }
 
 test "the predefined encodings name their codes' glyphs by standard string" {

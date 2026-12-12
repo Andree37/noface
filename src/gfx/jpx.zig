@@ -265,13 +265,16 @@ const Decoder = struct {
         reading: Reading,
     ) Error!Decoder {
         const grid = &main.size;
-        const reduce = reduce_of(grid, scale);
+        const reduce: u5 = @backingInt(scale);
         const x0 = shrunk(grid.x0, reduce);
         const y0 = shrunk(grid.y0, reduce);
         const size: scaler.Size = .{
             .width = shrunk(grid.x1, reduce) - x0,
             .height = shrunk(grid.y1, reduce) - y0,
         };
+        // No sample left across or down at this scale (B.5: a picture narrower than the
+        // steps it's reduced by, off the grid's origin): none to decode
+        if (size.width == 0 or size.height == 0) return error.BadJpx;
         if (@as(u64, size.width) * size.height > decoded.pixels_max) return error.BadJpx;
         const band_rows = @min(size.height, shrunk(grid.tile_height, reduce) + 1);
         const decoder: Decoder = .{
@@ -378,24 +381,6 @@ fn block_work(rect: codestream.Rect, state: *const packets.BlockState, bytes: u6
 /// Where a tile goes in the band: its columns, its rows from the band's first, and the
 /// band's first row in the picture.
 const Out = struct { x0: u32, x1: u32, y0: u32, y1: u32, row_first: u32 };
-
-/// The levels left out for `scale`: as many as it divides each side by, fewer where the
-/// picture would have no sample left across or down (B.5: a picture narrower than the
-/// steps it's reduced by), its rows then scaled down the rest of the way by the sink.
-fn reduce_of(grid: *const codestream.Size, scale: Scale) u5 {
-    assert(grid.x0 < grid.x1);
-    assert(grid.y0 < grid.y1);
-    var reduce: u5 = @backingInt(scale);
-    // A level fewer each turn: none left out keeps every sample
-    for (0..@as(u32, reduce) + 1) |_| {
-        const across = shrunk(grid.x1, reduce) - shrunk(grid.x0, reduce);
-        const down = shrunk(grid.y1, reduce) - shrunk(grid.y0, reduce);
-        if (across > 0 and down > 0) break;
-        reduce -= 1;
-    } else unreachable; // Whole, it has a sample each way
-    assert(reduce <= @backingInt(scale));
-    return reduce;
-}
 
 /// A coordinate on the reference grid, or a size, `reduce` levels down: rounded up (B.5).
 fn shrunk(value: u32, reduce: u5) u32 {

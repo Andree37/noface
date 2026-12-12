@@ -150,7 +150,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// wraps its index reads its own objects. And a standard font's non-breaking space and
 /// soft hyphen as wide as its space and hyphen (pdf/text_font.zig `typeset_as`), so
 /// such text is set narrower. And a graphics state's `/Font` set as `Tf` sets one
-/// (pdf/walk.zig), so such text is read and set in its own font.
+/// (pdf/walk.zig), so such text is read and set in its own font. And a picture's colour
+/// key leaving its samples out (render/picture.zig `key_gray`), so such a page inks
+/// less.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

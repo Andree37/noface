@@ -127,9 +127,10 @@ const MadeKey = struct {
     part: Part,
 };
 
-/// What of a picture's data its grays are made of: the picture, or a JPEG 2000's
-/// opacity channel (11.6.5.3, `/SMaskInData`), its soft mask.
-const Part = enum { picture, opacity };
+/// What of a picture's data its grays are made of: the picture, a JPEG 2000's opacity
+/// channel (11.6.5.3, `/SMaskInData`), its soft mask, or the samples its colour key
+/// leaves out (8.9.6.4), its mask.
+const Part = enum { picture, opacity, color_key };
 /// A JPEG is decoded to at most this many times the pixels it's drawn on: twice its
 /// drawn width and height, so sampling it down stays smooth, never more than it shows.
 const decoded_per_drawn = 4;
@@ -257,6 +258,7 @@ fn made_gray(
     assert(wanted > 0);
     const codec = try doc.codec_of(stream.dict);
     if (part == .opacity) assert(codec == .jpx);
+    if (part == .color_key) assert(codec == null); // Samples as the file holds them
     const data = @intFromPtr(stream.data.ptr);
     const key: MadeKey = .{ .data = data, .wanted = made_for(codec, wanted), .part = part };
     const found = try made.grays.getOrPut(painter.work, key);
@@ -350,10 +352,11 @@ const Masking = union(enum) { none, alpha: Alpha, passed_over };
 /// The mask an image XObject's `stream` gives its picture (8.9.6): a JPEG 2000's own
 /// opacity when `/SMaskInData` says it has one (11.6.5.3), which a reader takes over
 /// `/SMask`; else its soft mask (`/SMask`), which a reader takes over any other, else
-/// its image mask (`/Mask` as a stream, 8.9.6.3); each made as a picture is, its grays
-/// within the same limits and kept once a page as a picture's are (`made_gray`). None
-/// for a picture without one, for a stencil, which is a mask itself, and for one
-/// naming no stream or one that isn't an image mask. Memory running out goes up.
+/// its colour key (`/Mask` as an array, 8.9.6.4, `key_gray`) or its image mask (`/Mask`
+/// as a stream, 8.9.6.3); each made as a picture is, its grays within the same limits
+/// and kept once a page as a picture's are (`made_gray`). None for a picture without
+/// one, for a stencil, which is a mask itself, and for one naming no stream or one that
+/// isn't an image mask. Memory running out goes up.
 fn masking_of(
     painter: *Painter,
     made: *Made,
@@ -381,6 +384,15 @@ fn masking_of(
             return .passed_over;
         const matte = try matte_of(doc, soft.dict, info);
         return .{ .alpha = .{ .gray = gray, .kind = .soft, .matte = matte } };
+    }
+    if (try doc.deref(dict.get("Mask") orelse .null) == .array) {
+        // A colour key (8.9.6.4), compared with the samples the file holds: a codec's
+        // are decoded to grays, never held, so such a picture is drawn whole
+        if (try doc.codec_of(dict) != null) return .none;
+        const wanted = masked.wanted;
+        const gray = try made_gray(painter, made, doc, info, stream, wanted, .color_key) orelse
+            return .passed_over;
+        return .{ .alpha = .{ .gray = gray, .kind = .stencil, .matte = null } };
     }
     const image_mask = try mask_stream(doc, work, dict, "Mask") orelse return .none;
     const mask_info = try Info.of(doc, work, masked.spaces, image_mask.dict, masked.resources);
@@ -451,8 +463,10 @@ fn making_of(
         try pdf_document.pass_over(err); // Damaged, or too large to unpack
         return .passed_over;
     };
-    const gray = try gray_of(painter, doc, info, unpacked, asked, keeping) orelse
-        return .passed_over;
+    const gray = switch (asked.part) {
+        .picture, .opacity => try gray_of(painter, doc, info, unpacked, asked, keeping),
+        .color_key => try key_gray(painter, doc, info, stream.dict, unpacked.bytes),
+    } orelse return .passed_over;
     return .{ .made = gray };
 }
 
@@ -1123,6 +1137,70 @@ fn samples(painter: *Painter, info: Info, bytes: []const u8) error{OutOfMemory}!
     return gray;
 }
 
+/// A colour key mask's grays (8.9.6.4), its picture's samples in `bytes` read as a
+/// stencil's: each pixel painted (0) where a component's sample, as the file stores it
+/// before `/Decode`, lies outside the range `/Mask` gives that component in `dict`, and
+/// masked out (the most) where every one lies within, sampled down as the picture's own
+/// grays are (`samples`). Null for a key that isn't a pair of numbers for each
+/// component, for short data, or for grays past the page's budget.
+fn key_gray(
+    painter: *Painter,
+    doc: *Document,
+    info: Info,
+    dict: Dict,
+    bytes: []const u8,
+) error{OutOfMemory}!?Gray {
+    assert(info.samples != .stencil); // A stencil is a mask itself
+    const per = info.components();
+    assert(per <= color.components_max);
+    const given = try doc.deref(dict.get("Mask") orelse return null);
+    if (given != .array or given.array.len != 2 * per) return null;
+    var ranges: [color.components_max][2]f64 = undefined;
+    for (ranges[0..per], 0..) |*range, k| {
+        range[0] = (try doc.deref(given.array[2 * k])).number() orelse return null;
+        range[1] = (try doc.deref(given.array[2 * k + 1])).number() orelse return null;
+    }
+    if (info.width == 0 or info.height == 0) return null;
+    const row_bytes = div_ceil(u64, @as(u64, info.width) * per * info.bits(), 8);
+    if (row_bytes * info.height > bytes.len) return null; // Short data: not drawn
+    const unpacking: Unpacking = .of(info, grays_max);
+    const count = @as(u64, unpacking.width) * unpacking.height;
+    if (!painter.budget.spend(count * gray_work)) return null; // The page's time spent
+    const out = try painter.work.alloc(u8, @intCast(count));
+    keyed_samples(out, info, unpacking, row_bytes, bytes, ranges[0..per]);
+    return .{ .pixels = out, .width = unpacking.width, .height = unpacking.height };
+}
+
+/// Each `unpacking.step`th sample of every so many rows of `bytes` as `key_gray` reads
+/// it: the most where each component's stored sample is within its range of `ranges`,
+/// else 0.
+fn keyed_samples(
+    out: []u8,
+    info: Info,
+    unpacking: Unpacking,
+    row_bytes: u64,
+    bytes: []const u8,
+    ranges: []const [2]f64,
+) void {
+    assert(out.len == @as(u64, unpacking.width) * unpacking.height);
+    assert(ranges.len == info.components());
+    const per = info.components();
+    const bits = info.bits();
+    for (0..unpacking.height) |out_y| {
+        const y = out_y * unpacking.step;
+        const row = bytes[@intCast(y * row_bytes)..][0..@intCast(row_bytes)];
+        for (0..unpacking.width) |out_x| {
+            const x = out_x * unpacking.step;
+            var within = true;
+            for (ranges, 0..) |range, k| {
+                const stored: f64 = @floatFromInt(sample(row, (x * per + k) * bits, bits));
+                if (!(stored >= range[0] and stored <= range[1])) within = false;
+            }
+            out[out_y * unpacking.width + out_x] = if (within) std.math.maxInt(u8) else 0;
+        }
+    }
+}
+
 /// How a picture's samples are made grays: through a table of each byte's gray, as
 /// bytes of RGB, or each pixel read and made a gray by its space.
 const Reading = union(enum) { table: color.Space, rgb, each: color.Space };
@@ -1702,6 +1780,40 @@ test "a stencil drawn smaller than its samples paints each pixel the share its s
     // A quarter of each left pixel's samples painted black, none of the right ones'
     const quarter: u8 = @intFromFloat(@round(255.0 * 3.0 / 4.0));
     try std.testing.expectEqualSlices(u8, &.{ quarter, 255, quarter, 255 }, &buffer);
+}
+
+test "a colour key leaves out the samples whose every component is within its range" {
+    // `/Mask [255 255 0 255 0 255]` on RGB: every sample red at its most left out,
+    // whatever its green and blue, as a page's picture once drew them all
+    const most = std.math.maxInt(u8);
+    const pixels = [_][3]u8{
+        .{ most, 0, 0 }, .{ 10, 20, 30 }, .{ most, most, most }, .{ most - 1, 0, 0 },
+    };
+    const bytes = std.mem.sliceAsBytes(&pixels);
+    const info: Info = .{
+        .width = pixels.len,
+        .height = 1,
+        .samples = .{ .colour = .{ .space = .rgb, .bits = 8, .named = true } },
+        .inverted = true, // A key reads the samples before `/Decode`
+    };
+    const ranges = [_][2]f64{ .{ most, most }, .{ 0, most }, .{ 0, most } };
+    var out: [pixels.len]u8 = undefined;
+    const whole: Unpacking = .{ .step = 1, .width = pixels.len, .height = 1 };
+    keyed_samples(&out, info, whole, bytes.len, bytes, &ranges);
+    // Left out where the stencil is at its most, painted where it's 0
+    try std.testing.expectEqualSlices(u8, &.{ most, 0, most, 0 }, &out);
+    // Samples of fewer bits, a 4-bit index: the key reads each at its depth
+    const index_bits = 4;
+    const indexed: Info = .{
+        .width = 2,
+        .height = 1,
+        .samples = .{ .colour = .{ .space = .gray, .bits = index_bits, .named = true } },
+        .inverted = false,
+    };
+    var two: [2]u8 = undefined;
+    const pair: Unpacking = .{ .step = 1, .width = 2, .height = 1 };
+    keyed_samples(&two, indexed, pair, 1, &.{0x3c}, &.{.{ 3, 5 }});
+    try std.testing.expectEqualSlices(u8, &.{ most, 0 }, &two); // 3 within, 12 not
 }
 
 test "byte samples of gray, an index and RGB read through tables as the general path does" {

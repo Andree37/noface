@@ -7,7 +7,14 @@
 //! (screens/reader/fixed_store.zig), saved and read back as a book opened again reads
 //! it. Prints a table of milliseconds.
 //!
-//! Usage: pdf_bench <file.pdf> [pages] [CJK face]
+//! A page asked to be broken down, counted from 1, is then shown again in a view of
+//! its own: measured and drawn with its letters made afresh, drawn again with them all
+//! kept, and drawn with them let go of but its fonts and pictures' files kept, each
+//! timed with the letters it made, then its resources listed, each picture's samples'
+//! size, packing and masks. Whether a page's time goes to its letters or the rest reads
+//! from the difference.
+//!
+//! Usage: pdf_bench <file.pdf> [pages] [CJK face] [page broken down]
 //! Built by `zig build pdf-bench`: zig-out/bin/pdf_bench_host for this computer and
 //! zig-out/bin/pdf_bench for the device. Reads the book; writes only its saved file,
 //! `saved_name` in the folder it's run in, and removes it after.
@@ -151,13 +158,14 @@ const moved_px = 2;
 pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
-    if (args.len < 2 or args.len > 4) {
-        std.debug.print("usage: pdf_bench <file.pdf> [pages] [CJK face]\n", .{});
+    if (args.len < 2 or args.len > 5) {
+        std.debug.print("usage: pdf_bench <file.pdf> [pages] [CJK face] [page]\n", .{});
         std.process.exit(2);
     }
     assert(args.len >= 2);
     const asked: ?u32 = if (args.len >= 3) try std.fmt.parseInt(u32, args[2], 10) else null;
-    const cjk_face = if (args.len == 4) args[3] else core.setup.cjk_face_path;
+    const cjk_face = if (args.len >= 4) args[3] else core.setup.cjk_face_path;
+    const broken: ?u32 = if (args.len == 5) try std.fmt.parseInt(u32, args[4], 10) else null;
     const faces = core.setup.stand_in_faces(cjk_face);
     var results: Results = .{};
     const t0 = core.os.now_us();
@@ -196,7 +204,131 @@ pub fn main(init: std.process.Init) !void {
     var buffer: [1 << 12]u8 = undefined;
     var writer = std.Io.File.stdout().writer(init.io, &buffer);
     try print_results(&writer.interface, &results, args[1]);
+    if (broken) |number| {
+        if (number == 0 or number > results.pages) return error.NoSuchPage;
+        try break_down(&writer.interface, &pages, data, ink, faces, number - 1);
+    }
     try writer.interface.flush();
+}
+
+/// What page `index` is shown again for, in a view of its own: its letters made afresh,
+/// all kept, and let go of while its fonts are kept.
+const passes = [_][]const u8{
+    "drawn, its letters new",
+    "drawn again, letters kept",
+    "drawn, letters let go of",
+};
+
+/// Page `index` shown in a view of its own, opened afresh, its work in `region`:
+/// measured, then shown as `passes` says, each timed with the letters it made, then
+/// what its resources hold.
+fn break_down(
+    w: *std.Io.Writer,
+    region: *memory.Region,
+    data: []const u8,
+    ink: []const ?pdf.ink.Shape,
+    faces: core.pdf_stand_in.Faces,
+    index: u32,
+) !void {
+    assert(index < ink.len);
+    assert(region.kind == .bump);
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const limit = region.bytes.len;
+    var budget: memory.Budget = .{ .name = "pdf page", .region = region, .limit = limit };
+    budget.reset(.keep); // The pages shown before let go of
+    const area = pdf.place.device_area();
+    const page: Page = .{
+        .buf = try alloc.alloc(u8, area.width * area.height),
+        .width = area.width,
+        .height = area.height,
+        .stride = area.width,
+    };
+    const doc = try Document.open(alloc, data, "");
+    var view = try View.open(alloc, doc, faces, ink, null, area, &budget);
+    if (view.book == null) view.find_book(&budget);
+    try w.print("\npage {d} broken down: ms, letters made\n", .{index + 1});
+    const letters = &view.fonts.letters;
+    var made = letters.map.count();
+    var t0 = core.os.now_us();
+    _ = view.measure(&budget, index);
+    try print_pass(w, "measured, its letters new", t0, letters.map.count() - made);
+    for (passes, 0..) |name, pass| {
+        if (pass == passes.len - 1) letters.empty();
+        made = letters.map.count();
+        t0 = core.os.now_us();
+        if (view.show(&budget, index, page).held == null) return error.NothingShown;
+        try print_pass(w, name, t0, letters.map.count() - made);
+    }
+    try print_resources(w, &view.doc, view.doc.pages[index].resources);
+}
+
+/// A pass's line: its name, its time since `t0` and the letters it made.
+fn print_pass(w: *std.Io.Writer, name: []const u8, t0: u64, made: u32) !void {
+    assert(name.len > 0);
+    const us = core.os.now_us() - t0;
+    assert(us < std.math.maxInt(u64));
+    try w.print("  {s:<28} {d:>8.1} {d:>6}\n", .{ name, ms(us), made });
+}
+
+/// The resources of a page.
+const Resources = @FieldType(pdf.document.Page, "resources");
+
+/// What `resources` holds, read from `doc`: each picture (`print_picture`), and how
+/// many forms, shadings, patterns and fonts.
+// Assertions: it reads the file's own dictionaries, outside data.
+fn print_resources(w: *std.Io.Writer, doc: *Document, resources: Resources) !void {
+    var forms: u32 = 0;
+    if (try doc.dict_of(resources.get("XObject"))) |xobjects| {
+        for (xobjects.entries) |entry| {
+            const dict = try doc.dict_of(entry.value) orelse continue;
+            const subtype = (dict.get("Subtype") orelse continue).as_name() orelse continue;
+            if (std.mem.eql(u8, subtype, "Image")) {
+                try print_picture(w, doc, entry.key, dict);
+            } else forms += 1;
+        }
+    }
+    try w.print("  forms {d}, shadings {d}, patterns {d}, fonts {d}\n", .{
+        forms,
+        try count_of(doc, resources, "Shading"),
+        try count_of(doc, resources, "Pattern"),
+        try count_of(doc, resources, "Font"),
+    });
+}
+
+/// Picture `name`'s line, from its dictionary `dict` in `doc`: its samples' size and
+/// depth, its colour space and first filter, and whether it's masked or a stencil.
+// Assertions: it reads the file's own dictionaries, outside data.
+fn print_picture(w: *std.Io.Writer, doc: *Document, name: []const u8, dict: Resources) !void {
+    const width = (try doc.deref(dict.get("Width") orelse .null)).number() orelse 0;
+    const height = (try doc.deref(dict.get("Height") orelse .null)).number() orelse 0;
+    const depth = (try doc.deref(dict.get("BitsPerComponent") orelse .null)).number() orelse 0;
+    const space = try doc.deref(dict.get("ColorSpace") orelse .null);
+    const filter = try doc.deref(dict.get("Filter") orelse .null);
+    const filter_name = switch (filter) {
+        .array => |filters| if (filters.len > 0) filters[0].as_name() orelse "?" else "none",
+        else => filter.as_name() orelse "none",
+    };
+    try w.print("  picture /{s}: {d}x{d}, {d} bits, {s}, {s}{s}{s}{s}\n", .{
+        name,
+        width,
+        height,
+        depth,
+        space.as_name() orelse "array",
+        filter_name,
+        if (dict.get("SMask") != null) ", soft mask" else "",
+        if (dict.get("Mask") != null) ", mask" else "",
+        if (dict.get("ImageMask") != null) ", stencil" else "",
+    });
+}
+
+/// How many entries the dictionary `resources` names under `key` holds, in `doc`.
+fn count_of(doc: *Document, resources: Resources, key: []const u8) !u32 {
+    assert(key.len > 0);
+    const dict = try doc.dict_of(resources.get(key)) orelse return 0;
+    assert(dict.entries.len <= std.math.maxInt(u32));
+    return @intCast(dict.entries.len);
 }
 
 /// Reads a byte of each page of the file: the time it takes to come in from storage the
@@ -316,6 +448,7 @@ fn time_pages(
     assert(region.empty());
     const limit = region.bytes.len;
     var budget: memory.Budget = .{ .name = "pdf page", .region = region, .limit = limit };
+    budget.reset(.keep); // The pages shown before let go of
     const count = @min(asked orelse results.pages, results.pages);
     for (0..count) |i| {
         budget.reset(.keep);

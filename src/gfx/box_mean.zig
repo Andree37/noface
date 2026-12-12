@@ -175,6 +175,85 @@ pub fn across(values: []const u8, side: Side) u8 {
     return mean(weighted(u8, values, side), side.total());
 }
 
+/// A footprint across of at most three samples, as a pixel of a picture drawn larger
+/// than its samples, near their size, or up to half of it has: its samples and shares
+/// worked out once, so a row of such pixels' means (`narrow_means`) is three multiplies,
+/// two adds and a divide each, in 32 bits, with nothing checked along the way. The same
+/// means `weighted` and `mean` give: a sample it covers fewer of is its last, again,
+/// its share none.
+pub const Narrow = struct {
+    samples: [3]u32,
+    shares: [3]u32,
+    /// The footprint's total, none for a pixel outside the picture.
+    total: u32,
+
+    /// The pixel outside the picture: no mean.
+    pub const outside: Narrow = .{ .samples = @splat(0), .shares = @splat(0), .total = 0 };
+
+    /// `side` as a narrow footprint, null for one of more than three samples or of
+    /// shares past `fine` (an exact footprint's, whose unit may be anything).
+    pub fn of(side: Side) ?Narrow {
+        assert(side.first < side.end);
+        const count = side.end - side.first;
+        if (count > 3) return null;
+        if (side.unit > fine) return null;
+        var narrow: Narrow = .{ .samples = undefined, .shares = @splat(0), .total = 0 };
+        for (&narrow.samples, &narrow.shares, 0..) |*sample, *share, k| {
+            const index = side.first + @min(@as(u32, @intCast(k)), count - 1);
+            sample.* = index;
+            if (k < count) share.* = side.share(index);
+        }
+        narrow.total = @intCast(side.total());
+        assert(narrow.total <= narrow_most);
+        assert(narrow.total == narrow.shares[0] + narrow.shares[1] + narrow.shares[2]);
+        return narrow;
+    }
+};
+
+/// The most a narrow footprint's shares add up to: three whole samples.
+const narrow_most: u32 = 3 * fine;
+/// The most a footprint's shares down may add up to for `narrow_means`: its sums, of
+/// `values` at most the lightest gray times that, times a narrow footprint's shares,
+/// and half the product of their totals, all stay in 32 bits.
+pub const narrow_down_most: u32 = std.math.maxInt(u32) / (narrow_most * (gray_max + 1));
+
+/// Each pixel's mean, into `means`, of `values` (a row of grays, or each column's sums
+/// down a footprint whose shares add up to `total_down`) under its narrow footprint
+/// across: as `mean(weighted(...), narrow.total * total_down)` gives it. The bounds that
+/// keep every step in 32 bits (`narrow_down_most`) and every sample inside `values`
+/// (`samples_end`, one past the last any footprint names) are checked once here, not
+/// each step. A footprint within one sample of a row of grays is that sample.
+pub fn narrow_means(
+    comptime Value: type,
+    means: []u8,
+    narrows: []const Narrow,
+    values: []const Value,
+    samples_end: u32,
+    total_down: u32,
+) void {
+    assert(means.len == narrows.len);
+    assert(samples_end <= values.len);
+    assert(total_down > 0);
+    assert(total_down <= narrow_down_most);
+    assert(@as(u64, narrow_most) * total_down * (gray_max + 1) <= std.math.maxInt(u32));
+    const at = values.ptr; // Every sample a footprint names is before `samples_end`
+    for (means, narrows) |*value, narrow| {
+        if (narrow.total == 0) continue; // Outside the picture: no mean
+        const s = narrow.samples;
+        const w = narrow.shares;
+        const first: u32 = at[s[0]];
+        if (Value == u8 and w[1] == 0) {
+            value.* = @truncate(first); // One sample of one row: its own gray
+            continue;
+        }
+        const second: u32 = at[s[1]];
+        const third: u32 = at[s[2]];
+        const sum = first *% w[0] +% second *% w[1] +% third *% w[2];
+        const total = narrow.total *% total_down;
+        value.* = @truncate((sum +% total / 2) / total);
+    }
+}
+
 /// The grays added at once by `add_down`: as many as the target's vector registers hold.
 const row_lanes = std.simd.suggestVectorLength(u8) orelse 1;
 
@@ -284,4 +363,26 @@ test "a picture's box mean weighs each sample by its share across times its shar
     // A footprint within one sample is that sample's gray
     const inside = Side.within(1.2, 1.3, 2).?;
     try std.testing.expectEqual(@as(u8, 200), of(&pixels, 2, inside, inside));
+}
+
+test "a narrow footprint's mean is the one the general sums give, a row or a column's sums" {
+    var prng = std.Random.DefaultPrng.init(0x6e6172);
+    const random = prng.random();
+    var row: [16]u8 = undefined;
+    for (0..2000) |_| {
+        random.bytes(&row);
+        // A footprint of up to three samples across, and one down of any shares
+        const start = random.float(f32) * 13;
+        const side = Side.within(start, start + random.float(f32) * 2, row.len).?;
+        const narrow = Narrow.of(side) orelse continue;
+        var means: [1]u8 = undefined;
+        narrow_means(u8, &means, &.{narrow}, &row, row.len, 1);
+        try std.testing.expectEqual(mean(weighted(u8, &row, side), side.total()), means[0]);
+        const total_down = 1 + random.uintLessThan(u32, 2 * fine);
+        var sums: [16]u32 = undefined;
+        for (&sums, row) |*sum, gray| sum.* = @as(u32, gray) * total_down;
+        narrow_means(u32, &means, &.{narrow}, &sums, row.len, total_down);
+        const general = mean(weighted(u32, &sums, side), side.total() * total_down);
+        try std.testing.expectEqual(general, means[0]);
+    }
 }

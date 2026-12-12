@@ -1309,12 +1309,16 @@ fn blit_upright(
         if (mask) |*masking| {
             masking.reduce(rows_at(masking.gray, up, placed.reach[1]) orelse continue);
         }
+        if (stored) {
+            // The pixel columns inside the picture, one run as an upright one's are
+            const surface = &laying.surface;
+            const line = surface.grays[surface.index(held.x0, @intCast(y))..][0..picture.means.len];
+            const inside = picture.inside;
+            @memcpy(line[inside.first..inside.end], picture.means[inside.first..inside.end]);
+            continue;
+        }
         for (picture.columns, picture.means, held.x0.., 0..) |across, value, x, index| {
             if (across == null) continue; // Outside the picture
-            if (stored) {
-                laying.surface.grays[laying.surface.index(@intCast(x), @intCast(y))] = value;
-                continue;
-            }
             const covering: Covering = if (alpha) |masking| covering: {
                 const reduced = &mask.?;
                 if (reduced.columns[index] == null) continue; // Outside its mask
@@ -1339,6 +1343,11 @@ const Upright = struct {
     /// Each pixel column's footprint across, null outside the picture, and its total.
     columns: []?Side,
     totals: []u64,
+    /// The footprints across as narrow ones (`box_mean.Narrow`), when every one covers
+    /// three samples at most, as a picture drawn larger than its samples, near their
+    /// size or up to half of it has: each pixel's mean then a narrow one's, its shares
+    /// worked out once a picture. Null for any other.
+    narrows: ?[]box_mean.Narrow,
     /// Each pixel column's mean over the rows reduced last; nothing outside it.
     means: []u8,
     /// Each picture column's grays down the footprint reduced last, each times its
@@ -1349,6 +1358,9 @@ const Upright = struct {
     to: u32,
     /// The footprint down reduced last, none before any.
     last: ?Side = null,
+    /// The pixel columns inside the picture, by index: one run, as an upright picture's
+    /// columns fall in order, those outside it at either end.
+    inside: struct { first: u32, end: u32 },
 
     /// `gray` to be brought to the pixel columns of `placed`, in `work`.
     fn init(work: std.mem.Allocator, gray: Gray, placed: Placed) error{OutOfMemory}!Upright {
@@ -1359,7 +1371,9 @@ const Upright = struct {
         const totals = try work.alloc(u64, columns.len);
         var from: u32 = gray.width;
         var to: u32 = 0;
-        for (columns, totals, held.x0..) |*column, *total, x| {
+        var first: u32 = @intCast(columns.len);
+        var end: u32 = 0;
+        for (columns, totals, held.x0.., 0..) |*column, *total, x, index| {
             const across = placed.inverse.apply(centre(@intCast(x)), any_y)[0];
             column.* = columns_at(gray, across, placed.reach[0]);
             total.* = 0;
@@ -1367,16 +1381,21 @@ const Upright = struct {
                 from = @min(from, covered.first);
                 to = @max(to, covered.end);
                 total.* = covered.total();
+                first = @min(first, @as(u32, @intCast(index)));
+                end = @intCast(index + 1);
             }
         }
+        for (columns[@min(first, end)..end]) |column| assert(column != null); // One run
         const upright: Upright = .{
             .gray = gray,
             .columns = columns,
             .totals = totals,
+            .narrows = try narrows_of(work, columns),
             .means = try work.alloc(u8, columns.len),
             .down = try work.alloc(u32, gray.width),
             .from = @min(from, to),
             .to = to,
+            .inside = .{ .first = @min(first, end), .end = end },
         };
         assert(upright.means.len == upright.columns.len);
         return upright;
@@ -1386,6 +1405,7 @@ const Upright = struct {
         assert(upright.means.len == upright.columns.len);
         work.free(upright.down);
         work.free(upright.means);
+        if (upright.narrows) |narrows| work.free(narrows);
         work.free(upright.totals);
         work.free(upright.columns);
     }
@@ -1404,6 +1424,10 @@ const Upright = struct {
         const gray = upright.gray;
         if (single) {
             const line = gray.pixels[rows.first * gray.width ..][0..gray.width];
+            // Within one row: its share divides out, as `box_mean.across` has it
+            if (upright.narrows) |narrows| {
+                return box_mean.narrow_means(u8, upright.means, narrows, line, upright.to, 1);
+            }
             for (upright.means, upright.columns) |*value, across| {
                 const column = across orelse continue;
                 value.* = box_mean.across(line, column);
@@ -1425,11 +1449,38 @@ const Upright = struct {
             const line = gray.pixels[row * gray.width ..][upright.from..upright.to];
             box_mean.add_down(u32, down, line, rows.share(@intCast(row)));
         }
+        if (upright.narrows) |narrows| {
+            if (total_down <= box_mean.narrow_down_most) {
+                const down_total: u32 = @intCast(total_down);
+                const sums = upright.down;
+                const means = upright.means;
+                return box_mean.narrow_means(u32, means, narrows, sums, upright.to, down_total);
+            }
+        }
         for (upright.means, upright.columns, upright.totals) |*value, across, total| {
             const column = across orelse continue;
             const sum = box_mean.weighted(u32, upright.down, column);
             value.* = box_mean.mean(sum, total *% total_down);
         }
+    }
+
+    /// `columns` as narrow footprints, in `work`, when every one inside the picture
+    /// covers three samples at most; else null.
+    fn narrows_of(
+        work: std.mem.Allocator,
+        columns: []const ?Side,
+    ) error{OutOfMemory}!?[]box_mean.Narrow {
+        assert(columns.len > 0);
+        for (columns) |across| {
+            const column = across orelse continue;
+            if (box_mean.Narrow.of(column) == null) return null; // Wider: summed as any
+        }
+        const narrows = try work.alloc(box_mean.Narrow, columns.len);
+        for (narrows, columns) |*narrow, across| {
+            narrow.* = if (across) |column| box_mean.Narrow.of(column).? else .outside;
+        }
+        assert(narrows.len == columns.len);
+        return narrows;
     }
 
     /// The most a footprint's shares down may add up to for a column's sums of the

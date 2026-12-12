@@ -46,7 +46,8 @@ pub const Shading = struct {
     background: ?u8,
     bbox: ?Box,
     kind: Kind,
-    /// The pieces of work one gray takes.
+    /// The pieces of work one gray takes, besides a mesh's triangles tested
+    /// (`work_at`).
     work: u32,
     /// The pieces of work reading it took: its ramp, its mesh.
     made_work: u64,
@@ -61,6 +62,19 @@ pub const Shading = struct {
             .radial => |*radial| radial.ramp.at(radial.t_at(x, y) orelse return null),
             .mesh => |*meshed| meshed.at(x, y),
         };
+    }
+
+    /// The pieces of work the gray at `x`, `y` in shading space takes: its own, and a
+    /// mesh's triangles its point's cell lists, each of which finding it may test.
+    fn work_at(shading: *const Shading, x: f32, y: f32) u64 {
+        assert(shading.work >= 1);
+        const tested: u32 = switch (shading.kind) {
+            .mesh => |*meshed| meshed.mesh.listed_at(x, y),
+            .function_based, .axial, .radial => 0,
+        };
+        const work = @as(u64, shading.work) + tested;
+        assert(work > tested); // Its own piece at least, past what it tests
+        return work;
     }
 
     /// Where it may paint in shading space, as `painted` lays it: everywhere with a
@@ -143,12 +157,12 @@ pub const Shaded = struct {
     /// once the page's time is spent.
     pub fn gray_at(shaded: *const Shaded, x: u32, y: u32) ?u8 {
         assert(x < page_work.device_pixels_most); // A pixel of a page
+        assert(y < page_work.device_pixels_most);
         const shading = shaded.shading;
-        assert(shading.work >= 1);
-        if (!shaded.budget.spend(shading.work)) return null;
         const centre_x = @as(f32, @floatFromInt(x)) + 0.5;
         const centre_y = @as(f32, @floatFromInt(y)) + 0.5;
         const at = shaded.to_shading.apply(centre_x, centre_y);
+        if (!shaded.budget.spend(shading.work_at(at[0], at[1]))) return null;
         const background = shaded.painted.background;
         if (shaded.painted.clip_box) |box| {
             if (!box.holds(at[0], at[1])) return background;
@@ -258,7 +272,8 @@ fn read(
         if (given != .ref) return null; // A stream is given by reference alone
         const meshed = try read_mesh(&common, given.ref, shading_type, scale) orelse return null;
         shading.kind = .{ .mesh = meshed };
-        shading.work = meshed.mesh.work;
+        // Its triangles tested counted at each gray (`work_at`): the cell found, a piece
+        shading.work = 1;
         shading.made_work = meshed.mesh.triangles.len;
     } else return null;
     assert(shading.work >= 1); // Each gray a piece at least

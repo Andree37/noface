@@ -74,9 +74,16 @@ pub const Mesh = struct {
     triangles: []const Triangle,
     box: Box,
     grid: Grid,
-    /// The pieces of work finding a point's value takes, on average: the triangles a
-    /// cell lists.
-    work: u32,
+
+    /// The triangles finding the value at `x`, `y` may test: those its cell lists, none
+    /// outside the mesh. A point's own, as a mesh may crowd its triangles into a few
+    /// cells, where an average over them all would count it far short.
+    pub fn listed_at(mesh: *const Mesh, x: f32, y: f32) u32 {
+        const cell = mesh.grid.cell_of(mesh.box, x, y) orelse return 0;
+        const listed = mesh.grid.starts[cell + 1] - mesh.grid.starts[cell];
+        assert(listed <= mesh.grid.entries.len);
+        return listed;
+    }
 
     /// The value at `x`, `y` in shading space: null outside every triangle.
     pub fn value_at(mesh: *const Mesh, x: f32, y: f32) ?f32 {
@@ -150,9 +157,8 @@ pub fn read(
         .triangles = triangles,
         .box = box,
         .grid = grid,
-        .work = @intCast(grid.entries.len / cells + 1),
     };
-    assert(mesh.work >= 1);
+    assert(cells > 0);
     return mesh;
 }
 

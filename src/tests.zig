@@ -99,6 +99,7 @@ test {
     _ = @import("library/view.zig");
     _ = @import("gfx/raster.zig");
     _ = @import("gfx/flatten.zig");
+    _ = @import("gfx/box_mean.zig");
     _ = @import("screens/reader/controls.zig");
     _ = @import("library/builder.zig");
     _ = @import("screens/series.zig");

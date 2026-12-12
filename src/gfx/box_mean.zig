@@ -1,0 +1,247 @@
+//! The one box mean: a picture's samples brought to pixels of another size or place,
+//! each pixel the mean of the samples its footprint covers, each sample weighted by the
+//! share of it the footprint covers (its area: its shares along the two sides
+//! multiplied), summed in whole numbers and rounded to the nearest gray. Every
+//! reduction of a picture's samples to pixels is this one: a decoded picture fitted to
+//! its size as its rows come (rows.zig), the picture viewer zoomed out
+//! (picture_zoom.zig), and a PDF's pictures drawn on its page (render/picture.zig).
+//!
+//! A footprint along one side is a `Side`: the samples it covers, from `first` to before
+//! `end`, the first and the last in part (`first_share` and `last_share` of a whole
+//! sample's `unit`) and those between whole. A side of `source` samples cut into
+//! `target` pixels gives each pixel exactly `source / target` samples, its ends whole
+//! numbers of `target`ths of a sample (`Side.exact`), so every share is exact. A
+//! footprint placed anywhere, as a page's pixel through a picture's transform or a
+//! zoomed view's is, has its ends rounded to the nearest `fine`th of a sample
+//! (`Side.within`).
+//!
+//! Rounded to the nearest, half up, a mean is off by half a gray at most either way,
+//! where rounded down it was darker by half a gray on average.
+const std = @import("std");
+const assert = std.debug.assert;
+const decoded = @import("decoded.zig");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
+
+/// The lightest gray: a sum is at most its weights' total times this.
+const gray_max = std.math.maxInt(u8);
+
+/// The shares of a sample a placed footprint's ends are rounded to: the fewest that keep
+/// a pixel mixing two samples within half a gray of their exact mean (a share off by
+/// half a `fine`th moves it by `gray_max / (2 * fine)`).
+pub const fine: u32 = gray_max + 1;
+
+comptime {
+    assert(gray_max < fine); // So `gray_max / (2 * fine)` is under half a gray
+    // A box's sum: every sample of the largest picture at a whole `fine` squared
+    assert(@as(u128, decoded.pixels_max) * fine * fine * gray_max <= std.math.maxInt(u64));
+}
+
+/// The samples a pixel's footprint covers along one side, and how much of each, in
+/// shares of `unit`: the first and the last in part, those between whole.
+pub const Side = struct {
+    first: u32,
+    end: u32,
+    /// The first sample's share, and the last's: the same sample's for one alone.
+    first_share: u32,
+    last_share: u32,
+    /// A whole sample's share.
+    unit: u32,
+
+    /// Pixel `index` of `target` along a side of `source` samples: exactly the samples
+    /// from `index * source / target` to `(index + 1) * source / target`, in shares of
+    /// `target`ths of a sample, `source` of them in all.
+    pub fn exact(index: u32, source: u32, target: u32) Side {
+        assert(index < target);
+        assert(source > 0);
+        const start = @as(u64, index) * source; // In `target`ths of a sample
+        const finish = start + source;
+        const first: u32 = @intCast(start / target);
+        const end: u32 = @intCast(div_ceil(u64, finish, target));
+        const side = shared(first, end, start, finish, target);
+        assert(side.total() == source);
+        return side;
+    }
+
+    /// The footprint from `start` to `finish` samples along a side `count` long, its ends
+    /// rounded to the nearest `fine`th of a sample, and at least one apart, so a footprint
+    /// thinner than that still takes some of the sample under it. Null where it covers
+    /// none of the side (or isn't a number); a part past either end is left out.
+    pub fn within(start: f32, finish: f32, count: u32) ?Side {
+        assert(count > 0);
+        assert(count <= decoded.side_max);
+        const length: f32 = @floatFromInt(count);
+        if (!(start < length)) return null; // Past the far end, or no number
+        if (!(finish > 0)) return null; // Before the near end
+        // On the side, in `fine`ths
+        const most = @as(u64, count) * fine;
+        const low: u64 = @intFromFloat(@round(@max(start, 0) * fine));
+        const high: u64 = @intFromFloat(@round(@min(finish, length) * fine));
+        const from = @min(low, most - 1);
+        const to = std.math.clamp(high, from + 1, most);
+        const first: u32 = @intCast(from / fine);
+        const side = shared(first, @intCast(div_ceil(u64, to, fine)), from, to, fine);
+        assert(side.end <= count);
+        return side;
+    }
+
+    /// The side from `start` to `finish`, in `unit`ths of a sample, which cover the
+    /// samples `first` to before `end`.
+    fn shared(first: u32, end: u32, start: u64, finish: u64, unit: u32) Side {
+        assert(first < end);
+        assert(start < finish);
+        const side: Side = if (end - first == 1) .{
+            .first = first,
+            .end = end,
+            .first_share = @intCast(finish - start),
+            .last_share = @intCast(finish - start),
+            .unit = unit,
+        } else .{
+            .first = first,
+            .end = end,
+            .first_share = @intCast(@as(u64, first + 1) * unit - start),
+            .last_share = @intCast(finish - @as(u64, end - 1) * unit),
+            .unit = unit,
+        };
+        side.invariants();
+        return side;
+    }
+
+    fn invariants(side: Side) void {
+        assert(side.first < side.end);
+        assert(side.first_share > 0);
+        assert(side.first_share <= side.unit);
+        assert(side.last_share > 0);
+        assert(side.last_share <= side.unit);
+        if (side.end - side.first == 1) assert(side.first_share == side.last_share);
+    }
+
+    /// Sample `index`'s share: whole between the first and the last.
+    pub fn share(side: Side, index: u32) u32 {
+        assert(index >= side.first);
+        assert(index < side.end);
+        if (index == side.first) return side.first_share;
+        if (index + 1 == side.end) return side.last_share;
+        return side.unit;
+    }
+
+    /// Every sample's share added up: the footprint's length in shares.
+    pub fn total(side: Side) u64 {
+        side.invariants();
+        if (side.end - side.first == 1) return side.first_share;
+        const between = @as(u64, side.end - side.first - 2) * side.unit;
+        return side.first_share + between + side.last_share;
+    }
+
+    /// The shares of the samples before sample `index` added up: none before the first,
+    /// all after the last.
+    pub fn before(side: Side, index: u32) u64 {
+        side.invariants();
+        if (index <= side.first) return 0;
+        if (index >= side.end) return side.total();
+        // Past the first, before the last: the first's share and whole ones after it
+        const shares = side.first_share + @as(u64, index - side.first - 1) * side.unit;
+        assert(shares < side.total());
+        return shares;
+    }
+};
+
+/// The samples of `values` that `side` covers, each times its share, added up: a row
+/// of a picture's grays across, or a column's sums so far down.
+pub fn weighted(comptime Value: type, values: []const Value, side: Side) u64 {
+    assert(side.end <= values.len);
+    side.invariants();
+    const first: u64 = values[side.first];
+    if (side.end - side.first == 1) return first * side.first_share;
+    var between: u64 = 0;
+    for (values[side.first + 1 .. side.end - 1]) |value| between += value;
+    const last: u64 = values[side.end - 1];
+    return first * side.first_share + between * side.unit + last * side.last_share;
+}
+
+/// The mean gray of a box whose samples' grays times their weights add up to `sum`,
+/// the weights to `total`: rounded to the nearest, half up. In 32 bits where both fit,
+/// a single instruction on the device where 64 bits are a call into its C library.
+pub fn mean(sum: u64, total: u64) u8 {
+    assert(total > 0);
+    assert(sum <= total * gray_max); // A mean of grays is a gray
+    const rounded = sum + total / 2;
+    const quotient = if (rounded <= std.math.maxInt(u32))
+        @as(u32, @intCast(rounded)) / @as(u32, @intCast(total))
+    else
+        rounded / total;
+    assert(quotient <= gray_max);
+    return @intCast(quotient);
+}
+
+/// The mean of the grays of the picture `pixels`, `width` across, under the footprint
+/// `columns` by `rows`: each sample weighted by its share across times its share down.
+pub fn of(pixels: []const u8, width: u32, columns: Side, rows: Side) u8 {
+    assert(columns.end <= width);
+    assert(@as(u64, rows.end) * width <= pixels.len);
+    var sum: u64 = 0;
+    for (rows.first..rows.end) |row| {
+        const line = pixels[row * width ..][0..width];
+        sum += weighted(u8, line, columns) * rows.share(@intCast(row));
+    }
+    return mean(sum, columns.total() * rows.total());
+}
+
+test "exact footprints tile their side, each sample's shares adding up to a whole" {
+    var prng = std.Random.DefaultPrng.init(0x74696c65);
+    const random = prng.random();
+    for (0..500) |_| {
+        const source = 1 + random.uintLessThan(u32, 300);
+        const target = 1 + random.uintLessThan(u32, 300);
+        var given: [300]u64 = @splat(0);
+        for (0..target) |index| {
+            const side: Side = .exact(@intCast(index), source, target);
+            try std.testing.expectEqual(@as(u64, source), side.total());
+            for (side.first..side.end) |sample| given[sample] += side.share(@intCast(sample));
+        }
+        // Every sample given out whole, a `target`th at a time: no more, no less
+        for (given[0..source]) |shares| try std.testing.expectEqual(@as(u64, target), shares);
+    }
+}
+
+test "a placed footprint's shares are its overlap with each sample, to a fine-th" {
+    // From 1.25 to 3.5 samples: three quarters of sample 1, all of 2, half of 3
+    const side = Side.within(1.25, 3.5, 10).?;
+    try std.testing.expectEqual(@as(u32, 1), side.first);
+    try std.testing.expectEqual(@as(u32, 4), side.end);
+    try std.testing.expectEqual(fine * 3 / 4, side.share(1));
+    try std.testing.expectEqual(fine, side.share(2));
+    try std.testing.expectEqual(fine / 2, side.share(3));
+    try std.testing.expectEqual(@as(u64, fine * 9 / 4), side.total());
+    try std.testing.expectEqual(@as(u64, fine * 7 / 4), side.before(3));
+    // Within one sample, past the side's ends, outside it, and of no width
+    try std.testing.expectEqual(@as(u64, fine / 4), Side.within(5.5, 5.75, 10).?.total());
+    const clipped = Side.within(-2, 0.5, 10).?;
+    try std.testing.expectEqual(@as(u64, fine / 2), clipped.total());
+    try std.testing.expectEqual(@as(?Side, null), Side.within(10, 11, 10));
+    try std.testing.expectEqual(@as(?Side, null), Side.within(-3, 0, 10));
+    try std.testing.expectEqual(@as(?Side, null), Side.within(std.math.nan(f32), 1, 10));
+    try std.testing.expectEqual(@as(u64, 1), Side.within(4, 4, 10).?.total());
+}
+
+test "a mean is rounded to the nearest gray, half up, in 32 bits or 64 alike" {
+    try std.testing.expectEqual(@as(u8, 34), mean(101, 3)); // 33.67
+    try std.testing.expectEqual(@as(u8, 33), mean(100, 3)); // 33.33
+    try std.testing.expectEqual(@as(u8, 2), mean(3, 2)); // 1.5, half up
+    try std.testing.expectEqual(@as(u8, 255), mean(255 * 7, 7));
+    // A box of a hundred million white samples, its sum past 32 bits
+    const many: u64 = 100_000_000;
+    try std.testing.expectEqual(@as(u8, 255), mean(255 * many, many));
+    try std.testing.expectEqual(@as(u8, 128), mean(255 * many / 2, many)); // 127.5
+}
+
+test "a picture's box mean weighs each sample by its share across times its share down" {
+    // A 2 by 2 picture under a footprint of the right half of its left column and
+    // all of its right one, and its bottom row: (100 * 1/2 + 200) / 1.5
+    const pixels = [_]u8{ 0, 0, 100, 200 };
+    const columns = Side.within(0.5, 2, 2).?;
+    const rows = Side.within(1, 2, 2).?;
+    try std.testing.expectEqual(@as(u8, 167), of(&pixels, 2, columns, rows));
+    // A footprint within one sample is that sample's gray
+    const inside = Side.within(1.2, 1.3, 2).?;
+    try std.testing.expectEqual(@as(u8, 200), of(&pixels, 2, inside, inside));
+}

@@ -49,7 +49,10 @@ const book_picture = @import("book_picture.zig");
 ///    selects.
 /// 2: every curve cut into lines within the device's flatness tolerance
 ///    (gfx/flatten.zig), a glyph's as a path's, so a PDF cover's curves and letters, and
-///    an SVG cover's curves, come out otherwise.
+///    an SVG cover's curves, come out otherwise; and every picture scaled to a cover, and
+///    every PDF picture drawn on one, each pixel the box mean of the samples under it,
+///    each by the share covered, rounded to the nearest (gfx/box_mean.zig), where whole
+///    samples were averaged and rounded down. Both in one raise, as neither shipped.
 pub const drawn_by: u32 = 2;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

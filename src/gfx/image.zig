@@ -122,8 +122,8 @@ pub fn fill_screen(alloc: std.mem.Allocator, picture: []const u8, screen: Page) 
 
 /// Scales a decoded picture to `size` and dithers it for the panel, ready to copy onto
 /// pages. The caller owns the result. Row by row through a sink, as a decoder's: the box
-/// filter's grays, and a picture already at the size drawn (as the device's own decoder
-/// gives it) is copied, not averaged pixel by pixel.
+/// mean's grays (box_mean.zig), and a picture already at the size drawn (as the device's
+/// own decoder gives it) is copied, not averaged pixel by pixel.
 pub fn prepare(alloc: std.mem.Allocator, picture: Gray, size: Size) error{OutOfMemory}![]u8 {
     picture.invariants();
     assert(picture.height > 0);

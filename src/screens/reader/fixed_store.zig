@@ -125,9 +125,13 @@ const saved_file = @import("../../base/saved_file.zig");
 /// differ; every PDF read and measured once again. The test PDFs' print moves with the
 /// header alone, as they have none of these.
 /// 14: every curve cut into lines within the device's flatness tolerance
-/// (gfx/flatten.zig), where a page's paths and glyphs were cut by their length, so its
-/// curves and letters ink their pixels otherwise, and its ink measure with them; every
-/// PDF measured once again. The test PDFs' print moves with the header alone.
+/// (gfx/flatten.zig), where a page's paths and glyphs were cut by their length; and a
+/// picture's pixels each the box mean of the samples under it, each sample by the share
+/// of it covered and rounded to the nearest gray (gfx/box_mean.zig), where whole
+/// samples were averaged and a picture drawn larger took the one under each centre: so
+/// a page's curves, letters and pictures ink their pixels otherwise, and its ink measure
+/// with them; every PDF measured once again. Both changes in one version, as neither
+/// shipped. The test PDFs' print moves with the header alone.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

@@ -1,13 +1,14 @@
 //! A picture shown in the picture viewer (screens/reader/picture.zig): drawn zoomed in or
 //! out and moved about, the nearest pixel each screen pixel while a finger moves it, and
 //! once it settles blended between the four nearest when blown up, or each screen pixel
-//! the mean of all it covers when shrunk.
+//! the box mean of all it covers when shrunk (box_mean.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("page.zig").Page;
 const decoded = @import("decoded.zig");
 const Size = @import("rows.zig").Size;
-const Span = @import("rows.zig").Span;
+const box_mean = @import("box_mean.zig");
+const Side = box_mean.Side;
 const Gray = decoded.Gray;
 
 /// The scaler's blending weights, whole numbers out of this, and two multiplied.
@@ -72,30 +73,24 @@ pub fn zoomed(picture: Gray, page: Page, view: View) void {
     }
 }
 
-/// The picture's pixels one screen pixel covers along one side: those from where it
-/// starts to where it ends, `screen` pixels from the view's start, for a view centred on
-/// `centre`, `half` its length, at `zoom`, of a picture `length` pixels long. Empty past
-/// the picture's edge.
-fn covered(screen: u32, centre: f32, half: f32, zoom: f32, length: u32) Span {
+/// The footprint of the screen pixel `screen` pixels from the view's start, along one
+/// side, for a view centred on `centre`, `half` its length, at `zoom`, of a picture
+/// `length` pixels long: from where it starts to where it ends. Null past the picture's
+/// edge.
+fn covered(screen: u32, centre: f32, half: f32, zoom: f32, length: u32) ?Side {
     assert(zoom > 0);
     assert(length > 0);
     const start = centre + (@as(f32, @floatFromInt(screen)) - half) / zoom;
     const end = centre + (@as(f32, @floatFromInt(screen + 1)) - half) / zoom;
-    const edge: f32 = @floatFromInt(length);
-    if (end <= 0 or start >= edge) return .{ .from = 0, .to = 0 };
-    const from: u32 = @intFromFloat(@max(start, 0));
-    const to: u32 = @intFromFloat(@min(@ceil(end), edge));
-    const span = Span{ .from = from, .to = @max(to, from + 1) };
-    assert(span.to > span.from);
-    return span;
+    return Side.within(start, end, length);
 }
 
-/// Shrinking: each screen pixel averages every picture pixel it covers, as the sink's
-/// box filter does, with each column's span worked out once.
+/// Shrinking: each screen pixel the box mean of every picture pixel it covers, as a
+/// decoded picture's sink makes its pixels, with each column's footprint worked out once.
 fn averaged(picture: Gray, page: Page, view: View) void {
     assert(view.zoom > 0);
     assert(view.zoom < 1);
-    var columns: [view_width_max]Span = undefined;
+    var columns: [view_width_max]?Side = undefined;
     const columns_count = @min(view.size.width, columns.len);
     const half_width: f32 = @as(f32, @floatFromInt(view.size.width)) / 2;
     const half_height: f32 = @as(f32, @floatFromInt(view.size.height)) / 2;
@@ -105,22 +100,16 @@ fn averaged(picture: Gray, page: Page, view: View) void {
     for (0..view.size.height) |y| {
         const row = page.buf[y * page.stride ..][0..columns_count];
         const height = picture.height;
-        const rows = covered(@intCast(y), view.centre_y, half_height, view.zoom, height);
-        if (rows.to == rows.from) {
+        const rows = covered(@intCast(y), view.centre_y, half_height, view.zoom, height) orelse {
             @memset(row, decoded.paper_gray);
             continue;
-        }
-        for (row, columns[0..columns_count]) |*pixel, column| {
-            if (column.to == column.from) {
+        };
+        for (row, columns[0..columns_count]) |*pixel, footprint| {
+            const column = footprint orelse {
                 pixel.* = decoded.paper_gray;
                 continue;
-            }
-            var sum: u32 = 0;
-            for (rows.from..rows.to) |picture_y| {
-                const at = picture_y * picture.width;
-                for (picture.pixels[at + column.from .. at + column.to]) |value| sum += value;
-            }
-            pixel.* = @intCast(sum / ((rows.to - rows.from) * (column.to - column.from)));
+            };
+            pixel.* = box_mean.of(picture.pixels, picture.width, column, rows);
         }
     }
 }

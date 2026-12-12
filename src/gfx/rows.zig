@@ -1,13 +1,17 @@
 //! Pictures leave the decoders row by row, into a `Sink` that scales them to the size
-//! wanted as they come, so a whole picture is never held: a box filter whose sums are
-//! kept per picture column while rows come in order, or per pixel while an interlaced
-//! PNG's passes come. The grays are exactly `test_scale`'s, the box filter over a
-//! whole picture written out plainly, which the tests hold them to.
+//! wanted as they come, so a whole picture is never held: each target pixel the box
+//! mean of the source pixels under it (box_mean.zig), its footprint exactly its share
+//! of the picture (`box_mean.Side.exact`), worked out a target row at a time while rows
+//! come in order, or into a sum per target pixel while an interlaced PNG's passes come.
+//! The grays are exactly `test_scale`'s, the box mean over a whole picture written out
+//! plainly, which the tests hold them to.
 const std = @import("std");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const box_mean = @import("box_mean.zig");
 const decoded = @import("decoded.zig");
+const Side = box_mean.Side;
 
 pub const Size = struct { width: u32, height: u32 };
 
@@ -15,32 +19,21 @@ pub const Size = struct { width: u32, height: u32 };
 /// row with pixels some columns apart.
 pub const Order = enum { rows, passes };
 
-/// The source pixels target pixel `index` averages, of `source` along a side shrunk or
-/// grown to `target`: as `test_scale` works them out.
-pub const Span = struct { from: u32, to: u32 };
+/// The target pixels source pixel `index` counts toward, of `source` along a side shrunk
+/// or grown to `target`: those whose footprints (`Side.exact`) cover some of it, from
+/// `first` to before `end`.
+const Targets = struct { first: u32, end: u32 };
 
-fn span(index: u32, source: u32, target: u32) Span {
-    assert(index < target);
-    assert(source > 0);
-    const from: u32 = @intCast(@as(u64, index) * source / target);
-    const to = @max(@as(u32, @intCast(@as(u64, index + 1) * source / target)), from + 1);
-    assert(to <= source);
-    return .{ .from = from, .to = to };
-}
-
-/// The target pixels source pixel `index` counts toward: one when a side shrinks, a
-/// run when it grows (each of those that pixel alone). The other way round from `span`.
-fn targets_of(index: u32, source: u32, target: u32) Span {
+fn targets_of(index: u32, source: u32, target: u32) Targets {
     assert(index < source);
     assert(target > 0);
-    if (target <= source) {
-        const only: u32 = @intCast(((@as(u64, index) + 1) * target - 1) / source);
-        return .{ .from = only, .to = only + 1 };
-    }
-    const from: u32 = @intCast(div_ceil(u64, @as(u64, index) * target, source));
-    const to: u32 = @intCast(div_ceil(u64, (@as(u64, index) + 1) * target, source));
-    assert(to > from);
-    return .{ .from = from, .to = to };
+    // Source pixel `index` runs from `index * target` to `(index + 1) * target` in
+    // `target`ths of a source pixel; target pixel `t` from `t * source` on
+    const first: u32 = @intCast(@as(u64, index) * target / source);
+    const end: u32 = @intCast(div_ceil(u64, (@as(u64, index) + 1) * target, source));
+    assert(first < end);
+    assert(end <= target);
+    return .{ .first = first, .end = end };
 }
 
 /// The largest size with a picture's shape that fits inside a box.
@@ -82,75 +75,39 @@ pub const Sink = struct {
         waiting, // For `begin`
         copy, // Rows in order, as they are
         scatter, // An interlaced picture's passes, as they are
-        box: Boxes, // Rows in order, scaled
-        cells: Sums, // Passes, scaled: a sum per target pixel
+        box: Box, // Rows in order, scaled
+        cells: Cells, // Passes, scaled: a sum per target pixel
         done,
     };
 
-    /// Sums of source grays, in 32 bits when a box is small enough that a multiply
-    /// divides its sum by its area (`reciprocal_area_max`), which then fits them too:
-    /// in 64 bits otherwise.
-    pub const Sums = union(enum) { narrow: []u32, wide: []u64 };
-    /// Boxes summed in 32 or 64 bits, as `Sums`.
-    pub const Boxes = union(enum) { narrow: Box(u32), wide: Box(u64) };
+    /// Rows summed into target rows as they come, the target row under way (`rows_out`)
+    /// written out once its last source row has come. Down and across are summed in
+    /// the order that reads each source row once and writes each target row once, so
+    /// the work is the source's pixels and the target's, however a side is scaled.
+    pub const Box = struct {
+        /// Each target column's footprint across.
+        columns: []Side,
+        sums: Sums,
 
-    /// Rows summed into boxes as they come, in sums of type `Sum`: each source column's
-    /// over the rows so far of a target row, then each target column's box summed
-    /// straight from those once the target row's last source row has come.
-    pub fn Box(comptime Sum: type) type {
-        return struct {
-            const Self = @This();
-
-            /// A sum per source column, then a zero: what a box with no last column adds.
-            sums: []Sum,
-            /// Each target column's first source column.
-            from: []u32,
-            /// The source column a box wider than `columns_least` ends at, or the zero
-            /// after the last column for one that isn't: every box adds one, so no
-            /// pixel asks which it is.
-            last: []u32,
-            /// What divides each target column's box by its area (`divisor`): for a
-            /// target row `rows_least` source rows tall, and one row taller.
-            divisors: [2][]Sum,
-            /// Shrunk, a side's boxes are as many source pixels across as it shrinks by,
-            /// rounded down or up; grown, each is one.
-            columns_least: u32,
-            rows_least: u32,
-
-            fn init(work: Allocator, source: Size, target: Size) !Self {
-                assert(source.width > 0);
-                assert(target.width > 0);
-                const rows_most = @max(1, div_ceil(u64, source.height, target.height));
-                const box = Self{
-                    .sums = try work.alloc(Sum, source.width + 1),
-                    .from = try work.alloc(u32, target.width),
-                    .last = try work.alloc(u32, target.width),
-                    .divisors = .{
-                        try work.alloc(Sum, target.width),
-                        try work.alloc(Sum, target.width),
-                    },
-                    .columns_least = @max(1, source.width / target.width),
-                    .rows_least = @max(1, source.height / target.height),
-                };
-                assert(rows_most - box.rows_least <= 1);
-                @memset(box.sums, 0);
-                const by = box.divisors;
-                for (box.from, box.last, by[0], by[1], 0..) |*from, *last, *short, *tall, x| {
-                    const each = span(@intCast(x), source.width, target.width);
-                    const width = each.to - each.from;
-                    assert(width - box.columns_least <= 1);
-                    from.* = each.from;
-                    last.* = if (width > box.columns_least) each.to - 1 else source.width;
-                    // What `emit_row` reads, unchecked
-                    assert(each.from + box.columns_least <= source.width);
-                    assert(last.* <= source.width);
-                    short.* = divisor(Sum, @as(u64, box.rows_least) * width);
-                    tall.* = divisor(Sum, rows_most * width);
-                }
-                return box;
-            }
+        pub const Sums = union(enum) {
+            /// A picture kept as tall or made shorter, each target row several source
+            /// rows: each source row, times its share of the row under way, added into
+            /// a sum per source column, a whole row at a time; each target column's
+            /// sums weighted across once the row is done.
+            down: []u32,
+            /// A picture made taller, each source row several target rows: each source
+            /// row weighted across once, into a sum per target column (`row`), and that,
+            /// times its share, into each target row it counts toward (`open`).
+            across: struct { row: []u64, open: []u64 },
         };
-    }
+    };
+
+    /// An interlaced picture's samples, each weighted into the sum of every target
+    /// pixel whose footprint covers it.
+    pub const Cells = struct {
+        columns: []Side,
+        sums: []u64,
+    };
 
     /// Makes room for a picture of `source` pixels, its rows coming in `order`: the
     /// result's in `out`, the sums in `work`.
@@ -172,29 +129,26 @@ pub const Sink = struct {
             sink.mode = if (order == .rows) .copy else .scatter;
             return;
         }
-        // In 32 bits when a multiply divides a whole box of white by its area
-        const box_pixels = div_ceil(u64, source.width, size.width) *
-            div_ceil(u64, source.height, size.height);
-        comptime assert(reciprocal_area_max * gray_max <= std.math.maxInt(u32));
-        const narrow = box_pixels <= reciprocal_area_max;
+        const columns = try work.alloc(Side, size.width);
+        for (columns, 0..) |*column, x| column.* = .exact(@intCast(x), source.width, size.width);
         if (order == .rows) {
-            // Rows add into a sum per source column, a whole row at a time, and are
-            // summed across only once a target row is done: fewer steps than across
-            // each row
-            sink.mode = .{ .box = if (narrow)
-                .{ .narrow = try Box(u32).init(work, source, size) }
+            const sums: Box.Sums = if (size.height <= source.height)
+                .{ .down = try work.alloc(u32, source.width) }
             else
-                .{ .wide = try Box(u64).init(work, source, size) } };
+                .{ .across = .{
+                    .row = try work.alloc(u64, size.width),
+                    .open = try work.alloc(u64, size.width),
+                } };
+            switch (sums) {
+                .down => |open| @memset(open, 0),
+                .across => |across| @memset(across.open, 0),
+            }
+            sink.mode = .{ .box = .{ .columns = columns, .sums = sums } };
             return;
         }
-        const sums: Sums = if (narrow)
-            .{ .narrow = try work.alloc(u32, @intCast(count)) }
-        else
-            .{ .wide = try work.alloc(u64, @intCast(count)) };
-        switch (sums) {
-            inline else => |cells| @memset(cells, 0),
-        }
-        sink.mode = .{ .cells = sums };
+        const sums = try work.alloc(u64, @intCast(count));
+        @memset(sums, 0);
+        sink.mode = .{ .cells = .{ .columns = columns, .sums = sums } };
     }
 
     /// The next row, in order, of at least the picture's width.
@@ -206,55 +160,71 @@ pub const Sink = struct {
         const width = sink.size.width;
         switch (sink.mode) {
             .copy => @memcpy(sink.pixels[y * width ..][0..width], row[0..width]),
-            .box => |*boxes| switch (boxes.*) {
-                .narrow => |*box| sink.put_row_box(u32, box, row),
-                .wide => |*box| sink.put_row_box(u64, box, row),
-            },
+            .box => |*box| sink.put_row_box(box, row[0..sink.source.width], y),
             .waiting, .scatter, .cells, .done => unreachable, // Rows come in order
         }
     }
 
-    /// Adds a row to each source column's sum, and writes out every target row it ends.
-    fn put_row_box(sink: *Sink, comptime Sum: type, box: *Box(Sum), row: []const u8) void {
-        const sums = box.sums;
-        const width = sink.source.width;
+    /// Source row `y` into each target row it counts toward, times its share of each,
+    /// each of those it ends written out: one row under way at most when a side
+    /// shrinks, several ended by one source row when it grows.
+    fn put_row_box(sink: *Sink, box: *Box, row: []const u8, y: u32) void {
         assert(sink.mode == .box);
-        assert(sums.len == @as(u64, width) + 1);
-        assert(sums[width] == 0); // After the last column: what a narrow box adds
-        // The last target row ends at the last source row: one is still to come
-        assert(sink.rows_out < sink.size.height);
-        const y = sink.rows_in - 1;
+        assert(row.len == sink.source.width);
+        switch (box.sums) {
+            .down => {},
+            .across => |across| for (across.row, box.columns) |*sum, column| {
+                sum.* = box_mean.weighted(u8, row, column);
+            },
+        }
         const height = sink.size.height;
-        const rows = span(sink.rows_out, sink.source.height, height);
-        assert(rows.from <= y);
-        assert(y < rows.to);
-        // A target row's first source row starts its sums: none to clear before it
-        if (y == rows.from) {
-            start_row(Sum, sums[0..width], row[0..width]);
-        } else {
-            add_row(Sum, sums[0..width], row[0..width]);
+        for (sink.rows_out..height) |_| {
+            const rows: Side = .exact(sink.rows_out, sink.source.height, height);
+            if (rows.first > y) break; // The next target row starts below this one
+            const share = rows.share(y);
+            switch (box.sums) {
+                .down => |open| add_row(open, row, share),
+                .across => |across| for (across.open, across.row) |*sum, weighted| {
+                    sum.* += weighted * share;
+                },
+            }
+            if (rows.end > y + 1) break; // Under way: it ends at a later source row
+            sink.write_open(box);
         }
-        if (rows.to != y + 1) return;
-        // Target rows end in order; growing, several end at the same source row
-        while (sink.rows_out < height) {
-            const ended = span(sink.rows_out, sink.source.height, height);
-            if (ended.to != y + 1) break;
-            const line = sink.pixels[sink.rows_out * sink.size.width ..][0..sink.size.width];
-            emit_row(Sum, line, box, ended.to - ended.from);
-            sink.rows_out += 1;
-        }
-        // The next target row starts at a later source row, which starts its sums.
-        // (Only a target row ending here could share this row, and every one was written.)
+        // Every target row this source row ends is written, the next starts below it
+        // or is under way
         if (sink.rows_out < height) {
-            assert(span(sink.rows_out, sink.source.height, height).from > y);
+            assert(Side.exact(sink.rows_out, sink.source.height, height).end > y + 1);
         }
-        assert(sink.rows_out <= height);
+    }
+
+    /// The target row under way written out, each pixel the mean of its sums, and the
+    /// next begun with none.
+    fn write_open(sink: *Sink, box: *Box) void {
+        assert(sink.rows_out < sink.size.height);
+        const width = sink.size.width;
+        const line = sink.pixels[sink.rows_out * width ..][0..width];
+        // Every box's weights add up to the whole picture's: shares of exact footprints
+        const total = @as(u64, sink.source.width) * sink.source.height;
+        switch (box.sums) {
+            .down => |open| {
+                for (line, box.columns) |*pixel, column| {
+                    pixel.* = box_mean.mean(box_mean.weighted(u32, open, column), total);
+                }
+                @memset(open, 0);
+            },
+            .across => |across| {
+                for (line, across.open) |*pixel, sum| pixel.* = box_mean.mean(sum, total);
+                @memset(across.open, 0);
+            },
+        }
+        sink.rows_out += 1;
     }
 
     /// Every row still to come, in order, all of it `gray`: the same pixels as each row
-    /// put, but written straight, the target row under way finished from one pass over
-    /// its sums and each after it filled, so a picture whose data ran out early is done
-    /// in the time of its target's rows, however many source rows it's missing.
+    /// put, but written straight, the target row under way finished from its sums and
+    /// each after it filled, so a picture whose data ran out early is done in the time
+    /// of its target's rows, however many source rows it's missing.
     pub fn fill_rest(sink: *Sink, gray: u8) void {
         assert(sink.rows_in <= sink.source.height);
         const width = sink.size.width;
@@ -263,38 +233,34 @@ pub const Sink = struct {
                 @memset(sink.pixels[sink.rows_in * width ..], gray);
                 sink.rows_out = sink.size.height;
             },
-            .box => |*boxes| switch (boxes.*) {
-                .narrow => |*box| sink.fill_rest_box(u32, box, gray),
-                .wide => |*box| sink.fill_rest_box(u64, box, gray),
-            },
+            .box => |*box| sink.fill_rest_box(box, gray),
             .waiting, .scatter, .cells, .done => unreachable, // Rows come in order
         }
         sink.rows_in = sink.source.height;
         assert(sink.rows_out == sink.size.height);
     }
 
-    /// `fill_rest` for rows summed into boxes.
-    fn fill_rest_box(sink: *Sink, comptime Sum: type, box: *Box(Sum), gray: u8) void {
+    /// `fill_rest` for rows summed into target rows: the row under way given `gray` for
+    /// each share of it still to come, then every row after it `gray`, which a box of
+    /// one gray averages to.
+    fn fill_rest_box(sink: *Sink, box: *Box, gray: u8) void {
         assert(sink.mode == .box);
         const height = sink.size.height;
         if (sink.rows_out == height) return; // Every row came
-        const source_width = sink.source.width;
-        const rows = span(sink.rows_out, sink.source.height, height);
-        assert(rows.to > sink.rows_in); // Its last source row is still to come
-        if (rows.from < sink.rows_in) {
-            // Begun: each column's sum gets the gray of every row it's still to come
-            const left = rows.to - sink.rows_in;
-            for (box.sums[0..source_width]) |*sum| sum.* += @as(Sum, gray) * left;
-            // Target rows end in order; growing, several end at the same source row
-            while (sink.rows_out < height) {
-                const ended = span(sink.rows_out, sink.source.height, height);
-                if (ended.to != rows.to) break;
-                const line = sink.pixels[sink.rows_out * sink.size.width ..][0..sink.size.width];
-                emit_row(Sum, line, box, ended.to - ended.from);
-                sink.rows_out += 1;
-            }
+        const rows: Side = .exact(sink.rows_out, sink.source.height, height);
+        assert(rows.end > sink.rows_in); // Its last source row is still to come
+        const still = rows.total() - rows.before(sink.rows_in);
+        // Every source row still to come `gray`, times its share: across, `gray` times
+        // each column's whole share
+        switch (box.sums) {
+            .down => |open| for (open) |*sum| {
+                sum.* += @intCast(gray * still);
+            },
+            .across => |across| for (across.open) |*sum| {
+                sum.* += @as(u64, gray) * sink.source.width * still;
+            },
         }
-        // Each box after it all the gray, which averages to itself
+        sink.write_open(box);
         @memset(sink.pixels[sink.rows_out * sink.size.width ..], gray);
         sink.rows_out = height;
     }
@@ -310,33 +276,35 @@ pub const Sink = struct {
                 const line = sink.pixels[y * sink.size.width ..][0..sink.size.width];
                 for (values, 0..) |value, index| line[x_start + index * x_step] = value;
             },
-            .cells => |sums| switch (sums) {
-                .narrow => |cells| sink.put_cells(u32, cells, y, x_start, x_step, values),
-                .wide => |cells| sink.put_cells(u64, cells, y, x_start, x_step, values),
-            },
+            .cells => |*cells| sink.put_cells(cells, y, x_start, x_step, values),
             .waiting, .copy, .box, .done => unreachable, // Passes come as passes
         }
     }
 
+    /// Each value into the sum of every target pixel whose footprint covers it, times
+    /// its share across and down.
     fn put_cells(
         sink: *Sink,
-        comptime Sum: type,
-        sums: []Sum,
+        cells: *Cells,
         y: u32,
         x_start: u32,
         x_step: u32,
         values: []const u8,
     ) void {
         assert(sink.mode == .cells);
-        assert(sums.len == @as(u64, sink.size.width) * sink.size.height);
+        assert(cells.sums.len == @as(u64, sink.size.width) * sink.size.height);
         const width = sink.size.width;
-        const rows = targets_of(y, sink.source.height, sink.size.height);
+        const height = sink.size.height;
+        const rows = targets_of(y, sink.source.height, height);
         for (values, 0..) |value, index| {
             const x: u32 = @intCast(x_start + index * x_step);
             const columns = targets_of(x, sink.source.width, width);
-            for (rows.from..rows.to) |row| {
-                for (sums[row * width + columns.from ..][0 .. columns.to - columns.from]) |*sum| {
-                    sum.* += value;
+            for (rows.first..rows.end) |row| {
+                const down = Side.exact(@intCast(row), sink.source.height, height).share(y);
+                const line = cells.sums[row * width ..][0..width];
+                for (columns.first..columns.end) |column| {
+                    const across = cells.columns[column].share(x);
+                    line[column] += @as(u64, value) * across * down;
                 }
             }
         }
@@ -350,9 +318,9 @@ pub const Sink = struct {
                 assert(sink.rows_in == sink.source.height);
                 assert(sink.rows_out == sink.size.height);
             },
-            .cells => |sums| switch (sums) {
-                .narrow => |cells| sink.finish_cells(u32, cells),
-                .wide => |cells| sink.finish_cells(u64, cells),
+            .cells => |cells| {
+                const total = @as(u64, sink.source.width) * sink.source.height;
+                for (sink.pixels, cells.sums) |*pixel, sum| pixel.* = box_mean.mean(sum, total);
             },
             .scatter => {},
             .waiting, .done => unreachable, // Begun, and finished once
@@ -362,20 +330,6 @@ pub const Sink = struct {
         sink.pixels = &.{};
         assert(pixels.len == @as(u64, sink.size.width) * sink.size.height);
         return pixels;
-    }
-
-    fn finish_cells(sink: *Sink, comptime Sum: type, sums: []const Sum) void {
-        assert(sink.mode == .cells);
-        assert(sums.len == sink.pixels.len);
-        const width = sink.size.width;
-        for (0..sink.size.height) |row| {
-            const rows = span(@intCast(row), sink.source.height, sink.size.height);
-            for (0..width) |column| {
-                const columns = span(@intCast(column), sink.source.width, width);
-                const area = @as(Sum, rows.to - rows.from) * (columns.to - columns.from);
-                sink.pixels[row * width + column] = @intCast(sums[row * width + column] / area);
-            }
-        }
     }
 
     /// Frees the result of a picture that won't finish, if `begin` made one, ready to
@@ -391,139 +345,78 @@ pub const Sink = struct {
 /// The grays added at once by `add_row`: as many as the target's vector registers hold.
 const row_lanes = std.simd.suggestVectorLength(u8) orelse 1;
 
-/// Starts each source column's sum at a source row's gray, `row_lanes` columns at a
-/// time. A hot loop: plain arguments.
-fn start_row(comptime Sum: type, sums: []Sum, row: []const u8) void {
-    assert(sums.len == row.len);
-    assert(row.len > 0);
-    const whole: u32 = @intCast(row.len - row.len % row_lanes);
-    var at: u32 = 0;
-    while (at < whole) : (at += row_lanes) {
-        const values: @Vector(row_lanes, u8) = row[at..][0..row_lanes].*;
-        sums[at..][0..row_lanes].* = @as(@Vector(row_lanes, Sum), values);
-    }
-    for (sums[whole..], row[whole..]) |*sum, value| sum.* = value;
+comptime {
+    // A column's sums: every row of the tallest picture, its shares adding up to its
+    // height, times the lightest gray
+    assert(@as(u64, decoded.side_max) * std.math.maxInt(u8) <= std.math.maxInt(u32));
 }
 
-/// Adds a source row to each source column's sum, `row_lanes` columns at a time. A hot
-/// loop: plain arguments. Wrapping adds, as no sum can pass its type (`Sink.begin`
-/// picked it so a box of white fits): the checks are only cost.
-fn add_row(comptime Sum: type, sums: []Sum, row: []const u8) void {
+/// Adds a source row, each gray times `share`, to each source column's sum, `row_lanes`
+/// columns at a time. A hot loop: plain arguments. Wrapping, as no sum can pass 32 bits
+/// (a column's shares down add up to the picture's height at most, the comptime above):
+/// the checks would only cost.
+fn add_row(sums: []u32, row: []const u8, share: u32) void {
     assert(sums.len == row.len);
-    assert(row.len > 0);
-    const Lanes = @Vector(row_lanes, Sum);
+    assert(share > 0);
+    const Lanes = @Vector(row_lanes, u32);
+    const by: Lanes = @splat(share);
     const whole: u32 = @intCast(row.len - row.len % row_lanes);
     var at: u32 = 0;
     while (at < whole) : (at += row_lanes) {
         const values: @Vector(row_lanes, u8) = row[at..][0..row_lanes].*;
         const before: Lanes = sums[at..][0..row_lanes].*;
-        sums[at..][0..row_lanes].* = before +% @as(Lanes, values);
+        sums[at..][0..row_lanes].* = before +% @as(Lanes, values) *% by;
     }
-    for (sums[whole..], row[whole..]) |*sum, value| sum.* +%= value;
+    for (sums[whole..], row[whole..]) |*sum, value| sum.* +%= @as(u32, value) *% share;
 }
 
-/// The lightest gray, which a box's sum is at most its area times.
-const gray_max = std.math.maxInt(u8);
-
-/// The largest box a 32-bit multiply averages exactly (`reciprocal`). With
-/// m = floor((2^32 - 1) / area) and r its remainder, (sum + 1) * m / 2^32 is
-/// (sum + 1) / area less (sum + 1) * (r + 1) / (area * 2^32), so it rounds down to
-/// sum / area when (sum + 1) * (r + 1) <= 2^32: for every sum a box can have when
-/// area * (gray_max * area + 1) <= 2^32, as r < area.
-const reciprocal_area_max = std.math.sqrt(@as(u64, (1 << 32) / gray_max));
-
-comptime {
-    const most: u64 = reciprocal_area_max;
-    assert(most * (gray_max * most + 1) <= 1 << 32);
-    assert((most + 1) * (gray_max * (most + 1) + 1) > 1 << 32); // The largest such
-}
-
-/// What divides a box's sum by `area` with a multiply, for `divided`.
-fn reciprocal(area: u32) u32 {
-    assert(area > 0);
-    assert(area <= reciprocal_area_max);
-    return std.math.maxInt(u32) / area;
-}
-
-/// A box's sum divided by its area, with its `reciprocal`: one 32 by 32-bit multiply
-/// to 64 bits, where a divide costs many more steps on the device. Wrapping and
-/// truncated: a box's sum is far below 2^32 and its average a gray
-/// (`reciprocal_area_max`, and a test of every area), so checks would only cost.
-fn divided(sum: u32, by: u32) u8 {
-    return @truncate((@as(u64, sum +% 1) * by) >> 32);
-}
-
-/// What `averaged` divides a box of `area` pixels by: a reciprocal for 32-bit sums,
-/// the area itself for 64.
-fn divisor(comptime Sum: type, area: u64) Sum {
-    assert(area > 0);
-    return switch (Sum) {
-        u32 => reciprocal(@intCast(area)),
-        u64 => area,
-        else => @compileError("sums are 32 or 64 bits"),
-    };
-}
-
-/// A box's sum divided by its area, given its `divisor`.
-fn averaged(comptime Sum: type, sum: Sum, by: Sum) u8 {
-    return switch (Sum) {
-        u32 => divided(sum, by),
-        u64 => @intCast(sum / by),
-        else => @compileError("sums are 32 or 64 bits"),
-    };
-}
-
-/// A target row of `rows` source rows from its source columns' sums, each box
-/// averaged. A hot loop: no tests per pixel, and the box's slices read once.
-fn emit_row(comptime Sum: type, line: []u8, box: *const Sink.Box(Sum), rows: u32) void {
-    assert(line.len == box.from.len);
-    assert(rows >= box.rows_least);
-    assert(rows - box.rows_least <= 1);
-    // Unchecked: `Box.init` kept every box's columns inside the sums
-    const sums = box.sums.ptr;
-    // The columns of a box between its first and its last
-    const inside = box.columns_least - 1;
-    const divisors = box.divisors[rows - box.rows_least];
-    for (line, box.from, box.last, divisors) |*pixel, from, last, by| {
-        // Wrapping, as no box's sum can pass its type
-        var sum = sums[from] +% sums[last];
-        for (sums[from + 1 ..][0..inside]) |column| sum +%= column;
-        pixel.* = averaged(Sum, sum, by);
-    }
-}
-
-/// The source pixels target pixel `target` covers along a side `source_length` long in
-/// the source and `target_length` in the target: at least one.
-fn test_covered(target: u32, source_length: u32, target_length: u32) Span {
-    assert(target < target_length);
-    assert(source_length > 0);
-    const from: u32 = @intCast(@as(u64, target) * source_length / target_length);
-    const to: u32 = @intCast(@as(u64, target + 1) * source_length / target_length);
-    return .{ .from = from, .to = @max(to, from + 1) };
-}
-
-/// The box filter over a whole picture, written out plainly: each output pixel the
-/// average of the source pixels it covers. What the sink's grays must be, for the tests.
+/// The box mean over a whole picture, written out plainly: each target pixel's every
+/// source pixel's overlap with it across and down, in `target`ths of a source pixel,
+/// multiplied, its gray weighted by that, and the sum's mean rounded to the nearest.
+/// What the sink's grays must be, for the tests.
 pub fn test_scale(source: []const u8, source_size: Size, target: []u8, target_size: Size) void {
     assert(source_size.width > 0);
     assert(source_size.height > 0);
     assert(source.len >= @as(u64, source_size.width) * source_size.height);
     assert(target.len >= @as(u64, target_size.width) * target_size.height);
-    // In 64 bits: a picture can be millions of pixels along one side, and a box of
-    // millions of white pixels sums past 32 bits
+    const total = @as(u64, source_size.width) * source_size.height;
     for (0..target_size.height) |y| {
-        const rows = test_covered(@intCast(y), source_size.height, target_size.height);
+        const down = test_overlaps(@intCast(y), source_size.height, target_size.height);
         for (0..target_size.width) |x| {
-            const columns = test_covered(@intCast(x), source_size.width, target_size.width);
+            const across = test_overlaps(@intCast(x), source_size.width, target_size.width);
             var sum: u64 = 0;
-            for (rows.from..rows.to) |source_y| {
-                const at = source_y * source_size.width;
-                for (columns.from..columns.to) |source_x| sum += source[at + source_x];
+            for (down.first..down.end) |j| {
+                for (across.first..across.end) |i| {
+                    const share_down = test_overlap(@intCast(y), @intCast(j), down);
+                    const share_across = test_overlap(@intCast(x), @intCast(i), across);
+                    sum += @as(u64, source[j * source_size.width + i]) * share_across * share_down;
+                }
             }
-            const count = (rows.to - rows.from) * (columns.to - columns.from);
-            target[y * target_size.width + x] = @intCast(sum / count);
+            target[y * target_size.width + x] = @intCast((sum + total / 2) / total);
         }
     }
+}
+
+/// The source pixels target pixel `index` of a side of `source` pixels made `target`
+/// may cover, from `first` to before `end`, and the side's lengths, for the tests.
+const TestOverlaps = struct { first: u32, end: u32, source: u32, target: u32 };
+
+fn test_overlaps(index: u32, source: u32, target: u32) TestOverlaps {
+    assert(index < target);
+    const first: u32 = @intCast(@as(u64, index) * source / target);
+    const end: u32 = @intCast(div_ceil(u64, (@as(u64, index) + 1) * source, target));
+    assert(first < end);
+    return .{ .first = first, .end = end, .source = source, .target = target };
+}
+
+/// How much of source pixel `index` target pixel `target_index` covers, in `target`ths
+/// of a source pixel: their spans' overlap.
+fn test_overlap(target_index: u32, index: u32, side: TestOverlaps) u64 {
+    assert(index >= side.first);
+    assert(index < side.end);
+    const from = @max(@as(u64, target_index) * side.source, @as(u64, index) * side.target);
+    const to = @min(@as(u64, target_index + 1) * side.source, @as(u64, index + 1) * side.target);
+    return if (to > from) to - from else 0;
 }
 
 fn test_scaled(source: []const u8, source_size: Size, size: Size, order: Order) ![]u8 {
@@ -634,21 +527,19 @@ test "a picture kept at its size comes out as it went in" {
 }
 
 test "rows scaled as they come are the whole picture scaled, wide and in large boxes" {
-    // Rows wider than the vectors that add them, ending part way through one, and
-    // boxes of any shape: grown, shrunk by fractions, shrunk past what a multiply
-    // divides (summed in 64 bits)
+    // Rows of hundreds of pixels, and boxes of any shape: grown, shrunk by fractions,
+    // shrunk to a few pixels of thousands of samples each
     var prng = std.Random.DefaultPrng.init(0x626f786573);
     const random = prng.random();
     const source = try std.testing.allocator.alloc(u8, 700 * 90);
     defer std.testing.allocator.free(source);
     var whole: [300 * 60]u8 = undefined;
-    var kinds: [2]u32 = .{ 0, 0 }; // Pictures summed in 32 bits, then in 64
     for (0..120) |index| {
         const source_size = Size{
             .width = 1 + random.uintLessThan(u32, 700),
             .height = 1 + random.uintLessThan(u32, 90),
         };
-        // Every third picture shrunk to a few pixels, its boxes past a multiply's
+        // Every third picture shrunk to a few pixels
         const small = index % 3 == 0;
         const size = Size{
             .width = 1 + random.uintLessThan(u32, if (small) 4 else 300),
@@ -661,80 +552,10 @@ test "rows scaled as they come are the whole picture scaled, wide and in large b
         const got = try test_scaled(pixels, source_size, size, .rows);
         defer std.testing.allocator.free(got);
         try std.testing.expectEqualSlices(u8, want, got);
-        const box_pixels = div_ceil(u64, source_size.width, size.width) *
-            div_ceil(u64, source_size.height, size.height);
-        const same = std.meta.eql(source_size, size);
-        if (!same) kinds[@intFromBool(box_pixels > reciprocal_area_max)] += 1;
-    }
-    try std.testing.expect(kinds[0] > 0 and kinds[1] > 0);
-}
-
-test "a multiply divides every box's sum by its area exactly" {
-    // Rounding (sum + 1) * reciprocal down only grows with the sum, so a quotient
-    // right at both ends of each run of sums giving it is right all through the run
-    var area: u32 = 1;
-    while (area <= reciprocal_area_max) : (area += 1) {
-        const by = reciprocal(area);
-        for (0..std.math.maxInt(u8) + 1) |quotient| {
-            const first: u32 = @intCast(quotient * area);
-            try std.testing.expectEqual(@as(u8, @intCast(quotient)), divided(first, by));
-            const last = first + area - 1;
-            try std.testing.expectEqual(@as(u8, @intCast(quotient)), divided(last, by));
-        }
     }
 }
 
-test "the largest boxes a multiply divides average each gray to itself" {
-    // One box of all `reciprocal_area_max` pixels, a row of them and a square-ish block
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const one = Size{ .width = 1, .height = 1 };
-    const shapes = [_]Size{
-        .{ .width = reciprocal_area_max, .height = 1 },
-        .{ .width = 57, .height = 72 },
-    };
-    comptime assert(57 * 72 == reciprocal_area_max);
-    const row = try arena.allocator().alloc(u8, reciprocal_area_max);
-    for (shapes) |shape| {
-        for ([_]u8{ 0, 1, 128, 254, 255 }) |gray| {
-            var sink = Sink{ .size = one, .out = std.testing.allocator };
-            try sink.begin(arena.allocator(), shape, .rows);
-            try std.testing.expect(sink.mode.box == .narrow);
-            @memset(row, gray);
-            for (0..shape.height) |_| sink.put_row(row[0..shape.width]);
-            const got = sink.finish();
-            defer std.testing.allocator.free(got);
-            try std.testing.expectEqual(gray, got[0]);
-        }
-    }
-}
-
-test "a box too large for 32-bit sums is summed in 64" {
-    // 5000 x 4000 white to one pixel: 20 million times 255 is past 32 bits
-    const one = Size{ .width = 1, .height = 1 };
-    var sink = Sink{ .size = one, .out = std.testing.allocator };
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    try sink.begin(arena.allocator(), .{ .width = 5000, .height = 4000 }, .rows);
-    try std.testing.expectEqual(@as(usize, 5000 + 1), sink.mode.box.wide.sums.len);
-    const white: [5000]u8 = @splat(255);
-    for (0..4000) |_| sink.put_row(&white);
-    const got = sink.finish();
-    defer std.testing.allocator.free(got);
-    try std.testing.expectEqual(@as(u8, 255), got[0]);
-    // A box a multiply divides sums in 32 bits, one a pixel larger in 64
-    var small = Sink{ .size = one, .out = std.testing.allocator };
-    const most = Size{ .width = reciprocal_area_max, .height = 1 };
-    try small.begin(arena.allocator(), most, .rows);
-    try std.testing.expect(small.mode.box == .narrow);
-    small.abandon();
-    const past = Size{ .width = reciprocal_area_max + 1, .height = 1 };
-    try small.begin(arena.allocator(), past, .rows);
-    try std.testing.expect(small.mode.box == .wide);
-    small.abandon();
-}
-
-test "the whole picture's box filter averages down and repeats up" {
+test "the whole picture's box mean averages down, repeats up, and mixes where a pixel straddles" {
     const four = [_]u8{ 0, 100, 200, 100 };
     var one: [1]u8 = undefined;
     test_scale(&four, .{ .width = 2, .height = 2 }, &one, .{ .width = 1, .height = 1 });
@@ -743,9 +564,35 @@ test "the whole picture's box filter averages down and repeats up" {
     var wide: [4]u8 = undefined;
     test_scale(&two, .{ .width = 2, .height = 1 }, &wide, .{ .width = 4, .height = 1 });
     try std.testing.expectEqualSlices(u8, &[_]u8{ 10, 10, 20, 20 }, &wide);
+    // The middle of three pixels covers a third of each sample: their mean
+    var three: [3]u8 = undefined;
+    test_scale(&two, .{ .width = 2, .height = 1 }, &three, .{ .width = 3, .height = 1 });
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 10, 15, 20 }, &three);
+    // Two of three samples to one pixel each, a sample and a half: the middle split
+    const row = [_]u8{ 0, 101, 200 };
+    var halves: [2]u8 = undefined;
+    test_scale(&row, .{ .width = 3, .height = 1 }, &halves, .{ .width = 2, .height = 1 });
+    // (0 * 2 + 101) / 3 = 33.67, (101 + 200 * 2) / 3 = 167: each rounded to the nearest
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 34, 167 }, &halves);
 }
 
-test "the whole picture's box filter sums a box past 32 bits" {
+test "a box of one gray averages to that gray, however many samples it takes" {
+    // 5000 x 4000 white to one pixel: 20 million times 255, past what 32 bits hold
+    const one = Size{ .width = 1, .height = 1 };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_]u8{ 0, 1, 128, 254, 255 }) |gray| {
+        var sink = Sink{ .size = one, .out = std.testing.allocator };
+        try sink.begin(arena.allocator(), .{ .width = 5000, .height = 4000 }, .rows);
+        const row: [5000]u8 = @splat(gray);
+        for (0..4000) |_| sink.put_row(&row);
+        const got = sink.finish();
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqual(gray, got[0]);
+    }
+}
+
+test "the whole picture's box mean sums a box past 32 bits" {
     // 5000 x 4000 white to one pixel: 20 million times 255, past what 32 bits hold
     const size = Size{ .width = 5000, .height = 4000 };
     const white = try std.testing.allocator.alloc(u8, size.width * size.height);

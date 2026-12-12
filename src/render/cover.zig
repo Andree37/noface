@@ -80,7 +80,7 @@ pub const first_page_bytes: u32 = std.mem.alignForward(
 const rooms_bytes: u32 = painter.Rooms.bytes;
 /// The fonts a cover's page keeps (`text_draw.Fonts`): their table and programs, and the
 /// letters they draw with the one they're drawn in.
-const fonts_bytes: u32 = text_draw.kept_bytes + letters.letters_bytes + letters.letter_bytes_max;
+const fonts_bytes: u32 = text_draw.kept_bytes + letters.Letters.memory_bytes;
 /// The document's own beside its page: its table, the objects its first page reads and
 /// the window it inflates through, and the cover's band, pixels and PNG, all of which
 /// last while its page is drawn. A table of a hundred thousand objects takes 1.6 MB;

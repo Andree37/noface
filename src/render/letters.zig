@@ -14,9 +14,10 @@ const Matrix = @import("../pdf/matrix.zig").Matrix;
 
 /// The memory letters are kept in, their table and their coverage together. A 219-page
 /// book's text drawn and measured at the device's size filled it 14 times over the
-/// whole book, each time emptied whole and drawn again, 89 letters in 100 painted from
-/// what was kept; twice as much filled it 5 times, and drew pages no faster on the
-/// device.
+/// whole book, 89 letters in 100 painted from what was kept when each fill let go of
+/// all; twice as much filled it 5 times, and drew pages no faster on the device. Each
+/// fill now keeps the letters painted since the last (`Letters.turn`), a book's body
+/// text among them, so those are drawn once, not once a fill.
 pub const letters_bytes: u32 = 1 << 20;
 /// Places a letter is drawn at within a pixel, each way: set nearest the quarter pixel
 /// it's placed at, an eighth of a pixel off at most, which no eye sees at the device's
@@ -121,16 +122,28 @@ pub const Coverage = struct {
 };
 
 /// A letter as kept: where its coverage lies in the kept bytes, and its size and
-/// corner, as `Coverage` has them.
+/// corner, as `Coverage` has them; whether it was painted since the last fill, and
+/// whether the fill under way keeps it.
 const Kept = struct {
     at: u32,
     width: u32,
     height: u32,
     x: i32,
     y: i32,
+    painted: bool = false,
+    kept_on: bool = false,
 };
 
-/// The letters drawn, kept in memory of their own until it fills, then let go of whole.
+/// A letter painted since the last fill, as the fill finds it: where its coverage lies,
+/// and its entry, which stays where it is until the fill rehashes the table.
+const Painted = struct { at: u32, kept: *Kept };
+
+/// The share of the coverage the letters a fill keeps may take: half, so each fill
+/// makes room for as much again, and its work is bounded by what it frees.
+const kept_on_share = 2;
+
+/// The letters drawn, kept in memory of their own until it fills; then those painted
+/// since the last fill are kept, up to half of it, and the rest let go of.
 pub const Letters = struct {
     /// The table, made once at its full size, then the coverage kept, up to
     /// `letters_bytes`.
@@ -141,6 +154,14 @@ pub const Letters = struct {
     /// Where a letter that isn't kept is drawn before it's painted: one of a font read
     /// in a page's memory, whose address may be another font's on the next page.
     scratch: []u8,
+    /// Where a fill lists the letters it keeps, sorted by where their coverage lies,
+    /// one for each the table may hold.
+    painted: []Painted,
+
+    /// The memory letters take from the allocator they're made in: what's kept, the
+    /// scratch, and the list a fill makes.
+    pub const memory_bytes: u64 = letters_bytes + letter_bytes_max +
+        @as(u64, letters_max) * @sizeOf(Painted);
 
     /// Letters kept in `letters_bytes`, and the scratch, taken from `alloc`, which
     /// lasts as long as they're used. The kept memory is handed out from the start as
@@ -151,6 +172,7 @@ pub const Letters = struct {
             .map = .empty,
             .coverage_from = 0,
             .scratch = try alloc.alloc(u8, letter_bytes_max),
+            .painted = try alloc.alloc(Painted, letters_max),
         };
         try letters.map.ensureTotalCapacity(letters.kept.allocator(), letters_max);
         assert(letters.map.capacity() == table_slots);
@@ -173,9 +195,10 @@ pub const Letters = struct {
         return letters.kept.end_index;
     }
 
-    /// The letter `key` names, when it's kept.
-    pub fn get(letters: *const Letters, key: Key) ?Coverage {
-        const found = letters.map.get(key) orelse return null;
+    /// The letter `key` names, when it's kept: painted, so the next fill keeps it.
+    pub fn get(letters: *Letters, key: Key) ?Coverage {
+        const found = letters.map.getPtr(key) orelse return null;
+        found.painted = true;
         const size = found.width * found.height;
         const bytes = letters.kept.buffer[found.at..][0..size];
         assert(size <= letter_bytes_max);
@@ -189,8 +212,9 @@ pub const Letters = struct {
     }
 
     /// Room for letter `key`'s coverage, `width` by `height`, kept under it from now
-    /// on, to be drawn into at once: when what's kept is full, all of it is let go of
-    /// first.
+    /// on, to be drawn into at once: when what's kept is full, the letters painted
+    /// since the last fill are kept and the rest let go of first (`turn`), or all of
+    /// them, when those left no room.
     pub fn keep(
         letters: *Letters,
         key: Key,
@@ -202,8 +226,8 @@ pub const Letters = struct {
         const size = width * height;
         assert(size <= letter_bytes_max);
         assert(letters.map.get(key) == null);
-        const room = letters_bytes - letters.kept.end_index;
-        if (letters.map.count() == letters_max or room < size) letters.empty();
+        if (!letters.fits(size)) letters.turn();
+        if (!letters.fits(size)) letters.empty(); // What was kept on took the room
         // Room for the largest letter is left past the table, as `init` checked; bytes
         // need no alignment, so they're taken as they come
         const at: u32 = @intCast(letters.kept.end_index);
@@ -211,10 +235,69 @@ pub const Letters = struct {
         assert(letters.kept.end_index <= letters_bytes);
         const bytes = letters.kept.buffer[at..][0..size];
         const kept_letter: Kept = .{ .at = at, .width = width, .height = height, .x = x, .y = y };
+        assert(!kept_letter.painted);
         letters.map.putAssumeCapacityNoClobber(key, kept_letter);
         return bytes;
     }
+
+    /// Whether a letter of `size` bytes has room, and a slot in the table.
+    fn fits(letters: *const Letters, size: u32) bool {
+        assert(size <= letter_bytes_max);
+        assert(letters.kept.end_index <= letters_bytes);
+        if (letters.map.count() == letters_max) return false;
+        return letters_bytes - letters.kept.end_index >= size;
+    }
+
+    /// The fill: the letters painted since the last one moved down to the start of
+    /// the coverage, in the order they lie, up to `kept_on_share` of it, their marks
+    /// cleared; every other let go of, and the table rehashed of what it let go.
+    fn turn(letters: *Letters) void {
+        assert(letters.kept.end_index >= letters.coverage_from);
+        var count: u32 = 0;
+        var entries = letters.map.iterator();
+        // Bounded: the table's slots
+        while (entries.next()) |entry| {
+            if (!entry.value_ptr.painted) continue;
+            letters.painted[count] = .{ .at = entry.value_ptr.at, .kept = entry.value_ptr };
+            count += 1;
+        }
+        const painted = letters.painted[0..count];
+        std.sort.pdq(Painted, painted, {}, lies_before);
+        const buffer = letters.kept.buffer;
+        const room = (letters_bytes - letters.coverage_from) / kept_on_share;
+        var end: u32 = letters.coverage_from;
+        for (painted) |letter| {
+            const kept = letter.kept;
+            const size = kept.width * kept.height;
+            if (end + size > letters.coverage_from + room) break; // Past the share kept on
+            // Moved down, never over a letter still to move: one of no pixels lies anywhere
+            if (size > 0) assert(end <= kept.at);
+            std.mem.copyForwards(u8, buffer[end..][0..size], buffer[kept.at..][0..size]);
+            kept.at = end;
+            kept.painted = false;
+            kept.kept_on = true;
+            end += size;
+        }
+        entries = letters.map.iterator();
+        // Bounded: the table's slots
+        while (entries.next()) |entry| {
+            if (entry.value_ptr.kept_on) {
+                entry.value_ptr.kept_on = false;
+            } else letters.map.removeByPtr(entry.key_ptr);
+        }
+        letters.map.rehash(std.hash_map.AutoContext(Key){});
+        letters.kept.end_index = end;
+        assert(letters.map.count() <= count);
+        assert(end - letters.coverage_from <= room);
+    }
 };
+
+/// Whether letter `a`'s coverage lies before letter `b`'s, to sort a fill's letters by: two of
+/// no pixels may lie at the one place.
+fn lies_before(context: void, a: Painted, b: Painted) bool {
+    _ = context;
+    return a.at < b.at;
+}
 
 test "a letter is placed at the nearest quarter of a pixel, below the origin too" {
     const place = Place.of(.{ .a = 10, .d = 10, .e = 12.6, .f = -3.2 }).?;
@@ -226,7 +309,7 @@ test "a letter is placed at the nearest quarter of a pixel, below the origin too
     try std.testing.expect(Place.of(.{ .e = std.math.nan(f32) }) == null);
 }
 
-test "letters are kept until full, then let go of whole" {
+test "a fill keeps the letters painted since the last, as they were, and lets go of the rest" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var letters = try Letters.init(arena.allocator());
@@ -241,9 +324,45 @@ test "letters are kept until full, then let go of whole" {
         const bytes = letters.keep(place.key(font, glyph, matrix), widest, 1, 0, 0);
         @memset(bytes, @intCast(glyph));
     }
-    const first = letters.get(place.key(font, 1, matrix)).?;
-    try std.testing.expectEqual(@as(u8, 1), first.bytes[0]);
+    // The third painted, the others not: the fill keeps it, moved down, as it was
+    _ = letters.get(place.key(font, 3, matrix)).?;
     _ = letters.keep(place.key(font, glyph, matrix), widest, 1, 0, 0);
-    try std.testing.expect(letters.get(place.key(font, 1, matrix)) == null); // Let go of whole
+    try std.testing.expect(letters.get(place.key(font, 1, matrix)) == null);
+    try std.testing.expect(letters.get(place.key(font, 2, matrix)) == null);
+    const third = letters.get(place.key(font, 3, matrix)).?;
+    try std.testing.expect(std.mem.allEqual(u8, third.bytes, 3));
     try std.testing.expect(letters.get(place.key(font, glyph, matrix)) != null);
+    try std.testing.expectEqual(@as(u32, 2), letters.map.count());
+    // Filled again with none painted since: all of it let go of but what fills it
+    var next = glyph + 1;
+    for (0..fit) |_| {
+        _ = letters.keep(place.key(font, next, matrix), widest, 1, 0, 0);
+        next += 1;
+    }
+    try std.testing.expect(letters.map.count() <= fit);
+    try std.testing.expect(letters.get(place.key(font, next - 1, matrix)) != null);
+}
+
+test "letters kept, painted and filled over and over keep each one's coverage as it was drawn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var letters = try Letters.init(arena.allocator());
+    const font: *const anyopaque = &letters;
+    var prng = std.Random.DefaultPrng.init(0x6c657474);
+    const random = prng.random();
+    const glyphs = 3000;
+    for (0..60_000) |_| {
+        const glyph = random.uintLessThan(u32, glyphs);
+        const matrix: Matrix = .{ .a = @floatFromInt(1 + glyph % 7), .d = -10 };
+        const key = Place.of(matrix).?.key(font, glyph, matrix);
+        if (letters.get(key)) |kept| {
+            // Each letter's bytes are its glyph's, whatever fills moved it
+            try std.testing.expect(std.mem.allEqual(u8, kept.bytes, @truncate(glyph)));
+            continue;
+        }
+        const width = random.uintLessThan(u32, 40);
+        const height = random.uintLessThan(u32, 40);
+        const bytes = letters.keep(key, width, height, 0, 0);
+        @memset(bytes, @truncate(glyph));
+    }
 }

@@ -1,10 +1,12 @@
 //! A page's text drawn (ISO 32000-1, 9.4 and 9.6): each font looked up once, each glyph
 //! placed by the text state (pdf/text_state.zig, as text extraction places it) and its
-//! outline filled through that placement in the fill colour. Invisible text (mode 3,
-//! a scan's OCR layer) is read but never drawn; stroked text is filled, as thin text
-//! reads best on e-ink that way. Text in a clipping mode (4 to 7) is gathered for the
-//! clip as well, which the text object's end narrows (9.3.6). A Type 3 glyph is drawn
-//! by its description, which the walk runs (9.6.5).
+//! outline painted through that placement as its rendering mode asks (9.3.6): filled in
+//! the fill colour (modes 0, 2, 4 and 6), and stroked in the stroke colour (1, 2, 5 and
+//! 6), with the graphics state's line width, joins, caps and dashes through the CTM,
+//! as a path is (8.5.3.2), a line too thin for a pixel drawn a pixel wide. Invisible
+//! text (mode 3, a scan's OCR layer) is read but never drawn. Text in a clipping mode
+//! (4 to 7) is gathered for the clip as well, which the text object's end narrows. A
+//! Type 3 glyph is drawn by its description, which the walk runs (9.6.5).
 const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
@@ -243,7 +245,8 @@ pub const Fonts = struct {
 };
 
 /// What a glyph is set with: its font, the text's rendering mode, the transformation to
-/// the device, and the fill it's painted in.
+/// the device, and the graphics state it's painted in: its fill, its stroke and its
+/// lines.
 pub const Setting = struct {
     font: *Font,
     mode: u8,
@@ -251,26 +254,32 @@ pub const Setting = struct {
     paint: *const painter_mod.Paint,
 };
 
-/// What a text rendering mode (9.3.6) does with a glyph: fills it, as every mode that
-/// draws it does here, and adds it to the clip, as the modes from 4 do.
+/// What a text rendering mode (9.3.6, table 106) does with a glyph: fills it, strokes
+/// it, both or neither, and adds it to the clip, as the modes from 4 do.
 const Uses = struct {
     fills: bool,
+    strokes: bool,
     clips: bool,
 
     fn of(mode: u8) Uses {
         assert(mode <= text_state.mode_invisible_clip);
         const drawn = mode % text_state.mode_clip_from;
-        return .{
-            .fills = drawn != text_state.mode_invisible,
+        const uses: Uses = .{
+            .fills = drawn == text_state.mode_fill or drawn == text_state.mode_fill_stroke,
+            .strokes = drawn == text_state.mode_stroke or drawn == text_state.mode_fill_stroke,
             .clips = mode >= text_state.mode_clip_from,
         };
+        if (drawn == text_state.mode_invisible) assert(!uses.fills);
+        if (drawn == text_state.mode_invisible) assert(!uses.strokes);
+        return uses;
     }
 };
 
 /// Draws glyph `placed`, which the walk placed (pdf/walk.zig), as `set` says, through
 /// `painter`, its font's outlines and letters kept in `fonts`: from its letter when it's
-/// upright, else traced and filled where it's set; and adds it to text's clip when its
-/// mode clips. A Type 3 glyph's description is handed back instead, for the walk to
+/// upright and its mode doesn't stroke, else traced where it's set, then filled and
+/// stroked as its mode asks; and adds it to text's clip when its mode clips. A Type 3
+/// glyph's description is handed back instead, for the walk to
 /// run whatever the mode: it says itself how the glyph is painted, and the mode has no
 /// effect on it (9.3.6), as CoreGraphics draws one too.
 pub fn draw(
@@ -287,24 +296,30 @@ pub fn draw(
         .sfnt, .cff, .type1, .stand_in, .none => {},
     }
     const uses: Uses = .of(set.mode);
-    if (!uses.fills and !uses.clips) return null; // Invisible: a scan's OCR layer
+    // Invisible: a scan's OCR layer
+    if (!uses.fills and !uses.strokes and !uses.clips) return null;
     // Set in a clipping mode, the text object clips, to nothing if no glyph covers
     if (uses.clips) try painter.text_clip_begin();
     if (painter.budget.left == 0) return null; // The page's time spent: nothing more drawn
     const glyph = font.program.glyph(placed.glyph, &font.text);
     if (glyph == 0) return null; // `.notdef`, or a glyph the font hasn't: nothing drawn
     const matrix = font.program.glyph_matrix(glyph).then(placed.through(set.ctm).trm);
-    // Upright, as body text is: drawn once at its size and quarter-pixel place
-    if (matrix.b == 0 and matrix.c == 0) {
+    // Upright, as body text is: drawn once at its size and quarter-pixel place. A
+    // letter is its filled coverage alone, which a stroke reaches past
+    if (matrix.b == 0 and matrix.c == 0 and !uses.strokes) {
         if (try letter(painter, fonts, set, glyph, matrix)) return null;
     }
     const outline = try fonts.outline(font, painter.work, glyph);
     if (outline.len == 0) return null;
-    // Wholly off what's drawn, it has no pixel there, nor any in text's clip, which that
-    // bounds: its lines would be the page's work for nothing
-    if (!painter.reaches(box_of(outline, matrix))) return null;
+    var dashes: [path_mod.dash_max]f32 = undefined;
+    const stroke = painter_mod.stroke_of(set.paint, set.ctm, &dashes);
+    // Wholly off what's drawn, its stroke too, it has no pixel there, nor any in text's
+    // clip, which that bounds: its lines would be the page's work for nothing
+    const reach = if (uses.strokes) stroke_reach(stroke) else 0;
+    if (!painter.reaches(widened(box_of(outline, matrix), reach))) return null;
     trace(painter.glyph_path, outline, matrix);
     if (uses.fills) painter.paint_glyph(set.paint);
+    if (uses.strokes) painter.stroke(painter.glyph_path, stroke, set.paint);
     if (uses.clips) painter.clip_glyph();
     painter.glyph_path.clear();
     return null;
@@ -459,6 +474,23 @@ fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
     return whole;
 }
 
+/// How far past a path's points its stroke `stroke` may reach, in whole pixels: half
+/// its width, as far as a miter's point at its limit (8.4.3.5), rounded up.
+fn stroke_reach(stroke: path_mod.Stroke) i32 {
+    assert(stroke.width >= 1); // A hairline is a pixel wide
+    const reach = @ceil(stroke.width / 2 * @max(1, stroke.miter_limit));
+    const held = raster.least(reach, letters_mod.reach);
+    assert(held >= 1);
+    return @intFromFloat(held);
+}
+
+/// `box` with `reach` more on every side.
+fn widened(box: [4]i32, reach: i32) [4]i32 {
+    assert(reach >= 0);
+    assert(box[0] <= box[2]);
+    return .{ box[0] - reach, box[1] - reach, box[2] + reach, box[3] + reach };
+}
+
 /// `@floor(value)` held from `-limit` to `limit`, a whole number, as a whole number: the
 /// floor of `value` held there, the same, worked out by a conversion and a compare
 /// rather than a call into the device's C library.
@@ -497,4 +529,16 @@ pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix
 fn at(matrix: Matrix, x: i16, y: i16) raster.Point {
     const point = matrix.apply(@floatFromInt(x), @floatFromInt(y));
     return .{ .x = point[0], .y = point[1] };
+}
+
+test "each rendering mode fills, strokes and clips as table 106 has it" {
+    const want = [_][3]bool{
+        .{ true, false, false },  .{ false, true, false }, .{ true, true, false },
+        .{ false, false, false }, .{ true, false, true },  .{ false, true, true },
+        .{ true, true, true },    .{ false, false, true },
+    };
+    for (want, 0..) |row, mode| {
+        const uses: Uses = .of(@intCast(mode));
+        try std.testing.expectEqual(row, [3]bool{ uses.fills, uses.strokes, uses.clips });
+    }
 }

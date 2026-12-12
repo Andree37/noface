@@ -16,6 +16,8 @@ const Matrix = matrix.Matrix;
 /// the same, each adding the glyphs to the clip. The last, neither drawn and clipping,
 /// is the highest a mode can be; one past it is read as filling, the first.
 pub const mode_fill = 0;
+pub const mode_stroke = 1;
+pub const mode_fill_stroke = 2;
 pub const mode_invisible = 3;
 /// The first mode adding the glyphs to the clip: each from it is the mode this many
 /// below it, clipping too.
@@ -24,7 +26,9 @@ pub const mode_invisible_clip = 7;
 
 comptime {
     assert(mode_invisible_clip == mode_clip_from + mode_invisible);
-    assert(mode_fill < mode_invisible);
+    assert(mode_fill < mode_stroke);
+    assert(mode_stroke < mode_fill_stroke);
+    assert(mode_fill_stroke < mode_invisible);
 }
 /// Glyph widths and `TJ`'s adjustments are in thousandths of a unit of text space
 /// (9.2.4, 9.4.3); `Tz` is a percentage (9.3.4).

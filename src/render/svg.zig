@@ -451,7 +451,7 @@ const Walk = struct {
         paint.dash_phase = style.dash_offset;
         var dashes: [path_mod.dash_max]f32 = undefined;
         const stroke = painter_mod.stroke_of(paint, ctm, &dashes);
-        walk.painter.stroke(stroke, paint);
+        walk.painter.stroke(walk.painter.path, stroke, paint);
     }
 
     /// `text` (10), drawn by svg_text.zig, its memory let go of after.

@@ -139,7 +139,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// (render/stand_in.zig `choose`): so such a book's text, and its ink measures, differ.
 /// And a ZapfDingbats font's codes read by its own encoding and glyph names
 /// (pdf/encodings.zig `zapf_dingbats`), and drawn in the symbols face, whose file the
-/// faces' print says whether pages were measured with.
+/// faces' print says whether pages were measured with. And text in a stroking mode
+/// stroked, its outline alone where it isn't filled (render/text_draw.zig), where it
+/// was filled: so such a page's ink, and its measure, differ.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

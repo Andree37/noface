@@ -975,13 +975,20 @@ pub const Painter = struct {
         assert(painter.raster.between_shapes());
     }
 
-    /// Strokes the path in `style`, in `paint`'s stroke, as `paint` lays it.
-    pub fn stroke(painter: *Painter, style: path_mod.Stroke, paint: *const Paint) void {
+    /// Strokes `path`, the page's path or a glyph's (text_draw.zig), in `style`, in
+    /// `paint`'s stroke, as `paint` lays it.
+    pub fn stroke(
+        painter: *Painter,
+        path: *const path_mod.Path,
+        style: path_mod.Stroke,
+        paint: *const Paint,
+    ) void {
         assert(style.width > 0);
+        assert(path == painter.path or path == painter.glyph_path);
         var sink: Sink = .of(painter.surface, paint.stroke, paint.stroke_alpha, paint);
         const outline: Outline = .{ .stroke = style };
         const area = sink.area_work();
-        painter.draw_path(painter.path, outline, .nonzero, area, &sink);
+        painter.draw_path(path, outline, .nonzero, area, &sink);
         assert(painter.raster.between_shapes());
     }
 

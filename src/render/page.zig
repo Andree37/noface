@@ -764,7 +764,7 @@ fn paint(
     if (painting.stroke) {
         var dashes: [path_mod.dash_max]f32 = undefined;
         const style = painter_mod.stroke_of(state, ctm, &dashes);
-        painter.stroke(style, state);
+        painter.stroke(painter.path, style, state);
     }
     if (painter.pending_clip) |rule| state.clip = try painter.clip_to(state.clip, rule);
     painter.pending_clip = null;
@@ -1086,6 +1086,28 @@ test "text is drawn from its embedded TrueType font, or the stand-in face, invis
     try std.testing.expect(standing.stand_in_drawn);
     const invisible = try text_page(alloc, 3, embedded_font, &.{ descriptor, program });
     try std.testing.expectEqual(@as(u32, 0), ink(try drawn(alloc, invisible)));
+}
+
+test "text in a stroking mode has its outline stroked, and filled only when it fills" {
+    // Once every mode that draws filled its glyphs: an outlined title drew solid
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const ttf = @embedFile("../testdata/fonts/Go-Regular.ttf");
+    const program = try test_files.stream(alloc, "", ttf);
+    const font = "<< /Type /Font /Subtype /TrueType /BaseFont /Go " ++
+        "/FirstChar 72 /LastChar 72 /Widths [700] /Encoding /WinAnsiEncoding " ++
+        "/FontDescriptor 6 0 R >>";
+    const descriptor = "<< /Type /FontDescriptor /FontName /Go /Flags 32 /FontFile2 7 0 R >>";
+    const objects = [_][]const u8{ descriptor, program };
+    const filled = ink(try drawn(alloc, try text_page(alloc, 0, font, &objects)));
+    const stroked = ink(try drawn(alloc, try text_page(alloc, 1, font, &objects)));
+    const both = ink(try drawn(alloc, try text_page(alloc, 2, font, &objects)));
+    // A hairline round each letter: less than its fill, more than none
+    try std.testing.expect(stroked > 0);
+    try std.testing.expect(stroked < filled);
+    // Filled and stroked: the fill and its edge, a line's half past it
+    try std.testing.expect(both > filled);
 }
 
 test "fonts are kept from page to page, and let go of whole when their memory fills" {

@@ -84,19 +84,26 @@ pub const Reading = struct {
     budget: *Budget,
 };
 
-/// The pieces of a page's work (gfx/work_budget.zig `Budget`) each sample of a code-block's
-/// coding pass takes, each pass visiting every sample of its block, its share of the
-/// packets read and the block's data gathered with it. Measured against a JPEG's
-/// decoding, which a PDF page charges two pieces a gray (render/picture.zig
-/// `gray_work`): 1800 x 2330 pixels decoded in 14.6 ms, so a piece is 1.74 ns; the
-/// pdf.js corpus's JPEG 2000 pictures (perf_codecs_jpx 9-7 RGB, issue5567 5-3 RGB,
-/// fitted together with this file's own levels' cost) take 7.1 ns a pass's sample:
-/// 4.1 pieces, rounded up, so the budget sees more than is done, never less.
-const pass_sample_work = 5;
+/// The pieces of a page's work (gfx/work_budget.zig `Budget`) a code-block's decoding
+/// takes: each sample of each of its coding passes, a pass stepping down its block's
+/// columns and passing over whole those it codes nothing in; and each byte of its coded
+/// data, whose symbols its passes decide, its share of the packets read and the data
+/// gathered with it. Measured against a JPEG's decoding, which a PDF page charges two
+/// pieces a gray (render/picture.zig `gray_work`): 1800 x 2330 pixels decoded in
+/// 14.6 ms, so a piece is 1.74 ns. Fitted together with the levels' cost below to the
+/// pdf.js corpus's JPEG 2000 pictures (perf_codecs_jpx 9-7 RGB, issue5567 5-3 RGB, and
+/// S2's nine pictures and their opacities, at each size they're drawn), built with the
+/// app's own safety checks as the device runs it, 29 decodings each within 15% of the
+/// fit: 1.72 ns a pass's sample and 161 ns a coded byte, 0.99 and 92.4 pieces, rounded
+/// up, so the budget sees more than is done, never less. A pass's samples alone took no
+/// account of how much it codes: a picture of mostly blank blocks was taken for three
+/// times its time.
+const pass_sample_work = 1;
+const coded_byte_work = 93;
 /// The pieces each sample of a level takes through the inverse wavelet, its rows and its
-/// columns, and each decoded sample made a level: 1.85 ns, fitted as above, 1.06
-/// pieces, rounded up.
-const level_sample_work = 2;
+/// columns, and each decoded sample made a level and its gray: 4.61 ns, fitted as
+/// above, 2.65 pieces, rounded up.
+const level_sample_work = 3;
 
 /// What a tile's gray is made of: one component's samples (a gray, the luminance of an
 /// irreversible colour transform's, or an opacity), RGB, CMYK inks, or an index into a
@@ -359,6 +366,15 @@ const Decoder = struct {
     }
 };
 
+/// The work decoding a code-block at `rect` takes, `bytes` of coded data in its passes:
+/// each pass's samples, and each coded byte.
+fn block_work(rect: codestream.Rect, state: *const packets.BlockState, bytes: u64) u64 {
+    assert(state.passes > 0); // Never included: never decoded
+    assert(rect.x0 <= rect.x1);
+    const samples = @as(u64, rect.x1 - rect.x0) * (rect.y1 - rect.y0);
+    return samples * state.passes * pass_sample_work + bytes * coded_byte_work;
+}
+
 /// Where a tile goes in the band: its columns, its rows from the band's first, and the
 /// band's first row in the picture.
 const Out = struct { x0: u32, x1: u32, y0: u32, y1: u32, row_first: u32 };
@@ -581,18 +597,17 @@ const Tile = struct {
         return total;
     }
 
-    /// The work of a band's blocks' coded passes.
+    /// The work of a band's blocks' coded passes and data.
     fn band_work(tile: *const Tile, band: *const packets.Band) u64 {
         var total: u64 = 0;
         for (0..band.blocks_down) |y| {
             for (0..band.blocks_across) |x| {
                 const index = band.blocks_first + @as(u32, @intCast(y)) * band.blocks_across +
                     @as(u32, @intCast(x));
-                const passes = tile.geometry.states[index].passes;
-                if (passes == 0) continue;
+                const state = &tile.geometry.states[index];
+                if (state.passes == 0) continue;
                 const rect = band.block_rect(@intCast(x), @intCast(y));
-                const samples = @as(u64, rect.x1 - rect.x0) * (rect.y1 - rect.y0);
-                total += samples * passes * pass_sample_work;
+                total += block_work(rect, state, tile.block_bytes(state));
             }
         }
         const count = band.blocks_across * band.blocks_down;
@@ -786,9 +801,7 @@ const Tile = struct {
         assert(state.passes > 0); // Never included: never decoded
         const band = coding.band;
         const rect = band.block_rect(at[0], at[1]);
-        const samples = @as(u64, rect.x1 - rect.x0) * (rect.y1 - rect.y0);
-        // Each pass visits each of the block's samples
-        const work = samples * state.passes * pass_sample_work;
+        const work = block_work(rect, state, tile.block_bytes(state));
         if (!tile.budget.spend(work)) return error.WorkSpent;
         const coded: blocks.Block = .{
             .width = rect.x1 - rect.x0,

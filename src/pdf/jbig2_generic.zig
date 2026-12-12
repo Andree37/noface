@@ -97,7 +97,12 @@ pub fn decode_generic(
             .fed = fed[0..slide.feed_count],
             .skip = if (params.skip) |skip| row_at(skip, y) else &.{},
         };
-        decode_row(&slide, decoder, &rows, slide.context_at(region, 0, y), region.width);
+        const first = slide.context_at(region, 0, y);
+        if (params.skip == null) {
+            decode_row(false, &slide, decoder, &rows, first, region.width);
+        } else {
+            decode_row(true, &slide, decoder, &rows, first, region.width);
+        }
     }
     try work.arithmetic(decoder); // The last row
     assert(decoder.decisions == 0);
@@ -270,6 +275,19 @@ const Slide = struct {
         return entering;
     }
 
+    /// Whether no pixel of the group from pixel `x` takes a bit from the rows, `fed` the
+    /// feeds' rows (`entering_at` all 0): so a group begun in context 0 that decodes
+    /// every pixel 0 stays in it. Each feed's eight bits read, those past a short group
+    /// too, so a group may be told it takes some where it takes none, never the other way.
+    fn nothing_entering(slide: *const Slide, fed: []const []const u8, x: u32) bool {
+        assert(fed.len == slide.feed_count);
+        assert(slide.group <= group_max);
+        for (slide.feeds[0..slide.feed_count], fed) |feed_from, row| {
+            if (bitmap.bits_at(row, @as(i64, x) + feed_from.x) != 0) return false;
+        }
+        return true;
+    }
+
     /// The context of the pixel after the one whose context is `context`, decoded as
     /// `pixel`, `entering` the bits it takes from the rows.
     inline fn moved(slide: *const Slide, context: u32, entering: u32, pixel: u1) u32 {
@@ -300,8 +318,11 @@ fn row_at(map: *const Bitmap, y: i64) []const u8 {
 
 /// One row decoded (6.2.5.7 3d), pixel by pixel from the context `first`, each in its
 /// context, moved on a pixel at a time as `slide` says; the decoder's registers kept
-/// here for the row, where nothing else reaches them.
+/// here for the row, where nothing else reaches them, and its decisions counted once,
+/// a decision for each pixel not skipped. A region that skips no pixels (`skipping`
+/// false, 6.2.5.7's USESKIP 0) reads no row of them.
 fn decode_row(
+    comptime skipping: bool,
     slide: *const Slide,
     decoder: *mq.Decoder,
     rows: *const Rows,
@@ -310,19 +331,37 @@ fn decode_row(
 ) void {
     assert(@as(u64, rows.own.len) * 8 >= width);
     assert(rows.fed.len == slide.feed_count);
+    if (!skipping) assert(rows.skip.len == 0);
     var coder = decoder.*;
     defer decoder.* = coder;
     var context = first;
     var x: u32 = 0;
+    var skipped_count: u32 = 0;
     const groups = div_ceil(u32, width, slide.group);
     for (0..groups) |_| {
         const count = @min(slide.group, width - x);
+        // The skip row's bits past its width are 0, as every bitmap's are
+        const skipped: u32 =
+            if (skipping) bitmap.bits_at(rows.skip, x) >> @intCast(group_max - count) else 0;
+        skipped_count += @popCount(skipped);
+        if (context == 0 and skipped == 0 and slide.nothing_entering(rows.fed, x)) {
+            // Paper: each pixel's context 0 as the last's, its more probable symbol 0
+            // taken by each while the interval stays large, the context left 0
+            if (coder.more_probable_run(0, count, 0)) {
+                x += count;
+                continue;
+            }
+        }
         const entering = slide.entering_at(rows.fed, x);
-        const skipped: u32 = bitmap.bits_at(rows.skip, x);
         var decoded: u32 = 0;
         for (entering[0..count], 0..) |bits, index| {
-            const shift: u5 = @intCast(group_max - 1 - index);
-            const pixel: u1 = if (skipped >> shift & 1 == 1) 0 else coder.decode(context);
+            const pixel: u1 = pixel: {
+                if (skipping) {
+                    const shift: u5 = @intCast(count - 1 - index);
+                    if (skipped >> shift & 1 == 1) break :pixel 0;
+                }
+                break :pixel coder.decide(context);
+            };
             decoded = decoded << 1 | pixel;
             context = slide.moved(context, bits, pixel);
         }
@@ -330,6 +369,8 @@ fn decode_row(
         x += count;
     }
     assert(x == width);
+    assert(skipped_count <= width);
+    coder.counted(width - skipped_count);
 }
 
 /// The `count` pixels of `bits`, the first the highest, set in `row` from pixel `x` on,

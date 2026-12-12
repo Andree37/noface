@@ -802,19 +802,27 @@ const Jbig2Rows = struct {
 
 /// The changing elements of a row of `width` bits, the first pixel the highest bit of
 /// its byte, 1 black, into `out`: their count. Each found as the first bit of its byte
-/// that differs from the colour the row is in.
+/// that differs from the colour the row is in, the bytes all of that colour passed over
+/// a word at a time, as most of a scan's are.
 fn changes_of(row: []const u8, width: u32, out: []u32) u32 {
     assert(out.len >= @as(u64, width));
+    assert(@as(u64, row.len) * 8 >= width);
+    const bytes_count = div_ceil(u32, width, 8);
     var count: u32 = 0;
     var x: u32 = 0;
-    // A byte or a changing element a turn
+    // A run of bytes or a changing element a turn
     assert(width < std.math.maxInt(u32) / 2);
     for (0..2 * width + 1) |_| {
         if (x >= width) break;
         const same: u8 = if (count % 2 == 1) 0xff else 0;
         const differing = (row[x / 8] ^ same) & (@as(u8, 0xff) >> @intCast(x % 8));
         if (differing == 0) {
-            x = (x / 8 + 1) * 8;
+            const same_word: u32 = @as(u32, same) * 0x0101_0101;
+            var next = x / 8 + 1;
+            while (next + 4 <= bytes_count) : (next += 4) {
+                if (std.mem.readInt(u32, row[next..][0..4], .big) != same_word) break;
+            }
+            x = next * 8;
             continue;
         }
         x = x / 8 * 8 + @clz(differing);
@@ -912,6 +920,11 @@ fn squares_gray(
     assert(line.len == blacks.len);
     assert(rows > 0);
     for (line, blacks, 0..) |*gray, black, square| {
+        // A square with no black is the white's gray, its mean without dividing
+        if (black == 0) {
+            gray.* = ink.white;
+            continue;
+        }
         const across = @min(step, width - @as(u32, @intCast(square)) * step);
         gray.* = ink.mean(black, @as(u64, across) * rows);
     }

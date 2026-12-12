@@ -150,9 +150,16 @@ pub const Decoder = struct {
         assert(mq.at <= mq.bytes.len);
     }
 
-    /// DECODE (C.3.2, E.3.2): a symbol in context `index`.
+    /// DECODE (C.3.2, E.3.2): a symbol in context `index`, counted in `decisions`.
     pub inline fn decode(mq: *Decoder, index: u32) u1 {
         mq.decisions +%= 1; // A count no decoding nears 2^64 of
+        return mq.decide(index);
+    }
+
+    /// DECODE (C.3.2, E.3.2), a symbol in context `index`, left for the caller to count
+    /// (`counted`): a row of pixels counts its decisions once, where counting each costs
+    /// the device a sixteenth of a scan's decoding.
+    pub inline fn decide(mq: *Decoder, index: u32) u1 {
         assert(index < mq.contexts.len);
         assert(mq.a >= interval_half);
         const context = &mq.contexts[index];
@@ -184,6 +191,33 @@ pub const Decoder = struct {
         }
         mq.renormalise();
         return symbol;
+    }
+
+    /// Whether the next `count` decisions in context `index` all give `symbol`, its more
+    /// probable symbol, without the interval falling under half: then they're taken at
+    /// once, and true; else none is taken. Each such decision (C.3.2's MPS path, no
+    /// RENORMD) takes Qe from A and from C's high half and leaves the context as it was,
+    /// so `count` of them take `count` Qe from each, as many decisions one at a time
+    /// would. Left for the caller to count (`counted`), as `decide`'s are.
+    pub inline fn more_probable_run(mq: *Decoder, index: u32, count: u32, symbol: u1) bool {
+        assert(count > 0);
+        assert(mq.a >= interval_half);
+        const context = mq.contexts[index];
+        if (context.more_probable != symbol) return false;
+        const taken = @as(u32, steps[@as(u8, @bitCast(context))].qe) * count;
+        // Each of them in the upper interval, and A at half or more after the last
+        if (taken > mq.c >> 16) return false;
+        if (taken > mq.a - interval_half) return false;
+        mq.a -= taken;
+        mq.c -= taken << 16;
+        assert(mq.a >= interval_half);
+        return true;
+    }
+
+    /// `decisions` decided (`decide`) since the decoder last counted, counted.
+    pub fn counted(mq: *Decoder, decisions: u64) void {
+        assert(decisions <= std.math.maxInt(u64) - mq.decisions); // None nears 2^64
+        mq.decisions += decisions;
     }
 
     /// RENORMD (C.3.3, E.3.3): the interval doubled until it's at least half again.

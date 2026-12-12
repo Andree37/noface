@@ -1091,15 +1091,23 @@ fn decoded(
     if (most == 0) return null;
     const decoded_inverted = codec == .dct or info.samples == .stencil;
     const colour: ColourReading = if (info.inverted and decoded_inverted) .inverted else .raw;
+    // A JPEG 2000 decoded at a scale whose work leaves the page's time to make its grays
+    // and place them: smaller, where its own would take it all
+    const for_decoding = painter.budget.left -| placing_work(asked.wanted);
+    var decoding: Budget = .{ .left = for_decoding };
     const made_or = switch (codec) {
         .dct => image.decode_gray_from(painter.work, .{ .bytes = bytes, .colour = colour }, most),
         .jpx => image.decode_jpx_gray(painter.work, bytes, .{
             .colour = colour,
             .components = components_of(info, asked.part),
-            .budget = painter.budget,
+            .budget = &decoding,
         }, most),
         .ccitt, .jbig2 => unreachable, // Bilevel: `gray_of` makes their grays a row at a time
     };
+    assert(decoding.left <= for_decoding);
+    const decoded_work = for_decoding - decoding.left;
+    const paid = painter.budget.spend(decoded_work);
+    assert(paid); // Within what was left, as it was lent
     const made = made_or catch |err| switch (err) {
         error.Undecodable => return null, // Damaged, past what's decoded or the page's time
         error.OutOfMemory => return error.OutOfMemory,
@@ -1113,6 +1121,20 @@ fn decoded(
         .colour => {},
     }
     return .{ .pixels = made.pixels, .width = made.width, .height = made.height };
+}
+
+/// The work making a picture's grays, `wanted` at most, and placing them takes: each
+/// gray made (`gray_work`), and each of the pixels it's drawn on (a fourth of them,
+/// `decoded_per_drawn`) placed (`blit_work`) reading the samples its footprint covers,
+/// three a side at the most when it's decoded to `wanted`.
+fn placing_work(wanted: u64) u64 {
+    assert(wanted > 0);
+    const drawn = div_ceil(u64, wanted, decoded_per_drawn);
+    const footprint_reads = 3 * 3;
+    const per_pixel = blit_work + div_ceil(u64, footprint_reads, samples_per_work);
+    const work = wanted * gray_work + drawn * per_pixel;
+    assert(work >= wanted);
+    return work;
 }
 
 /// What a JPEG 2000's components are taken as (7.4.9): its opacity alone, for its soft

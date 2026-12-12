@@ -925,18 +925,20 @@ fn move_operator(context: *Context, machine: *Machine, code: u8) Step {
     return .clear;
 }
 
+/// A line operator (5177, 4.1): the whole lines its operands give, as each drawing
+/// operator draws its whole segments; operands past the last, or too few for one, draw
+/// nothing more. A font that ends a run of curves with an operator of none (pdf.js
+/// corpus: issue6132) draws its glyph whole.
 fn line_operator(context: *Context, machine: *Machine, code: u8) Step {
     const operands = machine.stack[0..machine.sp];
     assert(operands.len <= stack_max);
     var i: u32 = 0;
     switch (code) {
         0x05 => {
-            if (operands.len < 2) return .failed;
             while (i + 1 < operands.len) : (i += 2) context.line_to(operands[i], operands[i + 1]);
         },
         0x06, 0x07 => {
             // Lines that turn by a right angle each time, starting across or down
-            if (operands.len < 1) return .failed;
             var across = code == 0x06;
             while (i < operands.len) : (i += 1) {
                 if (across) context.line_to(operands[i], 0) else context.line_to(0, operands[i]);
@@ -945,7 +947,7 @@ fn line_operator(context: *Context, machine: *Machine, code: u8) Step {
         },
         0x18 => {
             // Curves, then a line
-            if (operands.len < 8) return .failed;
+            if (operands.len < 8) return .clear; // Too few for the curve and the line
             while (i + 5 < operands.len - 2) : (i += 6) context.curve_to(operands[i..][0..6].*);
             if (i + 1 >= operands.len) return .failed;
             context.line_to(operands[i], operands[i + 1]);
@@ -953,7 +955,7 @@ fn line_operator(context: *Context, machine: *Machine, code: u8) Step {
         else => {
             // Lines, then a curve
             assert(code == 0x19);
-            if (operands.len < 8) return .failed;
+            if (operands.len < 8) return .clear; // Too few for the line and the curve
             while (i + 1 < operands.len - 6) : (i += 2) {
                 context.line_to(operands[i], operands[i + 1]);
             }
@@ -964,18 +966,18 @@ fn line_operator(context: *Context, machine: *Machine, code: u8) Step {
     return .clear;
 }
 
+/// A curve operator (5177, 4.1): the whole curves its operands give, as `line_operator`
+/// draws its lines.
 fn curve_operator(context: *Context, machine: *Machine, code: u8) Step {
     const operands = machine.stack[0..machine.sp];
     assert(operands.len <= stack_max);
     var i: u32 = 0;
     switch (code) {
         0x08 => {
-            if (operands.len < 6) return .failed;
             while (i + 5 < operands.len) : (i += 6) context.curve_to(operands[i..][0..6].*);
         },
         0x1e, 0x1f => {
             // Curves whose ends turn by a right angle each time
-            if (operands.len < 4) return .failed;
             var vertical = code == 0x1e;
             while (i + 3 < operands.len) : (i += 4) {
                 const last: f32 = if (operands.len - i == 5) operands[i + 4] else 0;
@@ -992,7 +994,6 @@ fn curve_operator(context: *Context, machine: *Machine, code: u8) Step {
         else => {
             // Curves that start and end level (hhcurveto) or upright (vvcurveto)
             assert(code == 0x1a or code == 0x1b);
-            if (operands.len < 4) return .failed;
             var first: f32 = 0;
             if (operands.len & 1 != 0) {
                 first = operands[0];
@@ -1163,6 +1164,27 @@ test "a real number operand is read by its nibbles, and a damaged one as none" {
     for (reals) |real| {
         var buffer: Buffer = .{ .data = real.bytes };
         try std.testing.expectApproxEqRel(real.value, read_number(&buffer), 1e-6);
+    }
+}
+
+test "a drawing operator draws the whole segments its operands give, none for too few" {
+    const operators = [_]u8{ 0x05, 0x06, 0x07, 0x08, 0x18, 0x19, 0x1a, 0x1b, 0x1e, 0x1f };
+    // As many operands as each takes for one segment, past it by one, and none
+    const one_segment = [_]u32{ 2, 1, 1, 6, 8, 8, 4, 4, 4, 4 };
+    for (operators, one_segment) |code, count| {
+        for ([_]u32{ 0, count - 1, count, count + 1 }) |given| {
+            var machine: Machine = .{ .subrs = .{}, .charstring = .{} };
+            @memset(machine.stack[0..given], 10);
+            machine.sp = given;
+            var context: Context = .{ .out = .{ .bounds = null } };
+            const step = if (code == 0x08 or code >= 0x1a)
+                curve_operator(&context, &machine, code)
+            else
+                line_operator(&context, &machine, code);
+            try std.testing.expectEqual(Step.clear, step);
+            const drawn = context.vertex_count > 0;
+            try std.testing.expectEqual(given >= count, drawn);
+        }
     }
 }
 

@@ -159,7 +159,7 @@ const Raw = struct {
 
     /// A raw bit coded where a context would be (D.6): a significance's or a
     /// refinement's, never a sign's (`sign_of`).
-    fn decode(raw: *Raw, context: u32) u1 {
+    fn decide(raw: *Raw, context: u32) u1 {
         assert(context < contexts_count);
         assert(context < sign_first or context >= refine_first);
         return raw.bit();
@@ -171,7 +171,7 @@ const Raw = struct {
 fn sign_of(coder: anytype, coded: SignContext) u1 {
     return switch (@TypeOf(coder)) {
         *Raw => coder.bit(),
-        *Mq => coder.decode(coded.context) ^ coded.flip,
+        *Mq => coder.decide(coded.context) ^ coded.flip,
         else => @compileError("a pass's coder: the MQ decoder or the bypass's raw bits"),
     };
 }
@@ -537,7 +537,7 @@ const Pass = struct {
                         all[here] |= visited;
                         const context = zeros[(flags & neighbours_any) >> neighbour_shift];
                         assert(context < sign_first);
-                        if (coder.decode(context) == 1) {
+                        if (coder.decide(context) == 1) {
                             const at_count = count + row * block.width;
                             pass.become_significant(&coder, here, at_count, flags);
                         }
@@ -576,7 +576,7 @@ const Pass = struct {
                         const here = index + row * s;
                         const flags = all[here];
                         if (flags & (significant | visited) != significant) continue;
-                        const bit = coder.decode(refine_context(flags & masks[row]));
+                        const bit = coder.decide(refine_context(flags & masks[row]));
                         all[here] |= refined;
                         magnitudes[count + row * block.width] |= @as(u32, bit) << bit_place;
                     }
@@ -621,7 +621,7 @@ const Pass = struct {
                     if (flags & (significant | visited) != 0) continue;
                     const context = zeros[(flags & neighbours_any) >> neighbour_shift];
                     assert(context < sign_first);
-                    if (mq.decode(context) == 1) {
+                    if (mq.decide(context) == 1) {
                         pass.become_significant(&mq, here, count + row * block.width, flags);
                     }
                 }
@@ -633,7 +633,7 @@ const Pass = struct {
         }
         if (block.style.segmentation) {
             // Four uniform symbols, 1010, which only a checker reads (D.5)
-            for (0..4) |_| _ = mq.decode(uniform_context);
+            for (0..4) |_| _ = mq.decide(uniform_context);
         }
         assert(stripe >= block.height);
     }
@@ -658,9 +658,9 @@ const Pass = struct {
     /// significant one, which is made so, seen as `masks` has its row see it: the column
     /// is coded on from there as usual.
     fn run_length(pass: *Pass, mq: *Mq, index: u32, count: u32, masks: [stripe_rows]Flags) ?u32 {
-        if (mq.decode(run_context) == 0) return null;
-        const high: u32 = mq.decode(uniform_context);
-        const low: u32 = mq.decode(uniform_context);
+        if (mq.decide(run_context) == 0) return null;
+        const high: u32 = mq.decide(uniform_context);
+        const low: u32 = mq.decide(uniform_context);
         const row = high << 1 | low;
         assert(row < stripe_rows);
         const here = index + row * pass.stride();

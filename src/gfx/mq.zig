@@ -156,9 +156,10 @@ pub const Decoder = struct {
         return mq.decide(index);
     }
 
-    /// DECODE (C.3.2, E.3.2), a symbol in context `index`, left for the caller to count
-    /// (`counted`): a row of pixels counts its decisions once, where counting each costs
-    /// the device a sixteenth of a scan's decoding.
+    /// DECODE (C.3.2, E.3.2), a symbol in context `index`, uncounted: for a caller that
+    /// counts its decisions in bulk (`counted`), as a JBIG2 row of pixels does, or by its
+    /// own measure, as a JPEG 2000 code-block's passes do (gfx/jpx.zig). Counting each
+    /// costs the device a sixteenth of a scan's decoding.
     pub inline fn decide(mq: *Decoder, index: u32) u1 {
         assert(index < mq.contexts.len);
         assert(mq.a >= interval_half);

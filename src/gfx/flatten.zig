@@ -135,34 +135,54 @@ pub const Cut = struct {
 /// Whether both control points are within the tolerance of the line between the
 /// piece's ends; true for one of no number, which no cutting makes a number.
 fn flat(points: *const [4]Point) bool {
-    return near(points[1], points[0], points[3]) and near(points[2], points[0], points[3]);
+    const line: Line = .of(points[0], points[3]);
+    return line.near(points[1]) and line.near(points[2]);
 }
 
-/// Whether control point `point` lets the piece from `from` to `to` be its line: within
-/// `beside_most` of the line where it lies beside it, within the tolerance of the end
-/// it lies past. Squared, and from beside the line as its cross product with the line,
-/// so no root or division is taken, each a call into the device's C library or many
-/// steps; true for no number.
-// Assertions: arithmetic on outside numbers, which may be anything, none of them wrong.
-fn near(point: Point, from: Point, to: Point) bool {
-    const tolerance_squared = tolerance_px * tolerance_px;
-    const beside_squared = beside_most * beside_most;
-    const along: Point = .{ .x = to.x - from.x, .y = to.y - from.y };
-    const away: Point = .{ .x = point.x - from.x, .y = point.y - from.y };
-    const toward = away.x * along.x + away.y * along.y;
-    const length_squared = along.x * along.x + along.y * along.y;
-    if (toward <= 0) return !(away.x * away.x + away.y * away.y > tolerance_squared);
-    if (toward >= length_squared) {
-        const past: Point = .{ .x = point.x - to.x, .y = point.y - to.y };
-        return !(past.x * past.x + past.y * past.y > tolerance_squared);
+/// A piece's line from `from` to `to`: its direction and its length squared, worked out
+/// once for both of the piece's control points.
+const Line = struct {
+    from: Point,
+    to: Point,
+    along: Point,
+    length_squared: f32,
+
+    // Assertions: arithmetic on outside numbers, which may be anything, none of them wrong.
+    fn of(from: Point, to: Point) Line {
+        const along: Point = .{ .x = to.x - from.x, .y = to.y - from.y };
+        return .{
+            .from = from,
+            .to = to,
+            .along = along,
+            .length_squared = along.x * along.x + along.y * along.y,
+        };
     }
-    // Beside the line, which then has a length
-    const cross = away.x * along.y - away.y * along.x;
-    return !(cross * cross > beside_squared * length_squared);
-}
+
+    /// Whether control point `point` lets the piece be its line: within `beside_most`
+    /// of the line where it lies beside it, within the tolerance of the end it lies
+    /// past. Squared, and from beside the line as its cross product with the line, so
+    /// no root or division is taken, each a call into the device's C library or many
+    /// steps; true for no number.
+    // Assertions: arithmetic on outside numbers, which may be anything, none of them wrong.
+    fn near(line: *const Line, point: Point) bool {
+        const tolerance_squared = tolerance_px * tolerance_px;
+        const beside_squared = beside_most * beside_most;
+        const along = line.along;
+        const away: Point = .{ .x = point.x - line.from.x, .y = point.y - line.from.y };
+        const toward = away.x * along.x + away.y * along.y;
+        if (toward <= 0) return !(away.x * away.x + away.y * away.y > tolerance_squared);
+        if (toward >= line.length_squared) {
+            const past: Point = .{ .x = point.x - line.to.x, .y = point.y - line.to.y };
+            return !(past.x * past.x + past.y * past.y > tolerance_squared);
+        }
+        // Beside the line, which then has a length
+        const cross = away.x * along.y - away.y * along.x;
+        return !(cross * cross > beside_squared * line.length_squared);
+    }
+};
 
 /// How far `point` is from the line from `from` to `to`, squared, worked out plainly:
-/// for the tests to check `near` and the cut by.
+/// for the tests to check `Line.near` and the cut by.
 // Assertions: a test's own measure, of whatever points a test gives.
 fn distance_squared(point: Point, from: Point, to: Point) f32 {
     const along: Point = .{ .x = to.x - from.x, .y = to.y - from.y };
@@ -285,11 +305,11 @@ test "a control point lets a piece be its line as its distance from the line say
         // Clear of the boundaries, where the two ways' rounding may differ
         if (@abs(apart - most * most) < most * most / 100) continue;
         if (@abs(share) < 0.001 or @abs(share - 1) < 0.001) continue;
-        try std.testing.expectEqual(apart <= most * most, near(point, from, to));
+        try std.testing.expectEqual(apart <= most * most, Line.of(from, to).near(point));
     }
     // A line of no length: near its one point alone
-    try std.testing.expect(near(from, from, from));
-    try std.testing.expect(!near(to, from, from));
+    try std.testing.expect(Line.of(from, from).near(from));
+    try std.testing.expect(!Line.of(from, from).near(to));
 }
 
 test "a straight curve is one line however its parameter runs, a bent one more as it grows" {

@@ -440,27 +440,38 @@ fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
             .curve => 2,
             .cubic => 3,
         };
+        // As `@min` and `@max` (a NaN giving the other), without a call into the
+        // device's C library for each
         for (points[0..used]) |point| {
             box = .{
-                @min(box[0], point.x), @min(box[1], point.y),
-                @max(box[2], point.x), @max(box[3], point.y),
+                raster.least(box[0], point.x), raster.least(box[1], point.y),
+                raster.most(box[2], point.x),  raster.most(box[3], point.y),
             };
         }
     }
     const limit = letters_mod.reach * 2;
-    const clamped = [4]f32{
-        std.math.clamp(@floor(box[0]), -limit, limit),
-        std.math.clamp(@floor(box[1]), -limit, limit),
-        std.math.clamp(@ceil(box[2]), -limit, limit),
-        std.math.clamp(@ceil(box[3]), -limit, limit),
+    var whole = [4]i32{
+        floor_within(box[0], limit),
+        floor_within(box[1], limit),
+        -floor_within(-box[2], limit), // A ceiling is the floor turned over
+        -floor_within(-box[3], limit),
     };
-    var whole: [4]i32 = undefined;
-    for (&whole, clamped) |*whole_edge, edge| whole_edge.* = @intFromFloat(edge);
     whole[2] = @max(whole[2], whole[0]);
     whole[3] = @max(whole[3], whole[1]);
     assert(whole[0] <= whole[2]);
     assert(whole[1] <= whole[3]);
     return whole;
+}
+
+/// `@floor(value)` held from `-limit` to `limit`, a whole number, as a whole number: the
+/// floor of `value` held there, the same, worked out by a conversion and a compare
+/// rather than a call into the device's C library.
+fn floor_within(value: f32, comptime limit: f32) i32 {
+    comptime assert(limit == @trunc(limit));
+    comptime assert(limit < std.math.maxInt(i32));
+    const held = raster.most(-limit, raster.least(value, limit));
+    const toward_zero: i32 = @intFromFloat(held);
+    return toward_zero - @intFromBool(@as(f32, @floatFromInt(toward_zero)) > held);
 }
 
 /// A glyph's outline as a path through `matrix`, its quadratic curves made cubic, into

@@ -356,10 +356,10 @@ pub const Shape = struct {
     }
 
     /// Adds the edge from `from` to `to`, both within `coordinate_most`, as making it
-    /// asks: kept, passed over in a batch, or its rows counted.
+    /// asks: kept, passed over in a batch, or its rows counted. Both are numbers, so
+    /// every least and most of them below is one compare (`least_of`): `line` found
+    /// them within, and `line_cut` brings them there.
     fn line_within(shape: *Shape, from: Point, to: Point) void {
-        assert(within_most(from));
-        assert(within_most(to));
         if (shape.over != null) return;
         if (!shape.crosses_window(from, to)) {
             _ = shape.spend(edge_work_passed); // Flat, or outside the window
@@ -397,8 +397,8 @@ pub const Shape = struct {
         shape.top = @min(shape.top, edge.row);
         shape.bottom = @max(shape.bottom, edge.last);
         const page_width: f32 = @floatFromInt(shape.width);
-        shape.left = least(shape.left, most(least(from.x, to.x), 0));
-        shape.right = most(shape.right, least(most(from.x, to.x), page_width));
+        shape.left = least_of(shape.left, most_of(least_of(from.x, to.x), 0));
+        shape.right = most_of(shape.right, least_of(most_of(from.x, to.x), page_width));
         shape.edges.appendAssumeCapacity(edge);
     }
 
@@ -408,7 +408,7 @@ pub const Shape = struct {
         if (from.y == to.y) return false; // A horizontal edge sweeps no area
         const top: f32 = @floatFromInt(shape.window.top);
         const bottom: f32 = @floatFromInt(shape.window.bottom);
-        return least(from.y, to.y) < bottom and most(from.y, to.y) > top;
+        return least_of(from.y, to.y) < bottom and most_of(from.y, to.y) > top;
     }
 
     /// An edge as made for the window, and the rows it was stepped down to reach it.
@@ -423,7 +423,7 @@ pub const Shape = struct {
         const down = from.y < to.y;
         const upper = if (down) from else to;
         const lower = if (down) to else from;
-        const page_start = most(upper.y, 0);
+        const page_start = most_of(upper.y, 0);
         // Each within `coordinate_most`: their difference finite
         const across_per_row = (lower.x - upper.x) / (lower.y - upper.y);
         const x_page = upper.x + (page_start - upper.y) * across_per_row;
@@ -432,24 +432,29 @@ pub const Shape = struct {
         const first = @max(page_first, shape.window.top);
         // Stepped down to the window's top, when it starts above it
         const x = if (first == page_first) x_page else x: {
-            const page_end = least(lower.y, @floatFromInt(shape.height));
+            const page_end = least_of(lower.y, @floatFromInt(shape.height));
             var stepped = x_page;
             for (page_first..first) |row| {
                 const y: f32 = @floatFromInt(row);
-                const rise = least(y + 1, page_end) - most(y, page_start);
+                const rise = least_of(y + 1, page_end) - most_of(y, page_start);
                 stepped = stepped + across_per_row * rise; // As `Raster.step` steps it
             }
             break :x stepped;
         };
+        // A slope no number gives (a sliver of rise across the page) can leave no
+        // number where it starts. Stepped, such an x stays no number, and each row holds
+        // it at the page's right edge, where its share falls past every column read: it
+        // stands there instead, not moving, giving each row the same numbers
+        const stands = std.math.isNan(x);
         const top: f32 = @floatFromInt(shape.window.top);
-        const y_end = least(lower.y, @floatFromInt(shape.window.bottom));
+        const y_end = least_of(lower.y, @floatFromInt(shape.window.bottom));
         const last: u32 = ceil_whole(y_end);
         assert(first < last);
         assert(last <= shape.window.bottom);
         const edge: Edge = .{
-            .x = x,
-            .across_per_row = across_per_row,
-            .y_start = most(upper.y, top),
+            .x = if (stands) @floatFromInt(shape.width) else x,
+            .across_per_row = if (stands) 0 else across_per_row,
+            .y_start = most_of(upper.y, top),
             .y_end = y_end,
             .winding = if (down) 1 else -1,
             .row = first,
@@ -822,12 +827,37 @@ pub const Raster = struct {
         const stop = @min(edge.last, raster.band_end);
         const rows: u64 = stop - edge.row;
         const column_from = raster.column_of(edge.x);
+        // Worked out once an edge, not once a row: the page's width as a span holds x
+        // to it, where each row starts in the cells, and the row's top, whole numbers
+        // all, so each step down is exact
+        const page_width: f32 = @floatFromInt(raster.width);
+        const row_cells = raster.stride();
+        var row_at = (edge.row - raster.band_top) * row_cells;
+        var y: f32 = @floatFromInt(edge.row);
+        // Every row's cells in the band's, so a span reaches them unchecked
+        assert((stop - raster.band_top) * row_cells <= raster.cells.len);
+        // Numbers all, as `Shape.edge_of` makes them: so is every x stepped from them,
+        // its rise above nothing and its slope one way (`least_of`)
+        assert(!std.math.isNan(edge.x));
+        assert(!std.math.isNan(edge.y_start));
+        assert(!std.math.isNan(edge.y_end));
+        // Each x held to the page once, each row's ends then the lesser and the greater
+        // of its top's and its foot's: held, as holding keeps their order
+        var held = on_page(edge.x, page_width);
         while (edge.row < stop) : (edge.row += 1) {
-            const y: f32 = @floatFromInt(edge.row);
-            const rise = least(y + 1, edge.y_end) - most(y, edge.y_start);
+            const rise = least_of(y + 1, edge.y_end) - most_of(y, edge.y_start);
             const x_next = edge.x + edge.across_per_row * rise;
-            raster.span(edge.row - raster.band_top, edge.x, x_next, rise * edge.winding);
+            const held_next = on_page(x_next, page_width);
+            const signed_height = rise * edge.winding;
+            if (held_next < held) {
+                raster.span(row_at, held_next, held, signed_height);
+            } else {
+                raster.span(row_at, held, held_next, signed_height);
+            }
             edge.x = x_next;
+            held = held_next;
+            row_at += row_cells;
+            y += 1;
         }
         const column_to = raster.column_of(edge.x);
         const columns = @max(column_from, column_to) - @min(column_from, column_to);
@@ -835,41 +865,43 @@ pub const Raster = struct {
         return rows * row_work + columns + 1;
     }
 
-    /// The column `x` falls in, held to the page as `span` holds it.
+    /// The column `x`, a number, falls in, held to the page as `step` holds it.
     fn column_of(raster: *const Raster, x: f32) u32 {
         const page_width: f32 = @floatFromInt(raster.width);
         // Kept on the page, so not below 0: a whole conversion is its floor
-        const column: u32 = @intFromFloat(most(0, least(x, page_width)));
+        const column: u32 = @intFromFloat(on_page(x, page_width));
         assert(column <= raster.width);
         return column;
     }
 
-    /// One band row's share of an edge running from `x_start` to `x_end` across it,
-    /// `signed_height` its signed height there.
-    fn span(raster: *Raster, row: u32, x_start: f32, x_end: f32, signed_height: f32) void {
-        assert(row < raster.band_end - raster.band_top);
-        const page_width: f32 = @floatFromInt(raster.width);
-        // Each kept on the page, as `std.math.clamp` keeps it, so not below 0: a whole
-        // conversion is its floor
-        const x0 = most(0, least(least(x_start, x_end), page_width));
-        const x1 = most(0, least(most(x_start, x_end), page_width));
-        const cells = raster.cells[row * raster.stride() ..][0..raster.stride()];
+    /// One band row's share of an edge running across it from `x0` to `x1`, the lesser
+    /// first, both held to the page (`on_page`), `signed_height` its signed height there:
+    /// the row's cells from `row_at`. The row's cells are in the band's, which `step`
+    /// asserts once an edge, and each cell added to is one of the row's, as x is held
+    /// to the page and a row has `row_past` cells past it.
+    fn span(raster: *Raster, row_at: u32, x0: f32, x1: f32, signed_height: f32) void {
+        // Not below 0, as held: a whole conversion is its floor
+        const cells = raster.cells.ptr + row_at;
         const x0_whole: u32 = @intFromFloat(x0);
         const x0_floor: f32 = @floatFromInt(x0_whole);
-        const x1_whole: u32 = ceil_whole(x1);
-        assert(x1_whole <= raster.width);
         raster.left = @min(raster.left, x0_whole);
-        raster.right = @max(raster.right, x1_whole + row_past); // The cells its share may reach
-        // The cells added to below: `x0_whole` and the one after it, or up to `x1_whole`
-        const row_at = row * raster.stride();
-        raster.mark(row_at + x0_whole, row_at + @max(x0_whole + 1, x1_whole));
-        if (x1_whole <= x0_whole + 1) {
-            // Within one pixel: its share by where the edge crosses it on average
+        // Within one pixel, its ceiling at most the next whole number: as `x1` is no
+        // less than that pixel's left, its ceiling is one more unless it lies there
+        if (x1 <= x0_floor + 1) {
+            const x1_whole = x0_whole + @intFromBool(x1 > x0_floor);
+            raster.right = @max(raster.right, x1_whole + row_past); // The cells it may reach
+            raster.mark_pair(row_at + x0_whole); // Its pixel's cell and the one after
+            // Its share by where the edge crosses it on average
             const middle = 0.5 * (x0 + x1) - x0_floor;
             cells[x0_whole] += signed_height - signed_height * middle;
             cells[x0_whole + 1] += signed_height * middle;
             return;
         }
+        const x1_whole: u32 = ceil_whole(x1);
+        assert(x1_whole <= raster.width);
+        assert(x1_whole > x0_whole + 1);
+        raster.right = @max(raster.right, x1_whole + row_past); // The cells its share may reach
+        raster.mark(row_at + x0_whole, row_at + x1_whole); // The cells added to below
         const inverse_width = 1 / (x1 - x0);
         const x0_part = x0 - x0_floor;
         const first_area = 0.5 * inverse_width * (1 - x0_part) * (1 - x0_part);
@@ -887,6 +919,19 @@ pub const Raster = struct {
             cells[x1_whole - 1] += signed_height * (1 - before_last - last_area);
         }
         cells[x1_whole] += signed_height * last_area;
+    }
+
+    /// Marks the chunks holding cell `first` of `cells` and the one after it: one
+    /// chunk, or two where `first` ends one.
+    fn mark_pair(raster: *Raster, first: u32) void {
+        assert(first + 1 < raster.cells.len);
+        const chunk = first / chunk_cells;
+        const next = (first + 1) / chunk_cells;
+        assert(next - chunk <= 1);
+        const bit: u6 = @truncate(chunk); // Its place in its word: the low bits
+        const next_bit: u6 = @truncate(next);
+        raster.marks[chunk / word_marks] |= @as(u64, 1) << bit;
+        raster.marks[next / word_marks] |= @as(u64, 1) << next_bit;
     }
 
     /// Marks the chunks holding cells `first` to `last` of `cells`, both counted.
@@ -1073,6 +1118,22 @@ fn ceil_whole(value: f32) u32 {
     assert(value < whole_from);
     const whole: u32 = @intFromFloat(value);
     return whole + @intFromBool(@as(f32, @floatFromInt(whole)) < value);
+}
+
+/// `x`, a number, held to the page from 0 to `page_width`, as `std.math.clamp` holds it.
+fn on_page(x: f32, page_width: f32) f32 {
+    return most_of(0, least_of(x, page_width));
+}
+
+/// `least(first, second)` for a `first` that's a number, the very same: one compare,
+/// where a NaN `second` gives `first` as it does there.
+fn least_of(first: f32, second: f32) f32 {
+    return if (second < first) second else first;
+}
+
+/// `most(first, second)` for a `first` that's a number, the very same.
+fn most_of(first: f32, second: f32) f32 {
+    return if (second > first) second else first;
 }
 
 /// `@min(first, second)`, a NaN giving the other as `@min` does.

@@ -399,7 +399,7 @@ fn section_of(keyword: []const u8) ?Section {
 }
 
 /// `<first> <last> cid`: codes to CIDs from `cid` on; null for entries that aren't.
-fn range_of(first: lexer.Token, last: lexer.Token, cid: lexer.Token) ?CidRange {
+pub fn range_of(first: lexer.Token, last: lexer.Token, cid: lexer.Token) ?CidRange {
     if (first != .hex or last != .hex) return null;
     const low = hex.value(first.hex) orelse return null;
     const high = hex.value(last.hex) orelse return null;

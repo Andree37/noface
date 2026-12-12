@@ -80,13 +80,15 @@ pub const Faces = struct {
 
 /// What a font says of itself, that a face is chosen by: its name (`/BaseFont`, its
 /// subset tag left on or off), its descriptor's flags, weight and slant (9.8.2), those
-/// it doesn't give 0, and the Chinese, Japanese or Korean collection its CIDs are of
-/// (pdf/text_font.zig `Composite.ordering`), null for another.
+/// it doesn't give 0, whether the widths it gives its glyphs differ
+/// (pdf/text_font.zig `Font.widths_vary`), and the Chinese, Japanese or Korean
+/// collection its CIDs are of (`Composite.ordering`), null for another.
 pub const Described = struct {
     name: []const u8,
     flags: u32 = 0,
     weight: f32 = 0,
     italic_angle: f32 = 0,
+    widths_vary: bool = false,
     ordering: ?cjk.Ordering = null,
 
     /// The Chinese, Japanese or Korean text the font is of, by its collection, else by
@@ -178,8 +180,10 @@ const weight_bold_min = 600;
 
 /// The face for the font `described`, of those `available`: the CJK face for a font of
 /// Chinese, Japanese or Korean text when there is one (its Latin letters too: they're
-/// its own, set as the font sets them); else monospaced for a fixed-pitch font or a
-/// Courier, serif for a serif font, a Times or Symbol (the standard ones, 9.6.2.2,
+/// its own, set as the font sets them); else monospaced for a fixed-pitch font whose
+/// widths don't differ (a flag its widths belie is wrong: monospaced letters set at
+/// Arial's widths run into each other) or a Courier, serif for a serif font, a Times
+/// or Symbol (the standard ones, 9.6.2.2,
 /// whose fonts may come with no descriptor at all), else sans; bold and italic as its
 /// flags, weight and slant say, or its name does (`Helvetica-BoldOblique`,
 /// `Arial,Bold`: 9.6.2.2 and 9.6.3).
@@ -192,7 +196,8 @@ pub fn choose(described: *const Described, available: *const Faces) *const truet
     const flags = described.flags;
     var family: Family = .sans;
     if (flags & flag_serif != 0 or named(name, &serif_names)) family = .serif;
-    if (flags & flag_fixed_pitch != 0 or named(name, &mono_names)) family = .mono;
+    const fixed_pitch = flags & flag_fixed_pitch != 0 and !described.widths_vary;
+    if (fixed_pitch or named(name, &mono_names)) family = .mono;
     const style: Style = .{
         .bold = flags & flag_force_bold != 0 or described.weight >= weight_bold_min or
             named(name, &bold_names),
@@ -244,6 +249,10 @@ test "a face is chosen by a descriptor's flags, weight and slant" {
     const flags = flag_fixed_pitch | flag_force_bold;
     const fixed = choose(&.{ .name = "Letter", .flags = flags }, &.{});
     try std.testing.expectEqual(face(.mono, .{ .bold = true, .italic = false }), fixed);
+    // Called fixed-pitch, its widths differing: once drawn monospaced, its letters ran
+    // into each other at the widths it gives them
+    const belied = choose(&.{ .name = "Times", .flags = flags, .widths_vary = true }, &.{});
+    try std.testing.expectEqual(face(.serif, .{ .bold = true, .italic = false }), belied);
 }
 
 test "a font of CJK text is drawn in the CJK face, when there is one" {

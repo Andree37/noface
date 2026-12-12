@@ -195,6 +195,17 @@ pub const Font = struct {
         return kept;
     }
 
+    /// Whether the widths the font gives its glyphs differ, those it gives none (0)
+    /// left out: a simple font's `/Widths` (or a standard font's own), a composite
+    /// font's `/W`. A font whose descriptor calls it fixed-pitch (9.8.2) while they
+    /// differ isn't, whatever its flag says.
+    pub fn widths_vary(font: *const Font) bool {
+        return switch (font.kind) {
+            .simple => |*simple| differ(&simple.widths),
+            .composite => |*composite| differ(@ptrCast(composite.widths.values)),
+        };
+    }
+
     /// The glyphs of `string` in turn: a byte a code for a simple font, as its CMap
     /// splits them for a composite one.
     pub fn glyphs(font: *const Font, string: []const u8) Glyphs {
@@ -247,6 +258,18 @@ pub const Font = struct {
         };
     }
 };
+
+/// Whether two of `widths` that aren't 0 differ.
+fn differ(widths: []const f32) bool {
+    var first: f32 = 0;
+    for (widths) |width| {
+        if (width == 0) continue;
+        if (first == 0) first = width;
+        if (width != first) return true;
+    }
+    assert(first == 0 or widths.len > 0);
+    return false;
+}
 
 /// The character CID `cid` of collection `ordering` stands for: none for none, or for
 /// a font of no Chinese, Japanese or Korean collection.
@@ -780,13 +803,45 @@ fn hex_code(digits: []const u8) u21 {
 }
 
 /// A `ToUnicode` CMap's `bfchar` and `bfrange` entries into `map` (9.10.3): codes to
-/// the UTF-16BE characters they stand for.
+/// the UTF-16BE characters they stand for. A map written with an encoding's operators,
+/// `cidchar` and `cidrange` (9.7.5.3), as some writers write one, is read as readers
+/// read it: each code the character its number gives (`put_cid_ranges`).
 pub fn read_cmap(alloc: std.mem.Allocator, data: []const u8, map: *Map) error{OutOfMemory}!void {
     assert(data.len <= lexer.file_size_max);
     var writer: MapWriter = .{ .alloc = alloc, .map = map };
     // Which way its glyphs are set is the font's encoding's to say, not its characters'
     _ = try cmap_mod.scan(data, &writer);
+    try put_cid_ranges(&writer);
     assert(writer.written <= map_writes_max);
+    assert(writer.cid_ranges.items.len <= ranges_mod.ranges_max);
+}
+
+/// The `cidchar` and `cidrange` entries a `ToUnicode` map was written with put in the
+/// map, each code the character its number gives, from the range's number on; none
+/// when every entry gives each code its own number: the Identity CMap, which writers
+/// put where the map belongs, saying nothing of what the codes are (they're a
+/// TrueType program's glyph numbers, not characters).
+fn put_cid_ranges(writer: *MapWriter) error{OutOfMemory}!void {
+    const ranges = writer.cid_ranges.items;
+    for (ranges) |cid_range| assert(cid_range.first <= cid_range.last);
+    const moved = for (ranges) |cid_range| {
+        if (cid_range.cid != cid_range.first) break true;
+    } else false;
+    if (!moved) return;
+    for (ranges) |cid_range| {
+        // Each turn but the last writes a code: no more turns than the map has room for
+        for (0..map_writes_max + 1) |i| {
+            if (writer.full()) return;
+            const code = cid_range.first + @as(u32, @intCast(i));
+            const number = cid_range.cid +| (code - cid_range.first);
+            // A number no character has: none for the code
+            if (number > 0 and number <= code_point_max) {
+                const char: u21 = @intCast(number);
+                if (!utf16.is_surrogate(char)) try writer.put(code, Chars.one(char));
+            }
+            if (code == cid_range.last) break;
+        }
+    }
 }
 
 /// The most codes a whole `ToUnicode` map is read for: a font selects 65536 glyphs at
@@ -802,6 +857,9 @@ const MapWriter = struct {
     alloc: std.mem.Allocator,
     map: *Map,
     written: u32 = 0,
+    /// The map's `cidchar` and `cidrange` entries, the first `ranges.ranges_max`: put in
+    /// the map once all are read (`put_cid_ranges`).
+    cid_ranges: std.ArrayList(cmap_mod.CidRange) = .empty,
 
     pub fn full(writer: *const MapWriter) bool {
         assert(writer.written <= map_writes_max);
@@ -827,9 +885,20 @@ const MapWriter = struct {
             } else {
                 try range(writer, held[0..3].*);
             },
-            .codespace, .cid_range, .cid_char => {}, // An encoding's: no characters
+            .cid_range => try writer.cid_range(cmap_mod.range_of(held[0], held[1], held[2])),
+            .cid_char => try writer.cid_range(cmap_mod.range_of(held[0], held[0], held[1])),
+            .codespace => {}, // Which codes there are: no characters
             .none => unreachable, // `scan` hands only a section's entries
         }
+    }
+
+    /// A `cidchar` or `cidrange` entry, `given` (null for one that isn't read), kept
+    /// while there's room.
+    fn cid_range(writer: *MapWriter, given: ?cmap_mod.CidRange) error{OutOfMemory}!void {
+        const entry_range = given orelse return;
+        assert(entry_range.first <= entry_range.last);
+        if (writer.cid_ranges.items.len == ranges_mod.ranges_max) return;
+        try writer.cid_ranges.append(writer.alloc, entry_range);
     }
 
     /// `code`'s characters put in the map, unless it's full.
@@ -941,6 +1010,39 @@ test "a ToUnicode map's chars, ranges and arrays, surrogates joined" {
     try std.testing.expectEqualSlices(u21, &.{ 'f', 'l' }, map.get(0x50).?.slice());
     try std.testing.expectEqual(@as(u21, 0xE9), map.get(0x51).?.slice()[0]);
     try std.testing.expect(map.get(0x27) == null);
+}
+
+test "a ToUnicode map written as CID ranges gives their numbers; the identity, nothing" {
+    // Written with an encoding's operators, as some writers write one: once its codes
+    // said nothing, and a font left out drew none of its glyphs
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var map: Map = .empty;
+    const moved = "begincmap 1 begincodespacerange <0003> <0ce6> endcodespacerange " ++
+        "2 begincidrange <0003> <0003> 32 <0024> <0026> 65 endcidrange " ++
+        "1 begincidchar <0044> 233 endcidchar endcmap";
+    try read_cmap(alloc, moved, &map);
+    try std.testing.expectEqual(@as(u21, ' '), map.get(3).?.slice()[0]);
+    try std.testing.expectEqual(@as(u21, 'C'), map.get(0x26).?.slice()[0]);
+    try std.testing.expectEqual(@as(u21, 0xE9), map.get(0x44).?.slice()[0]);
+    try std.testing.expectEqual(@as(u32, 5), map.count());
+    // The Identity CMap where the map belongs: each code its own number, said nothing of
+    var identity: Map = .empty;
+    const same = "begincmap 2 begincidrange <0000> <00ff> 0 <0100> <01ff> 256 endcidrange";
+    try read_cmap(alloc, same, &identity);
+    try std.testing.expectEqual(@as(u32, 0), identity.count());
+}
+
+test "a font's widths vary when two it gives differ, the 0s it gives none left out" {
+    var simple: Font.Simple = .{ .chars = @splat(0), .widths = @splat(0) };
+    simple.widths['a'] = 600;
+    simple.widths['b'] = 600;
+    const fixed: Font = .{ .kind = .{ .simple = simple } };
+    try std.testing.expect(!fixed.widths_vary());
+    simple.widths['c'] = 278;
+    const proportional: Font = .{ .kind = .{ .simple = simple } };
+    try std.testing.expect(proportional.widths_vary());
 }
 
 test "a simple font's encoding with differences, and its widths" {

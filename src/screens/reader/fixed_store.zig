@@ -133,6 +133,10 @@ const saved_file = @import("../../base/saved_file.zig");
 /// a page's curves, letters and pictures ink their pixels otherwise, and its ink measure
 /// with them; every PDF measured once again. Both changes in one version, as neither
 /// shipped. The test PDFs' print moves with the header alone.
+/// Also in 14, as none of it shipped either: a `ToUnicode` map written with `cidrange`
+/// and `cidchar` read as codes to characters (pdf/text_font.zig `read_cmap`), and a
+/// font called fixed-pitch whose widths differ drawn in a proportional stand-in face
+/// (render/stand_in.zig `choose`): so such a book's text, and its ink measures, differ.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

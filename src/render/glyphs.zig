@@ -785,6 +785,7 @@ fn described_by(
     const base_font = try doc.deref(holder.get("BaseFont") orelse .null);
     var described: stand_in_faces.Described = .{
         .name = base_font.as_name() orelse "",
+        .widths_vary = read_font.widths_vary(),
         .ordering = switch (read_font.kind) {
             .composite => |*composite| composite.ordering,
             .simple => null,

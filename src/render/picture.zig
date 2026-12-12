@@ -1390,7 +1390,7 @@ const Upright = struct {
             .gray = gray,
             .columns = columns,
             .totals = totals,
-            .narrows = try narrows_of(work, columns),
+            .narrows = try narrows_of(work, columns, gray.width),
             .means = try work.alloc(u8, columns.len),
             .down = try work.alloc(u32, gray.width),
             .from = @min(from, to),
@@ -1398,6 +1398,9 @@ const Upright = struct {
             .inside = .{ .first = @min(first, end), .end = end },
         };
         assert(upright.means.len == upright.columns.len);
+        // Every column's sum a number from the start: a narrow footprint near the
+        // picture's edge reads a column past those any footprint covers, its share none
+        @memset(upright.down, 0);
         return upright;
     }
 
@@ -1426,7 +1429,7 @@ const Upright = struct {
             const line = gray.pixels[rows.first * gray.width ..][0..gray.width];
             // Within one row: its share divides out, as `box_mean.across` has it
             if (upright.narrows) |narrows| {
-                return box_mean.narrow_means(u8, upright.means, narrows, line, upright.to, 1);
+                return box_mean.narrow_means(u8, upright.means, narrows, line, gray.width, 1);
             }
             for (upright.means, upright.columns) |*value, across| {
                 const column = across orelse continue;
@@ -1454,7 +1457,7 @@ const Upright = struct {
                 const down_total: u32 = @intCast(total_down);
                 const sums = upright.down;
                 const means = upright.means;
-                return box_mean.narrow_means(u32, means, narrows, sums, upright.to, down_total);
+                return box_mean.narrow_means(u32, means, narrows, sums, gray.width, down_total);
             }
         }
         for (upright.means, upright.columns, upright.totals) |*value, across, total| {
@@ -1464,20 +1467,22 @@ const Upright = struct {
         }
     }
 
-    /// `columns` as narrow footprints, in `work`, when every one inside the picture
-    /// covers three samples at most; else null.
+    /// `columns`, of a picture `width` across, as narrow footprints, in `work`, when
+    /// every one inside the picture covers three samples at most; else null.
     fn narrows_of(
         work: std.mem.Allocator,
         columns: []const ?Side,
+        width: u32,
     ) error{OutOfMemory}!?[]box_mean.Narrow {
         assert(columns.len > 0);
+        if (width < 3) return null; // Too narrow for three samples in a row: summed as any
         for (columns) |across| {
             const column = across orelse continue;
-            if (box_mean.Narrow.of(column) == null) return null; // Wider: summed as any
+            if (box_mean.Narrow.of(column, width) == null) return null; // Wider: summed as any
         }
         const narrows = try work.alloc(box_mean.Narrow, columns.len);
         for (narrows, columns) |*narrow, across| {
-            narrow.* = if (across) |column| box_mean.Narrow.of(column).? else .outside;
+            narrow.* = if (across) |column| box_mean.Narrow.of(column, width).? else .outside;
         }
         assert(narrows.len == columns.len);
         return narrows;

@@ -371,12 +371,19 @@ pub fn top_matrix(font: *const Font) ?FontMatrix {
     return matrix_in(&top);
 }
 
+/// Whether `font` is CID-keyed (5176, 18): its glyphs drawn by the font dictionaries its
+/// FDSelect picks.
+pub fn cid_keyed(font: *const Font) bool {
+    assert(font.cff.data.len > 0);
+    return font.fd_select.data.len > 0;
+}
+
 /// The FontMatrix of the font dictionary CID-keyed `font` draws glyph `glyph` by (5176,
 /// 18), which its reader concatenates with the top dictionary's; null for a font not
 /// CID-keyed, a glyph its FDSelect picks none for, or a dictionary that gives none.
 pub fn glyph_dict_matrix(font: *const Font, glyph: u32) ?FontMatrix {
     assert(font.cff.data.len > 0);
-    if (font.fd_select.data.len == 0) return null; // Not CID-keyed
+    if (!cid_keyed(font)) return null;
     var font_dict = font_dict_of(font, glyph) orelse return null;
     assert(font_dict.data.len <= font.cff.data.len); // A part of it
     return matrix_in(&font_dict);

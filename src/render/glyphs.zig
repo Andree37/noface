@@ -75,6 +75,10 @@ pub const Program = struct {
     /// A stand-in face's glyphs in the forms of the region a font of CJK text writes
     /// (truetype.zig `Localized`): none for any other.
     localized: truetype.Localized = .none,
+    /// The space every glyph is drawn from to text space (`glyph_matrix`), worked out
+    /// once as the program is read: but a CID-keyed CFF font's, whose font dictionaries
+    /// may each give their own, found for each glyph.
+    matrix: Matrix = glyph_space_default,
 
     /// The program for font `dict`, whose text `read_font` already read; for one with
     /// none noface draws, a face of those `stand_in` gives, else none.
@@ -121,6 +125,7 @@ pub const Program = struct {
         }
         assert(font_program.composite == composite);
         if (font_program.outlines == .none) assert(stand_in == null); // Else one's chosen
+        font_program.matrix = font_program.program_matrix();
         return font_program;
     }
 
@@ -152,12 +157,28 @@ pub const Program = struct {
     /// one of no sensible size (`font_matrix`).
     pub fn glyph_matrix(font_program: *const Program, glyph_index: u32) Matrix {
         const matrix = switch (font_program.outlines) {
+            .cff => |*font| if (cff.cid_keyed(font))
+                cff_matrix(font, glyph_index)
+            else
+                font_program.matrix,
+            .sfnt, .stand_in, .type1, .procs, .none => font_program.matrix,
+        };
+        // A TrueType font's em may be past `font_scale_min`, as its head gives it
+        assert(matrix.scale() > 0);
+        assert(matrix.scale() <= font_scale_max);
+        return matrix;
+    }
+
+    /// The program's own space to text space, as `glyph_matrix` gives it for any glyph
+    /// but a CID-keyed CFF font's: its em, or its FontMatrix (a CFF font's top
+    /// dictionary's).
+    fn program_matrix(font_program: *const Program) Matrix {
+        const matrix = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| em_matrix(truetype.units_per_em(info)),
-            .cff => |*font| cff_matrix(font, glyph_index),
+            .cff => |*font| font_matrix(matrix_of(cff.top_matrix(font))),
             .type1 => |*font| font_matrix(matrix_of(font.matrix)),
             .procs, .none => glyph_space_default,
         };
-        // A TrueType font's em may be past `font_scale_min`, as its head gives it
         assert(matrix.scale() > 0);
         assert(matrix.scale() <= font_scale_max);
         return matrix;

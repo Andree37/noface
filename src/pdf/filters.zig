@@ -214,10 +214,203 @@ fn kept(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) Error![]u8 {
     return bytes;
 }
 
-/// Rows undone through their predictor: PNG's, each row's own, or TIFF's. None (1)
-/// leaves the data as it is.
-fn predicted(data: []u8, params: Params) Error![]u8 {
-    if (params.predictor == 1) return data;
+/// A Flate stream inflated as it's read (`read`), its predictor's rows undone one at a
+/// time (7.4.4.4): the bytes `decode` makes of it whole, a piece at a time, so a
+/// picture's samples are read a row at a time and never held whole. As `decode` gives
+/// them, the bytes before any damage, and a PNG predictor's whole rows alone. Inflated
+/// through the caller's window, which it holds until it's done with it; made where it
+/// stays (`begin`), as its inflating reads from its own input.
+pub const Inflating = struct {
+    in: std.Io.Reader,
+    decompress: flate.Decompress,
+    /// Its predictor's rows, null for none.
+    rows: ?PredictedRows,
+    /// The bytes inflated so far are added here as they're given (document.zig
+    /// `bytes_decoded`).
+    made_bytes: *u64,
+    /// Whether the inflating has met the data's end or damage: what it made before
+    /// is still given, then nothing.
+    ended: bool,
+
+    /// `data` to be inflated through `window`, its predictor's rows in `alloc`: refused
+    /// as `decode` refuses a predictor it doesn't take.
+    pub fn begin(
+        inflating: *Inflating,
+        alloc: std.mem.Allocator,
+        data: []const u8,
+        params: Params,
+        window: *Window,
+        made_bytes: *u64,
+    ) Error!void {
+        assert(data.len <= std.math.maxInt(u32));
+        const predictor = try predictor_of(params);
+        inflating.* = .{
+            .in = .fixed(data),
+            .decompress = undefined,
+            .rows = null,
+            .made_bytes = made_bytes,
+            .ended = false,
+        };
+        inflating.decompress = .init(&inflating.in, .zlib, window);
+        if (predictor) |each| inflating.rows = try .init(alloc, each);
+        assert(inflating.in.seek == 0);
+    }
+
+    /// The rows' room given back to `alloc`, as `begin` took it.
+    pub fn deinit(inflating: *Inflating, alloc: std.mem.Allocator) void {
+        if (inflating.rows) |*rows| rows.deinit(alloc);
+        inflating.rows = null;
+    }
+
+    /// The next bytes into `out`: all of it, or fewer at the data's end.
+    pub fn read(inflating: *Inflating, out: []u8) Error!u32 {
+        var given: u32 = 0;
+        // Each turn gives a byte at least, or the data has ended
+        for (0..out.len + 1) |_| {
+            if (given == out.len) break;
+            const more = if (inflating.rows) |*rows|
+                try inflating.predicted(rows, out[given..])
+            else
+                inflating.inflated(out[given..]);
+            if (more == 0) break;
+            given += more;
+        } else unreachable; // Filled, or ended
+        assert(given <= out.len);
+        return given;
+    }
+
+    /// Bytes inflated into `out`, as many as come at once: none past the data's end.
+    fn inflated(inflating: *Inflating, out: []u8) u32 {
+        assert(out.len > 0);
+        const reader = &inflating.decompress.reader;
+        // At its end, or damaged past here: what it made before stands, the last of it
+        // still in its buffer, as `inflate` keeps it
+        const made = if (inflating.ended) reader.buffered() else reader.peekGreedy(1) catch |err|
+            switch (err) {
+                error.EndOfStream, error.ReadFailed => made: {
+                    inflating.ended = true;
+                    break :made reader.buffered();
+                },
+            };
+        const count: u32 = @intCast(@min(made.len, out.len));
+        @memcpy(out[0..count], made[0..count]);
+        reader.toss(count);
+        inflating.made_bytes.* += count;
+        assert(count > 0 or inflating.ended);
+        return count;
+    }
+
+    /// The undone rows' bytes into `out`, the next row undone when the last is all
+    /// given: none past the data's last row.
+    fn predicted(inflating: *Inflating, rows: *PredictedRows, out: []u8) Error!u32 {
+        assert(out.len > 0);
+        if (rows.held == 0) {
+            rows.held = try inflating.next_row(rows);
+            rows.length = rows.held;
+        }
+        const count = @min(rows.held, @as(u32, @intCast(out.len)));
+        const from = rows.length - rows.held;
+        @memcpy(out[0..count], rows.line[from..][0..count]);
+        rows.held -= count;
+        assert(rows.held <= rows.length);
+        return count;
+    }
+
+    /// The next row inflated and undone into `rows.line`, the last one its row above:
+    /// its bytes, none past the last. A row cut short is given as it is with TIFF's
+    /// predictor and dropped with PNG's, as `predicted` leaves them whole.
+    fn next_row(inflating: *Inflating, rows: *PredictedRows) Error!u32 {
+        const predictor = rows.predictor;
+        std.mem.swap([]u8, &rows.line, &rows.above);
+        const raw = switch (predictor.kind) {
+            .tiff => rows.line,
+            .png => rows.raw,
+        };
+        var filled: u32 = 0;
+        // Each turn fills a byte at least, or the data has ended
+        for (0..raw.len + 1) |_| {
+            if (filled == raw.len) break;
+            const more = inflating.inflated(raw[filled..]);
+            if (more == 0) break;
+            filled += more;
+        } else unreachable; // Filled, or ended
+        switch (predictor.kind) {
+            .tiff => {
+                if (filled == raw.len) tiff_row(rows.line, predictor.params);
+                rows.first = false;
+                return filled;
+            },
+            .png => {
+                if (filled < raw.len) return 0;
+                const filter = png_filter.Filter.of(raw[0]) orelse return error.Malformed;
+                const pixel = predictor.pixel;
+                if (rows.first) {
+                    png_filter.unfilter_first_row(filter, raw[1..], rows.line, pixel);
+                } else {
+                    png_filter.unfilter_row(filter, raw[1..], rows.line, rows.above, pixel);
+                }
+                rows.first = false;
+                assert(rows.line.len == predictor.row);
+                return predictor.row;
+            },
+        }
+    }
+};
+
+/// A predictor's rows as they're undone (`Inflating`): a row as stored, the row undone
+/// and the one above it, and how much of the row undone is still to be given.
+const PredictedRows = struct {
+    predictor: Predictor,
+    /// The memory the rows below are in, one block given back at once.
+    block: []u8,
+    /// A PNG predictor's row as stored, its filter's byte first.
+    raw: []u8,
+    line: []u8,
+    above: []u8,
+    /// Whether no row has been undone yet: the first has none above.
+    first: bool = true,
+    /// The undone row's bytes, and how many of them, from its end, aren't given yet.
+    length: u32 = 0,
+    held: u32 = 0,
+
+    fn init(alloc: std.mem.Allocator, predictor: Predictor) Error!PredictedRows {
+        assert(predictor.row > 0);
+        const raw_bytes = switch (predictor.kind) {
+            .tiff => 0,
+            .png => predictor.row + 1,
+        };
+        const block = try alloc.alloc(u8, raw_bytes + 2 * predictor.row);
+        const rows: PredictedRows = .{
+            .predictor = predictor,
+            .block = block,
+            .raw = block[0..raw_bytes],
+            .line = block[raw_bytes..][0..predictor.row],
+            .above = block[raw_bytes + predictor.row ..][0..predictor.row],
+        };
+        assert(rows.held == 0);
+        return rows;
+    }
+
+    fn deinit(rows: *PredictedRows, alloc: std.mem.Allocator) void {
+        assert(rows.block.len == rows.raw.len + 2 * rows.predictor.row);
+        alloc.free(rows.block);
+        rows.block = &.{};
+    }
+};
+
+/// How a predictor's rows are undone (7.4.4.4, table 8): TIFF's or PNG's, its row's
+/// bytes, a pixel's bytes, and its parameters.
+const Predictor = struct {
+    kind: enum { tiff, png },
+    row: u32,
+    pixel: u32,
+    params: Params,
+};
+
+/// The predictor `params` name: null for none (1), refused for one not taken or a row
+/// no picture has.
+fn predictor_of(params: Params) Error!?Predictor {
+    if (params.predictor == 1) return null;
     if (params.colors == 0 or params.colors > colors_max or params.columns == 0) {
         return error.Malformed;
     }
@@ -231,34 +424,48 @@ fn predicted(data: []u8, params: Params) Error![]u8 {
     const row: u32 = @intCast(div_ceil(u64, row_bits, 8));
     const pixel: u32 = @max(1, div_ceil(u32, params.colors * params.bits, 8));
     assert(row > 0);
-    assert(pixel <= row or params.columns == 0);
-    if (params.predictor == 2) return tiff(data, row, params);
-    if (params.predictor >= 10 and params.predictor <= 15) return png(data, row, pixel);
-    return error.Unsupported;
+    assert(pixel <= row);
+    const png_numbers = params.predictor >= 10 and params.predictor <= 15;
+    if (params.predictor != 2 and !png_numbers) return error.Unsupported;
+    const kind: @FieldType(Predictor, "kind") = if (png_numbers) .png else .tiff;
+    return .{ .kind = kind, .row = row, .pixel = pixel, .params = params };
 }
 
-/// TIFF predictor 2 (7.4.4.4, table 8; TIFF 6.0, section 14): each sample but a row's
-/// first pixel's added to the same component's a pixel to its left, within its depth
-/// (modulo 2 to the `bits`), at each depth a predictor takes: 1, 2, 4, 8 or 16 bits.
+/// Rows undone through their predictor: PNG's, each row's own, or TIFF's. None (1)
+/// leaves the data as it is.
+fn predicted(data: []u8, params: Params) Error![]u8 {
+    const predictor = try predictor_of(params) orelse return data;
+    return switch (predictor.kind) {
+        .tiff => tiff(data, predictor.row, params),
+        .png => png(data, predictor.row, predictor.pixel),
+    };
+}
+
+/// TIFF predictor 2 (7.4.4.4, table 8; TIFF 6.0, section 14) on each of the whole rows
+/// of `data`, `row` bytes each (`tiff_row`); bytes past them are left as they are.
 fn tiff(data: []u8, row: u32, params: Params) []u8 {
     assert(row > 0);
+    const rows = data.len / row;
+    for (0..rows) |row_index| tiff_row(data[row_index * row ..][0..row], params);
+    assert(rows * row <= data.len);
+    return data;
+}
+
+/// TIFF predictor 2 undone on one row, where it is: each sample but its first pixel's
+/// added to the same component's a pixel to its left, within its depth (modulo 2 to the
+/// `bits`), at each depth a predictor takes: 1, 2, 4, 8 or 16 bits.
+fn tiff_row(line: []u8, params: Params) void {
     assert(params.bits >= 1);
     assert(params.bits <= sample_bits_max);
     const bits = params.bits;
     const most = (@as(u32, 1) << @intCast(bits)) - 1;
     const row_samples = params.colors * params.columns;
-    assert(div_ceil(u64, @as(u64, row_samples) * bits, 8) == row);
-    const rows = data.len / row;
-    for (0..rows) |row_index| {
-        const line = data[row_index * row ..][0..row];
-        for (params.colors..row_samples) |index| {
-            const at = @as(u64, index) * bits;
-            const left = sample(line, at - @as(u64, params.colors) * bits, bits);
-            put_sample(line, at, bits, (sample(line, at, bits) + left) & most);
-        }
+    assert(div_ceil(u64, @as(u64, row_samples) * bits, 8) == line.len);
+    for (params.colors..row_samples) |index| {
+        const at = @as(u64, index) * bits;
+        const left = sample(line, at - @as(u64, params.colors) * bits, bits);
+        put_sample(line, at, bits, (sample(line, at, bits) + left) & most);
     }
-    assert(rows * row <= data.len);
-    return data;
 }
 
 /// The most bits a sample has, a picture's or a predictor's (8.9.5.1, table 8).
@@ -591,6 +798,52 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 2, 3, 4 }, out);
     const small = decode(alloc, compressed, .flate, .{}, 4, inflating, &made);
     try std.testing.expectError(error.TooLarge, small);
+}
+
+test "a Flate stream read a piece at a time gives the bytes it gives whole" {
+    var prng = std.Random.DefaultPrng.init(0x696e666c);
+    const random = prng.random();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const window = try alloc.create(Window);
+    const columns = 9;
+    const rows = 7;
+    // Each predictor, with whole rows, a row cut short, and a row's filter byte damaged
+    const predictors = [_]u32{ 1, 2, 10, 15 };
+    for (predictors) |number| {
+        for (0..3) |ending| {
+            const params: Params = .{ .predictor = number, .colors = 3, .columns = columns };
+            const stored: u32 = if (number >= 10) columns * 3 + 1 else columns * 3;
+            const cut: u32 = if (ending == 1) 5 else 0;
+            const plain = try alloc.alloc(u8, stored * rows - cut);
+            random.bytes(plain);
+            for (0..rows) |row| {
+                if (number < 10 or row * stored >= plain.len) continue;
+                plain[row * stored] = random.uintLessThan(u8, 5); // A filter a PNG row has
+            }
+            if (ending == 2 and number >= 10) plain[stored] = 7; // No filter's
+            const compressed = try test_files.flate(alloc, plain);
+            var made: u64 = 0; // What it made, not looked at here
+            const whole = decode(alloc, compressed, .flate, params, 1 << 20, window, &made);
+            var inflating: Inflating = undefined;
+            try inflating.begin(alloc, compressed, params, window, &made);
+            defer inflating.deinit(alloc);
+            var pieces: std.ArrayList(u8) = .empty;
+            const got: Error![]const u8 = for (0..plain.len + 1) |_| {
+                var piece: [11]u8 = undefined;
+                const asked = 1 + random.uintLessThan(u32, piece.len);
+                const count = inflating.read(piece[0..asked]) catch |err| break err;
+                try pieces.appendSlice(alloc, piece[0..count]);
+                if (count < asked) break pieces.items;
+            } else unreachable;
+            if (whole) |expected| {
+                try std.testing.expectEqualSlices(u8, expected, try got);
+            } else |err| {
+                try std.testing.expectError(err, got);
+            }
+        }
+    }
 }
 
 test "a Flate stream near its memory's size is unpacked whole, its memory its length" {

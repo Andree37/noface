@@ -1617,14 +1617,13 @@ test "a PDF's cover short of memory for its picture is made later, never saved b
     var paths: [2][64]u8 = undefined;
     const book = try test_paths.file_path(&paths[0], "scan-book");
     const cover = try test_paths.file_path(&paths[1], "scan-cover");
-    const scanned = try pdf_cover.test_picture_pdf(alloc, 3400, 4600, 1);
+    const scanned = try pdf_cover.test_picture_pdf(alloc, 2800, 2900, 1);
     try std.testing.expect(file.write_small(book, scanned));
     defer files.remove(book);
     defer files.remove(cover);
     const size: CoverSize = .{ .width = 270, .height = 360 };
-    // Room for the cover's document, rooms and fonts, not its picture's samples
-    const half = pdf_cover.first_page_bytes / 2;
-    const short_bytes = std.mem.alignForward(u32, half, memory.unit_bytes);
+    // Room for the cover's document, rooms and fonts, not its picture's grays
+    const short_bytes = pdf_cover.test_short_bytes;
     var short = try memory.Region.reserve("library scratch", .bump, short_bytes);
     defer short.release();
     var short_budget: memory.Budget = .{

@@ -38,8 +38,9 @@ pub const page_work_bytes: u32 = 32 << 20;
 /// part kept for it, as a page seldom draws large pictures, tiles and layers at once,
 /// and one asking for more than is left is passed over as any part of a page that
 /// can't be drawn (a picture boxed, a tile its pattern's gray, a group drawn straight).
-/// A picture's samples unpacked: half the page's, the rest for its content, fonts and
-/// the grays made of them (render/picture.zig).
+/// A picture's data unpacked, a codec's whole or its samples a row at a time: half the
+/// page's, the rest for its content, fonts and the grays made of them
+/// (render/picture.zig).
 pub const picture_unpacked_bytes_max: u32 = page_work_bytes / 2;
 /// The grays a picture's samples are made into, a byte each: a quarter
 /// (render/picture.zig).

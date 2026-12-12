@@ -1685,8 +1685,8 @@ test "a picture the page's memory can't hold is a gray box where it's shown, the
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // 15 MB of samples, within what a picture may unpack to, past the page's memory here
-    const scan = try test_picture_stream(alloc, 3400, 4600, 1);
+    // 8 MB of grays, as many as a picture's samples are made, past the page's memory here
+    const scan = try test_picture_stream(alloc, 2800, 2900, 1);
     const text = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET "; // Right of the picture
     const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text;
     const pdf = try case_pdf(alloc, &.{ text, shown }, scan);

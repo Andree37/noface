@@ -211,6 +211,15 @@ pub fn test_picture_pdf(alloc: std.mem.Allocator, width: u32, height: u32, compo
     });
 }
 
+/// Room for a cover's document, its rooms and fonts and half a page's picture's grays,
+/// not the 8 MB of grays one as large as a page holds is made into: a cover memory can't
+/// hold its picture for.
+pub const test_short_bytes: u32 = std.mem.alignForward(
+    u32,
+    first_page_bytes - page_work.page_work_bytes + page_work.picture_grays_max / 2,
+    memory.unit_bytes,
+);
+
 test "a PDF's cover of a page-sized picture is drawn in the library's scratch, not blank" {
     // Once the cover's raster and rooms left the library's scratch too little for a
     // scanned first page's picture, which was passed over: the cover was saved blank,
@@ -248,9 +257,9 @@ test "a PDF's cover memory can't hold its picture for is out of memory, never dr
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const pdf = try test_picture_pdf(alloc, 3400, 4600, 1);
-    // Room for the document, its rooms and fonts, not the picture's 15 MB of samples
-    const short = std.mem.alignForward(u32, first_page_bytes / 2, memory.unit_bytes);
+    const pdf = try test_picture_pdf(alloc, 2800, 2900, 1);
+    // Room for the document, its rooms and fonts, not the picture's 8 MB of grays
+    const short = test_short_bytes;
     var region = try memory.Region.reserve("library scratch", .bump, short);
     defer region.release();
     var budget: memory.Budget = .{ .name = "library scratch", .region = &region, .limit = short };

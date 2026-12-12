@@ -171,17 +171,20 @@ const Reading = struct {
     /// Paths, colours and pictures are the renderer's: passed over.
     pub fn command(_: *Reading, _: *State, _: Dict, _: walk.Command) document.Error!void {}
 
+    /// Colours are the renderer's: passed over.
+    pub fn color(_: *Reading, _: *State, _: Dict, _: walk.Color) document.Error!void {}
+
     /// A pattern's cell draws, none of its text the page's characters: never run.
-    pub fn color(_: *Reading, _: *State, _: Dict, _: walk.Color) document.Error!?walk.Cell {
+    pub fn ink_ready(_: *Reading, _: *State) document.Error!?walk.Cell {
         return null;
     }
 
-    /// No cell is handed back (`color`), so none begins.
+    /// No cell is handed back (`ink_ready`), so none begins.
     pub fn cell_begun(_: *Reading, _: *State) document.Error!void {
         unreachable;
     }
 
-    /// No cell is handed back (`color`), so none ends.
+    /// No cell is handed back (`ink_ready`), so none ends.
     pub fn cell_ended(_: *Reading) document.Error!?walk.Cell {
         unreachable;
     }

@@ -321,11 +321,14 @@ inline fn moved(below: u8, toward: u8, share: f32) u8 {
 /// What a shape, a glyph or a stencil is painted in: a gray (0 black, 255 white), a
 /// shading's grays, each pixel its own (8.7.3.3, a shading pattern), a tiling
 /// pattern's tile (8.7.3.2, tile.zig), each pixel its gray and the share of it its
-/// cells cover, or nothing, a pattern's that can't be read.
+/// cells cover, or nothing, a pattern's that can't be read. A tiling pattern set whose
+/// tile isn't made yet (`asked`) paints nothing: the walk has it made before anything is
+/// painted in it (page.zig `ink_ready`).
 pub const Ink = union(enum) {
     gray: u8,
     shaded: shading.Shaded,
     tiled: tile.Tiled,
+    asked: tile.Asked,
     nothing,
 
     /// The gray at pixel `x`, `y` and how much of the pixel it paints: null where a
@@ -335,7 +338,7 @@ pub const Ink = union(enum) {
             .gray => |gray| .{ .gray = gray, .share = 1 },
             .shaded => |*shaded| .{ .gray = shaded.gray_at(x, y) orelse return null, .share = 1 },
             .tiled => |*tiled| tiled.dab(x, y),
-            .nothing => null,
+            .asked, .nothing => null,
         };
     }
 
@@ -354,7 +357,7 @@ pub const Ink = union(enum) {
         const box: raster.Box = switch (ink.*) {
             .gray, .tiled => whole,
             .shaded => |*shaded| shaded.reach,
-            .nothing => .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 },
+            .asked, .nothing => .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 },
         };
         assert(box.x0 <= box.x1);
         assert(box.y0 <= box.y1);
@@ -485,7 +488,7 @@ pub const Sink = struct {
         const laying: Laying = .of(surface, alpha, paint);
         const flat: ?u8 = switch (ink) {
             .gray => |gray| gray,
-            .shaded, .tiled, .nothing => null,
+            .shaded, .tiled, .asked, .nothing => null,
         };
         const sink: Sink = .{
             .laying = laying,
@@ -550,7 +553,8 @@ pub const Sink = struct {
                     }
                 }
             },
-            .gray, .nothing => unreachable, // A gray's runs are its own; nothing's reach none
+            // A gray's runs are its own; nothing's reach none
+            .gray, .asked, .nothing => unreachable,
         }
     }
 
@@ -584,7 +588,7 @@ const TextSink = struct {
     pub fn of(surface: Surface, paint: *const Paint) TextSink {
         const ink: Ink = switch (paint.fill) {
             .gray => |gray| .{ .gray = text_gray(gray) },
-            .shaded, .tiled, .nothing => paint.fill,
+            .shaded, .tiled, .asked, .nothing => paint.fill,
         };
         if (ink == .gray) assert(ink.gray <= paint.fill.gray);
         const sink: Sink = .of(surface, ink, paint.fill_alpha, paint);

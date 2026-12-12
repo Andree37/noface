@@ -146,6 +146,17 @@ const Axis = struct {
     }
 };
 
+/// A tiling pattern set as a colour, its tile not made yet: made as it's first painted,
+/// when what it paints is known, so a pattern set and never painted takes none of the
+/// page's memory for tiles (page.zig `ink_ready`). Pattern `ref`, its dictionary `dict`,
+/// placed by `to_device`, an uncoloured one painted in `gray`.
+pub const Asked = struct {
+    ref: pdf_object.Ref,
+    dict: Dict,
+    to_device: Matrix,
+    gray: u8,
+};
+
 /// What planning gives: the plan, or nothing to draw, or too large to.
 fn Planned(comptime Plan_: type) type {
     return union(enum) { planned: Plan_, nothing, too_large };

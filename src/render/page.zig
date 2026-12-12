@@ -393,18 +393,14 @@ const Drawing = struct {
 
     /// A colour set (8.6.8): its space a device space the operator names, or the
     /// target's own; the gray its components make in it, or, in a pattern space, the
-    /// pattern the last of them names. A tiling pattern's cell handed back for the walk
-    /// to draw, the first time its tile is needed.
+    /// pattern the last of them names, a tiling pattern's tile made as it's first
+    /// painted (`ink_ready`).
     pub fn color(
         drawing: *Drawing,
         graphics: *State,
         resources: Dict,
         set: walk.Color,
-    ) Error!?walk.Cell {
-        // A cell handed back before and not begun was refused: never drawn, its
-        // content let go of
-        if (drawing.pending) |refused| drawing.cell_room.rewind(refused.mark);
-        drawing.pending = null;
+    ) Error!void {
         const state = &graphics.paint;
         const space = switch (set.target) {
             .fill => &state.fill_space,
@@ -427,9 +423,33 @@ const Drawing = struct {
         };
         if (set.space != null) assert(space.* != .indexed); // A device space, named
         assert(space.components() <= color_mod.components_max);
-        const pending = drawing.pending orelse return null;
-        assert(pending.run == 0); // A tile's first run, begun by setting its pattern
-        return pending.cell;
+    }
+
+    /// The inks about to be painted in made ready: a tiling pattern set and not yet
+    /// made into a tile (`Ink.asked`) made one now, for what the painting reaches, its
+    /// cell handed back for the walk to draw before it paints; the fill's first, the
+    /// stroke's when the walk asks again. Null once every ink is ready.
+    pub fn ink_ready(drawing: *Drawing, graphics: *State) Error!?walk.Cell {
+        // A cell handed back before and not begun was refused: never drawn, its
+        // content let go of
+        if (drawing.pending) |refused| drawing.cell_room.rewind(refused.mark);
+        drawing.pending = null;
+        const state = &graphics.paint;
+        const inks = [_]struct { *Ink, Painted }{
+            .{ &state.fill, .filled },
+            .{ &state.stroke, .stroked },
+        };
+        for (inks) |each| {
+            const painted, const how = each;
+            if (painted.* != .asked) continue;
+            const seen = painted_reach(&drawing.painter, graphics, how);
+            painted.* = try drawing.tiled_ink(painted.asked, seen);
+            const pending = drawing.pending orelse continue;
+            assert(pending.run == 0); // A tile's first run, begun as it's first painted
+            return pending.cell;
+        }
+        assert(drawing.pending == null);
+        return null;
     }
 
     /// What the pattern the last of `set`'s components names paints in (8.7.3), placed
@@ -466,7 +486,13 @@ const Drawing = struct {
             // An uncoloured pattern's colour, in a space that names none taken as gray
             const in_space: color_mod.Space = if (under) |base| base.space() else .gray;
             const gray = color_mod.of(in_space, components[0 .. components.len - 1]);
-            return drawing.tiled_ink(graphics, named.ref, pattern, to_device, gray);
+            const asked: tile.Asked = .{
+                .ref = named.ref,
+                .dict = pattern,
+                .to_device = to_device,
+                .gray = gray,
+            };
+            return .{ .asked = asked };
         }
         if (kind != shading_pattern) return flat;
         const given = pattern.get("Shading") orelse return .nothing;
@@ -477,23 +503,17 @@ const Drawing = struct {
         return .{ .shaded = shaded };
     }
 
-    /// Tiling pattern `ref`, its dictionary `pattern`, placed by `to_device`, as an ink:
-    /// its tile as the page has made it, or a new one, its cell handed to the walk to
-    /// draw (`pending`); nothing where none of it shows, the pattern gray for one
-    /// whose tile doesn't fit what's left of the page's memory for them. An uncoloured
-    /// one painted in `gray`.
-    fn tiled_ink(
-        drawing: *Drawing,
-        graphics: *const State,
-        ref: pdf_object.Ref,
-        pattern: Dict,
-        to_device: Matrix,
-        gray: u8,
-    ) Error!Ink {
+    /// The tiling pattern `asked` as an ink, as it's first painted inside `seen`, which
+    /// all it paints now is inside (`painted_reach`): its tile as the page
+    /// has made it, or a new one, its cell handed to the walk to draw (`pending`);
+    /// nothing where none of it shows, the pattern gray for one whose tile doesn't fit
+    /// what's left of the page's memory for them. An uncoloured one painted in its gray.
+    fn tiled_ink(drawing: *Drawing, asked: tile.Asked, seen: raster.Box) Error!Ink {
         const doc = drawing.doc;
-        const clip = graphics.paint.clip;
-        // All it paints is inside the clip it's set under, which only narrows after
-        const seen: raster.Box = .{ .x0 = clip.x0, .y0 = clip.y0, .x1 = clip.x1, .y1 = clip.y1 };
+        const ref = asked.ref;
+        const pattern = asked.dict;
+        const to_device = asked.to_device;
+        const gray = asked.gray;
         const flat: Ink = .{ .gray = color_mod.pattern_gray };
         const plan = switch (try tile.Plan.of(doc, ref.num, pattern, to_device, seen)) {
             .planned => |plan| plan,
@@ -704,6 +724,53 @@ fn unpacked(
 /// shading pattern's.
 const tiling_pattern = 1;
 const shading_pattern = 2;
+
+/// How a path is painted in an ink: filled, or stroked.
+const Painted = enum { filled, stroked };
+
+/// The pixels what's about to be painted may reach: the clip's box, narrowed to the path
+/// being painted, a pixel past its points filled, and as far as its stroke may reach
+/// stroked (half its width, its miters to their limit, a pixel more); the clip's box
+/// alone for text or a picture, which leave no path.
+fn painted_reach(painter: *const Painter, graphics: *const State, how: Painted) raster.Box {
+    const clip = graphics.paint.clip.box();
+    const points = painter.path.points.items;
+    if (points.len == 0) return clip;
+    var dashes: [path_mod.dash_max]f32 = undefined;
+    const stroke = painter_mod.stroke_of(&graphics.paint, graphics.ctm, &dashes);
+    const past: f32 = switch (how) {
+        .filled => 1,
+        .stroked => stroke.width / 2 * @max(1, stroke.miter_limit) + 1,
+    };
+    var low: [2]f32 = .{ std.math.floatMax(f32), std.math.floatMax(f32) };
+    var high: [2]f32 = .{ -std.math.floatMax(f32), -std.math.floatMax(f32) };
+    for (points) |point| {
+        low = .{ @min(low[0], point.x), @min(low[1], point.y) };
+        high = .{ @max(high[0], point.x), @max(high[1], point.y) };
+    }
+    const reach: [4]f32 = .{ low[0] - past, low[1] - past, high[0] + past, high[1] + past };
+    const across: [2]f32 = .{ @floatFromInt(clip.x0), @floatFromInt(clip.x1) };
+    const down: [2]f32 = .{ @floatFromInt(clip.y0), @floatFromInt(clip.y1) };
+    const box: [4]f32 = .{
+        std.math.clamp(@floor(reach[0]), across[0], across[1]),
+        std.math.clamp(@floor(reach[1]), down[0], down[1]),
+        std.math.clamp(@ceil(reach[2]), across[0], across[1]),
+        std.math.clamp(@ceil(reach[3]), down[0], down[1]),
+    };
+    // A point no number gives: the clip's box, as far as anything may reach
+    for (box) |side| if (!std.math.isFinite(side)) return clip;
+    const x0: u32 = @intFromFloat(box[0]);
+    const y0: u32 = @intFromFloat(box[1]);
+    const narrowed: raster.Box = .{
+        .x0 = x0,
+        .y0 = y0,
+        .x1 = @max(x0, @as(u32, @intFromFloat(box[2]))),
+        .y1 = @max(y0, @as(u32, @intFromFloat(box[3]))),
+    };
+    assert(narrowed.x1 <= clip.x1);
+    assert(narrowed.y1 <= clip.y1);
+    return narrowed;
+}
 
 /// A point of user space as the device's: through the current transformation.
 fn in_device(ctm: Matrix, at: walk.Point) Point {

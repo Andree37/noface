@@ -16,8 +16,10 @@
 //!     which the walk runs as it runs a form (9.6.5), before the next glyph is placed;
 //!   `command(sink, gs, resources, command) !void`: what the content asks drawn, each
 //!     operator's operands read into a `Command` of its own;
-//!   `color(sink, gs, resources, color) !?Cell`: a colour set, or a tiling pattern's
-//!     cell handed back, which the walk runs as it runs a form, in a state of its own;
+//!   `color(sink, gs, resources, color) !void`: a colour set;
+//!   `ink_ready(sink, gs) !?Cell`: before an operator paints, the inks it paints in made
+//!     ready: a tiling pattern's cell handed back, which the walk runs as it runs a form,
+//!     in a state of its own, then reads the operator again;
 //!   `cell_begun(sink, gs) !void`: the cell handed back last begun, the state it
 //!     starts in `gs`, for the sink to set its own part of;
 //!   `cell_ended(sink) !?Cell`: the innermost cell begun has ended: the same cell
@@ -356,6 +358,9 @@ fn Frame(comptime State: type) type {
         /// painting that ends that path (8.5.4): its own, so a `W` no painting follows
         /// ends with the content it's in, as the state that content set does (8.10.1).
         clip: ?Rule = null,
+        /// A painting operator read again once the cell its ink needed is drawn
+        /// (`inks_readied`), its operands still in its depth's room.
+        deferred: ?content.Op = null,
         /// The marked-content sequences its content has begun and not ended (`BMC`,
         /// `BDC`, 14.6), and how many were open once the first of optional content
         /// that isn't shown began: null while what it reads is shown (8.11.3.2).
@@ -417,9 +422,10 @@ pub fn walk(
     };
     // Each turn reads an operator, a byte of the content's or a form's or a glyph's or
     // a cell's at least, or places a glyph, a byte of a string at least, or leaves a
-    // frame, entered by one of them; a cell is left at most twice for the operator,
-    // three bytes at least, that set its pattern
-    const turns_max = 2 * (reader.lexer.bytes_left() + forms_walked_max + glyphs_walked_max + 1);
+    // frame, entered by one of them; a painting operator is read again at most twice,
+    // once for each ink, and a cell its ink needs is left at most twice
+    const bytes_most = reader.lexer.bytes_left() + forms_walked_max + glyphs_walked_max + 1;
+    const turns_max = 6 * bytes_most;
     var turn: u64 = 0;
     while (turn < turns_max) : (turn += 1) {
         if (depth == 0) break;
@@ -427,7 +433,9 @@ pub fn walk(
         const entered = if (frame.show != null)
             try shown_next(WalkFrame, &reading, frames[0..depth])
         else entered: {
-            const op = try frame.reader.next(&operands[depth - 1]) orelse {
+            const deferred = frame.deferred;
+            frame.deferred = null;
+            const op = deferred orelse try frame.reader.next(&operands[depth - 1]) orelse {
                 const again = try frame_left(WalkFrame, &reading, frames[0..depth]);
                 depth -= 1;
                 break :entered again;
@@ -647,23 +655,25 @@ fn operate(
         .font => if (operands.len == 2) try set_font(WalkFrame, reading, frame, operands),
         .text_setting => |setting| frame.machine.apply(&frame.gs.text, setting, operands),
         .text_showing => |showing| {
+            if (try inks_readied(WalkFrame, reading, frames, op)) |cell| return cell;
             frame.show = frame.machine.show_begin(&frame.gs.text, showing, operands);
         },
-        .xobject => return xobject(WalkFrame, reading, frames, operands),
+        .xobject => return xobject(WalkFrame, reading, frames, op),
         .graphics_state => return graphics_state(WalkFrame, reading, frames, operands),
         .path => |path| if (path_command(path, operands)) |command| {
             try hand(WalkFrame, sink, frame, command);
         },
         .clip => |clip| frame.clip = if (clip == .W) .nonzero else .even_odd,
-        .painting => |painting| try path_painted(WalkFrame, sink, frame, painting),
+        .painting => |painting| {
+            if (try inks_readied(WalkFrame, reading, frames, op)) |cell| return cell;
+            try path_painted(WalkFrame, sink, frame, painting);
+        },
         .line => |line| if (line_command(line, operands)) |command| {
             try hand(WalkFrame, sink, frame, command);
         },
         // An uncoloured glyph's colour is the one it's shown in: its own ignored (9.6.5)
         .color => |color| if (!frame.uncolored) {
-            const set = color_of(color, operands);
-            const cell = try sink.color(&frame.gs, frame.resources, set) orelse return null;
-            return cell_next(WalkFrame, reading, frames, cell);
+            try sink.color(&frame.gs, frame.resources, color_of(color, operands));
         },
         .color_space => |space| if (operands.len == 1 and !frame.uncolored) {
             const target: Target = switch (space) {
@@ -674,7 +684,7 @@ fn operate(
             try hand(WalkFrame, sink, frame, set);
         },
         .inline_image => if (op.inline_image) |image| {
-            try hand(WalkFrame, sink, frame, .{ .inline_image = image });
+            return inline_image(WalkFrame, reading, frames, op, image);
         },
         .text_end => try hand(WalkFrame, sink, frame, .text_end),
         .marked => |marked| try mark(WalkFrame, reading, frame, marked, operands),
@@ -776,15 +786,19 @@ fn xobject(
     comptime WalkFrame: type,
     reading: anytype,
     frames: []WalkFrame,
-    operands: []const Object,
+    op: content.Op,
 ) document.Error!?Next {
     assert(frames.len <= forms_depth_max);
     assert(reading.forms_left <= forms_walked_max);
     const frame = &frames[frames.len - 1];
-    const ref = try xobject_named(reading.doc, frame.resources, operands) orelse return null;
+    const ref = try xobject_named(reading.doc, frame.resources, op.operands) orelse return null;
     const read = try stream_read(reading, ref, .xobject, reading.forms_left) orelse return null;
     switch (read) {
         .image => |image| if (try shown(reading, frame, image.dict.get("OC"))) {
+            // An image mask paints in the fill (8.9.6.2); any other picture in its own
+            if (try stencil(reading.doc, image.dict)) {
+                if (try inks_readied(WalkFrame, reading, frames, op)) |cell| return cell;
+            }
             try hand(WalkFrame, reading.sink, frame, .{ .image = image });
         },
         .content => |form| {
@@ -796,6 +810,53 @@ fn xobject(
         .other => {},
     }
     return null;
+}
+
+/// The inks the painting operator `op` of the top frame of `frames` paints in made
+/// ready by the sink before it paints: the frame of the cell a tiling pattern's tile
+/// needs drawn first, `op` read again once it's drawn; null when they're ready, as
+/// they are where nothing's shown (8.11.3.2), or the cell can't be entered (`cell_next`),
+/// and once they're made the sink has them ready.
+fn inks_readied(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+    op: content.Op,
+) document.Error!?Next {
+    assert(frames.len > 0);
+    const frame = &frames[frames.len - 1];
+    assert(frame.deferred == null); // Taken as it's read again
+    if (frame.hidden_from != null) return null; // Nothing painted
+    const cell = try reading.sink.ink_ready(&frame.gs) orelse return null;
+    frame.deferred = op;
+    return cell_next(WalkFrame, reading, frames, cell);
+}
+
+/// An inline picture handed to the sink, `op` its operator: an image mask (8.9.6.2,
+/// its key abbreviated, 8.9.7) painted in the fill once the fill's ink is ready.
+fn inline_image(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frames: []WalkFrame,
+    op: content.Op,
+    image: content.Inline,
+) document.Error!?Next {
+    assert(frames.len > 0);
+    assert(op.inline_image != null);
+    const frame = &frames[frames.len - 1];
+    const mask = image.dict.get("ImageMask") orelse image.dict.get("IM") orelse .null;
+    if (mask == .boolean and mask.boolean) {
+        if (try inks_readied(WalkFrame, reading, frames, op)) |cell| return cell;
+    }
+    try hand(WalkFrame, reading.sink, frame, .{ .inline_image = image });
+    return null;
+}
+
+/// Whether a picture's dictionary `dict` says it's an image mask (8.9.6.2), painted in
+/// the fill.
+fn stencil(doc: *Document, dict: Dict) error{OutOfMemory}!bool {
+    const given = try doc.deref(dict.get("ImageMask") orelse return false);
+    return given == .boolean and given.boolean;
 }
 
 /// `command` handed to the sink by `frame`, as optional content that isn't shown has it
@@ -1375,7 +1436,8 @@ const Recorder = struct {
     images: u32 = 0,
     /// The description handed back for every glyph, as a Type 3 font's.
     description: ?GlyphDescription = null,
-    /// The cell handed back for every colour set, as a tiling pattern's.
+    /// The cell handed back for the first painting after a colour is set in a state,
+    /// as a tiling pattern's.
     cell: ?Cell = null,
     cells_ended: u32 = 0,
     /// The soft mask group handed back for every graphics state set.
@@ -1383,7 +1445,8 @@ const Recorder = struct {
 
     const Seen = struct { code_point: u21, width: f32, x: f32 };
     const Font = struct { text: text_font.Font };
-    const State = Graphics(Font, struct { width: f32 = 0 });
+    /// A state's line width, and whether a colour's set in it since it last painted.
+    const State = Graphics(Font, struct { width: f32 = 0, asked: bool = false });
 
     pub fn font(recorder: *Recorder, named: Object) document.Error!?*Font {
         const dict = try recorder.doc.dict_of(named) orelse return null;
@@ -1413,8 +1476,17 @@ const Recorder = struct {
         try recorder.note(if (clips) "clipping" else @tagName(given));
     }
 
-    pub fn color(recorder: *Recorder, _: *State, _: Dict, _: Color) document.Error!?Cell {
+    pub fn color(recorder: *Recorder, gs: *State, _: Dict, _: Color) document.Error!void {
         try recorder.note("color");
+        gs.paint.asked = recorder.cell != null;
+    }
+
+    /// The cell handed back for the first painting after a colour is set, as a tiling
+    /// pattern's tile is made as it's first painted.
+    pub fn ink_ready(recorder: *Recorder, gs: *State) document.Error!?Cell {
+        if (!gs.paint.asked) return null;
+        gs.paint.asked = false;
+        try recorder.note("ink_ready");
         return recorder.cell;
     }
 
@@ -1749,9 +1821,10 @@ test "a pattern's cell runs in a state of its own, as often as asked, never insi
     const contents = try page_contents(&doc, alloc, page);
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
     try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
-    // Run twice, each begun, saved, clipped to its box, put back and ended
+    // Run twice as the text is shown, each begun, saved, clipped to its box, put back and
+    // ended, its own text not waiting on the colour it sets after
     const run = "cell_begun save rectangle clipping text_end color restore cell_ended ";
-    const commands = "line_width color " ++ run ++ run ++ "text_end ";
+    const commands = "line_width color ink_ready " ++ run ++ run ++ "text_end ";
     try std.testing.expectEqualStrings(commands, recorder.commands.items);
     // Its text drawn in its own state, at its own origin, none of it the page's
     const seen = recorder.glyphs.items;

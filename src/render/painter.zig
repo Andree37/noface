@@ -290,10 +290,7 @@ pub const Laying = struct {
         assert(share <= 1);
         if (!laying.plain) return laying.put_composited(x, y, share, gray);
         const at = laying.surface.index(x, y);
-        const below: f32 = @floatFromInt(laying.surface.grays[at]);
-        const toward: f32 = @floatFromInt(gray);
-        // Between the two grays, so not below 0
-        laying.surface.grays[at] = @intCast(raster.round_whole(below + (toward - below) * share));
+        laying.surface.grays[at] = moved(laying.surface.grays[at], gray, share);
     }
 
     /// `put`'s pixel under a soft mask, blended, or onto a layer's alphas: kept out of
@@ -309,6 +306,15 @@ pub const Laying = struct {
 };
 
 const byte_full = raster.byte_full;
+
+/// Gray `below` moved toward `toward` by `share` of the way, rounded to the nearest: a
+/// pixel laid plainly (`Laying.put`, `TextSink.letter_solid`).
+inline fn moved(below: u8, toward: u8, share: f32) u8 {
+    const from: f32 = @floatFromInt(below);
+    const to: f32 = @floatFromInt(toward);
+    // Between the two grays, so not below 0
+    return @intCast(raster.round_whole(from + (to - from) * share));
+}
 
 /// What a shape, a glyph or a stencil is painted in: a gray (0 black, 255 white), a
 /// shading's grays, each pixel its own (8.7.3.3, a shading pattern), a tiling
@@ -611,6 +617,39 @@ const TextSink = struct {
             }
         }
         assert(column_from <= column_to);
+    }
+
+    /// `letter` for a sink of a solid gray, laid opaque inside a rectangle (`Sink.solid`):
+    /// each pixel the letter inks within the box set to the gray where it's inked whole,
+    /// else moved toward it by its ink, as `Sink.run` puts it, a row of the page at a
+    /// time with nothing to look up per pixel but the pixel.
+    pub fn letter_solid(text: *TextSink, coverage: letters.Coverage, x: i32, y: i32) void {
+        assert(coverage.bytes.len == coverage.width * coverage.height);
+        const gray = text.sink.solid.?;
+        // Laid opaque: its alpha whole, every pixel of its box inside the clip
+        const alpha = text.sink.laying.alpha;
+        assert(alpha >= 1);
+        assert(text.sink.laying.clip.mask == null);
+        const width = coverage.width;
+        const box = text.sink.box;
+        const columns = span_in(x, width, box.x0, box.x1);
+        const rows = span_in(y, coverage.height, box.y0, box.y1);
+        if (columns[0] == columns[1]) return; // None of it in the box
+        const surface = &text.sink.laying.surface;
+        const on_x: u32 = @intCast(x + @as(i32, @intCast(columns[0])));
+        for (rows[0]..rows[1]) |row| {
+            const line = coverage.bytes[row * width ..][columns[0]..columns[1]];
+            const on_y: u32 = @intCast(y + @as(i32, @intCast(row)));
+            const pixels = surface.grays[surface.index(on_x, on_y)..][0..line.len];
+            for (line, pixels) |byte, *pixel| {
+                const ink = letter_ink[byte];
+                if (ink >= 1) {
+                    pixel.* = gray;
+                } else if (ink > 0) {
+                    pixel.* = moved(pixel.*, gray, ink * alpha); // As `Laying.put` shares it
+                }
+            }
+        }
     }
 };
 
@@ -1118,7 +1157,8 @@ pub const Painter = struct {
         assert(coverage.bytes.len == coverage.width * coverage.height);
         assert(coverage.bytes.len <= letters.letter_bytes_max);
         var sink: TextSink = .of(painter.surface, paint);
-        sink.letter(coverage, x, y);
+        if (sink.sink.solid == null) return sink.letter(coverage, x, y);
+        sink.letter_solid(coverage, x, y);
     }
 
     /// Text set in a clipping mode begins gathering its glyphs for the clip, when it

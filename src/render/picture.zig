@@ -95,7 +95,7 @@ comptime {
 /// sample of any depth and space is read, measured.
 const gray_work = 2;
 /// The work making a gray of byte samples through a table, or of RGB bytes, takes
-/// (`samples`): measured against a piece's 1.74 ns (gfx/jpx.zig `pass_sample_work`),
+/// (`samples`): measured against a piece's 1.74 ns (gfx/jpx.zig `pass_samples_per_work`),
 /// built with the app's own safety checks, as the pdf.js corpus's Flate pictures
 /// (images.pdf, issue12963, S2) are made grays, 0.37 ns a table's gray and 0.92 ns an
 /// RGB one: 0.53 pieces at most, rounded up.
@@ -116,7 +116,7 @@ const picture_work_least = 1 << 11;
 /// The bytes of a picture's samples, inflated or as they are, read into its rows for a
 /// piece of the page's work, and the pieces each byte of the data their filters read
 /// takes (`Decoded.packed_bytes`): measured against a piece's 1.74 ns (gfx/jpx.zig
-/// `pass_sample_work`), built with the app's own safety checks as the device runs it,
+/// `pass_samples_per_work`), built with the app's own safety checks as the device runs it,
 /// as the pdf.js corpus's Flate pictures (images.pdf, issue12963) and page-sized
 /// pictures of a scan and of a photograph that hardly compresses are read, their rows
 /// made grays apart: 0.5 ns a byte of samples and 11.5 ns a byte of Flate's own,
@@ -762,7 +762,7 @@ const CcittRows = struct {
 
 /// The pieces of the page's work each code a CCITT picture's rows are read by takes, as
 /// does each row begun: measured against a piece's 1.74 ns (gfx/jpx.zig
-/// `pass_sample_work`) as the pdf.js corpus's scans (perf_codecs_ccitt, issue1015,
+/// `pass_samples_per_work`) as the pdf.js corpus's scans (perf_codecs_ccitt, issue1015,
 /// issue5747, issue8076, issue10880) and a page of text scanned at 600 dpi decode, 6 to
 /// 15 ns a code with the rows' making ready: 8.6 pieces at the most, rounded up, so the
 /// budget sees more than is done, never less.
@@ -836,7 +836,7 @@ fn jbig2_gray(
 
 /// The pieces of the page's work `jbig2_work_per` pieces of a JBIG2 decoding's take
 /// (pdf/jbig2.zig `Work`, an arithmetic decision's time): measured against a piece's
-/// 1.74 ns (gfx/jpx.zig `pass_sample_work`) as the pdf.js corpus's JBIG2 pictures (its
+/// 1.74 ns (gfx/jpx.zig `pass_samples_per_work`) as the pdf.js corpus's JBIG2 pictures (its
 /// bitmap-* suite, issue12963, perf_codecs_jbig2) and page-sized scans jbig2enc coded
 /// generic, typical and by symbols decode, built with the app's own safety checks as the
 /// device runs it: 2.0 to 2.86 ns a piece of theirs, 1.64 pieces at the most, rounded up

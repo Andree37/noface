@@ -38,6 +38,7 @@ const codestream = @import("jpx_codestream.zig");
 const jpx_file = @import("jpx_file.zig");
 const packets = @import("jpx_packets.zig");
 const wavelet = @import("jpx_wavelet.zig");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 
 /// What decoding a picture can fail with: data it can't read, memory it can't have, or
 /// more work than its budget has left.
@@ -86,23 +87,24 @@ pub const Reading = struct {
 
 /// The pieces of a page's work (gfx/work_budget.zig `Budget`) a code-block's decoding
 /// takes: each sample of each of its coding passes, a pass stepping down its block's
-/// columns and passing over whole those it codes nothing in; and each byte of its coded
-/// data, whose symbols its passes decide, its share of the packets read and the data
-/// gathered with it. Measured against a JPEG's decoding, which a PDF page charges two
-/// pieces a gray (render/picture.zig `gray_work`): 1800 x 2330 pixels decoded in
-/// 14.6 ms, so a piece is 1.74 ns. Fitted together with the levels' cost below to the
-/// pdf.js corpus's JPEG 2000 pictures (perf_codecs_jpx 9-7 RGB, issue5567 5-3 RGB, and
-/// S2's nine pictures and their opacities, at each size they're drawn), built with the
-/// app's own safety checks as the device runs it, 29 decodings each within 15% of the
-/// fit: 1.72 ns a pass's sample and 161 ns a coded byte, 0.99 and 92.4 pieces, rounded
-/// up, so the budget sees more than is done, never less. A pass's samples alone took no
-/// account of how much it codes: a picture of mostly blank blocks was taken for three
-/// times its time.
-const pass_sample_work = 1;
-const coded_byte_work = 93;
+/// columns and passing over whole those it codes nothing in, `pass_samples_per_work` of
+/// them a piece; and each byte of its coded data, whose symbols its passes decide, its
+/// share of the packets read and the data gathered with it. Measured against a JPEG's
+/// decoding, which a PDF page charges two pieces a gray (render/picture.zig
+/// `gray_work`): 1800 x 2330 pixels decoded in 14.6 ms, so a piece is 1.74 ns. Fitted
+/// together with the levels' cost below to the pdf.js corpus's JPEG 2000 pictures
+/// (perf_codecs_jpx 9-7 RGB, issue5567 5-3 RGB, issue16782 with its opacity, and S2's
+/// nine pictures and their opacities, at each size they're drawn), built with the app's
+/// own safety checks as the device runs it, 34 decodings each within 20% of the fit:
+/// 0.61 ns a pass's sample and 141 ns a coded byte, 0.35 and 81.2 pieces, rounded up to
+/// a half and to 82, so the budget sees more than is done, never less. A pass's samples
+/// alone took no account of how much it codes: a picture of mostly blank blocks was
+/// taken for three times its time.
+const pass_samples_per_work = 2;
+const coded_byte_work = 82;
 /// The pieces each sample of a level takes through the inverse wavelet, its rows and its
-/// columns, and each decoded sample made a level and its gray: 4.61 ns, fitted as
-/// above, 2.65 pieces, rounded up.
+/// columns, and each decoded sample made a level and its gray: 4.39 ns, fitted as
+/// above, 2.52 pieces, rounded up.
 const level_sample_work = 3;
 
 /// What a tile's gray is made of: one component's samples (a gray, the luminance of an
@@ -375,7 +377,8 @@ fn block_work(rect: codestream.Rect, state: *const packets.BlockState, bytes: u6
     assert(state.passes > 0); // Never included: never decoded
     assert(rect.x0 <= rect.x1);
     const samples = @as(u64, rect.x1 - rect.x0) * (rect.y1 - rect.y0);
-    return samples * state.passes * pass_sample_work + bytes * coded_byte_work;
+    const passes = div_ceil(u64, samples * state.passes, pass_samples_per_work);
+    return passes + bytes * coded_byte_work;
 }
 
 /// Where a tile goes in the band: its columns, its rows from the band's first, and the

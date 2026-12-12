@@ -52,7 +52,8 @@ both before changing code.
   - `page_store` `layout_version`;
   - `fixed_store`;
   - the library index;
-  - `render/cover.zig` `drawn_by`.
+  - `render/cover.zig` `drawn_by`;
+  - `screens/reader/shown_store.zig` `version`.
 
 ## Tests and checks
 

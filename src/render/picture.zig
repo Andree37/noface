@@ -93,6 +93,12 @@ comptime {
 /// The work making a gray of a picture's samples takes: twice a pixel's blending, as a
 /// sample of any depth and space is read, measured.
 const gray_work = 2;
+/// The work making a gray of byte samples through a table, or of RGB bytes, takes
+/// (`samples`): measured against a piece's 1.74 ns (gfx/jpx.zig `pass_sample_work`),
+/// built with the app's own safety checks, as the pdf.js corpus's Flate pictures
+/// (images.pdf, issue12963, S2) are made grays, 0.37 ns a table's gray and 0.92 ns an
+/// RGB one: 0.53 pieces at most, rounded up.
+const byte_gray_work = 1;
 /// The work putting a pixel of a picture on the page takes: twice a shape's pixel, as
 /// each is placed through the inverse transform before it's blended, measured.
 const blit_work = 2;
@@ -1174,11 +1180,11 @@ fn samples(
     const bytewise = info.bits() == 8 and !info.inverted;
     const read = reading_of(info.samples, bytewise);
     const making = switch (read) {
-        .table, .rgb => 0,
-        .each => |space| color.work_of(space),
+        .table, .rgb => byte_gray_work,
+        .each => |space| gray_work + color.work_of(space),
     };
     // The page's time spent
-    if (!painter.budget.spend(count * (gray_work + making))) return null;
+    if (!painter.budget.spend(count * making)) return null;
     const out = try painter.work.alloc(u8, @intCast(count));
     const row = painter.work.alloc(u8, @intCast(row_bytes)) catch |err| {
         painter.work.free(out);

@@ -184,6 +184,8 @@ pub const Kind = enum {
     cover,
     /// What a book laid out by its file (a PDF) was read to hold (reader/fixed_store.zig).
     fixed,
+    /// The page such a book was left on, as shown (reader/shown_store.zig).
+    shown,
     notes,
     state,
 
@@ -193,6 +195,7 @@ pub const Kind = enum {
             .pages => "pages",
             .cover => "cover",
             .fixed => "fixed",
+            .shown => "shown",
             .notes => "notes",
             .state => "state",
         };
@@ -206,7 +209,7 @@ pub const Kind = enum {
     /// adopted or copied to another book, only removed.
     pub fn remade(k: Kind) bool {
         return switch (k) {
-            .pages, .cover, .fixed => true,
+            .pages, .cover, .fixed, .shown => true,
             .notes, .state => false,
         };
     }
@@ -441,6 +444,7 @@ test "a book's files keep the names they have on the drive" {
         "/d/pages-0bee89b07a248e27",
         "/d/cover-0bee89b07a248e27",
         "/d/fixed-0bee89b07a248e27",
+        "/d/shown-0bee89b07a248e27",
         "/d/notes-0bee89b07a248e27",
         "/d/state-0bee89b07a248e27",
     };

@@ -40,6 +40,7 @@ const pdf = struct {
     const ink = core.page_ink;
     const cover = core.pdf_cover;
     const store = core.pdf_store;
+    const shown = core.pdf_shown;
     const place = core.pdf_place;
     const view = core.pdf_view;
 };
@@ -64,6 +65,8 @@ const file_page_bytes = 4096;
 /// beside the reader's own state. Made a whole path there (`main`), as a file is saved
 /// beside itself and its folder synced (sys/file.zig `Beside`).
 const saved_name = "pdf_bench.fixed";
+/// The page left on, saved as shown, beside it, removed after as it is.
+const shown_name = "pdf_bench.shown";
 
 comptime {
     assert(words_max > 0);
@@ -125,6 +128,12 @@ const Results = struct {
     save_all_us: u64 = 0,
     load_us: u64 = 0,
     saved_bytes: u64 = 0,
+    /// The page left on, page 1, saved as shown (reader/shown_store.zig) as the reader
+    /// stops, and put back from it as the book opens again, its words found, in a view
+    /// opened afresh as the reader's is; and the file's size.
+    shown_save_us: u64 = 0,
+    shown_put_us: u64 = 0,
+    shown_bytes: u64 = 0,
     cover_us: u64 = 0,
     cover_bytes: u64 = 0,
     /// Bare screen left and right of the ink drawn, in pixels, not microseconds: odd
@@ -196,10 +205,12 @@ pub fn main(init: std.process.Init) !void {
     @memset(results.column.right, std.math.nan(f32));
     @memset(results.column.scale, std.math.nan(f32));
     const kept = book_memory.allocator();
-    const measured = try time_pages(&results, &pages, kept, data, asked, ink, faces);
-    time_cover(&results, data);
     const here = try std.process.currentPathAlloc(init.io, gpa);
     const saved_path = try core.path.path_in_allocated(gpa, here, saved_name);
+    const shown_path = try core.path.path_in_allocated(gpa, here, shown_name);
+    const showing: Showing = .{ .ink = ink, .faces = faces, .shown_path = shown_path };
+    const measured = try time_pages(&results, &pages, kept, data, asked, showing);
+    time_cover(&results, data);
     try time_saved(&results, data, book, measured, saved_path);
     var buffer: [1 << 12]u8 = undefined;
     var writer = std.Io.File.stdout().writer(init.io, &buffer);
@@ -437,9 +448,10 @@ fn time_pages(
     kept: std.mem.Allocator,
     data: []const u8,
     asked: ?u32,
-    ink: []const ?pdf.ink.Shape,
-    faces: core.pdf_stand_in.Faces,
+    showing: Showing,
 ) ![]const ?pdf.crop.Measured {
+    const ink = showing.ink;
+    const faces = showing.faces;
     assert(results.pages > 0);
     assert(ink.len == results.pages);
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -468,8 +480,60 @@ fn time_pages(
     results.samples_us = core.os.now_us() - t0;
     for (0..count) |i| try time_view(results, &view, &budget, screen, @intCast(i));
     results.work_peak = budget.peak;
+    try time_shown(results, &view, &budget, arena.allocator(), showing);
     assert(results.view.count == count);
     return kept.dupe(?pdf.crop.Measured, view.measured);
+}
+
+/// What the pages are shown with: their ink as their text lays it out, the stand-in
+/// faces, and where the page left on is saved as shown.
+const Showing = struct {
+    ink: []const ?pdf.ink.Shape,
+    faces: core.pdf_stand_in.Faces,
+    shown_path: [:0]const u8,
+};
+
+/// Page 1 saved as shown from `view`, every page it showed measured, as the reader saves
+/// the page it's left on, then put back from the file in a view opened afresh with those
+/// measures, as the book opens again, and its words found, each timed, in `budget` and
+/// `alloc`; the file removed after.
+fn time_shown(
+    results: *Results,
+    view: *View,
+    budget: *memory.Budget,
+    alloc: std.mem.Allocator,
+    showing: Showing,
+) !void {
+    assert(view.measured.len == results.pages);
+    assert(showing.shown_path[0] == '/');
+    const shown = pdf.shown;
+    // Ignored: only the bench's folder is left fuller
+    defer _ = core.calls.unlink(showing.shown_path);
+    const area = view.area;
+    const size: shown.Size = .{ .width = area.width, .height = area.height };
+    var store: shown.Store = .{ .path = showing.shown_path, .key = 0 };
+    const t0 = core.os.now_us();
+    shown.save(&store, alloc, view, budget, 0, size);
+    results.shown_save_us = core.os.now_us() - t0;
+    if (store.held == null) return; // Not drawn whole: not saved, drawn as it opens
+    results.shown_bytes = core.file.size_of(showing.shown_path);
+    const page: Page = .{
+        .buf = try alloc.alloc(u8, area.width * area.height),
+        .width = area.width,
+        .height = area.height,
+        .stride = area.width,
+    };
+    const doc = try Document.open(alloc, view.doc.data, "");
+    var again = try View.open(alloc, doc, showing.faces, showing.ink, view.measured, area, budget);
+    var back: shown.Store = .{ .path = showing.shown_path, .key = 0 };
+    const t1 = core.os.now_us();
+    const saved = shown.load(&back, alloc) orelse return error.NotSaved;
+    _ = shown.put(saved, &again, budget, 0, page) orelse return error.NotPut;
+    const work = budget.allocator();
+    const chars = try pdf.text.chars(&again.doc, work, again.doc.pages[0]);
+    const found = try work.alloc(pdf.text.Word, words_max);
+    std.mem.doNotOptimizeAway(pdf.text.words(chars, found));
+    results.shown_put_us = core.os.now_us() - t1;
 }
 
 /// Page `index` shown as the reader shows it: measured (once, timed the one time it
@@ -713,6 +777,22 @@ fn print_book(w: *std.Io.Writer, results: *const Results) !void {
     try w.print(" head at {d:.3}, foot at {d:.3} (-1: none)\n", .{ head, foot });
 }
 
+/// Opening again with page 1 left on and saved as shown: `again`, what's read before the
+/// view draws, then its margins and page 1 put back with its words; and the saved page.
+fn print_shown(w: *std.Io.Writer, results: *const Results, again: u64) !void {
+    assert(results.pages > 0);
+    if (results.shown_bytes == 0) return w.print("page 1 not drawn whole: not saved shown\n", .{});
+    assert(results.shown_put_us > 0);
+    try w.print("open again, page 1 saved shown: as above, page 1 put back {d:.1}", .{
+        ms(results.shown_put_us),
+    });
+    try w.print(" = {d:.1} ms; saved shown {d} bytes, written {d:.1} ms\n", .{
+        ms(again + results.samples_us + results.shown_put_us),
+        results.shown_bytes,
+        ms(results.shown_save_us),
+    });
+}
+
 fn print_tail(w: *std.Io.Writer, results: *const Results) !void {
     assert(results.pages > 0);
     assert(results.slowest.len == slowest_max);
@@ -737,6 +817,7 @@ fn print_tail(w: *std.Io.Writer, results: *const Results) !void {
         ms(first_saved),
         ms(again + results.samples_us + first_saved),
     });
+    try print_shown(w, results, again);
     try w.print("saved file {d} bytes: written {d:.1} ms with its text, {d:.1} ms", .{
         results.saved_bytes, ms(results.save_text_us), ms(results.save_all_us),
     });

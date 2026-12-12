@@ -1,6 +1,8 @@
 //! An open PDF's page drawn for the reader: shown by its view (render/view.zig), in
 //! what a page takes to draw, the pages budget, which a book laid out by its file never
 //! lays out with, then its words found where they're drawn, for taps and highlights.
+//! The page the book was left on, saved as shown (shown_store.zig), is put back as it
+//! was when the book opens again, not drawn.
 const std = @import("std");
 const assert = std.debug.assert;
 const Box = @import("../../pdf/matrix.zig").Box;
@@ -14,10 +16,13 @@ const render_view = @import("../../render/view.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const style = @import("../../ui/style.zig");
 const Matrix = @import("../../pdf/matrix.zig").Matrix;
+const memory = @import("../../base/memory.zig");
+const shown_store = @import("shown_store.zig");
 const Held = render_view.Held;
 const View = render_view.View;
 
-/// Draws page `index` into `page`, the view's area its top rows (pdf_place.zig): its
+/// Draws page `index` into `page`, the view's area its top rows (pdf_place.zig), or
+/// puts it there as `saved` holds it when that's this page (shown_store.zig): its
 /// words found by where they're drawn into `hits`, those `marks` highlight underlined
 /// as `underline` says, as on a book's own pages.
 pub fn draw(
@@ -25,6 +30,7 @@ pub fn draw(
     a: *app.App,
     index: u32,
     page: Page,
+    saved: ?shown_store.Shown,
     hits: *layout_text.Hits,
     marks: []const book_model.Mark,
     underline: layout_text.Underline,
@@ -32,21 +38,48 @@ pub fn draw(
     assert(index < view.doc.pages.len);
     assert(view.area.height <= page.height);
     const budget = &a.regions.pages_budget;
-    const showing = view.show(budget, index, page);
     hits.clear();
-    const held = showing.held orelse return; // Nothing drawn: no words to hold
+    const placing = put_saved(view, budget, index, page, saved) orelse
+        shown_now(view, budget, index, page) orelse return; // Nothing drawn: no words to hold
+    const work = budget.allocator();
+    place_words(view, work, index, placing, page, hits, marks, underline) catch |err| {
+        // Drawn all the same: only its words can't be held or highlighted
+        log.info("pdf: page {d} words not found: {s}", .{ index + 1, @errorName(err) });
+    };
+}
+
+/// Page `index` drawn into `page` by the view, in `budget`, and where: null when
+/// nothing of it is on the screen.
+fn shown_now(view: *View, budget: *memory.Budget, index: u32, page: Page) ?Placing {
+    assert(index < view.doc.pages.len);
+    const showing = view.show(budget, index, page);
+    const held = showing.held orelse return null;
     const drawn = showing.drawn.? catch |err| drawn: {
         // A page that can't be drawn whole shows as far as it got: the rest of the
         // book still opens, its words read again
         log.info("pdf: page {d} not drawn whole: {s}", .{ index + 1, @errorName(err) });
         break :drawn null;
     };
-    const work = budget.allocator();
-    const placing: Placing = .{ .device = showing.device, .held = held, .drawn = drawn };
-    place_words(view, work, index, placing, page, hits, marks, underline) catch |err| {
-        // Drawn all the same: only its words can't be held or highlighted
-        log.info("pdf: page {d} words not found: {s}", .{ index + 1, @errorName(err) });
-    };
+    assert(held.x0 < held.x1);
+    return .{ .device = showing.device, .held = held, .drawn = drawn };
+}
+
+/// Page `index` put into `page` as `saved` holds it, the view's placing worked out in
+/// `budget` for its words: null when `saved` is none, another page's or doesn't
+/// unpack, or nothing of the page is on the screen, to be drawn instead.
+fn put_saved(
+    view: *View,
+    budget: *memory.Budget,
+    index: u32,
+    page: Page,
+    saved: ?shown_store.Shown,
+) ?Placing {
+    assert(index < view.doc.pages.len);
+    const shown = saved orelse return null;
+    const placed = shown_store.put(shown, view, budget, index, page) orelse return null;
+    const held = placed.held.?; // As `put` gives it
+    assert(held.x0 < held.x1);
+    return .{ .device = placed.device, .held = held, .drawn = null }; // Its words read again
 }
 
 /// How a page was drawn, for its words: by `device` within `held`, its characters

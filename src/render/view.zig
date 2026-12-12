@@ -80,6 +80,10 @@ pub const Showing = struct {
     drawn: ?(render.Error![]const pdf_text.Char),
 };
 
+/// Where a page is shown: the matrix taking its units to the screen's pixels, and the
+/// part of the screen it's held to (null when none of it is on the screen).
+pub const Placed = struct { device: Matrix, held: ?Held };
+
 pub const View = struct {
     doc: Document,
     /// The fonts every page is measured and drawn in, kept from page to page in the
@@ -141,6 +145,22 @@ pub const View = struct {
         assert(index < view.doc.pages.len);
         assert(page.width == view.area.width);
         assert(page.height >= view.area.height);
+        const at = view.place(budget, index);
+        // Paper all round, the rows below the area too: what's held the renderer puts
+        // on white itself, so each pixel is whitened once
+        fill_around(page, at.held);
+        const held = at.held orelse return .{ .device = at.device, .held = null, .drawn = null };
+        const drawn = draw_held(view, budget.allocator(), index, page, held, at.device);
+        return .{ .device = at.device, .held = held, .drawn = drawn };
+    }
+
+    /// Where page `index` is shown, as `show` shows it, without drawing it: measured
+    /// (once), cropped and placed, in `budget`, emptied first. For a page whose pixels
+    /// are already had, as `show` drew them (the reader's saved page), to find its
+    /// words by.
+    pub fn place(view: *View, budget: *memory.Budget, index: u32) Placed {
+        assert(index < view.doc.pages.len);
+        assert(view.measured.len == view.doc.pages.len);
         budget.reset(.keep);
         if (view.book == null) view.find_book(budget);
         const measured = view.measure(budget, index);
@@ -149,12 +169,7 @@ pub const View = struct {
         const shown = how.margins.cropped(pdf_page);
         const device = placed(shown, view.area);
         const held = clip(device, how.drawn.cropped(pdf_page), shown, view.area);
-        // Paper all round, the rows below the area too: what's held the renderer puts
-        // on white itself, so each pixel is whitened once
-        fill_around(page, held);
-        const h = held orelse return .{ .device = device, .held = null, .drawn = null };
-        const drawn = draw_held(view, budget.allocator(), index, page, h, device);
-        return .{ .device = device, .held = h, .drawn = drawn };
+        return .{ .device = device, .held = held };
     }
 
     /// Page `index` as measured, once: drawn small in `budget`, emptied after.

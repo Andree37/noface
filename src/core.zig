@@ -107,6 +107,7 @@ pub const svg_header = @import("gfx/svg_header.zig");
 pub const page_ink = @import("model/page_ink.zig");
 /// What a PDF was read to hold, saved beside its state, as the reader saves it.
 pub const pdf_store = @import("screens/reader/fixed_store.zig");
+pub const pdf_shown = @import("screens/reader/shown_store.zig");
 /// A PDF's pages shown as the reader shows them, in the area it shows them in: for the
 /// benchmark, the conformance tool and the fuzzer, which show pages the reader's way.
 pub const pdf_view = @import("render/view.zig");

@@ -15,6 +15,7 @@ const state = @import("../../sys/state.zig");
 const file = @import("../../sys/file.zig");
 const page_store = @import("page_store.zig");
 const fixed_store = @import("fixed_store.zig");
+const shown_store = @import("shown_store.zig");
 const crop = @import("../../render/crop.zig");
 const note_store = @import("note_store.zig");
 const paginate = @import("paginate.zig");
@@ -46,6 +47,10 @@ pub const Parsed = struct {
     /// their text lays it out, a page's each.
     pub const Fixed = struct {
         store: ?fixed_store.Store,
+        /// Where its page left on is saved as shown, and that page as saved, if any
+        /// (shown_store.zig): null for one opened with a password, never saved.
+        shown_at: ?shown_store.Store,
+        shown: ?shown_store.Shown,
         measured: ?[]const ?crop.Measured,
         document: pdf_document.Document,
         ink: []const ?page_ink.Shape,
@@ -122,6 +127,8 @@ fn read_fixed(
     const state_path = book.state_path;
     const faces = &a.stand_in;
     var store = try fixed_store.store_at(alloc, state_path, book.print, screen, password, faces);
+    var shown_at: ?shown_store.Store = null;
+    if (store) |*saved_at| shown_at = try shown_store.store_at(alloc, state_path, saved_at);
     // Opened once, in the book's memory, its pages drawn through it however its text is
     // found: as saved, or read from it now
     const doc = try pdf_document.Document.open(alloc, data, password);
@@ -131,8 +138,12 @@ fn read_fixed(
         if (fixed_store.load(saved_at, alloc, pages)) |saved| {
             assert(saved.book.paragraphs.len == pages);
             log.info("open: pages read as saved", .{});
+            // Its page left on as shown, with the measures it was shown by alone
+            const shown = if (shown_at) |*at| shown_store.load(at, alloc) else null;
             return .{ .book = saved.book, .kind = .{ .fixed = .{
                 .store = store,
+                .shown_at = shown_at,
+                .shown = shown,
                 .measured = saved.measured,
                 .document = doc,
                 .ink = saved.book.page_ink,
@@ -146,6 +157,8 @@ fn read_fixed(
         .kind = .{
             .fixed = .{
                 .store = store,
+                .shown_at = shown_at,
+                .shown = null, // Drawn as it's shown: none saved with its measures
                 .measured = null, // None saved: each is measured as it's first drawn
                 .document = opened.doc,
                 .ink = opened.book.page_ink,
@@ -326,6 +339,8 @@ fn fixed_pages(
         .view = view,
         .store = fixed.store,
         .ink = fixed.ink,
+        .shown_at = fixed.shown_at,
+        .shown = fixed.shown,
     } } };
     return .{
         .paging = paging,

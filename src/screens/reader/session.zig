@@ -14,6 +14,7 @@ const book_model = @import("../../model/book.zig");
 const stats = @import("../../model/stats.zig");
 const settings_model = @import("../../model/settings.zig");
 const pagination = @import("pagination.zig");
+const shown_store = @import("shown_store.zig");
 const pace_mod = @import("pace.zig");
 const bookmarks = @import("../../model/bookmarks.zig");
 const icons = @import("../../ui/icons.zig");
@@ -155,6 +156,16 @@ pub const Session = struct {
         // Counted as the book opened, whichever pages are saved
         assert(s.pace.words.before.len == s.paragraphs.len + 1);
         s.paging.save(alloc, s.paragraphs, s.pace.words);
+        switch (s.paging.kind) {
+            // The page it's left on, as shown, so opening it again shows it at once
+            .fixed => |*f| {
+                const screen = s.app.display.screen;
+                const size: shown_store.Size = .{ .width = screen.width, .height = screen.height };
+                const para = s.paging.pages[s.current].para;
+                f.save_shown(alloc, &s.app.regions.pages_budget, para, size);
+            },
+            .flowing => {},
+        }
     }
 
     /// Puts the page number on the page on screen once it's known: only the footer
@@ -499,7 +510,8 @@ pub const Session = struct {
         switch (s.paging.kind) {
             .fixed => |f| {
                 const para = s.paging.pages[index].para;
-                pdf_view.draw(f.view, a, para, page, hits, layout.marks, layout.underline);
+                const marks = layout.marks;
+                pdf_view.draw(f.view, a, para, page, f.shown, hits, marks, layout.underline);
             },
             .flowing => {
                 const at = s.paging.pages[index];

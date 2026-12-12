@@ -10,6 +10,8 @@ const book_model = @import("../../model/book.zig");
 const page_ink = @import("../../model/page_ink.zig");
 const page_store = @import("page_store.zig");
 const fixed_store = @import("fixed_store.zig");
+const shown_store = @import("shown_store.zig");
+const memory = @import("../../base/memory.zig");
 const paginate = @import("paginate.zig");
 const render_view = @import("../../render/view.zig");
 const Words = @import("words.zig").Words;
@@ -62,6 +64,12 @@ pub const Fixed = struct {
     store: ?fixed_store.Store,
     /// Its pages' ink as their text lays it out, in the book's memory, saved with it.
     ink: []const ?page_ink.Shape,
+    /// Where the page it's left on is saved as shown (shown_store.zig): null for a book
+    /// opened with a password, never saved.
+    shown_at: ?shown_store.Store,
+    /// The page it was left on last, as saved, in the book's memory: put back as it
+    /// was, not drawn, when it's shown. Null for none.
+    shown: ?shown_store.Shown,
 
     /// Saves its pages' text, ink and measures, encoded in `alloc`, when the saved file
     /// holds less: none yet, or fewer pages measured.
@@ -71,6 +79,21 @@ pub const Fixed = struct {
         assert(f.view.measured.len == paragraphs.len);
         const stand_in = f.view.fonts.stand_in_drawn;
         fixed_store.save(store, alloc, paragraphs, f.ink, f.view.measured, stand_in);
+    }
+
+    /// Saves page `index`, the one it's left on, as its view shows it on a page `size`
+    /// big, drawn in `budget` and packed in `alloc`, when the saved page is another.
+    pub fn save_shown(
+        f: *Fixed,
+        alloc: std.mem.Allocator,
+        budget: *memory.Budget,
+        index: u32,
+        size: shown_store.Size,
+    ) void {
+        assert(index < f.view.doc.pages.len);
+        assert(size.width == f.view.area.width);
+        const store = if (f.shown_at) |*s| s else return;
+        shown_store.save(store, alloc, f.view, budget, index, size);
     }
 };
 
@@ -152,6 +175,8 @@ test "a flowing book's breaks are saved once where the reader stops; a fixed one
         .view = undefined,
         .store = null,
         .ink = &.{},
+        .shown_at = null,
+        .shown = null,
     } } };
     try std.testing.expectEqual(@as(?*paginate.Progressive, null), fixed.progress());
     fixed.save(alloc, &paragraphs, words);

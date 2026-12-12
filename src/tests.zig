@@ -86,6 +86,7 @@ test {
     _ = @import("ui/covers.zig");
     _ = @import("screens/reader/page_store.zig");
     _ = @import("screens/reader/fixed_store.zig");
+    _ = @import("screens/reader/shown_store.zig");
     _ = @import("screens/reader/records.zig");
     _ = @import("screens/reader/session.zig");
     _ = @import("screens/reader/pace.zig");

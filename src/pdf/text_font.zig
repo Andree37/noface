@@ -636,12 +636,23 @@ fn standard(base_font: []const u8) ?*const standard_widths.Font {
     return null;
 }
 
-/// A standard font's width for `char`, its default for one it has none for.
+/// The characters annex D's encodings give a code of their own that is typographically
+/// another's (D.2, notes to table D.2): the non-breaking space, WinAnsi's 240 and
+/// MacRoman's 312, is the space, and the soft hyphen, WinAnsi's 255, is the hyphen;
+/// the standard fonts' metrics give only those.
+const typeset_as = [_][2]u21{ .{ 0x00A0, ' ' }, .{ 0x00AD, '-' } };
+
+/// A standard font's width for `char`, as the glyph it's set in (`typeset_as`), its
+/// default for one it has none for.
 fn standard_width(font: *const standard_widths.Font, char: u21) f32 {
     const Width = standard_widths.Width;
     assert(font.widths.len > 0);
     assert(font.default > 0 or font.widths.len > 0);
-    const found = std.sort.binarySearch(Width, font.widths, char, struct {
+    var set_as = char;
+    for (typeset_as) |pair| {
+        if (pair[0] == char) set_as = pair[1];
+    }
+    const found = std.sort.binarySearch(Width, font.widths, set_as, struct {
         fn order(code_point: u21, width: Width) std.math.Order {
             return std.math.order(code_point, width.code_point);
         }
@@ -1345,4 +1356,16 @@ test "a standard font with no widths given takes its own, by character" {
     try std.testing.expectEqual(@as(f32, 722), standard_width(helvetica, 'H'));
     try std.testing.expectEqual(@as(f32, 600), standard_width(standard("Courier").?, 'i'));
     try std.testing.expect(standard("NotAFont") == null);
+}
+
+test "a standard font's non-breaking space and soft hyphen are as wide as its space and hyphen" {
+    // WinAnsi's 240 drawn in Helvetica: once, the metrics having no non-breaking space,
+    // it took the font's default, twice the space's width
+    for (&standard_widths.fonts) |*font| {
+        try std.testing.expectEqual(standard_width(font, ' '), standard_width(font, 0x00A0));
+        try std.testing.expectEqual(standard_width(font, '-'), standard_width(font, 0x00AD));
+    }
+    const win_ansi = encodings.win_ansi;
+    try std.testing.expectEqual(@as(u21, 0x00A0), win_ansi[0o240]);
+    try std.testing.expectEqual(@as(u21, 0x00AD), win_ansi[0o255]);
 }

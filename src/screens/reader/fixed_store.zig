@@ -147,7 +147,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// another as wide as it makes it each way (render/path.zig `through`), so such a
 /// page's lines ink otherwise. And an object in an object stream found where the
 /// stream's header numbers it (pdf/document.zig `position_of`), so a file whose table
-/// wraps its index reads its own objects.
+/// wraps its index reads its own objects. And a standard font's non-breaking space and
+/// soft hyphen as wide as its space and hyphen (pdf/text_font.zig `typeset_as`), so
+/// such text is set narrower.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

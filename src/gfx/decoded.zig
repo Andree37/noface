@@ -50,13 +50,21 @@ comptime {
     assert(placeholder_gray % panel_gray_step == 0);
 }
 
-/// How much smaller than its own size a picture is decoded: by a half, a quarter or an
-/// eighth each way, a side rounded up, or whole.
-pub const Scale = enum(u2) {
+/// How much smaller than its own size a picture is decoded: by a half, a quarter and so
+/// on each way, a side rounded up, or whole. A format decodes as small as it may itself
+/// (a JPEG to an eighth, from its blocks' coarsest coefficients; a JPEG 2000 by leaving
+/// out its finest levels), and smaller than that its rows are scaled down as they come
+/// (image.zig `decoded_as`), so a picture drawn small is never decoded larger than it
+/// shows by more than the format's own least.
+pub const Scale = enum(u3) {
     whole,
     half,
     quarter,
     eighth,
+    sixteenth,
+    thirty_second,
+    sixty_fourth,
+    one_twenty_eighth,
 
     /// What each side is divided by.
     pub fn divisor(scale: Scale) u8 {
@@ -64,8 +72,9 @@ pub const Scale = enum(u2) {
     }
 
     /// Samples a side of a JPEG's 8 x 8 block decoded at this scale, straight from its
-    /// coarsest coefficients.
+    /// coarsest coefficients: a scale no smaller than a JPEG's least, an eighth.
     pub fn side(scale: Scale) u8 {
+        assert(@backingInt(scale) <= @backingInt(Scale.eighth));
         return block_side >> @backingInt(scale);
     }
 };
@@ -74,9 +83,12 @@ pub const Scale = enum(u2) {
 const block_side: u8 = 8;
 
 comptime {
-    // Every scale's block is whole samples, at least one
+    // Every scale a JPEG decodes at has blocks of whole samples, at least one
     assert(Scale.eighth.side() == 1);
-    for (std.enums.values(Scale)) |scale| assert(scale.side() * scale.divisor() == block_side);
+    for (0..@backingInt(Scale.eighth) + 1) |index| {
+        const scale: Scale = @fromBackingInt(@intCast(index));
+        assert(scale.side() * scale.divisor() == block_side);
+    }
 }
 
 /// Red's, green's and blue's shares of a colour's gray, out of `luma_whole`: the

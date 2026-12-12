@@ -188,8 +188,8 @@ pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, box: Size) Error
     return gray;
 }
 
-/// A picture as its book keeps it, at its own size, or at a half, a quarter or an
-/// eighth of it when it's larger than `pixels_max` pixels or than memory holds. The
+/// A picture as its book keeps it, at its own size, or at a half, a quarter or less of
+/// it (`Scale`) when it's larger than `pixels_max` pixels or than memory holds. The
 /// caller owns the pixels. Running out of memory is told apart from a picture that
 /// can't be decoded, as `decode_fitted` tells them: a PDF's page short of memory for
 /// its picture is drawn again later, never kept without it.
@@ -216,7 +216,7 @@ const Target = union(enum) {
     size: Size,
     /// As large as fits this box, in the picture's shape.
     fit: Size,
-    /// Its own size, or a half, a quarter or an eighth of it, each side rounded up, when
+    /// Its own size, or a half, a quarter or less of it, each side rounded up, when
     /// it has more pixels than this or memory won't hold it.
     own: u64,
 
@@ -312,8 +312,9 @@ const Png = struct {
 
 const Jpx = struct {
     const sniff = jpx_decoder.is_jpx;
-    /// By leaving out its resolution levels above (T.800, B.5).
-    const least: Scale = .eighth;
+    /// By leaving out its resolution levels above (T.800, B.5), as many as the least
+    /// scale has: a picture of fewer levels is sampled down past its last.
+    const least: Scale = .one_twenty_eighth;
     const decode = jpx_decoder.decode_rows;
     const Reading = jpx_decoder.Reading;
 
@@ -371,8 +372,8 @@ fn decoded_into(
     return error.Undecodable;
 }
 
-/// A PDF's JPEG 2000 picture in `bytes`, at its own size or a half, a quarter or an
-/// eighth of it, as `decode_gray_from` decodes any picture: read as `reading` says, its
+/// A PDF's JPEG 2000 picture in `bytes`, at its own size or a half, a quarter or less
+/// of it, as `decode_gray_from` decodes any picture: read as `reading` says, its
 /// components taken as the PDF's colour space says, or its opacity alone, and its work
 /// taken from the reading's budget. The caller owns the pixels.
 pub fn decode_jpx_gray(
@@ -831,7 +832,11 @@ test "a deflated picture draws as the same picture kept as it is" {
     defer alloc.free(half.pixels);
     try std.testing.expectEqual(@as(u32, 21), half.width);
     try std.testing.expectEqual(@as(u32, 15), half.height);
-    try std.testing.expectError(error.Undecodable, decode_gray_from(alloc, source, 2));
+    // Allowed two, it comes at a 32nd, its rows scaled down past a JPEG's eighth
+    const least = try decode_gray_from(alloc, source, 2);
+    defer alloc.free(least.pixels);
+    try std.testing.expectEqual(@as(u32, 2), least.width);
+    try std.testing.expectEqual(@as(u32, 1), least.height);
     const short = Encoded{ .bytes = deflated, .inflate_to = length + 1 };
     try std.testing.expectError(error.Undecodable, prepare_from(alloc, short, drawn));
     // Inflating to more than the book said is as damaged as to fewer: its start isn't

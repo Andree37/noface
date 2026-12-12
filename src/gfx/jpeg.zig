@@ -995,6 +995,7 @@ pub fn decode_rows(
     reading: ColourReading,
 ) Error!void {
     assert(sink.mode == .waiting);
+    assert(@backingInt(scale) <= @backingInt(Scale.eighth)); // Its least (image.zig `Jpeg`)
     const work = workspace.allocator();
     errdefer sink.abandon();
     if (!is_jpeg(data)) return error.BadJpeg;
@@ -1687,6 +1688,8 @@ fn decode_block_at(decoder: *Decoder, index: u8, block_x: u32, block_y: u32) Err
                     };
                     return decode_block_progressive(decoder, index, Sparse, block);
                 },
+                // Past an eighth, decoded at an eighth (`decode_rows`)
+                .sixteenth, .thirty_second, .sixty_fourth, .one_twenty_eighth => unreachable,
             }
         },
     }
@@ -2159,6 +2162,8 @@ fn coefficients_of(scale: Scale, component: *const Component, at: u32) [block_le
                 @memcpy(block[row * block_side ..][0..side], kept[row * side ..][0..side]);
             }
         },
+        // Past an eighth, decoded at an eighth (`decode_rows`)
+        .sixteenth, .thirty_second, .sixty_fourth, .one_twenty_eighth => unreachable,
     }
     return block;
 }
@@ -2192,6 +2197,8 @@ fn put_block(
         .half => idct.idct_reduced(Scale.half.side(), target, component.stride, block),
         .quarter => idct.idct_reduced(Scale.quarter.side(), target, component.stride, block),
         .eighth => idct.idct_reduced(Scale.eighth.side(), target, component.stride, block),
+        // Past an eighth, decoded at an eighth (`decode_rows`)
+        .sixteenth, .thirty_second, .sixty_fourth, .one_twenty_eighth => unreachable,
     }
 }
 

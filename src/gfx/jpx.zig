@@ -10,7 +10,7 @@
 //! component transform (G.2, G.3) and the DC level shift (G.1.2), and each pixel's gray
 //! made of its components, the tile's rows handed to a `rows.Sink` once its row of
 //! tiles is done. A picture drawn at half its size or less is decoded at a half, a
-//! quarter or an eighth (`decoded.Scale`) by leaving out the resolution levels above
+//! quarter or less (`decoded.Scale`) by leaving out the resolution levels above
 //! (B.5's reduced resolutions): their packets are read past, their code-blocks never
 //! decoded. The gray of a picture whose colour the irreversible transform turned into
 //! luminance and chrominance is its luminance alone, as a JPEG's is its Y.
@@ -257,8 +257,8 @@ const Decoder = struct {
         scale: Scale,
         reading: Reading,
     ) Error!Decoder {
-        const reduce: u5 = @backingInt(scale);
         const grid = &main.size;
+        const reduce = reduce_of(grid, scale);
         const x0 = shrunk(grid.x0, reduce);
         const y0 = shrunk(grid.y0, reduce);
         const size: scaler.Size = .{
@@ -362,6 +362,24 @@ const Decoder = struct {
 /// Where a tile goes in the band: its columns, its rows from the band's first, and the
 /// band's first row in the picture.
 const Out = struct { x0: u32, x1: u32, y0: u32, y1: u32, row_first: u32 };
+
+/// The levels left out for `scale`: as many as it divides each side by, fewer where the
+/// picture would have no sample left across or down (B.5: a picture narrower than the
+/// steps it's reduced by), its rows then scaled down the rest of the way by the sink.
+fn reduce_of(grid: *const codestream.Size, scale: Scale) u5 {
+    assert(grid.x0 < grid.x1);
+    assert(grid.y0 < grid.y1);
+    var reduce: u5 = @backingInt(scale);
+    // A level fewer each turn: none left out keeps every sample
+    for (0..@as(u32, reduce) + 1) |_| {
+        const across = shrunk(grid.x1, reduce) - shrunk(grid.x0, reduce);
+        const down = shrunk(grid.y1, reduce) - shrunk(grid.y0, reduce);
+        if (across > 0 and down > 0) break;
+        reduce -= 1;
+    } else unreachable; // Whole, it has a sample each way
+    assert(reduce <= @backingInt(scale));
+    return reduce;
+}
 
 /// A coordinate on the reference grid, or a size, `reduce` levels down: rounded up (B.5).
 fn shrunk(value: u32, reduce: u5) u32 {

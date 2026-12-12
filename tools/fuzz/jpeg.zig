@@ -1,5 +1,6 @@
 //! JPEG pictures made to break noface's decoder: the starting files damaged byte by
-//! byte, or segment by segment (dropped, repeated, swapped), decoded at every scale to
+//! byte, or segment by segment (dropped, repeated, swapped), decoded at every scale a
+//! JPEG decodes at itself (to an eighth: smaller, the picture layer scales its rows) to
 //! their own size or any other, straight and through the picture layer the app draws
 //! with. A picture decoded must have the size its header gives, read the same way.
 const std = @import("std");
@@ -70,7 +71,7 @@ fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Re
 /// the decoder, to its own size there or any other.
 fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
     const reading = Reading{
-        .scale = random.enumValue(core.decoded.Scale),
+        .scale = @fromBackingInt(random.uintAtMost(u3, @backingInt(core.decoded.Scale.eighth))),
         .colour = random.enumValue(core.decoded.ColourReading),
     };
     const own = core.jpeg.frame_size(input);

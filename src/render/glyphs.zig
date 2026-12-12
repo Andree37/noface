@@ -448,12 +448,13 @@ const SfntMaps = struct {
     /// or that character's Mac Roman code in the Mac map; its code in the symbol map,
     /// as 0xF000 more (where a symbol font's codes are) or as itself; its name in the
     /// post table; its `ToUnicode` character in the Unicode map, for a name the maps
-    /// don't know; its code in the Mac map. Else its code is its glyph: not one of the
-    /// spec's ways, but the mapping of a reader's own choice it allows for a code none
-    /// of them maps (9.6.6.4, its last paragraph), and the one a subset made for a PDF
-    /// numbering its glyphs by its codes needs (pdf.js corpus: issue5701, whose (3 1)
-    /// map gives each code itself; issue5501, a (0 0) map the same; issue13107). 0 for
-    /// none.
+    /// don't know; its code in the Mac map. Else, by the mappings of a reader's own
+    /// choice the spec allows for a code none of its ways maps (9.6.6.4, its last
+    /// paragraph): its code in the Unicode map, the one map a subset made for a PDF may
+    /// give its codes in, as it would in a symbol map (pdf.js corpus: issue5501, whose
+    /// only map is a (0 0) one of its codes); else its code is its glyph, as a subset
+    /// numbering its glyphs by its codes needs (issue5701, whose (3 1) map gives each
+    /// code itself; issue13107). 0 for none.
     // Assertions: past its code, it reads the font's own maps, data from outside the code.
     fn glyph(maps: *const SfntMaps, wanted: *const Wanted) u32 {
         assert(maps.info.glyph_count <= cff.glyphs_max);
@@ -473,6 +474,7 @@ const SfntMaps = struct {
         if (by_char != 0) return by_char;
         if (in(info, maps.unicode, wanted.text)) |found| return found;
         if (in(info, maps.mac, code)) |found| return found;
+        if (in(info, maps.unicode, code)) |found| return found;
         return if (code < info.glyph_count) code else 0;
     }
 };
@@ -767,6 +769,21 @@ fn charstring_shape(
     assert(drawing.vertex_count <= vertices.len);
     assert(drawing.vertex_count == counting.vertex_count);
     return vertices;
+}
+
+test "a symbolic TrueType font's code is found in a Unicode map its codes are given in" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Its only map is a (0 0) one, giving code 'A' glyph 1, past which it has no glyph
+    const data = try truetype.test_font(alloc, &.{ "", "", "" });
+    const info = truetype.init_embedded(data).?;
+    const maps = try SfntMaps.of(alloc, &info);
+    const symbolic: Wanted = .{ .code = 'A', .char = 0, .name = null, .text = 0 };
+    try std.testing.expect(symbolic.code >= info.glyph_count); // Not its own glyph
+    try std.testing.expectEqual(@as(u32, 1), maps.glyph(&symbolic));
+    const unmapped: Wanted = .{ .code = 2, .char = 0, .name = null, .text = 0 };
+    try std.testing.expectEqual(@as(u32, 2), maps.glyph(&unmapped)); // Its code its glyph
 }
 
 test "a font is of a family known by its name, however its spaces are spelled" {

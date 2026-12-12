@@ -64,7 +64,6 @@ pub const Font = struct {
             .lifetime = lifetime,
         };
         assert(font.outlines.count() == 0);
-        assert(font.program.em > 0); // As `glyphs.Program.of` makes it
         return font;
     }
 };
@@ -175,7 +174,6 @@ pub const Fonts = struct {
             if (fonts.keep(named.ref.num, text, program)) |kept_font| return kept_font;
         }
         const page_font = try Font.made(work, text, program, .page);
-        assert(page_font.program.em > 0);
         return page_font;
     }
 
@@ -295,9 +293,7 @@ pub fn draw(
     if (painter.budget.left == 0) return null; // The page's time spent: nothing more drawn
     const glyph = font.program.glyph(placed.glyph, &font.text);
     if (glyph == 0) return null; // `.notdef`, or a glyph the font hasn't: nothing drawn
-    assert(font.program.em > 0); // As `glyphs.Program.of` makes it
-    const em = 1 / font.program.em;
-    const matrix = (Matrix{ .a = em, .d = em }).then(placed.through(set.ctm).trm);
+    const matrix = font.program.glyph_matrix(glyph).then(placed.through(set.ctm).trm);
     // Upright, as body text is: drawn once at its size and quarter-pixel place
     if (matrix.b == 0 and matrix.c == 0) {
         if (try letter(painter, fonts, set, glyph, matrix)) return null;

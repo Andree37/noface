@@ -304,7 +304,6 @@ const Drawing = struct {
             .kept => {},
             .page => try drawing.page_fonts.putNoClobber(drawing.painter.work, name, read_font),
         }
-        assert(read_font.program.em > 0);
         if (read_font.lifetime == .page) assert(drawing.page_fonts.get(name).? == read_font);
         return read_font;
     }
@@ -318,7 +317,6 @@ const Drawing = struct {
     ) Error!?walk.GlyphDescription {
         const set_in = graphics.font orelse return null;
         assert(graphics.text.mode <= text_state.mode_invisible_clip); // The last mode
-        assert(set_in.program.em > 0); // As its program is read
         const set: text_draw.Setting = .{
             .font = set_in,
             .mode = graphics.text.mode,

@@ -321,10 +321,6 @@ const operator_charset = 15;
 const operator_encoding = 16;
 const operator_ros = 0x100 | 30;
 const operator_font_matrix = 0x100 | 7;
-/// The em a FontMatrix of default gives, and the most units to an em a font is read as
-/// having (TrueType's own most, 16384, as some converted fonts keep).
-const units_per_em_default = 1000;
-const units_per_em_max = 16384;
 /// Offsets below these name the predefined charsets and encodings (5176, 13 and 12).
 const charsets_predefined = 3;
 const encodings_predefined = 2;
@@ -362,31 +358,43 @@ pub fn glyphs_of(font: *const Font) Glyphs {
     return glyphs;
 }
 
-/// Font units to an em by the top dictionary's FontMatrix (5176, table 9), its first
-/// number the em's inverse: a font made from a TrueType one is drawn in 2048ths. Its
-/// default [0.001 0 0 0.001 0 0] gives 1000, as does a matrix of no sensible size. A
-/// CID-keyed font's matrix is shared with its font dictionaries, which aren't read for
-/// it: 1000, as nearly all are.
-pub fn units_per_em(font: *const Font) f32 {
+/// A FontMatrix (5176, table 9): from font units to text space, [a b c d e f].
+pub const FontMatrix = [6]f32;
+
+/// The FontMatrix the top dictionary gives: null for none, whose default is
+/// [0.001 0 0 0.001 0 0], or one of fewer than six numbers. A font made from a TrueType
+/// one is drawn in 2048ths.
+pub fn top_matrix(font: *const Font) ?FontMatrix {
     assert(font.cff.data.len > 0);
-    if (font.font_dicts.data.len > 0) return units_per_em_default;
     assert(font.top_dict.data.len <= font.cff.data.len); // A part of it
     var top = font.top_dict;
-    var matrix = dict_get(&top, operator_font_matrix);
-    if (matrix.data.len == 0) return units_per_em_default;
-    return units_of_scale(read_number(&matrix));
+    return matrix_in(&top);
 }
 
-/// Font units to an em by a FontMatrix's first number, `scale`, the em's inverse: a
-/// Type 1 font's matrix (Adobe Type 1 Font Format, 5.3) read the same way. 1000 for a
-/// scale of no sensible size.
-pub fn units_of_scale(scale: f32) f32 {
-    const smallest: f32 = 1.0 / @as(f32, units_per_em_max);
-    if (!(scale >= smallest and scale <= 1)) return units_per_em_default;
-    const units = 1 / scale;
-    assert(units >= 1);
-    assert(units <= units_per_em_max);
-    return units;
+/// The FontMatrix of the font dictionary CID-keyed `font` draws glyph `glyph` by (5176,
+/// 18), which its reader concatenates with the top dictionary's; null for a font not
+/// CID-keyed, a glyph its FDSelect picks none for, or a dictionary that gives none.
+pub fn glyph_dict_matrix(font: *const Font, glyph: u32) ?FontMatrix {
+    assert(font.cff.data.len > 0);
+    if (font.fd_select.data.len == 0) return null; // Not CID-keyed
+    var font_dict = font_dict_of(font, glyph) orelse return null;
+    assert(font_dict.data.len <= font.cff.data.len); // A part of it
+    return matrix_in(&font_dict);
+}
+
+/// The FontMatrix dictionary `dict` gives: null for none, or one of fewer than six
+/// numbers.
+fn matrix_in(dict: *Buffer) ?FontMatrix {
+    var operands = dict_get(dict, operator_font_matrix);
+    if (operands.data.len == 0) return null;
+    var matrix: FontMatrix = undefined;
+    for (&matrix) |*number| {
+        if (operands.cursor >= operands.data.len) return null;
+        number.* = read_number(&operands);
+    }
+    assert(operands.cursor <= operands.data.len);
+    assert(dict.cursor <= dict.data.len);
+    return matrix;
 }
 
 /// Each glyph's SID (or, CID-keyed, its CID), by glyph index; glyph 0 is `.notdef`,
@@ -601,6 +609,15 @@ fn get_subr(index: Buffer, number: i32) Buffer {
 /// A CID font's local subroutines for one glyph, from the dictionary it selects.
 fn cid_glyph_subrs(font: *const Font, glyph: u32) Buffer {
     assert(font.fd_select.data.len > 0);
+    const font_dict = font_dict_of(font, glyph) orelse return .{};
+    assert(font_dict.data.len <= font.cff.data.len); // A part of it
+    return get_subrs(font.cff, font_dict);
+}
+
+/// The font dictionary CID-keyed `font` draws glyph `glyph` by, as its FDSelect picks
+/// (5176, 19); null for one it picks none for.
+fn font_dict_of(font: *const Font, glyph: u32) ?Buffer {
+    assert(font.fd_select.data.len > 0);
     var fd_select = font.fd_select;
     fd_select.seek(0);
     const format = fd_select.get8();
@@ -622,8 +639,8 @@ fn cid_glyph_subrs(font: *const Font, glyph: u32) Buffer {
         }
     }
     assert(fd_select.cursor <= fd_select.data.len);
-    const chosen = selector orelse return .{};
-    return get_subrs(font.cff, index_get(font.font_dicts, chosen));
+    const chosen = selector orelse return null;
+    return index_get(font.font_dicts, chosen);
 }
 
 /// Where a charstring draws to: counting vertices and their bounds (none until the
@@ -1117,7 +1134,10 @@ test "a font's charset names its glyphs, by standard strings and its own" {
     try std.testing.expectEqual(@as(u32, 3), glyph_of_sid(&font, glyphs, sids[3]));
     try std.testing.expectEqual(@as(u32, 0), glyph_of_sid(&font, glyphs, 390));
     // Its FontMatrix in 2048ths, as the TrueType Go font it was made from has them
-    try std.testing.expectEqual(@as(f32, 2048), units_per_em(&font));
+    const matrix = top_matrix(&font).?;
+    try std.testing.expectApproxEqRel(@as(f32, 1.0 / 2048.0), matrix[0], 1e-6);
+    try std.testing.expectApproxEqRel(@as(f32, 1.0 / 2048.0), matrix[3], 1e-6);
+    try std.testing.expect(glyph_dict_matrix(&font, 3) == null); // Not CID-keyed
 }
 
 test "an encoding's supplements give codes glyphs by SID, past its own codes" {

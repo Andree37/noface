@@ -118,6 +118,9 @@ pub const Font = struct {
     clear_len: u32,
     subrs: []const Span,
     glyphs: []const Glyph,
+    /// Its `/FontMatrix` (5.3), from character space to text space: null for a font
+    /// that gives none (`font_matrix`).
+    matrix: ?[6]f32,
 };
 
 /// Font program `program` read in `alloc`; null for one that isn't a Type 1 program, or
@@ -140,6 +143,7 @@ pub fn init(alloc: Allocator, program: []const u8) error{OutOfMemory}!?Font {
         .clear_len = clear_len,
         .subrs = private.subrs.items,
         .glyphs = private.glyphs.items,
+        .matrix = font_matrix(data[0..clear_len]),
     };
     assert(font.glyphs.len <= cff.glyphs_max);
     assert(font.clear_len < font.data.len);
@@ -168,6 +172,7 @@ pub fn copied(font: *const Font, alloc: Allocator) error{OutOfMemory}!Font {
         .clear_len = font.clear_len,
         .subrs = try alloc.dupe(Span, font.subrs),
         .glyphs = try alloc.dupe(Glyph, font.glyphs),
+        .matrix = font.matrix,
     };
     assert(copy.data.len == font.data.len);
     assert(copy.glyphs.len == font.glyphs.len);
@@ -198,25 +203,28 @@ fn glyph_named(font: *const Font, name: []const u8) u32 {
     return 0;
 }
 
-/// Font units to an em by the font's `/FontMatrix` (5.3), its first number the em's
-/// inverse, read as a CFF font's is; 1000 for a font that gives none.
-pub fn units_per_em(font: *const Font) f32 {
-    assert(font.clear_len < font.data.len);
-    var scanner: Scanner = .{ .text = font.data[0..font.clear_len] };
-    // The two tokens before this one, the last first
-    var recent: [2]Span = @splat(.{});
+/// The `/FontMatrix` a program's clear text `clear_text` gives (5.3), from character
+/// space to text space: null for none, or one that isn't an array of six numbers.
+fn font_matrix(clear_text: []const u8) ?[6]f32 {
+    assert(clear_text.len <= std.math.maxInt(u32));
+    var scanner: Scanner = .{ .text = clear_text };
+    var before: Span = .{};
     // Each turn reads a token, at least a byte
-    for (0..font.clear_len) |_| {
+    for (0..clear_text.len) |_| {
         const token = scanner.next() orelse break;
-        if (scanner.is(recent[0], "[") and scanner.is(recent[1], "/FontMatrix")) {
-            const scale = std.fmt.parseFloat(f32, scanner.text_of(token)) catch break;
-            return cff.units_of_scale(scale);
+        if (scanner.is(before, "/FontMatrix")) {
+            if (!scanner.is(token, "[")) return null;
+            var matrix: [6]f32 = undefined;
+            for (&matrix) |*number| {
+                const read = scanner.next() orelse return null;
+                number.* = std.fmt.parseFloat(f32, scanner.text_of(read)) catch return null;
+            }
+            return matrix;
         }
-        const shifted: [2]Span = .{ token, recent[0] }; // Read before it's written
-        recent = shifted;
+        before = token;
     }
-    assert(scanner.cursor <= font.clear_len);
-    return cff.units_of_scale(0); // None given, the default's
+    assert(scanner.cursor <= clear_text.len);
+    return null;
 }
 
 /// The font's own encoding (5.2): each code's glyph name, "" for a code it gives none.
@@ -1083,7 +1091,10 @@ test "a Type 1 program's glyphs are read and drawn: lines, flex, hint replacemen
     try std.testing.expectEqualStrings(".notdef", glyph_name(&font, 0));
     try std.testing.expectEqualStrings("A", glyph_name(&font, 1));
     try std.testing.expectEqual(@as(u32, 3), glyph_named(&font, "acute"));
-    try std.testing.expectEqual(@as(f32, 2048), units_per_em(&font));
+    const matrix = font.matrix.?;
+    try std.testing.expectEqual(@as(f32, 1.0 / 2048.0), matrix[0]);
+    try std.testing.expectEqual(@as(f32, 0), matrix[1]);
+    try std.testing.expectEqual(@as(f32, 1.0 / 2048.0), matrix[3]);
     var names: [codes][]const u8 = undefined;
     encoding(&font, &names);
     try std.testing.expectEqualStrings("A", names['A']);
@@ -1151,7 +1162,6 @@ test "a damaged Type 1 program is refused or drawn in part, never read past its 
         const damaged = try alloc.dupe(u8, whole[0 .. whole.len - turn % whole.len]);
         for (0..1 + turn % 3) |_| damaged[random.uintLessThan(usize, damaged.len)] = random.int(u8);
         const font = try init(alloc, damaged) orelse continue;
-        _ = units_per_em(&font);
         var names: [codes][]const u8 = undefined;
         encoding(&font, &names);
         for (1..glyph_count(&font)) |glyph| {

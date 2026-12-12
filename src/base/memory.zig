@@ -31,6 +31,19 @@ pub fn seal() void {
     sealed = true;
 }
 
+/// A `T` whose bytes mean nothing until written, left as they were: room on the stack a
+/// hot path fills before it reads any of it, as a curve's cut its stack of pieces. Made
+/// `undefined` where it's declared, the safe build fills it with 0xaa each time, hundreds
+/// of bytes a curve or an operand, more than the work done in them; made here, with the
+/// safety off for this alone, it's taken as it comes, and every check the code that
+/// uses it makes is still made.
+pub fn unfilled(comptime T: type) T {
+    @setRuntimeSafety(false);
+    var value: T = undefined;
+    _ = &value;
+    return value;
+}
+
 /// `count` items of `T` from `alloc`, their contents meaning nothing until written:
 /// large buffers kept for a while, only part of which may ever be used. `Allocator.alloc`
 /// fills a new block with 0xaa in safe builds, which makes every page of it resident at

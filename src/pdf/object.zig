@@ -7,6 +7,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
 const hex_digits = @import("hex.zig");
+const memory = @import("../base/memory.zig");
 const Lexer = lexer.Lexer;
 
 pub const Error = lexer.Error || error{OutOfMemory};
@@ -98,7 +99,27 @@ pub fn parse_from(
     context: Context,
 ) Error!Object {
     assert(tokens.at <= tokens.data.len);
-    var stack: [depth_max]Frame = undefined;
+    return switch (first) {
+        .array_open, .dict_open => parse_nested(alloc, tokens, first, context),
+        .array_close, .dict_close => error.Malformed, // Closing what never opened
+        // A value whole in its token, as nearly every operand is: no stack of frames,
+        // whose room the safe build would fill as undefined for every one
+        .integer, .real, .name, .literal, .hex, .keyword => simple(alloc, tokens, first, context),
+    };
+}
+
+/// `parse_from` of an array or a dictionary, `first` the bracket opening it: its values
+/// read into a frame for each nested in it, `depth_max` deep at most.
+fn parse_nested(
+    alloc: std.mem.Allocator,
+    tokens: *Lexer,
+    first: lexer.Token,
+    context: Context,
+) Error!Object {
+    assert(first == .array_open or first == .dict_open);
+    assert(tokens.at <= tokens.data.len);
+    // Each frame written as its bracket opens, before it's read
+    var stack = memory.unfilled([depth_max]Frame);
     var depth: u32 = 0;
     var token = first;
     // Each turn takes a token, and a file has no more tokens than bytes

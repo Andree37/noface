@@ -552,24 +552,28 @@ const Lzw = struct {
         out: *std.ArrayList(u8),
         code: u16,
     ) Error!void {
-        var stack: [lzw_codes_max]u8 = undefined;
-        var length: u32 = 0;
+        // Its length first, along its prefixes to the byte the chain ends at, then its
+        // bytes put straight into `out` from its end back: no string held on the way,
+        // whose room the safe build would fill as undefined for every code
+        var length: u32 = 1;
         var link = code;
         while (link >= lzw_literals) : (length += 1) {
-            if (link == lzw_clear or link == lzw_end or length == stack.len) return error.Malformed;
-            stack[length] = table.last[link];
+            if (link == lzw_clear or link == lzw_end) return error.Malformed;
+            if (length > lzw_codes_max) return error.Malformed; // A chain no table holds
             link = table.prefix[link];
         }
-        stack[length] = @intCast(link);
-        length += 1;
-        assert(length >= 1); // The byte the chain ends at
         try out.ensureUnusedCapacity(alloc, length);
-        var i = length;
-        while (i > 0) {
-            i -= 1;
-            out.appendAssumeCapacity(stack[i]);
+        const start = out.items.len;
+        out.items.len += length;
+        var at = start + length;
+        link = code;
+        while (link >= lzw_literals) {
+            at -= 1;
+            out.items[at] = table.last[link];
+            link = table.prefix[link];
         }
-        assert(length <= stack.len);
+        out.items[start] = @intCast(link);
+        assert(at == start + 1);
     }
 };
 

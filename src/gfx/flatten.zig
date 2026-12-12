@@ -42,6 +42,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const decoded = @import("decoded.zig");
+const memory = @import("../base/memory.zig");
 const raster = @import("raster.zig");
 const Point = raster.Point;
 
@@ -106,7 +107,8 @@ pub const Cut = struct {
     /// The cut of the cubic from `curve[0]` through `curve[1]` and `curve[2]` to
     /// `curve[3]`, in device pixels.
     pub fn of(curve: [4]Point) Cut {
-        var cut: Cut = .{ .stack = undefined, .count = 1 };
+        // Its pieces each written before they're read, as `next` pushes and pops them
+        var cut: Cut = .{ .stack = memory.unfilled([depth_max + 1]Piece), .count = 1 };
         cut.stack[0] = .{ .points = curve, .depth = 0 };
         assert(cut.count <= cut.stack.len);
         return cut;

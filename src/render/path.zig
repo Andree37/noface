@@ -91,35 +91,35 @@ const Symmetric = struct {
     }
 };
 
-/// The space a stroke is worked out in (8.4.3.2): a line's width is in user space, so
-/// through a transform that stretches one way more than another its pen is an ellipse
-/// on the page. In the pen's space it's round: the device's put through `shape`'s
-/// inverse, `shape` being a stretch alone, symmetric and of determinant 1, so areas
-/// keep their size and the polygons their winding. A transform that stretches every way
-/// alike (any turn, flip and uniform scale) has the identity, to the bit, its strokes
-/// worked out in the device's own space.
+/// The space a stroke's bands, joins and caps are worked out in (8.4.3.2): a line's
+/// width is in user space, so through a transform that stretches one way more than
+/// another its pen is an ellipse on the page. In the pen's space it's round: a way on
+/// the device put through `shape`'s inverse, `shape` being a stretch alone, symmetric
+/// and of determinant 1, so areas keep their size and polygons their winding. A
+/// transform that stretches every way alike (any turn, flip and uniform scale) has the
+/// identity, to the bit, its strokes worked out in the device's own space.
 pub const Pen = struct {
-    /// The pen's space to the device.
+    /// A way in the pen's space to the device.
     shape: Symmetric = .{},
-    /// A way along the path in the pen's space to the same way in user space scaled by
-    /// the transform's scale (pdf/matrix.zig `scale`), where dashes are measured.
+    /// A way in the pen's space to the same way in user space scaled by the transform's
+    /// scale (pdf/matrix.zig `scale`), where dashes are measured.
     measure: Symmetric = .{},
 
-    /// A point of the device's space in the pen's: through the inverse of `shape`,
+    /// A way on the device in the pen's space: through the inverse of `shape`,
     /// [[d -b] [-b a]], its determinant being 1.
-    fn pen_point(pen: Pen, at: Point) Point {
+    fn pen_way(pen: Pen, way: Point) Point {
         const shape = pen.shape;
-        return .{ .x = shape.d * at.x - shape.b * at.y, .y = shape.a * at.y - shape.b * at.x };
+        return .{ .x = shape.d * way.x - shape.b * way.y, .y = shape.a * way.y - shape.b * way.x };
     }
 
-    /// A point of the pen's space on the device.
-    fn device_point(pen: Pen, at: Point) Point {
-        return pen.shape.apply(at);
+    /// A way in the pen's space on the device.
+    fn device_way(pen: Pen, way: Point) Point {
+        return pen.shape.apply(way);
     }
 
-    /// How far the way `along` in the pen's space goes, measured as dashes are.
+    /// How far the way `along` on the device goes, measured as dashes are.
     fn measured(pen: Pen, along: Point) f32 {
-        const way = pen.measure.apply(along);
+        const way = pen.measure.apply(pen.pen_way(along));
         return @sqrt(dot(way, way));
     }
 };
@@ -487,18 +487,20 @@ pub fn stroke(path: *const Path, style: Stroke, shape: *Shape) void {
         const points = path.contour_points(index);
         assert(points.len > 0); // Each began with its point
         if (!contour.segmented) continue; // A move alone
-        const whole: Whole = .{ .points = points, .pen = style.pen };
         if (points.len == 1) {
             // Its segments all of no length
-            if (style.cap == .round) disc(&outlined, whole.at(0), style.width / 2);
+            if (style.cap == .round) disc(&outlined, points[0], style.width / 2);
         } else if (style.dashes.len == 0) {
+            const whole: Whole = .{ .points = points };
             stroke_polyline(&outlined, whole, contour.closed, style);
-        } else stroke_dashed(&outlined, whole, contour.closed, style);
+        } else stroke_dashed(&outlined, points, contour.closed, style);
     }
 }
 
-/// The shape a stroke is added to, and the pen it's worked out with: each polygon's
-/// points put from the pen's space onto the device as it's added (`polygon`).
+/// The shape a stroke is added to, and the pen its bands, joins and caps are worked out
+/// with: each made in the pen's space about a point of the path, on the device, and put
+/// there (`Pen.device_way`), so the path's points stay the device's own, none where the
+/// one before it is.
 const Outlined = struct {
     shape: *Shape,
     pen: Pen,
@@ -507,7 +509,6 @@ const Outlined = struct {
 /// A contour's points, whole, as a polyline stroked (`stroke_polyline`) reads them.
 const Whole = struct {
     points: []const Point,
-    pen: Pen,
 
     // usize: a count of a slice's items
     fn count(line: *const Whole) usize {
@@ -516,49 +517,46 @@ const Whole = struct {
 
     // usize: an index into a slice
     fn at(line: *const Whole, index: usize) Point {
-        return line.pen.pen_point(line.points[index]);
+        return line.points[index];
     }
 };
 
 /// A dash's polyline as the path's points give it, none where the one before it is:
 /// from where it starts on a segment (`head`), through the path's corners it turns
-/// (`corners`, read as the contour's `Whole` reads them), to where it ends (`tail`), in
-/// the pen's space, its points read in place rather than copied.
+/// (`corners`), to where it ends (`tail`), its points read in place rather than copied.
 const Polyline = struct {
     head: ?Point,
-    corners: Whole,
+    corners: []const Point,
     tail: ?Point,
 
     /// A dash from `head` through `corners` to `tail`, each end left out where it's the
     /// corner beside it, so no segment has no length.
-    fn dash(head: Point, corners: Whole, tail: Point) Polyline {
-        const line: Polyline = if (corners.count() == 0) .{
+    fn dash(head: Point, corners: []const Point, tail: Point) Polyline {
+        const line: Polyline = if (corners.len == 0) .{
             .head = head,
-            .corners = corners,
+            .corners = &.{},
             .tail = if (same(head, tail)) null else tail,
         } else .{
-            .head = if (same(head, corners.at(0))) null else head,
+            .head = if (same(head, corners[0])) null else head,
             .corners = corners,
-            .tail = if (same(tail, corners.at(corners.count() - 1))) null else tail,
+            .tail = if (same(tail, corners[corners.len - 1])) null else tail,
         };
         assert(line.count() >= 1);
-        assert(line.count() <= corners.count() + 2);
+        assert(line.count() <= corners.len + 2);
         return line;
     }
 
     // usize: a count of a slice's items
     fn count(line: *const Polyline) usize {
-        const ends = @as(u32, @intFromBool(line.head != null)) + @intFromBool(line.tail != null);
-        return ends + line.corners.count();
+        return @intFromBool(line.head != null) + line.corners.len + @intFromBool(line.tail != null);
     }
 
     // usize: an index into a slice
     fn at(line: *const Polyline, index: usize) Point {
         const from_head = @intFromBool(line.head != null);
         if (index < from_head) return line.head.?;
-        const corner = index - from_head;
-        if (corner < line.corners.count()) return line.corners.at(corner);
-        assert(corner == line.corners.count()); // The tail, the last
+        if (index - from_head < line.corners.len) return line.corners[index - from_head];
+        assert(index - from_head == line.corners.len); // The tail, the last
         return line.tail.?;
     }
 };
@@ -600,19 +598,15 @@ const Dash = struct {
     fn stroke(
         dash: Dash,
         shape: *const Outlined,
-        points: Whole,
+        points: []const Point,
         last: u32,
         tail: Point,
         style: Stroke,
     ) void {
         assert(dash.segment <= last);
-        assert(last < points.count());
+        assert(last < points.len);
         // The ends of the segments it ran through, each but its last
-        const corners: Whole = .{
-            .points = points.points[dash.segment + 1 .. last + 1],
-            .pen = points.pen,
-        };
-        const line: Polyline = .dash(dash.head, corners, tail);
+        const line: Polyline = .dash(dash.head, points[dash.segment + 1 .. last + 1], tail);
         if (line.count() == 1) {
             caps_alone(shape, dash.head, dash.along, style.width / 2, style.cap);
         } else stroke_polyline(shape, line, false, style);
@@ -623,20 +617,21 @@ const Dash = struct {
 /// each a polyline turning the corners it reaches. Each step along it is work for the
 /// page's budget, as a pattern of tiny dashes steps nearly without end: past it the
 /// rest is passed over.
-fn stroke_dashed(shape: *const Outlined, points: Whole, closed: bool, style: Stroke) void {
+fn stroke_dashed(shape: *const Outlined, points: []const Point, closed: bool, style: Stroke) void {
     var total: f32 = 0;
     for (style.dashes) |length| total += @max(length, 0);
-    if (!(total > 0)) return stroke_polyline(shape, points, closed, style); // All zero: solid
-    assert(points.count() >= 2);
+    const whole: Whole = .{ .points = points };
+    if (!(total > 0)) return stroke_polyline(shape, whole, closed, style); // All zero: solid
+    assert(points.len >= 2);
     assert(style.dashes.len > 0);
     var pattern: Pattern = .start(style.dashes, style.phase, total);
     var dash: ?Dash = null;
-    const count = points.count();
+    const count = points.len;
     const segments: u32 = @intCast(if (closed) count else count - 1);
-    var reached = points.at(0);
+    var reached = points[0];
     for (0..segments) |k| {
-        var start = points.at(k);
-        const end = points.at((k + 1) % count);
+        var start = points[k];
+        const end = points[(k + 1) % count];
         // The segment's way, worked out from its ends: where a dash on it is, near its
         // end, may be the end's very point
         const along = sub(end, start);
@@ -705,7 +700,8 @@ const Pattern = struct {
 /// a path add up under nonzero instead of cancelling where they cross.
 fn band(shape: *const Outlined, from: Point, to: Point, half: f32) void {
     assert(half > 0);
-    const side = normal(from, to, half);
+    const way = shape.pen.pen_way(sub(to, from)); // In the pen's space, where it's round
+    const side = shape.pen.device_way(norm(quarter_turned(way), half));
     polygon(shape, &.{
         .{ .x = from.x + side.x, .y = from.y + side.y },
         .{ .x = to.x + side.x, .y = to.y + side.y },
@@ -731,18 +727,18 @@ fn join(
         .miter, .bevel => {},
     }
     assert(half > 0);
-    const normal_in = normal(from, corner, half);
-    const normal_out = normal(corner, to, half);
-    const turn = cross(sub(corner, from), sub(to, corner));
+    const pen = shape.pen;
+    // The two segments' ways and normals in the pen's space, where it's round
+    const way_in = pen.pen_way(sub(corner, from));
+    const way_out = pen.pen_way(sub(to, corner));
+    const normal_in = norm(quarter_turned(way_in), half);
+    const normal_out = norm(quarter_turned(way_out), half);
+    const turn = cross(way_in, way_out);
     const sign: f32 = if (turn > 0) -1 else 1; // The outer side of the corner
-    const corner_in: Point = .{
-        .x = corner.x + normal_in.x * sign,
-        .y = corner.y + normal_in.y * sign,
-    };
-    const corner_out: Point = .{
-        .x = corner.x + normal_out.x * sign,
-        .y = corner.y + normal_out.y * sign,
-    };
+    const side_in = pen.device_way(.{ .x = normal_in.x * sign, .y = normal_in.y * sign });
+    const side_out = pen.device_way(.{ .x = normal_out.x * sign, .y = normal_out.y * sign });
+    const corner_in: Point = .{ .x = corner.x + side_in.x, .y = corner.y + side_in.y };
+    const corner_out: Point = .{ .x = corner.x + side_out.x, .y = corner.y + side_out.y };
     polygon(shape, &.{ corner, corner_in, corner_out });
     if (style.join == .bevel) return;
     assert(style.join == .miter);
@@ -753,7 +749,8 @@ fn join(
         .x = normal_in.x + normal_out.x,
         .y = normal_in.y + normal_out.y,
     }, half * miter_ratio);
-    const tip: Point = .{ .x = corner.x + middle.x * sign, .y = corner.y + middle.y * sign };
+    const out = pen.device_way(.{ .x = middle.x * sign, .y = middle.y * sign });
+    const tip: Point = .{ .x = corner.x + out.x, .y = corner.y + out.y };
     polygon(shape, &.{ corner_in, tip, corner_out });
 }
 
@@ -790,12 +787,16 @@ const Reach = enum { ahead, both_ways };
 fn square(shape: *const Outlined, at: Point, along: Point, half: f32, reach: Reach) void {
     assert(half > 0);
     assert(!same(along, .{ .x = 0, .y = 0 })); // A segment's way: it has a length
-    const ahead = norm(along, half);
-    const side = norm(.{ .x = -along.y, .y = along.x }, half);
-    const back: Point = switch (reach) {
+    const pen = shape.pen;
+    // Its way and side in the pen's space, where it's round, put on the device
+    const way = pen.pen_way(along);
+    const ahead_pen = norm(way, half);
+    const ahead = pen.device_way(ahead_pen);
+    const side = pen.device_way(norm(quarter_turned(way), half));
+    const back = pen.device_way(switch (reach) {
         .ahead => .{ .x = 0, .y = 0 },
-        .both_ways => .{ .x = -ahead.x, .y = -ahead.y },
-    };
+        .both_ways => .{ .x = -ahead_pen.x, .y = -ahead_pen.y },
+    });
     polygon(shape, &.{
         .{ .x = at.x + side.x + back.x, .y = at.y + side.y + back.y },
         .{ .x = at.x + side.x + ahead.x, .y = at.y + side.y + ahead.y },
@@ -809,7 +810,8 @@ fn disc(shape: *const Outlined, at: Point, half: f32) void {
     assert(half > 0);
     var points: [round_points]Point = undefined;
     for (&points, circle) |*point, unit| {
-        point.* = .{ .x = at.x + half * unit.x, .y = at.y + half * unit.y };
+        const out = shape.pen.device_way(.{ .x = half * unit.x, .y = half * unit.y });
+        point.* = .{ .x = at.x + out.x, .y = at.y + out.y };
     }
     polygon(shape, &points);
     assert(points.len == round_points);
@@ -821,14 +823,9 @@ fn polygon(shape: *const Outlined, points: []const Point) void {
     assert(points.len <= round_points);
     var area: f32 = 0;
     for (points, 0..) |point, i| area += cross(point, points[(i + 1) % points.len]);
-    // On the device, where the pen keeps the winding: its determinant is 1
-    var placed: [round_points]Point = undefined;
-    for (points, placed[0..points.len]) |point, *on_device| {
-        on_device.* = shape.pen.device_point(point);
-    }
     for (0..points.len) |i| {
-        const start = placed[i];
-        const end = placed[(i + 1) % points.len];
+        const start = points[i];
+        const end = points[(i + 1) % points.len];
         if (area >= 0) shape.shape.line(start, end) else shape.shape.line(end, start);
     }
 }
@@ -857,9 +854,9 @@ fn norm(vector: Point, length: f32) Point {
     return .{ .x = vector.x / length_now * length, .y = vector.y / length_now * length };
 }
 
-/// The segment's normal, `half` long.
-fn normal(a: Point, b: Point, half: f32) Point {
-    return norm(.{ .x = a.y - b.y, .y = b.x - a.x }, half);
+/// `way` turned a quarter, its length kept: a segment's normal.
+fn quarter_turned(way: Point) Point {
+    return .{ .x = -way.y, .y = way.x };
 }
 
 /// The room a test's path holds.
@@ -1016,6 +1013,28 @@ test "a transform that stretches every way alike strokes with the device's own p
     const flat = through(width_user, 0, 1, 2, 2, 4); // No area: a hairline's round pen
     try std.testing.expectEqual(Pen{}, flat.pen);
     try std.testing.expectEqual(@as(f32, 1), flat.width);
+}
+
+test "a stretched pen strokes points a hair apart, its caps facing the device's way" {
+    // Two points the least apart a float can be: once worked out in the pen's space,
+    // they could be one point there, and a cap facing no way failed an assertion
+    const alloc = std.testing.allocator;
+    const side = 8;
+    var shape_raster = try raster.Raster.init(alloc, side, side);
+    defer shape_raster.deinit(alloc);
+    var path: Path = try .init(alloc, test_room);
+    defer path.deinit(alloc);
+    const at: f32 = side / 2;
+    path.move_to(.{ .x = at, .y = at });
+    path.line_to(.{ .x = std.math.nextAfter(f32, at, side), .y = at });
+    path.line_to(.{ .x = std.math.nextAfter(f32, at, side), .y = std.math.nextAfter(f32, at, 0) });
+    const scale = @sqrt(@abs(0.3 * 0.01 - 0.2 * -0.1));
+    const drawn = through(2, scale, 0.3, 0.2, -0.1, 0.01);
+    var pixels: [side * side]u8 = undefined;
+    for ([_]Cap{ .butt, .round, .square }) |kind| {
+        const style: Stroke = .{ .width = drawn.width, .pen = drawn.pen, .cap = kind };
+        try test_stroke(&shape_raster, &path, style, &pixels);
+    }
 }
 
 test "a hairline through a stretch is a pixel wide every way" {

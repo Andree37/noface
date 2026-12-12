@@ -890,8 +890,6 @@ pub const Painter = struct {
     counts: raster.RowCounts,
     /// The page's path, in the rooms lent.
     path: *path_mod.Path,
-    /// A clip asked for (`W`, `W*`) by the path being built, applied when it's painted.
-    pending_clip: ?raster.Rule = null,
     /// The path a glyph is traced into, in the rooms lent.
     glyph_path: *path_mod.Path,
     /// The clips' masks, lent by whoever draws the page: one for the page and every

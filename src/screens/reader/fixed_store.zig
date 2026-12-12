@@ -141,7 +141,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// (pdf/encodings.zig `zapf_dingbats`), and drawn in the symbols face, whose file the
 /// faces' print says whether pages were measured with. And text in a stroking mode
 /// stroked, its outline alone where it isn't filled (render/text_draw.zig), where it
-/// was filled: so such a page's ink, and its measure, differ.
+/// was filled: so such a page's ink, and its measure, differ. And a `W` no painting
+/// follows in a form clipping nothing after it (pdf/walk.zig), so such a page inks what
+/// it hid.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

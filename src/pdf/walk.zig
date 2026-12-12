@@ -142,11 +142,13 @@ pub const Point = struct { x: f32, y: f32 };
 pub const Rule = enum { nonzero, even_odd };
 
 /// What a painting operator does with the path (8.5.3): closes it first or not, fills
-/// it by a rule or not, strokes it or not. `n` does none, ending the path.
+/// it by a rule or not, strokes it or not. `n` does none, ending the path. Then clips
+/// what's drawn after it to the path, by the rule `W` or `W*` asked for it (8.5.4).
 pub const Painting = struct {
     close: bool,
     fill: ?Rule,
     stroke: bool,
+    clip: ?Rule,
 };
 
 /// Which colour a colour operator sets: the fill's, or the stroke's.
@@ -244,8 +246,6 @@ pub const Command = union(enum) {
     curve_to: Curve,
     rectangle: Rectangle,
     close,
-    /// `W` or `W*`: the path painted next clips what's drawn after it.
-    clip: Rule,
     painting: Painting,
     line_width: f32,
     line_cap: LineCap,
@@ -351,6 +351,10 @@ fn Frame(comptime State: type) type {
         machine: text_state.Machine = .{},
         /// The text-showing operator whose glyphs are being placed, one a turn.
         show: ?text_state.Show = null,
+        /// The clip `W` or `W*` asked of the path its content builds, handed with the
+        /// painting that ends that path (8.5.4): its own, so a `W` no painting follows
+        /// ends with the content it's in, as the state that content set does (8.10.1).
+        clip: ?Rule = null,
         /// The marked-content sequences its content has begun and not ended (`BMC`,
         /// `BDC`, 14.6), and how many were open once the first of optional content
         /// that isn't shown began: null while what it reads is shown (8.11.3.2).
@@ -525,8 +529,8 @@ fn box_clipped(
     };
     assert(!(rectangle.width < 0));
     try sink.command(&frame.gs, frame.resources, .{ .rectangle = rectangle });
-    try sink.command(&frame.gs, frame.resources, .{ .clip = .nonzero });
-    try sink.command(&frame.gs, frame.resources, .{ .painting = painting_of(.n) });
+    const ended = painting_of(.n, .nonzero);
+    try sink.command(&frame.gs, frame.resources, .{ .painting = ended });
 }
 
 /// The form or glyph frame `frame` read to its end: the state saved as it was entered
@@ -588,6 +592,8 @@ const Group = union(enum) {
     /// A graphics state parameter dictionary set (8.4.5), which may hold a soft mask.
     graphics_state: enum { gs },
     path: Path,
+    /// The clipping path operators (8.5.4).
+    clip: enum { W, @"W*" },
     painting: Paints,
     line: Line,
     color: Colors,
@@ -606,7 +612,7 @@ const Group = union(enum) {
 };
 
 /// The path operators (8.5.2).
-const Path = enum { m, l, c, v, y, re, h, W, @"W*" };
+const Path = enum { m, l, c, v, y, re, h };
 /// The painting operators (8.5.3).
 const Paints = enum { b, B, @"b*", @"B*", f, F, @"f*", S, s, n };
 /// The line's state (8.4.3).
@@ -647,9 +653,8 @@ fn operate(
         .path => |path| if (path_command(path, operands)) |command| {
             try hand(WalkFrame, sink, frame, command);
         },
-        .painting => |painting| {
-            try hand(WalkFrame, sink, frame, .{ .painting = painting_of(painting) });
-        },
+        .clip => |clip| frame.clip = if (clip == .W) .nonzero else .even_odd,
+        .painting => |painting| try path_painted(WalkFrame, sink, frame, painting),
         .line => |line| if (line_command(line, operands)) |command| {
             try hand(WalkFrame, sink, frame, command);
         },
@@ -682,6 +687,21 @@ fn operate(
         .passed => {},
     }
     return null;
+}
+
+/// The painting operator `painting` (8.5.3) ending the path `frame`'s content built,
+/// handed with the clip `W` or `W*` asked of that path, which ends with it (8.5.4).
+fn path_painted(
+    comptime WalkFrame: type,
+    sink: anytype,
+    frame: *WalkFrame,
+    painting: Paints,
+) document.Error!void {
+    const ended = painting_of(painting, frame.clip);
+    assert(std.meta.eql(ended.clip, frame.clip));
+    frame.clip = null;
+    try hand(WalkFrame, sink, frame, .{ .painting = ended });
+    assert(frame.clip == null); // Handing paints, never sets a clip
 }
 
 /// The next glyph the top frame of `frames` shows, placed by its text object: its
@@ -784,10 +804,10 @@ fn hand(
 /// does; a picture isn't drawn.
 fn unpainted(command: Command) ?Command {
     return switch (command) {
-        .move_to, .line_to, .curve_to, .rectangle, .close, .clip => command,
+        .move_to, .line_to, .curve_to, .rectangle, .close => command,
         .line_width, .line_cap, .line_join, .miter_limit, .dash => command,
         .color_space, .text_end, .save, .restore => command,
-        .painting => .{ .painting = .{ .close = false, .fill = null, .stroke = false } },
+        .painting => |painting| .{ .painting = painting_of(.n, painting.clip) },
         .image, .inline_image, .shading => null,
     };
 }
@@ -1154,23 +1174,22 @@ fn path_command(operator: Path, operands: []const Object) ?Command {
             .height = number_or(operands[3], 0),
         } } else null,
         .h => .close,
-        .W => .{ .clip = .nonzero },
-        .@"W*" => .{ .clip = .even_odd },
     };
 }
 
-/// What a painting operator (8.5.3) does with the path.
-fn painting_of(operator: Paints) Painting {
+/// What a painting operator (8.5.3) does with the path, then clipping to it by `clip`,
+/// the rule `W` or `W*` asked of it (8.5.4), or not.
+fn painting_of(operator: Paints, clip: ?Rule) Painting {
     const painting: Painting = switch (operator) {
-        .f, .F => .{ .close = false, .fill = .nonzero, .stroke = false },
-        .@"f*" => .{ .close = false, .fill = .even_odd, .stroke = false },
-        .S => .{ .close = false, .fill = null, .stroke = true },
-        .s => .{ .close = true, .fill = null, .stroke = true },
-        .B => .{ .close = false, .fill = .nonzero, .stroke = true },
-        .@"B*" => .{ .close = false, .fill = .even_odd, .stroke = true },
-        .b => .{ .close = true, .fill = .nonzero, .stroke = true },
-        .@"b*" => .{ .close = true, .fill = .even_odd, .stroke = true },
-        .n => .{ .close = false, .fill = null, .stroke = false },
+        .f, .F => .{ .close = false, .fill = .nonzero, .stroke = false, .clip = clip },
+        .@"f*" => .{ .close = false, .fill = .even_odd, .stroke = false, .clip = clip },
+        .S => .{ .close = false, .fill = null, .stroke = true, .clip = clip },
+        .s => .{ .close = true, .fill = null, .stroke = true, .clip = clip },
+        .B => .{ .close = false, .fill = .nonzero, .stroke = true, .clip = clip },
+        .@"B*" => .{ .close = false, .fill = .even_odd, .stroke = true, .clip = clip },
+        .b => .{ .close = true, .fill = .nonzero, .stroke = true, .clip = clip },
+        .@"b*" => .{ .close = true, .fill = .even_odd, .stroke = true, .clip = clip },
+        .n => .{ .close = false, .fill = null, .stroke = false, .clip = clip },
     };
     // Closing matters only to a stroke: a fill closes every subpath anyway
     if (painting.close) assert(painting.stroke);
@@ -1354,7 +1373,9 @@ const Recorder = struct {
     pub fn command(recorder: *Recorder, gs: *State, _: Dict, given: Command) document.Error!void {
         if (given == .line_width) gs.paint.width = given.line_width;
         if (given == .image) recorder.images += 1;
-        try recorder.note(@tagName(given));
+        // A painting that clips is noted as `clipping`
+        const clips = given == .painting and given.painting.clip != null;
+        try recorder.note(if (clips) "clipping" else @tagName(given));
     }
 
     pub fn color(recorder: *Recorder, _: *State, _: Dict, _: Color) document.Error!?Cell {
@@ -1450,8 +1471,36 @@ test "a form that draws itself is read once, not inside itself" {
     try walk(&doc, alloc, &recorder, null, contents, page.resources, gs);
     // The page draws the form thirty times, each move it makes once, its own thirty
     // `Do`s passed over inside it, each drawing saved, clipped to its box and restored
-    const moves = comptime repeated("save rectangle clip painting move_to restore ", 30);
+    const moves = comptime repeated("save rectangle clipping move_to restore ", 30);
     try std.testing.expectEqualStrings(moves, recorder.commands.items);
+}
+
+test "a W clips the path its own content paints next, never the content that drew it" {
+    // The form ends asking a clip of a path it never paints: once, the page's next
+    // fill took that clip, and nothing after it was drawn outside that fill
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const work = arena.allocator();
+    const pdf = try test_files.pdf(work, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
+            "/Resources << /XObject << /X 5 0 R >> >> >>",
+        try stream_of(work, "", "/X Do 0 0 1 1 re f W q Q 0 0 1 1 re f 0 0 1 1 re f"),
+        try stream_of(work, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]", "q Q W"),
+    });
+    var doc = try Document.open(work, pdf, "");
+    var recorder: Recorder = .{ .doc = &doc, .work = work };
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, work, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    try walk(&doc, work, &recorder, null, contents, page.resources, gs);
+    // The form's box its one clip; the page's own `W`, across its `q` and `Q`, the
+    // clip of the path the page paints next, and of that one alone
+    const commands = "save rectangle clipping save restore restore rectangle painting " ++
+        "save restore rectangle clipping rectangle painting ";
+    try std.testing.expectEqualStrings(commands, recorder.commands.items);
 }
 
 test "a page's content parts unpack to its most together, a part past what's left passed over" {
@@ -1514,9 +1563,9 @@ test "a sink is handed what the walk doesn't read, its own state saved and resto
     // each as its command, `q` and `Q` and a form's bounds as saves and restores, a form
     // clipped to its box
     try std.testing.expectEqualStrings("save line_width text_end restore text_end " ++
-        "save rectangle clip painting line_width text_end restore text_end text_end text_end " ++
+        "save rectangle clipping line_width text_end restore text_end text_end text_end " ++
         "image image move_to line_to " ++
-        "curve_to curve_to curve_to rectangle close clip painting color color color_space " ++
+        "curve_to curve_to curve_to rectangle close clipping color color color_space " ++
         "dash graphics_state line_cap line_join miter_limit painting ", recorder.commands.items);
     try std.testing.expectEqual(@as(u32, 2), recorder.images);
     // Its line width saved by `q` and put back by `Q`, set in the form for it alone
@@ -1642,7 +1691,7 @@ test "a pattern's cell runs in a state of its own, as often as asked, never insi
     const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
     try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
     // Run twice, each begun, saved, clipped to its box, put back and ended
-    const run = "cell_begun save rectangle clip painting text_end color restore cell_ended ";
+    const run = "cell_begun save rectangle clipping text_end color restore cell_ended ";
     const commands = "line_width color " ++ run ++ run ++ "text_end ";
     try std.testing.expectEqualStrings(commands, recorder.commands.items);
     // Its text drawn in its own state, at its own origin, none of it the page's
@@ -1655,14 +1704,14 @@ test "a pattern's cell runs in a state of its own, as often as asked, never insi
 }
 
 test "each painting operator closes, fills and strokes as the spec says" {
-    const fill_stroke = painting_of(.B);
+    const fill_stroke = painting_of(.B, null);
     try std.testing.expect(!fill_stroke.close);
     try std.testing.expectEqual(@as(?Rule, .nonzero), fill_stroke.fill);
     try std.testing.expect(fill_stroke.stroke);
-    const b_star = painting_of(.@"b*");
+    const b_star = painting_of(.@"b*", null);
     try std.testing.expect(b_star.close);
     try std.testing.expectEqual(@as(?Rule, .even_odd), b_star.fill);
-    const none = painting_of(.n);
+    const none = painting_of(.n, .even_odd);
     try std.testing.expect(none.fill == null);
     try std.testing.expect(!none.stroke);
 }

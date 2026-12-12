@@ -370,7 +370,6 @@ const Drawing = struct {
             .curve_to => |curve| curve_to(painter, ctm, curve),
             .rectangle => |rect| rectangle(painter, ctm, rect),
             .close => painter.path.close(),
-            .clip => |rule| painter.pending_clip = rule_of(rule),
             .painting => |painting| try paint(painter, state, ctm, painting),
             .shading => |name| try drawing.shade(graphics, resources, name),
             .line_width => |width| state.line_width = width,
@@ -766,8 +765,7 @@ fn paint(
         const style = painter_mod.stroke_of(state, ctm, &dashes);
         painter.stroke(painter.path, style, state);
     }
-    if (painter.pending_clip) |rule| state.clip = try painter.clip_to(state.clip, rule);
-    painter.pending_clip = null;
+    if (painting.clip) |rule| state.clip = try painter.clip_to(state.clip, rule_of(rule));
     painter.path.clear();
     assert(painter.path.contours.items.len == 0);
     assert(painter.raster.between_shapes());

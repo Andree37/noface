@@ -149,7 +149,8 @@ const saved_file = @import("../../base/saved_file.zig");
 /// stream's header numbers it (pdf/document.zig `position_of`), so a file whose table
 /// wraps its index reads its own objects. And a standard font's non-breaking space and
 /// soft hyphen as wide as its space and hyphen (pdf/text_font.zig `typeset_as`), so
-/// such text is set narrower.
+/// such text is set narrower. And a graphics state's `/Font` set as `Tf` sets one
+/// (pdf/walk.zig), so such text is read and set in its own font.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

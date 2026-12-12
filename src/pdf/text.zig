@@ -187,14 +187,8 @@ const Reading = struct {
     }
 
     /// A graphics state's line and paint are the renderer's, and a soft mask's group
-    /// draws, none of its text the page's characters: never run.
-    // Assertions: it does nothing, as a page's text is read without its graphics state.
-    pub fn graphics_state(
-        _: *Reading,
-        _: *State,
-        _: Dict,
-        _: []const u8,
-    ) document.Error!?object.Ref {
+    /// draws, none of its text the page's characters: never run. Its font the walk sets.
+    pub fn graphics_state(_: *Reading, _: *State, _: Dict) document.Error!?object.Ref {
         return null;
     }
 

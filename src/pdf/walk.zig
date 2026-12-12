@@ -22,9 +22,10 @@
 //!     starts in `gs`, for the sink to set its own part of;
 //!   `cell_ended(sink) !?Cell`: the innermost cell begun has ended: the same cell
 //!     handed back to be run again, or none;
-//!   `graphics_state(sink, gs, resources, name) !?Ref`: a graphics state parameter
-//!     dictionary set (`gs`, 8.4.5), or with it the form of a soft mask's group handed
-//!     back (11.6.5.2), which the walk runs as it runs a form, from the state it's set in;
+//!   `graphics_state(sink, gs, parameters) !?Ref`: a graphics state parameter
+//!     dictionary set (`gs`, 8.4.5), but for its font, which the walk sets; or with it
+//!     the form of a soft mask's group handed back (11.6.5.2), which the walk runs as it
+//!     runs a form, from the state it's set in;
 //!   `mask_begun(sink, gs) !void`, `mask_ended(sink, under) !void`: that group begun,
 //!     clipped to its box, and ended, `under` the state the mask was set in;
 //!   `group_begun(sink, gs, group) !void`, `group_ended(sink, under) !void`: a form that
@@ -750,10 +751,23 @@ fn set_font(
 ) document.Error!void {
     assert(operands.len == 2);
     const named = try font_named(reading.doc, frame.resources, operands[0]);
-    frame.gs.font = if (named) |font| try reading.sink.font(font) else null;
+    try font_chosen(WalkFrame, reading, frame, named, operands[1].number() orelse 0);
+}
+
+/// The text font (9.3.1) `font`, a font dictionary or a reference to one (null for
+/// none), set at `size`: by `Tf`, or by a graphics state's `/Font` (8.4.5).
+fn font_chosen(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frame: *WalkFrame,
+    font: ?Object,
+    size: f64,
+) document.Error!void {
+    frame.gs.font = if (font) |given| try reading.sink.font(given) else null;
     frame.gs.text.font = if (frame.gs.font) |set| &set.text else null;
-    frame.gs.text.size = @floatCast(operands[1].number() orelse 0);
+    frame.gs.text.size = @floatCast(size);
     assert((frame.gs.font == null) == (frame.gs.text.font == null));
+    if (font == null) assert(frame.gs.font == null);
 }
 
 /// `Do` with its `operands`: a picture handed to the sink, or the frame of the form it
@@ -1069,9 +1083,10 @@ fn transparency_group(doc: *Document, dict: Dict) error{OutOfMemory}!?Dict {
     return if (std.mem.eql(u8, name, "Transparency")) group else null;
 }
 
-/// `gs` with its `operands` (8.4.5): the graphics state parameter dictionary it names
-/// set by the sink, and the frame of the soft mask's group it hands back, to be read
-/// next; null for none.
+/// `gs` with its `operands` (8.4.5): the graphics state parameter dictionary the
+/// resources name so, its font (`/Font`) set here, as `Tf` sets one, and the rest by
+/// the sink, and the frame of the soft mask's group it hands back, to be read next;
+/// null for none.
 fn graphics_state(
     comptime WalkFrame: type,
     reading: anytype,
@@ -1083,9 +1098,29 @@ fn graphics_state(
     if (operands.len != 1) return null;
     const name = operands[0].as_name() orelse return null;
     const frame = &frames[frames.len - 1];
-    const sink = reading.sink;
-    const mask = try sink.graphics_state(&frame.gs, frame.resources, name) orelse return null;
+    const doc = reading.doc;
+    const states = try doc.dict_of(frame.resources.get("ExtGState")) orelse return null;
+    const parameters = try doc.dict_of(states.get(name)) orelse return null;
+    try state_font_set(WalkFrame, reading, frame, parameters);
+    const mask = try reading.sink.graphics_state(&frame.gs, parameters) orelse return null;
     return mask_next(WalkFrame, reading, frames, mask);
+}
+
+/// A graphics state parameter dictionary's font, `/Font [font size]` (8.4.5, table
+/// 58): the font and its size set as `Tf` sets them. Nothing for an entry that isn't
+/// a font and a number.
+// Assertions: it reads the file's own dictionary; `font_chosen` asserts what it sets.
+fn state_font_set(
+    comptime WalkFrame: type,
+    reading: anytype,
+    frame: *WalkFrame,
+    parameters: Dict,
+) document.Error!void {
+    const doc = reading.doc;
+    const given = try doc.deref(parameters.get("Font") orelse return);
+    if (given != .array or given.array.len != 2) return;
+    const size = (try doc.deref(given.array[1])).number() orelse return;
+    try font_chosen(WalkFrame, reading, frame, given.array[0], size);
 }
 
 /// The frame of the soft mask group form `ref` (11.6.5.2), handed back by the sink for
@@ -1396,12 +1431,7 @@ const Recorder = struct {
     }
 
     /// The mask handed back for every graphics state set.
-    pub fn graphics_state(
-        recorder: *Recorder,
-        _: *State,
-        _: Dict,
-        _: []const u8,
-    ) document.Error!?object.Ref {
+    pub fn graphics_state(recorder: *Recorder, _: *State, _: Dict) document.Error!?object.Ref {
         try recorder.note("graphics_state");
         return recorder.mask;
     }
@@ -1529,6 +1559,35 @@ test "a page's content parts unpack to its most together, a part past what's lef
     try std.testing.expectEqual(part_bytes, contents[0].len);
 }
 
+test "a graphics state's font sets the text font and size, as Tf does" {
+    // `/GS gs` with `/Font [Courier 9]` after `Tf` set another at 10: once, its font was
+    // passed over and the text set in the other, at the other's size
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const size = 9;
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> " ++
+            "/ExtGState << /GS << /Font [5 0 R 9] >> >> >> >>",
+        try stream_of(alloc, "", "/F1 10 Tf /GS gs BT (ab) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    var recorder: Recorder = .{ .doc = &doc, .work = alloc };
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, alloc, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    try walk(&doc, alloc, &recorder, null, contents, page.resources, gs);
+    const seen = recorder.glyphs.items;
+    try std.testing.expectEqual(2, seen.len);
+    // Courier's every glyph 600 thousandths of an em, at the state's size
+    const courier_advance = 0.6 * size;
+    try std.testing.expectApproxEqAbs(courier_advance, seen[1].x - seen[0].x, 1e-4);
+}
+
 test "a sink is handed what the walk doesn't read, its own state saved and restored with q" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1544,7 +1603,7 @@ test "a sink is handed what the walk doesn't read, its own state saved and resto
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> " ++
-            "/XObject << /X1 6 0 R /I1 7 0 R >> >> >>",
+            "/XObject << /X1 6 0 R /I1 7 0 R >> /ExtGState << /Name << /LW 1 >> >> >> >>",
         try stream_of(alloc, "", show),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
         try stream_of(alloc, "/Type /XObject /Subtype /Form /BBox [0 0 100 100] " ++

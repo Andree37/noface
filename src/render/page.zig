@@ -596,20 +596,18 @@ const Drawing = struct {
         return null;
     }
 
-    /// `gs` (8.4.5): the graphics state parameter dictionary the resources name set,
-    /// and its soft mask (11.6.5.2): none, or the mask its dictionary asks for, its
-    /// group handed back for the walk to draw (transparency.zig `Layers.mask_begun`), the
-    /// state without a mask until it's made. Null when no group's to be drawn.
-    // Assertions: it looks up the file's own names, whatever they hold.
+    /// `gs` (8.4.5): the graphics state parameter dictionary `parameters` set, but for
+    /// its font, which the walk sets, and its soft mask (11.6.5.2): none, or the mask
+    /// its dictionary asks for, its group handed back for the walk to draw
+    /// (transparency.zig `Layers.mask_begun`), the state without a mask until it's made.
+    /// Null when no group's to be drawn.
+    // Assertions: it reads the file's own dictionary, whatever it holds.
     pub fn graphics_state(
         drawing: *Drawing,
         graphics: *State,
-        resources: Dict,
-        name: []const u8,
+        parameters: Dict,
     ) Error!?pdf_object.Ref {
         const doc = drawing.doc;
-        const states = try doc.dict_of(resources.get("ExtGState")) orelse return null;
-        const parameters = try doc.dict_of(states.get(name)) orelse return null;
         const state = &graphics.paint;
         try parameters_set(doc, state, parameters);
         const given = parameters.get("SMask") orelse return null;

@@ -1657,6 +1657,10 @@ test "a picture of more samples than a page's memory holds is sampled down, the 
     try std.testing.expect(ink(with_picture.pixels[middle_row..][0..100]) > 0); // Picture
 }
 
+/// A picture as wide as no page short of memory holds a row of it and its grays: its
+/// samples read a row at a time, a picture's memory is a row's and its grays'.
+pub const test_wide_picture = .{ .width = 3_000_000, .height = 1 };
+
 /// A picture XObject of `width` by `height` samples, `components` a sample (gray or
 /// RGB), 8 bits each, Flate-compressed: each row the same random bytes, as a scanned
 /// page compresses well and unpacks to megabytes.
@@ -1685,8 +1689,10 @@ test "a picture the page's memory can't hold is a gray box where it's shown, the
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    // 8 MB of grays, as many as a picture's samples are made, past the page's memory here
-    const scan = try test_picture_stream(alloc, 2800, 2900, 1);
+    // A row of 3 MB samples, read as it comes, it and its grays past the page's memory
+    // here
+    const wide = test_wide_picture;
+    const scan = try test_picture_stream(alloc, wide.width, wide.height, 1);
     const text = "0 g BT /F1 40 Tf 110 60 Td (HH) Tj ET "; // Right of the picture
     const shown = "q 100 0 0 100 0 0 cm /Im Do Q " ++ text;
     const pdf = try case_pdf(alloc, &.{ text, shown }, scan);

@@ -196,6 +196,13 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
     try std.testing.expectError(error.NotAPicture, not_one);
 }
 
+/// A one-page PDF whose page is a picture of rows of 3 MB samples, each and its grays
+/// more than a page short of memory holds, its samples read a row at a time.
+pub fn test_wide_picture_pdf(alloc: std.mem.Allocator) ![]u8 {
+    const wide = render.test_wide_picture;
+    return test_picture_pdf(alloc, wide.width, wide.height, 1);
+}
+
 /// A one-page PDF whose page is a picture of `width` by `height` samples, filling it
 /// (page.zig `test_picture_stream`).
 pub fn test_picture_pdf(alloc: std.mem.Allocator, width: u32, height: u32, components: u32) ![]u8 {
@@ -212,8 +219,8 @@ pub fn test_picture_pdf(alloc: std.mem.Allocator, width: u32, height: u32, compo
 }
 
 /// Room for a cover's document, its rooms and fonts and half a page's picture's grays,
-/// not the 8 MB of grays one as large as a page holds is made into: a cover memory can't
-/// hold its picture for.
+/// not a row of 3 MB samples and its grays (`test_wide_picture_pdf`): a cover memory
+/// can't hold its picture for.
 pub const test_short_bytes: u32 = std.mem.alignForward(
     u32,
     first_page_bytes - page_work.page_work_bytes + page_work.picture_grays_max / 2,
@@ -257,8 +264,8 @@ test "a PDF's cover memory can't hold its picture for is out of memory, never dr
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const pdf = try test_picture_pdf(alloc, 2800, 2900, 1);
-    // Room for the document, its rooms and fonts, not the picture's 8 MB of grays
+    const pdf = try test_wide_picture_pdf(alloc);
+    // Room for the document, its rooms and fonts, not the picture's row and its grays
     const short = test_short_bytes;
     var region = try memory.Region.reserve("library scratch", .bump, short);
     defer region.release();

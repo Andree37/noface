@@ -464,12 +464,12 @@ test "a page measured short of memory for its picture failed, never cropped to t
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const scan = try pdf_cover.test_picture_pdf(alloc, 2800, 2900, 1); // 8 MB of grays
+    const scan = try pdf_cover.test_wide_picture_pdf(alloc); // Rows of 3 MB samples
     var doc = try pdf_document.Document.open(alloc, scan, "");
     var raster = try painter_mod.Raster.init(alloc, 300, 400);
     var fonts = try text_draw.Fonts.init(alloc, null);
     var kept_none: Kept = .none;
-    // Far less than the picture's 8 MB of grays
+    // Less than the picture's row and its grays
     const work = try alloc.alloc(u8, 4 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(work);
     const measured = measure(&doc, fixed.allocator(), 0, 300, 400, &fonts, &kept_none, &raster);

@@ -1280,10 +1280,10 @@ fn blit_each(
 }
 
 /// The picture upright (neither turned nor slanted), as most are, laid as `blit_each`
-/// lays it: its pixel columns' footprints across, the same down every row, worked out
-/// once a picture, and each row's once a row. Each pixel is stored as it is where the
-/// picture is opaque, unmasked and not a stencil inside the clip's rectangle, which is
-/// what laying it gives with nothing to blend.
+/// lays it, each pixel the box mean `blit_each` gives, a row of them at a time
+/// (`Upright`). Each pixel is stored as it is where the picture is opaque, unmasked and
+/// not a stencil inside the clip's rectangle, which is what laying it gives with
+/// nothing to blend.
 fn blit_upright(
     painter: *Painter,
     paint: *const Paint,
@@ -1296,53 +1296,146 @@ fn blit_upright(
     assert(held.x0 < held.x1);
     assert(held.y1 <= painter.page.height);
     const work = painter.work;
-    const columns = try upright_columns(work, gray, placed);
-    defer work.free(columns);
-    const mask_columns = if (alpha) |masking|
-        try upright_columns(work, masking.gray, placed)
-    else
-        null;
-    defer if (mask_columns) |masks| work.free(masks);
+    var picture: Upright = try .init(work, gray, placed);
+    defer picture.deinit(work);
+    var mask: ?Upright = if (alpha) |masking| try .init(work, masking.gray, placed) else null;
+    defer if (mask) |*masking| masking.deinit(work);
     var laying: Laying = .of(painter.surface, paint.fill_alpha, paint);
     const stored = laying.laid_opaque() and alpha == null and info.samples != .stencil;
     const any_x = centre(held.x0);
     for (held.y0..held.y1) |y| {
         const up = placed.inverse.apply(any_x, centre(@intCast(y)))[1];
-        const rows = rows_at(gray, up, placed.reach[1]) orelse continue;
-        const mask_rows = if (alpha) |masking| rows_at(masking.gray, up, placed.reach[1]) else null;
-        for (columns, held.x0.., 0..) |across, x, index| {
-            const column = across orelse continue; // Outside the picture
-            const value = box_mean.of(gray.pixels, gray.width, column, rows);
+        picture.reduce(rows_at(gray, up, placed.reach[1]) orelse continue);
+        if (mask) |*masking| {
+            masking.reduce(rows_at(masking.gray, up, placed.reach[1]) orelse continue);
+        }
+        for (picture.columns, picture.means, held.x0.., 0..) |across, value, x, index| {
+            if (across == null) continue; // Outside the picture
             if (stored) {
                 laying.surface.grays[laying.surface.index(@intCast(x), @intCast(y))] = value;
                 continue;
             }
             const covering: Covering = if (alpha) |masking| covering: {
-                const mask_column = mask_columns.?[index] orelse continue; // Outside its mask
-                const mask_row = mask_rows orelse continue;
-                const mask = masking.gray;
-                const share = box_mean.of(mask.pixels, mask.width, mask_column, mask_row);
-                break :covering masking.covered(value, share);
+                const reduced = &mask.?;
+                if (reduced.columns[index] == null) continue; // Outside its mask
+                break :covering masking.covered(value, reduced.means[index]);
             } else .{ .value = value, .share = 1 };
             put_sample(&laying, paint, info, .{ @intCast(x), @intCast(y) }, covering);
         }
     }
 }
 
-/// The footprint across `gray` of each pixel column an upright picture `placed` holds,
-/// in `work`: null for one outside it.
-fn upright_columns(work: std.mem.Allocator, gray: Gray, placed: Placed) error{OutOfMemory}![]?Side {
-    const held = placed.held;
-    assert(held.x0 < held.x1);
-    const columns = try work.alloc(?Side, held.x1 - held.x0);
-    const any_y = centre(held.y0); // Upright: its share of a column is nothing, whatever it is
-    for (columns, held.x0..) |*column, x| {
-        const across = placed.inverse.apply(centre(@intCast(x)), any_y)[0];
-        column.* = columns_at(gray, across, placed.reach[0]);
+/// An upright picture's samples brought to its pixels a pixel row at a time, each pixel
+/// the box mean of the samples under it (gfx/box_mean.zig), as `box_mean.of` gives it:
+/// each pixel column's footprint across found once a picture; for each pixel row, the
+/// picture's rows its footprint covers added down, each times its share, into a sum per
+/// picture column (`down`, whole rows at once), and each pixel column's sums weighted
+/// across into its mean; a footprint down within one picture row, as a picture drawn
+/// larger than its samples has many of, reads that row across alone, its share
+/// dividing out (`box_mean.across`). A pixel row whose footprint down gives the last
+/// one's means keeps them.
+const Upright = struct {
+    gray: Gray,
+    /// Each pixel column's footprint across, null outside the picture, and its total.
+    columns: []?Side,
+    totals: []u64,
+    /// Each pixel column's mean over the rows reduced last; nothing outside it.
+    means: []u8,
+    /// Each picture column's grays down the footprint reduced last, each times its
+    /// share, in 32 bits (`down_most`). Only those from `from` to before `to`, the
+    /// picture columns any pixel column's footprint covers.
+    down: []u32,
+    from: u32,
+    to: u32,
+    /// The footprint down reduced last, none before any.
+    last: ?Side = null,
+
+    /// `gray` to be brought to the pixel columns of `placed`, in `work`.
+    fn init(work: std.mem.Allocator, gray: Gray, placed: Placed) error{OutOfMemory}!Upright {
+        const held = placed.held;
+        assert(held.x0 < held.x1);
+        const columns = try work.alloc(?Side, held.x1 - held.x0);
+        const any_y = centre(held.y0); // Upright: its share of a column is nothing
+        const totals = try work.alloc(u64, columns.len);
+        var from: u32 = gray.width;
+        var to: u32 = 0;
+        for (columns, totals, held.x0..) |*column, *total, x| {
+            const across = placed.inverse.apply(centre(@intCast(x)), any_y)[0];
+            column.* = columns_at(gray, across, placed.reach[0]);
+            total.* = 0;
+            if (column.*) |covered| {
+                from = @min(from, covered.first);
+                to = @max(to, covered.end);
+                total.* = covered.total();
+            }
+        }
+        const upright: Upright = .{
+            .gray = gray,
+            .columns = columns,
+            .totals = totals,
+            .means = try work.alloc(u8, columns.len),
+            .down = try work.alloc(u32, gray.width),
+            .from = @min(from, to),
+            .to = to,
+        };
+        assert(upright.means.len == upright.columns.len);
+        return upright;
     }
-    assert(columns.len == held.x1 - held.x0);
-    return columns;
-}
+
+    fn deinit(upright: *Upright, work: std.mem.Allocator) void {
+        assert(upright.means.len == upright.columns.len);
+        work.free(upright.down);
+        work.free(upright.means);
+        work.free(upright.totals);
+        work.free(upright.columns);
+    }
+
+    /// Each pixel column's mean under the footprint down `rows`.
+    fn reduce(upright: *Upright, rows: Side) void {
+        assert(rows.end <= upright.gray.height);
+        assert(upright.from <= upright.to);
+        const single = rows.end - rows.first == 1;
+        if (upright.last) |last| {
+            // A footprint within the same one row gives its means whatever its share
+            const same_row = single and last.end - last.first == 1 and last.first == rows.first;
+            if (same_row or std.meta.eql(last, rows)) return;
+        }
+        upright.last = rows;
+        const gray = upright.gray;
+        if (single) {
+            const line = gray.pixels[rows.first * gray.width ..][0..gray.width];
+            for (upright.means, upright.columns) |*value, across| {
+                const column = across orelse continue;
+                value.* = box_mean.across(line, column);
+            }
+            return;
+        }
+        const total_down = rows.total();
+        if (total_down > down_most) {
+            // Too many rows for a column's sums in 32 bits: each pixel's whole box summed
+            for (upright.means, upright.columns) |*value, across| {
+                const column = across orelse continue;
+                value.* = box_mean.of(gray.pixels, gray.width, column, rows);
+            }
+            return;
+        }
+        const down = upright.down[upright.from..upright.to];
+        @memset(down, 0);
+        for (rows.first..rows.end) |row| {
+            const line = gray.pixels[row * gray.width ..][upright.from..upright.to];
+            box_mean.add_down(u32, down, line, rows.share(@intCast(row)));
+        }
+        for (upright.means, upright.columns, upright.totals) |*value, across, total| {
+            const column = across orelse continue;
+            const sum = box_mean.weighted(u32, upright.down, column);
+            value.* = box_mean.mean(sum, total *% total_down);
+        }
+    }
+
+    /// The most a footprint's shares down may add up to for a column's sums of the
+    /// lightest gray to stay in 32 bits: a few hundred thousand of a picture's rows.
+    const down_most: u64 = std.math.maxInt(u32) / std.math.maxInt(u8);
+};
 
 /// The area in square pixels a picture's unit square may be squashed to and still be
 /// drawn: below it, its transform's inverse is too large for an f32 to place a sample

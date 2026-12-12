@@ -183,7 +183,7 @@ pub const Sink = struct {
             if (rows.first > y) break; // The next target row starts below this one
             const share = rows.share(y);
             switch (box.sums) {
-                .down => |open| add_row(open, row, share),
+                .down => |open| box_mean.add_down(u32, open, row, share),
                 .across => |across| for (across.open, across.row) |*sum, weighted| {
                     sum.* += weighted * share;
                 },
@@ -342,32 +342,10 @@ pub const Sink = struct {
     }
 };
 
-/// The grays added at once by `add_row`: as many as the target's vector registers hold.
-const row_lanes = std.simd.suggestVectorLength(u8) orelse 1;
-
 comptime {
     // A column's sums: every row of the tallest picture, its shares adding up to its
     // height, times the lightest gray
     assert(@as(u64, decoded.side_max) * std.math.maxInt(u8) <= std.math.maxInt(u32));
-}
-
-/// Adds a source row, each gray times `share`, to each source column's sum, `row_lanes`
-/// columns at a time. A hot loop: plain arguments. Wrapping, as no sum can pass 32 bits
-/// (a column's shares down add up to the picture's height at most, the comptime above):
-/// the checks would only cost.
-fn add_row(sums: []u32, row: []const u8, share: u32) void {
-    assert(sums.len == row.len);
-    assert(share > 0);
-    const Lanes = @Vector(row_lanes, u32);
-    const by: Lanes = @splat(share);
-    const whole: u32 = @intCast(row.len - row.len % row_lanes);
-    var at: u32 = 0;
-    while (at < whole) : (at += row_lanes) {
-        const values: @Vector(row_lanes, u8) = row[at..][0..row_lanes].*;
-        const before: Lanes = sums[at..][0..row_lanes].*;
-        sums[at..][0..row_lanes].* = before +% @as(Lanes, values) *% by;
-    }
-    for (sums[whole..], row[whole..]) |*sum, value| sum.* +%= @as(u32, value) *% share;
 }
 
 /// The box mean over a whole picture, written out plainly: each target pixel's every

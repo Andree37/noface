@@ -17,6 +17,12 @@
 //!
 //! Rounded to the nearest, half up, a mean is off by half a gray at most either way,
 //! where rounded down it was darker by half a gray on average.
+//!
+//! Sums, shares and totals are added and multiplied with wrapping operators: every
+//! picture is at most `decoded.pixels_max` samples, so a box's sum at a whole `fine` of
+//! each, times the lightest gray, stays inside 64 bits (the comptime below), and the
+//! app's safe build need not check each step on the device's 32-bit core, where the
+//! checks cost more than the sums, a pixel's mean being worked out for every pixel.
 const std = @import("std");
 const assert = std.debug.assert;
 const decoded = @import("decoded.zig");
@@ -126,10 +132,10 @@ pub const Side = struct {
 
     /// Every sample's share added up: the footprint's length in shares.
     pub fn total(side: Side) u64 {
-        side.invariants();
+        assert(side.first < side.end);
         if (side.end - side.first == 1) return side.first_share;
-        const between = @as(u64, side.end - side.first - 2) * side.unit;
-        return side.first_share + between + side.last_share;
+        const between = @as(u64, side.end - side.first - 2) *% side.unit;
+        return between +% side.first_share +% side.last_share;
     }
 
     /// The shares of the samples before sample `index` added up: none before the first,
@@ -148,14 +154,48 @@ pub const Side = struct {
 /// The samples of `values` that `side` covers, each times its share, added up: a row
 /// of a picture's grays across, or a column's sums so far down.
 pub fn weighted(comptime Value: type, values: []const Value, side: Side) u64 {
+    assert(side.first < side.end);
     assert(side.end <= values.len);
-    side.invariants();
     const first: u64 = values[side.first];
-    if (side.end - side.first == 1) return first * side.first_share;
+    if (side.end - side.first == 1) return first *% side.first_share;
     var between: u64 = 0;
-    for (values[side.first + 1 .. side.end - 1]) |value| between += value;
+    for (values[side.first + 1 .. side.end - 1]) |value| between +%= value;
     const last: u64 = values[side.end - 1];
-    return first * side.first_share + between * side.unit + last * side.last_share;
+    return first *% side.first_share +% between *% side.unit +% last *% side.last_share;
+}
+
+/// The mean of the samples of one row of grays, `values`, under the footprint across
+/// `side`: a footprint down within one sample, whose share of it is the same for every
+/// sample across and divides out. The one sample's own gray for a footprint within one,
+/// as the mean of one is.
+pub fn across(values: []const u8, side: Side) u8 {
+    assert(side.first < side.end);
+    assert(side.end <= values.len);
+    if (side.end - side.first == 1) return values[side.first];
+    return mean(weighted(u8, values, side), side.total());
+}
+
+/// The grays added at once by `add_down`: as many as the target's vector registers hold.
+const row_lanes = std.simd.suggestVectorLength(u8) orelse 1;
+
+/// A row of grays, each times `share` (a row's share of a footprint down), added to the
+/// sum below each, `row_lanes` at a time: so a box's rows are summed down whole rows at
+/// once, then each sum weighted across (`weighted`). A hot loop: plain arguments.
+/// Wrapping, as the caller's `Sum` holds a column's sums, its shares down adding up to
+/// its footprint's total at most, times the lightest gray: the checks would only cost.
+pub fn add_down(comptime Sum: type, sums: []Sum, row: []const u8, share: u32) void {
+    assert(sums.len == row.len);
+    assert(share > 0);
+    const Lanes = @Vector(row_lanes, Sum);
+    const by: Lanes = @splat(share);
+    const whole: u32 = @intCast(row.len - row.len % row_lanes);
+    var at: u32 = 0;
+    while (at < whole) : (at += row_lanes) {
+        const values: @Vector(row_lanes, u8) = row[at..][0..row_lanes].*;
+        const before: Lanes = sums[at..][0..row_lanes].*;
+        sums[at..][0..row_lanes].* = before +% @as(Lanes, values) *% by;
+    }
+    for (sums[whole..], row[whole..]) |*sum, value| sum.* +%= @as(Sum, value) *% share;
 }
 
 /// The mean gray of a box whose samples' grays times their weights add up to `sum`,
@@ -163,14 +203,14 @@ pub fn weighted(comptime Value: type, values: []const Value, side: Side) u64 {
 /// a single instruction on the device where 64 bits are a call into its C library.
 pub fn mean(sum: u64, total: u64) u8 {
     assert(total > 0);
-    assert(sum <= total * gray_max); // A mean of grays is a gray
-    const rounded = sum + total / 2;
+    assert(sum <= total *% gray_max); // A mean of grays is a gray
+    const rounded = sum +% total / 2;
+    // Both in 32 bits when the larger is, as the total is at most the rounded sum
     const quotient = if (rounded <= std.math.maxInt(u32))
-        @as(u32, @intCast(rounded)) / @as(u32, @intCast(total))
+        @as(u32, @truncate(rounded)) / @as(u32, @truncate(total))
     else
         rounded / total;
-    assert(quotient <= gray_max);
-    return @intCast(quotient);
+    return @truncate(quotient); // At most `gray_max`, as the sum is
 }
 
 /// The mean of the grays of the picture `pixels`, `width` across, under the footprint
@@ -181,9 +221,9 @@ pub fn of(pixels: []const u8, width: u32, columns: Side, rows: Side) u8 {
     var sum: u64 = 0;
     for (rows.first..rows.end) |row| {
         const line = pixels[row * width ..][0..width];
-        sum += weighted(u8, line, columns) * rows.share(@intCast(row));
+        sum +%= weighted(u8, line, columns) *% rows.share(@intCast(row));
     }
-    return mean(sum, columns.total() * rows.total());
+    return mean(sum, columns.total() *% rows.total());
 }
 
 test "exact footprints tile their side, each sample's shares adding up to a whole" {

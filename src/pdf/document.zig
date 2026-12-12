@@ -47,6 +47,10 @@ const object_stream_max = 64 << 20;
 const sniff_bytes = 1024;
 /// The fewest bytes an object stream's number and offset pair takes: `0 0 `.
 const object_stream_pair_min = 4;
+/// The numbers an object can have (xref.zig `objects_max`), and one it can't, which an
+/// object stream's header gives in place of one past them, so it's no object's.
+const number_bounds: lexer.Bounds = .{ .min = 0, .max = xref.objects_max - 1 };
+const number_none = xref.objects_max;
 
 /// US Letter, the box a page without any is given, as other readers do.
 const letter: Box = .{ .x0 = 0, .y0 = 0, .x1 = 612, .y1 = 792 };
@@ -374,7 +378,7 @@ pub const Document = struct {
         assert(doc.nesting > 0); // As `value` counts it
         return switch (doc.table.entries[index]) {
             .at => |at| try doc.read_at(at.offset, .{ .num = ref.num, .gen = at.gen }),
-            .in_stream => |place| try doc.in_stream(place.stream, place.index),
+            .in_stream => |place| try doc.in_stream(place.stream, ref.num, place.index),
         };
     }
 
@@ -606,12 +610,15 @@ pub const Document = struct {
         return chain;
     }
 
-    /// Object `index` of object stream `num` (7.5.7), unpacking the stream once.
-    fn in_stream(doc: *Document, num: u32, index: u32) Error!Object {
+    /// Object `object_num`, which the table places at `index` in object stream `num`
+    /// (7.5.7), unpacking the stream once: found where the stream's own header numbers
+    /// it (`Unpacked.position_of`).
+    fn in_stream(doc: *Document, num: u32, object_num: u32, index: u32) Error!Object {
         const unpacked = try doc.unpack(num);
         assert(unpacked.first <= unpacked.bytes.len); // As unpack checks
-        if (index >= unpacked.offsets.len) return .null;
-        const at = @as(u64, unpacked.first) + unpacked.offsets[index];
+        const position = unpacked.position_of(object_num, index);
+        if (position >= unpacked.offsets.len) return .null;
+        const at = @as(u64, unpacked.first) + unpacked.offsets[position];
         if (at >= unpacked.bytes.len) return error.Malformed;
         var tokens = Lexer.init(unpacked.bytes, @intCast(at));
         const read = try object.parse(doc.alloc, &tokens);
@@ -664,14 +671,31 @@ pub const Document = struct {
         const within: lexer.Bounds = .{ .min = 0, .max = @intCast(bytes.len) };
         const first_at = first.int_in(u32, within) orelse return error.Malformed;
         const offsets = try doc.alloc.alloc(u32, count);
+        const numbers = try doc.alloc.alloc(u32, count);
         var tokens = Lexer.init(bytes, 0);
-        for (offsets) |*offset| {
-            _ = try tokens.next() orelse return error.Malformed; // The object's number
+        for (offsets, numbers) |*offset, *number| {
+            const number_given = try tokens.next() orelse return error.Malformed;
+            // One no object can have matches none
+            number.* = number_given.int_in(u32, number_bounds) orelse number_none;
             const offset_given = try tokens.next() orelse return error.Malformed;
             offset.* = offset_given.int_in(u32, within) orelse return error.Malformed;
         }
+        const by_number = try doc.alloc.alloc(u32, count);
+        for (by_number, 0..) |*position, i| position.* = @intCast(i);
+        std.sort.block(u32, by_number, numbers, struct {
+            fn less(given: []const u32, left: u32, right: u32) bool {
+                return given[left] < given[right];
+            }
+        }.less);
         assert(offsets.len == count);
-        return .{ .bytes = bytes, .first = first_at, .offsets = offsets };
+        assert(by_number.len == count);
+        return .{
+            .bytes = bytes,
+            .first = first_at,
+            .offsets = offsets,
+            .numbers = numbers,
+            .by_number = by_number,
+        };
     }
 
     /// The pages in order: the page tree walked depth first with an explicit stack, each
@@ -890,11 +914,37 @@ const Undecodable = struct {
     size_max: u32,
 };
 
-/// An object stream's unpacked bytes and where its objects start in them.
+/// An object stream's unpacked bytes, where its objects start in them and the numbers
+/// its header gives them (7.5.7).
 const Unpacked = struct {
     bytes: []const u8,
     first: u32, // `/First`: the offset of its first object
     offsets: []const u32, // Each object's offset after `first`, by its index
+    numbers: []const u32, // Each object's number, by its index: `number_none` for none
+    by_number: []const u32, // Its indexes, in the order of their numbers, the first first
+
+    /// Where object `num` is, the table placing it at `index`: there, unless the header
+    /// numbers it elsewhere and not there, as a table whose index field is too narrow
+    /// for the stream gives a later object's index wrapped round (its 16 bits taking
+    /// 65536 for 0); then the first place the header numbers it. The header is the
+    /// stream's own word on which object is which; the table's index stays where the
+    /// header doesn't number the object at all.
+    fn position_of(unpacked: *const Unpacked, num: u32, index: u32) u32 {
+        assert(unpacked.numbers.len == unpacked.offsets.len);
+        assert(unpacked.by_number.len == unpacked.offsets.len);
+        if (index < unpacked.numbers.len and unpacked.numbers[index] == num) return index;
+        const numbers = unpacked.numbers;
+        const Wanted = struct { numbers: []const u32, num: u32 };
+        const wanted: Wanted = .{ .numbers = numbers, .num = num };
+        const found = std.sort.lowerBound(u32, unpacked.by_number, wanted, struct {
+            fn order(sought: Wanted, position: u32) std.math.Order {
+                return std.math.order(sought.num, sought.numbers[position]);
+            }
+        }.order);
+        if (found == unpacked.by_number.len) return index;
+        const position = unpacked.by_number[found];
+        return if (numbers[position] == num) position else index;
+    }
 };
 
 /// Whether a stream is encrypted: all are but cross-reference streams and, when the
@@ -1510,6 +1560,32 @@ test "an object stream that can't be unpacked is kept as failed, not unpacked ag
     try std.testing.expect(doc.unpacked.get(5).? == .failed);
     try std.testing.expect((try doc.value(.{ .num = 6, .gen = 0 })) == .null);
     try std.testing.expectEqual(1, doc.unpacked.count());
+}
+
+test "an object in an object stream is the one its header numbers so, wherever the table puts it" {
+    // The table places 6 first and the catalog, 1, second, the header the other way
+    // round, as a table whose index field is too narrow gives an index wrapped round:
+    // once, the catalog read was `/FlateDecode`, and the file was refused
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const swapped = "1 0 6 34 << /Type /Catalog /Pages 2 0 R >> /FlateDecode";
+    const pdf = try test_object_stream_pdf(alloc, "/N 2 /First 9", swapped);
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const catalog = try doc.dict_of(.{ .ref = .{ .num = 1, .gen = 0 } }) orelse
+        return error.TestUnexpectedResult;
+    try std.testing.expect(catalog.get("Pages") != null);
+    const filter = try doc.value(.{ .num = 6, .gen = 0 });
+    try std.testing.expectEqualStrings("FlateDecode", filter.as_name().?);
+    // Where the header numbers neither, the table's place stands
+    const unnumbered = "9 0 8 34 << /Type /Catalog /Pages 2 0 R >> /FlateDecode";
+    var by_table = try Document.open_objects(alloc, try test_object_stream_pdf(
+        alloc,
+        "/N 2 /First 9",
+        unnumbered,
+    ), "");
+    const placed = try by_table.value(.{ .num = 6, .gen = 0 });
+    try std.testing.expect(placed == .dict);
 }
 
 test "a table stream declaring more rows than its file has bytes is refused, not given room" {

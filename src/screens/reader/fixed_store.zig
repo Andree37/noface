@@ -145,7 +145,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// follows in a form clipping nothing after it (pdf/walk.zig), so such a page inks what
 /// it hid. And a line stroked through a transform that stretches one way more than
 /// another as wide as it makes it each way (render/path.zig `through`), so such a
-/// page's lines ink otherwise.
+/// page's lines ink otherwise. And an object in an object stream found where the
+/// stream's header numbers it (pdf/document.zig `position_of`), so a file whose table
+/// wraps its index reads its own objects.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

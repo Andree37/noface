@@ -432,7 +432,10 @@ fn write_out(
     }
 }
 
-/// One coding pass over a code-block at bit-plane `plane`.
+/// One coding pass over a code-block at bit-plane `plane`. Each pass goes a stripe at a
+/// time, down each of its columns in turn (D.1), stepping through the flags and the
+/// magnitudes from the column's top: a column with nothing the pass codes is passed
+/// over whole, as its coefficients would each be.
 const Pass = struct {
     scratch: *Scratch,
     block: *const Block,
@@ -449,24 +452,26 @@ const Pass = struct {
         return (y + 1) * pass.stride() + x + 1;
     }
 
-    /// The coefficient's flags at `index`, row `y`, as its contexts see them: the
-    /// neighbours below a stripe left out when its contexts are vertically causal (D.7).
-    fn seen(pass: *const Pass, index: u32, y: u32) Flags {
-        const flags = pass.scratch.flags[index];
-        const last_row = y % stripe_rows == stripe_rows - 1;
-        if (pass.block.style.causal and last_row) return flags & ~below_all;
-        return flags;
+    /// What each row of a stripe sees of its coefficients' flags: all of them, but on a
+    /// stripe's last row the neighbours below left out when its contexts are vertically
+    /// causal (D.7). A stripe begins on a multiple of its rows, so a row's place in it
+    /// is its own.
+    fn row_masks(pass: *const Pass) [stripe_rows]Flags {
+        var masks: [stripe_rows]Flags = @splat(~@as(Flags, 0));
+        if (pass.block.style.causal) masks[stripe_rows - 1] = ~below_all;
+        assert(masks[0] == ~@as(Flags, 0));
+        return masks;
     }
 
-    fn zero_context(pass: *const Pass, flags: Flags) u8 {
+    /// The significance contexts of the block's orientation (table D.1), by its
+    /// neighbours' byte of the flags.
+    fn zero_table(pass: *const Pass) *const [256]u8 {
         const group: u8 = switch (pass.block.orientation) {
             .ll, .lh => 0,
             .hl => 1,
             .hh => 2,
         };
-        const context = zero_contexts[group][(flags & neighbours_any) >> neighbour_shift];
-        assert(context < sign_first);
-        return context;
+        return &zero_contexts[group];
     }
 
     /// The coefficient at `index`, `count` in the magnitudes, seen as `flags`, made
@@ -491,82 +496,132 @@ const Pass = struct {
         assert(pass.scratch.magnitudes[count] != 0);
     }
 
+    /// The flags of the `rows` coefficients of a stripe's column from `index` down, all
+    /// at once: what any of them holds.
+    fn column_any(pass: *const Pass, index: u32, rows: u32) Flags {
+        assert(rows >= 1);
+        assert(rows <= stripe_rows);
+        const s = pass.stride();
+        var any: Flags = 0;
+        for (0..rows) |row| any |= pass.scratch.flags[index + @as(u32, @intCast(row)) * s];
+        return any;
+    }
+
     /// Significance propagation (D.3.1): each coefficient not yet significant with a
-    /// significant neighbour is coded, and marked as coded in this bit-plane.
+    /// significant neighbour is coded, and marked as coded in this bit-plane. A column
+    /// none of whose coefficients has a significant neighbour codes none: one made
+    /// significant in it gives its neighbours theirs only once it's coded.
     fn significance(pass: *Pass, coder: anytype) void {
         const block = pass.block;
         assert(block.height > 0);
+        const all = &pass.scratch.flags;
+        const s = pass.stride();
+        const masks = pass.row_masks();
+        const zeros = pass.zero_table();
         var stripe: u32 = 0;
         while (stripe < block.height) : (stripe += stripe_rows) {
             const rows = @min(stripe_rows, block.height - stripe);
-            for (0..block.width) |x_index| {
-                const x: u32 = @intCast(x_index);
-                for (stripe..stripe + rows) |y_index| {
-                    const y: u32 = @intCast(y_index);
-                    pass.significance_one(coder, x, y);
+            var index = pass.at(0, stripe);
+            var count = stripe * block.width;
+            for (0..block.width) |_| {
+                if (pass.column_any(index, rows) & neighbours_any != 0) {
+                    for (0..rows) |row_index| {
+                        const row: u32 = @intCast(row_index);
+                        const here = index + row * s;
+                        const flags = all[here] & masks[row];
+                        if (flags & significant != 0) continue;
+                        if (flags & neighbours_any == 0) continue;
+                        all[here] |= visited;
+                        const context = zeros[(flags & neighbours_any) >> neighbour_shift];
+                        assert(context < sign_first);
+                        if (coder.decode(context) == 1) {
+                            const at_count = count + row * block.width;
+                            pass.become_significant(coder, here, at_count, flags);
+                        }
+                    }
                 }
+                index += 1;
+                count += 1;
             }
+            assert(count == stripe * block.width + block.width);
         }
         assert(stripe >= block.height);
     }
 
-    fn significance_one(pass: *Pass, coder: anytype, x: u32, y: u32) void {
-        const index = pass.at(x, y);
-        const flags = pass.seen(index, y);
-        if (flags & significant != 0) return;
-        if (flags & neighbours_any == 0) return;
-        pass.scratch.flags[index] |= visited;
-        if (coder.decode(pass.zero_context(flags)) == 1) {
-            pass.become_significant(coder, index, y * pass.block.width + x, flags);
-        }
-        assert(pass.scratch.flags[index] & visited != 0);
-    }
-
     /// Magnitude refinement (D.3.3): each coefficient significant before this bit-plane
-    /// gets its bit there.
+    /// gets its bit there. A column with none significant has none to refine.
     fn refinement(pass: *Pass, coder: anytype) void {
         const block = pass.block;
-        const all = &pass.scratch.flags;
         assert(block.width > 0);
+        const all = &pass.scratch.flags;
+        const magnitudes = &pass.scratch.magnitudes;
+        const s = pass.stride();
+        const masks = pass.row_masks();
+        const bit_place: u5 = @intCast(pass.plane);
         var stripe: u32 = 0;
         while (stripe < block.height) : (stripe += stripe_rows) {
             const rows = @min(stripe_rows, block.height - stripe);
-            for (0..block.width) |x_index| {
-                const x: u32 = @intCast(x_index);
-                for (stripe..stripe + rows) |y_index| {
-                    const y: u32 = @intCast(y_index);
-                    const index = pass.at(x, y);
-                    if (all[index] & (significant | visited) != significant) continue;
-                    const bit = coder.decode(refine_context(pass.seen(index, y)));
-                    all[index] |= refined;
-                    const count = y * block.width + x;
-                    pass.scratch.magnitudes[count] |= @as(u32, bit) << @intCast(pass.plane);
+            var index = pass.at(0, stripe);
+            var count = stripe * block.width;
+            for (0..block.width) |_| {
+                if (pass.column_any(index, rows) & significant != 0) {
+                    for (0..rows) |row_index| {
+                        const row: u32 = @intCast(row_index);
+                        const here = index + row * s;
+                        const flags = all[here];
+                        if (flags & (significant | visited) != significant) continue;
+                        const bit = coder.decode(refine_context(flags & masks[row]));
+                        all[here] |= refined;
+                        magnitudes[count + row * block.width] |= @as(u32, bit) << bit_place;
+                    }
                 }
+                index += 1;
+                count += 1;
             }
+            assert(count == stripe * block.width + block.width);
         }
         assert(stripe >= block.height);
     }
 
     /// Cleanup (D.3.4): every coefficient the significance pass didn't code, a column of
-    /// a stripe with none significant around in one run-length symbol, then the marks of
-    /// this bit-plane cleared, and the segmentation symbol read when the style has it.
+    /// a stripe with none significant around in one run-length symbol, then the column's
+    /// marks of this bit-plane cleared, as nothing reads them again before the next
+    /// bit-plane's significance pass, and the segmentation symbol read when the style
+    /// has it.
     fn cleanup(pass: *Pass, mq: *Mq) void {
         const block = pass.block;
         assert(block.height > 0);
+        const all = &pass.scratch.flags;
+        const s = pass.stride();
+        const masks = pass.row_masks();
+        const zeros = pass.zero_table();
         var stripe: u32 = 0;
         while (stripe < block.height) : (stripe += stripe_rows) {
             const rows = @min(stripe_rows, block.height - stripe);
-            for (0..block.width) |x_index| {
-                const x: u32 = @intCast(x_index);
-                var first = stripe;
-                if (rows == stripe_rows and pass.column_quiet(x, stripe)) {
-                    first = pass.run_length(mq, x, stripe) orelse continue;
+            var index = pass.at(0, stripe);
+            var count = stripe * block.width;
+            for (0..block.width) |_| {
+                var first: u32 = 0;
+                if (rows == stripe_rows and pass.column_quiet(index, masks)) {
+                    first = pass.run_length(mq, index, count, masks) orelse stripe_rows;
                 }
-                for (first..stripe + rows) |y_index| pass.cleanup_one(mq, x, @intCast(y_index));
+                for (first..rows) |row_index| {
+                    const row: u32 = @intCast(row_index);
+                    const here = index + row * s;
+                    const flags = all[here] & masks[row];
+                    if (flags & (significant | visited) != 0) continue;
+                    const context = zeros[(flags & neighbours_any) >> neighbour_shift];
+                    assert(context < sign_first);
+                    if (mq.decode(context) == 1) {
+                        pass.become_significant(mq, here, count + row * block.width, flags);
+                    }
+                }
+                for (0..rows) |row| all[index + @as(u32, @intCast(row)) * s] &= ~visited;
+                index += 1;
+                count += 1;
             }
+            assert(count == stripe * block.width + block.width);
         }
-        const bordered = (block.width + 2) * (block.height + 2);
-        for (pass.scratch.flags[0..bordered]) |*flag| flag.* &= ~visited;
         if (block.style.segmentation) {
             // Four uniform symbols, 1010, which only a checker reads (D.5)
             for (0..4) |_| _ = mq.decode(uniform_context);
@@ -574,47 +629,36 @@ const Pass = struct {
         assert(stripe >= block.height);
     }
 
-    /// Whether the stripe's column at `x` from row `top` is coded by run length: none of
+    /// Whether a whole stripe's column from `index` down is coded by run length: none of
     /// its four coefficients significant or coded yet, and none with a significant
-    /// neighbour (D.3.4).
-    fn column_quiet(pass: *const Pass, x: u32, top: u32) bool {
-        assert(top % stripe_rows == 0);
-        assert(top + stripe_rows <= pass.block.height);
+    /// neighbour, as `masks` has each row see them (D.3.4).
+    fn column_quiet(pass: *const Pass, index: u32, masks: [stripe_rows]Flags) bool {
         const s = pass.stride();
-        const first = pass.at(x, top);
         const all = &pass.scratch.flags;
         const busy = significant | visited | neighbours_any;
-        var any = all[first] | all[first + s] | all[first + 2 * s];
-        // The last row's neighbours below are left out when contexts are causal
-        any |= pass.seen(first + 3 * s, top + 3);
+        var any: Flags = 0;
+        for (0..stripe_rows) |row_index| {
+            const row: u32 = @intCast(row_index);
+            any |= all[index + row * s] & masks[row];
+        }
         return any & busy == 0;
     }
 
-    /// The run-length symbol of a quiet column: null when all four stay insignificant,
-    /// else the row after the first significant one, which is made so: the column is
-    /// coded on from there as usual.
-    fn run_length(pass: *Pass, mq: *Mq, x: u32, top: u32) ?u32 {
-        assert(top + stripe_rows <= pass.block.height);
+    /// The run-length symbol of a quiet column from `index` down, `count` in the
+    /// magnitudes: null when all four stay insignificant, else the row after the first
+    /// significant one, which is made so, seen as `masks` has its row see it: the column
+    /// is coded on from there as usual.
+    fn run_length(pass: *Pass, mq: *Mq, index: u32, count: u32, masks: [stripe_rows]Flags) ?u32 {
         if (mq.decode(run_context) == 0) return null;
         const high: u32 = mq.decode(uniform_context);
         const low: u32 = mq.decode(uniform_context);
-        const y = top + (high << 1 | low);
-        const index = pass.at(x, y);
-        pass.become_significant(mq, index, y * pass.block.width + x, pass.seen(index, y));
-        assert(y < top + stripe_rows);
-        return y + 1;
-    }
-
-    /// One coefficient of the cleanup: coded unless it's significant or was coded in
-    /// this bit-plane.
-    fn cleanup_one(pass: *Pass, mq: *Mq, x: u32, y: u32) void {
-        const index = pass.at(x, y);
-        const flags = pass.seen(index, y);
-        if (flags & (significant | visited) != 0) return;
-        if (mq.decode(pass.zero_context(flags)) == 1) {
-            pass.become_significant(mq, index, y * pass.block.width + x, flags);
-        }
-        assert(index < bordered_max);
+        const row = high << 1 | low;
+        assert(row < stripe_rows);
+        const here = index + row * pass.stride();
+        const flags = pass.scratch.flags[here] & masks[row];
+        assert(flags & neighbours_any == 0); // A quiet column's
+        pass.become_significant(mq, here, count + row * pass.block.width, flags);
+        return row + 1;
     }
 };
 

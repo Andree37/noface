@@ -7,13 +7,15 @@
 //! straight line segments".
 //!
 //! A curve is cut in halves (de Casteljau's construction) until each piece is flat: its
-//! two control points within the tolerance of the line between its ends. A cubic lies
-//! within the hull of its four points, and the line's ends are two of them, so every
-//! point of the piece is within the tolerance of its line; and the piece runs from end
-//! to end of the line, so every point of the line is within it of the piece. The test
-//! is of distances on the page, not of the curve's parameter, so a straight curve
-//! however unevenly its parameter runs along it is one line, and a curve folding back
-//! on itself is cut where it folds.
+//! line within the tolerance of it. Where both control points lie beside the line, a
+//! distance `a` and `b` from it, the piece strays from the line by
+//! 3t(1-t)((1-t)a + tb) at its parameter t, at most three quarters of the larger
+//! (`beside_most`), and its points' shadows on the line fill it from end to end, so
+//! every point of either is within that of the other. Where a control point lies past
+//! an end, it must lie within the tolerance of that end, as the piece, within the hull
+//! of its four points, then does. The test is of distances on the page, not of the
+//! curve's parameter, so a straight curve however unevenly its parameter runs along it
+//! is one line, and a curve folding back on itself is cut where it folds.
 //!
 //! Halving a cubic makes each half's second differences (P0 - 2P1 + P2 and
 //! P1 - 2P2 + P3) at most a quarter as long as its own, and a control point lies within
@@ -24,11 +26,17 @@
 //! and is cut into at most 2^depth_max lines; one reaching past the square, which the
 //! raster can't draw as it is either, is cut that deep and no deeper.
 //!
-//! The tolerance is the panel's: a line `e` from its curve changes the coverage of a
-//! pixel it crosses by at most e·√2 (no line crosses a pixel for longer), so within
-//! half of one of the panel's gray steps (decoded.zig) no pixel shows another gray for
-//! the cut. That is the device's best tolerance, which a flatness of 0 asks for
-//! (10.6.2). A page's own flatness (`i`, or an ExtGState's `FL`: a device-dependent
+//! The tolerance is the panel's: what a line `e` from its curve at its farthest moves
+//! the coverage of the pixels it crosses, on average, is held within half of one of the
+//! panel's gray steps (decoded.zig), the error its own rounding of every gray adds. The
+//! sliver between a piece and its line is a parabola's, its mean width two thirds of
+//! `e`, and a line crosses a pixel for π/4 of a pixel on average (Cauchy's formula: a
+//! convex shape's mean chord is π times its area over its perimeter), so it moves a
+//! pixel's coverage by (2/3)(π/4)e on average. (Bounding each pixel by the farthest a
+//! line strays, over the longest crossing, √2, asked a tolerance nearly three times
+//! finer, and cut a page's letters into twice the lines, the device's time for nothing
+//! the panel shows.) That is the device's best tolerance, which a flatness of 0 asks
+//! for (10.6.2). A page's own flatness (`i`, or an ExtGState's `FL`: a device-dependent
 //! parameter, 8.4.1, table 52) is never used: one larger only permits a coarser cut,
 //! which is never closer, and one smaller asks finer than the panel shows.
 const std = @import("std");
@@ -38,8 +46,12 @@ const raster = @import("raster.zig");
 const Point = raster.Point;
 
 /// How far, in device pixels, a line may stray from the curve it stands for: half a
-/// panel gray step of a pixel's coverage, over the longest a line crosses a pixel.
-pub const tolerance_px: f32 = half_step_coverage / std.math.sqrt2;
+/// panel gray step of a pixel's coverage, over what a line that far off at its middle
+/// moves a pixel's coverage on average, (2/3)(π/4) of it.
+pub const tolerance_px: f32 = half_step_coverage / (std.math.pi / 6.0);
+/// How far a control point may lie beside a piece's line: a piece strays from its line
+/// by three quarters of its control points' distance from it at most.
+const beside_most: f32 = tolerance_px * 4 / 3;
 /// Half of one of the panel's gray steps, as a share of a pixel's whole coverage.
 const half_step_coverage: f32 = @as(f32, decoded.panel_gray_step) / 2 /
     @as(f32, std.math.maxInt(u8));
@@ -60,6 +72,7 @@ comptime {
     assert(tolerance_px > 0);
     // Finer than the quarter pixel letters are placed to
     assert(tolerance_px < 0.25);
+    assert(beside_most > tolerance_px);
     assert(difference_most / std.math.pow(f64, 4, depth_max) <= tolerance_px);
     assert(difference_most / std.math.pow(f64, 4, depth_max - 1) > tolerance_px);
     assert(depth_max < 32);
@@ -125,13 +138,15 @@ fn flat(points: *const [4]Point) bool {
     return near(points[1], points[0], points[3]) and near(points[2], points[0], points[3]);
 }
 
-/// Whether `point` is within the tolerance of the line from `from` to `to`: of its
-/// nearest point, an end when it lies beyond one. Squared, and from beside the line as
-/// its cross product with the line, so no root or division is taken, each a call into
-/// the device's C library or many steps; true for no number.
+/// Whether control point `point` lets the piece from `from` to `to` be its line: within
+/// `beside_most` of the line where it lies beside it, within the tolerance of the end
+/// it lies past. Squared, and from beside the line as its cross product with the line,
+/// so no root or division is taken, each a call into the device's C library or many
+/// steps; true for no number.
 // Assertions: arithmetic on outside numbers, which may be anything, none of them wrong.
 fn near(point: Point, from: Point, to: Point) bool {
     const tolerance_squared = tolerance_px * tolerance_px;
+    const beside_squared = beside_most * beside_most;
     const along: Point = .{ .x = to.x - from.x, .y = to.y - from.y };
     const away: Point = .{ .x = point.x - from.x, .y = point.y - from.y };
     const toward = away.x * along.x + away.y * along.y;
@@ -143,7 +158,7 @@ fn near(point: Point, from: Point, to: Point) bool {
     }
     // Beside the line, which then has a length
     const cross = away.x * along.y - away.y * along.x;
-    return !(cross * cross > tolerance_squared * length_squared);
+    return !(cross * cross > beside_squared * length_squared);
 }
 
 /// How far `point` is from the line from `from` to `to`, squared, worked out plainly:
@@ -251,7 +266,7 @@ fn nearest_squared(point: Point, lines: []const Point) f32 {
     return least;
 }
 
-test "a point is near a line as its distance from the line's nearest point says" {
+test "a control point lets a piece be its line as its distance from the line says" {
     const from: Point = .{ .x = 10, .y = 10 };
     const to: Point = .{ .x = 50, .y = 30 };
     var prng = std.Random.DefaultPrng.init(0x6e656172);
@@ -265,10 +280,12 @@ test "a point is near a line as its distance from the line's nearest point says"
             .y = from.y + (to.y - from.y) * share + (to.x - from.x) / 44.72 * aside,
         };
         const apart = distance_squared(point, from, to);
-        const tolerance_squared = tolerance_px * tolerance_px;
-        // Clear of the boundary, where the two ways' rounding may differ
-        if (@abs(apart - tolerance_squared) < tolerance_squared / 100) continue;
-        try std.testing.expectEqual(apart <= tolerance_squared, near(point, from, to));
+        const beside = share > 0 and share < 1;
+        const most = if (beside) beside_most else tolerance_px;
+        // Clear of the boundaries, where the two ways' rounding may differ
+        if (@abs(apart - most * most) < most * most / 100) continue;
+        if (@abs(share) < 0.001 or @abs(share - 1) < 0.001) continue;
+        try std.testing.expectEqual(apart <= most * most, near(point, from, to));
     }
     // A line of no length: near its one point alone
     try std.testing.expect(near(from, from, from));

@@ -46,12 +46,16 @@ const App = struct {
 };
 
 /// What a device family's build needs: what its programs are built for, the helper it
-/// runs beside the app, the files its package carries besides the programs, and
-/// whether a release carries its models at all.
+/// runs beside the app, the folder its package holds everything in, the files its
+/// package carries besides the programs, and whether a release carries its models at
+/// all.
 const Build = struct {
     /// The device's system: the app and its launcher are static programs for it.
     app: std.Target.Query,
     helper: ?Helper,
+    /// The one folder of its zip: the last part of its storage's `app_dir`, as
+    /// src/platform.zig checks (given it as the `layout` option `package_root`).
+    package_root: []const u8,
     package: []const Packed,
     ships: bool,
 };
@@ -59,7 +63,8 @@ const Build = struct {
 /// A helper program in C, built against the device's own C library, which it loads.
 const Helper = struct { name: []const u8, source: []const u8, target: std.Target.Query };
 
-/// A file a package carries: its mode, its path in the zip, and its source in the repo.
+/// A file a package carries: its mode, its path in the zip's root folder, and its source
+/// in the repo.
 const Packed = struct { mode: []const u8, zip_path: []const u8, source: []const u8 };
 
 const executable_mode = "755";
@@ -93,15 +98,17 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
                 .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
             },
         },
+        // Copied to the root of the Kindle's drive: /mnt/us/noface
+        .package_root = "noface",
         .package = &.{
             .{
                 .mode = plain_mode,
-                .zip_path = "noface/noface-autostart.conf",
+                .zip_path = "noface-autostart.conf",
                 .source = "device/kindle/noface-autostart.conf",
             },
             .{
                 .mode = executable_mode,
-                .zip_path = "noface/kpm/noface/launch.sh",
+                .zip_path = "kpm/noface/launch.sh",
                 .source = "device/kindle/kpm/launch.sh",
             },
         },
@@ -116,6 +123,7 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
             .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
         },
         .helper = null,
+        .package_root = "noface",
         .package = &.{},
         .ships = false,
     },
@@ -236,6 +244,8 @@ fn src_imports(b: *std.Build, module: *std.Build.Module, model: []const u8) void
     module.addImport("uucode", uucode.module("uucode"));
     const options = b.addOptions();
     options.addOption([]const u8, "model", model);
+    const layout = std.meta.stringToEnum(Layout, model).?;
+    options.addOption([]const u8, "package_root", family_build(layout).package_root);
     module.addOptions("layout", options);
     assert(module.import_table.get("layout") != null);
     assert(module.import_table.get("uucode") != null);
@@ -496,7 +506,7 @@ fn build_package(b: *std.Build, host: *const HostTools) void {
         };
         const zip_name = b.fmt("noface-{s}-{s}.zip", .{ version, model });
         const version_for = b.fmt("{s} for {s}", .{ version, model });
-        const zip = pack_for(b, host, laid_out, family.package, zip_name, version_for);
+        const zip = pack_for(b, host, laid_out, family, zip_name, version_for);
         package_step.dependOn(&b.addInstallFile(zip, zip_name).step);
         const symbols_name = b.fmt("noface-{s}-{s}-symbols", .{ version, model });
         package_step.dependOn(&b.addInstallFile(laid_out.noface.symbols, symbols_name).step);
@@ -511,7 +521,7 @@ fn pack_for(
     b: *std.Build,
     host: *const HostTools,
     app: App,
-    package: []const Packed,
+    family: Build,
     zip_name: []const u8,
     version: []const u8,
 ) std.Build.LazyPath {
@@ -519,34 +529,43 @@ fn pack_for(
     const pack = b.addRunArtifact(host.tool("package"));
     const zip = pack.addOutputFileArg(zip_name);
     pack.addArg(version);
-    pack_file(pack, executable_mode, "noface/noface", app.noface.app);
-    pack_file(pack, executable_mode, "noface/noface-launch", app.launcher.getEmittedBin());
+    const root = family.package_root;
+    pack.addArg(root);
+    pack_file(b, pack, root, executable_mode, "noface", app.noface.app);
+    pack_file(b, pack, root, executable_mode, "noface-launch", app.launcher.getEmittedBin());
     if (app.helper) |helper| {
-        const zip_path = b.fmt("noface/{s}", .{helper.name});
-        pack_file(pack, executable_mode, zip_path, helper.getEmittedBin());
+        pack_file(b, pack, root, executable_mode, helper.name, helper.getEmittedBin());
     }
-    for (package) |file| pack_file(pack, file.mode, file.zip_path, b.path(file.source));
-    const cjk_face_path = "noface/" ++ own_paths.app.cjk_face;
-    pack_file(pack, plain_mode, cjk_face_path, b.path(cjk_face_source));
-    const symbols_face_path = "noface/" ++ own_paths.app.symbols_face;
-    pack_file(pack, plain_mode, symbols_face_path, b.path(symbols_face_source));
-    pack_file(pack, plain_mode, "noface/LICENSE.md", b.path("LICENSE.md"));
-    pack_file(pack, plain_mode, "noface/THIRD_PARTY_NOTICES.md", b.path("THIRD_PARTY_NOTICES.md"));
-    assert(pack.argv.items.len > 2);
+    for (family.package) |file| {
+        pack_file(b, pack, root, file.mode, file.zip_path, b.path(file.source));
+    }
+    const cjk_face = own_paths.app.cjk_face;
+    pack_file(b, pack, root, plain_mode, cjk_face, b.path(cjk_face_source));
+    const symbols_face = own_paths.app.symbols_face;
+    pack_file(b, pack, root, plain_mode, symbols_face, b.path(symbols_face_source));
+    pack_file(b, pack, root, plain_mode, "LICENSE.md", b.path("LICENSE.md"));
+    const notices = "THIRD_PARTY_NOTICES.md";
+    pack_file(b, pack, root, plain_mode, notices, b.path(notices));
+    assert(pack.argv.items.len > 3);
     return zip;
 }
 
-/// One file for the package: its mode, its path in the zip, and where it comes from.
+/// One file for the package: its mode, its path in the zip's folder `root`, and where it
+/// comes from.
 fn pack_file(
+    b: *std.Build,
     pack: *std.Build.Step.Run,
+    root: []const u8,
     mode: []const u8,
-    zip_path: []const u8,
+    path: []const u8,
     source: std.Build.LazyPath,
 ) void {
     assert(mode.len == 3);
-    assert(std.mem.startsWith(u8, zip_path, "noface/"));
+    assert(root.len > 0);
+    assert(path.len > 0);
+    assert(path[0] != '/'); // Inside the root folder
     pack.addArg(mode);
-    pack.addArg(zip_path);
+    pack.addArg(b.fmt("{s}/{s}", .{ root, path }));
     pack.addFileArg(source);
 }
 

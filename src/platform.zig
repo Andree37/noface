@@ -37,6 +37,8 @@ const pdf_format = @import("pdf/format.zig");
 /// The developer's guide, docs/DEVELOPING.md, whose table of what each family provides
 /// is checked below: the unit tests are given it (build.zig).
 const developing = @embedFile("developing_md");
+/// The folder the family's package holds the app in (build.zig `family_builds`).
+const package_root = @import("layout").package_root;
 
 const Feature = offers_model.Feature;
 const Family = families.Family;
@@ -376,6 +378,8 @@ comptime {
     for (std.enums.values(Feature)) |feature| {
         feature_conforms(feature, feature_of(feature).absent);
     }
+    // The package's folder is the app's on the device, by its last part
+    assert(std.mem.endsWith(u8, parts.storage.app_dir, "/" ++ package_root));
     const no_radio = absent_wifi_saver.Saver(parts.status.answer_us);
     conforms(no_radio, contracts.WifiSaver(no_radio));
     contracts.wifi_saver_invariants(no_radio);

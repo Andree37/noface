@@ -1,20 +1,19 @@
-//! Packs noface as one zip holding a single "noface" folder:
-//!
-//!   noface/                     the app, its launcher and picture helper, the CJK and
-//!                               symbols faces PDFs are drawn in, the startup file
-//!                               and notices, copied to the root of the Kindle's drive
-//!   noface/kpm/noface/          the launcher entry, copied into kmc/kpm/packages/
-//!
-//! Nothing in it shares a name with a folder already on the Kindle, so copying it
-//! never asks to replace one (Finder replacing "kmc" would remove KMC).
+//! Packs noface as one zip holding a single folder, the family's package root
+//! (build.zig `family_builds`, the last part of its storage's `app_dir`): the app, its
+//! launcher and helper, the CJK and symbols faces PDFs are drawn in, the notices, and
+//! the family's own files from device/<family>/. On a Kindle the root is "noface",
+//! copied to the root of its drive, its kpm/noface/ the launcher entry copied into
+//! kmc/kpm/packages/: nothing in it shares a name with a folder already on the Kindle,
+//! so copying it never asks to replace one (Finder replacing "kmc" would remove KMC).
 //!
 //! Run by `zig build package -Dversion=1.2.3`, which builds everything first and
-//! writes zig-out/noface-1.2.3-<model>.zip for each Kindle it ships. build.zig names
+//! writes zig-out/noface-1.2.3-<model>.zip for each model it ships. build.zig names
 //! the files:
 //!
-//!   package <out.zip> <version> [<mode> <path in the zip> <file>]...
+//!   package <out.zip> <version> <root> [<mode> <path in the zip> <file>]...
 //!
-//! where mode is 644 or 755. The zip also gets noface/VERSION, saying the version.
+//! where mode is 644 or 755 and every path is inside <root>/. The zip also gets
+//! <root>/VERSION, saying the version.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -24,7 +23,10 @@ const flate = std.compress.flate;
 const files_max = 32;
 /// The largest file packed: the CJK face, at 16.5 MB, past the app's few megabytes.
 const file_bytes_max = 64 << 20;
-const version_path = "noface/VERSION";
+/// The version's file, in the root folder.
+const version_name = "VERSION";
+/// The longest root folder's name.
+const root_bytes_max = 64;
 
 comptime {
     assert(files_max * file_bytes_max <= std.math.maxInt(u32)); // No zip64 needed
@@ -39,23 +41,35 @@ const mode_folder = core.zip_write.mode_folder | 0o755;
 pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
-    if (args.len < 3 or (args.len - 3) % 3 != 0 or (args.len - 3) / 3 >= files_max) {
-        const usage = "usage: package <out.zip> <version> [<mode> <path in zip> <file>]...\n";
+    const first_file = 4;
+    const files_given = (args.len -| first_file) / 3;
+    if (args.len < first_file or (args.len - first_file) % 3 != 0 or files_given >= files_max) {
+        const usage = "usage: package <out.zip> <version> <root> " ++
+            "[<mode> <path in zip> <file>]...\n";
         std.debug.print(usage, .{});
         std.process.exit(2);
     }
-    assert(args.len >= 3);
+    assert(args.len >= first_file);
+    const root = args[3];
+    if (root.len == 0 or root.len > root_bytes_max) return error.BadRoot;
+    if (std.mem.indexOfScalar(u8, root, '/') != null) return error.BadRoot; // One folder
     const io = init.io;
     var items: std.ArrayList(Item) = .empty;
-    var index: u32 = 3;
+    var index: u32 = first_file;
     while (index < args.len) : (index += 3) {
         const mode = std.fmt.parseInt(u32, args[index], 8) catch return error.BadMode;
         if (mode != 0o644 and mode != 0o755) return error.BadMode;
+        const path = args[index + 1];
+        // Every file in the one folder
+        const inside = std.mem.startsWith(u8, path, root) and path.len > root.len + 1 and
+            path[root.len] == '/';
+        if (!inside) return error.OutsideRoot;
         const limit: std.Io.Limit = .limited(file_bytes_max);
         const data = try std.Io.Dir.cwd().readFileAlloc(io, args[index + 2], gpa, limit);
-        try items.append(gpa, .{ .path = args[index + 1], .data = data, .mode = mode });
+        try items.append(gpa, .{ .path = path, .data = data, .mode = mode });
     }
     const version = try std.fmt.allocPrint(gpa, "noface {s}\n", .{args[2]});
+    const version_path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ root, version_name });
     try items.append(gpa, .{ .path = version_path, .data = version, .mode = 0o644 });
     const now = std.Io.Timestamp.now(io, .real).toSeconds();
     const zip = try build_zip(gpa, items.items, dos_time(@intCast(@max(now, 0))));

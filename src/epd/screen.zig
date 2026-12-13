@@ -269,10 +269,12 @@ fn Refreshing(comptime P: type, comptime S: type) type {
         }
 
         /// What ends the event loop's wait once the update in flight finishes, while a
-        /// refresh is kept to send after it: null when none is, or with no waiter.
+        /// refresh is kept to send after it or the one sent hasn't finished: null when
+        /// the panel has nothing left to do, or with no waiter. Null is also what lets a
+        /// test run's idle line say the panel's refresh is done (input/idle.zig).
         pub fn wake_fd(s: *const S) ?i32 {
-            if (s.pending == null) return null;
             if (s.waiter.thread == null) return null; // In memory: done as time passes
+            if (s.pending == null and in_flight_done(S, s)) return null;
             assert(s.waiter.wake[0] >= 0);
             return s.waiter.wake[0];
         }
@@ -964,7 +966,8 @@ test "refreshes asked while one runs are kept, joined, and sent as one once it's
     try screen.show_soon(0, 0, own.width_px, band);
     try std.testing.expectEqual(@as(u32, 1), screen.updates);
     try std.testing.expectEqual(@as(?Area, null), screen.pending);
-    try std.testing.expectEqual(@as(?i32, null), screen.wake_fd());
+    // Nothing kept, but the wait still ends as it finishes: idle only once it has
+    try std.testing.expect(!readable(screen.wake_fd().?, 0));
     // Two while it runs, as keys typed faster than the panel: drawn, kept, joined
     try screen.show_soon(0, band, own.width_px, band);
     try screen.show_soon(0, 2 * band, own.width_px, band);

@@ -627,7 +627,9 @@ fn next_action(comptime E: type, comptime I: type, in: *I, wake: ?i32) ?Action {
     in.panel.invariants();
     if (in.panel.ready()) |action| return action;
     if (in.panel.tick_due() and !E.news_waiting(&in.sources)) return in.panel.take_tick();
-    in.panel.say_idle();
+    // Idle only once the panel's refresh is done too: while it runs, `wake` ends the
+    // wait as it finishes, and the next turn says it
+    if (wake == null) in.panel.say_idle();
     // The launcher's watchdog hears noface is alive before the wait, however long
     heartbeat.beat_when_due(heartbeat.path, &in.heartbeat_us);
     E.before_wait(&in.sources, in.panel.moment());

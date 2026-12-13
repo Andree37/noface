@@ -208,7 +208,7 @@ fn read_deflated(alloc: std.mem.Allocator, e: *const Entry) ![]u8 {
     if (!inflate.could_inflate_to(e.data.len, e.size)) return error.Corrupt;
     const out = try alloc.alloc(u8, e.size);
     errdefer alloc.free(out);
-    try inflate.exact(alloc, e.data, out);
+    try inflate.exact(e.data, out);
     return out;
 }
 

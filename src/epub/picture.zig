@@ -71,7 +71,8 @@ const Header = struct { size: Size, svg: bool };
 /// The header of the picture `deflated` inflates to, from at most `head_size` bytes of
 /// its start: inflated a piece at a time into a head in `scratch`, which starts at the
 /// least a size is read from and doubles, where it is at the bump's end, until its
-/// header is read. The head is given back before it returns.
+/// header is read, the head holding what the inflater's copies look back over. The head
+/// is given back before it returns.
 fn deflated_header(
     scratch: std.mem.Allocator,
     deflated: []const u8,
@@ -79,18 +80,14 @@ fn deflated_header(
 ) error{OutOfMemory}!?Header {
     assert(head_size > 0);
     assert(head_size <= head_size_max);
-    var input: std.Io.Reader = .fixed(deflated);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var inflater: std.compress.flate.Decompress = .init(&input, .raw, &window);
+    var inflater: inflate.Inflater = .init(deflated, null);
     var head = try scratch.alloc(u8, @min(head_size_first, head_size));
     defer scratch.free(head);
     var inflated_size: u32 = 0;
     // Each turn doubles the head, until it's `head_size`
     for (0..std.math.log2_int_ceil(u32, head_size_max) + 1) |_| {
-        const read = inflater.reader.readSliceShort(head[inflated_size..]) catch {
-            return null; // Damaged data: no picture to lay out
-        };
-        inflated_size += @intCast(read);
+        inflated_size = inflater.inflate(head, inflated_size);
+        if (inflater.status() == .damaged) return null; // No picture to lay out
         assert(inflated_size <= head.len);
         const read_head = head[0..inflated_size];
         if (picture_header.size(read_head)) |found| {

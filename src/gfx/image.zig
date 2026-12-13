@@ -488,9 +488,8 @@ fn inflated(work: *workspace.Workspace, bytes: []const u8, size: u32) Error![]u8
     if (!inflate.could_inflate_to(bytes.len, size)) return error.Undecodable;
     const out = alloc.alloc(u8, size) catch return memory_error(work);
     errdefer alloc.free(out);
-    inflate.exact(alloc, bytes, out) catch |err| switch (err) {
+    inflate.exact(bytes, out) catch |err| switch (err) {
         error.Corrupt => return error.Undecodable,
-        error.OutOfMemory => return memory_error(work),
     };
     assert(out.len == size);
     return out;

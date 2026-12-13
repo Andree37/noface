@@ -140,7 +140,7 @@ fn svg_bytes(work: std.mem.Allocator, source: *const Source) Error![]const u8 {
     const size = source.inflate_to orelse return source.bytes;
     if (size > work_bytes / 2) return error.Undecodable; // Past what a picture holds
     const inflated = work.alloc(u8, size) catch return error.Undecodable;
-    inflate.exact(work, source.bytes, inflated) catch return error.Undecodable;
+    inflate.exact(source.bytes, inflated) catch return error.Undecodable;
     assert(inflated.len == size);
     return inflated;
 }

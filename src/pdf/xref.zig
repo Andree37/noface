@@ -61,13 +61,13 @@ fn order_num(num: u32, item: u32) std.math.Order {
     return std.math.order(num, item);
 }
 
-/// The document's table, read from its sections, or found by scanning when they can't be;
-/// a stream section inflated through `window`, the document's own. An entry whose offset
+/// The document's table, read from its sections, or found by scanning when they can't be.
+/// An entry whose offset
 /// holds another object is found where the file has it, as other readers rebuild a
 /// table that's wrong.
-pub fn read(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window) Error!Table {
+pub fn read(alloc: std.mem.Allocator, data: []const u8) Error!Table {
     assert(data.len <= lexer.file_size_max);
-    if (read_sections(alloc, data, window)) |table| {
+    if (read_sections(alloc, data)) |table| {
         if (table.trailer.get("Root") != null) return repaired(alloc, data, table);
     } else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -149,7 +149,7 @@ const Builder = struct {
 const given_bytes_min = 4;
 
 /// The sections from `startxref` back through each `/Prev`.
-fn read_sections(alloc: std.mem.Allocator, data: []const u8, window: *filters.Window) Error!Table {
+fn read_sections(alloc: std.mem.Allocator, data: []const u8) Error!Table {
     var at: u32 = try start(data);
     var builder: Builder = .of(.first, data);
     var trailer: ?Dict = null;
@@ -159,13 +159,13 @@ fn read_sections(alloc: std.mem.Allocator, data: []const u8, window: *filters.Wi
             if (seen_at == at) return error.Malformed; // A loop of updates
         }
         seen[index] = at;
-        const section = try read_section(alloc, data, at, &builder, window);
+        const section = try read_section(alloc, data, at, &builder);
         if (index == 0) assert(trailer == null); // The newest section's is the trailer
         if (trailer == null) trailer = section;
         // A hybrid file's stream of newer entries, read before this table's older ones
         if (section.get("XRefStm")) |xref_stream| {
             if (offset(xref_stream)) |stream_at| {
-                _ = try read_section(alloc, data, stream_at, &builder, window);
+                _ = try read_section(alloc, data, stream_at, &builder);
             }
         }
         const prev = section.get("Prev") orelse break;
@@ -201,7 +201,6 @@ fn read_section(
     data: []const u8,
     at: u32,
     builder: *Builder,
-    window: *filters.Window,
 ) Error!Dict {
     if (at >= data.len) return error.Malformed;
     var tokens = Lexer.init(data, at);
@@ -218,7 +217,7 @@ fn read_section(
         return dict.dict;
     }
     assert(tokens.at > at);
-    return read_stream_section(alloc, data, at, builder, window);
+    return read_stream_section(alloc, data, at, builder);
 }
 
 /// A classic table's subsections: a first number and a count, then a line each.
@@ -268,13 +267,12 @@ fn read_stream_section(
     data: []const u8,
     at: u32,
     builder: *Builder,
-    window: *filters.Window,
 ) Error!Dict {
     const found = try indirect_at(alloc, data, at);
     const stream = found.stream orelse return error.Malformed;
     const type_name = stream.dict.get("Type") orelse return error.Malformed;
     if (!std.mem.eql(u8, type_name.as_name() orelse "", "XRef")) return error.Malformed;
-    const rows = try unpack(alloc, stream, window);
+    const rows = try unpack(alloc, stream);
     const field_widths = try widths(stream.dict);
     const row = field_widths[0] + field_widths[1] + field_widths[2];
     if (row == 0) return error.Malformed;
@@ -293,7 +291,7 @@ fn read_stream_section(
 }
 
 /// The stream's rows, its filters undone.
-fn unpack(alloc: std.mem.Allocator, stream: Stream, window: *filters.Window) Error![]const u8 {
+fn unpack(alloc: std.mem.Allocator, stream: Stream) Error![]const u8 {
     assert(stream.data.len <= lexer.file_size_max);
     const filter = stream.dict.get("Filter") orelse return stream.data;
     const name = filter.as_name() orelse return error.Unsupported; // A chain: not in xrefs
@@ -303,7 +301,7 @@ fn unpack(alloc: std.mem.Allocator, stream: Stream, window: *filters.Window) Err
     // A table's rows, read once as the document opens: not what reading its pages costs
     var made: u64 = 0;
     const data = stream.data;
-    const out = try filters.decode(alloc, data, kind, params, stream_size_max, window, &made);
+    const out = try filters.decode(alloc, data, kind, params, stream_size_max, &made);
     assert(out.len <= stream_size_max);
     return out;
 }

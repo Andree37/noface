@@ -8,7 +8,7 @@
 //! a picture of any size takes a few rows' memory.
 const std = @import("std");
 const assert = std.debug.assert;
-const flate = std.compress.flate;
+const inflate = @import("../base/inflate.zig");
 const records = @import("../base/record.zig");
 const decoded = @import("decoded.zig");
 const scaler = @import("rows.zig");
@@ -70,12 +70,8 @@ const interlace_adam7 = 1;
 /// deflate's, then a flag for a preset dictionary in the second, the two together a
 /// multiple of 31.
 const zlib_method_bits = 0x0f;
-const zlib_method_deflate = 8;
 const zlib_flag_dictionary = 0x20;
 const zlib_check_divisor = 31;
-
-/// The inflater takes at least this many bytes of its input at once.
-const inflater_input_least = 10;
 
 comptime {
     assert(signature.len == 8);
@@ -425,11 +421,15 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
     _ = try raw_size_of(&ihdr);
     const order: scaler.Order = if (ihdr.interlaced) .passes else .rows;
     try sink.begin(work, .{ .width = ihdr.width, .height = ihdr.height }, order);
-    var input_buffer: [input_buffer_size]u8 = undefined;
-    var idat = Idat.init(data, &input_buffer);
-    if (!header.apple) try read_zlib_header(&idat.reader);
-    const window = try work.alloc(u8, flate.max_window_len);
-    var inflater: flate.Decompress = .init(&idat.reader, .raw, window);
+    var idat: Idat = .init(data);
+    if (!header.apple) {
+        const method = idat.take_byte() orelse return error.BadPng;
+        const flags = idat.take_byte() orelse return error.BadPng;
+        if (!zlib_header_holds(.{ method, flags })) return error.BadPng;
+    }
+    // The rest of the chunk the header was in, then each IDAT chunk's data after it
+    const window = try work.create(inflate.Window);
+    var inflater: inflate.Stream = .init(window, idat.taken_rest(), idat.pieces());
     const widest = row_size(&ihdr, ihdr.width);
     const look: Look = .of(&header, &ihdr);
     const work_rows: Work = .{
@@ -442,7 +442,7 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
         const pass: u8 = @intCast(pass_index);
         const size = pass_size(&ihdr, pass);
         if (size.width > 0 and size.height > 0) {
-            try unfilter_pass(&ihdr, &look, pass, &inflater.reader, sink, &work_rows);
+            try unfilter_pass(&ihdr, &look, pass, &inflater, sink, &work_rows);
         }
         if (!ihdr.interlaced) break;
     }
@@ -451,28 +451,20 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
     assert(sink.mode != .done);
 }
 
-/// The inflater reads its input this many bytes at a time, copied out of the chunks.
-const input_buffer_size = 4096;
-
-comptime {
-    assert(input_buffer_size >= inflater_input_least);
-}
-
 /// The compressed picture data as one stream, read out of its IDAT chunks in turn: no
-/// copy of them joined.
+/// copy of them joined. Its first bytes taken a byte at a time (`take_byte`), for the
+/// zlib header, then the rest of that chunk (`taken_rest`) and each chunk after it whole
+/// as the inflater's pieces (`pieces`).
 const Idat = struct {
     /// The chunks yet to come, and what's left of the current IDAT chunk's data.
     chunks: Chunks,
     body: []const u8 = &.{},
-    reader: std.Io.Reader,
 
-    fn init(data: []const u8, buffer: []u8) Idat {
+    fn init(data: []const u8) Idat {
         assert(data.len <= std.math.maxInt(u32));
-        assert(buffer.len >= inflater_input_least);
-        return .{
-            .chunks = .init(data),
-            .reader = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 },
-        };
+        const idat: Idat = .{ .chunks = .init(data) };
+        assert(idat.body.len == 0);
+        return idat;
     }
 
     /// The next IDAT chunk's data, or false past the last. `read_chunks` checked each
@@ -489,33 +481,46 @@ const Idat = struct {
         return false;
     }
 
-    fn stream(
-        reader: *std.Io.Reader,
-        writer: *std.Io.Writer,
-        limit: std.Io.Limit,
-    ) std.Io.Reader.StreamError!usize { // usize: std.Io.Reader's interface
-        const idat: *Idat = @alignCast(@fieldParentPtr("reader", reader));
-        if (idat.body.len == 0 and !idat.next_body()) return error.EndOfStream;
+    /// The data's next byte: null past the last chunk's.
+    fn take_byte(idat: *Idat) ?u8 {
+        if (idat.body.len == 0 and !idat.next_body()) return null;
         assert(idat.body.len > 0);
-        const wanted = limit.minInt(idat.body.len);
-        const written = try writer.write(idat.body[0..wanted]);
-        idat.body = idat.body[written..];
-        assert(written <= wanted);
-        return written;
+        const byte = idat.body[0];
+        idat.body = idat.body[1..];
+        return byte;
+    }
+
+    /// What's left of the chunk bytes were taken from, given over to whoever reads on.
+    fn taken_rest(idat: *Idat) []const u8 {
+        const rest = idat.body;
+        idat.body = &.{};
+        return rest;
+    }
+
+    fn pieces(idat: *Idat) inflate.Pieces {
+        return .{ .context = idat, .next = next_piece };
+    }
+
+    /// The next chunk's data whole, as the inflater's next piece: empty past the last.
+    fn next_piece(context: *anyopaque) []const u8 {
+        const idat: *Idat = @ptrCast(@alignCast(context));
+        assert(idat.body.len == 0); // Each chunk given whole
+        if (!idat.next_body()) return &.{};
+        return idat.taken_rest();
     }
 };
 
-/// The zlib header: deflate, no preset dictionary, and its own check. Like stb_image,
-/// nothing checks the checksum at the end, nor minds data past what the picture needs.
-pub fn read_zlib_header(input: *std.Io.Reader) Error!void {
-    assert(input.seek == 0);
-    assert(input.buffer.len >= 2);
-    const method = input.takeByte() catch return error.BadPng;
-    const flags = input.takeByte() catch return error.BadPng;
-    const together = std.mem.readInt(u16, &.{ method, flags }, .big);
-    if (together % zlib_check_divisor != 0) return error.BadPng;
-    if (flags & zlib_flag_dictionary != 0) return error.BadPng;
-    if (method & zlib_method_bits != zlib_method_deflate) return error.BadPng;
+/// Whether `header` is a zlib header the picture data may have: deflate, no preset
+/// dictionary, and its own check. Like stb_image, nothing checks the checksum at the
+/// end, nor minds data past what the picture needs.
+// Assertions: it only reads outside data, the file's two bytes
+pub fn zlib_header_holds(header: [2]u8) bool {
+    const method = header[0];
+    const flags = header[1];
+    const together = std.mem.readInt(u16, &header, .big);
+    if (together % zlib_check_divisor != 0) return false;
+    if (flags & zlib_flag_dictionary != 0) return false;
+    return method & zlib_method_bits == inflate.zlib_method_deflate;
 }
 
 /// Bytes a row of `width` pixels takes in the file, without its filter byte.
@@ -569,7 +574,7 @@ fn unfilter_pass(
     ihdr: *const Ihdr,
     look: *const Look,
     pass: u8,
-    inflated: *std.Io.Reader,
+    inflated: *inflate.Stream,
     sink: *scaler.Sink,
     work: *const Work,
 ) Error!void {
@@ -585,7 +590,7 @@ fn unfilter_pass(
         const current = work.rows[half..][0..size_in_row];
         const prior = work.rows[size_in_row - half ..][0..size_in_row];
         const line = work.line[0 .. size_in_row + 1];
-        inflated.readSliceAll(line) catch return error.BadPng;
+        if (inflated.read(line) != line.len) return error.BadPng; // Damaged, or cut short
         // The file's byte (outside data) as a filter once: past the five, it isn't a PNG
         const filter = png_filter.Filter.of(line[0]) orelse return error.BadPng;
         if (row == 0) {

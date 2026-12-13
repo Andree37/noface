@@ -211,8 +211,8 @@ fn inflated_data(alloc: Allocator, data: []const u8, chunks: []const Chunk) !?[]
         try stream.appendSlice(alloc, chunk.body(data));
     }
     if (stream.items.len < core.inflate.zlib_header.len) return null;
-    var input: std.Io.Reader = .fixed(stream.items);
-    core.png.read_zlib_header(&input) catch return null;
+    if (!core.png.zlib_header_holds(stream.items[0..core.inflate.zlib_header.len].*)) return null;
+    var input: std.Io.Reader = .fixed(stream.items[core.inflate.zlib_header.len..]);
     const window = try alloc.alloc(u8, std.compress.flate.max_window_len);
     var inflater: std.compress.flate.Decompress = .init(&input, .raw, window);
     return inflater.reader.allocRemaining(alloc, .unlimited) catch |err| switch (err) {

@@ -176,11 +176,12 @@ pub const Document = struct {
     /// the work decoding took, which a book's open counts toward its bound (format.zig).
     bytes_decoded: u64 = 0,
     pages: []const Page = &.{},
-    /// What every Flate stream is inflated through, the table's own first: made once in
-    /// `alloc` and kept, as one made for each stream in `work` would be stranded there.
+    /// What a Flate stream read as it's undone (`begin_reading`) is inflated through:
+    /// made once in `alloc` and kept, as one made for each stream in `work` would be
+    /// stranded there.
     window: *filters.Window,
     /// Whether the window is lent to a stream read as it's undone (`begin_reading`),
-    /// until it ends: nothing else is inflated meanwhile.
+    /// until it ends: no other is begun meanwhile.
     window_lent: bool = false,
     /// An encrypted document's handler, and its `/Encrypt` dictionary's object, whose
     /// own strings are kept as they are.
@@ -211,7 +212,7 @@ pub const Document = struct {
         if (data.len > lexer.file_size_max) return error.Malformed;
         if (!sniff(data)) return error.Malformed;
         const window = try alloc.create(filters.Window);
-        const table = try xref.read(alloc, data, window);
+        const table = try xref.read(alloc, data);
         assert(table.trailer.get("Root") != null); // As xref reads a table only with one
         var doc: Document = .{
             .alloc = alloc,
@@ -604,7 +605,6 @@ pub const Document = struct {
     ) Error!Decoded {
         assert(size_max > 0);
         assert(chain.count <= chain_max);
-        assert(!doc.window_lent); // Its Flate is inflated through the window
         var bytes: []const u8 = data;
         for (chain.filters[0..chain.count], 0..) |filter, i| {
             if (filter.codec()) |codec| {
@@ -617,7 +617,7 @@ pub const Document = struct {
             }
             const params = chain.params[i];
             const made = &doc.bytes_decoded;
-            bytes = try filters.decode(alloc, bytes, filter, params, size_max, doc.window, made);
+            bytes = try filters.decode(alloc, bytes, filter, params, size_max, made);
         }
         assert(bytes.len <= @max(size_max, data.len));
         const packed_bytes = if (chain.count > 0) data.len else 0;

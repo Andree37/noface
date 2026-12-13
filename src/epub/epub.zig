@@ -1251,7 +1251,7 @@ fn svg_markup(scratch: std.mem.Allocator, image: *const book.Image) !?[]const u8
     if (size > svg_markup_bytes_max) return null;
     // No room for it, or damaged: drawn without its parts
     const out = scratch.alloc(u8, size) catch return null;
-    inflate.exact(scratch, image.data, out) catch return null;
+    inflate.exact(image.data, out) catch return null;
     assert(out.len == size);
     return out;
 }

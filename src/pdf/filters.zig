@@ -7,7 +7,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
-const flate = std.compress.flate;
 const postscript = @import("../base/postscript.zig");
 const object = @import("object.zig");
 const hex = @import("hex.zig");
@@ -105,10 +104,11 @@ pub const Params = struct {
 /// the row's sums.
 const param_max = 1 << 20;
 
-/// What Flate looks back through as it inflates (RFC 1951, 3.2.5). The caller's, kept for
-/// as long as it decodes: one made per stream in a page's bump region couldn't be given
-/// back, and a page of many small pictures would strand one for each.
-pub const Window = [flate.max_window_len]u8;
+/// What a Flate stream read as it's undone (`Streamed`) is inflated through, its history
+/// (RFC 1951, 3.2.5) and what it makes after. The caller's, kept for as long as it
+/// decodes: one made per stream in a page's bump region couldn't be given back, and a
+/// page of many small pictures would strand one for each.
+pub const Window = base_inflate.Window;
 
 /// The most a predictor's row may hold: wider rows than any page's picture are refused.
 const row_bytes_max = 1 << 20;
@@ -116,17 +116,15 @@ const row_bytes_max = 1 << 20;
 /// DeviceN's most, 32 (annex C).
 const colors_max = 32;
 
-/// `data` undone through `filter` into `alloc`, no more than `size_max` bytes; Flate
-/// inflated through `window`, which holds nothing once it returns. The bytes it makes
-/// are added to `made_bytes` as they're made, whether it then decodes or fails: the
-/// work it took, which a document counts (document.zig `bytes_decoded`).
+/// `data` undone through `filter` into `alloc`, no more than `size_max` bytes. The bytes
+/// it makes are added to `made_bytes` as they're made, whether it then decodes or fails:
+/// the work it took, which a document counts (document.zig `bytes_decoded`).
 pub fn decode(
     alloc: std.mem.Allocator,
     data: []const u8,
     filter: Filter,
     params: Params,
     size_max: u32,
-    window: *Window,
     made_bytes: *u64,
 ) Error![]u8 {
     assert(size_max > 0);
@@ -134,7 +132,7 @@ pub fn decode(
     const made_before = made_bytes.*;
     defer assert(made_bytes.* >= made_before);
     const out = switch (filter) {
-        .flate => try predicted(try inflate(alloc, data, size_max, window, made_bytes), params),
+        .flate => try predicted(try inflate(alloc, data, size_max, made_bytes), params),
         .lzw => try predicted(try lzw(alloc, data, params, size_max, made_bytes), params),
         .ascii_hex => try ascii_hex(alloc, data, size_max, made_bytes),
         .ascii85 => try ascii85(alloc, data, size_max, made_bytes),
@@ -146,61 +144,54 @@ pub fn decode(
 }
 
 /// The Flate stream's bytes, zlib-wrapped as PDFs keep them: what came out before any
-/// damage, as a damaged stream is common and its start still worth showing. Grown
-/// where it is (`grown`), as nothing else is made meanwhile, and kept at its length
-/// (`kept`).
+/// damage, as a damaged stream is common and its start still worth showing. Inflated
+/// straight into `out`, which holds what its copies look back over, grown where it is
+/// (`grown`) as it fills, as nothing else is made meanwhile, and kept at its length
+/// (`kept`). A header that isn't a zlib stream's makes nothing.
 fn inflate(
     alloc: std.mem.Allocator,
     data: []const u8,
     size_max: u32,
-    window: *Window,
     made_bytes: *u64,
 ) Error![]u8 {
     assert(size_max > 0);
     assert(data.len <= std.math.maxInt(u32));
-    var in: std.Io.Reader = .fixed(data);
-    var decompress: flate.Decompress = .init(&in, .zlib, window);
+    var inflater: base_inflate.Inflater = .init(base_inflate.zlib_body(data) orelse &.{}, null);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    // Each turn takes what inflating made, a byte at least, to one past the most
-    const turns_max = @as(u64, size_max) + 2;
-    var turn: u64 = 0;
-    while (turn < turns_max) : (turn += 1) {
-        // At its end, or damaged past here (cut short, a code that can't be): what it
-        // made before stands, the last of it still in its buffer, as the read that
-        // failed wrote it there before failing (7.4.4, as other readers keep it)
-        var ended = false;
-        const made = decompress.reader.peekGreedy(1) catch |err| switch (err) {
-            error.EndOfStream, error.ReadFailed => made: {
-                ended = true;
-                break :made decompress.reader.buffered();
-            },
-        };
-        assert(made.len > 0 or ended);
-        assert(out.items.len <= size_max);
-        made_bytes.* += made.len; // Inflated, whatever becomes of it
-        if (made.len > size_max - out.items.len) return error.TooLarge;
-        try grown(alloc, &out, @intCast(made.len), size_max);
-        out.appendSliceAssumeCapacity(made);
-        decompress.reader.toss(made.len);
-        if (ended) break;
-    } else unreachable; // Past the most, it returned
+    // Each turn fills the room grown, at its least by a window's worth, until the
+    // stream stops or its most is made
+    for (0..size_max / base_inflate.window_len + grown_doublings_max + 2) |_| {
+        if (out.items.len == out.capacity) {
+            if (out.items.len == size_max) return error.TooLarge; // More to make
+            try grown(alloc, &out, size_max);
+        }
+        const before = out.items.len;
+        const room = out.allocatedSlice()[0..@min(out.capacity, size_max)];
+        out.items.len = inflater.inflate(room, @intCast(before));
+        made_bytes.* += out.items.len - before; // Inflated, whatever becomes of it
+        if (inflater.status() != .going) break;
+    } else unreachable; // Its most made, or it stopped
     assert(out.items.len <= size_max);
     return kept(alloc, &out);
 }
 
-/// Room in `out` for `more` bytes after its own, `size_max` at most: twice what it
-/// holds, so it's grown a few times, or what's needed when memory can't give that, so
-/// a stream that fits a page's memory is unpacked though its doubling wouldn't fit.
-fn grown(alloc: std.mem.Allocator, out: *std.ArrayList(u8), more: u32, size_max: u32) Error!void {
-    const needed = out.items.len + more;
-    assert(needed <= size_max);
-    if (needed <= out.capacity) return;
-    const doubled = @min(@max(needed, 2 * out.capacity), size_max);
+/// The times `grown` doubles `out`'s room at most, from a window's worth to 4 GB.
+const grown_doublings_max = @bitSizeOf(u32) - std.math.log2(base_inflate.window_len);
+
+/// Room in `out` past its own, `size_max` at most: twice what it holds, from a window's
+/// worth, so it's grown a few times, or a window's worth more when memory can't give
+/// that, so a stream that fits a page's memory is unpacked though its doubling wouldn't
+/// fit.
+fn grown(alloc: std.mem.Allocator, out: *std.ArrayList(u8), size_max: u32) Error!void {
+    assert(out.items.len == out.capacity);
+    assert(out.capacity < size_max);
+    const doubled = @min(@max(base_inflate.window_len, 2 * out.capacity), size_max);
+    const more = @min(out.capacity + base_inflate.window_len, size_max);
     out.ensureTotalCapacityPrecise(alloc, doubled) catch |err| switch (err) {
-        error.OutOfMemory => try out.ensureTotalCapacityPrecise(alloc, needed),
+        error.OutOfMemory => try out.ensureTotalCapacityPrecise(alloc, more),
     };
-    assert(out.capacity >= needed);
+    assert(out.capacity > out.items.len);
 }
 
 /// What `out` was grown to hold, at its length: the room it was grown past that given
@@ -229,11 +220,11 @@ pub const Streamed = struct {
     /// `bytes_decoded`).
     made_bytes: *u64,
 
-    /// What each filter it undoes holds between reads: Flate's input and inflating;
+    /// What each filter it undoes holds between reads: Flate's inflating, its input in it;
     /// LZW's codes and the string its last code stands for; run length's runs and the
     /// run under way; and how much of that string or run is given.
     const Source = union(enum) {
-        flate: struct { in: std.Io.Reader, decompress: flate.Decompress, ended: bool },
+        flate: base_inflate.Stream,
         lzw: struct { codes: LzwCodes, string: [lzw_string_max]u8, length: u32, given: u32 },
         run_length: struct { runs: Runs, run: ?Run, given: u32 },
     };
@@ -264,13 +255,8 @@ pub const Streamed = struct {
         streamed.* = .{ .source = undefined, .rows = null, .made_bytes = made_bytes };
         switch (filter) {
             .flate => {
-                streamed.source = .{ .flate = .{
-                    .in = .fixed(data),
-                    .decompress = undefined,
-                    .ended = false,
-                } };
-                const inflating = &streamed.source.flate;
-                inflating.decompress = .init(&inflating.in, .zlib, window);
+                const body = base_inflate.zlib_body(data) orelse &.{}; // As `inflate` reads it
+                streamed.source = .{ .flate = .init(window, body, null) };
             },
             .lzw => streamed.source = .{ .lzw = .{
                 .codes = .of(data, params),
@@ -319,32 +305,12 @@ pub const Streamed = struct {
     fn undone(streamed: *Streamed, out: []u8) Error!u32 {
         assert(out.len > 0);
         const count = switch (streamed.source) {
-            .flate => |*inflating| inflated(inflating, out),
+            .flate => |*inflating| inflating.read(out),
             .lzw => |*lzw_state| try lzw_given(lzw_state, out),
             .run_length => |*runs_state| try runs_given(runs_state, out),
         };
         streamed.made_bytes.* += count;
         assert(count <= out.len);
-        return count;
-    }
-
-    /// Inflated bytes into `out`: none past the data's end. At its end, or damaged past
-    /// here, what it made before stands, the last of it still in its buffer, as
-    /// `inflate` keeps it.
-    fn inflated(inflating: *@FieldType(Source, "flate"), out: []u8) u32 {
-        assert(out.len > 0);
-        const reader = &inflating.decompress.reader;
-        const made = if (inflating.ended) reader.buffered() else reader.peekGreedy(1) catch |err|
-            switch (err) {
-                error.EndOfStream, error.ReadFailed => made: {
-                    inflating.ended = true;
-                    break :made reader.buffered();
-                },
-            };
-        const count: u32 = @intCast(@min(made.len, out.len));
-        @memcpy(out[0..count], made[0..count]);
-        reader.toss(count);
-        assert(count > 0 or inflating.ended);
         return count;
     }
 
@@ -954,10 +920,9 @@ test "Flate with PNG predictors, as cross-reference streams keep their rows" {
     const rows = [_]u8{ 0, 1, 2, 3, 2, 1, 1, 1 };
     const compressed = try test_files.flate(alloc, &rows);
     const up: Params = .{ .predictor = 12, .columns = 3 };
-    const inflating = try alloc.create(Window);
-    const out = try decode(alloc, compressed, .flate, up, 1024, inflating, &made);
+    const out = try decode(alloc, compressed, .flate, up, 1024, &made);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 2, 3, 4 }, out);
-    const small = decode(alloc, compressed, .flate, .{}, 4, inflating, &made);
+    const small = decode(alloc, compressed, .flate, .{}, 4, &made);
     try std.testing.expectError(error.TooLarge, small);
 }
 
@@ -1022,7 +987,7 @@ fn test_streamed_as_whole(
     window: *Window,
 ) !void {
     var made: u64 = 0; // What it made, not looked at here
-    const whole = decode(alloc, data, filter, params, 1 << 20, window, &made);
+    const whole = decode(alloc, data, filter, params, 1 << 20, &made);
     var streamed: Streamed = undefined;
     try streamed.begin(alloc, data, filter, params, window, &made);
     defer streamed.deinit(alloc);
@@ -1051,12 +1016,11 @@ test "a Flate stream near its memory's size is unpacked whole, its memory its le
     const zeros = try arena.allocator().alloc(u8, 6 << 20);
     @memset(zeros, 0);
     const compressed = try test_files.flate(arena.allocator(), zeros);
-    var window: Window = undefined;
     const buffer = try arena.allocator().alloc(u8, 7 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(buffer);
     const size_max = 32 << 20; // A page's content's most, past the memory given
     const inflating = fixed.allocator();
-    const out = try decode(inflating, compressed, .flate, .{}, size_max, &window, &made);
+    const out = try decode(inflating, compressed, .flate, .{}, size_max, &made);
     try std.testing.expectEqualSlices(u8, zeros, out);
     try std.testing.expectEqual(zeros.len, fixed.end_index);
 }
@@ -1079,10 +1043,9 @@ test "Flate's stored blocks are read to the end, however many there are" {
     }
     var zlib: std.Io.Writer.Allocating = .init(alloc);
     try base_inflate.write_zlib(&zlib.writer, xs, deflated.written());
-    const window = try alloc.create(Window);
-    const out = try decode(alloc, zlib.written(), .flate, .{}, 1 << 20, window, &made);
+    const out = try decode(alloc, zlib.written(), .flate, .{}, 1 << 20, &made);
     try std.testing.expectEqualSlices(u8, xs, out);
-    const small = decode(alloc, zlib.written(), .flate, .{}, 19999, window, &made);
+    const small = decode(alloc, zlib.written(), .flate, .{}, 19999, &made);
     try std.testing.expectError(error.TooLarge, small);
 }
 
@@ -1099,15 +1062,14 @@ test "a Flate stream cut short or damaged keeps what it made before the damage" 
     try base_inflate.write_stored(&deflated.writer, xs, true);
     var zlib: std.Io.Writer.Allocating = .init(alloc);
     try base_inflate.write_zlib(&zlib.writer, xs, deflated.written());
-    const window = try alloc.create(Window);
     const whole = zlib.written();
     // Its checksum lost: every byte still there
     const unchecked = whole[0 .. whole.len - 4];
-    const all = try decode(alloc, unchecked, .flate, .{}, 1 << 20, window, &made);
+    const all = try decode(alloc, unchecked, .flate, .{}, 1 << 20, &made);
     try std.testing.expectEqualSlices(u8, xs, all);
     // Half its block lost: what came before
     const cut = whole[0 .. whole.len - xs.len / 2];
-    const part = try decode(alloc, cut, .flate, .{}, 1 << 20, window, &made);
+    const part = try decode(alloc, cut, .flate, .{}, 1 << 20, &made);
     try std.testing.expect(part.len > 0);
     try std.testing.expectEqualSlices(u8, xs[0..part.len], part);
 }
@@ -1156,12 +1118,11 @@ test "a run of ASCII85's z past the most is refused as it grows" {
     var buffer: [1024]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buffer);
     const zs: [4096]u8 = @splat('z');
-    var window: Window = undefined;
     const alloc = fixed.allocator();
-    const too_large = decode(alloc, &zs, .ascii85, .{}, 64, &window, &made);
+    const too_large = decode(alloc, &zs, .ascii85, .{}, 64, &made);
     try std.testing.expectError(error.TooLarge, too_large);
     fixed.reset();
-    const four = try decode(alloc, zs[0..4], .ascii85, .{}, 16, &window, &made);
+    const four = try decode(alloc, zs[0..4], .ascii85, .{}, 16, &made);
     try std.testing.expectEqual(16, four.len);
 }
 
@@ -1170,16 +1131,15 @@ test "the ASCII filters and run length undo their encodings" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const window = try alloc.create(Window);
-    const from_hex = try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64, window, &made);
+    const from_hex = try decode(alloc, "41 42 3>", .ascii_hex, .{}, 64, &made);
     try std.testing.expectEqualStrings("AB0", from_hex);
     // "Man " is 9jqo^ in base 85
-    const man = try decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64, window, &made);
+    const man = try decode(alloc, "9jqo^F*2M7~>", .ascii85, .{}, 64, &made);
     try std.testing.expectEqualStrings("Man sure", man);
-    const zeros = try decode(alloc, "z~>", .ascii85, .{}, 64, window, &made);
+    const zeros = try decode(alloc, "z~>", .ascii85, .{}, 64, &made);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, zeros);
     const rl = [_]u8{ 2, 'a', 'b', 'c', 254, 'x', 128 };
-    const runs = try decode(alloc, &rl, .run_length, .{}, 64, window, &made);
+    const runs = try decode(alloc, &rl, .run_length, .{}, 64, &made);
     try std.testing.expectEqualStrings("abcxxx", runs);
 }
 
@@ -1189,8 +1149,7 @@ test "LZW reads its codes back, the spec's own example" {
     defer arena.deinit();
     // ISO 32000-1, 7.4.4.2: 45 45 45 45 45 65 45 45 45 66
     const encoded = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
-    const window = try arena.allocator().create(Window);
-    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, window, &made);
+    const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, &made);
     try std.testing.expectEqualSlices(u8, &.{ 45, 45, 45, 45, 45, 65, 45, 45, 45, 66 }, out);
 }
 
@@ -1201,12 +1160,11 @@ test "random data through every filter is refused or bounded, never a crash" {
     var prng = std.Random.DefaultPrng.init(0x666c74);
     var bytes: [200]u8 = undefined;
     const filters = [_]Filter{ .flate, .lzw, .ascii_hex, .ascii85, .run_length };
-    const window = try arena.allocator().create(Window);
     for (0..500) |_| {
         prng.random().bytes(&bytes);
         for (filters) |filter| {
             const params: Params = .{ .predictor = 12, .columns = 4 };
-            const out = decode(arena.allocator(), &bytes, filter, params, 4096, window, &made) catch
+            const out = decode(arena.allocator(), &bytes, filter, params, 4096, &made) catch
                 continue;
             try std.testing.expect(out.len <= 4096);
         }

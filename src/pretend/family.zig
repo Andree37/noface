@@ -13,6 +13,7 @@ const power = @import("power.zig");
 const lights = @import("lights.zig");
 const launch_host = @import("launch_host.zig");
 const diagnosis = @import("diagnosis.zig");
+const downloads = @import("downloads.zig");
 /// This folder's unit tests, run only on the pretend reader's layout.
 pub const tests = @import("tests.zig");
 
@@ -30,6 +31,7 @@ pub const parts: contracts.Parts = .{
     .lights = lights,
     .launch = launch_host,
     .diagnosis = diagnosis,
+    .downloads = downloads,
     .features = .{
         .reading_place = null,
         .notes = null,

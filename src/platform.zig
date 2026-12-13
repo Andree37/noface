@@ -247,6 +247,9 @@ pub const launch = parts.launch;
 /// What `noface doctor` says of the device beside what every device has.
 pub const diagnosis = parts.diagnosis;
 
+/// How the device fetches a file from the web and unpacks a zip.
+pub const downloads = parts.downloads;
+
 /// The device's own event sources: its lock and wake, a charger, a computer.
 pub const events = parts.events;
 
@@ -345,6 +348,8 @@ comptime {
         contracts.launch_invariants(p.launch);
         conforms(p.diagnosis, contracts.Diagnosis(p.diagnosis));
         contracts.diagnosis_invariants(p.diagnosis);
+        conforms(p.downloads, contracts.Downloads(p.downloads));
+        contracts.downloads_invariants(p.downloads);
         for (std.enums.values(device.Model)) |m| {
             if (families.family(m) != f) continue;
             contracts.system_fonts_invariants(p.system_fonts, device.typeface_names(m));

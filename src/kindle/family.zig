@@ -13,6 +13,7 @@ const power = @import("power.zig");
 const lights = @import("lights.zig");
 const launch_host = @import("launch_host.zig");
 const diagnosis = @import("diagnosis.zig");
+const downloads = @import("downloads.zig");
 const reading_place = @import("reading_place.zig");
 const notes = @import("notes.zig");
 const catalog = @import("catalog.zig");
@@ -40,6 +41,7 @@ pub const parts: contracts.Parts = .{
     .lights = lights,
     .launch = launch_host,
     .diagnosis = diagnosis,
+    .downloads = downloads,
     .features = .{
         // Places kept in the annotation database, synced with Amazon's Kindle apps
         .reading_place = reading_place,

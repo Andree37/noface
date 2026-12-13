@@ -1,12 +1,14 @@
-//! Fetching a dictionary from noface's GitHub release, in the background: curl into a
-//! partial file, unzip into a folder of its own, then the file moved into place, so a
-//! download cut short never leaves a broken dictionary where noface looks.
+//! Fetching a dictionary from noface's GitHub release, in the background: fetched into
+//! a partial file, unpacked into a folder of its own, then the file moved into place,
+//! so a download cut short never leaves a broken dictionary where noface looks. How the
+//! device fetches and unpacks is its family's (`platform.downloads`).
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("base/path.zig").path_in;
 const process = @import("sys/process.zig");
 const file = @import("sys/file.zig");
 const linux = @import("sys/calls.zig");
+const platform = @import("platform.zig");
 
 /// Where the release keeps them; NOFACE_DICT_URL replaces it, to test against a
 /// computer on the USB link.
@@ -31,20 +33,18 @@ comptime {
     assert(default_base.len < base_bytes_max);
 }
 
-/// The longest one try of curl's may take, connecting included: 27 MB in this time is
-/// about 40 KB a second, slower than any Wi-Fi worth downloading on. A retry starts
-/// its own clock, so the reader's side (`download_s_max`) is what bounds the whole.
-pub const curl_s_max = 12 * 60;
-/// The longest unzipping and moving the file into place may take after it, on the
+/// The longest one fetch may take, connecting included: the family's.
+const fetch_s_max = platform.downloads.fetch_s_max;
+/// The longest unpacking and moving the file into place may take after it, on the
 /// device's slow drive: the biggest dictionary is under 100 MB.
 pub const unpack_s_max = 2 * 60;
 /// The longest a download may take, from start to the dictionary in place.
-pub const download_s_max = curl_s_max + unpack_s_max;
+pub const download_s_max = fetch_s_max + unpack_s_max;
 
 comptime {
-    assert(curl_s_max > 0);
+    assert(fetch_s_max > 0);
     assert(unpack_s_max > 0);
-    assert(download_s_max > curl_s_max);
+    assert(download_s_max > fetch_s_max);
 }
 
 pub const Download = struct {
@@ -76,18 +76,16 @@ pub const Download = struct {
     }
 };
 
-/// The steps, each stopping the script if it fails. The zip holds the dictionary and
-/// its license, both kept beside each other. The folder, the address and the file come
-/// as the shell's own arguments ($1 to $3), so nothing in them, a quote say, is ever
-/// read as part of the script.
-const script_format =
-    \\set -e
+/// The steps, each stopping the script if it fails, after the family's `fetch` and
+/// `unpack`. The zip holds the dictionary and its license, both kept beside each other.
+/// The folder, the address and the file come as the shell's own arguments ($1 to $3),
+/// so nothing in them, a quote say, is ever read as part of the script.
+const script = "set -e\n" ++ platform.downloads.tools ++
     \\cd "$1"
     \\rm -rf .dict-new "$3.zip.part"
-    \\curl -fsSL --retry 2 --connect-timeout 20 --max-time {[curl_s_max]d} \
-    \\  -o "$3.zip.part" "$2/$3.zip"
+    \\fetch "$3.zip.part" "$2/$3.zip"
     \\mkdir .dict-new
-    \\unzip -o -q "$3.zip.part" -d .dict-new
+    \\unpack "$3.zip.part" .dict-new
     \\test -s ".dict-new/$3"
     \\mv -f ".dict-new/$3" "$3"
     \\mv -f ".dict-new/$3-LICENSE.txt" "$3-LICENSE.txt" 2>/dev/null || true
@@ -103,10 +101,6 @@ pub fn start(data_dir: []const u8, base: []const u8, lang: Language) ?Download {
     const name = std.fmt.bufPrint(&name_buffer, "{s}.zip.part", .{lang.file}) catch return null;
     const part = path_in(&d.part, data_dir, name) catch return null;
     d.part_size = @intCast(part.len);
-    var script_buf: [1024]u8 = undefined;
-    const script = std.fmt.bufPrintSentinel(&script_buf, script_format, .{
-        .curl_s_max = curl_s_max,
-    }, 0) catch return null;
     // Each its own argument, ended with a zero as a program's arguments are
     var dir_buf: [file.own_path_bytes_max]u8 = undefined;
     const dir_z = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{data_dir}, 0) catch return null;

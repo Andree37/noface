@@ -40,6 +40,7 @@ pub const Parts = struct {
     lights: type,
     launch: type,
     diagnosis: type,
+    downloads: type,
     features: Features,
 };
 
@@ -247,6 +248,29 @@ pub fn Launch(comptime M: type) type {
 /// Nothing beyond their types.
 pub fn launch_invariants(comptime M: type) void {
     comptime assert(@typeInfo(M) == .@"struct");
+}
+
+/// How the device fetches a file from the web and unpacks a zip, for a download noface
+/// runs in the background (src/dict_download.zig): `tools`, shell text defining two
+/// functions its script calls, `fetch <file> <address>`, which writes what's at the
+/// address into the file and fails on any error, and `unpack <zip> <folder>`, which
+/// unpacks the zip into the folder; `fetch_s_max` the longest one fetch may take.
+pub fn Downloads(comptime M: type) type {
+    comptime assert(@typeInfo(M) == .@"struct"); // A module
+    return struct {
+        pub const tools = []const u8;
+        pub const fetch_s_max = u32;
+    };
+}
+
+/// Both functions defined, each on lines of its own, and a fetch given time.
+pub fn downloads_invariants(comptime M: type) void {
+    comptime {
+        assert(std.mem.startsWith(u8, M.tools, "fetch() {"));
+        assert(std.mem.indexOf(u8, M.tools, "\nunpack() {") != null);
+        assert(std.mem.endsWith(u8, M.tools, "\n"));
+        assert(M.fetch_s_max > 0);
+    }
 }
 
 /// What `noface doctor` (src/doctor.zig) says of the device beside what every device

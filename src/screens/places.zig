@@ -14,6 +14,7 @@ const keyboard = @import("../ui/keyboard.zig");
 const library = @import("../ui/library.zig");
 const menu = @import("../ui/menu.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
+const pin_pad = @import("../ui/pin_pad.zig");
 const toolbar = @import("../ui/toolbar.zig");
 const settings_model = @import("../model/settings.zig");
 const running = @import("../model/running.zig");
@@ -160,6 +161,15 @@ pub const all = places: {
         const name = std.fmt.comptimePrint("library.found.{d}", .{r});
         list = list ++ .{Place{ .name = name, .point = search_sheet.place_row(r) }};
     }
+    // The PIN's pad: "pin.key.4", "pin.delete", "pin.cancel"
+    for (0..10) |d| {
+        const name = std.fmt.comptimePrint("pin.key.{d}", .{d});
+        list = list ++ .{Place{ .name = name, .point = pin_pad.place(.{ .digit = d }) }};
+    }
+    list = list ++ .{
+        Place{ .name = "pin.delete", .point = pin_pad.place(.delete) },
+        Place{ .name = "pin.cancel", .point = pin_pad.place(.cancel) },
+    };
     // The letters as the keyboard shows them first; the digits on its 123 keys
     // ("key.123" to show them, "key.abc" back), as Go to page shows them first
     for ("qwertyuiopasdfghjklzxcvbnm") |char| {

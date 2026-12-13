@@ -2,6 +2,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const library_ui = @import("../ui/library.zig");
+const pin_pad = @import("../ui/pin_pad.zig");
 const more = @import("../screens/reader/more.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const harness = @import("harness.zig");
@@ -89,9 +90,20 @@ fn to_pin() [to_pin_steps]Step {
 }
 const to_pin_steps = 4;
 
+/// Taps on the PIN's pad typing `digits`.
+fn pin_typed(comptime digits: []const u8) [digits.len]Step {
+    var steps: [digits.len]Step = undefined;
+    for (digits, &steps) |char, *step| {
+        assert(std.ascii.isDigit(char));
+        step.* = tap_on(pin_pad.place(.{ .digit = char - '0' }));
+    }
+    return steps;
+}
+
 /// `to_hidden`, then "1234" chosen as their PIN, typed twice: the hidden books shown.
 fn unlocked() [7 + to_pin_steps + 2 * (hidden_pin.digits_count + 1)]Step {
-    return to_hidden() ++ typed("1234") ++ [_]Step{settle} ++ typed("1234") ++ [_]Step{settle};
+    const twice = pin_typed("1234") ++ [_]Step{settle} ++ pin_typed("1234") ++ [_]Step{settle};
+    return to_hidden() ++ twice;
 }
 
 /// A device whose catalog lists one book in the cloud, not on it.
@@ -299,8 +311,14 @@ pub const all = [_]Scenario{
                 try expect(listed.looks_right, "the hidden books look different");
                 // Typed differently the second time: chosen again, the books still hidden
                 const differ = try play_on(.{ .library = true }, &(to_hidden() ++
-                    typed("1234") ++ [_]Step{settle} ++ typed("4321") ++ [_]Step{settle}));
+                    pin_typed("1234") ++ [_]Step{settle} ++ pin_typed("4321") ++ [_]Step{settle}));
                 try expect(differ.screen_hash != listed.screen_hash, "a PIN unsure was taken");
+                // A slip taken back with Delete: the PIN is what's left, the same
+                const delete = tap_on(pin_pad.place(.delete));
+                const mended = try play_on(listing, &(to_hidden() ++ pin_typed("19") ++
+                    [_]Step{delete} ++ pin_typed("234") ++ [_]Step{settle} ++
+                    pin_typed("1234") ++ [_]Step{settle}));
+                try expect(mended.looks_right, "a digit deleted was kept");
                 // Opened from among them, and back to them, still shown
                 const read = unlocked() ++ [_]Step{
                     tap_in(library_ui.book_rect(0, 0)),
@@ -340,11 +358,11 @@ pub const all = [_]Scenario{
                 try expect(every.hidden == 1, "the book wasn't hidden still");
                 const asked = try play_on(world, &(relocked ++ to_pin()));
                 try expect(asked.screen_hash != listed.screen_hash, "shown without the PIN");
-                const wrong = try play_on(world, &(relocked ++ to_pin() ++ typed("9999") ++
+                const wrong = try play_on(world, &(relocked ++ to_pin() ++ pin_typed("9999") ++
                     [_]Step{settle}));
                 try expect(wrong.screen_hash != listed.screen_hash, "a wrong PIN showed them");
-                const right = try play_on(world, &(relocked ++ to_pin() ++ typed("9999") ++
-                    [_]Step{settle} ++ typed("1234") ++ [_]Step{settle}));
+                const right = try play_on(world, &(relocked ++ to_pin() ++ pin_typed("9999") ++
+                    [_]Step{settle} ++ pin_typed("1234") ++ [_]Step{settle}));
                 try expect(right.screen_hash == listed.screen_hash, "the right PIN didn't");
                 // Locked and woken: every book, as before they were asked for
                 const locked = [_]Step{ lock_it, lock_shown, wake, settle };

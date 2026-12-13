@@ -646,6 +646,26 @@ pub fn bar_chart(page: Page, cx: f32, cy: f32) void {
     p.rect(-21, 14, 42, 3, style.black);
 }
 
+/// The hidden books' lock: a shackle over a rounded body, a keyhole in it.
+pub fn lock(page: Page, cx: f32, cy: f32) void {
+    assert(inside(cx, page.width));
+    assert(inside(cy, page.height));
+    const p = Pen{ .page = page, .cx = cx, .cy = cy };
+    // The shackle: a half ring, its legs down into the body
+    p.arc(0, -10, 16, -180, 0, stroke.bold);
+    p.line(-16, -10, -16, 2, stroke.bold);
+    p.line(16, -10, 16, 2, stroke.bold);
+    const body_w = p.size(52);
+    const body_h = p.size(36);
+    const left: u32 = @intFromFloat(@round(p.x(-26)));
+    const body_top: u32 = @intFromFloat(@round(p.y(0)));
+    const w: u32 = @intFromFloat(@round(body_w));
+    const h: u32 = @intFromFloat(@round(body_h));
+    page.round_rect(left, body_top, w, h, p.size(8), style.black);
+    p.disc(0, 14, 5, style.white);
+    p.rect(-2, 14, 4, 10, style.white);
+}
+
 /// Filter: a funnel, drawn black, or white by draw_white.
 pub const Funnel = struct {
     pub fn draw(_: Funnel, page: Page, cx: f32, cy: f32) !void {

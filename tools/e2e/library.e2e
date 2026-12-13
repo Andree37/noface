@@ -84,28 +84,28 @@ drawn 150
 log screen: PinEntry opened
 still
 shot pin-choose
-tap key.123.1
+tap pin.key.1
 drawn 150
 still
-tap key.123.2
+tap pin.key.2
 drawn 150
 still
-tap key.123.3
+tap pin.key.3
 drawn 150
 still
-tap key.123.4
+tap pin.key.4
 drawn 150
 still
-tap key.123.1
+tap pin.key.1
 drawn 150
 still
-tap key.123.2
+tap pin.key.2
 drawn 150
 still
-tap key.123.3
+tap pin.key.3
 drawn 150
 still
-tap key.123.4
+tap pin.key.4
 drawn 150
 log pin: chosen
 log screen: PinEntry done by tap
@@ -153,29 +153,29 @@ tap library.filter.hidden
 drawn 150
 log screen: PinEntry opened
 still
-tap key.123.9
+tap pin.key.9
 drawn 150
 still
-tap key.123.9
+tap pin.key.9
 drawn 150
 still
-tap key.123.9
+tap pin.key.9
 drawn 150
 still
-tap key.123.9
+tap pin.key.9
 drawn 150
 log pin: wrong, 1 in a row
 still
-tap key.123.1
+tap pin.key.1
 drawn 150
 still
-tap key.123.2
+tap pin.key.2
 drawn 150
 still
-tap key.123.3
+tap pin.key.3
 drawn 150
 still
-tap key.123.4
+tap pin.key.4
 drawn 150
 log screen: PinEntry done by tap
 still
@@ -196,7 +196,7 @@ tap library.filter.hidden
 drawn 150
 log screen: PinEntry opened
 still
-tap library.search.cancel
+tap pin.cancel
 drawn 150
 log screen: PinEntry closed by tap
 still

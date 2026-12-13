@@ -1,9 +1,9 @@
-//! The PIN the hidden books are kept behind (model/hidden_pin.zig), typed on the
-//! keyboard's digits as a page number is: chosen on the first visit, typed twice to be
-//! sure of it, and asked for on every visit after. Shown as dots; a wrong one is said,
-//! to try again, a while apart after several in a row. Done once the PIN is right, or
-//! chosen and saved; closed by Cancel or a tap above the sheet. One line says how to
-//! reset it: the file's name, deleted over USB.
+//! The PIN the hidden books are kept behind (model/hidden_pin.zig), typed on a pad of
+//! its own screen (ui/pin_pad.zig): chosen on the first visit, typed twice to be sure
+//! of it, and asked for on every visit after. Shown as dots; a wrong one is said, to
+//! try again, a while apart after several in a row. Done once the PIN is right, or
+//! chosen and saved; closed by Cancel. One line says how to reset it: the file's name,
+//! deleted over USB.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -12,20 +12,15 @@ const path_in = @import("../base/path.zig").path_in;
 const line_of = @import("../text/line.zig").of;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const hidden_pin = @import("../model/hidden_pin.zig");
-const search = @import("../model/search.zig");
 const file = @import("../sys/file.zig");
 const os = @import("../sys/os.zig");
 const paths = @import("../sys/paths.zig");
-const keyboard = @import("../ui/keyboard.zig");
-const search_sheet = @import("../ui/search_sheet.zig");
 const style = @import("../ui/style.zig");
-const draw_ui = @import("../ui/draw.zig");
+const pin_pad = @import("../ui/pin_pad.zig");
+const input_modes = @import("../input/modes.zig");
 const platform = @import("../platform.zig");
 const app = @import("../app.zig");
-const input_mod = @import("../input/action.zig");
 const screen = @import("screen.zig");
-const typing = @import("typing.zig");
-const password = @import("password.zig");
 
 /// The data folder as the reader sees it over USB: the last part of the device's.
 const data_folder = std.fs.path.basename(platform.storage.data_dir);
@@ -36,7 +31,7 @@ const reset_line = "Forgot it? Over USB, delete " ++ data_folder ++ "/" ++
 /// The file's whole text, and a byte past it, to tell one longer apart.
 const read_bytes = hidden_pin.text_bytes + 1;
 
-/// What the sheet says over the keys: what to type now, or why the last didn't do.
+/// What the screen says over the dots: what to type now, or why the last didn't do.
 const Note = enum { choose, confirm, differ, not_saved, enter, wrong, wait };
 
 /// The PIN entry, to open over the library (`screen.open`): asking for the PIN kept, or
@@ -50,7 +45,7 @@ pub fn make(a: *app.App, tries: hidden_pin.Tries) PinEntry {
         .tries = tries,
         .note = if (kept == null) .choose else .enter,
     };
-    assert(result.typed.len == 0);
+    assert(result.count == 0);
     assert(result.chosen == null);
     return result;
 }
@@ -94,95 +89,90 @@ fn fresh_salt(now_us: u64) [hidden_pin.salt_bytes]u8 {
     return digest[0..hidden_pin.salt_bytes].*;
 }
 
-/// The PIN typed on the keyboard, under the library's status strip.
+/// The PIN typed on its pad, a screen of its own under the library's status strip.
 pub const PinEntry = struct {
     pub const Result = void;
-    pub const touches = typing.touches;
+    /// A key acts as it's tapped, as on the battery's bubble.
+    pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     kept: ?hidden_pin.Kept, // Null: none set, so one is chosen
     tries: hidden_pin.Tries, // The library's, read back by it as this ends
     note: Note,
     chosen: ?hidden_pin.Pin = null, // Typed once while choosing, to be typed again
-    typed: search.Query = .{},
-    typist: typing.Typist = .digits_first, // A PIN is a number
+    typed: hidden_pin.Pin = @splat(0), // The digits typed so far, the first `count`
+    count: u32 = 0,
 
-    /// What holds of the sheet between touches: what's typed is short of a PIN (a whole
+    /// What holds of the screen between taps: what's typed is short of a PIN (a whole
     /// one is taken at once), a PIN typed once is one being chosen, and the note says
     /// what fits whether one is kept.
     fn invariants(e: *const PinEntry) void {
-        assert(e.typed.len < hidden_pin.digits_count);
+        assert(e.count < hidden_pin.digits_count);
         if (e.chosen != null) assert(e.kept == null);
         if (e.note == .confirm) assert(e.chosen != null);
         if (e.note == .enter or e.note == .wrong) assert(e.kept != null);
     }
 
+    /// The whole screen as it opens, and then only the note and the dots as digits are
+    /// typed, on the partial waveform the keys' changes were shown with: no flash.
     pub fn draw(e: *PinEntry, part: screen.Part) !void {
         const a = e.a;
         e.invariants();
         const page = a.display.on_screen();
-        var dots_buffer: [hidden_pin.digits_count * password.dot.len]u8 = undefined;
-        const dots = password.shown(&dots_buffer, e.typed.slice());
-        const top = search_sheet.top;
-        try search_sheet.render_bar(a.ui, page, top, dots, "PIN", .none);
-        const note_height = keyboard.top - search_sheet.content_top;
-        page.fill_rect(0, search_sheet.content_top, page.width, note_height, style.white);
         var said_buffer: [64]u8 = undefined;
         const said = e.note_text(&said_buffer, os.now_us());
-        const avail: f32 = @floatFromInt(page.width - 2 * style.margin);
-        const said_y = search_sheet.note_baseline(a.ui.small, 0);
-        try draw_ui.clipped(a.ui.small, page, style.margin, said_y, said, avail);
-        const reset_y = search_sheet.note_baseline(a.ui.caption, 1);
-        try draw_ui.clipped(a.ui.caption, page, style.margin, reset_y, reset_line, avail);
-        a.ui.caption.fade(page, style.margin, reset_y, @intFromFloat(avail), style.quiet);
-        const keys_due = e.typist.redraw_keys(part == .all);
-        if (keys_due) try keyboard.render(a.ui, page, e.typist.keys);
-        const bottom: u32 = if (keys_due) a.display.screen.height else keyboard.top;
-        assert(bottom > top);
-        try a.display.show_band(top, bottom - top);
+        switch (part) {
+            .all => {
+                try pin_pad.render(a.ui, page, said, e.count, reset_line);
+                const top = style.status_height;
+                try a.display.show_band(top, a.display.screen.height - top);
+            },
+            .changing => {
+                try pin_pad.render_changing(a.ui, page, said, e.count);
+                const top = pin_pad.changing_top;
+                try a.display.show_band(top, pin_pad.changing_bottom - top);
+            },
+        }
     }
 
+    /// A key tapped: a digit typed, unless a wait after wrong PINs is still running,
+    /// which is said again with the time left; a whole PIN typed is taken at once.
+    /// Delete takes the last digit back, Cancel leaves; off the pad, nothing.
     pub fn on_tap(e: *PinEntry, t: screen.Tap) !screen.Step(void) {
         e.invariants();
-        if (t.y < search_sheet.top) return .close; // Above the sheet: not now
-        if (search_sheet.bar_hit(search_sheet.top, t.x, t.y)) |h| {
-            return if (h == .cancel) .close else .stay;
-        }
-        return e.key(t.x, t.y);
-    }
-
-    /// A key held: as if tapped, as a digit has no accents.
-    pub fn on_action(e: *PinEntry, action: input_mod.Action) !screen.Step(void) {
-        e.invariants();
-        // A finger followed after a hold, and the like, does nothing here
-        if (action != .hold) return .stay;
-        const h = action.hold;
-        return e.on_tap(.{ .x = h.x, .y = h.y, .us = 0 });
-    }
-
-    /// A key tapped at `x`,`y`: typed, unless a wait after wrong PINs is still running,
-    /// which is said again with the time left; a whole PIN typed is taken at once.
-    fn key(e: *PinEntry, x: i32, y: i32) screen.Step(void) {
-        e.invariants();
+        const key = pin_pad.hit(t.x, t.y) orelse return .stay;
         const now_us = os.now_us();
-        if (e.tries.wait_left_us(now_us) > 0) {
-            e.note = .wait;
-            return .{ .redraw = .changing };
+        switch (key) {
+            .cancel => return .close,
+            .delete => {
+                if (e.count == 0) return .stay;
+                e.count -= 1;
+                e.typed[e.count] = 0;
+                return .{ .redraw = .changing };
+            },
+            .digit => |d| {
+                assert(d <= 9);
+                if (e.tries.wait_left_us(now_us) > 0) {
+                    e.note = .wait;
+                    return .{ .redraw = .changing };
+                }
+                e.typed[e.count] = '0' + d;
+                e.count += 1;
+                if (e.count == hidden_pin.digits_count) return e.whole(now_us);
+                return .{ .redraw = .changing };
+            },
         }
-        const edit = e.typist.tap(&e.typed, x, y, typing.digits);
-        assert(e.typed.len <= hidden_pin.digits_count); // One digit at a time
-        if (edit.text and e.typed.len == hidden_pin.digits_count) return e.whole(now_us);
-        return if (edit.any()) .{ .redraw = .changing } else .stay;
     }
 
     /// A whole PIN typed at `now_us`: checked against the one kept, or, while one is
     /// chosen, kept to be typed again, then saved once both are the same. What was
     /// typed is wiped either way.
     fn whole(e: *PinEntry, now_us: u64) screen.Step(void) {
-        assert(hidden_pin.is_pin(e.typed.slice()));
+        assert(e.count == hidden_pin.digits_count);
+        assert(hidden_pin.is_pin(&e.typed));
         defer e.invariants();
-        const pin: hidden_pin.Pin = e.typed.buf[0..hidden_pin.digits_count].*;
-        @memset(&e.typed.buf, 0);
-        e.typed.len = 0;
+        const pin: hidden_pin.Pin = e.typed;
+        @memset(&e.typed, 0);
+        e.count = 0;
         if (e.kept) |*kept| {
             if (kept.matches(&pin)) {
                 e.tries.right();
@@ -217,7 +207,7 @@ pub const PinEntry = struct {
 
     /// What the note says, at `now_us`, in `buffer` where it counts the wait down.
     fn note_text(e: *const PinEntry, buffer: *[64]u8, now_us: u64) []const u8 {
-        assert(e.typed.len < hidden_pin.digits_count);
+        assert(e.count < hidden_pin.digits_count);
         const result = switch (e.note) {
             .choose => "Choose a 4-digit PIN for your hidden books.",
             .confirm => "Type it again, to be sure of it.",
@@ -239,8 +229,5 @@ pub const PinEntry = struct {
 };
 
 comptime {
-    // The PIN fits the field's text, as dots, and the notes their lines
-    assert(hidden_pin.digits_count * password.dot.len <= search.query_bytes_max);
-    assert(search_sheet.max_rows >= 2);
     assert(hidden_pin.digits_count == 4); // As the notes say
 }

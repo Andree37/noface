@@ -186,6 +186,7 @@ test {
     _ = @import("screens/reader/picture.zig");
     _ = @import("ui/keyboard.zig");
     _ = @import("ui/search_sheet.zig");
+    _ = @import("ui/pin_pad.zig");
     _ = @import("layout/hyphen.zig");
     _ = @import("model/journal.zig");
     _ = @import("ui/stats.zig");

@@ -114,7 +114,9 @@
 -- run
 ## with more typefaces than the Aa grid has cells, its last cell turns it to the next page, whose typefaces are chosen and saved like the first's
 -- run
-## the filter's button drops the list of the filters the family offers, the one shown marked; a tap off it closes it, and one on Unread shows those
+## the filter's button drops the list of the filters the family offers and the orders, those in use marked; a tap off it closes it, one on Unread shows those, and one on Author sorts by it, marked when the list drops again
+-- run
+-- run
 -- run
 -- run
 -- run

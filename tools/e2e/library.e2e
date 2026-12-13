@@ -55,7 +55,7 @@ tap library.filter
 drawn 150
 log screen: FilterList opened
 still
-tap screen.middle
+tap library.hero
 drawn 150
 log screen: FilterList closed by tap
 still
@@ -201,30 +201,54 @@ drawn 150
 log screen: PinEntry closed by tap
 still
 
-# Sorting: each of the six orders, round to the first
-tap library.sort
+# Sorting: each of the six orders from the filter's list, back to the first
+tap library.filter
 drawn 150
-log library tap sort at
+log screen: FilterList opened
 still
-tap library.sort
+tap library.sort.progress
 drawn 150
-log library tap sort at
+log library sort progress
 still
-tap library.sort
+tap library.filter
 drawn 150
-log library tap sort at
+log screen: FilterList opened
 still
-tap library.sort
+tap library.sort.title
 drawn 150
-log library tap sort at
+log library sort title
 still
-tap library.sort
+tap library.filter
 drawn 150
-log library tap sort at
+log screen: FilterList opened
 still
-tap library.sort
+tap library.sort.author
 drawn 150
-log library tap sort at
+log library sort author
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.sort.added
+drawn 150
+log library sort added
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.sort.series
+drawn 150
+log library sort series
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.sort.recent
+drawn 150
+log library sort recent
 still
 
 # Reading stats, closed by any tap

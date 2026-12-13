@@ -149,29 +149,34 @@ const LibrarySearch = struct {
     }
 };
 
-/// The filters' list, dropped under the filter's button over the library as drawn
-/// (ui/library.zig `render_list`): done with the filter tapped, or closed by a tap
-/// anywhere else (`Browser.filters_ended` puts back what it covered). Drawn in its box
-/// alone on the page waveform, as the battery's bubble is: no flash.
+/// The list dropped under the filter's button over the library as drawn, of what to
+/// show and how to sort (ui/library.zig `render_list`): done with the choice tapped, or
+/// closed by a tap anywhere else (`Browser.filters_ended` puts back what it covered).
+/// Drawn in its box alone on the page waveform, as the battery's bubble is: no flash.
 const FilterList = struct {
-    pub const Result = catalog.Filter;
+    pub const Result = library.Choice;
     /// A tap picks or closes as it lands, as on the battery's bubble.
     pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     hero: bool, // Under the button of the page with the hero's place
-    shown: catalog.Filter, // Marked as chosen
+    shown: catalog.Filter, // Marked as in use
+    order: catalog.Order, // And this
 
     pub fn draw(f: *FilterList, _: screen.Part) !void {
         const a = f.a;
         const box = library.list_rect(platform.offers, f.hero);
         assert(box.w > 0);
-        try library.render_list(platform.offers, a.ui, a.display.on_screen(), f.hero, f.shown);
+        const page = a.display.on_screen();
+        try library.render_list(platform.offers, a.ui, page, f.hero, f.shown, f.order);
         try a.display.show_rect(box.x, box.y, box.w, box.h);
     }
 
-    pub fn on_tap(f: *FilterList, t: screen.Tap) !screen.Step(catalog.Filter) {
+    pub fn on_tap(f: *FilterList, t: screen.Tap) !screen.Step(library.Choice) {
         const picked = library.list_hit(platform.offers, f.hero, t.x, t.y) orelse return .close;
-        log.info("library filter {s}", .{@tagName(picked)});
+        switch (picked) {
+            .filter => |filter| log.info("library filter {s}", .{@tagName(filter)}),
+            .order => |order| log.info("library sort {s}", .{@tagName(order)}),
+        }
         return .{ .done = picked };
     }
 };
@@ -829,19 +834,22 @@ const Browser = struct {
         }
     }
 
-    /// The filters' list, dropped under the button of the page with the hero's place or
-    /// one without (`hero`), ended: a filter picked, or none, which puts back what it
-    /// covered, its box alone.
+    /// The list of what to show and how to sort, dropped under the button of the page
+    /// with the hero's place or one without (`hero`), ended: a choice picked, or none,
+    /// which puts back what it covered, its box alone.
     fn filters_ended(
         b: *Browser,
         hero: bool,
-        ending: screen.Ending(catalog.Filter),
+        ending: screen.Ending(library.Choice),
         now: Now,
     ) !screen.Step(void) {
         const a = b.a;
         assert(b.over == .none);
         switch (ending) {
-            .done => |picked| return b.step(b.filtered(picked), now),
+            .done => |picked| return b.step(switch (picked) {
+                .filter => |filter| b.filtered(filter),
+                .order => |order| b.sorted(order),
+            }, now),
             .closed, .interrupted => {
                 const box = library.list_rect(platform.offers, hero);
                 assert(box.w > 0);
@@ -880,6 +888,17 @@ const Browser = struct {
         look.filter = picked;
         b.arrange(look);
         return .{ .page = .{} };
+    }
+
+    /// Order `order` picked from the list: the books put in it, from their first page,
+    /// and the order named once, as the page shows it nowhere.
+    fn sorted(b: *Browser, order: catalog.Order) Next {
+        assert(b.over == .none);
+        var look = b.lib.look().*;
+        look.order = order;
+        b.arrange(look);
+        assert(b.lib.look().order == order);
+        return .{ .page = .{ .notice = sorted_notice(order) } };
     }
 
     /// The hidden books shown, their PIN just entered, from their first page: the one
@@ -1263,15 +1282,10 @@ const Browser = struct {
                     .a = a,
                     .hero = b.pages.page == 0,
                     .shown = look.filter,
+                    .order = look.order,
                 };
                 b.over = .{ .filters = .{ .screen = list } };
                 return .{ .open = b.over.filters.frame() };
-            },
-            .sort => {
-                look.order = look.order.next();
-                b.arrange(look);
-                // The button shows arrows alone: the order is named as it changes
-                return .{ .page = .{ .notice = sorted_notice(look.order) } };
             },
             .stats => {
                 b.over = .{ .stats = .{ .screen = stats_screen.make(a, &b.lib) } };
@@ -1333,7 +1347,6 @@ const Browser = struct {
             .none,
             .prev,
             .next,
-            .sort,
             .menu,
             .battery,
             .search,
@@ -1682,7 +1695,7 @@ const Turns = struct {
                 .next => 1,
                 .prev => -1,
                 .none, .menu, .battery, .hero, .hero_dots, .clear_heading => null,
-                .filter, .sort, .search, .stats, .book => null,
+                .filter, .search, .stats, .book => null,
             },
             .swipe => |swipe| swipe.direction,
             .page_key => |key| key.direction,

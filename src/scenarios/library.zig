@@ -51,13 +51,21 @@ const swipe = taps.swipe;
 /// What a book in the cloud needs of the device: its list, and a store it's kept in.
 const cloud_needs: std.EnumSet(Feature) = .initMany(&.{ .catalog, .store });
 
-/// The filter's button, which drops the filters' list.
+/// The filter's button, which drops the list of what to show and how to sort.
 const filter_button = tap_on(library_ui.place(.filter));
 
 /// Filter `f`'s row in the list the filter's button drops: tapped only in a scenario
 /// that needs what the family must offer for it (`library_ui.filters_offered`).
 fn filter_row(f: catalog.Filter) Step {
-    const p = library_ui.list_place(platform.offers, f) orelse unreachable; // Offered
+    const choice: library_ui.Choice = .{ .filter = f };
+    const p = library_ui.list_place(platform.offers, choice) orelse unreachable; // Offered
+    return tap_on(p);
+}
+
+/// Order `o`'s row in the list the filter's button drops: every one is offered.
+fn sort_row(o: catalog.Order) Step {
+    const choice: library_ui.Choice = .{ .order = o };
+    const p = library_ui.list_place(platform.offers, choice) orelse unreachable; // Every one
     return tap_on(p);
 }
 
@@ -248,8 +256,9 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "the filter's button drops the list of the filters the family offers, the " ++
-            "one shown marked; a tap off it closes it, and one on Unread shows those",
+        .name = "the filter's button drops the list of the filters the family offers and " ++
+            "the orders, those in use marked; a tap off it closes it, one on Unread shows " ++
+            "those, and one on Author sorts by it, marked when the list drops again",
         .run = struct {
             fn run() !void {
                 const open_list = [_]Step{ settle, filter_button, settle };
@@ -257,7 +266,8 @@ pub const all = [_]Scenario{
                 try expect(listed.looks_right, "the filters' list looks different");
                 const plain = try play_on(.{ .library = true }, &.{settle});
                 const closed = try play_on(.{ .library = true }, &(open_list ++ [_]Step{
-                    page_middle,
+                    // Off the list, which covers a narrow screen's middle
+                    tap_on(library_ui.place(.hero)),
                     settle,
                 }));
                 try expect(closed.screen_hash == plain.screen_hash, "the list left a mark");
@@ -266,6 +276,11 @@ pub const all = [_]Scenario{
                     settle,
                 }));
                 try expect(unread.screen_hash != plain.screen_hash, "Unread wasn't shown");
+                const by_author = open_list ++ [_]Step{ sort_row(.author), settle };
+                const sorted = try play_on(.{ .library = true }, &by_author);
+                try expect(sorted.screen_hash != plain.screen_hash, "Author wasn't said");
+                const again = try play_on(.{ .library = true }, &(by_author ++ open_list));
+                try expect(again.screen_hash != listed.screen_hash, "Author wasn't marked");
             }
         }.run,
     },

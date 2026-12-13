@@ -126,7 +126,9 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSL --retry 2 --connect-timeout 20 --m
 ## a book in the cloud is hidden from its card, which asks first and says deleting it is the device's own screens', and the library no longer lists it
 -- run
 -- run
-## the filter's button drops the list of the filters the family offers, the one shown marked; a tap off it closes it, and one on Unread shows those
+## the filter's button drops the list of the filters the family offers and the orders, those in use marked; a tap off it closes it, one on Unread shows those, and one on Author sorts by it, marked when the list drops again
+-- run
+-- run
 -- run
 -- run
 -- run

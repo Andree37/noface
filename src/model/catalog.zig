@@ -300,30 +300,7 @@ pub const Order = enum {
         assert(text.len > 0);
         return text;
     }
-
-    pub fn next(o: Order) Order {
-        const following: Order = switch (o) {
-            .recent => .progress,
-            .progress => .title,
-            .title => .author,
-            .author => .added,
-            .added => .series,
-            .series => .recent,
-        };
-        assert(following != o);
-        return following;
-    }
 };
-
-comptime {
-    // The sort button cycles through every order once before it comes back.
-    var order: Order = .recent;
-    for (0..@typeInfo(Order).@"enum".field_names.len - 1) |_| {
-        order = order.next();
-        assert(order != .recent);
-    }
-    assert(order.next() == .recent);
-}
 
 /// Whether `a` goes before `b` in `order`: by their numbers where those tell
 /// (`before_by_numbers`), else by their texts. Whether a book is in the cloud, coming
@@ -1138,15 +1115,6 @@ test "a series place that isn't a number sorts last and keeps the sort whole" {
             for (1..count - 1) |i| try std.testing.expect(places[i - 1] < places[i]);
         }
     }
-}
-
-test "sort button cycles" {
-    try std.testing.expectEqual(Order.progress, Order.recent.next());
-    try std.testing.expectEqual(Order.title, Order.progress.next());
-    try std.testing.expectEqual(Order.author, Order.title.next());
-    try std.testing.expectEqual(Order.added, Order.author.next());
-    try std.testing.expectEqual(Order.series, Order.added.next());
-    try std.testing.expectEqual(Order.recent, Order.series.next());
 }
 
 test "hero is the latest book in progress, and leaves the grid" {

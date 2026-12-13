@@ -102,7 +102,7 @@ const pi: f32 = std.math.pi;
 
 /// The weights icons' lines are drawn at, in pixels.
 const stroke = struct {
-    /// Small parts: a battery's outline, the sort arrows, a ring.
+    /// Small parts: a battery's outline, a ring, the delete key.
     const fine = 3;
     /// Most lines: the toolbar's and the panel's icons.
     const regular = 4;
@@ -658,21 +658,6 @@ pub const Funnel = struct {
         p.poly(shape.len, shape);
     }
 };
-
-/// Sort: an arrow up beside an arrow down.
-pub fn sort_arrows(page: Page, cx: f32, cy: f32) void {
-    assert(inside(cx, page.width));
-    assert(inside(cy, page.height));
-    const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    const l = -7;
-    const r = 7;
-    p.line(l, 13, l, -12, stroke.fine);
-    p.line(l, -13, l - 6, -6, stroke.fine);
-    p.line(l, -13, l + 6, -6, stroke.fine);
-    p.line(r, -13, r, 12, stroke.fine);
-    p.line(r, 13, r - 6, 6, stroke.fine);
-    p.line(r, 13, r + 6, 6, stroke.fine);
-}
 
 /// A badge's disc over a cover, and the white ring round it that keeps it clear of
 /// whatever the cover has there (the cloud's rim too).

@@ -7,6 +7,7 @@ const input = @import("input.zig");
 const evdev = @import("../sys/evdev.zig");
 const touch_zones = @import("touch.zig");
 const os = @import("../sys/os.zig");
+const device = @import("../model/device.zig");
 const Touch = input.Touch;
 const Action = input.Action;
 const Press = input.Press;
@@ -63,20 +64,63 @@ pub fn handle(in: *Touch, event: InputEvent) ?Action {
     return null;
 }
 
-/// Where the finger in `slot` is, from the panel's range to the screen's: a value
-/// past the panel's range (outside data) is held to its edge, so the point is always
-/// on the screen.
+/// Where the finger in `slot` is, from the panel's range to the screen's, as the
+/// model's panel lies against its screen (model/device.zig `touch_axes`).
 pub fn screen_point(in: *const Touch, slot: u32) Point {
     assert(slot < slots_count);
+    const panel: PanelPoint = .{ .x = in.xs[slot], .y = in.ys[slot] };
+    const range: PanelPoint = .{ .x = in.x_max, .y = in.y_max };
+    const axes = comptime device.touch_axes(device.target);
+    return panel_to_screen(axes, panel, range, in.width, in.height);
+}
+
+/// A place on the touch panel, or its range, in its own units.
+const PanelPoint = struct { x: i32, y: i32 };
+
+/// The panel's place `panel`, its axes running 0 to `range`, as a pixel of a `width` by
+/// `height` screen, its axes swapped and mirrored as `axes` says: a value past the
+/// panel's range (outside data) is held to its edge, so the point is always on the
+/// screen.
+fn panel_to_screen(
+    axes: device.TouchAxes,
+    panel: PanelPoint,
+    range: PanelPoint,
+    width: i32,
+    height: i32,
+) Point {
+    // The panel's axis along the screen's width, and the one along its height
+    const across: [2]i32 = if (axes.swap_xy) .{ panel.y, range.y } else .{ panel.x, range.x };
+    const down: [2]i32 = if (axes.swap_xy) .{ panel.x, range.x } else .{ panel.y, range.y };
+    const x = to_screen(across[0], across[1], width);
+    const y = to_screen(down[0], down[1], height);
     const point: Point = .{
-        .x = to_screen(in.xs[slot], in.x_max, in.width),
-        .y = to_screen(in.ys[slot], in.y_max, in.height),
+        .x = if (axes.mirror_x) width - 1 - x else x,
+        .y = if (axes.mirror_y) height - 1 - y else y,
     };
     assert(point.x >= 0);
-    assert(point.x < in.width);
+    assert(point.x < width);
     assert(point.y >= 0);
-    assert(point.y < in.height);
+    assert(point.y < height);
     return point;
+}
+
+test "a panel lying otherwise than its screen is turned into the screen's pixels" {
+    const s = device.screen(device.target);
+    const width: i32 = @intCast(s.width_px);
+    const height: i32 = @intCast(s.height_px);
+    // A panel of its own units, finer than the screen, lying each way
+    const range: PanelPoint = .{ .x = 4 * height, .y = 4 * width };
+    const corner: PanelPoint = .{ .x = 0, .y = range.y }; // Its x least, its y most
+    const swapped: device.TouchAxes = .{ .swap_xy = true, .mirror_x = false, .mirror_y = false };
+    const top_right: Point = .{ .x = width - 1, .y = 0 };
+    try std.testing.expectEqual(top_right, panel_to_screen(swapped, corner, range, width, height));
+    const turned: device.TouchAxes = .{ .swap_xy = true, .mirror_x = true, .mirror_y = false };
+    const top_left: Point = .{ .x = 0, .y = 0 };
+    try std.testing.expectEqual(top_left, panel_to_screen(turned, corner, range, width, height));
+    // Upright, its y running up the screen: its far corner the screen's top right
+    const flipped: device.TouchAxes = .{ .swap_xy = false, .mirror_x = false, .mirror_y = true };
+    const far = range;
+    try std.testing.expectEqual(top_right, panel_to_screen(flipped, far, range, width, height));
 }
 
 /// A panel value, 0 to `panel_max`, as a screen pixel, 0 to `screen` less one: in 64

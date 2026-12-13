@@ -171,6 +171,26 @@ pub fn input_fallback(model: Model) InputFallback {
     return fallback;
 }
 
+/// How a model's touch panel lies against its screen held upright: whether the panel's
+/// axes are the screen's swapped (its x along the screen's height), and whether each of
+/// the screen's axes, once swapped, runs the panel's other way. A panel's events are
+/// turned into screen pixels by it (input/gestures.zig `screen_point`).
+pub const TouchAxes = struct { swap_xy: bool, mirror_x: bool, mirror_y: bool };
+
+// Assertions: a model's fact, each of whose values is a way a panel may lie
+pub fn touch_axes(model: Model) TouchAxes {
+    const axes: TouchAxes = switch (model) {
+        // Every Kindle's panel lies as its screen does; the pretend reader's as a
+        // Kindle's (each other way is tested in input/gestures.zig)
+        .paperwhite_12, .basic_11, .scribe, .basic_10, .pretend_reader => .{
+            .swap_xy = false,
+            .mirror_x = false,
+            .mirror_y = false,
+        },
+    };
+    return axes;
+}
+
 /// The highest level each of a model's lights is set to: a warmth of 0 for a model
 /// with no warm light, whose warmth row isn't shown.
 pub const LightLevels = struct { brightness_max: u32, warmth_max: u32 };

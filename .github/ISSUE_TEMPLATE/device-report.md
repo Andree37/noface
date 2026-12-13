@@ -8,14 +8,17 @@ title: "Device report: "
 
 **What happened?**
 
-**`noface doctor` output** (over SSH, run `/mnt/us/noface/noface doctor`):
+**`noface-data/doctor.txt`** (noface writes it the first time each version opens; over
+SSH, `/mnt/us/noface/noface doctor` writes the same):
 
 ```
 paste here
 ```
 
-**`selftest` output** (run `/mnt/us/noface/noface selftest`; it names books by kind and
-number, never by title):
+**`noface-data/noface.log`**: attach the file.
+
+**`selftest` output**, if you have SSH (run `/mnt/us/noface/noface selftest`; it names
+books by kind and number, never by title):
 
 ```
 paste here

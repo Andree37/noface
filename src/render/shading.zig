@@ -177,12 +177,8 @@ fn device_box(box_given: ?Box, to_device: Matrix, page: Page) raster.Box {
     const whole: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
     const box = box_given orelse return whole;
     const bounds = to_device.bounds(box);
-    const reach: raster.Box = .{
-        .x0 = raster.whole_pixel(bounds.x0, page.width, .down),
-        .y0 = raster.whole_pixel(bounds.y0, page.height, .down),
-        .x1 = raster.whole_pixel(bounds.x1 + 1, page.width, .down),
-        .y1 = raster.whole_pixel(bounds.y1 + 1, page.height, .down),
-    };
+    const low: [2]f32 = .{ bounds.x0, bounds.y0 };
+    const reach = raster.covering_box(low, .{ bounds.x1, bounds.y1 }, page.width, page.height);
     assert(reach.x1 <= page.width);
     assert(reach.y1 <= page.height);
     return reach;

@@ -1629,11 +1629,13 @@ fn placed_of(painter: *Painter, ctm: Matrix, clip: painter_mod.Clip) ?Placed {
     const bounds = ctm.bounds(.{ .x0 = 0, .y0 = 0, .x1 = 1, .y1 = 1 }); // Its unit square
     const width = painter.page.width;
     const height = painter.page.height;
+    const low: [2]f32 = .{ bounds.x0, bounds.y0 };
+    const covered = raster.covering_box(low, .{ bounds.x1, bounds.y1 }, width, height);
     const held: raster.Box = .{
-        .x0 = @max(clip.x0, raster.whole_pixel(bounds.x0, width, .down)),
-        .y0 = @max(clip.y0, raster.whole_pixel(bounds.y0, height, .down)),
-        .x1 = @min(clip.x1, raster.whole_pixel(bounds.x1, width, .down) + 1),
-        .y1 = @min(clip.y1, raster.whole_pixel(bounds.y1, height, .down) + 1),
+        .x0 = @max(clip.x0, covered.x0),
+        .y0 = @max(clip.y0, covered.y0),
+        .x1 = @min(clip.x1, covered.x1),
+        .y1 = @min(clip.y1, covered.y1),
     };
     if (held.x0 >= held.x1 or held.y0 >= held.y1) return null;
     const area = @as(u64, held.x1 - held.x0) * (held.y1 - held.y0);

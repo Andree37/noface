@@ -1263,13 +1263,10 @@ pub const Painter = struct {
         assert(within.y0 <= within.y1);
         if (painter.path.over) return within;
         if (painter.path.rectangle_only()) |rectangle| {
-            const box: raster.Box = .{
-                .x0 = raster.whole_pixel(rectangle.x0, painter.page.width, .nearest),
-                .y0 = raster.whole_pixel(rectangle.y0, painter.page.height, .nearest),
-                .x1 = raster.whole_pixel(rectangle.x1, painter.page.width, .nearest),
-                .y1 = raster.whole_pixel(rectangle.y1, painter.page.height, .nearest),
-            };
-            return narrowed(within, box);
+            const low: [2]f32 = .{ rectangle.x0, rectangle.y0 };
+            const high: [2]f32 = .{ rectangle.x1, rectangle.y1 };
+            const page = painter.page;
+            return narrowed(within, raster.nearest_box(low, high, page.width, page.height));
         }
         const shape = &painter.shape;
         shape.begin(shape.whole(), .each_edge);

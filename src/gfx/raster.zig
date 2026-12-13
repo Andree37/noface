@@ -1107,21 +1107,67 @@ fn cover(sum: f32, rule: Rule) f32 {
     };
 }
 
-/// How a coordinate is made a whole pixel: to the nearest, or to the one it falls in.
-pub const Rounding = enum { nearest, down };
+/// The pixels a box from `low` to `high`, its least and most corners in device pixels,
+/// touches: from the one its least corner falls in to one past the one its most corner
+/// falls in, kept within `width` by `height`, the edge of what's drawn. A box past an
+/// edge touches none: its sides meet there.
+pub fn covering_box(low: [2]f32, high: [2]f32, width: u32, height: u32) Box {
+    const box: Box = .{
+        .x0 = pixel_in(low[0], width),
+        .y0 = pixel_in(low[1], height),
+        .x1 = pixel_past(high[0], width),
+        .y1 = pixel_past(high[1], height),
+    };
+    assert(box.x1 <= width);
+    assert(box.y1 <= height);
+    return box;
+}
 
-/// A device coordinate as a whole pixel, `rounding` as asked, kept from 0 to `most`, the
-/// edge of what's drawn: past it nothing is.
-pub fn whole_pixel(value: f32, most_pixel: u32, comptime rounding: Rounding) u32 {
+/// The pixel a device coordinate falls in, kept from 0 to `most_pixel`, the edge of
+/// what's drawn: past it nothing is.
+fn pixel_in(value: f32, most_pixel: u32) u32 {
     if (!(value > 0)) return 0;
     if (!(value < @as(f32, @floatFromInt(most_pixel)))) return most_pixel;
     // Between 0 and a page's size, so a whole conversion is its floor
-    const pixel = switch (rounding) {
-        .nearest => round_whole(value),
-        .down => @as(u32, @intFromFloat(value)),
-    };
-    assert(pixel <= most_pixel);
+    const pixel: u32 = @intFromFloat(value);
+    assert(pixel < most_pixel);
     return pixel;
+}
+
+/// One past the pixel a device coordinate falls in, kept from 0 to `most_pixel`, the
+/// edge of what's drawn: before 0 none is.
+fn pixel_past(value: f32, most_pixel: u32) u32 {
+    if (!(value >= 0)) return 0;
+    if (!(value < @as(f32, @floatFromInt(most_pixel)))) return most_pixel;
+    // Between 0 and a page's size, so a whole conversion is its floor
+    const past = @as(u32, @intFromFloat(value)) + 1;
+    assert(past >= 1);
+    assert(past <= most_pixel);
+    return past;
+}
+
+/// The box from `low` to `high`, its least and most corners in device pixels, its sides
+/// moved to the nearest edges between pixels, kept within `width` by `height`.
+pub fn nearest_box(low: [2]f32, high: [2]f32, width: u32, height: u32) Box {
+    const box: Box = .{
+        .x0 = nearest_edge(low[0], width),
+        .y0 = nearest_edge(low[1], height),
+        .x1 = nearest_edge(high[0], width),
+        .y1 = nearest_edge(high[1], height),
+    };
+    assert(box.x1 <= width);
+    assert(box.y1 <= height);
+    return box;
+}
+
+/// The edge between pixels nearest a device coordinate, kept from 0 to `most_pixel`,
+/// the edge of what's drawn.
+fn nearest_edge(value: f32, most_pixel: u32) u32 {
+    if (!(value > 0)) return 0;
+    if (!(value < @as(f32, @floatFromInt(most_pixel)))) return most_pixel;
+    const edge = round_whole(value);
+    assert(edge <= most_pixel);
+    return edge;
 }
 
 /// `@intFromFloat(@round(value))` for `value` no less than 0: a half rounded up.
@@ -1615,14 +1661,12 @@ test "rounding, ceilings and least and most as the builtins give them" {
         const value = rand.float(f32) * 300;
         try std.testing.expectEqual(@as(u32, @intFromFloat(@round(value))), round_whole(value));
         try std.testing.expectEqual(@as(u32, @intFromFloat(@ceil(value))), ceil_whole(value));
-        try std.testing.expectEqual(
-            @as(u32, @intFromFloat(@floor(value))),
-            whole_pixel(value, 300, .down),
-        );
-        try std.testing.expectEqual(
-            @min(300, round_whole(value)),
-            whole_pixel(value, 300, .nearest),
-        );
+        const floor: u32 = @intFromFloat(@floor(value));
+        const covered = covering_box(.{ value, value }, .{ value, value }, 300, 300);
+        try std.testing.expectEqual(floor, covered.x0);
+        try std.testing.expectEqual(@min(300, floor + 1), covered.x1);
+        const nearest = nearest_box(.{ value, value }, .{ value, value }, 300, 300);
+        try std.testing.expectEqual(@min(300, round_whole(value)), nearest.x0);
         const wrapped = @mod(value, 7);
         try std.testing.expectEqual(cover(wrapped, .even_odd), cover_by_mod(wrapped));
     }
@@ -1632,8 +1676,11 @@ test "rounding, ceilings and least and most as the builtins give them" {
     try std.testing.expectEqual(@as(f32, 3), most(nan, 3));
     try std.testing.expectEqual(@as(f32, 3), most(3, nan));
     try std.testing.expectEqual(@as(f32, 1), cover(nan, .nonzero)); // As `@min(nan, 1)`
-    try std.testing.expectEqual(@as(u32, 0), whole_pixel(nan, 300, .nearest));
-    try std.testing.expectEqual(@as(u32, 300), whole_pixel(1e30, 300, .down));
+    const unknown = nearest_box(.{ nan, nan }, .{ nan, nan }, 300, 300);
+    try std.testing.expectEqual(Box{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 }, unknown);
+    // Past an edge a box touches nothing: its sides meet there
+    const past = covering_box(.{ 1e30, -2 }, .{ 2e30, -1 }, 300, 300);
+    try std.testing.expectEqual(Box{ .x0 = 300, .y0 = 0, .x1 = 300, .y1 = 0 }, past);
 }
 
 /// The even-odd coverage as `@mod` gives it, which `cover` matches.

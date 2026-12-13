@@ -34,6 +34,10 @@ pub const checked_files: []const own_paths.Checked = &.{
     .{ .what = "picture helper (jxr2pgm)", .path = jxr_helper },
 };
 
+/// The zone its C library reads when `TZ` names none (sys/zone.zig): a link to the one
+/// chosen in the Kindle's settings, or missing, which is UTC.
+pub const zone_file: [:0]const u8 = "/etc/localtime";
+
 /// The Kindle's own typefaces, which noface sets its text in.
 pub const kindle_fonts: [:0]const u8 = "/usr/java/lib/fonts";
 /// The Kindle's Chinese typeface: a serif, as the reading fonts mostly are.

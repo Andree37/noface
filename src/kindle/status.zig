@@ -11,6 +11,7 @@ const quick_model = @import("../model/quick.zig");
 const clock = @import("../sys/clock.zig");
 const os = @import("../sys/os.zig");
 const zone = @import("../sys/zone.zig");
+const paths = @import("paths.zig");
 const lipc = @import("lipc.zig");
 const bluetooth = @import("bluetooth.zig");
 const radio = @import("radio.zig");
@@ -142,7 +143,7 @@ pub fn read(previous: quick_model.Quick) quick_model.Quick {
 /// took from `date`.
 pub fn read_offset(previous: quick_model.Quick, unix_s: u64) quick_model.Quick {
     var quick = previous;
-    if (zone.offset_now(@intCast(unix_s))) |offset| quick.utc_offset_s = offset;
+    if (zone.offset_now(@intCast(unix_s), paths.zone_file)) |offset| quick.utc_offset_s = offset;
     assert(quick.clock_len == previous.clock_len); // The clock's text is `read`'s alone
     return quick;
 }

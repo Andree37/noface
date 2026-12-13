@@ -1,18 +1,15 @@
 //! The local time zone, read as the C library reads it, without running a program: the
-//! zone file (TZif, RFC 8536, versions 1 to 4) that `TZ` names, else /etc/localtime,
-//! or the rule `TZ` gives itself (POSIX's, as a TZif file's footer gives it too). Read
-//! in a buffer on the stack, every count checked against the bytes there. Under the
-//! scenario tests' fake (process.zig `Fake`) the pretend device's zone is read instead,
-//! as its other files are: nothing of the computer's own.
+//! zone file (TZif, RFC 8536, versions 1 to 4) that `TZ` names, else the one the
+//! device's C library reads when it names none (its family's), or the rule `TZ` gives
+//! itself (POSIX's, as a TZif file's footer gives it too). Read in a buffer on the
+//! stack, every count checked against the bytes there. Under the scenario tests' fake
+//! (process.zig `Fake`) the pretend device's zone is read instead, as its other files
+//! are: nothing of the computer's own.
 const std = @import("std");
 const assert = std.debug.assert;
 const calendar = @import("../base/calendar.zig");
 const file = @import("file.zig");
 const process = @import("process.zig");
-
-/// Where the C library finds the zone when `TZ` names none: on a Kindle, a link to the
-/// one chosen in its settings, or missing, which is UTC.
-const zone_path_default = "/etc/localtime";
 
 /// Where a zone `TZ` names by its name (`Europe/Lisbon`) is found.
 const zone_folder = "/usr/share/zoneinfo/";
@@ -39,26 +36,32 @@ comptime {
 /// noface has without the C library everywhere it runs (the launcher has none).
 pub var named_by_environment: ?[]const u8 = null;
 
-/// Seconds east of UTC at `unix_s`, as the C library would say them now; null when
-/// its zone can't be read here (a file missing, damaged, or longer than read), for
-/// the caller to keep what it had.
-// Assertions: reads only outside data, every value of which is handled
-pub fn offset_now(unix_s: i64) ?i64 {
+/// Seconds east of UTC at `unix_s`, as the C library would say them now, its zone file
+/// `unset_file` when `TZ` names none (the device's own fact); null when its zone can't
+/// be read here (a file missing, damaged, or longer than read), for the caller to keep
+/// what it had.
+pub fn offset_now(unix_s: i64, unset_file: [:0]const u8) ?i64 {
+    assert(unset_file[0] == '/');
     var buffer: [zone_bytes_max]u8 = undefined;
     // The pretend device's environment names no zone
     const named = if (process.fake == null) named_by_environment else null;
-    const offset = offset_named(named, unix_s, &buffer) orelse return null;
+    const offset = offset_named(named, unset_file, unix_s, &buffer) orelse return null;
     assert(@abs(offset) <= offset_s_max);
     return offset;
 }
 
 /// As `offset_now`, for the zone `TZ` set to `named` (null: unset), a file read into
-/// `buffer`. As glibc: unset is /etc/localtime; empty is UTC; `:` before a name says
+/// `buffer`. As glibc: unset is `unset_file`; empty is UTC; `:` before a name says
 /// it's a file's; else a file of that name, failing which a rule.
 // Assertions: reads only outside data, every value of which is handled
-fn offset_named(named: ?[]const u8, unix_s: i64, buffer: *[zone_bytes_max]u8) ?i64 {
+fn offset_named(
+    named: ?[]const u8,
+    unset_file: [:0]const u8,
+    unix_s: i64,
+    buffer: *[zone_bytes_max]u8,
+) ?i64 {
     assert(buffer.len == zone_bytes_max);
-    const value = named orelse return offset_in_file(zone_path_default, unix_s, buffer);
+    const value = named orelse return offset_in_file(unset_file, unix_s, buffer);
     if (value.len == 0) return 0;
     if (value[0] == ':') return offset_in_named_file(value[1..], unix_s, buffer);
     if (offset_in_named_file(value, unix_s, buffer)) |offset| return offset;
@@ -750,10 +753,14 @@ test "days of a rule fall where the calendar puts them" {
 
 test "the zone TZ names: empty is UTC, a rule is read, a file missing is none" {
     var buffer: [zone_bytes_max]u8 = undefined;
-    try std.testing.expectEqual(@as(?i64, 0), offset_named("", europe_summer_2026, &buffer));
-    const summer = offset_named(europe_rule, europe_summer_2026, &buffer);
+    // Never read: TZ names a zone in each
+    const test_unset = "/nonexistent/localtime";
+    const utc = offset_named("", test_unset, europe_summer_2026, &buffer);
+    try std.testing.expectEqual(@as(?i64, 0), utc);
+    const summer = offset_named(europe_rule, test_unset, europe_summer_2026, &buffer);
     try std.testing.expectEqual(@as(?i64, 7200), summer);
     const missing = ":/nonexistent/zone/file";
-    try std.testing.expectEqual(@as(?i64, null), offset_named(missing, 0, &buffer));
-    try std.testing.expectEqual(@as(?i64, null), offset_named("Not/A_Zone", 0, &buffer));
+    try std.testing.expectEqual(@as(?i64, null), offset_named(missing, test_unset, 0, &buffer));
+    const unknown = offset_named("Not/A_Zone", test_unset, 0, &buffer);
+    try std.testing.expectEqual(@as(?i64, null), unknown);
 }

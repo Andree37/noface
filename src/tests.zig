@@ -113,6 +113,7 @@ test {
     _ = @import("base/record.zig");
     _ = @import("base/geometry.zig");
     _ = @import("base/arithmetic.zig");
+    _ = @import("base/postscript.zig");
     _ = @import("base/calendar.zig");
     _ = @import("base/path.zig");
     _ = @import("base/saved_file.zig");

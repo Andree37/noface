@@ -5,6 +5,7 @@
 //! in them can crash the reader.
 const std = @import("std");
 const assert = std.debug.assert;
+const postscript = @import("../base/postscript.zig");
 
 /// The most bytes noface reads as one PDF: offsets in it are 32 bits.
 pub const file_size_max = std.math.maxInt(u32);
@@ -140,17 +141,9 @@ pub const Lexer = struct {
     /// Skips white space and comments, which run to the line's end.
     pub fn skip_space(lexer: *Lexer) void {
         const start = lexer.at;
-        while (lexer.at < lexer.data.len) {
-            const byte = lexer.data[lexer.at];
-            if (byte == '%') {
-                lexer.skip_line();
-            } else if (is_space(byte)) {
-                lexer.at += 1;
-            } else break;
-        }
+        lexer.at = postscript.space_end(lexer.data, lexer.at);
         assert(lexer.at >= start);
         assert(lexer.at <= lexer.data.len);
-        if (lexer.at < lexer.data.len) assert(!is_space(lexer.data[lexer.at]));
     }
 
     /// Moves past the token `next` just refused, which starts at `at`: a string never
@@ -164,11 +157,6 @@ pub const Lexer = struct {
         const unclosed = byte == '(' or byte == '<';
         lexer.at = if (unclosed) @intCast(lexer.data.len) else lexer.at + 1;
         assert(lexer.at > start);
-    }
-
-    fn skip_line(lexer: *Lexer) void {
-        assert(lexer.at < lexer.data.len);
-        while (lexer.at < lexer.data.len and !is_eol(lexer.data[lexer.at])) lexer.at += 1;
     }
 
     fn one(lexer: *Lexer, token: Token) Token {
@@ -294,24 +282,9 @@ fn integer(word: []const u8) ?i64 {
     return if (negative) -value else value;
 }
 
-pub fn is_space(byte: u8) bool {
-    return byte == 0 or byte == '\t' or byte == '\n' or byte == 0x0c or byte == '\r' or byte == ' ';
-}
-
-fn is_eol(byte: u8) bool {
-    return byte == '\n' or byte == '\r';
-}
-
-fn is_delimiter(byte: u8) bool {
-    return switch (byte) {
-        '(', ')', '<', '>', '[', ']', '{', '}', '/', '%' => true,
-        else => false,
-    };
-}
-
-pub fn is_regular(byte: u8) bool {
-    return !is_space(byte) and !is_delimiter(byte);
-}
+/// The character classes of a PDF's syntax (7.2.2), which it shares with PostScript's.
+pub const is_space = postscript.is_space;
+pub const is_regular = postscript.is_regular;
 
 fn all(data: []const u8, out: []Token) !u32 {
     var lexer = Lexer.init(data, 0);

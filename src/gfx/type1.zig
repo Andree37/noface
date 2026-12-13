@@ -10,6 +10,7 @@
 //! draws blank glyphs, never reads past its end.
 const std = @import("std");
 const assert = std.debug.assert;
+const postscript = @import("../base/postscript.zig");
 const cff = @import("cff.zig");
 const standard_strings = @import("cff_strings.zig").names;
 const Vertex = @import("outline.zig").Vertex;
@@ -317,11 +318,11 @@ fn clear_text_len(file: []const u8) ?u32 {
 fn decrypted(alloc: Allocator, file: []const u8, clear_len: u32) error{OutOfMemory}!?[]u8 {
     assert(clear_len <= file.len);
     var at = clear_len;
-    while (at < file.len and is_space(file[at])) at += 1;
+    while (at < file.len and postscript.is_space(file[at])) at += 1;
     const cipher = file[at..];
     const hex = cipher.len >= eexec_random_bytes and
         for (cipher[0..eexec_random_bytes]) |c| {
-            if (!std.ascii.isHex(c)) break false;
+            if (postscript.hex_digit(c) == null) break false;
         } else true;
     const bytes_max: u32 = @intCast(if (hex) cipher.len / 2 else cipher.len);
     if (bytes_max <= eexec_random_bytes) return null;
@@ -348,8 +349,8 @@ fn hex_bytes(text: []const u8, out: []u8) u32 {
     var len: u32 = 0;
     var high: ?u8 = null;
     for (text) |c| {
-        if (is_space(c)) continue;
-        const nibble = std.fmt.charToDigit(c, 16) catch break;
+        if (postscript.is_space(c)) continue;
+        const nibble = postscript.hex_digit(c) orelse break;
         if (high) |first| {
             out[len] = first << 4 | nibble;
             len += 1;
@@ -400,10 +401,6 @@ fn charstring_decrypted(data: []u8, span: Span, len_iv: i32) Span {
     decrypt(data[span.start..][0..span.len], charstring_key);
     const skipped: u32 = @intCast(@min(len_iv, span.len));
     return .{ .start = span.start + skipped, .len = span.len - skipped };
-}
-
-fn is_space(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\r' or c == '\n' or c == 0x0c or c == 0;
 }
 
 /// What the encrypted part's Private dictionary and `/CharStrings` give (5.3, 5.4):
@@ -504,7 +501,7 @@ const Scanner = struct {
     cursor: u32 = 0,
 
     fn next(scanner: *Scanner) ?Span {
-        scanner.skip_space();
+        scanner.cursor = postscript.space_end(scanner.text, scanner.cursor);
         if (scanner.cursor >= scanner.text.len) return null;
         const start = scanner.cursor;
         const rest = scanner.text[start..];
@@ -523,7 +520,7 @@ const Scanner = struct {
                 scanner.cursor += 1;
                 scanner.skip_regular();
             },
-            else => if (is_regular(rest[0])) scanner.skip_regular() else {
+            else => if (postscript.is_regular(rest[0])) scanner.skip_regular() else {
                 scanner.cursor += 1;
             },
         }
@@ -532,24 +529,11 @@ const Scanner = struct {
         return .{ .start = start, .len = scanner.cursor - start };
     }
 
-    fn skip_space(scanner: *Scanner) void {
-        const text = scanner.text;
-        assert(scanner.cursor <= text.len);
-        while (scanner.cursor < text.len) {
-            const c = text[scanner.cursor];
-            if (c == '%') {
-                const line = std.mem.indexOfAnyPos(u8, text, scanner.cursor, "\r\n");
-                scanner.cursor = @intCast(line orelse text.len);
-            } else if (is_space(c)) {
-                scanner.cursor += 1;
-            } else break;
-        }
-        assert(scanner.cursor <= text.len);
-    }
-
     fn skip_regular(scanner: *Scanner) void {
         const text = scanner.text;
-        while (scanner.cursor < text.len and is_regular(text[scanner.cursor])) scanner.cursor += 1;
+        while (scanner.cursor < text.len and postscript.is_regular(text[scanner.cursor])) {
+            scanner.cursor += 1;
+        }
         assert(scanner.cursor <= text.len);
     }
 
@@ -604,13 +588,6 @@ const Scanner = struct {
         return std.fmt.parseInt(i32, scanner.text_of(token), 10) catch null;
     }
 };
-
-/// Whether `c` is a regular character, of a name or a number: not white space nor a
-/// delimiter (PostScript Language Reference, 3.2.2).
-fn is_regular(c: u8) bool {
-    if (is_space(c)) return false;
-    return std.mem.indexOfScalar(u8, "()<>[]{}/%", c) == null;
-}
 
 /// An accented glyph as `seac` asks for it (6.4): a base glyph and an accent glyph,
 /// each by its StandardEncoding code, the accent's origin moved by (dx, dy).

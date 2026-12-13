@@ -5,6 +5,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const document = @import("document.zig");
 const lexer = @import("lexer.zig");
+const postscript = @import("../base/postscript.zig");
 const object = @import("object.zig");
 const values_max = @import("function.zig").values_max;
 const Document = document.Document;
@@ -519,23 +520,14 @@ const Tokens = struct {
     fn next(tokens: *Tokens) ?Token {
         assert(tokens.at <= tokens.text.len);
         const text = tokens.text;
-        // Past space and comments, each turn a byte further at least
-        while (tokens.at < text.len) {
-            const byte = text[tokens.at];
-            if (byte == '%') {
-                const end = std.mem.indexOfAnyPos(u8, text, tokens.at, "\r\n") orelse text.len;
-                tokens.at = @intCast(end);
-            } else if (lexer.is_space(byte)) {
-                tokens.at += 1;
-            } else break;
-        }
+        tokens.at = postscript.space_end(text, tokens.at);
         if (tokens.at == text.len) return null;
         const start = tokens.at;
         tokens.at += 1;
         if (text[start] == '{') return .open;
         if (text[start] == '}') return .close;
         // A word ends at white space or a delimiter (7.2.2), a brace among them
-        while (tokens.at < text.len and lexer.is_regular(text[tokens.at])) tokens.at += 1;
+        while (tokens.at < text.len and postscript.is_regular(text[tokens.at])) tokens.at += 1;
         assert(tokens.at > start);
         return .{ .word = text[start..tokens.at] };
     }

@@ -5,8 +5,8 @@
 //! Usage: boundaries <src dir>
 //!
 //! Who may import whom, by top-level folder of src/:
-//!   base    Building blocks for everything: memory budgets, checks, the XML books hold.
-//!           Imports only base.
+//!   base    Building blocks for everything: memory budgets, checks, the XML books hold,
+//!           the PostScript syntax PDFs and Type 1 fonts are written in. Imports only base.
 //!   sys     The system: files, processes, time, and the calls behind them (Linux's
 //!           own on a device, the C library's elsewhere). Imports only sys.
 //!   model   Our data: books, settings, library. Imports only model.

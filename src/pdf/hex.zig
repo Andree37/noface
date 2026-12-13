@@ -5,17 +5,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
-
-/// The value of hex digit `char`; null for any other byte.
-// Assertions: a switch on one byte, each arm its own range: nothing of ours to check.
-pub fn digit(char: u8) ?u4 {
-    return switch (char) {
-        '0'...'9' => @intCast(char - '0'),
-        'a'...'f' => @intCast(char - 'a' + 10),
-        'A'...'F' => @intCast(char - 'A' + 10),
-        else => null,
-    };
-}
+const digit = @import("../base/postscript.zig").hex_digit;
 
 /// The byte two hex digits make, the high one first; null unless both are digits.
 pub fn byte(high: u8, low: u8) ?u8 {
@@ -78,11 +68,7 @@ pub fn value(raw: []const u8) ?u32 {
     return number;
 }
 
-test "hex digits are the sixteen alone, either case" {
-    try std.testing.expectEqual(@as(?u4, 10), digit('a'));
-    try std.testing.expectEqual(@as(?u4, 15), digit('F'));
-    try std.testing.expectEqual(@as(?u4, 9), digit('9'));
-    for ("+-_ gG/#") |char| try std.testing.expect(digit(char) == null);
+test "a byte is two hex digits, nothing else" {
     try std.testing.expectEqual(@as(?u8, 0x4a), byte('4', 'A'));
     try std.testing.expect(byte('+', '1') == null);
     try std.testing.expect(byte('1', '_') == null);

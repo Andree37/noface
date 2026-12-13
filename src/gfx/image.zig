@@ -663,31 +663,35 @@ fn test_dither_two_rows(pixels: []u8, w: u32) !void {
     }
 }
 
-const screen_size = Size{ .width = 1272, .height = 1696 };
+/// A box pictures are fitted to in the tests: a screen's shape, three across to four
+/// down, no Kindle's own size, as fitting knows no screen.
+const test_box = Size{ .width = 3 * 100, .height = 4 * 100 };
 
 test "a sliver of an image still crops to something, and dithering nothing is safe" {
-    try std.testing.expect(fitted(.{ .width = 1, .height = 10000 }, screen_size).width >= 1);
-    try std.testing.expect(fitted(.{ .width = 10000, .height = 1 }, screen_size).height >= 1);
+    try std.testing.expect(fitted(.{ .width = 1, .height = 10000 }, test_box).width >= 1);
+    try std.testing.expect(fitted(.{ .width = 10000, .height = 1 }, test_box).height >= 1);
     var none: [0]u8 = .{};
     try dither(std.testing.allocator, &none, 0);
 }
 
-test "covers keep their shape on screen" {
-    const full = fitted(.{ .width = 600, .height = 800 }, screen_size);
-    try std.testing.expectEqual(@as(u32, 1272), full.width);
-    const narrow = fitted(.{ .width = 500, .height = 800 }, screen_size);
-    try std.testing.expectEqual(@as(u32, 1060), narrow.width);
-    try std.testing.expectEqual(@as(u32, 1696), narrow.height);
-    const wide = fitted(.{ .width = 800, .height = 400 }, screen_size);
-    try std.testing.expectEqual(@as(u32, 636), wide.height);
+test "pictures keep their shape fitted to a box" {
+    // The box's own shape fills it; a narrower one its height, a wider one its width
+    const same = fitted(.{ .width = 3 * 200, .height = 4 * 200 }, test_box);
+    try std.testing.expectEqual(test_box, same);
+    const narrow = fitted(.{ .width = 500, .height = 800 }, test_box);
+    try std.testing.expectEqual(test_box.height * 500 / 800, narrow.width);
+    try std.testing.expectEqual(test_box.height, narrow.height);
+    const wide = fitted(.{ .width = 800, .height = 400 }, test_box);
+    try std.testing.expectEqual(test_box.width, wide.width);
+    try std.testing.expectEqual(test_box.width * 400 / 800, wide.height);
 }
 
 test "pictures millions of pixels long fit without overflowing" {
-    const tall = fitted(.{ .width = 1, .height = 3_000_000 }, screen_size);
-    try std.testing.expectEqual(@as(u32, 1696), tall.height);
+    const tall = fitted(.{ .width = 1, .height = 3_000_000 }, test_box);
+    try std.testing.expectEqual(test_box.height, tall.height);
     try std.testing.expectEqual(@as(u32, 1), tall.width);
-    const wide = fitted(.{ .width = 3_000_000, .height = 1 }, screen_size);
-    try std.testing.expectEqual(@as(u32, 1272), wide.width);
+    const wide = fitted(.{ .width = 3_000_000, .height = 1 }, test_box);
+    try std.testing.expectEqual(test_box.width, wide.width);
 }
 
 /// Small pictures of every kind the decoders read, with the size and grays stb_image

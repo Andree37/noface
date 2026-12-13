@@ -217,6 +217,9 @@ const CoversLater = struct {
 /// nothing the event loop does; and what came of it, read once it's taken back.
 const CoverJob = struct {
     id: u32 = 0, // The book's record, its cover written into it once made
+    /// The build of the index `id` is a record of (`index.Header.generation`): an index
+    /// built again meanwhile may give it to another book.
+    generation: u64 = 0,
     book: Path = .{},
     cover: Path = .{},
     scratch: ?*memory.Budget = null, // The covers' scratch, while it's posted
@@ -691,7 +694,11 @@ pub const Library = struct {
         assert(!l.sources.work.busy());
         assert(l.sources.cover_scratch.live == 0); // Emptied after each cover
         const job = &l.state.cover_job;
-        job.* = .{ .id = id, .scratch = l.sources.cover_scratch };
+        job.* = .{
+            .id = id,
+            .generation = ix.header.generation(),
+            .scratch = l.sources.cover_scratch,
+        };
         job.book = CoverJob.Path.of(e.path);
         job.cover = CoverJob.Path.of(e.thumbnail.?);
         l.sources.work.post(job.job());
@@ -709,13 +716,16 @@ pub const Library = struct {
     /// one that can't be made, never tried again till its file changes. One that
     /// couldn't be made for now stays to be made, put off for a while
     /// (`State.covers_later`). Its copies read back (the hero, a search's, and the
-    /// caller's in `read_back`) are read again.
+    /// caller's in `read_back`) are read again. Written only into the build it was posted
+    /// in: an index built again since (or none that reads) found the cover's file as it
+    /// was built (builder.zig `cover_state`), and one not saved is made again.
     fn cover_made(l: *Library, read_back: ?*PageBooks) void {
         const job = &l.state.cover_job;
         assert(!l.sources.work.busy()); // The poster's again
         assert(job.scratch.?.live == 0); // Let go of as it was made
         const id = job.id;
-        const ix = l.state.opened().?; // Settled before any index is closed
+        const ix = l.state.opened() orelse return;
+        if (ix.header.generation() != job.generation) return;
         assert(id < ix.header.records());
         assert(ix.record(id).flags.cover == .unmade); // As it was posted
         const cover: catalog.CoverState = switch (job.made) {
@@ -856,9 +866,8 @@ pub const Library = struct {
         if (exported_from) |before| l.saw_catalog(before);
         const s = l.state;
         assert(l.shared.in_use);
-        // The cover being made names its book by its id, which the new index may give
-        // another: its record written in this one first
-        l.settle_cover();
+        // Not waited for: the cover being made names its book by the build it was posted
+        // in, its record written only into that one (`cover_made`)
         if (s.opened()) |ix| ix.close();
         s.ix = null;
         s.sorted = false;
@@ -1405,6 +1414,25 @@ test "covers made beside the event loop come out as those made in turn" {
         sum.* = try test_covers_sum(&t, root);
     }
     try std.testing.expectEqual(sums[0], sums[1]);
+}
+
+test "a library read again while a cover is made beside takes it back without waiting" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 0, 1, 1 << 10);
+    defer test_paths.remove_folder(root);
+    var t: TestLibrary = undefined;
+    try t.init(root, .beside);
+    defer t.deinit();
+    var library = try load(t.sources);
+    defer library.deinit();
+    test_arrange(&library, .title, .all, "");
+    try std.testing.expect(test_make_cover(&library, 0));
+    // Read again from the same build: the cover's book keeps its id
+    library.reload(null);
+    test_arrange(&library, .title, .all, "");
+    library.settle_cover();
+    try std.testing.expectEqual(catalog.CoverState.saved, test_cover_state(&library, "Book 0"));
+    try std.testing.expect(!test_covers_unmade(&library, 0));
 }
 
 /// How many books the test of covers made beside makes covers of.

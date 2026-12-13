@@ -57,8 +57,6 @@ const words_max = @typeInfo(@FieldType(core.text.Hits, "words")).array.len;
 const opens = 3;
 /// The slowest pages listed.
 const slowest_max = 5;
-/// Lighter than this is paper, not ink, as render/crop.zig tells them apart.
-const ink_below = pdf.crop.ink_below;
 /// The bytes of the file a page of memory holds: one read of each brings it all in.
 const file_page_bytes = 4096;
 /// The book's saved file, written and read back in the folder the bench is run in: never
@@ -584,7 +582,7 @@ fn time_view(
     results.view.add(t3 - t0, index);
     if (index == 0) results.first_page_us = t3 - t0;
     note_slow(results, index, t3 - t0);
-    const ink = ink_columns(page) orelse return; // A blank page: no ink to stand off
+    const ink = try ink_columns(page) orelse return; // A blank page: no ink to stand off
     results.ink_left[index % 2].add(ink[0], index);
     results.ink_right[index % 2].add(area.width - ink[1], index);
 }
@@ -652,23 +650,22 @@ fn print_column(w: *std.Io.Writer, results: *const Results) !void {
     });
 }
 
-/// The first and one past the last column of `page` with any ink: null for none.
-fn ink_columns(page: Page) ?[2]u32 {
+/// The first and one past the last column of `page` with any ink, specks and all, as the
+/// crop counts it (render/crop.zig `count_columns`, model/page_ink.zig `any_ink`),
+/// counted outside the page's memory, whose peak is what the page itself takes: null
+/// for none.
+fn ink_columns(page: Page) error{OutOfMemory}!?[2]u32 {
     assert(page.holds_rows());
     assert(page.width > 0);
-    var x0: u32 = page.width;
-    var x1: u32 = 0;
+    const counts = try std.heap.page_allocator.alloc(u32, page.width);
+    defer std.heap.page_allocator.free(counts);
+    @memset(counts, 0);
     for (0..page.height) |y| {
-        const row = page.buf[y * page.stride ..][0..page.width];
-        for (row, 0..) |pixel, x| {
-            if (pixel >= ink_below) continue;
-            x0 = @min(x0, @as(u32, @intCast(x)));
-            x1 = @max(x1, @as(u32, @intCast(x)) + 1);
-        }
+        pdf.crop.count_columns(page.buf[y * page.stride ..][0..page.width], counts);
     }
-    if (x0 >= x1) return null;
-    assert(x1 <= page.width);
-    return .{ x0, x1 };
+    const inked = pdf.ink.any_ink(counts) orelse return null;
+    assert(inked[1] <= page.width);
+    return inked;
 }
 
 /// Keeps the page among the slowest shown, slowest first.

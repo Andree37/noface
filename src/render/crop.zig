@@ -394,8 +394,7 @@ fn shape_of(work: std.mem.Allocator, page: Page) error{OutOfMemory}!?page_ink.Sh
     const parts = [3][]u32{ counts[0..width], counts[width..][0..width], counts[2 * width ..] };
     for (0..page.height) |y| {
         const part = parts[@backingInt(split.part(@intCast(y)))];
-        const row = page.buf[y * page.stride ..][0..page.width];
-        for (row, part) |pixel, *column| column.* += @intFromBool(pixel < ink_below);
+        count_columns(page.buf[y * page.stride ..][0..page.width], part);
     }
     const columns: page_ink.Columns = .{
         .head = parts[0],
@@ -404,6 +403,13 @@ fn shape_of(work: std.mem.Allocator, page: Page) error{OutOfMemory}!?page_ink.Sh
         .counted = .drawn,
     };
     return page_ink.shape_of(split, rows, columns);
+}
+
+/// Adds each pixel of `row` darker than paper (`ink_below`) to its column's count in
+/// `columns`.
+pub fn count_columns(row: []const u8, columns: []u32) void {
+    assert(row.len == columns.len);
+    for (row, columns) |pixel, *column| column.* += @intFromBool(pixel < ink_below);
 }
 
 /// `part` of the page as a margin: never below none, and never all of it, as the other

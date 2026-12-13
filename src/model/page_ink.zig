@@ -260,21 +260,23 @@ fn column(counts: []const u32, rows: u32) ?[2]u32 {
 /// keeps them.
 pub fn inked(counts: []const u32) ?[2]u32 {
     assert(counts.len > 0);
-    var any = false;
-    for (counts) |c| any = any or c > 0;
-    if (!any) return null;
-    var first: u32 = 0;
-    while (first < counts.len and counts[first] < speck_max) first += 1;
-    var end: u32 = @intCast(counts.len);
+    const all = any_ink(counts) orelse return null;
+    var first = all[0];
+    while (first < all[1] and counts[first] < speck_max) first += 1;
+    var end = all[1];
     while (end > first and counts[end - 1] < speck_max) end -= 1;
     if (first < end) return .{ first, end };
-    // Only specks: all the ink there is
-    first = 0;
-    while (counts[first] == 0) first += 1;
-    end = @intCast(counts.len);
-    while (counts[end - 1] == 0) end -= 1;
-    assert(first < end);
-    return .{ first, end };
+    return all; // Only specks: all the ink there is
+}
+
+/// The first and one past the last of `counts` with any ink, specks and all; null when
+/// there's none.
+pub fn any_ink(counts: []const u32) ?[2]u32 {
+    assert(counts.len <= std.math.maxInt(u32));
+    const first = next_inked(counts, 0) orelse return null;
+    const last = last_inked(counts, first, @intCast(counts.len)).?; // At least `first`
+    assert(first <= last);
+    return .{ first, last + 1 };
 }
 
 /// The first row from `from` with ink; null for none.
@@ -369,4 +371,6 @@ test "a speck at the ink's edge is passed over, a page of specks kept" {
     const specks = [_]u32{ 0, 1, 0, 2, 0 };
     try std.testing.expectEqual([2]u32{ 1, 4 }, inked(&specks).?);
     try std.testing.expect(inked(&[_]u32{ 0, 0 }) == null);
+    try std.testing.expectEqual([2]u32{ 1, 9 }, any_ink(&counts).?);
+    try std.testing.expect(any_ink(&[_]u32{ 0, 0 }) == null);
 }

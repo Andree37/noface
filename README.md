@@ -34,6 +34,10 @@ is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-w
 - Your own typefaces, with the size, spacing, margins and hyphenation you choose.
 - How long a book has left, learned from your own reading speed in it.
 - Books in a series grouped by their file names, with the next one offered.
+- Any book can be hidden. Hidden books stay out of the library, its search and the
+  stats, and show only behind a PIN you choose. The PIN is a privacy curtain, not
+  encryption: deleting `hidden-pin` from noface's data folder over USB resets it, and
+  the books stay hidden.
 - A mode for reading on a treadmill, and one that sets the start of each word in bold.
 - Your places, notes and stats kept in a folder of their own, which updates don't
   touch.

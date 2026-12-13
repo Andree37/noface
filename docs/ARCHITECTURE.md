@@ -215,8 +215,9 @@ library (`library/builder.zig`) can't ask the device, so the screens hand it a
 `model/catalog.zig` `Source` made from that file and the family's catalog; each book it lists is
 marked `origin = .device`, and a file noface's own walk of the documents folder finds
 that the list already gave is listed once, as the device's. `store` is
-`src/kindle/store.zig`, Amazon's cloud library: Download, Remove download and Hide are
-offered only with a store, and a book's read mark is the store's where it
+`src/kindle/store.zig`, Amazon's cloud library: Download, Remove download and the
+library's Downloaded filter are offered only with a store (any book is hidden on any
+device, `model/hidden.zig`), and a book's read mark is the store's where it
 `keeps_mark` (on the Kindle, every book but an EPUB), noface's with the book's place
 otherwise. A store needs the catalog, the one way a book in its cloud is listed, and
 a catalog that lists books in the cloud (`lists_cloud`) needs a store; a store needs

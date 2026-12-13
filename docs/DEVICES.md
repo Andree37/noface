@@ -71,8 +71,8 @@ and number.
 - Your place and your highlights and bookmarks in books from Amazon sync with the
   Kindle apps and your other devices, both ways. On EPUBs copied over USB they stay
   with noface.
-- Books in your Amazon library are listed with the rest, and can be downloaded,
-  removed from the device, or hidden.
+- Books in your Amazon library are listed with the rest, and can be downloaded or
+  removed from the device; the library can show only those downloaded.
 - The Kindle's own sync, airplane mode and Bluetooth can be switched from noface.
   Wi‑Fi is off while a book is open.
 - The warm light can follow the Kindle's own schedule.

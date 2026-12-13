@@ -145,7 +145,8 @@ library, plays the script, and stops noface, also when a step fails; one script
 failing doesn't stop the rest. In a test run noface logs `idle: lifted at <time>` each
 time it goes back to waiting with everything it read handled (`src/input/idle.zig`);
 `still` and `shot` wait for that line, from after the last touch's lift, so the next
-touch is never made before its screen is shown. Each step prints `ok` or `FAIL`;
+touch is never made before its screen is shown; after the power button they also give
+the Kindle's own refresh as it wakes or sleeps its longest, which noface can't see. Each step prints `ok` or `FAIL`;
 `drawn` steps print what they measured, and `shot` steps leave PGM screenshots in
 `out`.
 

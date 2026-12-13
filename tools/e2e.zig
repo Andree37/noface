@@ -225,6 +225,8 @@ const Run = struct {
     /// Just before the last touch's finger was lifted, by the clock the panel stamps
     /// its events with: null for the power button, which lifts none.
     lifting_us: ?u64 = null,
+    /// When the power button was pressed, if it was the last touch: null for any other.
+    pressed_us: ?u64 = null,
 
     /// Notes the log's length and the screen, just before a touch.
     fn mark(run: *Run) void {
@@ -232,6 +234,7 @@ const Run = struct {
         run.log_mark = core.file.size_of(run.log_path);
         run.before = run.screen.sample();
         run.lifting_us = null;
+        run.pressed_us = null;
         assert(run.lifted_us <= now_us());
     }
 
@@ -794,7 +797,10 @@ fn touch(run: *Run, t: Touch) Failure!void {
     assert(!run.panel.finger_down);
     run.mark();
     switch (t) {
-        .power => core.power.wake(),
+        .power => {
+            run.pressed_us = now_us();
+            core.power.wake();
+        },
         .tap => |to| {
             const at = try to.resolve(run);
             try run.panel.down(at.x, at.y);
@@ -865,7 +871,29 @@ fn settled(run: *const Run) Failure!void {
         sleep_ms(poll_ms * 10);
     }
     if (!run.screen.settle()) return error.Timeout;
+    if (run.pressed_us) |pressed_us| stock_refresh_out(pressed_us);
 }
+
+/// After the power button pressed at `pressed_us`, the time the device's own refresh as
+/// it wakes or sleeps may take, past: noface's idle line says only its own refreshes are
+/// done, and the screen read says nothing of one that paints nothing new. The driver
+/// can't be asked from here: what it's busy with is read by collecting its markers of
+/// updates done, which would take noface's own. So that refresh is given the longest a
+/// full one takes, as the panel's wait for a driver keeping no markers gives it
+/// (panels/kindle_hwtcon.zig `wait_idle`), and the next touch never lands behind it.
+fn stock_refresh_out(pressed_us: u64) void {
+    assert(pressed_us > 0);
+    assert(pressed_us <= now_us());
+    const refresh_us: u64 = stock_refresh_ms_max * std.time.us_per_ms;
+    const done_us = pressed_us + refresh_us;
+    const now = now_us();
+    const left_ms = (done_us -| now) / std.time.us_per_ms;
+    if (now < done_us) sleep_ms(left_ms + 1); // Rounded up, so it's past
+    assert(now_us() >= done_us);
+}
+
+/// The longest the device's own refresh takes: its longest full one.
+const stock_refresh_ms_max = core.device.refreshes(core.device.target).full_ms_max;
 
 /// Waits for the screen to settle and saves it as `<out dir>/<name>.pgm`.
 fn shot(run: *const Run, name: []const u8) Failure!void {

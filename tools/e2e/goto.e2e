@@ -6,8 +6,8 @@
 
 # Opening the book from the library's hero
 tap library.hero
-log screen: Reader opened
 drawn 600
+log screen: Reader opened
 still
 
 # Page 1 bookmarked, then on to page 2
@@ -15,15 +15,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 2:
 drawn 500
+log turn to 2:
 still
 
 # Page 2 bookmarked, then on to page 3
@@ -31,15 +31,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 3:
 drawn 500
+log turn to 3:
 still
 
 # Page 3 bookmarked, then on to page 4
@@ -47,15 +47,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 4:
 drawn 500
+log turn to 4:
 still
 
 # Page 4 bookmarked, then on to page 5
@@ -63,15 +63,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 5:
 drawn 500
+log turn to 5:
 still
 
 # Page 5 bookmarked, then on to page 6
@@ -79,15 +79,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 6:
 drawn 500
+log turn to 6:
 still
 
 # Page 6 bookmarked, then on to page 7
@@ -95,15 +95,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 7:
 drawn 500
+log turn to 7:
 still
 
 # Page 7 bookmarked, then on to page 8
@@ -111,15 +111,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 8:
 drawn 500
+log turn to 8:
 still
 
 # Page 8 bookmarked, then on to page 9
@@ -127,15 +127,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 9:
 drawn 500
+log turn to 9:
 still
 
 # Page 9 bookmarked, then on to page 10
@@ -143,15 +143,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 10:
 drawn 500
+log turn to 10:
 still
 
 # Page 10 bookmarked, then on to page 11
@@ -159,15 +159,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 11:
 drawn 500
+log turn to 11:
 still
 
 # Page 11 bookmarked, then on to page 12
@@ -175,15 +175,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 12:
 drawn 500
+log turn to 12:
 still
 
 # Page 12 bookmarked, then on to page 13
@@ -191,15 +191,15 @@ tap page.top
 drawn 200
 still
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.close
 drawn 200
 still
 tap page.forward
-log turn to 13:
 drawn 500
+log turn to 13:
 still
 
 # Go To's notes from page 13: the list's next page has the twelfth bookmark
@@ -209,8 +209,8 @@ tap page.top
 drawn 200
 still
 tap toolbar.goto
-log screen: GoTo opened
 drawn 300
+log screen: GoTo opened
 still
 tap goto.tab.notes
 drawn 300
@@ -219,12 +219,12 @@ tap goto.next
 drawn 300
 shot goto-next
 tap goto.row.0
-log screen: GoTo done
 drawn 500
+log screen: GoTo done
 still
 tap page.forward
-log turn to 13:
 drawn 500
+log turn to 13:
 still
 
 # On to the list's second page and back to its first, whose first row is page 1: the
@@ -233,8 +233,8 @@ tap page.top
 drawn 200
 still
 tap toolbar.goto
-log screen: GoTo opened
 drawn 300
+log screen: GoTo opened
 still
 tap goto.tab.notes
 drawn 300
@@ -246,10 +246,10 @@ tap goto.prev
 drawn 300
 still
 tap goto.row.0
-log screen: GoTo done
 drawn 500
+log screen: GoTo done
 still
 tap page.forward
-log turn to 2:
 drawn 500
+log turn to 2:
 still

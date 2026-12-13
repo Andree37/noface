@@ -6,26 +6,26 @@
 
 # Opening the book from the library's hero
 tap library.hero
-log screen: Reader opened
 drawn 600
+log screen: Reader opened
 still
 
 # Turning: a tap on either side, and a swipe either way
 tap page.forward
-log turn to 2
 drawn 500
+log turn to 2
 still
 tap page.back
-log turn to 1
 drawn 500
+log turn to 1
 still
 drag page.forward page.back 200
-log turn to 2
 drawn 500
+log turn to 2
 still
 drag page.back page.forward 200
-log turn to 1
 drawn 500
+log turn to 1
 still
 
 # The toolbar, from a tap at the top
@@ -35,12 +35,12 @@ shot toolbar
 
 # Its bookmark, on and off again
 tap toolbar.bookmark
-log bookmark added
 drawn 200
+log bookmark added
 still
 tap toolbar.bookmark
-log bookmark removed
 drawn 200
+log bookmark removed
 still
 
 # A tap on the page closes it
@@ -50,14 +50,14 @@ still
 
 # The quick panel, pulled down from the top
 drag page.top page.middle 300
-log screen: Panel opened
 drawn 200
+log screen: Panel opened
 shot panel
 
 # A tap on the page below it closes it
 tap panel.close
-log screen: Panel closed
 drawn 200
+log screen: Panel closed
 still
 
 # Holding a word: the page's first, held where noface drew it
@@ -68,14 +68,14 @@ log screen: Card opened
 
 # No dictionary in the test folder: not now, which leaves the word's sheet
 tap card.2.1
-log screen: Card done
 drawn 200
+log screen: Card done
 still
 
 # The sheet's Highlight: the word alone, left selected with its delete bubble
 tap define.highlight
-log words, saved true
 drawn 500
+log words, saved true
 shot highlighted
 
 # A tap away from it lets it go: the page's middle, far below its line
@@ -86,66 +86,66 @@ still
 # Holding another word, the second paragraph's first, opens its sheet at once, the
 # dictionary asked for only once; its close button closes it
 hold placed paragraph 700
-log screen: Define opened
 drawn 300
+log screen: Define opened
 still
 tap define.close
-log screen: Define done
 drawn 200
+log screen: Define done
 still
 
 # Holding and dragging highlights: the second paragraph's first line, from its first
 # word to its last, selected too
 drag placed paragraph placed paragraph_end 400 700
+drawn 500
 log screen: Drag opened
 log words, saved true
-drawn 500
 still
 
 # Its delete bubble removes it, tapped where noface drew it
 tap placed delete
-log highlight removed: true
 drawn 200
+log highlight removed: true
 still
 
 # Turning away from the page with its first word still highlighted, and back: both
 # turns take the gray-safe refresh, without a flash
 tap page.forward
-log turn to 2
 drawn 500
+log turn to 2
 still
 tap page.back
-log turn to 1
 drawn 500
+log turn to 1
 still
 
 # The highlight left on the first word, chosen from Go To's notes: its page again, after
 # turning away. A tap on it selects it, and its delete bubble removes it
 tap page.forward
-log turn to 2
 drawn 500
+log turn to 2
 still
 tap page.top
 drawn 200
 still
 tap toolbar.goto
-log screen: GoTo opened
 drawn 300
+log screen: GoTo opened
 still
 tap goto.tab.notes
 drawn 200
 still
 tap goto.row.0
-log screen: GoTo done
 drawn 500
+log screen: GoTo done
 still
 tap placed word
-log placed delete
 drawn 300
+log placed delete
 shot selected
 tap placed delete
-log highlight removed: true
 drawn 200
+log highlight removed: true
 still
 
 # Locking shows the book: the test book has no cover, so its title on white. Unlocking
@@ -155,8 +155,8 @@ log screen: Lock opened
 log locked, cover drawn: false
 shot locked
 power
-log screen: Lock done by unlock
 drawn 500
+log screen: Lock done by unlock
 still
 
 # Home, from the toolbar: the book closes, the library is back
@@ -164,7 +164,7 @@ tap page.top
 drawn 200
 still
 tap toolbar.home
+drawn 300
 log screen: Reader done
 log library render
-drawn 300
 shot library

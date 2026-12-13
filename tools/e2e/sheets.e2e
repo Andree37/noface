@@ -5,12 +5,12 @@
 
 # A book's series, from holding it in the library: the list of series to put it in
 hold library.hero 700
-log screen: Sheet opened
 drawn 300
+log screen: Sheet opened
 still
 tap card.3.2
-log screen: Choices opened
 drawn 300
+log screen: Choices opened
 shot series
 
 # Back to the library along its top: the list, the series and the book's actions all
@@ -18,15 +18,15 @@ shot series
 # takes a while over after the screen's memory is still, and a tap before it's done
 # is dropped as meant for the list
 tap goto.close
-log screen: Sheet done
 drawn 300
+log screen: Sheet done
 still
 wait 1000
 
 # Opening the book
 tap library.hero
-log screen: Reader opened
 drawn 600
+log screen: Reader opened
 still
 
 # Go To: its contents, its notes, and a chapter, which jumps there
@@ -34,8 +34,8 @@ tap page.top
 drawn 200
 still
 tap toolbar.goto
-log screen: GoTo opened
 drawn 300
+log screen: GoTo opened
 shot goto
 tap goto.tab.notes
 drawn 200
@@ -44,8 +44,8 @@ tap goto.tab.contents
 drawn 200
 still
 tap goto.row.1
-log screen: GoTo done
 drawn 500
+log screen: GoTo done
 still
 
 # The chapter skips, on and back
@@ -67,8 +67,8 @@ tap page.top
 drawn 200
 still
 tap toolbar.search
-log screen: Search opened
 drawn 300
+log screen: Search opened
 still
 tap key.g
 drawn 200
@@ -83,12 +83,12 @@ drawn 200
 tap key.n
 drawn 200
 tap key.search
-log search:
 drawn 500
+log search:
 shot search
 tap goto.row.0
-log screen: Search done
 drawn 500
+log screen: Search done
 still
 
 # The ⋮ menu: back to the beginning
@@ -96,12 +96,12 @@ tap page.top
 drawn 200
 still
 tap toolbar.more
-log screen: More opened
 drawn 300
+log screen: More opened
 shot more
 tap more.beginning
-log screen: More done
 drawn 500
+log screen: More done
 still
 
 # The ⋮ menu's Book details: a card, closed by a tap above it, back to the toolbar
@@ -109,27 +109,27 @@ tap page.top
 drawn 200
 still
 tap toolbar.more
-log screen: More opened
 drawn 300
+log screen: More opened
 still
 tap more.details
-log screen: Card opened
 drawn 300
+log screen: Card opened
 shot details
 tap card.above
-log screen: More done
 drawn 300
+log screen: More done
 still
 
 # The ⋮ menu's Refresh screen, from the toolbar Book details went back to: the page
 # drawn again with a flash, which a tap waits out
 tap toolbar.more
-log screen: More opened
 drawn 300
+log screen: More opened
 still
 tap more.refresh
-log screen: More done
 drawn 1500
+log screen: More done
 still
 wait 1000
 
@@ -138,18 +138,18 @@ tap page.top
 drawn 200
 still
 tap toolbar.more
-log screen: More opened
 drawn 300
+log screen: More opened
 still
 tap more.go_to_page
-log screen: PageEntry opened
 drawn 300
+log screen: PageEntry opened
 still
 tap key.123.3
 drawn 200
 tap key.search
-log screen: PageEntry done
 drawn 500
+log screen: PageEntry done
 still
 
 # Aa: each tab, a typeface, spacing and margins, Compact and back to Standard, and
@@ -220,6 +220,6 @@ tap page.top
 drawn 200
 still
 tap toolbar.home
-log screen: Reader done
 drawn 300
+log screen: Reader done
 shot library

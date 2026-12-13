@@ -6,8 +6,8 @@ still
 
 # The hero asks for its password
 tap library.hero
-log screen: Entry opened
 drawn 1000
+log screen: Entry opened
 still
 shot locked-asked
 
@@ -17,8 +17,8 @@ tap key.o
 tap key.p
 tap key.e
 tap key.search
-log screen: Entry opened
 drawn 1000
+log screen: Entry opened
 still
 shot locked-wrong
 
@@ -28,7 +28,7 @@ tap key.s
 tap key.e
 tap key.r
 tap key.search
-log screen: Reader opened
 drawn 3000
+log screen: Reader opened
 still
 shot locked-open

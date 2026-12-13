@@ -9,86 +9,86 @@ still
 
 # Paging: on to the second page and back
 tap library.next
-log library tap next at
 drawn 150
+log library tap next at
 still
 tap library.prev
-log library tap prev at
 drawn 150
+log library tap prev at
 still
 
 # The filter's tabs: Unread, Read, then All again
 tap library.tab.unread
-log library tap tab at
 drawn 150
+log library tap tab at
 still
 tap library.tab.read
-log library tap tab at
 drawn 150
+log library tap tab at
 still
 tap library.tab.all
-log library tap tab at
 drawn 150
+log library tap tab at
 still
 
 # Sorting: each of the six orders, round to the first
 tap library.sort
-log library tap sort at
 drawn 150
+log library tap sort at
 still
 tap library.sort
-log library tap sort at
 drawn 150
+log library tap sort at
 still
 tap library.sort
-log library tap sort at
 drawn 150
+log library tap sort at
 still
 tap library.sort
-log library tap sort at
 drawn 150
+log library tap sort at
 still
 tap library.sort
-log library tap sort at
 drawn 150
+log library tap sort at
 still
 tap library.sort
-log library tap sort at
 drawn 150
+log library tap sort at
 still
 
 # Reading stats, closed by any tap
 tap library.stats
-log screen: Stats opened
 drawn 150
+log screen: Stats opened
 still
 tap screen.middle
-log screen: Stats closed by tap
 drawn 150
+log screen: Stats closed by tap
 still
 
 # Searching, cancelled: the page shown before comes back, and a turn after draws on
 tap library.search
-log screen: LibrarySearch opened
 drawn 150
+log screen: LibrarySearch opened
 still
 tap library.search.cancel
-log screen: LibrarySearch closed by tap
 drawn 150
+log screen: LibrarySearch closed by tap
 still
 tap library.next
-log library tap next at
 drawn 150
+log library tap next at
 still
 tap library.prev
-log library tap prev at
 drawn 150
+log library tap prev at
 still
 
 # Searching: "scen" typed, each key drawn, then Search; tapping the hero's place clears it
 tap library.search
-log screen: LibrarySearch opened
 drawn 150
+log screen: LibrarySearch opened
 still
 tap key.s
 drawn 150
@@ -103,12 +103,12 @@ tap key.n
 drawn 150
 still
 tap key.search
-log screen: LibrarySearch done by tap
 drawn 150
+log screen: LibrarySearch done by tap
 still
 tap library.clear_heading
-log library tap clear_heading at
 drawn 150
+log library tap clear_heading at
 still
 
 # Searching again, with a slip taken back and a space: "ox", backspace, a space, "b",
@@ -116,8 +116,8 @@ still
 # a key that failed leaves nothing listed. Its row opens it, and Home brings the
 # library back, with a refresh a tap waits out
 tap library.search
-log screen: LibrarySearch opened
 drawn 150
+log screen: LibrarySearch opened
 still
 tap key.o
 drawn 150
@@ -135,54 +135,54 @@ tap key.b
 drawn 150
 still
 tap library.found.0
-log screen: Reader opened
 drawn 600
+log screen: Reader opened
 still
 tap page.top
 drawn 200
 still
 tap toolbar.home
-log screen: Reader done
 drawn 300
+log screen: Reader done
 still
 wait 1000
 
 # A book's actions, from holding it; a tap above the sheet closes it
 hold library.book.first 700
-log screen: Sheet opened
 drawn 150
+log screen: Sheet opened
 still
 tap card.above
-log closed by tap
 drawn 150
+log closed by tap
 still
 
 # The quick panel, from the menu corner
 tap library.menu
-log screen: Panel opened
 drawn 150
+log screen: Panel opened
 still
 tap panel.close
-log screen: Panel closed by tap
 drawn 150
+log screen: Panel closed by tap
 still
 
 # The battery's estimate, in a bubble by its corner, closed by any tap
 tap library.battery
-log screen: Bubble opened
 drawn 150
+log screen: Bubble opened
 shot battery
 tap screen.middle
-log screen: Bubble closed by tap
 drawn 150
+log screen: Bubble closed by tap
 still
 
 # The hero's dots: the book's actions, as holding it opens them, closed above
 tap library.hero_dots
-log screen: Sheet opened
 drawn 150
+log screen: Sheet opened
 still
 tap card.above
-log closed by tap
 drawn 150
+log closed by tap
 still

@@ -5,8 +5,8 @@
 
 # Opening the book from the library's hero
 tap library.hero
-log screen: Reader opened
 drawn 600
+log screen: Reader opened
 still
 
 # The toolbar, its Aa sheet, the Themes tab, and the Running button under the tiles

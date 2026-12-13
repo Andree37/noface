@@ -32,8 +32,8 @@
 //!   log <text>                      A line with <text> logged since the last touch, within
 //!                                   10 s.
 //!   drawn <ms>                      The screen changed within <ms> of the last touch's lift:
-//!                                   a speed check. Times the framebuffer, not the panel's
-//!                                   own refresh after it.
+//!                                   a speed check, right after its touch. Times the
+//!                                   framebuffer, not the panel's own refresh after it.
 //!   still                           Waits for noface to have done all the last touch
 //!                                   asked, as its log says (input/idle.zig), and
 //!                                   the screen to settle: noface drops a touch that lands
@@ -663,7 +663,9 @@ fn script_reads(script: []const u8) bool {
     var lines = std.mem.splitScalar(u8, script, '\n');
     var line_number: u32 = 0;
     var bad: u32 = 0;
-    var touched = false; // A `drawn` times the touch before it: there must be one
+    // A `drawn` times the touch just before it: any step between would be timed too, as
+    // the screen is looked at only once that step is done
+    var after_touch = false;
     while (lines.next()) |line_raw| {
         line_number += 1;
         const line = script_line(line_raw);
@@ -676,11 +678,11 @@ fn script_reads(script: []const u8) bool {
             bad += 1;
             continue;
         };
-        if (parsed == .touch) touched = true;
-        if (parsed == .drawn and !touched) {
-            log.info("FAIL {d}: {s}: drawn needs a touch before it", .{ line_number, line });
+        if (parsed == .drawn and !after_touch) {
+            log.info("FAIL {d}: {s}: drawn must follow its touch", .{ line_number, line });
             bad += 1;
         }
+        after_touch = parsed == .touch;
     }
     assert(bad <= line_number);
     return bad == 0;
@@ -978,6 +980,7 @@ test "every script reads, each place it names found" {
     try std.testing.expect(!script_reads("tpa 10 20\n"));
     try std.testing.expect(!script_reads("tap 10 20\ndrawn 0\n"));
     try std.testing.expect(!script_reads("drawn 500\ntap 10 20\n"));
+    try std.testing.expect(!script_reads("tap 10 20\nlog x\ndrawn 500\n"));
     try std.testing.expect(!script_reads("tap 10 20\nlog\n"));
     try std.testing.expect(!script_reads("shot\n"));
     try std.testing.expect(script_reads("tap 10 20\ndrawn 500\nstill\nshot a\nwait 100\n"));

@@ -7,8 +7,8 @@ still
 
 # Opened from the hero, at its first page
 tap library.hero
-log screen: Reader opened
 drawn 3000
+log screen: Reader opened
 still
 shot pdf-first
 
@@ -31,14 +31,14 @@ drawn 300
 log screen: Card opened
 still
 tap card.2.1
-log screen: Card done
 drawn 300
+log screen: Card done
 still
 
 # Its Highlight: underlined on the page, and saved as any book's
 tap define.highlight
-log words, saved true
 drawn 500
+log words, saved true
 still
 shot pdf-highlighted
 
@@ -52,12 +52,12 @@ tap page.top
 drawn 300
 still
 tap toolbar.home
-log screen: Reader done
 drawn 300
+log screen: Reader done
 still
 wait 1000
 tap library.hero
-log open: pages read as saved
 drawn 3000
+log open: pages read as saved
 still
 shot pdf-again

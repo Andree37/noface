@@ -2,8 +2,8 @@
 # got and how long they took, said in the log as the finger lifts.
 
 tap library.hero
-log screen: Reader opened
 drawn 600
+log screen: Reader opened
 still
 
 tap page.top

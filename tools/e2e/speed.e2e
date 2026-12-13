@@ -9,8 +9,8 @@
 # Opening the book from the library's hero, at its start: its first page read from the
 # top
 tap library.hero
-log screen: Reader opened
 drawn 600
+log screen: Reader opened
 still
 
 # The first page read, and turned: taught

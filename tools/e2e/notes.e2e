@@ -4,32 +4,32 @@
 
 # Opening the book from the library's hero
 tap library.hero
-log screen: Reader opened
 drawn 600
+log screen: Reader opened
 still
 
 # The note's mark opens the note in a panel over the page; a tap above it closes it
 tap placed note
-log note parts
 drawn 300
+log note parts
 shot note
 tap page.top
-log note closed
 drawn 300
+log note closed
 still
 
 # Holding the picture shows it whole; its button closes it
 hold placed picture 700
-log screen: Viewer opened
 drawn 600
+log screen: Viewer opened
 shot picture
 tap picture.close
-log screen: Viewer
 drawn 600
+log screen: Viewer
 still
 
 # The book reads on after both
 tap page.forward
-log turn to 2
 drawn 500
+log turn to 2
 still

@@ -3,11 +3,11 @@
 //!
 //! noface draws its own lock screen and owns the touch panel, so while it runs the
 //! stock screensaver is unloaded, the status bar and dialogs (pillow) are switched
-//! off, and the window manager (awesome) is stopped. `restore` undoes each: the
-//! launcher calls it however noface ends, and its panic handler calls it if the
-//! launcher itself crashes. The radio noface turned off is the launcher's to put back,
-//! after this on purpose (src/launch.zig `put_back_once`): these screens make the
-//! Kindle usable again, so they come back first.
+//! off, and the window manager (awesome) is stopped. `restore` undoes each and opens
+//! the Kindle's home screen: the launcher calls it however noface ends, and its panic
+//! handler calls it if the launcher itself crashes. The radio noface turned off is the
+//! launcher's to put back, after this on purpose (src/launch.zig `put_back_once`):
+//! these screens make the Kindle usable again, so they come back first.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -20,6 +20,10 @@ const os = @import("../sys/os.zig");
 
 const lipc_set: [*:0]const u8 = "/usr/bin/lipc-set-prop";
 const xrefresh: [*:0]const u8 = "/usr/bin/xrefresh";
+/// The Kindle's home screen, as its app manager opens it. Whatever app was in front when
+/// noface started stays there under it: the library's script launcher, whose page is
+/// blank, when noface was opened from the library.
+const home_app: [*:0]const u8 = "app://com.lab126.booklet.home";
 /// How long the stock screens take to draw themselves again once asked: about a second
 /// on a Paperwhite 12, with room to spare.
 const repaint_ms = 1500;
@@ -65,9 +69,9 @@ pub fn pause() void {
     _ = service.signal_named("awesome", .STOP);
 }
 
-/// Puts the stock screens back, drawn whole and the panel flashed by `flash` (the panel
-/// driver's, given by the launcher), and ends any watcher noface left behind. Does
-/// nothing unless they're paused, nor again while it runs, however it's reached.
+/// Puts the stock screens back on the home screen, drawn whole and the panel flashed by
+/// `flash` (the panel driver's, given by the launcher), and ends any watcher noface left
+/// behind. Does nothing unless they're paused, nor again while it runs, however it's reached.
 pub fn restore(flash: *const fn () void) void {
     if (!paused_now or restoring) return;
     restoring = true;
@@ -77,6 +81,7 @@ pub fn restore(flash: *const fn () void) void {
     // Running mode may have held sleep off: the Kindle sleeps when idle again
     set("com.lab126.powerd", "preventScreenSaver", "0");
     set("com.lab126.blanket", "load", "screensaver");
+    set("com.lab126.appmgrd", "start", home_app);
     // Only noface's own, in case noface died before ending them
     const stopped = service.each_named("lipc-wait-event", @as(u8, 0), stop_watcher);
     if (stopped > 0) log.info("restore: ended {d} watcher(s)", .{stopped});

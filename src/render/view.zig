@@ -28,7 +28,7 @@ const raster = @import("../gfx/raster.zig");
 const Document = pdf_document.Document;
 const Matrix = @import("../pdf/matrix.zig").Matrix;
 
-/// The gray of the paper round a page, as the renderer puts a page on (page.zig `draw`).
+/// The gray of the paper round a page, as the renderer puts a page on (page.zig `draw_shown`).
 const paper = std.math.maxInt(u8);
 
 /// The part of the screen a page is drawn in, its top-left corner the screen's, and the

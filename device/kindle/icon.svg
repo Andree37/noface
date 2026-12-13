@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+<defs>
+ <clipPath id="sq"><path d="M128 0H272C354 0 400 46 400 128V272C400 354 354 400 272 400H128C46 400 0 354 0 272V128C0 46 46 0 128 0Z"/></clipPath>
+ <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2925"/><stop offset="1" stop-color="#121210"/></linearGradient>
+ <radialGradient id="glow" cx="200" cy="232" r="190" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fff6df" stop-opacity=".42"/><stop offset=".45" stop-color="#fff6df" stop-opacity=".12"/><stop offset="1" stop-color="#fff6df" stop-opacity="0"/></radialGradient>
+ <linearGradient id="fig" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8e8a80"/><stop offset=".55" stop-color="#c9c4b8"/><stop offset="1" stop-color="#a8a399"/></linearGradient>
+ <linearGradient id="pgL" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fbf8f0"/><stop offset=".82" stop-color="#f1ece0"/><stop offset="1" stop-color="#d9d2c2"/></linearGradient>
+ <linearGradient id="pgR" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#ffffff"/><stop offset=".82" stop-color="#f6f2e8"/><stop offset="1" stop-color="#dcd5c6"/></linearGradient>
+</defs>
+<g clip-path="url(#sq)"><rect width="400" height="400" fill="url(#bg)"/><g transform="translate(0 18)">
+ <rect width="400" height="400" fill="url(#bg)"/>
+ <circle cx="200" cy="232" r="190" fill="url(#glow)"/>
+ <!-- figure: one continuous silhouette, slightly oval head, tucked neck, sloping shoulders -->
+ <path d="M200 82 C236 82 256 108 255 142 C254 170 242 190 230 199 L232 240 H168 L170 199 C158 190 146 170 145 142 C144 108 164 82 200 82Z" fill="url(#fig)"/>
+ <!-- book: cover edge, page stack, pages curving to the gutter -->
+ <path d="M200 206 C166 184 116 178 60 190 L58 304 C112 294 166 298 200 322 C234 298 288 294 342 304 L340 190 C284 178 234 184 200 206Z" fill="#1d1c19"/>
+ <path d="M200 200 C166 178 118 172 66 182 L64 294 C114 284 166 288 200 312Z" fill="#e4ded0"/>
+ <path d="M200 200 C234 178 282 172 334 182 L336 294 C286 284 234 288 200 312Z" fill="#e8e3d6"/>
+ <path d="M200 194 C166 172 120 166 70 176 L68 286 C116 276 166 280 200 304Z" fill="url(#pgL)"/>
+ <path d="M200 194 C234 172 280 166 330 176 L332 286 C284 276 234 280 200 304Z" fill="url(#pgR)"/>
+ <path d="M200 194 V304" stroke="#bdb5a3" stroke-width="2.5"/>
+ <!-- thumbs on the page edges -->
+ <path d="M70 262 C62 262 58 270 61 278 C64 286 75 287 80 281 C84 275 81 263 70 262Z" fill="#b3aea2"/>
+ <path d="M330 262 C338 262 342 270 339 278 C336 286 325 287 320 281 C316 275 319 263 330 262Z" fill="#b3aea2"/>
+</g></g></svg>

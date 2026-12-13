@@ -108,10 +108,10 @@ test "noface.sh opens with the header the library lists it by, its icon a PNG" {
     try std.testing.expect(std.mem.startsWith(u8, icon_line, item_icon));
     const encoded = icon_line[item_icon.len..];
     const decoder = std.base64.standard.Decoder;
-    var png: [4096]u8 = undefined;
-    const size = try decoder.calcSizeForSlice(encoded);
-    try std.testing.expect(size <= png.len);
-    try decoder.decode(png[0..size], encoded);
+    // Decoded whole, so a damaged character anywhere in it fails
+    const png = try std.testing.allocator.alloc(u8, try decoder.calcSizeForSlice(encoded));
+    defer std.testing.allocator.free(png);
+    try decoder.decode(png, encoded);
     try std.testing.expectEqualSlices(u8, "\x89PNG\r\n\x1a\n", png[0..8]);
 }
 

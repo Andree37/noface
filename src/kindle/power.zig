@@ -44,6 +44,9 @@ pub fn hold_awake(on: bool) void {
     lipc.set(powerd, "preventScreenSaver", @intFromBool(on));
 }
 
+/// Nothing: powerd suspends the Kindle by itself once it has locked.
+pub fn sleep() void {}
+
 /// Tells powerd the reader is active, so it doesn't lock while they read: noface holds
 /// the touchscreen, so powerd never sees the touches itself. Asked from the input loop
 /// (events.zig), so never waited for: its child, which the caller reaps.

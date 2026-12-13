@@ -30,6 +30,7 @@ const evdev = @import("../sys/evdev.zig");
 const gestures = @import("gestures.zig");
 const idle = @import("idle.zig");
 const inputs = @import("../sys/inputs.zig");
+const heartbeat = @import("../sys/heartbeat.zig");
 const eviocgrab = evdev.eviocgrab;
 pub const turn_direction = touch_zones.turn_direction;
 const InputEvent = evdev.InputEvent;
@@ -547,12 +548,16 @@ pub const LockRepaints = struct { count: u32, gap_us: u64 };
 
 /// Touch input with the device's own event sources, `E`: one turn of the event loop's
 /// wait. The panel's state is `panel`'s; the sources are `E`'s, used only through it.
+/// Each turn beats the launcher's watchdog's heartbeat (sys/heartbeat.zig), on any
+/// device.
 pub fn Input(comptime E: type) type {
     return struct {
         const I = @This();
 
         panel: Touch,
         sources: E.Sources,
+        /// When the watchdog last heard noface is alive, on the monotonic clock.
+        heartbeat_us: u64 = 0,
 
         /// How the lock screen is drawn again on this device.
         pub const lock_repaints: LockRepaints = E.lock_repaints;
@@ -621,9 +626,22 @@ fn next_action(comptime E: type, comptime I: type, in: *I) ?Action {
     if (in.panel.ready()) |action| return action;
     if (in.panel.tick_due() and !E.news_waiting(&in.sources)) return in.panel.take_tick();
     in.panel.say_idle();
+    // The launcher's watchdog hears noface is alive before the wait, however long
+    heartbeat.beat_when_due(heartbeat.path, &in.heartbeat_us);
     E.before_wait(&in.sources, in.panel.moment());
     wait_for_events(E, I, in);
-    return E.after_wait(&in.sources, in.panel.moment());
+    const action = E.after_wait(&in.sources, in.panel.moment()) orelse return null;
+    if (action == .unlock) beat_awake(I, in);
+    return action;
+}
+
+/// Waking up: the monotonic clock stood still while the device slept, so the last beat
+/// may be hours old by the wall clock the watchdog uses. Beat before it looks.
+fn beat_awake(comptime I: type, in: *I) void {
+    const now = now_us();
+    assert(now >= in.heartbeat_us); // The monotonic clock never goes back
+    in.heartbeat_us = now;
+    heartbeat.beat_to(heartbeat.path);
 }
 
 /// Sleeps until a touch or one of the device's sources has something, or the next tick

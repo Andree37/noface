@@ -1,7 +1,6 @@
 //! What noface hears on a Kindle besides touches, and owes others while it waits:
-//! powerd's lock, wake and charger news, a computer on USB, the power key, the
-//! heartbeat for the launcher's watchdog (src/launcher/supervisor.zig), and a word to
-//! powerd now and then. The Kindle's event sources, conforming to
+//! powerd's lock, wake and charger news, a computer on USB, the power key, and a word
+//! to powerd now and then. The Kindle's event sources, conforming to
 //! platform/contracts.zig `Events`: `Sources` is the state, which the input owns
 //! (input/input.zig `Input`) and reaches only through the verbs here.
 const std = @import("std");
@@ -12,7 +11,6 @@ const input = @import("../input/input.zig");
 const inputs = @import("../sys/inputs.zig");
 const evdev = @import("../sys/evdev.zig");
 const device = @import("../model/device.zig");
-const heartbeat = @import("../sys/heartbeat.zig");
 const devices = @import("devices.zig");
 const lipc = @import("lipc.zig");
 const power = @import("power.zig");
@@ -53,7 +51,6 @@ pub const Sources = struct {
     usb_watcher: ?process.Child = null,
     /// The last word to powerd that the reader is active, while it may still be running.
     powerd_nudge: ?process.Child = null,
-    heartbeat_us: u64 = 0, // When the watchdog last heard noface is alive
     watcher_retry_us: u64 = 0, // When to restart a power-event watcher that died
     usb_retry_us: u64 = 0, // When to restart a USB watcher that died, or never started
     told_powerd_us: u64 = 0, // When powerd last heard the reader is active
@@ -61,7 +58,6 @@ pub const Sources = struct {
     pub fn invariants(s: *const Sources) void {
         if (s.power_watcher) |w| assert(w.out >= 0);
         if (s.usb_watcher) |w| assert(w.out >= 0);
-        assert(s.heartbeat_us <= os.now_us());
     }
 };
 
@@ -176,21 +172,6 @@ pub fn news_waiting(s: *const Sources) bool {
     return n > 0;
 }
 
-/// Tells the launcher's watchdog (src/launcher/supervisor.zig) that noface is alive, now.
-fn beat(s: *Sources) void {
-    const now = now_us();
-    assert(now >= s.heartbeat_us); // The monotonic clock never goes back
-    s.heartbeat_us = now;
-    heartbeat.beat_to(heartbeat.path);
-}
-
-/// Waking up: the monotonic clock stood still while the Kindle slept, so the last
-/// beat may be hours old by the wall clock the watchdog uses. Beat before it looks.
-fn unlocked(s: *Sources) Action {
-    beat(s);
-    return .unlock;
-}
-
 /// Starts listening for a computer on USB, from the volume manager.
 fn start_usb_watcher(s: *Sources) void {
     assert(s.usb_watcher == null);
@@ -204,13 +185,11 @@ fn start_watcher(s: *Sources) void {
     s.power_watcher = lipc.watch_power_events();
 }
 
-/// What noface owes others while it waits: a heartbeat for the launcher's watchdog
-/// (src/launcher/supervisor.zig), and, as touches are grabbed and powerd can't see them, a word
-/// to powerd now and then so it doesn't lock the Kindle ten minutes into a book.
+/// What noface owes powerd while it waits: as touches are grabbed and powerd can't see
+/// them, a word now and then so it doesn't lock the Kindle ten minutes into a book.
 pub fn before_wait(s: *Sources, m: Moment) void {
     // What powerd heard of is a touch already made, on the same clock
     assert(s.told_powerd_us <= m.last_input_us);
-    heartbeat.beat_when_due(heartbeat.path, &s.heartbeat_us);
     if (should_tell_powerd(m.locked, m.now_us, m.last_input_us, s.told_powerd_us)) {
         assert(!m.locked);
         s.told_powerd_us = m.last_input_us;
@@ -237,7 +216,7 @@ fn from_power_key(s: *Sources, m: Moment) ?Action {
     assert(got <= @sizeOf(@TypeOf(drained)));
     const events = drained[0 .. got / @sizeOf(InputEvent)];
     assert(events.len <= drained.len);
-    return if (power_pressed(events)) unlocked(s) else null;
+    return if (power_pressed(events)) .unlock else null;
 }
 
 /// The power watcher died: start another now and then. A wake-up while no one
@@ -252,7 +231,7 @@ fn restart_watcher_if_dead(s: *Sources, m: Moment) ?Action {
     // the new watcher (there's no restart after this one to ask again)
     const state = power.state() orelse return null;
     return switch (state) {
-        .awake => unlocked(s),
+        .awake => .unlock,
         .asleep => null,
     };
 }
@@ -318,7 +297,7 @@ fn from_power_watcher(s: *Sources) ?Action {
     };
     assert(line.len <= buffer.len);
     if (last_power_event(line)) |event| {
-        return if (event == .lock) .lock else unlocked(s);
+        return if (event == .lock) .lock else .unlock;
     }
     if (charger_changed(line)) return .charger;
     return null;

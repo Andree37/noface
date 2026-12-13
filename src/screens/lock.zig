@@ -13,6 +13,7 @@ const file = @import("../sys/file.zig");
 const formats = @import("../formats.zig");
 const now_us = os.now_us;
 const app = @import("../app.zig");
+const platform = @import("../platform.zig");
 const lock_ui = @import("../ui/lock.zig");
 const screen = @import("screen.zig");
 const input_mod = @import("../input/action.zig");
@@ -79,6 +80,9 @@ pub const Lock = struct {
         a.display.present(a.lock_kept.cover, .flash) catch |err| {
             log.info("lock screen not shown: {s}", .{@errorName(err)});
         };
+        // Its last drawing, with no repaint to come: the device may sleep (the
+        // family's `Power.sleep`, which waits for the panel where it suspends it)
+        if (l.repaints.count == 0) platform.power.sleep();
     }
 
     /// The device's software may paint its own lock screen just after this, so it ticks
@@ -96,6 +100,8 @@ pub const Lock = struct {
         assert(l.redraws < l.repaints.count); // No more ticks after the last redraw
         l.repaint();
         assert(l.redraws <= l.repaints.count);
+        // The last repaint sent: the device may sleep, as after `show` with none
+        if (l.redraws == l.repaints.count) platform.power.sleep();
         return .stay;
     }
 

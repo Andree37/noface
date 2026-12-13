@@ -146,7 +146,6 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     var shared = try setup.assemble(.{
         .alloc = alloc,
         .app_budget = &app_budget,
-        .decoders_budget = decoders_budget,
         .screen = &screen,
         .input = &input,
         .kit = &kit,

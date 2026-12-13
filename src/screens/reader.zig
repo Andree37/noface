@@ -24,6 +24,7 @@ const input_modes = @import("../input/modes.zig");
 const now_us = os.now_us;
 const unix_time = os.unix_time;
 const app = @import("../app.zig");
+const decoder_memory = @import("../gfx/decoder_memory.zig");
 const goto = @import("reader/goto.zig");
 const more = @import("reader/more.zig");
 const book_actions = @import("book_actions.zig");
@@ -639,7 +640,7 @@ pub const Reader = struct {
         r.scratch_budget.report();
         a.regions.library_budget.report();
         a.app_budget.report();
-        a.decoders_budget.report();
+        decoder_memory.report();
         // Emptied for the next book, the pages touched handed back
         r.scratch_budget.reset(.give_back);
         r.book_budget.reset(.give_back);

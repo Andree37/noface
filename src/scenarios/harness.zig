@@ -670,7 +670,6 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
         .book_paths = &book_paths,
         .fake = &fake,
         .devices = devices,
-        .decoders_budget = decoders_budget,
     });
 }
 
@@ -682,7 +681,6 @@ pub const Stage = struct {
     book_paths: *const [books_max][:0]const u8,
     fake: *const Fake,
     devices: Devices,
-    decoders_budget: *memory.Budget,
 };
 
 /// Assembles the scenario's app on the device's budget, plays the steps in it, and
@@ -697,7 +695,6 @@ pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
     var a = try setup.assemble(.{
         .alloc = app_budget.allocator(),
         .app_budget = app_budget,
-        .decoders_budget = stage.decoders_budget,
         .screen = stage.devices.screen,
         .input = stage.devices.input,
         .kit = kept.kit,

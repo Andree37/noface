@@ -70,7 +70,6 @@ comptime {
 pub const App = struct {
     alloc: std.mem.Allocator, // Lives as long as the app, counted by app_budget
     app_budget: *memory.Budget,
-    decoders_budget: *memory.Budget,
     /// The memory it reads in, reserved at startup like the app's (regions.zig).
     regions: *Regions,
     /// The screen, the page cache and the overlay (display.zig).

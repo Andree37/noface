@@ -408,7 +408,6 @@ pub const DataFiles = struct {
 pub const Parts = struct {
     alloc: std.mem.Allocator, // Counted by app_budget
     app_budget: *memory.Budget,
-    decoders_budget: *memory.Budget,
     screen: *platform.Screen,
     input: *Input,
     kit: *Kit,
@@ -464,7 +463,6 @@ pub fn assemble(parts: Parts) !app.App {
     return .{
         .alloc = parts.alloc,
         .app_budget = parts.app_budget,
-        .decoders_budget = parts.decoders_budget,
         .regions = regions,
         .display = try display.Display.init(parts.alloc, parts.screen),
         .input = parts.input,

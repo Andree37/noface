@@ -25,9 +25,22 @@ fn is_delimiter(byte: u8) bool {
 }
 
 /// Whether `byte` is a regular character, of a name, a number or a keyword: neither white
-/// space nor a delimiter (7.2.2).
+/// space nor a delimiter (7.2.2). Looked up, as every byte of a file's objects and
+/// content is asked it.
 pub fn is_regular(byte: u8) bool {
-    return !is_space(byte) and !is_delimiter(byte);
+    return regular[byte];
+}
+
+/// Each byte's answer to `is_regular`, worked out from the two tables.
+const regular: [256]bool = regular: {
+    var table: [256]bool = undefined;
+    for (&table, 0..) |*entry, byte| entry.* = !is_space(byte) and !is_delimiter(byte);
+    break :regular table;
+};
+
+comptime {
+    assert(!regular[' ']);
+    assert(regular['a']);
 }
 
 /// Where the run of regular characters from `from` on ends in `text`: a name's, a

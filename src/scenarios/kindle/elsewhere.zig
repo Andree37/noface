@@ -41,7 +41,7 @@ fn sent_with(places: []const u8) harness.World {
     assert(places.len > 0);
     return .{
         .books = &sent,
-        .book = .sent,
+        .book = .device_own,
         .device = .{ .reading_place = .{ .places = places } },
     };
 }
@@ -89,7 +89,11 @@ pub const all = [_]Scenario{
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 const alloc = arena.allocator();
-                const kfx: harness.World = .{ .books = &sent, .book = .sent, .sets_into = alloc };
+                const kfx: harness.World = .{
+                    .books = &sent,
+                    .book = .device_own,
+                    .sets_into = alloc,
+                };
                 const closed = try play_on(kfx, &.{settle});
                 try expect(closed.seen.writes > 0, "the place wasn't kept for Amazon");
                 try expect(FakeKindle.sync_asked_in(closed.seen.sets), "no sync was asked for");
@@ -109,7 +113,7 @@ pub const all = [_]Scenario{
                 const phone = try place_row(arena.allocator(), 4, "Phone");
                 const r = try play_on(.{
                     .books = &sent,
-                    .book = .sent,
+                    .book = .device_own,
                     .device = .{ .reading_place = .{ .places = phone } },
                     .snapshot = Snapshot.offer,
                 }, &.{settle});

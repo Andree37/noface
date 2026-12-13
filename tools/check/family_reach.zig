@@ -58,6 +58,35 @@ pub fn may_reach_family(file: []const u8) bool {
     return lists(&family_importers, file);
 }
 
+/// The family whose fake device's folder (testing/<family>/) holds `path`, inside src/,
+/// or null for a path in none.
+pub fn fake_family(path: []const u8) ?[]const u8 {
+    assert(path.len > 0);
+    for (device_family_folders) |family| {
+        const folder = "testing/";
+        if (!std.mem.startsWith(u8, path, folder)) return null;
+        const rest = path[folder.len..];
+        if (rest.len > family.len and std.mem.startsWith(u8, rest, family) and
+            rest[family.len] == '/') return family;
+    }
+    return null;
+}
+
+/// Whether `file` may reach `family`'s fake device's folder: the scenarios' family
+/// switch, and that family's own scenarios and fake, never the scenarios every family
+/// shares.
+pub fn may_reach_fake(file: []const u8, family: []const u8) bool {
+    assert(std.mem.endsWith(u8, file, ".zig"));
+    assert(family.len > 0);
+    if (std.mem.eql(u8, file, "scenarios/family.zig")) return true;
+    for ([_][]const u8{ "scenarios/", "testing/" }) |layer| {
+        const rest = if (std.mem.startsWith(u8, file, layer)) file[layer.len..] else continue;
+        if (rest.len > family.len and std.mem.startsWith(u8, rest, family) and
+            rest[family.len] == '/') return true;
+    }
+    return false;
+}
+
 /// Whether `folder` (a top-level folder of src/) is a family's own.
 pub fn is_family_folder(folder: []const u8) bool {
     if (folder.len == 0) return false; // The files at the top of src/
@@ -71,4 +100,10 @@ test "the lists are read as exact names" {
     try std.testing.expect(is_family_folder("pretend"));
     try std.testing.expect(is_family_folder("panels"));
     try std.testing.expect(!is_family_folder("input"));
+    try std.testing.expectEqualStrings("kindle", fake_family("testing/kindle/fake.zig").?);
+    try std.testing.expect(fake_family("testing/world.zig") == null);
+    try std.testing.expect(may_reach_fake("scenarios/kindle/notes.zig", "kindle"));
+    try std.testing.expect(may_reach_fake("scenarios/family.zig", "pretend"));
+    try std.testing.expect(!may_reach_fake("scenarios/harness.zig", "kindle"));
+    try std.testing.expect(!may_reach_fake("scenarios/pretend/a.zig", "kindle"));
 }

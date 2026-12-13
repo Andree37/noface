@@ -43,5 +43,23 @@ pub fn SelfTest(comptime S: type) type {
         /// Up to `harness.selftest_books_tried_max` of them, the caller's arena owning
         /// the slice and its strings.
         pub const books = fn (std.mem.Allocator) ListError![]const harness.RealBook;
+        /// Whether an error opening one says it's a book noface doesn't open (protected,
+        /// or a form of its format it doesn't read), passed over rather than failed.
+        pub const refused = fn (anyerror) bool;
+    };
+}
+
+/// A book of the device's own for the scenarios: its bytes, in its family's format, the
+/// caller's allocator owning them unless they're the test data's; and how its own
+/// software names it, as its catalog would list it.
+pub fn DeviceBook(comptime B: type) type {
+    comptime assert(@typeInfo(B) == .@"struct");
+    comptime assert(B.key.len > 0); // Named by the device, as no book noface finds is
+    comptime assert(B.kind.len > 0);
+    return struct {
+        pub const bytes = fn (std.mem.Allocator) anyerror![]const u8;
+        pub const key = []const u8;
+        pub const kind = []const u8;
+        pub const guid = []const u8;
     };
 }

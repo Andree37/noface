@@ -232,17 +232,16 @@ fn selftest_open(kind: []const u8, books: []const RealBook) bool {
             const line = "ok    opened {s} book {d} ({d} ms, {d} highlights)\n";
             std.debug.print(line, .{ kind, number, r.ms, highlights });
             opened += 1;
-        } else |err| switch (err) {
-            error.Encrypted, error.Compressed, error.NotKfx => {
+        } else |err| {
+            if (family.selftest.refused(err)) {
                 const why = @errorName(err);
                 const line = "--    {s} book {d}: not one noface opens ({s})\n";
                 std.debug.print(line, .{ kind, number, why });
-            },
-            else => {
+            } else {
                 const line = "FAIL  opened {s} book {d}: {s}\n";
                 std.debug.print(line, .{ kind, number, @errorName(err) });
                 ok = false;
-            },
+            }
         }
     }
     return ok;

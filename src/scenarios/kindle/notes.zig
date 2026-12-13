@@ -24,7 +24,7 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 // A dictionary there, so holding a word opens its sheet straight away
-                const kept: World = .{ .books = &sent, .book = .sent, .dictionary = true };
+                const kept: World = .{ .books = &sent, .book = .device_own, .dictionary = true };
                 var none = kept;
                 none.device.notes.absent = true;
                 // Held once the book has opened, as a sent book takes a moment longer

@@ -19,6 +19,12 @@ const tried_max = harness.selftest_books_tried_max;
 /// What the books are, as the report names them.
 pub const kind: []const u8 = "kfx";
 
+/// A KFX book protected by DRM, compressed, or not KFX at all (kindle/kfx.zig): one the
+/// Kindle's own reader opens instead.
+pub fn refused(err: anyerror) bool {
+    return err == error.Encrypted or err == error.Compressed or err == error.NotKfx;
+}
+
 /// The Kindle books read last, from the book list, with their notes as the database
 /// has them: those with highlights first.
 pub fn books(alloc: std.mem.Allocator) fake_device.ListError![]const RealBook {

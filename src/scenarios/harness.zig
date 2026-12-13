@@ -50,7 +50,6 @@ const snapshot_pixels_per_miss = 5000;
 /// any run, so a book opened in one reads later.
 const read_before_opened = 1_700_000_000;
 const go_regular = @embedFile("../testdata/fonts/Go-Regular.ttf");
-const kfx_book = @import("../testing/kindle/kfx_book.zig");
 const hidden = @import("../model/hidden.zig");
 const go_bold = @embedFile("../testdata/fonts/Go-Bold.ttf");
 const taps = @import("taps.zig");
@@ -66,9 +65,9 @@ const width = taps.width;
 pub const TestBook = enum {
     scenario,
     notes,
-    /// A book sent to the device: in Amazon's format, named and numbered by the
-    /// device's own software (testing/kindle/kfx_book.zig). Its file ends in ".kfx".
-    sent,
+    /// A book of the device's own: in its family's format, named by its own software
+    /// (scenarios/family.zig `device_book`).
+    device_own,
     /// A PDF copied over the cable, its pages laid out by the file. Its file ends in
     /// ".pdf".
     pdf,
@@ -81,7 +80,7 @@ pub const TestBook = enum {
             .notes => test_books.notes,
             .pdf => test_books.pages,
             .locked_pdf => test_books.locked,
-            .sent => try kfx_book.make(alloc),
+            .device_own => try family.device_book.bytes(alloc),
         };
         assert(found.len > 0);
         return found;
@@ -93,7 +92,11 @@ pub const TestBook = enum {
         const n: Names = switch (b) {
             .scenario, .notes => .{ .key = "", .kind = "", .guid = "", .origin = epub_found },
             .pdf, .locked_pdf => .{ .key = "", .kind = "", .guid = "", .origin = pdf_found },
-            .sent => .{ .key = "SENTBOOK0001", .kind = "PDOC", .guid = "noface-tests" },
+            .device_own => .{
+                .key = family.device_book.key,
+                .kind = family.device_book.kind,
+                .guid = family.device_book.guid,
+            },
         };
         // Only the device's own books have a key and a kind of the store's; the ones
         // noface finds have neither

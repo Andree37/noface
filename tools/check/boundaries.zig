@@ -495,6 +495,14 @@ fn check_family(
                 try out.print(allocator, format, .{ file, resolved });
             }
         }
+        if (family_reach.fake_family(resolved)) |family| {
+            if (!family_reach.may_reach_fake(file, family)) {
+                found += 1;
+                const said = "{s}: imports {s} (a family's fake is reached only by " ++
+                    "scenarios/family.zig and its own scenarios)\n";
+                try out.print(allocator, said, .{ file, resolved });
+            }
+        }
         const names_family = std.mem.eql(u8, resolved, family_reach.families_file);
         if (names_family and !family_reach.lists(&family_reach.families_importers, file)) {
             found += 1;
@@ -705,14 +713,20 @@ test "imports are judged by folder" {
     try expect_problems(0, "input/a.zig", "fn f() void { a.input.panel.last_tick = 0; }");
     try expect_problems(1, "ui/a.zig", "const p = @import(\"../sys/os.zig\");");
     try expect_problems(0, "ui/a.zig", "const std = @import(\"std\");");
-    try expect_problems(1, "kindle/a.zig", "const f = @import(\"../testing/kindle/fake.zig\");");
-    try expect_problems(1, "screens/a.zig", "const f = @import(\"../testing/kindle/fake.zig\");");
+    try expect_problems(2, "kindle/a.zig", "const f = @import(\"../testing/kindle/fake.zig\");");
+    try expect_problems(2, "screens/a.zig", "const f = @import(\"../testing/kindle/fake.zig\");");
+    // A family's fake is its own scenarios' alone, never the shared ones'
+    const kfx_book = "const b = @import(\"../testing/kindle/kfx_book.zig\");";
+    try expect_problems(1, "scenarios/harness.zig", kfx_book);
+    try expect_problems(0, "scenarios/family.zig", kfx_book);
+    try expect_problems(0, "scenarios/kindle/a.zig", "const b = @import(" ++
+        "\"../../testing/kindle/kfx_book.zig\");");
     try expect_problems(0, "screens/a.zig", "const a = @import(\"../app.zig\");");
     // The App's parts are below the screens, and the roots above them
     try expect_problems(1, "app.zig", "const r = @import(\"screens/reader.zig\");");
-    try expect_problems(1, "display.zig", "const f = @import(\"testing/kindle/fake.zig\");");
+    try expect_problems(2, "display.zig", "const f = @import(\"testing/kindle/fake.zig\");");
     try expect_problems(0, "setup.zig", "const b = @import(\"screens/books.zig\");");
-    try expect_problems(0, "tests.zig", "const f = @import(\"testing/kindle/fake.zig\");");
+    try expect_problems(1, "tests.zig", "const f = @import(\"testing/kindle/fake.zig\");");
     // Every folder reaches Unicode through text/, and only text/unicode.zig reaches uucode
     try expect_problems(0, "gfx/a.zig", "const u = @import(\"../text/unicode.zig\");");
     try expect_problems(1, "text/a.zig", "const m = @import(\"../model/book.zig\");");

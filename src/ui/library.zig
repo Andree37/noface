@@ -343,12 +343,11 @@ fn hit_tabs(x: i32) Hit {
 pub const Rect = style.Rect;
 
 /// What a filter needs the family to offer: telling the store's books in the cloud from
-/// those on the device, and hiding them from the library, are a store's (a book's
-/// actions offer Hide only with one, ui/book_actions.zig).
+/// those on the device is a store's. Any book is hidden on any device.
 fn filter_needs(f: catalog.Filter) ?Feature {
     return switch (f) {
-        .all, .unread, .read => null,
-        .downloaded, .hidden => .store,
+        .all, .unread, .read, .hidden => null,
+        .downloaded => .store,
     };
 }
 
@@ -1192,7 +1191,7 @@ test "the filters' list offers what the family has, each row a tap on its filter
     };
     const all = std.enums.values(catalog.Filter);
     try std.testing.expectEqualSlices(catalog.Filter, all, filters_offered(every));
-    const without_store = [_]catalog.Filter{ .all, .unread, .read };
+    const without_store = [_]catalog.Filter{ .all, .unread, .read, .hidden };
     try std.testing.expectEqualSlices(catalog.Filter, &without_store, filters_offered(plain));
     for (all) |f| {
         const p = list_place(every, f).?;

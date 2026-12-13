@@ -132,10 +132,10 @@ pub const wake: Step = .{ .act = .unlock };
 /// screens, which leaves noface: only where the family offers one (`.home`).
 pub const pull_down: Step = .{ .act = .pull };
 pub const panel_home: ?Step = if (menu_ui.place(offers, .home)) |p| tap_on(p) else null;
-/// Series… on a book's card, held in the library: its third row, after Remove and Mark
-/// as read. Then the series lists' second row, "Not in a series", and "Library" along
-/// their top.
-pub const book_series = card_row(3, 2);
+/// Series… on a book's card, held in the library: the row over its last, Hide, after
+/// Mark as read (and Remove, for a store's book, above it). Then the series lists'
+/// second row, "Not in a series", and "Library" along their top.
+pub const book_series = card_row(3, 1);
 pub const not_in_a_series = tap_on(goto_ui.place(.{ .row = 1 }));
 pub const list_back_to_library = tap_on(goto_ui.place(.close));
 pub const forward = tap_on(places.page.forward);

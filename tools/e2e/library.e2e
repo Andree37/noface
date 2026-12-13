@@ -60,8 +60,21 @@ drawn 150
 log screen: FilterList closed by tap
 still
 
+# A book on the device hidden from its card, its last row, asked first
+hold library.book.first 700
+drawn 150
+log screen: Sheet opened
+still
+tap card.3.2
+drawn 150
+still
+tap card.2.0
+drawn 600
+log hidden:
+still
+
 # Hidden, behind a PIN, on the test folder's own data: the first visit chooses one,
-# typed twice, and the hidden books show (none yet)
+# typed twice, and the hidden book shows
 tap library.filter
 drawn 150
 log screen: FilterList opened
@@ -98,6 +111,29 @@ log pin: chosen
 log screen: PinEntry done by tap
 still
 shot hidden-books
+
+# It opens from there, and Home comes back to the hidden books, still shown; then it's
+# shown in the library again from its card's last row
+tap library.book.first
+drawn 600
+log screen: Reader opened
+still
+tap page.top
+drawn 200
+still
+tap toolbar.home
+drawn 300
+log screen: Reader done
+still
+wait 1000
+hold library.book.first 700
+drawn 150
+log screen: Sheet opened
+still
+tap card.3.2
+drawn 600
+log shown again:
+still
 
 # Another filter puts them behind the PIN again: asked for, a wrong one said, the
 # right one shows them

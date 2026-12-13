@@ -230,7 +230,11 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// its tidied name: every book read again, once for both. 16: a PDF the reader now
 /// opens where it was refused (pdf/: an object stream's objects found where its header
 /// numbers them, fonts and pictures read that weren't), so a cover found unmakeable
-/// (`catalog.CoverState.failed`) is tried again: every book read again once.
+/// (`catalog.CoverState.failed`) is tried again: every book read again once. Also in
+/// 16, as one raise a release: any book may be hidden, on the device as well as in the
+/// cloud (model/hidden.zig names a book the store doesn't know by its path), so the
+/// hidden ids hold books on the device and coming down too, which `local` and
+/// `downloading` now count with those listed.
 pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 16 };
 
 /// The print of what the test "an index is written as its version's recorded print"
@@ -245,8 +249,8 @@ pub const Header = extern struct {
     /// the same build.
     head: saved_file.Head,
     count: u32, // Books listed: ids from 0
-    local: u32,
-    downloading: u32,
+    local: u32, // Books on the device, listed or hidden
+    downloading: u32, // Books coming down, listed or hidden
     hidden: u32 = 0, // Books hidden, after those listed: ids from `count`
     sources: Sources,
     text_size: u64,
@@ -255,7 +259,8 @@ pub const Header = extern struct {
     /// The header of build `generation`, built from `sources` into `built`.
     pub fn of_build(build: u64, built: Built, sources: Sources) Header {
         assert(build != 0);
-        assert(built.local <= built.count);
+        assert(built.local <= @as(u64, built.count) + built.hidden);
+        assert(built.downloading <= @as(u64, built.count) + built.hidden);
         return .{
             .head = file_format.head(build),
             .count = built.count,
@@ -316,7 +321,7 @@ pub const Header = extern struct {
         if (h.checksum != checksum_of(h)) return false;
         if (h.count > books_max or h.text_size > text_file_bytes_max) return false;
         if (@as(u64, h.count) + h.hidden > books_max) return false;
-        return h.local <= h.count and h.downloading <= h.count;
+        return h.local <= h.records() and h.downloading <= h.records();
     }
 
     fn checksum_of(h: *const Header) u64 {
@@ -501,10 +506,10 @@ pub const Index = struct {
         return e;
     }
 
-    /// Writes book `id`'s record over the old one, in place: the mapping sees it. Only
-    /// a book listed is written: one hidden is read and let go of, never changed.
+    /// Writes book `id`'s record over the old one, in place: the mapping sees it. A
+    /// book listed or hidden alike, as one opened from the hidden books is read on.
     pub fn write_record(ix: *const Index, id: u32, r: *Record) !void {
-        assert(id < ix.header.count);
+        assert(id < ix.header.records());
         assert(ix.dir.len > 0);
         r.seal();
         r.invariants(); // Noface's own, checked before it goes to the drive

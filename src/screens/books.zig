@@ -282,8 +282,8 @@ pub const Library = struct {
     pub fn shelf(l: *const Library) Shelf {
         const ix = l.state.ix orelse return .{ .generation = 0, .local = 0, .downloading = 0 };
         const header = &ix.header;
-        assert(header.local <= header.count);
-        assert(header.downloading <= header.count);
+        assert(header.local <= header.records());
+        assert(header.downloading <= header.records());
         return .{
             .generation = header.generation(),
             .local = header.local,
@@ -301,9 +301,9 @@ pub const Library = struct {
         // No index: it was tried as the library was read, and a timer doesn't build again
         // what failed; the next reload (an action, a wake) tries once more
         const ix = s.opened() orelse return .waiting;
-        assert(ix.header.downloading <= ix.header.count);
+        assert(ix.header.downloading <= ix.header.records());
         if (ix.header.downloading > 0) {
-            for (0..ix.header.count) |id| {
+            for (0..ix.header.records()) |id| {
                 // Its number first: the texts (a page of the drive each) only of one coming
                 if (ix.numbers(@intCast(id)).availability != .downloading) continue;
                 const e = ix.entry(@intCast(id));
@@ -559,7 +559,7 @@ pub const Library = struct {
         if (read_back) |r| assert(r.page.? == page_view.index);
         const ix = s.opened() orelse return false;
         const id = l.unmade_on(ix, page_view) orelse return false;
-        assert(id < ix.header.count); // One listed: the hidden are in the cloud
+        assert(id < ix.header.records()); // Listed or hidden: a book on the device
         l.make_cover_of(ix, id, read_back);
         return true;
     }
@@ -633,7 +633,7 @@ pub const Library = struct {
     /// `read_back`) read again from its record, just written.
     fn read_again(l: *Library, ix: *const index.Index, id: u32, read_back: ?*PageBooks) void {
         const s = l.state;
-        assert(id < ix.header.count);
+        assert(id < ix.header.records());
         assert(ix.record(id).flags.cover != .unmade); // As just written
         if (s.hero_slot.id == id) ix.read(id, &s.hero_slot);
         if (read_back) |shown| {
@@ -657,7 +657,7 @@ pub const Library = struct {
     pub fn save(l: *Library, id: u32, progress: catalog.Progress) void {
         const s = l.state;
         const ix = s.opened() orelse return;
-        assert(id < ix.header.count);
+        assert(id < ix.header.records());
         var r = ix.record(id);
         // Only a book on the device is read or marked
         assert(r.availability == @backingInt(catalog.Availability.local));
@@ -722,13 +722,14 @@ pub const Library = struct {
         return t;
     }
 
-    /// The books on this device, by their ids in the open index (`LocalBooks`), the ids
-    /// in `alloc`: for the series screens, which list them all. An error when `alloc`
-    /// runs out of room.
+    /// The books on this device the library lists, never the hidden, by their ids in
+    /// the open index (`LocalBooks`), the ids in `alloc`: for the series screens, which
+    /// list them all. An error when `alloc` runs out of room.
     pub fn local_books(l: *Library, alloc: std.mem.Allocator) !LocalBooks {
         const s = l.state;
         const ix = s.opened() orelse return .{ .ix = null, .ids = &.{} };
-        assert(ix.header.local <= ix.header.count);
+        assert(ix.header.local <= ix.header.records());
+        // Room for every book here, the hidden too, of which those listed are some
         const ids = try alloc.alloc(u32, ix.header.local);
         var found: u32 = 0;
         for (0..ix.header.count) |id| {
@@ -736,8 +737,8 @@ pub const Library = struct {
             ids[found] = @intCast(id);
             found += 1;
         }
-        assert(found == ix.header.local);
-        return .{ .ix = ix, .ids = ids };
+        assert(found <= ix.header.local);
+        return .{ .ix = ix, .ids = ids[0..found] };
     }
 
     /// Reads the library again, in place: its index built again first if what it's
@@ -1951,7 +1952,45 @@ test "a listed book whose place can't be read keeps how far it was through a reb
     try std.testing.expectEqual(@as(u32, 42), test_percent_of(&library, "Dune"));
 }
 
-test "a cloud book hidden from its card is left out, and back for good once on the device" {
+test "books on the device are hidden by their paths, read on among the hidden books" {
+    var buffer: [64]u8 = undefined;
+    const root = try test_folder(&buffer, 1, 2, 1 << 10);
+    defer test_paths.remove_folder(root);
+    var t: TestLibrary = undefined;
+    try t.init(root);
+    defer t.deinit();
+    var library = try load(t.sources);
+    defer library.deinit();
+    try std.testing.expect(test_shows(&library, "Book 0"));
+    try std.testing.expect(test_shows(&library, "Kindle 0"));
+    const local = library.local_count();
+    // The walked EPUB and the device's book the store doesn't know, each by its path
+    var hidden_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const hidden_path = try hidden.file_path(&hidden_buffer, t.sources.state_dir);
+    var epub_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const epub_path = try path_in(&epub_buffer, root, "documents/Book 0.epub");
+    try std.testing.expect(file.append_line(hidden_path, epub_path));
+    try std.testing.expect(file.append_line(hidden_path, "/mnt/us/documents/Kindle 0.azw3"));
+    library.reload(null);
+    try std.testing.expect(!test_shows(&library, "Book 0"));
+    try std.testing.expect(!test_shows(&library, "Kindle 0"));
+    try std.testing.expect(test_shows(&library, "Book 1"));
+    try std.testing.expect(test_shows_in(&library, .hidden, "Book 0"));
+    try std.testing.expect(test_shows_in(&library, .hidden, "Kindle 0"));
+    try std.testing.expectEqual(@as(u32, 2), library.count());
+    // Still on the device, counted so, and read on there: its place saved
+    try std.testing.expectEqual(local, library.local_count());
+    _ = test_page(&library, 0);
+    const read_on = test_read.picked(0);
+    try std.testing.expect(read_on.entry.hidden);
+    try std.testing.expect(read_on.entry.is_local());
+    var progress: catalog.Progress = .of(read_on.entry.*);
+    progress.percent = 40;
+    library.save(read_on.id, progress);
+    try std.testing.expect(test_shows_in(&library, .hidden, "Book 0"));
+}
+
+test "a cloud book hidden from its card is left out, and stays hidden once downloaded" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
@@ -1984,15 +2023,17 @@ test "a cloud book hidden from its card is left out, and back for good once on t
     try std.testing.expect(!test_shows_in(&library, .hidden, "Kept"));
     try std.testing.expect(library.hero() == null);
     try std.testing.expect(test_read.book(0).hidden);
-    // Downloaded again: on the device it shows, and its line is let go of
+    // Downloaded: on the device, still hidden by its key, and its line kept
     const away_here = "/mnt/us/documents/Away.kfx\tAway\tB\t0\t0\t0\t\t0\t0\tKEYAWAY\tPDOC\tg\n";
     try std.testing.expect(file.write_small(catalog_path, kept_cloud ++ away_here));
     library.reload(null);
-    try std.testing.expect(test_shows(&library, "Away"));
-    // Its download removed later, it's in the cloud again, and not hidden again
+    try std.testing.expect(!test_shows(&library, "Away"));
+    try std.testing.expect(test_shows_in(&library, .hidden, "Away"));
+    try std.testing.expect(test_read.book(0).is_local());
+    // Its download removed later, in the cloud again: hidden still
     try std.testing.expect(file.write_small(catalog_path, kept_cloud ++ away_cloud));
     library.reload(null);
-    try std.testing.expect(test_shows(&library, "Away"));
+    try std.testing.expect(!test_shows(&library, "Away"));
 }
 
 /// Whether the library shows the book titled `title`, as the hero or in its list.

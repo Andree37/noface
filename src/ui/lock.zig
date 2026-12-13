@@ -38,6 +38,9 @@ pub const Kept = struct {
 
     shown: ?Shown = null, // What `cover` holds, so it isn't drawn again; null at first
     picture_bad: ?u64 = null, // A picture of the reader's that didn't decode, by its hash
+    /// How many times the device has locked, counting round: what the library compares
+    /// to see whether it locked since the hidden books were unlocked, under a book too.
+    locks: u32 = 0,
 
     /// Whole screens it keeps, as setup.zig counts them: one a field that holds one.
     pub const screens_kept = screens: {

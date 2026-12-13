@@ -39,21 +39,28 @@ pub const Question = enum {
 };
 
 /// The feature an option is offered with, or null for one every device has: the store's
-/// own actions, and hiding, which is of books in its cloud.
+/// own actions. Any book is hidden, and shown again, on any device.
 fn needs(o: Option) ?Feature {
     return switch (o) {
-        .download, .remove, .hide, .unhide, .confirm_remove, .confirm_hide => .store,
-        .mark_read, .mark_unread, .series, .cancel => null,
+        .download, .remove, .confirm_remove => .store,
+        .hide, .unhide, .confirm_hide, .mark_read, .mark_unread, .series, .cancel => null,
     };
 }
 
-/// What hiding a book says it does, and what it doesn't: deleting it from the store's
-/// library is the device's own screens'.
-pub fn hide_note(comptime offers: Offers) []const u8 {
-    return std.fmt.comptimePrint("To delete it from your {s}, use the {s}'s own screens.", .{
-        offers.store_library,
-        offers.device_word,
-    });
+/// What hiding book `e` says it does: it shows only among the hidden books; and for a
+/// book of the store, what it doesn't do: deleting it from the store's library is the
+/// device's own screens'.
+pub fn hide_note(e: *const catalog.Entry, comptime offers: Offers) []const u8 {
+    const store_note = std.fmt.comptimePrint(
+        "To delete it from your {s}, use the {s}'s own screens.",
+        .{ offers.store_library, offers.device_word },
+    );
+    const result = if (offers.has.contains(.store) and e.in_store())
+        store_note
+    else
+        "It shows only under Hidden, behind your PIN.";
+    assert(result.len > 0);
+    return result;
 }
 
 comptime {
@@ -84,10 +91,11 @@ pub fn subtitle(
     comptime offers: Offers,
 ) []const u8 {
     if (asking) |q| {
-        assert(offers.has.contains(.store)); // Asked only by an option offered with it
+        // Removing is asked only by an option offered with a store
+        if (q == .remove) assert(offers.has.contains(.store));
         return switch (q) {
             .remove => std.fmt.comptimePrint("It stays in your {s}.", .{offers.store_library}),
-            .hide => hide_note(offers),
+            .hide => hide_note(e, offers),
         };
     }
     if (e.availability == .downloading) return downloading_note;
@@ -143,19 +151,12 @@ fn every_option(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []O
         return out[0..2];
     }
     const mark: Option = if (e.is_read()) .mark_unread else .mark_read;
+    // Every book is hidden, or among the hidden books shown again, wherever it is
+    const curtain: Option = if (e.hidden) .unhide else .hide;
     // No Cancel: tapping above the sheet closes it. The removal question keeps one.
     switch (e.availability) {
-        // Hidden, as only the device's own screens delete it from the store's library;
-        // by its key, so not one the catalog names none for
         .cloud => {
-            // Among the hidden books: to be listed again, or downloaded, which lists it
-            if (e.hidden) {
-                out[0..2].* = .{ .download, .unhide };
-                return out[0..2];
-            }
-            out[0..2].* = .{ .download, mark };
-            if (!e.in_store()) return out[0..2];
-            out[2] = .hide;
+            out[0..3].* = .{ .download, mark, curtain };
             return out[0..3];
         },
         // Nothing until it's here
@@ -164,11 +165,11 @@ fn every_option(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []O
         // a download is removed only by the store, which knows only its own books
         .local => {
             if (!e.in_store()) {
-                out[0..2].* = .{ mark, .series };
-                return out[0..2];
+                out[0..3].* = .{ mark, .series, curtain };
+                return out[0..3];
             }
-            out[0..3].* = .{ .remove, mark, .series };
-            return out[0..3];
+            out.* = .{ .remove, mark, .series, curtain };
+            return out[0..4];
         },
     }
 }
@@ -216,13 +217,15 @@ test "options follow where the book is" {
     var out: [4]Option = undefined;
     const local = entry(.local, 0);
     const local_options = options(&local, null, every, &out);
-    try std.testing.expectEqualSlices(Option, &.{ .remove, .mark_read, .series }, local_options);
+    const local_want = [_]Option{ .remove, .mark_read, .series, .hide };
+    try std.testing.expectEqualSlices(Option, &local_want, local_options);
     const cloud = entry(.cloud, 0);
     const cloud_options = options(&cloud, null, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .download, .mark_read, .hide }, cloud_options);
     const read = entry(.local, 100);
     const read_options = options(&read, null, every, &out);
-    try std.testing.expectEqualSlices(Option, &.{ .remove, .mark_unread, .series }, read_options);
+    const read_want = [_]Option{ .remove, .mark_unread, .series, .hide };
+    try std.testing.expectEqualSlices(Option, &read_want, read_options);
     const busy = entry(.downloading, 0);
     try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, every, &out));
     // An EPUB copied over the cable: no store to remove it, so it's never offered
@@ -231,11 +234,16 @@ test "options follow where the book is" {
     copied.kind = "";
     copied.origin = .{ .walked = .epub };
     const copied_options = options(&copied, null, every, &out);
-    try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series }, copied_options);
+    try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .hide }, copied_options);
+    // Hidden, in the cloud or on the device: shown again from the same place
     var hidden = entry(.cloud, 0);
     hidden.hidden = true;
     const hidden_options = options(&hidden, null, every, &out);
-    try std.testing.expectEqualSlices(Option, &.{ .download, .unhide }, hidden_options);
+    const hidden_want = [_]Option{ .download, .mark_read, .unhide };
+    try std.testing.expectEqualSlices(Option, &hidden_want, hidden_options);
+    copied.hidden = true;
+    const copied_hidden = options(&copied, null, every, &out);
+    try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .unhide }, copied_hidden);
 }
 
 test "a book being downloaded shows a card that says so, with nothing to pick" {
@@ -261,14 +269,19 @@ test "removal asks first" {
     try std.testing.expectEqualSlices(Option, &.{ .confirm_remove, .cancel }, asked);
 }
 
-test "hiding asks first, and says deleting is the device's own screens'" {
+test "hiding asks first, and says deleting a store's book is the device's own screens'" {
     var out: [4]Option = undefined;
     const cloud = entry(.cloud, 0);
     const asked = options(&cloud, .hide, every, &out);
     try std.testing.expectEqualSlices(Option, &.{ .confirm_hide, .cancel }, asked);
     var subtitle_buffer: [320]u8 = undefined;
     const note = subtitle(&subtitle_buffer, &cloud, .hide, every);
-    try std.testing.expectEqualStrings(hide_note(every), note);
+    try std.testing.expectEqualStrings(hide_note(&cloud, every), note);
+    // A book the store doesn't know: only where it shows now
+    var copied = entry(.local, 0);
+    copied.key = "";
+    const copied_note = subtitle(&subtitle_buffer, &copied, .hide, every);
+    try std.testing.expect(!std.mem.eql(u8, note, copied_note));
 }
 
 test "without a store, a book offers only what noface does itself" {
@@ -280,12 +293,15 @@ test "without a store, a book offers only what noface does itself" {
         .home_name = "",
     };
     const local = entry(.local, 0);
-    try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series }, options(
+    try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .hide }, options(
         &local,
         null,
         none,
         &out,
     ));
+    var subtitle_buffer: [320]u8 = undefined;
+    const note = subtitle(&subtitle_buffer, &local, .hide, none);
+    try std.testing.expectEqualStrings(hide_note(&local, none), note);
     const busy = entry(.downloading, 0);
     try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, none, &out));
 }
@@ -293,7 +309,7 @@ test "without a store, a book offers only what noface does itself" {
 test "the store's words are the family's" {
     try std.testing.expectEqualStrings(
         "To delete it from your Amazon library, use the Kindle's own screens.",
-        hide_note(every),
+        hide_note(&entry(.cloud, 0), every),
     );
     try std.testing.expectEqualStrings("Remove from this Kindle", label(.confirm_remove, every));
 }

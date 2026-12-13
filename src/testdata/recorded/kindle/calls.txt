@@ -131,12 +131,14 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSL --retry 2 --connect-timeout 20 --m
 -- run
 -- run
 -- run
-## the hidden books ask for a PIN, chosen on the first visit and typed twice, show on their own under a heading, and one is shown in the library again
+## a book on the device is hidden from its card; the hidden books ask for a PIN, chosen on the first visit and typed twice, show on their own under a heading, open from there, and one is shown in the library again
 -- run
 -- run
 -- run
 -- run
-## another filter, a search and locking each put the hidden books behind their PIN again; a wrong PIN is tried again, and the right one shows them
+-- run
+-- run
+## another filter, a search and locking, under a book opened from them too, each put the hidden books behind their PIN again; a wrong PIN is tried again, and the right one shows them
 -- run
 -- run
 -- run
@@ -144,6 +146,7 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSL --retry 2 --connect-timeout 20 --m
 -- run
 -- run
 /mnt/us/noface/noface-launch export
+-- run
 -- run
 ## every key typed in the library's search shows, a space at the end too
 -- run

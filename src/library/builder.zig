@@ -203,6 +203,10 @@ const Build = struct {
     given: Given = .{},
     /// The device's list, open while the walk looks a listed path up in it (`given_by`).
     list: ?files.Reader = null,
+    /// The books hidden, read as the books are added (`add_books`).
+    hidden: ?*const Hidden = null,
+    /// The books a walk of the documents folder adds: those listed, or those hidden.
+    walking: index.Part = .listed,
     beat_us: u64, // When it last beat, or started
     count: u32 = 0,
     local: u32 = 0,
@@ -286,7 +290,7 @@ pub fn build(
     defer b.records.abandon();
     try create_data(&b.text, places.dir, "text", generation, buffers.text);
     defer b.text.abandon();
-    const listed = add_books(&b);
+    const listed = try add_books(&b);
     assert(b.count >= listed);
     b.log_left_out();
     _ = try b.records.finish();
@@ -342,37 +346,32 @@ fn create_data(
     assert(out.writer.size == index.file_head_bytes);
 }
 
-/// Every book, as ids: the device's listed, then the EPUBs and PDFs walked to, then the
-/// device's hidden, last, so the books listed are the ids from 0, as every look through
-/// them takes them, and only the list of hidden books ever meets one. How many are
-/// listed.
-fn add_books(b: *Build) u32 {
+/// Every book, as ids: those listed, the device's then the EPUBs and PDFs walked to,
+/// then those hidden, in the same order, last, so the books listed are the ids from 0,
+/// as every look through them takes them, and only the list of hidden books ever meets
+/// one. How many are listed. A hidden books' file there that can't be read fails the
+/// build, never listing the books it hides: the last index stays, or none.
+fn add_books(b: *Build) !u32 {
     assert(b.count == 0);
     assert(b.places.state_dir.len > 0); // Where the hidden books are listed
     // In the scratch for the whole build, below each walked book read: the hidden
-    // books' names (each at most `hidden_name_bytes_max`, with its slice and flag),
-    // needed again for the hidden after the walk, and the keys of the paths the list
-    // gave that the walk finds too, 8 bytes each, needed by the walk. A bump allocator
-    // can't free the first under the second, so both stay; setup.zig sizes the scratch
-    // for them beside one book's read
+    // books' names, needed again for the hidden after the walk, and the keys of the
+    // paths the list gave that the walk finds too, 8 bytes each, needed by the walk. A
+    // bump allocator can't free the first under the second, so both stay; setup.zig
+    // sizes the scratch for them beside one book's read
     const start = b.scratch.mark();
     defer b.scratch.rewind(start);
     // Read whole first, as the list reads through the same buffer
-    var read = read_hidden(b);
-    const books_hidden: ?*Hidden = if (read) |*h| h else |_| null;
-    // Unread: listed as they are, the hidden among them, until next time
-    if (books_hidden == null) b.incomplete = true;
-    add_catalog(b, books_hidden, .listed);
+    const books_hidden = try read_hidden(b);
+    b.hidden = &books_hidden;
+    defer b.hidden = null;
+    add_catalog(b, .listed);
     b.given.sort();
-    if (books_hidden) |h| {
-        if (h.back > 0) let_back(b, h);
-    }
-    add_walked_books(b);
+    add_walked_books(b, .listed);
     const listed = b.count;
-    if (books_hidden) |h| {
-        // None hidden: the list isn't read a second time
-        if (h.names.len > 0) add_catalog(b, h, .hidden);
-    }
+    // None hidden: the list isn't read a second time, nor the folder walked
+    if (books_hidden.names.len > 0) add_catalog(b, .hidden);
+    if (books_hidden.paths > 0) add_walked_books(b, .hidden);
     assert(b.count >= listed);
     return listed;
 }
@@ -433,31 +432,39 @@ const Given = struct {
     }
 };
 
-/// The books hidden, by name (`hidden.name`), sorted, in the build's scratch, and
-/// which of them the device's list has on the device now.
+/// The books hidden, by name (`hidden.name_of`), sorted, in the build's scratch, and
+/// how many of them are named by a path, which the walk of the documents folder finds.
 const Hidden = struct {
     names: []const []const u8,
-    here: []bool, // By `names`: on the device now, so no longer hidden
-    back: u32 = 0, // How many are
+    paths: u32,
 
-    /// Whether book `e` is hidden: one in the cloud whose name is listed. One listed
-    /// that's on the device now is noted, to let go of its line (`let_back`).
-    fn hides(h: *Hidden, e: *const catalog.Entry) bool {
-        assert(h.here.len == h.names.len);
-        if (e.key.len == 0) return false; // Never hidden: it has no name to list
+    /// Whether book `e`, wherever it is, is hidden: its name is listed. One no line can
+    /// name never is.
+    fn hides(h: *const Hidden, e: *const catalog.Entry) bool {
+        assert(h.paths <= h.names.len);
         var buffer: [hidden_name_bytes_max]u8 = undefined;
-        const book = hidden.name(&buffer, e.key, e.kind) catch return false;
+        const book = hidden.name_of(&buffer, e) orelse return false;
+        return h.names_book(book);
+    }
+
+    /// Whether the walked book at `path`, which the store doesn't know, is hidden: as
+    /// `hides` names it, asked before the book is read.
+    fn hides_path(h: *const Hidden, path: []const u8) bool {
+        assert(path.len > 0);
+        const book = hidden.path_name(path) orelse return false;
+        return h.names_book(book);
+    }
+
+    fn names_book(h: *const Hidden, book: []const u8) bool {
+        assert(book.len > 0);
         const at = std.sort.binarySearch([]const u8, h.names, book, name_order) orelse
             return false;
         assert(std.mem.eql(u8, h.names[at], book));
-        if (e.availability == .cloud) return true;
-        if (!h.here[at]) h.back += 1;
-        h.here[at] = true; // On the device again: it shows, and stays shown
-        return false;
+        return true;
     }
 };
 
-const hidden_name_bytes_max = hidden.name_bytes_max(catalog.id_bytes_max);
+const hidden_name_bytes_max = hidden.name_bytes_max(files.path_bytes_max);
 
 /// The books hidden, as `Hidden` keeps them: none without a file.
 fn read_hidden(b: *Build) !Hidden {
@@ -465,7 +472,7 @@ fn read_hidden(b: *Build) !Hidden {
     const path = try hidden.file_path(&path_buffer, b.places.state_dir);
     var lines: files.Lines = .{
         .reader = files.Reader.open(path, b.buffers.lines) catch |err| switch (err) {
-            error.NotFound => return .{ .names = &.{}, .here = &.{} }, // None hidden
+            error.NotFound => return .{ .names = &.{}, .paths = 0 }, // None hidden
             else => return err,
         },
     };
@@ -473,38 +480,17 @@ fn read_hidden(b: *Build) !Hidden {
     assert(lines.at == 0);
     const alloc = b.scratch.allocator();
     var names: std.ArrayList([]const u8) = .empty;
+    var paths: u32 = 0;
     for (0..lines.left_max()) |_| {
         const line = (try lines.next()) orelse break;
         const book = hidden.named(line) orelse continue;
         try names.append(alloc, try alloc.dupe(u8, book));
+        if (hidden.path_name(book) != null) paths += 1;
     }
     std.mem.sort([]const u8, names.items, {}, name_less);
-    const here = try alloc.alloc(bool, names.items.len);
-    @memset(here, false);
     assert(lines.at <= lines.reader.size);
-    return .{ .names = names.items, .here = here };
-}
-
-/// The hidden books' file written again without the books on the device now: hidden
-/// once, a book downloaded again is the reader's to see, and its download removed
-/// later doesn't hide it again. Not written, it's let go of at a later build.
-fn let_back(b: *Build, h: *const Hidden) void {
-    assert(h.back > 0);
-    assert(h.here.len == h.names.len);
-    var path_buffer: [files.path_bytes_max]u8 = undefined;
-    const path = hidden.file_path(&path_buffer, b.places.state_dir) catch return;
-    var parts: std.ArrayList([]const u8) = .empty;
-    const alloc = b.scratch.allocator();
-    for (h.names, h.here) |book, here| {
-        if (here) continue;
-        parts.appendSlice(alloc, &.{ book, "\n" }) catch return;
-    }
-    // None left: no file, which hides nothing (an empty one is never written)
-    const kept = if (parts.items.len == 0)
-        !os.failed(calls.unlink(path))
-    else
-        file.write_parts(path, parts.items);
-    if (!kept) log.info("library: hidden books not let back", .{});
+    assert(paths <= names.items.len);
+    return .{ .names = names.items, .paths = paths };
 }
 
 fn name_less(_: void, a: []const u8, b: []const u8) bool {
@@ -519,10 +505,11 @@ fn name_order(book: []const u8, item: []const u8) std.math.Order {
     return std.mem.order(u8, book, item);
 }
 
-/// The device's books in `part`, a line of its list each: those `books_hidden` doesn't
-/// hide, or those it does (none hidden when it's null).
-fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
-    if (books_hidden == null) assert(part == .listed);
+/// The device's books in `part`, a line of its list each: those the hidden books' file
+/// doesn't hide, or those it does. The paths the walk finds too are noted as the books
+/// listed are read, hidden or not, so the walk lists none of them again.
+fn add_catalog(b: *Build, part: index.Part) void {
+    const books_hidden = b.hidden.?; // Read as the build began
     const source = b.places.source;
     const reader = files.Reader.open(source.path, b.buffers.lines) catch |err| {
         // No list: none of the device's books. One there that can't be read: some, later
@@ -543,19 +530,18 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
         var e = (source.parse_row(row_memory.allocator(), line) catch continue) orelse
             continue;
         e.origin = .device;
-        // Before the file is looked at: a book coming down or here shows either way
-        const hides = if (books_hidden) |h| h.hides(&e) else false; // From its card
-        if (hides != (part == .hidden)) continue;
-        if (hides) assert(e.availability == .cloud); // On the device, a book shows
-        // The list's flag can stay set long after a download ended: the file decides
-        if (e.availability == .downloading and source.downloaded(e.path)) {
-            e.availability = .local;
-        }
         if (part == .listed) {
             // Without room to note it, the walk lists it too, this time
             b.given.note(b.scratch.allocator(), &e, lines.line_at) catch {
                 b.incomplete = true;
             };
+        }
+        // By its name alone, wherever it is: hidden in the cloud, it stays hidden once
+        // downloaded
+        if (books_hidden.hides(&e) != (part == .hidden)) continue;
+        // The list's flag can stay set long after a download ended: the file decides
+        if (e.availability == .downloading and source.downloaded(e.path)) {
+            e.availability = .local;
         }
         if (b.last) |*last| {
             if (has_path(e)) {
@@ -568,12 +554,13 @@ fn add_catalog(b: *Build, books_hidden: ?*Hidden, part: index.Part) void {
     assert(lines.at <= lines.reader.size);
 }
 
-/// EPUBs and PDFs copied over the cable: found under the documents folder, and read (or
-/// what the last build read of them kept) one at a time; but those the device's list
-/// gave.
-fn add_walked_books(b: *Build) void {
+/// EPUBs and PDFs copied over the cable in `part`: found under the documents folder,
+/// and read (or what the last build read of them kept) one at a time; but those the
+/// device's list gave, and those of the other part, passed over unread.
+fn add_walked_books(b: *Build, part: index.Part) void {
     assert(b.places.documents.len > 0);
     assert(b.given.keys != null);
+    b.walking = part;
     const start = b.scratch.mark();
     defer b.scratch.rewind(start);
     const documents = b.places.documents;
@@ -607,6 +594,8 @@ fn add_walked(b: *Build, path: [:0]const u8) void {
     assert(b.count <= index.books_max);
     assert(path.len > 0);
     if (given_by(b, path)) return; // The device's, listed already
+    // The other part's, added by its own walk
+    if (b.hidden.?.hides_path(path) != (b.walking == .hidden)) return;
     // Each book, read or not: thousands, or a few slow to read, outlast the watchdog
     if (b.places.heartbeat) |beat_path| heartbeat.beat_when_due(beat_path, &b.beat_us);
     // Listed, then not there to look at: gone meanwhile, or the drive failed
@@ -996,14 +985,14 @@ const LastBuild = struct {
 
     fn sort(ix: *const index.Index, items: []Item) LastBuild {
         const keys = by_path_key(ix, items, key);
-        assert(keys.sorted.len <= ix.header.count);
+        assert(keys.sorted.len <= ix.header.records());
         return .{ .ix = ix, .keys = keys };
     }
 
     /// The last build's record of the book at `path`, if it had one.
     fn find(read: *const LastBuild, path: []const u8) ?u32 {
         assert(path.len > 0);
-        assert(read.keys.sorted.len <= read.ix.header.count);
+        assert(read.keys.sorted.len <= read.ix.header.records());
         for (read.keys.with(key(path))) |item| {
             if (std.mem.eql(u8, read.ix.entry(item.id).path, path)) return item.id;
         }
@@ -1013,7 +1002,7 @@ const LastBuild = struct {
     /// Whether record `id`'s book, walked to then, has had its file changed since, now
     /// `facts`: copied over, or replaced by another under the same name.
     fn file_changed(read: *const LastBuild, id: u32, facts: calls.Facts) bool {
-        assert(id < read.ix.header.count);
+        assert(id < read.ix.header.records());
         const r = read.ix.record(id);
         if (r.flags.origin == .device) return false; // No file of its own kept
         if (r.file_size != facts.size) return true;
@@ -1023,7 +1012,7 @@ const LastBuild = struct {
     /// What record `id` kept of its book, if the file is as it was then: its cover as
     /// made since, if it was, and still there as made at `size`.
     fn known_if(read: *const LastBuild, id: u32, facts: calls.Facts, size: CoverSize) ?Known {
-        assert(id < read.ix.header.count);
+        assert(id < read.ix.header.records());
         const r = read.ix.record(id);
         if (r.flags.origin == .device) return null; // Not walked to then
         if (read.file_changed(id, facts)) return null;
@@ -1046,7 +1035,7 @@ const LastBuild = struct {
 
     /// What record `id` kept of its book's reading.
     fn reading(read: *const LastBuild, id: u32) Kept {
-        assert(id < read.ix.header.count);
+        assert(id < read.ix.header.records());
         const e = read.ix.entry(id);
         assert(e.percent <= 100); // The record's, checked as the index opened
         return .{ .progress = .of(e), .device_last = e.device_last };
@@ -1113,9 +1102,9 @@ fn high_half(key: u64) u32 {
 /// `items`' start, to find each by halves. Only those on the device: a book downloading
 /// has no place to merge, nor a series to set, until it's here.
 fn by_state_key(ix: *const index.Index, items: []Item) PathKeys(Item) {
-    assert(items.len >= ix.header.count);
+    assert(items.len >= ix.header.records());
     var count: u32 = 0;
-    for (0..ix.header.count) |i| {
+    for (0..ix.header.records()) |i| {
         const id: u32 = @intCast(i);
         const e = ix.entry(id);
         if (!e.is_local() or !has_path(e)) continue;
@@ -1133,16 +1122,16 @@ fn by_path_key(
     items: []Item,
     comptime key_of: fn ([]const u8) u32,
 ) PathKeys(Item) {
-    assert(items.len >= ix.header.count);
+    assert(items.len >= ix.header.records());
     var count: u32 = 0;
-    for (0..ix.header.count) |i| {
+    for (0..ix.header.records()) |i| {
         const id: u32 = @intCast(i);
         const e = ix.entry(id);
         if (!has_path(e)) continue;
         items[count] = .{ .id = id, .key = key_of(e.path) };
         count += 1;
     }
-    assert(count <= ix.header.count);
+    assert(count <= ix.header.records());
     return .sort(items[0..count]);
 }
 
@@ -1231,7 +1220,7 @@ pub fn sync_states(
     complete: bool,
 ) !void {
     assert(places.state_dir.len > 0);
-    assert(items.len >= ix.header.count); // Room to sort every book
+    assert(items.len >= ix.header.records()); // Room to sort every book
     var walk: Walk = .{
         .merge = .{ .ix = ix, .sorted = by_state_key(ix, items), .state_dir = places.state_dir },
         .named = try name_keys(scratch.allocator(), ix),
@@ -1308,16 +1297,16 @@ fn order_u64(a: u64, b: u64) std.math.Order {
 /// Every book's file-name key (`state.key_by_name`), sorted, each once: of a book on
 /// the device or downloading, which has a path.
 fn name_keys(alloc: std.mem.Allocator, ix: *const index.Index) ![]const u64 {
-    assert(ix.header.count <= index.books_max);
+    assert(ix.header.records() <= index.books_max);
     var keys: std.ArrayList(u64) = .empty;
-    for (0..ix.header.count) |i| {
+    for (0..ix.header.records()) |i| {
         const e = ix.entry(@intCast(i));
         if (e.path.len == 0) continue;
         try keys.append(alloc, state.key_by_name(e.path));
     }
     std.mem.sort(u64, keys.items, {}, std.sort.asc(u64));
     const once = unique(keys.items);
-    assert(once.len <= ix.header.count);
+    assert(once.len <= ix.header.records());
     return once;
 }
 
@@ -1399,7 +1388,7 @@ fn copy_to_twins(
     merge: *Merge,
 ) !void {
     assert(state_dir.len > 0);
-    assert(by_name.sorted.len <= ix.header.count);
+    assert(by_name.sorted.len <= ix.header.records());
     for (by_name.with(high_half(key))) |item| {
         const e = ix.entry(item.id);
         if (state.key_by_name(e.path) != key or !e.is_local()) continue;
@@ -1439,7 +1428,7 @@ const Merge = struct {
     /// The place at `path` merged into book `id`'s record. One there but unreadable is
     /// left out: merged as a fresh place, the record would show the book unread.
     fn merge_at(m: *Merge, id: u32, path: [:0]const u8) !void {
-        assert(id < m.ix.header.count);
+        assert(id < m.ix.header.records());
         assert(path.len > 0);
         var kept = file.Kept.at(path);
         const saved = state.load(&kept);
@@ -1447,7 +1436,7 @@ const Merge = struct {
     }
 
     fn write_merged(m: *Merge, id: u32, saved: state.State) !void {
-        assert(id < m.ix.header.count);
+        assert(id < m.ix.header.records());
         var r = m.ix.record(id);
         const before = r;
         merged(&r, saved);

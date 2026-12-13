@@ -8,7 +8,7 @@ hold library.hero 700
 drawn 300
 log screen: Sheet opened
 still
-tap card.3.2
+tap card.3.1
 drawn 300
 log screen: Choices opened
 shot series

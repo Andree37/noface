@@ -451,11 +451,8 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
     return switch (which) {
         // Another device's place, offered on a card
         .offer => .initOne(.reading_place),
-        // A cloud book's actions, the PIN the books hidden from the store's list are
-        // kept behind, those books, and a book coming down from it
+        // A cloud book's actions, and a book coming down from the store
         .hide,
-        .pin,
-        .@"hidden-books",
         .downloading,
         => .initMany(&.{ .catalog, .store }),
         .page,
@@ -476,6 +473,8 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .picture,
         .highlight,
         .filters,
+        .pin,
+        .@"hidden-books",
         => .empty,
     };
 }

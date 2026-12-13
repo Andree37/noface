@@ -40,6 +40,7 @@ pub const Options = struct { restore: bool = true, page_clock: bool = false };
 pub fn make(a: *app.App, entry: ?*const catalog.Entry, options: Options) Lock {
     assert(a.lock_kept.saved.len == a.display.screen.pixels.len);
     assert(a.lock_kept.cover.len == a.display.screen.pixels.len);
+    a.lock_kept.locks +%= 1; // Every lock opens this screen, the library's or a book's
     // Touches are taken as they were, though none counts while it's up
     return .{
         .a = a,

@@ -540,6 +540,9 @@ const Browser = struct {
     status_stale: bool = false,
     /// Wrong PINs typed for the hidden books lately, kept from one asking to the next.
     pin_tries: hidden_pin.Tries = .{},
+    /// The device's count of locks as the hidden books were last unlocked: a lock since
+    /// puts them behind their PIN again (`relock_if_locked`).
+    unlocked_at_lock: u32 = 0,
 
     /// What the library showed as the search sheet opened: its look and its page, put
     /// back if the search is cancelled.
@@ -765,7 +768,7 @@ const Browser = struct {
     /// What's needed of it is taken before it's let go of, as the handler may open
     /// another in its place.
     pub fn on_resume(b: *Browser) !screen.Step(void) {
-        b.invariants();
+        b.relock_if_locked();
         // Only a screen the library opened ends back to it
         assert(b.over != .none);
         const now: Now = .read();
@@ -887,12 +890,22 @@ const Browser = struct {
         look.filter = .hidden;
         look.words = .{}; // A search looks through the books listed alone
         b.lib.unlock_hidden(look);
+        b.unlocked_at_lock = b.a.lock_kept.locks;
         b.looked_anew();
     }
 
+    /// Back from a screen over the library: the hidden books behind their PIN again if
+    /// the device locked since they were unlocked, under the library or under a book
+    /// opened from them (every lock opens the lock screen, which counts it).
+    fn relock_if_locked(b: *Browser) void {
+        if (b.a.lock_kept.locks != b.unlocked_at_lock) b.relock();
+        b.invariants();
+    }
+
     /// The hidden books put behind their PIN again, should they show: All shown, from
-    /// its first page. As the device locks, and as a search opens, which looks through
-    /// the books listed alone; any other filter picked does it as it's picked.
+    /// its first page. As the device locks (`relock_if_locked`), and as a search opens,
+    /// which looks through the books listed alone; any other filter picked does it as
+    /// it's picked.
     fn relock(b: *Browser) void {
         var look = b.lib.look().*;
         if (look.filter != .hidden) return; // Behind their PIN already
@@ -1622,8 +1635,6 @@ const Browser = struct {
     }
 
     fn on_lock(b: *Browser) Next {
-        // Woken, the hidden books ask their PIN again
-        b.relock();
         const hero: ?*const catalog.Entry = b.lib.hero();
         // Not put back on waking: it's all drawn again, fresh
         assert(b.over == .none);

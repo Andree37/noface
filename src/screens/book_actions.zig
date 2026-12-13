@@ -137,21 +137,22 @@ pub const not_hidden_notice = "This book couldn't be hidden.";
 /// Said when a hidden book couldn't be shown again: likewise.
 pub const not_unhidden_notice = "This book couldn't be shown again.";
 
-/// Hides book `e`, in the cloud, from the library: its name added to the hidden books'
-/// file (model/hidden.zig), which the next library build reads. Whether it landed: not
-/// for a book whose ids the file can't hold, which is never offered it.
+/// Hides book `e`, wherever it is, from the library: its name added to the hidden
+/// books' file (model/hidden.zig), which the next library build reads. Whether it
+/// landed: not for a book no line can name (outside data: a key or a path that can't
+/// be written as one), nothing written then.
 fn hide(a: *const app.App, e: *const catalog.Entry) bool {
-    assert(e.availability == .cloud); // Only a book in the cloud is offered it
-    assert(e.in_store()); // And only one the store knows by its key
+    assert(!e.hidden); // Only a book shown is offered it
     assert(a.state_dir.len > 0);
-    // Catalog data: names a line holds whole, or nothing written
-    if (!hidden.holds(e.key, e.kind)) return false;
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
-    var name_buffer: [hidden.name_bytes_max(catalog.id_bytes_max)]u8 = undefined;
-    const book = hidden.name(&name_buffer, e.key, e.kind) catch return false;
+    var name_buffer: [name_bytes_max]u8 = undefined;
+    const book = hidden.name_of(&name_buffer, e) orelse return false;
     return file.append_line(path, book);
 }
+
+/// The longest name a book's line holds: a path as long as the library reads.
+const name_bytes_max = hidden.name_bytes_max(files.path_bytes_max);
 
 /// Shows book `e`, hidden, in the library again: the hidden books' file written afresh
 /// without its line, beside the old and renamed over it, or removed once none is left
@@ -163,8 +164,8 @@ fn unhide(a: *const app.App, e: *const catalog.Entry) bool {
     assert(a.state_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = hidden.file_path(&path_buffer, a.state_dir) catch return false;
-    var name_buffer: [hidden.name_bytes_max(catalog.id_bytes_max)]u8 = undefined;
-    const book = hidden.name(&name_buffer, e.key, e.kind) catch return false;
+    var name_buffer: [name_bytes_max]u8 = undefined;
+    const book = hidden.name_of(&name_buffer, e) orelse return false;
     var read_buffer: [line_buffer_bytes]u8 = undefined;
     const reader = files.Reader.open(path, &read_buffer) catch return false;
     var lines: files.Lines = .{ .reader = reader };
@@ -180,12 +181,8 @@ fn unhide(a: *const app.App, e: *const catalog.Entry) bool {
     return true;
 }
 
-/// A line of the hidden books' file at most, with room to spare, read or written.
-const line_buffer_bytes = 4096;
-
-comptime {
-    assert(hidden.name_bytes_max(catalog.id_bytes_max) + 1 <= line_buffer_bytes);
-}
+/// A line of the hidden books' file at most, its end too, read or written.
+const line_buffer_bytes = name_bytes_max + 1;
 
 /// Writes every book `lines` names but `book` to `w`, a line each: how many.
 fn copy_others(lines: *files.Lines, w: *file.Writer, book: []const u8) !u32 {
@@ -307,7 +304,7 @@ pub const Sheet = struct {
             scratch.reset(.give_back);
             return null;
         };
-        assert(listed.count() == s.lib.local_count());
+        assert(listed.count() <= s.lib.local_count()); // Those listed, never the hidden
         return listed;
     }
 

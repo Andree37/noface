@@ -137,15 +137,15 @@ pub const Lock = struct {
     fn wake(l: *Lock) void {
         assert(l.a.input.panel.locked);
         l.a.input.panel.touched_now();
+        // The device's own refresh as it wakes, which may still be running whether or
+        // not it painted anything over the lock screen, finished before noface draws:
+        // sent over it, noface's update waits in the driver, or collides with it
+        settle_stock(l.a) catch |err| {
+            log.info("screen not put back: {s}", .{@errorName(err)});
+            return;
+        };
         if (l.options.restore) {
             const screen_now = l.a.display.screen;
-            // Painted over as it woke, as when it locked (`repaint`): its refresh first
-            if (stock_painted(l.a)) {
-                settle_stock(l.a) catch |err| {
-                    log.info("screen not put back: {s}", .{@errorName(err)});
-                    return;
-                };
-            }
             @memcpy(screen_now.pixels, l.a.lock_kept.saved);
             if (l.options.page_clock) l.a.stamp_clock();
             screen_now.show(.flash) catch |err| {

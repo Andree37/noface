@@ -44,13 +44,13 @@ const Format = struct {
 const formats = [_]Format{
     .{ .name = "ccitt", .fuzz = ccitt.fuzz, .replay = ccitt.replay },
     .{ .name = "epub", .fuzz = epub.fuzz, .replay = epub.replay },
-    .{ .name = "jpeg", .fuzz = jpeg.fuzz, .replay = jpeg.replay },
+    .{ .name = "jpeg", .fuzz = jpeg.Picture.fuzz, .replay = jpeg.Picture.replay },
     .{ .name = "jbig2", .fuzz = jbig2.fuzz, .replay = jbig2.replay },
-    .{ .name = "jpx", .fuzz = jpx.fuzz, .replay = jpx.replay },
+    .{ .name = "jpx", .fuzz = jpx.Picture.fuzz, .replay = jpx.Picture.replay },
     .{ .name = "pdf", .fuzz = pdf.fuzz, .replay = pdf.replay },
-    .{ .name = "png", .fuzz = png.fuzz, .replay = png.replay },
+    .{ .name = "png", .fuzz = png.Picture.fuzz, .replay = png.Picture.replay },
     .{ .name = "svg", .fuzz = svg.fuzz, .replay = svg.replay },
-    .{ .name = "webp", .fuzz = webp.fuzz, .replay = webp.replay },
+    .{ .name = "webp", .fuzz = webp.Picture.fuzz, .replay = webp.Picture.replay },
     .{ .name = "zip", .fuzz = zip.fuzz, .replay = zip.replay },
 };
 

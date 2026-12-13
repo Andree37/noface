@@ -23,67 +23,48 @@ const chunk_header_bytes = 8;
 /// file has.
 const pieces_max = 32;
 
-pub const Format = common.FileFormat(struct {
+pub const Picture = pictures.PictureFormat(struct {
     pub const name = "webp";
     pub const corpus = &core.fuzz_corpus.webps;
-
+    pub const regressions = &[_]common.Maker{};
     /// A starting file damaged: byte by byte, or by its chunks.
-    // Assertions: its source's bounds are FileFormat.make's, past this one
-    pub fn made(
-        alloc: Allocator,
-        random: *std.Random,
-        source: []const u8,
-    ) error{OutOfMemory}![]const u8 {
-        if (random.uintLessThan(u8, 3) == 0) return restructured(alloc, random, source);
-        return mutate.damaged(alloc, random, source, head_bytes);
+    pub const made = pictures.RestructuredOrDamaged(head_bytes, restructured).made;
+    pub const frame_size = core.webp.frame_size;
+
+    pub fn decode(
+        work: *Workspace,
+        data: []const u8,
+        sink: *core.rows.Sink,
+        reading: Reading,
+    ) bool {
+        assert(reading.scale == .whole); // A WebP is decoded whole, made smaller by the sink
+        assert(sink.mode == .waiting);
+        core.webp.decode_rows(work.allocator(), data, sink) catch return false;
+        return true;
     }
 
-    /// `input` decoded straight, then through the picture layer, at sizes chosen from
-    /// its bytes.
-    pub fn checked(gpa: Allocator, input: []const u8) !common.Outcome {
-        var prng = common.input_random(input);
-        const random = prng.random();
-        const outcome = decoded(gpa, random, input);
-        _ = try pictures.through_image(gpa, random, input);
-        return outcome;
+    /// A WebP is decoded whole, its samples as they are: nothing is chosen.
+    pub fn reading_chosen(random: std.Random) Reading {
+        _ = random;
+        return .{ .scale = .whole, .colour = .adobe };
+    }
+
+    /// Its rows given at its canvas's size, as its header gives it.
+    pub fn answered(straight: *const pictures.Straight) error{OutOfMemory}!void {
+        const picture = straight.picture orelse return;
+        assert(std.meta.eql(picture.source, straight.own.?));
     }
 });
-
-pub fn fuzz(run: *const common.Run) common.Error!void {
-    _ = try common.fuzz_format(Format, run, &.{});
-}
-
-pub fn replay(input: []const u8) common.Error!void {
-    return common.replay_format(Format, input);
-}
-
-fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
-    assert(reading.scale == .whole); // A WebP is decoded whole, made smaller by the sink
-    assert(sink.mode == .waiting);
-    core.webp.decode_rows(work.allocator(), data, sink) catch return false;
-    return true;
-}
-
-/// A WebP is decoded whole, its samples as they are: no other reading is asked of it.
-const whole = Reading{ .scale = .whole, .colour = .adobe };
-
-/// `input` decoded to its own size or any other: its rows given at its canvas's size.
-fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
-    const own = core.webp.frame_size(input);
-    const size = pictures.own_or_any(random, own, whole.scale);
-    assert(size.width > 0);
-    const picture = pictures.decoded_at(gpa, decode, input, whole, size) orelse {
-        return .refused;
-    };
-    gpa.free(picture.pixels);
-    assert(std.meta.eql(picture.source, own.?));
-    return .read;
-}
+const Format = Picture.Format;
 
 /// A file cut into its chunks and put together again with a few of them dropped,
 /// repeated or swapped, sometimes one chunk's size changed, under a file header whose
 /// size is the new file's, or the old one's.
-fn restructured(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8 {
+fn restructured(
+    alloc: Allocator,
+    random: *std.Random,
+    source: []const u8,
+) error{OutOfMemory}![]const u8 {
     var pieces: [pieces_max][]const u8 = undefined;
     const count = chunks(source, &pieces);
     if (count < 1) return mutate.damaged(alloc, random, source, head_bytes);

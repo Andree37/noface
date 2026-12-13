@@ -24,9 +24,11 @@ const Chunk = core.png.Chunk;
 const chunks_max = 64;
 const idat_chunks_max = 8;
 
-pub const Format = common.FileFormat(struct {
+pub const Picture = pictures.PictureFormat(struct {
     pub const name = "png";
     pub const corpus = &core.fuzz_corpus.pngs;
+    pub const regressions = &[_]common.Maker{};
+    pub const frame_size = core.png.header_size;
 
     /// A starting file damaged, reordered, or its data deflated again.
     pub fn made(
@@ -47,26 +49,36 @@ pub const Format = common.FileFormat(struct {
         }
     }
 
-    /// `input` decoded straight and against its data written plainly, then through the
-    /// picture layer, at sizes chosen from its bytes.
-    pub fn checked(gpa: Allocator, input: []const u8) !common.Outcome {
-        var prng = common.input_random(input);
-        const random = prng.random();
-        const outcome = try decoded(gpa, random, input);
-        _ = try pictures.through_image(gpa, random, input);
-        return outcome;
+    pub const decode = decode_whole;
+
+    /// A PNG is read whole, its samples as they are: nothing is chosen.
+    pub fn reading_chosen(random: std.Random) Reading {
+        _ = random;
+        return whole;
+    }
+
+    /// A picture decoded has the size its header gives, read the same way: its rows
+    /// came at that size, whatever size they were made. And it has the same grays as
+    /// with its picture data written plainly, or is refused alike, when that data is a
+    /// whole zlib stream.
+    pub fn answered(straight: *const pictures.Straight) error{OutOfMemory}!void {
+        const picture = straight.picture;
+        if (picture) |got| {
+            assert(got.source.width == straight.own.?.width);
+            assert(got.source.height == straight.own.?.height);
+        }
+        const gpa = straight.gpa;
+        const plain = try plainly(gpa, straight.input) orelse return;
+        defer gpa.free(plain);
+        const again = pictures.decoded_at(gpa, decode_whole, plain, whole, straight.size);
+        defer if (again) |got| gpa.free(got.pixels);
+        assert((picture == null) == (again == null));
+        if (picture) |got| assert(std.mem.eql(u8, got.pixels, again.?.pixels));
     }
 });
+const Format = Picture.Format;
 
-pub fn fuzz(run: *const common.Run) common.Error!void {
-    _ = try common.fuzz_format(Format, run, &.{});
-}
-
-pub fn replay(input: []const u8) common.Error!void {
-    return common.replay_format(Format, input);
-}
-
-fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
+fn decode_whole(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
     assert(reading.scale == .whole); // A PNG is decoded whole, made smaller by the sink
     core.png.decode_rows(work.allocator(), data, sink) catch return false;
     return true;
@@ -74,28 +86,6 @@ fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Re
 
 /// A PNG is read whole, its samples as they are: no other reading is asked of it.
 const whole = Reading{ .scale = .whole, .colour = .adobe };
-
-/// `input` decoded to its own size or any other: the same grays as with its picture
-/// data written plainly, when that data is a whole zlib stream.
-fn decoded(gpa: Allocator, random: std.Random, input: []const u8) !common.Outcome {
-    const own = core.png.header_size(input);
-    const size = pictures.own_or_any(random, own, whole.scale);
-    const picture = pictures.decoded_at(gpa, decode, input, whole, size);
-    defer if (picture) |got| gpa.free(got.pixels);
-    // A picture decoded has the size its header gives, read the same way: its rows
-    // came at that size, whatever size they were made
-    if (picture) |got| {
-        assert(got.source.width == own.?.width);
-        assert(got.source.height == own.?.height);
-    }
-    const plain = try plainly(gpa, input) orelse return if (picture == null) .refused else .read;
-    defer gpa.free(plain);
-    const again = pictures.decoded_at(gpa, decode, plain, whole, size);
-    defer if (again) |got| gpa.free(got.pixels);
-    assert((picture == null) == (again == null));
-    if (picture) |got| assert(std.mem.eql(u8, got.pixels, again.?.pixels));
-    return if (picture == null) .refused else .read;
-}
 
 /// The file's chunks after its signature, as far as they lie whole inside it.
 fn chunks_of(data: []const u8, out: *[chunks_max]Chunk) u32 {

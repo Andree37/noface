@@ -27,41 +27,41 @@ const start_of_tile = 0xff90;
 /// SOT's own bytes past its marker before Psot, its length from SOT's start (A.4.2).
 const psot_at = 2 + 2 + 2;
 
-pub const Format = common.FileFormat(struct {
+pub const Picture = pictures.PictureFormat(struct {
     pub const name = "jpx";
     pub const corpus = &core.fuzz_corpus.jpxs;
-
+    pub const regressions = &[_]common.Maker{};
     /// A starting file damaged: byte by byte, or by its marker segments.
-    // Assertions: its source's bounds are FileFormat.make's, past this one
-    pub fn made(
-        alloc: Allocator,
-        random: *std.Random,
-        source: []const u8,
-    ) error{OutOfMemory}![]const u8 {
-        if (random.uintLessThan(u8, 3) == 0) return restructured(alloc, random, source);
-        return mutate.damaged(alloc, random, source, head_bytes);
+    pub const made = pictures.RestructuredOrDamaged(head_bytes, restructured).made;
+    pub const frame_size = core.jpx.frame_size;
+    pub const decode = decode_taken;
+
+    /// At a random scale, its components read in any of the ways asked of the decoder.
+    pub fn reading_chosen(random: std.Random) Reading {
+        return .{
+            .scale = random.enumValue(core.decoded.Scale),
+            .colour = random.enumValue(core.decoded.ColourReading),
+        };
     }
 
-    /// `input` decoded straight, then through the picture layer, at a scale and sizes
-    /// chosen from its bytes.
-    pub fn checked(gpa: Allocator, input: []const u8) !common.Outcome {
-        var prng = common.input_random(input);
-        const random = prng.random();
-        const outcome = decoded(gpa, random, input);
-        _ = try pictures.through_image(gpa, random, input);
-        return outcome;
+    /// Its rows came at its size at the scale, on the reference grid's corner a little
+    /// more or less: one sample either way of the whole picture divided.
+    pub fn answered(straight: *const pictures.Straight) error{OutOfMemory}!void {
+        const picture = straight.picture orelse return;
+        const scaled = pictures.at_scale(straight.own.?, straight.reading.scale);
+        assert(picture.source.width <= scaled.width + 1);
+        assert(picture.source.height <= scaled.height + 1);
     }
 });
+const Format = Picture.Format;
 
-pub fn fuzz(run: *const common.Run) common.Error!void {
-    _ = try common.fuzz_format(Format, run, &.{});
-}
-
-pub fn replay(input: []const u8) common.Error!void {
-    return common.replay_format(Format, input);
-}
-
-fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
+/// The decoder's rows, its components taken as the input's own bytes choose.
+fn decode_taken(
+    work: *Workspace,
+    data: []const u8,
+    sink: *core.rows.Sink,
+    reading: Reading,
+) bool {
     // The input's own bytes choose what its components are taken as, and how much
     // work it may do: as a PDF asks, and down to none
     assert(data.len <= std.math.maxInt(u32));
@@ -95,31 +95,13 @@ fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Re
 /// takes, so both ends are met.
 const work_most = 1 << 20;
 
-/// `input` decoded at a random scale, its components read in any of the ways asked of
-/// the decoder, to its own size there or any other.
-fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
-    const reading = Reading{
-        .scale = random.enumValue(core.decoded.Scale),
-        .colour = random.enumValue(core.decoded.ColourReading),
-    };
-    const own = core.jpx.frame_size(input);
-    const size = pictures.own_or_any(random, own, reading.scale);
-    assert(size.width > 0);
-    const picture = pictures.decoded_at(gpa, decode, input, reading, size) orelse {
-        return .refused;
-    };
-    gpa.free(picture.pixels);
-    // Its rows came at its size at the scale, on the reference grid's corner a little
-    // more or less: one sample either way of the whole picture divided
-    const scaled = pictures.at_scale(own.?, reading.scale);
-    assert(picture.source.width <= scaled.width + 1);
-    assert(picture.source.height <= scaled.height + 1);
-    return .read;
-}
-
 /// A codestream cut into its marker segments, each tile-part whole, and put together
 /// again with a few of them dropped, repeated or swapped. A JP2 file is damaged instead.
-fn restructured(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8 {
+fn restructured(
+    alloc: Allocator,
+    random: *std.Random,
+    source: []const u8,
+) error{OutOfMemory}![]const u8 {
     var pieces: [pieces_max][]const u8 = undefined;
     const count = segments(source, &pieces);
     if (count < 2) return mutate.damaged(alloc, random, source, head_bytes);

@@ -47,7 +47,7 @@ pub const Format = common.FileFormat(struct {
 pub fn fuzz(run: *const common.Run) common.Error!void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    const kept = try regressions.all(arena.allocator());
+    const kept = try common.made_all(arena.allocator(), &regressions.makers);
     _ = try common.fuzz_format(Format, run, kept);
 }
 
@@ -215,7 +215,7 @@ pub fn written(
 test "a short run of damaged archives and every regression: none crashes, hangs or leaks" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const kept = try regressions.all(arena.allocator());
+    const kept = try common.made_all(arena.allocator(), &regressions.makers);
     const tally = try common.fuzz_format(Format, &test_run, kept);
     try std.testing.expect(tally.counts.get(.read) > 0);
     try std.testing.expect(tally.counts.get(.refused) > 0);

@@ -333,6 +333,21 @@ pub fn replay_format(comptime Format: type, input: []const u8) Error!void {
     f.tally.print("replay");
 }
 
+/// What makes one of a format's regressions, in the allocator it's given.
+pub const Maker = *const fn (std.mem.Allocator) error{OutOfMemory}![]const u8;
+
+/// The inputs `makers` make, in order, in `alloc`: a format's regressions.
+pub fn made_all(
+    alloc: std.mem.Allocator,
+    makers: []const Maker,
+) error{OutOfMemory}![]const []const u8 {
+    assert(makers.len <= std.math.maxInt(u32));
+    const inputs = try alloc.alloc([]const u8, makers.len);
+    for (makers, inputs) |maker, *input| input.* = try maker(alloc);
+    assert(inputs.len == makers.len);
+    return inputs;
+}
+
 /// A random source for the choices a check makes (a size, a scale), from the input
 /// alone, so a saved input is checked again exactly as it was.
 pub fn input_random(input: []const u8) std.Random.DefaultPrng {

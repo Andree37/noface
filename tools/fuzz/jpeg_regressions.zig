@@ -2,6 +2,7 @@
 //! unit test's too (fuzz/jpeg.zig): each through every check, so none ever does again.
 //! Each says what it once did.
 const std = @import("std");
+const common = @import("common.zig");
 const core = @import("core");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -11,17 +12,10 @@ const Allocator = std.mem.Allocator;
 const frame_codes = [_]u8{ 0xc0, 0xc1, 0xc2 };
 const frame_size_at = 2 + 1;
 
-/// Every regression, made in `alloc`.
-pub fn all(alloc: Allocator) error{OutOfMemory}![]const []const u8 {
-    const makers = [_]*const fn (Allocator) error{OutOfMemory}![]const u8{
-        small_file_huge_frame,
-    };
-    comptime assert(makers.len > 0);
-    const inputs = try alloc.alloc([]const u8, makers.len);
-    for (makers, inputs) |maker, *input| input.* = try maker(alloc);
-    assert(inputs.len == makers.len);
-    return inputs;
-}
+/// Every regression, made by `common.made_all`.
+pub const makers = [_]common.Maker{
+    small_file_huge_frame,
+};
 
 /// A picture of a kilobyte whose frame says 33049 x 18656: its data ran out in the first
 /// rows, and the rest were decoded from zeros before it was turned down, seconds of

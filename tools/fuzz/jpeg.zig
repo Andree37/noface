@@ -9,7 +9,7 @@ const core = @import("core");
 const common = @import("common.zig");
 const mutate = @import("mutate.zig");
 const pictures = @import("pictures.zig");
-const regressions = @import("jpeg_regressions.zig");
+const regressions_made = @import("jpeg_regressions.zig");
 const Allocator = std.mem.Allocator;
 const Workspace = core.workspace.Workspace;
 const Reading = pictures.Reading;
@@ -26,73 +26,54 @@ const start_of_image = [_]u8{ 0xff, 0xd8 };
 const end_of_image = [_]u8{ 0xff, 0xd9 };
 const frame: mutate.Frame = .{ .head = &start_of_image, .tail = &end_of_image };
 
-pub const Format = common.FileFormat(struct {
+pub const Picture = pictures.PictureFormat(struct {
     pub const name = "jpeg";
     pub const corpus = &core.fuzz_corpus.jpegs;
-
+    pub const regressions = &regressions_made.makers;
     /// A starting file damaged: byte by byte, or by its segments.
-    // Assertions: its source's bounds are FileFormat.make's, past this one
-    pub fn made(
-        alloc: Allocator,
-        random: *std.Random,
-        source: []const u8,
-    ) error{OutOfMemory}![]const u8 {
-        if (random.uintLessThan(u8, 3) == 0) return restructured(alloc, random, source);
-        return mutate.damaged(alloc, random, source, head_bytes);
+    pub const made = pictures.RestructuredOrDamaged(head_bytes, restructured).made;
+    pub const frame_size = core.jpeg.frame_size;
+
+    pub fn decode(
+        work: *Workspace,
+        data: []const u8,
+        sink: *core.rows.Sink,
+        reading: Reading,
+    ) bool {
+        assert(data.len <= std.math.maxInt(u32));
+        assert(sink.mode == .waiting);
+        core.jpeg.decode_rows(work, data, sink, reading.scale, reading.colour) catch return false;
+        return true;
     }
 
-    /// `input` decoded straight, then through the picture layer, at a scale and sizes
-    /// chosen from its bytes.
-    pub fn checked(gpa: Allocator, input: []const u8) !common.Outcome {
-        var prng = common.input_random(input);
-        const random = prng.random();
-        const outcome = decoded(gpa, random, input);
-        _ = try pictures.through_image(gpa, random, input);
-        return outcome;
+    /// At a random scale a JPEG decodes at itself, its components read in any of the
+    /// ways asked of the decoder.
+    pub fn reading_chosen(random: std.Random) Reading {
+        const eighth = @backingInt(core.decoded.Scale.eighth);
+        return .{
+            .scale = @fromBackingInt(random.uintAtMost(u3, eighth)),
+            .colour = random.enumValue(core.decoded.ColourReading),
+        };
+    }
+
+    /// A picture decoded has the size its header gives, read the same way: its rows
+    /// came at that size at its scale, whatever size they were made.
+    pub fn answered(straight: *const pictures.Straight) error{OutOfMemory}!void {
+        const picture = straight.picture orelse return;
+        const scaled = pictures.at_scale(straight.own.?, straight.reading.scale);
+        assert(picture.source.width == scaled.width);
+        assert(picture.source.height == scaled.height);
     }
 });
-
-pub fn fuzz(run: *const common.Run) common.Error!void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    _ = try common.fuzz_format(Format, run, try regressions.all(arena.allocator()));
-}
-
-pub fn replay(input: []const u8) common.Error!void {
-    return common.replay_format(Format, input);
-}
-
-fn decode(work: *Workspace, data: []const u8, sink: *core.rows.Sink, reading: Reading) bool {
-    core.jpeg.decode_rows(work, data, sink, reading.scale, reading.colour) catch return false;
-    return true;
-}
-
-/// `input` decoded at a random scale, its components read in any of the ways asked of
-/// the decoder, to its own size there or any other.
-fn decoded(gpa: Allocator, random: std.Random, input: []const u8) common.Outcome {
-    const reading = Reading{
-        .scale = @fromBackingInt(random.uintAtMost(u3, @backingInt(core.decoded.Scale.eighth))),
-        .colour = random.enumValue(core.decoded.ColourReading),
-    };
-    const own = core.jpeg.frame_size(input);
-    const size = pictures.own_or_any(random, own, reading.scale);
-    assert(size.width > 0);
-    const picture = pictures.decoded_at(gpa, decode, input, reading, size) orelse {
-        return .refused;
-    };
-    gpa.free(picture.pixels);
-    // A picture decoded has the size its header gives, read the same way: its rows
-    // came at that size at its scale, whatever size they were made
-    const whole = own.?;
-    const scaled = pictures.at_scale(whole, reading.scale);
-    assert(picture.source.width == scaled.width);
-    assert(picture.source.height == scaled.height);
-    return .read;
-}
+const Format = Picture.Format;
 
 /// `source` cut into its segments, each scan with its coded data, and put together
 /// again with a few of them dropped, repeated or swapped.
-fn restructured(alloc: Allocator, random: *std.Random, source: []const u8) ![]const u8 {
+fn restructured(
+    alloc: Allocator,
+    random: *std.Random,
+    source: []const u8,
+) error{OutOfMemory}![]const u8 {
     var pieces: [pieces_max][]const u8 = undefined;
     const count = segments(source, &pieces);
     if (count < 2) return mutate.damaged(alloc, random, source, head_bytes);
@@ -135,7 +116,7 @@ test "a picture cut into its segments and joined again in order is itself" {
 test "a short run of damaged JPEGs and every regression: none crashes, hangs or leaks" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const kept = try regressions.all(arena.allocator());
+    const kept = try common.made_all(arena.allocator(), &regressions_made.makers);
     const tally = try common.fuzz_format(Format, &test_run, kept);
     try std.testing.expect(tally.counts.get(.read) > 0);
     try std.testing.expect(tally.counts.get(.refused) > 0);

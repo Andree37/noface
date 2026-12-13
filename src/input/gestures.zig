@@ -252,18 +252,44 @@ pub fn touched_down(in: *Touch, slot: u32) ?Action {
     return null;
 }
 
-/// A screen-sized panel with no device behind it, for the tests below and watchers'.
+/// A panel the size of the screen this build is laid out for, in its pixels, with no
+/// device behind it, for the tests below and watchers'.
 pub fn test_input() Touch {
     const in: Touch = .{
         .touch = -1,
-        .width = 1272,
-        .height = 1696,
-        .x_max = 1272,
-        .y_max = 1696,
+        .width = test_w,
+        .height = test_h,
+        .x_max = test_w,
+        .y_max = test_h,
     };
     in.invariants();
     assert(in.script == null);
     return in;
+}
+
+/// The tests' screen, signed as touches are: the layout's, so each runs on every layout.
+const test_w: i32 = @intCast(device.screen(device.target).width_px);
+const test_h: i32 = @intCast(device.screen(device.target).height_px);
+/// Places on it the tests touch, as shares of it: its middle, a quarter and three
+/// quarters across, and a row low on the page, above the bottom edge's grip.
+const mid_x = @divTrunc(test_w, 2);
+const mid_y = @divTrunc(test_h, 2);
+const left_x = @divTrunc(test_w, 4);
+const right_x = test_w - left_x;
+const low_y = @divTrunc(test_h * 4, 5);
+/// A swipe's sideways travel, a wobble that stays a tap, and a finger's roll.
+const swipe_dx = @divTrunc(test_w, 4);
+const wobble = @divTrunc(test_w, 64);
+const roll = @divTrunc(test_w, 32);
+
+comptime {
+    // Every distance the tests move tells what it's meant to on this screen
+    assert(touch_zones.swipe_direction(right_x, mid_y, right_x - swipe_dx, mid_y) == 1);
+    assert(!touch_zones.is_stroke(right_x, mid_y, right_x + wobble, mid_y));
+    assert(!touch_zones.is_stroke(left_x, low_y, left_x + roll, low_y));
+    assert(!touch_zones.is_grip(mid_x, mid_y, test_w, test_h));
+    assert(!touch_zones.is_grip(left_x, low_y, test_w, test_h));
+    assert(touch_zones.is_grip(0, test_h - 1, test_w, test_h)); // A thumb in the corner
 }
 
 pub fn ev(kind: u16, code: u16, value: i32) InputEvent {
@@ -295,16 +321,16 @@ pub fn lift(in: *Touch, slot: i32) ?Action {
 
 test "a touch in the middle taps at once" {
     var in = test_input();
-    const a = press(&in, 0, 900, 900, true).?;
-    try std.testing.expectEqual(@as(i32, 900), a.tap.x);
+    const a = press(&in, 0, mid_x, mid_y, true).?;
+    try std.testing.expectEqual(mid_x, a.tap.x);
     try std.testing.expect(lift(&in, 0) == null);
 }
 
 test "on book pages a tap waits for the finger to lift" {
     var in = test_input();
     in.deferred = true;
-    try std.testing.expect(press(&in, 0, 900, 900, true) == null);
-    try std.testing.expectEqual(@as(i32, 900), lift(&in, 0).?.tap.y);
+    try std.testing.expect(press(&in, 0, mid_x, mid_y, true) == null);
+    try std.testing.expectEqual(mid_y, lift(&in, 0).?.tap.y);
 }
 
 test "a tap that waits for the lift says how long the finger stayed, by the panel's clock" {
@@ -315,8 +341,8 @@ test "a tap that waits for the lift says how long the finger stayed, by the pane
     down.sec = 1;
     _ = handle(&in, ev(ev_abs, abs_mt_slot, 0));
     _ = handle(&in, down);
-    _ = handle(&in, ev(ev_abs, abs_mt_x, 900));
-    _ = handle(&in, ev(ev_abs, abs_mt_y, 900));
+    _ = handle(&in, ev(ev_abs, abs_mt_x, mid_x));
+    _ = handle(&in, ev(ev_abs, abs_mt_y, mid_y));
     try std.testing.expect(handle(&in, ev(0, 0, 0)) == null);
     var up = ev(ev_abs, abs_mt_tracking, -1);
     up.sec = 1;
@@ -328,84 +354,88 @@ test "a tap that waits for the lift says how long the finger stayed, by the pane
 
 test "the top edge taps on lift, unless edge zones are off" {
     var in = test_input();
-    try std.testing.expect(press(&in, 0, 500, 100, true) == null);
-    try std.testing.expectEqual(@as(i32, 100), lift(&in, 0).?.tap.y);
+    const top_y = @divTrunc(touch_zones.top_zone, 2);
+    try std.testing.expect(press(&in, 0, mid_x, top_y, true) == null);
+    try std.testing.expectEqual(top_y, lift(&in, 0).?.tap.y);
     in.edge_zones = false;
-    try std.testing.expectEqual(@as(i32, 100), press(&in, 0, 500, 100, true).?.tap.y);
+    try std.testing.expectEqual(top_y, press(&in, 0, mid_x, top_y, true).?.tap.y);
 }
 
 test "a resting thumb is ignored, unless edge zones are off" {
     var in = test_input();
-    try std.testing.expect(press(&in, 1, 150, 1600, true) == null);
+    try std.testing.expect(press(&in, 1, 0, test_h - 1, true) == null);
     try std.testing.expect(lift(&in, 1) == null);
     in.edge_zones = false;
-    try std.testing.expect(press(&in, 1, 150, 1600, true) != null);
+    try std.testing.expect(press(&in, 1, 0, test_h - 1, true) != null);
 }
 
 test "dragging down from the top pulls the panel" {
     var in = test_input();
-    try std.testing.expect(press(&in, 0, 600, 40, true) == null);
-    try std.testing.expect(press(&in, 0, 600, 200, false).? == .pull);
+    const top_y = @divTrunc(touch_zones.top_zone, 2);
+    try std.testing.expect(press(&in, 0, mid_x, top_y, true) == null);
+    // Down past the top edge, as far as it's deep and more
+    const pulled_y = top_y + 2 * touch_zones.top_zone;
+    try std.testing.expect(press(&in, 0, mid_x, pulled_y, false).? == .pull);
 }
 
 test "a followed finger drags, then ends on lift" {
     var in = test_input();
-    _ = press(&in, 0, 300, 900, true);
+    _ = press(&in, 0, left_x, mid_y, true);
     in.begin_drag();
-    const at = press(&in, 0, 420, 910, false).?.drag;
-    try std.testing.expectEqual(@as(i32, 420), at.x);
-    try std.testing.expectEqual(@as(i32, 910), at.y);
+    const at = press(&in, 0, left_x + roll, mid_y + wobble, false).?.drag;
+    try std.testing.expectEqual(left_x + roll, at.x);
+    try std.testing.expectEqual(mid_y + wobble, at.y);
     try std.testing.expect(lift(&in, 0).? == .drag_end);
 }
 
 test "on waiting pages a sideways stroke swipes instead of tapping" {
     var in = test_input();
     in.deferred = true;
-    try std.testing.expect(press(&in, 0, 900, 800, true) == null);
-    _ = press(&in, 0, 600, 810, false);
+    try std.testing.expect(press(&in, 0, right_x, mid_y, true) == null);
+    _ = press(&in, 0, right_x - swipe_dx, mid_y + wobble, false);
     try std.testing.expectEqual(@as(i32, 1), lift(&in, 0).?.swipe.direction);
-    try std.testing.expect(press(&in, 0, 900, 800, true) == null);
-    _ = press(&in, 0, 920, 805, false); // A wobble
-    try std.testing.expectEqual(@as(i32, 900), lift(&in, 0).?.tap.x);
-    // A thumb's arc, as far down as across, still swipes
-    try std.testing.expect(press(&in, 0, 900, 700, true) == null);
-    _ = press(&in, 0, 780, 760, false);
-    _ = press(&in, 0, 650, 860, false);
+    try std.testing.expect(press(&in, 0, right_x, mid_y, true) == null);
+    _ = press(&in, 0, right_x + wobble, mid_y, false); // A wobble
+    try std.testing.expectEqual(right_x, lift(&in, 0).?.tap.x);
+    // A thumb's arc, nearly as far down as across, still swipes
+    try std.testing.expect(press(&in, 0, right_x, mid_y, true) == null);
+    _ = press(&in, 0, right_x - @divTrunc(swipe_dx, 2), mid_y + @divTrunc(swipe_dx, 4), false);
+    _ = press(&in, 0, right_x - swipe_dx, mid_y + @divTrunc(swipe_dx * 5, 8), false);
     try std.testing.expectEqual(@as(i32, 1), lift(&in, 0).?.swipe.direction);
     // Moved, but mostly up or down: nothing, not a tap where it began
-    try std.testing.expect(press(&in, 0, 600, 600, true) == null);
-    _ = press(&in, 0, 620, 900, false);
+    try std.testing.expect(press(&in, 0, mid_x, mid_y, true) == null);
+    _ = press(&in, 0, mid_x + wobble, mid_y + swipe_dx, false);
     try std.testing.expect(lift(&in, 0) == null);
-    // A finger that rolls 40 px is still a tap
-    try std.testing.expect(press(&in, 0, 400, 1140, true) == null);
-    _ = press(&in, 0, 440, 1140, false);
-    try std.testing.expectEqual(@as(i32, 400), lift(&in, 0).?.tap.x);
+    // A finger that rolls a little is still a tap
+    try std.testing.expect(press(&in, 0, left_x, low_y, true) == null);
+    _ = press(&in, 0, left_x + roll, low_y, false);
+    try std.testing.expectEqual(left_x, lift(&in, 0).?.tap.x);
 }
 
 test "a second finger taps while a thumb rests" {
     var in = test_input();
-    _ = press(&in, 0, 150, 1600, true); // Thumb, ignored
-    try std.testing.expectEqual(@as(i32, 800), press(&in, 1, 800, 800, true).?.tap.x);
+    _ = press(&in, 0, 0, test_h - 1, true); // Thumb, ignored
+    try std.testing.expectEqual(mid_x, press(&in, 1, mid_x, mid_y, true).?.tap.x);
 }
 
 test "typing with two thumbs types both keys, in the order they landed" {
     var in = test_input();
     in.take(.{ .grips = false, .deferred = true, .edge_zones = true, .rolls_over = true });
     // Left thumb on a key, the right lands on another before the left lifts
-    try std.testing.expect(press(&in, 0, 300, 1400, true) == null);
-    const first = press(&in, 1, 900, 1400, true).?;
-    try std.testing.expectEqual(@as(i32, 300), first.tap.x); // The first key, typed now
+    try std.testing.expect(press(&in, 0, left_x, low_y, true) == null);
+    const first = press(&in, 1, right_x, low_y, true).?;
+    try std.testing.expectEqual(left_x, first.tap.x); // The first key, typed now
     try std.testing.expect(lift(&in, 0) == null); // Its lift: typed already
-    try std.testing.expectEqual(@as(i32, 900), lift(&in, 1).?.tap.x);
+    try std.testing.expectEqual(right_x, lift(&in, 1).?.tap.x);
     // A key pressed and slid off sideways still types where it landed
-    try std.testing.expect(press(&in, 0, 300, 1400, true) == null);
-    _ = press(&in, 0, 600, 1400, false);
-    try std.testing.expectEqual(@as(i32, 300), lift(&in, 0).?.tap.x);
+    try std.testing.expect(press(&in, 0, left_x, low_y, true) == null);
+    _ = press(&in, 0, left_x + swipe_dx, low_y, false);
+    try std.testing.expectEqual(left_x, lift(&in, 0).?.tap.x);
 }
 
 test "on a book's pages a second finger doesn't turn the first into a tap" {
     var in = test_input();
     in.deferred = true; // As a book's pages take touches: no rolling over
-    try std.testing.expect(press(&in, 0, 300, 900, true) == null);
-    try std.testing.expect(press(&in, 1, 900, 900, true) == null);
+    try std.testing.expect(press(&in, 0, left_x, mid_y, true) == null);
+    try std.testing.expect(press(&in, 1, right_x, mid_y, true) == null);
 }

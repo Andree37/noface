@@ -7,6 +7,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;
 const stats = @import("stats.zig");
+const device = @import("device.zig");
 
 /// The first pace: this share of the reader's speed in the hand, when it's known...
 const first_share = 0.75;
@@ -120,13 +121,22 @@ test "the first pace is slower than in the hand, and taps move it each way withi
 }
 
 test "taps land in the card's band, or in one of three columns below it" {
-    try std.testing.expectEqual(Zone.card, zone(900, 50, 1272, 200));
-    try std.testing.expectEqual(Zone.back, zone(100, 900, 1272, 200));
-    try std.testing.expectEqual(Zone.back, zone(423, 1695, 1272, 200));
-    try std.testing.expectEqual(Zone.toggle, zone(424, 900, 1272, 200));
-    try std.testing.expectEqual(Zone.toggle, zone(847, 200, 1272, 200));
-    try std.testing.expectEqual(Zone.next, zone(848, 900, 1272, 200));
-    try std.testing.expectEqual(Zone.next, zone(1271, 1695, 1272, 200));
+    const s = device.screen(device.target);
+    const w: i32 = @intCast(s.width_px);
+    const h: i32 = @intCast(s.height_px);
+    const band = s.width_px / 8; // A band of any depth
+    const band_y: i32 = @intCast(band);
+    // The first pixel of the middle third, and of the last
+    const toggle_x = @divFloor(w + 2, 3);
+    const next_x = @divFloor(2 * w + 2, 3);
+    const mid_y = @divTrunc(h, 2);
+    try std.testing.expectEqual(Zone.card, zone(next_x, @divTrunc(band_y, 4), s.width_px, band));
+    try std.testing.expectEqual(Zone.back, zone(0, mid_y, s.width_px, band));
+    try std.testing.expectEqual(Zone.back, zone(toggle_x - 1, h - 1, s.width_px, band));
+    try std.testing.expectEqual(Zone.toggle, zone(toggle_x, mid_y, s.width_px, band));
+    try std.testing.expectEqual(Zone.toggle, zone(next_x - 1, band_y, s.width_px, band));
+    try std.testing.expectEqual(Zone.next, zone(next_x, mid_y, s.width_px, band));
+    try std.testing.expectEqual(Zone.next, zone(w - 1, h - 1, s.width_px, band));
 }
 
 test "the running pace is saved after the reader's speed, which reads as before" {

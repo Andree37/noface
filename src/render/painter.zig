@@ -23,6 +23,7 @@ const letters = @import("letters.zig");
 const shading = @import("shading.zig");
 const tile = @import("tile.zig");
 const Matrix = @import("../pdf/matrix.zig").Matrix;
+const device = @import("../model/device.zig");
 
 /// Where drawing is allowed: a rectangle of pixels, and a mask over it when the clip
 /// isn't one.
@@ -1478,9 +1479,10 @@ test "a clip's mask holds what its rectangle holds, however far a damaged path r
     // Damaged files' clips: edges from the page to millions of pixels away and more,
     // whose coverage the raster steps in floats too coarse to hold it, so a sum's
     // rounding was left hundreds of pixels left of the reach worked out from the ends;
-    // once, writing it tripped an assertion and stopped the reader
-    const width = 1272;
-    const height = 1596;
+    // once, writing it tripped an assertion and stopped the reader. On the screen this
+    // build is laid out for
+    const width: comptime_int = comptime device.screen(device.target).width_px;
+    const height: comptime_int = comptime device.screen(device.target).height_px;
     const pixels = try work.alloc(u8, width * height);
     const page: Page = .{ .buf = pixels, .width = width, .height = height, .stride = width };
     var shape_raster = try raster.Raster.init(work, width, letters.letter_side_max);

@@ -237,13 +237,17 @@ pub fn lights_invariants(comptime M: type) void {
 }
 
 /// How the launcher (src/launch.zig) starts noface on the device: `start_wait_ms` after
-/// the device's own launcher asks, once that has drawn its screen; and `before_start`,
-/// what the device stops first so it doesn't compete for the screen.
+/// the device's own launcher asks, once that has drawn its screen; `before_start`,
+/// what the device stops first so it doesn't compete for the screen; and `notice`, a
+/// few short lines shown over the device's own screen by the device's own means, as
+/// noface may not be able to drive that screen: the launcher's word that noface can't
+/// run here.
 pub fn Launch(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const start_wait_ms = u32;
         pub const before_start = fn () void;
+        pub const notice = fn ([]const [:0]const u8) void;
     };
 }
 

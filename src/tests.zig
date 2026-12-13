@@ -231,6 +231,7 @@ test {
     _ = @import("launch.zig");
     _ = @import("launcher/supervisor.zig");
     _ = @import("launcher/boot_guard.zig");
+    _ = @import("launcher/first_run.zig");
     _ = @import("doctor.zig");
     _ = @import("sys/report.zig");
     _ = @import("sys/service.zig");

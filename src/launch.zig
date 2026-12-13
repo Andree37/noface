@@ -9,7 +9,10 @@
 //!   noface-launch [launched] From the device's own launcher (the family's, as its
 //!                            starter in device/<family>/ calls it): returns at once,
 //!                            and opens noface once that launcher has drawn its screen
-//!                            (`start_wait_ms`).
+//!                            (`start_wait_ms`). The first launch of each version runs
+//!                            the doctor first (launcher/first_run.zig): on a device
+//!                            noface can't run on, it says so on the device's own
+//!                            screen, where its report is, and opens nothing.
 //!   noface-launch now        The same without the wait: over SSH, or after an update.
 //!   noface-launch autostart  From the device's startup file, at boot
 //!                            (src/launcher/boot_guard.zig).
@@ -31,6 +34,7 @@ const own_paths = @import("sys/paths.zig");
 const platform = @import("platform.zig");
 const boot_guard = @import("launcher/boot_guard.zig");
 const supervisor = @import("launcher/supervisor.zig");
+const first_run = @import("launcher/first_run.zig");
 const NotePath = @import("sys/wifi_note.zig").NotePath;
 const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
@@ -50,6 +54,27 @@ const launch_log = storage.data_dir ++ "/" ++ own_paths.data.launch_log;
 const device_folders: own_paths.Folders = .{
     .data = storage.data_dir,
     .library = storage.data_dir ++ "/" ++ own_paths.data.library,
+};
+
+/// What the first launch's check reads and writes: the app's version, and the doctor's
+/// report and the version it passed, in the device's data folder.
+const first_run_places: first_run.Places = .{
+    .reader = storage.reader,
+    .version = storage.app_dir ++ "/" ++ own_paths.app.version,
+    .data = storage.data_dir,
+    .report = storage.data_dir ++ "/" ++ own_paths.data.doctor_report,
+    .passed = storage.data_dir ++ "/" ++ own_paths.data.doctor_passed,
+};
+/// The longest the doctor may take: it reads the device's files and asks its services a
+/// few questions, each answered or given up on within `answer_us`, so ten of those is
+/// room to spare.
+const doctor_us_max = 10 * platform.status.answer_us;
+/// What the device shows when the doctor finds noface can't run on it: that, and where
+/// its report is, as the drive shows over USB.
+const cannot_run_notice = [_][:0]const u8{
+    "noface can't run on this " ++ platform.device_word ++ ".",
+    "The report is in " ++ std.fs.path.basename(storage.data_dir) ++ "/" ++
+        own_paths.data.doctor_report,
 };
 
 const Mode = enum { launched, now, autostart, export_list, e2e };
@@ -127,10 +152,23 @@ pub fn main(init: std.process.Init.Minimal) void {
                 std.process.exit(1);
             };
             if (side == .parent) return;
-            if (mode == .launched) os.sleep_ms(launch.start_wait_ms);
+            if (mode == .launched) after_device_launcher(envp);
             start(envp, device_folders);
         },
     }
+}
+
+/// From the device's own launcher: waits for it to draw its screen, then checks the
+/// device on the first launch of this version, and ends the process if noface can't
+/// run on it, saying so on the device's screen, which was never paused.
+fn after_device_launcher(envp: [*:null]const ?[*:0]const u8) void {
+    assert(!home.paused());
+    os.sleep_ms(launch.start_wait_ms);
+    if (first_run.passes(&first_run_places, envp, doctor_us_max)) return;
+    log.info("launch: noface can't run here, see {s}", .{first_run_places.report});
+    launch.notice(&cannot_run_notice);
+    assert(!home.paused()); // Nothing to put back
+    std.process.exit(1);
 }
 
 /// Runs noface on a test's folder, from SSH: returns at once, as `now` does. Its books are

@@ -31,11 +31,20 @@ pub const data = struct {
     pub const launch_log = "launch.log";
     /// Boots in a row that started noface without it running a minute.
     pub const boot_attempts = "boot-attempts";
+    /// What `noface doctor` found on the first launch of each version, which a device
+    /// report attaches (launcher/first_run.zig).
+    pub const doctor_report = "doctor.txt";
+    /// The version whose first launch found the device can run it, so later launches of
+    /// it start at once (launcher/first_run.zig).
+    pub const doctor_passed = "doctor-passed";
 };
 
 /// The names of what noface carries beside its program, in the device's folder for
 /// the app (build.zig packs them there).
 pub const app = struct {
+    /// Which noface this is, as its package says ("noface 1.2.3 for <model>"): written
+    /// by tools/package.zig, read by `noface doctor` and the first launch's check.
+    pub const version = "VERSION";
     /// The face PDF text in Chinese, Japanese and Korean is drawn in where its font
     /// isn't embedded (render/stand_in.zig).
     pub const cjk_face = "NotoSansCJKjp-Regular.otf";

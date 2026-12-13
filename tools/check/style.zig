@@ -1279,17 +1279,17 @@ fn check_zig_statement(scan: *Scan, line: *const Line, line_number: u32, said: S
 /// Every Zig file's breaks, and every script's, by path.
 const Found = struct { path: []const u8, breaks: []const Break };
 
-/// The one script that isn't counted: KPM, the launcher noface is opened from, runs
-/// only a shell file, so device/kindle/kpm/launch.sh stays shell (docs/TIGER_STYLE.md).
-/// It is accepted only as a shim: its `#!` line, comments, and one line that runs the
-/// Zig.
-const kpm_shim_path = "device/kindle/kpm/launch.sh";
-const kpm_shim_code_lines_max = 1;
+/// The one script that isn't counted: the Kindle's library and KPM, which noface is
+/// opened from, run only a shell file, so device/kindle/noface.sh, shipped to both,
+/// stays shell (docs/TIGER_STYLE.md). It is accepted only as a shim: its `#!` line,
+/// comments, and one line that runs the Zig.
+const shim_path = "device/kindle/noface.sh";
+const shim_code_lines_max = 1;
 
-/// Whether a script is the KPM shim, small enough to stay one.
-fn is_kpm_shim(path: []const u8, source: []const u8) bool {
+/// Whether a script is the Kindle's shim, small enough to stay one.
+fn is_shim(path: []const u8, source: []const u8) bool {
     assert(path.len > 0);
-    if (!std.mem.eql(u8, path, kpm_shim_path)) return false;
+    if (!std.mem.eql(u8, path, shim_path)) return false;
     var code_lines: u32 = 0;
     var lines = std.mem.splitScalar(u8, source, '\n');
     while (lines.next()) |line| {
@@ -1298,7 +1298,7 @@ fn is_kpm_shim(path: []const u8, source: []const u8) bool {
         code_lines += 1;
     }
     assert(code_lines <= source.len);
-    return code_lines <= kpm_shim_code_lines_max;
+    return code_lines <= shim_code_lines_max;
 }
 
 /// What to do about a break of each rule, printed once for every rule broken.
@@ -1368,8 +1368,8 @@ const not_ours = [_][]const u8{ ".git", "zig-out", ".zig-cache", "zig-pkg", ".cl
 /// What scripts are written as, by their file's ending.
 const script_endings = [_][]const u8{ ".sh", ".bash", ".py", ".js", ".rb", ".pl", ".lua" };
 
-/// Every script anywhere in the repository but the KPM shim: a file ending as one, or
-/// starting `#!`, which runs it whatever its name.
+/// Every script anywhere in the repository but the Kindle's shim: a file ending as one,
+/// or starting `#!`, which runs it whatever its name.
 fn find_scripts(
     io: std.Io,
     root: std.Io.Dir,
@@ -1392,7 +1392,7 @@ fn find_scripts(
         if (entry.kind != .file) continue;
         if (!is_script(io, root, entry.path)) continue;
         const source = try root.readFileAlloc(io, entry.path, gpa, .limited(1 << 20));
-        if (is_kpm_shim(entry.path, source)) continue;
+        if (is_shim(entry.path, source)) continue;
         const path = try gpa.dupe(u8, entry.path);
         const breaks = try gpa.dupe(Break, &.{.{ .rule = .script_not_zig, .line = 1 }});
         try found.append(gpa, .{ .path = path, .breaks = breaks });
@@ -1850,12 +1850,12 @@ test "a function inside a struct inside a function is checked for calling itself
     try std.testing.expectEqual(@as(u32, 1), try count_in(source, .recursion));
 }
 
-test "only KPM's launch.sh may stay shell, and only as a one-line shim" {
+test "only the Kindle's noface.sh may stay shell, and only as a one-line shim" {
     const shim = "#!/bin/sh\n# Why it's shell.\nexec /mnt/us/noface/noface-launch \"$0\"\n";
-    try std.testing.expect(is_kpm_shim("device/kindle/kpm/launch.sh", shim));
-    try std.testing.expect(!is_kpm_shim("device/start.sh", shim));
+    try std.testing.expect(is_shim("device/kindle/noface.sh", shim));
+    try std.testing.expect(!is_shim("device/start.sh", shim));
     const grown = shim ++ "sleep 2\n";
-    try std.testing.expect(!is_kpm_shim("device/kindle/kpm/launch.sh", grown));
+    try std.testing.expect(!is_shim("device/kindle/noface.sh", grown));
 }
 
 test "imports are at a file's top, and each is used" {

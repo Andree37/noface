@@ -1,19 +1,21 @@
-//! Packs noface as one zip holding a single folder, the family's package root
-//! (build.zig `family_builds`, the last part of its storage's `app_dir`): the app, its
-//! launcher and helper, the CJK and symbols faces PDFs are drawn in, the notices, and
-//! the family's own files from device/<family>/. On a Kindle the root is "noface",
-//! copied to the root of its drive, its kpm/noface/ the launcher entry copied into
-//! kmc/kpm/packages/: nothing in it shares a name with a folder already on the Kindle,
-//! so copying it never asks to replace one (Finder replacing "kmc" would remove KMC).
+//! Packs noface as one zip laid out as the device's drive, the folder a computer sees
+//! over USB, so the reader copies everything in it onto the drive in one go and each
+//! file lands where the family's paths say (build.zig `family_builds`). The app's
+//! folder (its storage's `app_dir`) holds the app, its launcher and helper, the CJK and
+//! symbols faces PDFs are drawn in, and the notices; the family's own files from
+//! device/<family>/ go where they belong. On a Kindle that is `noface/`, the app;
+//! `documents/noface.sh`, which its library lists as noface; and
+//! `kmc/kpm/packages/noface/launch.sh`, the same file for KPM. The folders that are on
+//! the drive already (documents, kmc) merge with the zip's.
 //!
 //! Run by `zig build package -Dversion=1.2.3`, which builds everything first and
 //! writes zig-out/noface-1.2.3-<model>.zip for each model it ships. build.zig names
 //! the files:
 //!
-//!   package <out.zip> <version> <root> [<mode> <path in the zip> <file>]...
+//!   package <out.zip> <version> <app folder> [<mode> <path in the zip> <file>]...
 //!
-//! where mode is 644 or 755 and every path is inside <root>/. The zip also gets
-//! <root>/VERSION, saying the version.
+//! where mode is 644 or 755 and every path is below the drive's root, without `.` or
+//! `..`. The zip also gets <app folder>/VERSION, saying the version.
 const std = @import("std");
 const core = @import("core");
 const assert = std.debug.assert;
@@ -23,9 +25,9 @@ const flate = std.compress.flate;
 const files_max = 32;
 /// The largest file packed: the CJK face, at 16.5 MB, past the app's few megabytes.
 const file_bytes_max = 64 << 20;
-/// The version's file, in the root folder.
-const version_name = "VERSION";
-/// The longest root folder's name.
+/// The version's file, in the app's folder, which the app and its launcher read.
+const version_name = core.own_paths.app.version;
+/// The longest app folder's name.
 const root_bytes_max = 64;
 
 comptime {
@@ -52,7 +54,7 @@ pub fn main(init: std.process.Init) !void {
     assert(args.len >= first_file);
     const root = args[3];
     if (root.len == 0 or root.len > root_bytes_max) return error.BadRoot;
-    if (std.mem.indexOfScalar(u8, root, '/') != null) return error.BadRoot; // One folder
+    if (!on_drive(root)) return error.BadRoot;
     const io = init.io;
     var items: std.ArrayList(Item) = .empty;
     var index: u32 = first_file;
@@ -60,10 +62,7 @@ pub fn main(init: std.process.Init) !void {
         const mode = std.fmt.parseInt(u32, args[index], 8) catch return error.BadMode;
         if (mode != 0o644 and mode != 0o755) return error.BadMode;
         const path = args[index + 1];
-        // Every file in the one folder
-        const inside = std.mem.startsWith(u8, path, root) and path.len > root.len + 1 and
-            path[root.len] == '/';
-        if (!inside) return error.OutsideRoot;
+        if (!on_drive(path)) return error.OffTheDrive;
         const limit: std.Io.Limit = .limited(file_bytes_max);
         const data = try std.Io.Dir.cwd().readFileAlloc(io, args[index + 2], gpa, limit);
         try items.append(gpa, .{ .path = path, .data = data, .mode = mode });
@@ -78,6 +77,22 @@ pub fn main(init: std.process.Init) !void {
     const said = std.fmt.bufPrint(&line, "{s}\n", .{args[1]}) catch return error.PathTooLong;
     try std.Io.File.stdout().writeStreamingAll(io, said);
     assert(zip.len > 0);
+}
+
+/// Whether `path` names a place below the drive's root: relative, each of its parts a
+/// name, never empty, `.` or `..`, so nothing copied from the zip lands outside the
+/// drive or beside where it was meant to.
+pub fn on_drive(path: []const u8) bool {
+    if (path.len == 0) return false;
+    var parts = std.mem.splitScalar(u8, path, '/');
+    var count: u32 = 0;
+    while (parts.next()) |part| : (count += 1) {
+        if (part.len == 0) return false; // Leading, trailing or doubled slash
+        if (std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
+    }
+    assert(count >= 1);
+    assert(path[0] != '/');
+    return true;
 }
 
 /// A time in MS-DOS's form, as zip keeps it: the date in the high half, the time in
@@ -156,14 +171,14 @@ test "the zip lists each folder once, then every file, readable by std's zip rea
     const program: [800]u8 = @splat(0x7f); // An app's bytes, which deflate makes smaller
     const items = [_]Item{
         .{ .path = "noface/noface", .data = &program, .mode = 0o755 },
-        .{ .path = "noface/kpm/noface/launch.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
+        .{ .path = "documents/noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
         .{ .path = "noface/VERSION", .data = "noface 1.0.0\n", .mode = 0o644 },
     };
     const zip = try build_zip(gpa, &items, dos_time(1_794_700_800));
-    // The end record: six entries (three folders, three files)
+    // The end record: five entries (two folders, three files)
     const end = zip[zip.len - 22 ..];
     try std.testing.expectEqualSlices(u8, &std.zip.end_record_sig, end[0..4]);
-    try std.testing.expectEqual(@as(u16, 6), std.mem.readInt(u16, end[10..12], .little));
+    try std.testing.expectEqual(@as(u16, 5), std.mem.readInt(u16, end[10..12], .little));
     // The first entry is the top folder, stored, then the app, deflated and smaller
     try std.testing.expectEqualStrings("noface/", zip[30..37]);
     const second = zip[37..];
@@ -178,6 +193,64 @@ test "the zip lists each folder once, then every file, readable by std's zip rea
     var data: [800]u8 = undefined;
     try inflate.reader.readSliceAll(&data);
     try std.testing.expectEqualStrings(&program, &data);
+}
+
+/// The names in a zip's central directory, in order, into `names`: how many there are.
+fn central_names(zip: []const u8, names: [][]const u8) !u32 {
+    assert(zip.len >= 22); // The end record, at least
+    assert(names.len > 0);
+    const end = zip[zip.len - 22 ..];
+    const count = std.mem.readInt(u16, end[10..12], .little);
+    if (count > names.len) return error.TooMany;
+    var at: u32 = std.mem.readInt(u32, end[16..20], .little);
+    for (names[0..count]) |*name| {
+        const header = zip[at..];
+        if (!std.mem.eql(u8, header[0..4], &std.zip.central_file_header_sig)) return error.Bad;
+        const name_len = std.mem.readInt(u16, header[28..30], .little);
+        const extra_len = std.mem.readInt(u16, header[30..32], .little);
+        const comment_len = std.mem.readInt(u16, header[32..34], .little);
+        name.* = header[46..][0..name_len];
+        at += 46 + name_len + extra_len + comment_len;
+    }
+    return count;
+}
+
+test "a zip laid out as the drive holds the app's folder and the family's files where they go" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    // A Kindle's: the app, the library's item among the books, and KPM's package
+    const items = [_]Item{
+        .{ .path = "noface/noface", .data = "app", .mode = 0o755 },
+        .{ .path = "documents/noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
+        .{ .path = "kmc/kpm/packages/noface/launch.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
+    };
+    for (items) |item| try std.testing.expect(on_drive(item.path));
+    const zip = try build_zip(gpa, &items, dos_time(1_794_700_800));
+    var names: [16][]const u8 = undefined;
+    const count = try central_names(zip, &names);
+    // Each folder before the first file in it, the three top ones among them
+    const expected = [_][]const u8{
+        "noface/",
+        "noface/noface",
+        "documents/",
+        "documents/noface.sh",
+        "kmc/",
+        "kmc/kpm/",
+        "kmc/kpm/packages/",
+        "kmc/kpm/packages/noface/",
+        "kmc/kpm/packages/noface/launch.sh",
+    };
+    try std.testing.expectEqual(@as(u32, expected.len), count);
+    for (expected, names[0..count]) |want, got| try std.testing.expectEqualStrings(want, got);
+}
+
+test "only a path below the drive's root is packed" {
+    try std.testing.expect(on_drive("noface"));
+    try std.testing.expect(on_drive("kmc/kpm/packages/noface/launch.sh"));
+    for ([_][]const u8{ "", "/noface", "noface/", "a//b", "../etc/x", "a/./b", "a/.." }) |bad| {
+        try std.testing.expect(!on_drive(bad));
+    }
 }
 
 test "zip times count from 1980, to two seconds" {

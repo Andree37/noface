@@ -5,6 +5,8 @@ const family_reach = @import("tools/check/family_reach.zig");
 /// The names of what the app carries beside its program, the CJK and symbols faces among
 /// them.
 const own_paths = @import("src/sys/paths.zig");
+/// Where the Kindle keeps what its package brings, which its zip is laid out as.
+const kindle_paths = @import("src/kindle/paths.zig");
 /// The version of noface, said in one place: build.zig.zon.
 const version_said = @import("build.zig.zon").version;
 const assert = std.debug.assert;
@@ -46,9 +48,8 @@ const App = struct {
 };
 
 /// What a device family's build needs: what its programs are built for, the helper it
-/// runs beside the app, the folder its package holds everything in, the files its
-/// package carries besides the programs, and whether a release carries its models at
-/// all.
+/// runs beside the app, the folder of its zip the app is in, the files its package
+/// carries besides the programs, and whether a release carries its models at all.
 const Build = struct {
     /// The device's system: the app and its launcher are static programs for it.
     app: std.Target.Query,
@@ -56,8 +57,9 @@ const Build = struct {
     /// Its own development tools in tools/, for the device, besides every device's
     /// (`tool_names`), each built from tools/<name>.zig.
     tools: []const []const u8,
-    /// The one folder of its zip: the last part of its storage's `app_dir`, as
-    /// src/platform.zig checks (given it as the `layout` option `package_root`).
+    /// The zip's folder holding the app: its storage's `app_dir` on the device's drive,
+    /// whose last part src/platform.zig checks (given it as the `layout` option
+    /// `package_root`).
     package_root: []const u8,
     package: []const Packed,
     ships: bool,
@@ -66,9 +68,18 @@ const Build = struct {
 /// A helper program in C, built against the device's own C library, which it loads.
 const Helper = struct { name: []const u8, source: []const u8, target: std.Target.Query };
 
-/// A file a package carries: its mode, its path in the zip's root folder, and its source
-/// in the repo.
+/// A file a package carries: its mode, its path in the zip, laid out as the device's
+/// drive (`on_drive`), and its source in the repo.
 const Packed = struct { mode: []const u8, zip_path: []const u8, source: []const u8 };
+
+/// Where `path`, a place on a device whose drive, the folder a computer sees over USB,
+/// is `drive`, sits in a zip laid out as that drive: so a file copied over lands where
+/// the family's paths say it is.
+fn on_drive(comptime drive: []const u8, comptime path: []const u8) []const u8 {
+    comptime assert(std.fs.path.isAbsolutePosix(drive));
+    comptime assert(std.mem.startsWith(u8, path, drive ++ "/"));
+    return path[drive.len + 1 ..];
+}
 
 const executable_mode = "755";
 const plain_mode = "644";
@@ -77,6 +88,10 @@ const plain_mode = "644";
 const cjk_face_source = "src/render/stand_in/cjk/" ++ own_paths.app.cjk_face;
 /// The face a PDF's fonts of dingbats are drawn in where they're left out, the same way.
 const symbols_face_source = "src/render/stand_in/symbols/" ++ own_paths.app.symbols_face;
+
+/// The shell file that opens noface on a Kindle, from its library and from KPM alike:
+/// the one script noface keeps (docs/TIGER_STYLE.md).
+const kindle_starter = "device/kindle/noface.sh";
 
 /// Every family's build, one row each: a new family fails here until it has one.
 const family_builds = std.EnumArray(families.Family, Build).init(.{
@@ -103,18 +118,25 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
         },
         // Taps the stock screens through their X server, beside noface's own taps
         .tools = &.{"xtap"},
-        // Copied to the root of the Kindle's drive: /mnt/us/noface
-        .package_root = "noface",
+        // The zip is copied onto the Kindle's drive whole, its folders merging with the
+        // drive's: the app's folder, the library's item among the books, and KPM's
+        // package, the same shell file
+        .package_root = on_drive(kindle_paths.drive, kindle_paths.app_dir),
         .package = &.{
             .{
                 .mode = plain_mode,
-                .zip_path = "noface-autostart.conf",
+                .zip_path = on_drive(kindle_paths.drive, kindle_paths.autostart_conf),
                 .source = "device/kindle/noface-autostart.conf",
             },
             .{
                 .mode = executable_mode,
-                .zip_path = "kpm/noface/launch.sh",
-                .source = "device/kindle/kpm/launch.sh",
+                .zip_path = on_drive(kindle_paths.drive, kindle_paths.library_item),
+                .source = kindle_starter,
+            },
+            .{
+                .mode = executable_mode,
+                .zip_path = on_drive(kindle_paths.drive, kindle_paths.kpm_item),
+                .source = kindle_starter,
             },
         },
         .ships = true,
@@ -536,41 +558,45 @@ fn pack_for(
     pack.addArg(version);
     const root = family.package_root;
     pack.addArg(root);
-    pack_file(b, pack, root, executable_mode, "noface", app.noface.app);
-    pack_file(b, pack, root, executable_mode, "noface-launch", app.launcher.getEmittedBin());
+    const launcher = app.launcher.getEmittedBin();
+    pack_file(pack, executable_mode, in_app(b, root, "noface"), app.noface.app);
+    pack_file(pack, executable_mode, in_app(b, root, "noface-launch"), launcher);
     if (app.helper) |helper| {
-        pack_file(b, pack, root, executable_mode, helper.name, helper.getEmittedBin());
+        pack_file(pack, executable_mode, in_app(b, root, helper.name), helper.getEmittedBin());
     }
-    for (family.package) |file| {
-        pack_file(b, pack, root, file.mode, file.zip_path, b.path(file.source));
-    }
-    const cjk_face = own_paths.app.cjk_face;
-    pack_file(b, pack, root, plain_mode, cjk_face, b.path(cjk_face_source));
-    const symbols_face = own_paths.app.symbols_face;
-    pack_file(b, pack, root, plain_mode, symbols_face, b.path(symbols_face_source));
-    pack_file(b, pack, root, plain_mode, "LICENSE.md", b.path("LICENSE.md"));
+    const cjk_face = in_app(b, root, own_paths.app.cjk_face);
+    pack_file(pack, plain_mode, cjk_face, b.path(cjk_face_source));
+    const symbols_face = in_app(b, root, own_paths.app.symbols_face);
+    pack_file(pack, plain_mode, symbols_face, b.path(symbols_face_source));
+    pack_file(pack, plain_mode, in_app(b, root, "LICENSE.md"), b.path("LICENSE.md"));
     const notices = "THIRD_PARTY_NOTICES.md";
-    pack_file(b, pack, root, plain_mode, notices, b.path(notices));
+    pack_file(pack, plain_mode, in_app(b, root, notices), b.path(notices));
+    // The family's own, each where it goes on the drive
+    for (family.package) |file| {
+        pack_file(pack, file.mode, file.zip_path, b.path(file.source));
+    }
     assert(pack.argv.items.len > 3);
     return zip;
 }
 
-/// One file for the package: its mode, its path in the zip's folder `root`, and where it
-/// comes from.
+/// The path in the zip of `name`, one of the app's own files, in the app's folder `root`.
+fn in_app(b: *std.Build, root: []const u8, name: []const u8) []const u8 {
+    return b.fmt("{s}/{s}", .{ root, name });
+}
+
+/// One file for the package: its mode, its path in the zip, laid out as the device's
+/// drive, and where it comes from.
 fn pack_file(
-    b: *std.Build,
     pack: *std.Build.Step.Run,
-    root: []const u8,
     mode: []const u8,
     path: []const u8,
     source: std.Build.LazyPath,
 ) void {
     assert(mode.len == 3);
-    assert(root.len > 0);
     assert(path.len > 0);
-    assert(path[0] != '/'); // Inside the root folder
+    assert(path[0] != '/'); // Below the drive's root
     pack.addArg(mode);
-    pack.addArg(b.fmt("{s}/{s}", .{ root, path }));
+    pack.addArg(path);
     pack.addFileArg(source);
 }
 
@@ -879,8 +905,8 @@ fn unit_tests(
     });
     src_imports(b, tests.root_module, model);
     // So src/kindle/paths.zig can check that what starts the launcher names it
-    tests.root_module.addAnonymousImport("launch_sh", .{
-        .root_source_file = b.path("device/kindle/kpm/launch.sh"),
+    tests.root_module.addAnonymousImport("noface_sh", .{
+        .root_source_file = b.path(kindle_starter),
     });
     tests.root_module.addAnonymousImport("autostart_conf", .{
         .root_source_file = b.path("device/kindle/noface-autostart.conf"),

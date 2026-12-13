@@ -223,11 +223,12 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   `tools/pgm2png.zig`, `tools/package.zig`) and everything that runs on the Kindle
   besides the app (`src/launch.zig`, built as `noface-launch`) are Zig.
 
-  *The one exception:* KPM, the launcher noface is opened from, runs a package's
-  `launch.sh` and nothing else, so `device/kindle/kpm/launch.sh` stays shell. It is a
-  shim: comments, then one line that execs `noface-launch`. The check accepts that
-  file by its path, and only while it has one line of code; a second line counts it
-  again. The startup file, `device/kindle/noface-autostart.conf`, is an upstart job
+  *The one exception:* the Kindle's library, which lists a shell file among the books
+  and runs it when tapped, and KPM, which runs a package's `launch.sh`, run nothing but
+  shell, so `device/kindle/noface.sh`, shipped to both, stays shell. It is a shim: its
+  header (the name and icon the library lists it by) and comments, then one line that
+  execs `noface-launch`. The check accepts that file by its path, and only while it
+  has one line of code; a second line counts it again. The startup file, `device/kindle/noface-autostart.conf`, is an upstart job
   rather than a script: its one line runs `noface-launch autostart`.
 
   *The other exception:* the conformance tool (`tools/conformance/`), which runs

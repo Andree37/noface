@@ -1,6 +1,8 @@
 //! `noface doctor`: what noface finds on this device, and whether it can run here.
-//! Someone with a device noface hasn't been tried on runs it and pastes the report
-//! into an issue; noface also writes it to its log when it refuses to start. What
+//! The launcher runs it on the first launch of each version, writing the report to
+//! the data folder's doctor.txt for a device report to attach, and starts noface only
+//! if it passes (launcher/first_run.zig); noface also writes it to its log when it
+//! refuses to start. Nothing in it names a book or a file of the reader's. What
 //! every device has is looked at here; the device family adds its own lines
 //! (`platform.diagnosis`): which model it is after the version, and whether its own
 //! services answer after the battery.
@@ -11,6 +13,7 @@ const power_supply = @import("sys/power_supply.zig");
 const fb = @import("epd/fb.zig");
 const device = @import("model/device.zig");
 const platform = @import("platform.zig");
+const own_paths = @import("sys/paths.zig");
 
 const Report = report.Report;
 
@@ -101,7 +104,8 @@ pub fn write(fd: i32) bool {
     r.line("noface doctor", .{});
     // Which noface wrote this, as its package says (missing in a build run by hand)
     var version_buffer: [64]u8 = undefined;
-    const version = report.read_trim(platform.storage.app_dir ++ "/VERSION", &version_buffer);
+    const version_path = platform.storage.app_dir ++ "/" ++ own_paths.app.version;
+    const version = report.read_trim(version_path, &version_buffer);
     const said = if (version.len > 0) version else "unknown";
     r.line("version:      {s}", .{said});
     platform.diagnosis.identify(&r);

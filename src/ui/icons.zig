@@ -607,7 +607,7 @@ pub fn draw_white(
     page.stamp_white(tile, cx, cy);
 }
 
-/// A magnifier, for draw_white.
+/// The magnifier at `scale`, drawn black, or white by draw_white.
 pub const Magnifier = struct {
     scale: f32,
     pub fn draw(m: Magnifier, page: Page, cx: f32, cy: f32) !void {
@@ -646,16 +646,18 @@ pub fn bar_chart(page: Page, cx: f32, cy: f32) void {
     p.rect(-21, 14, 42, 3, style.black);
 }
 
-/// Filter: a funnel.
-pub fn funnel(page: Page, cx: f32, cy: f32) void {
-    assert(inside(cx, page.width));
-    assert(inside(cy, page.height));
-    const shape = [_][2]f32{
-        .{ -15, -12 }, .{ 15, -12 }, .{ 4, 1 }, .{ 4, 13 }, .{ -4, 9 }, .{ -4, 1 },
-    };
-    const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    p.poly(shape.len, shape);
-}
+/// Filter: a funnel, drawn black, or white by draw_white.
+pub const Funnel = struct {
+    pub fn draw(_: Funnel, page: Page, cx: f32, cy: f32) !void {
+        assert(inside(cx, page.width));
+        assert(inside(cy, page.height));
+        const shape = [_][2]f32{
+            .{ -15, -12 }, .{ 15, -12 }, .{ 4, 1 }, .{ 4, 13 }, .{ -4, 9 }, .{ -4, 1 },
+        };
+        const p = Pen{ .page = page, .cx = cx, .cy = cy };
+        p.poly(shape.len, shape);
+    }
+};
 
 /// Sort: an arrow up beside an arrow down.
 pub fn sort_arrows(page: Page, cx: f32, cy: f32) void {
@@ -670,15 +672,6 @@ pub fn sort_arrows(page: Page, cx: f32, cy: f32) void {
     p.line(r, -13, r, 12, stroke.fine);
     p.line(r, 13, r - 6, 6, stroke.fine);
     p.line(r, 13, r + 6, 6, stroke.fine);
-}
-
-/// A list that drops open: a small caret pointing down.
-pub fn caret_down(page: Page, cx: f32, cy: f32) void {
-    assert(inside(cx, page.width));
-    assert(inside(cy, page.height));
-    const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    p.line(-10, -4, 0, 5, stroke.fine);
-    p.line(0, 5, 10, -4, stroke.fine);
 }
 
 /// A badge's disc over a cover, and the white ring round it that keeps it clear of

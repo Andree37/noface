@@ -368,7 +368,8 @@ written for two families and every stand-in is used.
 - Each family declares itself once, in `src/<family>/family.zig`: `parts`, a
   `platform/contracts.zig` `Parts` value naming each part as a module (its panel
   driver, its event sources, its book tables, its `storage`, its `system_fonts`, its
-  `status`, `power` and `lights`, its `launch` and its `diagnosis`), and
+  `status`, `power` and `lights`, its `launch`, its `diagnosis` and its
+  `downloads`), and
   `parts.features`, each of the
   family's own features as a module or a written `null` for a family without it; and
   `device_word`, the device as the screens name it. Its imports are top-level consts.
@@ -384,10 +385,14 @@ written for two families and every stand-in is used.
   the order its models' profiles name them, and where the reader's own and a
   typeface for missing characters are, if it has them; `font_files.zig` offers
   them), `status` (what the status bar and quick panel show, read at once), `power`
-  (whether the device is awake, asked by the app and the launcher's watchdog alike,
-  and keeping it so), `lights` (the front light and its warmth), `launch` (how the
-  launcher starts noface: its waits, and what it stops first), `diagnosis` (the
-  family's own lines of `noface doctor`, `src/doctor.zig`), `device_word`,
+  (whether the device is awake, asked by the app and the launcher's watchdog alike;
+  keeping it so; `sleep`, which the lock screen calls once its last drawing is sent,
+  nothing where the device's own software suspends it; and `wake`, its power key
+  pressed, for the device tests), `lights` (the front light and its warmth), `launch`
+  (how the launcher starts noface: its waits, and what it stops first), `diagnosis`
+  (the family's own lines of `noface doctor`, `src/doctor.zig`), `downloads` (how it
+  fetches a file and unpacks a zip, as two shell functions a download's script
+  calls), `device_word`,
   `family_tests`, one line per feature (`reading_place`, `notes`, `catalog`, `store`,
   `cloud_sync`, `radio`, `bluetooth`, `warmth_schedule`, `home`, `start_at_boot`),
   and `wifi_saver`. It is the only place a feature's `null` is looked at:
@@ -419,8 +424,11 @@ written for two families and every stand-in is used.
   shape doesn't depend on the one family there is. Add one with its implementers in
   the same commit.
 - What a device does differently is data in its profile (`model/device.zig`: memory
-  free, input fallbacks, lights, its own typefaces), a member of a family's table, or
-  a feature it declares, never an `if`.
+  free, input fallbacks, how its touch panel lies against its screen, lights, its own
+  typefaces), a member of a family's table, or a feature it declares, never an `if`.
+  The input loop beats the launcher's watchdog's heartbeat on every device; a
+  family's events only say what its device did (`.lock`, `.unlock`, `.page_key`,
+  `.charger`, `.computer`).
 - Each family has a folder of its own in each layer: its code in `src/<family>/`, its
   fake device in `src/testing/<family>/`, its scenarios in `src/scenarios/<family>/`,
   and its recorded commands in `src/testdata/recorded/<family>/`. Its code's folder has
@@ -522,19 +530,31 @@ the last are checked, by the compiler, the tests or `zig build check`:
 1. `model/models.zig`: each of its models in `Model`.
 2. `model/families.zig`: its member of `Family`, and its models' arm in `family`.
 3. `model/device.zig`: each model's arm in every profile switch (its names, screen,
-   memory, input fallbacks, lights and typefaces).
+   memory, input fallbacks, how its touch panel lies against its screen, lights and
+   typefaces).
 4. `src/<family>/family.zig`: every part and feature declared, a feature it lacks as a
    written `null` (the compiler names what's missing), with the folder's modules and
-   its `tests.zig`.
+   its `tests.zig`. Among the parts: its storage, with the folders of its own the walk
+   for books passes over; its events, which open whatever its device has beside the
+   touch panel (keys, its own services) and say what it did, its page keys as
+   `.page_key`; its power, whose `sleep` suspends a device whose own software
+   doesn't, once the lock screen is drawn, and whose `wake` presses its power key;
+   and its downloads, its `fetch` and `unpack`.
 5. `src/platform.zig` `declared_of`: its arm.
-6. `src/panels/`: its panel driver, unless it uses one already there.
+6. `src/panels/`: its panel driver, unless it uses one already there, with its
+   `prepare`, which sets the framebuffer's depth and rotation as noface draws (a byte
+   a pixel, upright) before its size is checked; the family's home puts the device's
+   own back.
 7. `src/testing/<family>/`: its fake device and its `tests.zig`. The fake keeps
    `scenarios/fake_device.zig` `FakeDevice`: it starts as the scenario's
    `World.device` says and tells what it saw in `World.Seen`, both keyed by feature in
    `testing/world.zig`.
-8. `src/scenarios/<family>/`: its own scenarios and its self-test books.
+8. `src/scenarios/<family>/`: its own scenarios, its self-test books (with which
+   errors opening one say it's a book noface doesn't open, `refused`), and its book of
+   the device's own for the scenarios that open one (`device_book`). Only these and
+   `scenarios/family.zig` reach its fake.
 9. `scenarios/family.zig`: its arm in each switch (its scenarios, its fake, its fake's
-   tests and its self-test books).
+   tests, its self-test books and its device book).
 10. `src/testdata/recorded/<family>/calls.txt`: its recorded commands, and
     `src/testdata/recorded/<model>/` for each model's screens and page breaks, as
     below.
@@ -542,9 +562,10 @@ the last are checked, by the compiler, the tests or `zig build check`:
     `family.zig`, its fake and any other file outside its folders that reaches its
     code in `family_importers`.
 12. `build.zig`: its `family_builds` row (what its programs are built for, its helper
-    program, the files its package carries from `device/<family>/`, and whether it
-    ships), and in `unit_tests` any file of its own its unit tests embed, as the
-    Kindle's `launch.sh`.
+    program, its own development tools, its package's one folder, `package_root`,
+    which is the last part of its storage's `app_dir`, the files its package carries
+    from `device/<family>/`, and whether it ships), and in `unit_tests` any file of its
+    own its unit tests embed, as the Kindle's `launch.sh`.
 13. This file: the table under "What each family provides", pasted from what its test
     prints, which then has the family's column.
 14. `docs/DEVICES.md`: its section, saying what it needs, how to install and remove

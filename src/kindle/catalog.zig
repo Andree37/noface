@@ -100,17 +100,9 @@ pub fn clean_author(raw: []const u8) []const u8 {
 }
 
 pub fn parse(alloc: std.mem.Allocator, data: []const u8) error{OutOfMemory}![]library.Entry {
-    var out: std.ArrayList(library.Entry) = .empty;
-    var lines = std.mem.tokenizeScalar(u8, data, '\n');
-    while (lines.next()) |line| {
-        const entry = try parse_row(alloc, line) orelse continue;
-        try out.append(alloc, entry);
-    }
-    for (out.items) |entry| {
-        if (entry.availability == .local) assert(entry.path.len > 0);
-        assert(entry.percent <= percent_max);
-    }
-    return out.toOwnedSlice(alloc);
+    const entries = try library.parse_list(alloc, data, parse_row);
+    for (entries) |entry| assert(entry.percent <= percent_max);
+    return entries;
 }
 
 /// The latest date a row's date columns hold, in seconds since 1970, as the export

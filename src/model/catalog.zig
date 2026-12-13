@@ -19,6 +19,27 @@ pub const id_bytes_max = 64;
 /// be read is null, never asserted.
 pub const ParseRow = fn (std.mem.Allocator, []const u8) error{OutOfMemory}!?Entry;
 
+/// Every line of the device's own list, `data`, read by `parse_row` into the books it
+/// names, in `alloc`, which owns the slice and their texts: for what reads the list
+/// whole (the self-test, the tools), where the library reads a line at a time.
+pub fn parse_list(
+    alloc: std.mem.Allocator,
+    data: []const u8,
+    parse_row: *const ParseRow,
+) error{OutOfMemory}![]Entry {
+    var out: std.ArrayList(Entry) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        const entry = try parse_row(alloc, line) orelse continue;
+        try out.append(alloc, entry);
+    }
+    assert(out.items.len <= data.len); // Each from a line of its own
+    for (out.items) |entry| {
+        if (entry.availability == .local) assert(entry.path.len > 0);
+    }
+    return out.toOwnedSlice(alloc);
+}
+
 /// Where the library reads the device's own books, and how: the list file the launcher
 /// names (src/launch.zig), which a device with no catalog never writes, a line of it
 /// read into a book, and whether a book's file being downloaded is whole now. The one

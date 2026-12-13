@@ -196,13 +196,15 @@ pub fn status_invariants(comptime M: type) void {
 /// lets it again. `sleep` is called by the lock screen (screens/lock.zig) once its last
 /// drawing is sent: a device whose own software suspends it does nothing; one that
 /// noface suspends waits for its panel's refresh first (its panel's `wait_idle`), and
-/// returns once it wakes, its events then saying `.unlock`.
+/// returns once it wakes, its events then saying `.unlock`. `wake` asks the device to
+/// wake as a press of its power key would, for the device tests (tools/e2e.zig).
 pub fn Power(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const state = fn () ?power.PowerState;
         pub const hold_awake = fn (bool) void;
         pub const sleep = fn () void;
+        pub const wake = fn () void;
         pub const awake_argv = [*:null]const ?[*:0]const u8;
         pub const state_of = fn ([]const u8) ?power.PowerState;
     };

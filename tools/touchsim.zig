@@ -40,10 +40,10 @@ pub const Panel = struct {
     tracking_id_next: i32 = tracking_id_first,
     finger_down: bool = false,
 
-    /// The Kindle's touch panel, for pressing: the device the app finds and reads.
+    /// The device's touch panel, for pressing: the one the app finds and reads.
     pub fn open() !Panel {
         var path_buffer: core.inputs.InputPath = undefined;
-        const path = core.devices.touch_path(&path_buffer);
+        const path = core.events.touch_path(&path_buffer, core.events.find_inputs());
         const rc = linux.open(path, .{ .ACCMODE = .WRONLY }, 0);
         if (core.os.failed(rc)) return error.NoTouchPanel;
         const panel = Panel{ .fd = @intCast(rc) };

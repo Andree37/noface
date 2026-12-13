@@ -694,7 +694,8 @@ test "imports are judged by folder" {
     try expect_problems(0, "scenarios/a.zig", "const t = @import(\"../testing/fake.zig\");");
     // A family's folder, file by file: a listed file may, any other may not
     try expect_problems(1, "screens/a.zig", "const k = @import(\"../kindle/kfx.zig\");");
-    try expect_problems(0, "core.zig", "const k = @import(\"kindle/kfx.zig\");");
+    try expect_problems(0, "platform.zig", "const k = @import(\"kindle/family.zig\");");
+    try expect_problems(1, "core.zig", "const k = @import(\"kindle/kfx.zig\");");
     try expect_problems(1, "scenarios.zig", "const k = @import(\"kindle/kfx.zig\");");
     // What runs noface is given the device's parts, and asks no family for them
     try expect_problems(1, "launcher/a.zig", "const p = @import(\"../platform.zig\");");

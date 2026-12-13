@@ -47,6 +47,11 @@ pub fn hold_awake(on: bool) void {
 /// Nothing: powerd suspends the Kindle by itself once it has locked.
 pub fn sleep() void {}
 
+/// The power button, pressed once, as powerd hears it.
+pub fn wake() void {
+    lipc.set(powerd, "powerButton", 1);
+}
+
 /// Tells powerd the reader is active, so it doesn't lock while they read: noface holds
 /// the touchscreen, so powerd never sees the touches itself. Asked from the input loop
 /// (events.zig), so never waited for: its child, which the caller reaps.

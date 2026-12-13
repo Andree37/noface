@@ -345,9 +345,12 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
 - `tools/`: development tools, not part of the app. `tools/check/` holds the boundary
   check, `build_dictionary` builds the dictionaries, `pgm2png` converts snapshots,
   `package` packs a release, `zip_table` writes the release's table of the models it
-  carries, and `fbrec`, `touchsim` and `xtap` record the screen and fake taps, for
-  timing and demos. `e2e` and `panelshot` run on a Kindle and reach its own book list
-  and KFX reader through `core.zig` (`catalog_db`, `kfx`).
+  carries, and `fbrec` and `touchsim` record the screen and fake taps, for timing and
+  demos. `e2e` and `panelshot` run on the device and reach its family's parts through
+  `core.zig` (its book list, its touch panel, its power key), which exports
+  `platform.zig`'s, never a family's files. A family's own tools are named in its
+  `family_builds` row (the Kindle's `xtap`, which taps its stock screens through their
+  X server).
 
 The exact rules are at the top of `tools/check/boundaries.zig`.
 
@@ -428,7 +431,7 @@ written for two families and every stand-in is used.
   `src/tests.zig` lists the tests every layout runs, and names no family.
 - `tools/check/family_reach.zig` `family_importers` lists, exactly, the files outside
   the families' folders and `src/panels/` that reach them: the selectors
-  (`platform.zig`, `core.zig`, the fakes, each family's `family.zig` and the Kindle's
+  (`platform.zig`, the fakes, each family's `family.zig` and the Kindle's
   self-test books). `zig build check` fails on a file reaching a family's code that it
   doesn't list, or one it lists that no longer does.
 - Every model of every family is built and tested: `zig build layouts`, in `gates`,

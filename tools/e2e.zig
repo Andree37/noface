@@ -71,7 +71,6 @@ const drag_move_ms = 10;
 const drag_steps_min = 20;
 /// The longest drag: as many moves as touchsim's drag counts, one each `drag_move_ms`.
 const drag_ms_max = std.math.maxInt(u16) * drag_move_ms;
-const lipc_set: [*:0]const u8 = "/usr/bin/lipc-set-prop";
 
 comptime {
     // A row of the panel noface is laid out for fits
@@ -574,7 +573,7 @@ fn start_noface(folder: Folder) !void {
     assert(folder.out.len > folder.root.len);
     // A Kindle in its screensaver shows noface's lock, which would take the touches
     if (core.power.state() == .asleep) {
-        press_power() catch return error.CantWake;
+        core.power.wake();
         sleep_ms(wake_ms);
     }
     core.power.hold_awake(true);
@@ -617,14 +616,6 @@ fn stop_noface() void {
         sleep_ms(check_ms);
     }
     assert(pid_of("noface") == null);
-}
-
-/// The power button, pressed once.
-fn press_power() Failure!void {
-    comptime assert(std.mem.startsWith(u8, std.mem.span(lipc_set), "/usr/bin/"));
-    const argv = [_:null]?[*:0]const u8{ lipc_set, "com.lab126.powerd", "powerButton", "1" };
-    var out: [64]u8 = undefined;
-    _ = core.process.run(&argv, &out) orelse return error.Timeout;
 }
 
 /// The longest name Linux keeps for a process (its comm, less the closing zero).
@@ -801,7 +792,7 @@ fn touch(run: *Run, t: Touch) Failure!void {
     assert(!run.panel.finger_down);
     run.mark();
     switch (t) {
-        .power => try press_power(),
+        .power => core.power.wake(),
         .tap => |to| {
             const at = try to.resolve(run);
             try run.panel.down(at.x, at.y);

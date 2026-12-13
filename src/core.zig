@@ -1,8 +1,5 @@
 //! Shared by the app and the tools in tools/, which can't reach into src/ directly.
 
-// Amazon: the Kindle's formats, services and hardware.
-pub const catalog_db = @import("kindle/catalog.zig");
-pub const kfx = @import("kindle/kfx.zig");
 pub const own_paths = @import("sys/paths.zig");
 
 // The device, whichever family the build is for (src/platform.zig).
@@ -17,6 +14,10 @@ pub const status = platform.status;
 pub const power = platform.power;
 /// What the device family offers the screens: the quick panel's tiles among it.
 pub const offers = platform.offers;
+/// The device's own list of its books, read a row at a time.
+pub const device_catalog = platform.catalog;
+/// The device's own event sources: where its touch panel is.
+pub const events = platform.events;
 
 // Linux.
 pub const calls = @import("sys/calls.zig");
@@ -65,7 +66,6 @@ pub const places = @import("screens/places.zig");
 pub const placed = @import("screens/placed.zig");
 /// When noface has done all its touches asked, for the device tests to wait on.
 pub const idle = @import("input/idle.zig");
-pub const devices = @import("kindle/devices.zig");
 pub const inputs = @import("sys/inputs.zig");
 pub const dictionary = @import("model/dictionary.zig");
 pub const setup = @import("setup.zig");

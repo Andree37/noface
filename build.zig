@@ -9,14 +9,14 @@ const own_paths = @import("src/sys/paths.zig");
 const version_said = @import("build.zig.zon").version;
 const assert = std.debug.assert;
 
-/// The development tools in tools/, each built from tools/<name>.zig.
+/// The development tools in tools/ for every device, each built from tools/<name>.zig;
+/// a family's own are in its `family_builds` row.
 const tool_names = [_][]const u8{
     "panelshot",
     "touchsim",
     "e2e",
     "fbcap",
     "fbrec",
-    "xtap",
 };
 
 /// The tools in tools/ that run on this computer, each built from tools/<name>.zig.
@@ -53,6 +53,9 @@ const Build = struct {
     /// The device's system: the app and its launcher are static programs for it.
     app: std.Target.Query,
     helper: ?Helper,
+    /// Its own development tools in tools/, for the device, besides every device's
+    /// (`tool_names`), each built from tools/<name>.zig.
+    tools: []const []const u8,
     /// The one folder of its zip: the last part of its storage's `app_dir`, as
     /// src/platform.zig checks (given it as the `layout` option `package_root`).
     package_root: []const u8,
@@ -98,6 +101,8 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
                 .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
             },
         },
+        // Taps the stock screens through their X server, beside noface's own taps
+        .tools = &.{"xtap"},
         // Copied to the root of the Kindle's drive: /mnt/us/noface
         .package_root = "noface",
         .package = &.{
@@ -123,6 +128,7 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
             .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
         },
         .helper = null,
+        .tools = &.{},
         .package_root = "noface",
         .package = &.{},
         .ships = false,
@@ -637,19 +643,28 @@ fn build_tools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step 
     src_imports(b, core, layout_model);
 
     const tools_step = b.step("tools", "Build the development tools in tools/");
-    for (tool_names) |name| {
-        const tool = b.addExecutable(.{
-            .name = name,
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(b.fmt("tools/{s}.zig", .{name})),
-                .target = target,
-                .optimize = .ReleaseFast,
-                .strip = true,
-                .link_libc = true,
-            }),
-        });
-        tool.root_module.addImport("core", core);
-        tools_step.dependOn(&b.addInstallArtifact(tool, .{}).step);
+    const layout = std.meta.stringToEnum(Layout, layout_model).?;
+    const own = family_build(layout).tools;
+    for (own) |name| {
+        // Installed under its name too
+        for (tool_names ++ host_tool_names) |other| assert(!std.mem.eql(u8, name, other));
+    }
+    const lists = [_][]const []const u8{ &tool_names, own };
+    for (lists) |list| {
+        for (list) |name| {
+            const tool = b.addExecutable(.{
+                .name = name,
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path(b.fmt("tools/{s}.zig", .{name})),
+                    .target = target,
+                    .optimize = .ReleaseFast,
+                    .strip = true,
+                    .link_libc = true,
+                }),
+            });
+            tool.root_module.addImport("core", core);
+            tools_step.dependOn(&b.addInstallArtifact(tool, .{}).step);
+        }
     }
     return tools_step;
 }

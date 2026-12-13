@@ -1,8 +1,7 @@
 //! The Kindle's input devices, as `sys/inputs.zig` finds them: what its own software
-//! adds that isn't the button, and its touch panel's file when none is found.
+//! adds that isn't the button.
 const std = @import("std");
 const assert = std.debug.assert;
-const device = @import("../model/device.zig");
 const inputs = @import("../sys/inputs.zig");
 
 /// Input devices the Kindle's software adds that claim the power key but aren't the
@@ -18,11 +17,4 @@ pub fn find_inputs() inputs.Found {
     const found = inputs.find_inputs(&ignored);
     if (found.touch) |touch_number| assert(found.power != touch_number);
     return found;
-}
-
-/// The touch panel's device file, as found (`find_inputs`), or the Paperwhite's when
-/// none is: what the app reads, and the test tools on the Kindle press.
-pub fn touch_path(buffer: *inputs.InputPath) [:0]const u8 {
-    const fallback = device.input_fallback(device.target).touch;
-    return inputs.input_path(buffer, find_inputs().touch, fallback);
 }

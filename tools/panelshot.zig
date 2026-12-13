@@ -5,7 +5,6 @@
 //!                   search [symbols | more | shift | locked | accents]]
 const std = @import("std");
 const assert = std.debug.assert;
-const catalog_db = core.catalog_db;
 const Page = core.page.Page;
 const Font = core.font.Font;
 const book_model = core.book;
@@ -15,7 +14,6 @@ const core = @import("core");
 const linux = std.os.linux;
 const cover = core.cover;
 const file = core.file;
-const kfx = core.kfx;
 const library = core.library;
 const menu = core.menu;
 const notes = core.notes;
@@ -254,7 +252,7 @@ fn page_books(
 
 /// The library, at page `index` when given, of the books read when a third argument is.
 fn render_library(shot: *const Shot) !void {
-    const entries = try catalog_db.parse(shot.allocator, try file.map(library_path));
+    const entries = try read_list(shot.allocator);
     catalog.sort(entries, .recent);
     const visible = try shot.allocator.alloc(u32, entries.len);
     const filter: catalog.Filter = if (shot.argv.len > 3) .read else .all;
@@ -281,7 +279,7 @@ fn render_library(shot: *const Shot) !void {
 /// The library with a search showing: the filled search button and the results
 /// header. `panelshot library-search [query]`, "the" by default.
 fn render_library_search(shot: *const Shot) !void {
-    const entries = try catalog_db.parse(shot.allocator, try file.map(library_path));
+    const entries = try read_list(shot.allocator);
     catalog.sort(entries, .recent);
     const visible = try shot.allocator.alloc(u32, entries.len);
     const query = if (shot.argv.len > 2) std.mem.sliceTo(shot.argv[2], 0) else "the";
@@ -335,7 +333,7 @@ fn render_notes(shot: *const Shot) !void {
 /// The library with the first book's sheet open, asking to confirm when a second
 /// argument is given.
 fn render_sheet(shot: *const Shot) !void {
-    const entries = try catalog_db.parse(shot.allocator, try file.map(library_path));
+    const entries = try read_list(shot.allocator);
     catalog.sort(entries, .recent);
     const lead = catalog.pick_hero(catalog.InList{ .entries = entries });
     const visible = try shot.allocator.alloc(u32, entries.len);
@@ -363,11 +361,20 @@ fn render_sheet(shot: *const Shot) !void {
     try write_image(shot.page.buf, screen_width, screen_height);
 }
 
+/// The device's own list of its books, as its launcher last wrote it.
+fn read_list(alloc: std.mem.Allocator) ![]catalog.Entry {
+    const list = try file.map(library_path);
+    const entries = try catalog.parse_list(alloc, list, core.device_catalog.parse_row);
+    assert(entries.len <= list.len); // Each from a line of its own
+    return entries;
+}
+
 /// The lock screen: the cover of the book named on the command line, filling the screen.
 fn render_lock(shot: *const Shot) !void {
     if (shot.argv.len < 3) return error.Usage;
     const data = try file.map(shot.argv[2]);
-    const jpeg = kfx.cover_image(data) orelse return error.NoCover;
+    const kind = core.formats.kind(data) orelse return error.NoCover;
+    const jpeg = try core.formats.cover(shot.allocator, data, kind) orelse return error.NoCover;
     std.debug.print("jpeg {d} bytes\n", .{jpeg.len});
     const pixels = shot.page.buf;
     assert(pixels.len == screen_width * screen_height);

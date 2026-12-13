@@ -22,6 +22,11 @@ pub fn state() ?power.PowerState {
 /// Nothing: its own software, were there any, would suspend it.
 pub fn sleep() void {}
 
+/// `pretend-ctl wake 1`.
+pub fn wake() void {
+    control.send("wake", 1);
+}
+
 /// `pretend-ctl awake <0|1>`.
 pub fn hold_awake(on: bool) void {
     control.send("awake", @intFromBool(on));

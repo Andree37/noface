@@ -20,7 +20,6 @@ pub const family_folders = device_family_folders ++ [_][]const u8{"panels"};
 /// declaration picks its panel driver.
 pub const family_importers = [_][]const u8{
     "platform.zig",
-    "core.zig",
     "testing/kindle/fake.zig",
     "testing/kindle/kfx_book.zig",
     "testing/pretend/fake.zig",

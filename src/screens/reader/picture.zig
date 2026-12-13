@@ -137,38 +137,55 @@ const View = struct {
     }
 };
 
-/// Draws the view and starts the update, in flight until settled. Settled, the
-/// picture gets its 16 grays; while a finger moves it's made pure black and white
-/// for the fast update, which leaves grays alone.
-fn draw_view(a: *app.App, v: *const View, settled: bool) !void {
+/// The view settled, and its update started, in flight until settled: smooth, with its
+/// 16 grays, and how it works at the bottom until the first zoom. Drawn in ordinary
+/// memory, then copied: the screen's own memory is slow to read back, and dithering
+/// reads every pixel it writes.
+fn draw_settled(a: *app.App, v: *const View) !void {
     assert(v.step < steps.len);
-    // Drawn in ordinary memory, then copied: the screen's own memory is slow to read
-    // back, and dithering reads every pixel it writes
     const page = a.display.compose_whole();
     const t0 = os.now_us();
-    const zoom = v.zoom();
-    const width = a.display.screen.width;
-    const height = a.display.screen.height;
-    picture_zoom.zoomed(v.picture, page, .{
+    picture_zoom.smooth(v.picture, page, view_on_screen(a, v));
+    const stride = a.display.screen.stride;
+    const pixels = page.buf[0 .. stride * a.display.screen.height];
+    image.dither(a.alloc, pixels, stride) catch {}; // Ignored: grays still show.
+    draw_view_close_button(page);
+    if (v.step == 0) try draw_view_hint(a, page);
+    put_view(a, t0);
+    try a.display.screen.show(.screen);
+}
+
+/// The view as a finger moves it, and its update started, in flight until the next
+/// move waits for it: the nearest picture pixels, made pure black and white for the
+/// fast update, which leaves grays alone.
+fn draw_moving(a: *app.App, v: *const View) !void {
+    assert(v.step > 0); // Zoomed in: there's somewhere to move to
+    const page = a.display.compose_whole();
+    const t0 = os.now_us();
+    picture_zoom.nearest(v.picture, page, view_on_screen(a, v));
+    page.threshold(0, a.display.screen.height);
+    draw_view_close_button(page);
+    put_view(a, t0);
+    try a.display.screen.show(.quick);
+}
+
+/// The view `v` shows, over the whole screen.
+fn view_on_screen(a: *const app.App, v: *const View) picture_zoom.View {
+    assert(v.step < steps.len);
+    assert(a.display.screen.width > 0);
+    return .{
         .centre_x = v.center_x,
         .centre_y = v.center_y,
-        .zoom = zoom,
-        .size = .{ .width = width, .height = height },
-        .smooth = settled,
-    });
-    if (settled) {
-        const stride = a.display.screen.stride;
-        const pixels = page.buf[0 .. stride * a.display.screen.height];
-        image.dither(a.alloc, pixels, stride) catch {}; // Ignored: grays still show.
-    } else {
-        page.threshold(0, a.display.screen.height);
-    }
-    draw_view_close_button(page);
-    // How it works, at the bottom, until the first zoom
-    if (v.step == 0 and settled) try draw_view_hint(a, page);
+        .zoom = v.zoom(),
+        .size = .{ .width = a.display.screen.width, .height = a.display.screen.height },
+    };
+}
+
+/// The view drawn since `t0`, put on the screen, its time logged.
+fn put_view(a: *app.App, t0: u64) void {
+    assert(t0 <= os.now_us());
     a.display.put_composed();
     log.info("picture drawn in {d} ms", .{(os.now_us() - t0) / std.time.us_per_ms});
-    try a.display.screen.show(if (settled) .screen else .quick);
 }
 
 /// The close button: a white disc with a ring and a cross.
@@ -199,7 +216,7 @@ fn draw_view_hint(a: *app.App, page: Page) !void {
 fn render(a: *app.App, v: *const View) !void {
     assert(v.picture.width > 0);
     assert(v.picture.height > 0);
-    try draw_view(a, v, true);
+    try draw_settled(a, v);
     try a.display.screen.settle();
 }
 
@@ -226,7 +243,7 @@ const Follow = struct {
         f.v.center_x = f.start_center_x - @as(f32, @floatFromInt(x - f.start_x)) / f.v.zoom();
         f.v.center_y = f.start_center_y - @as(f32, @floatFromInt(y - f.start_y)) / f.v.zoom();
         f.v.clamp();
-        try draw_view(f.a, f.v, false);
+        try draw_moving(f.a, f.v);
     }
 };
 

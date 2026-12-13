@@ -15,35 +15,45 @@ const Gray = decoded.Gray;
 const weight_bits = 8;
 const weight_whole: u32 = 1 << weight_bits;
 const weight_squared: u32 = weight_whole * weight_whole;
-/// The widest view `zoomed` draws: its column tables are this long, wider than any
-/// model's screen (screens/reader/picture.zig checks it against each).
+/// The widest view `nearest` and `smooth` draw: its column tables are this long, wider
+/// than any model's screen (screens/reader/picture.zig checks it against each).
 pub const view_width_max = 2048;
 
 /// A view into a picture for zooming: `zoom` screen pixels per picture pixel, with
 /// picture point (`centre_x`, `centre_y`) at the middle of a box `size` at the page's
-/// top left, white past the picture's edge. `smooth` blends the four nearest picture
-/// pixels when blowing a picture up, so it isn't blocks, and averages all it covers
-/// when shrinking, so thin lines aren't skipped; without it, each screen pixel takes
-/// the nearest one, quick enough to follow a finger.
+/// top left, white past the picture's edge.
 pub const View = struct {
     centre_x: f32,
     centre_y: f32,
     zoom: f32,
     size: Size,
-    smooth: bool,
+
+    /// Whether `page` and the tables hold the view: its rows lie in the page, and its
+    /// columns fit the tables. Checked once a drawing, not per pixel.
+    fn fits(view: *const View, page: Page) bool {
+        assert(view.zoom > 0);
+        assert(page.holds_rows());
+        const tall = view.size.height <= page.height;
+        return tall and view.size.width <= page.width and view.size.width <= view_width_max;
+    }
 };
 
-pub fn zoomed(picture: Gray, page: Page, view: View) void {
-    assert(view.zoom > 0);
-    // Checked once, not per pixel, before any way of drawing it: the view's rows lie
-    // in the page, and its columns fit the tables
-    assert(page.holds_rows());
-    assert(view.size.height <= page.height);
-    assert(view.size.width <= page.width);
-    assert(view.size.width <= view_width_max);
+/// The view settled, smooth: blown up, each screen pixel blends the four picture pixels
+/// nearest it, so it isn't blocks; shrunk, it averages all it covers, so thin lines
+/// aren't skipped; at one to one, each is its own picture pixel.
+pub fn smooth(picture: Gray, page: Page, view: View) void {
+    assert(view.fits(page));
     picture.invariants();
-    if (view.smooth and view.zoom > 1) return blended(picture, page, view);
-    if (view.smooth and view.zoom < 1) return averaged(picture, page, view);
+    if (view.zoom > 1) return blended(picture, page, view);
+    if (view.zoom < 1) return averaged(picture, page, view);
+    nearest(picture, page, view);
+}
+
+/// The view as a finger moves it: each screen pixel the picture pixel nearest it, quick
+/// enough to follow.
+pub fn nearest(picture: Gray, page: Page, view: View) void {
+    assert(view.fits(page));
+    picture.invariants();
     const half_width: f32 = @as(f32, @floatFromInt(view.size.width)) / 2;
     const half_height: f32 = @as(f32, @floatFromInt(view.size.height)) / 2;
     const picture_width: f32 = @floatFromInt(picture.width);
@@ -218,19 +228,17 @@ test "zoomed views sample the nearest pixel, white outside" {
         .centre_y = 1,
         .zoom = 2,
         .size = four,
-        .smooth = false,
     };
-    zoomed(src, page, doubled_view); // Each picture pixel becomes 2 x 2
+    nearest(src, page, doubled_view); // Each picture pixel becomes 2 x 2
     const doubled = [_]u8{ 10, 10, 20, 20, 10, 10, 20, 20, 30, 30, 40, 40, 30, 30, 40, 40 };
     try std.testing.expectEqualSlices(u8, &doubled, &buf);
     var view = doubled_view;
     view.zoom = 1;
-    zoomed(src, page, view); // Half the view is past the edge
+    nearest(src, page, view); // Half the view is past the edge
     try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
     try std.testing.expectEqual(@as(u8, 10), buf[5]);
     view = doubled_view;
-    view.smooth = true;
-    zoomed(src, page, view); // Blended: in between, corners kept
+    smooth(src, page, view); // Blended: in between, corners kept
     try std.testing.expectEqual(@as(u8, 10), buf[0]);
     try std.testing.expectEqual(@as(u8, 40), buf[15]);
     try std.testing.expect(buf[1] > 10 and buf[1] < 20);
@@ -244,7 +252,7 @@ test "shrunk views keep thin lines" {
     var buf: [16]u8 = undefined;
     const page = Page{ .buf = &buf, .width = 4, .height = 4, .stride = 4 };
     const four = Size{ .width = 4, .height = 4 };
-    zoomed(src, page, .{ .centre_x = 4, .centre_y = 4, .zoom = 0.5, .size = four, .smooth = true });
+    smooth(src, page, .{ .centre_x = 4, .centre_y = 4, .zoom = 0.5, .size = four });
     // The line is averaged into its column, not skipped
     for (0..4) |y| try std.testing.expect(buf[y * 4 + 1] < 0xc0);
     try std.testing.expectEqual(@as(u8, 0xff), buf[0]);

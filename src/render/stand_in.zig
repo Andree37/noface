@@ -101,9 +101,9 @@ pub const Described = struct {
     // Assertions: it reads a font's name, the file's, whatever it holds.
     pub fn cjk_text(described: *const Described) ?cjk.Ordering {
         if (described.ordering) |ordering| return ordering;
-        var compact_bytes: [name_compact_max]u8 = undefined;
-        const name = compact(described.font.name, &compact_bytes);
-        assert(name.len <= name_compact_max);
+        var compact_bytes: [text_font.name_compact_max]u8 = undefined;
+        const name = text_font.name_compact(described.font.name, &compact_bytes);
+        assert(name.len <= described.font.name.len);
         for (cjk_names) |typeface| {
             if (std.mem.indexOf(u8, name, typeface[0]) != null) return typeface[1];
         }
@@ -127,27 +127,10 @@ pub fn language(ordering: cjk.Ordering) *const [4]u8 {
     };
 }
 
-/// The most of a font's name looked at for a CJK typeface's: past any's.
-const name_compact_max = 64;
 const ascii_max = 0x7f;
 
-/// `name` without its spaces, dashes and underscores, as much as `out` holds: "MS
-/// PGothic", "MS-PGothic" and "MSPGothic" alike.
-fn compact(name: []const u8, out: *[name_compact_max]u8) []const u8 {
-    var length: u32 = 0;
-    for (name) |byte| {
-        if (byte == ' ' or byte == '-' or byte == '_') continue;
-        if (length == out.len) break;
-        out[length] = byte;
-        length += 1;
-    }
-    assert(length <= out.len);
-    assert(length <= name.len);
-    return out[0..length];
-}
-
 /// Parts of the names of the CJK typefaces PDFs are set in without embedding them,
-/// spaces and dashes left out, and the text each is of: Windows', the Mac's, Adobe's
+/// as `text_font.name_compact` writes them, and the text each is of: Windows', the Mac's, Adobe's
 /// own (the standard's CJK fonts, Acrobat's), and those free ones often named.
 const cjk_names = [_]struct { []const u8, cjk.Ordering }{
     .{ "Mincho", .japan1 },     .{ "MSGothic", .japan1 },  .{ "MSPGothic", .japan1 },
@@ -169,7 +152,7 @@ const cjk_names = [_]struct { []const u8, cjk.Ordering }{
 };
 
 comptime {
-    for (cjk_names) |typeface| assert(typeface[0].len <= name_compact_max);
+    for (cjk_names) |typeface| assert(typeface[0].len <= text_font.name_compact_max);
 }
 
 /// The face for the font `described`, of those `available`: the CJK face for a font of

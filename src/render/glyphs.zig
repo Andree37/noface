@@ -409,15 +409,17 @@ fn cids_are_glyphs(doc: *Document, descendant: Dict) pdf_document.Error!bool {
     const ordering = try text_font.ordering_of(doc, descendant) orelse return false;
     if (!std.mem.eql(u8, ordering, "Identity")) return false;
     const base_font = try doc.deref(descendant.get("BaseFont") orelse .null);
-    const family = text_font.without_subset_tag(base_font.as_name() orelse "");
-    for (mac_ordered_families) |known| {
-        if (family_is(family, known)) return true;
+    var compact_bytes: [text_font.name_compact_max]u8 = undefined;
+    const name = text_font.name_compact(base_font.as_name() orelse "", &compact_bytes);
+    for (mac_ordered_families) |family| {
+        if (std.mem.startsWith(u8, name, family)) return true;
     }
     return false; // A family whose order isn't known: no glyph guessed
 }
 
-/// The families known to number their first 258 glyphs in the standard Macintosh order
-/// (Apple's 'post' table, format 1): Windows' core TrueType fonts, as the pdf.js corpus
+/// The families, their names as `text_font.name_compact` writes them, known to number
+/// their first 258 glyphs in the standard Macintosh order (Apple's 'post' table,
+/// format 1): Windows' core TrueType fonts, as the pdf.js corpus
 /// shows them, each file's CIDs drawing its reference's letters read that way (Arial:
 /// issue15441, issue15977_reduced, Arial Black issue5801; Times New Roman:
 /// issue11578_reduced, issue12418_reduced; Courier New: issue11915; Verdana:
@@ -426,21 +428,6 @@ fn cids_are_glyphs(doc: *Document, descendant: Dict) pdf_document.Error!bool {
 const mac_ordered_families = [_][]const u8{
     "Arial", "TimesNewRoman", "CourierNew", "Verdana", "CenturyGothic",
 };
-
-/// Whether font name `name` is of family `family`: it starts with the family's name,
-/// the spaces a name may spell it with (`Times#20New#20Roman`) passed over.
-fn family_is(name: []const u8, family: []const u8) bool {
-    assert(family.len > 0);
-    var matched: u32 = 0;
-    for (name) |c| {
-        if (matched == family.len) break;
-        if (c == ' ') continue;
-        if (c != family[matched]) return false;
-        matched += 1;
-    }
-    assert(matched <= family.len);
-    return matched == family.len;
-}
 
 /// The first character a code stands for as text, by its font's `ToUnicode` map; 0
 /// for none.
@@ -824,12 +811,4 @@ test "a symbolic TrueType font's code is found in a Unicode map its codes are gi
     try std.testing.expectEqual(@as(u32, 1), maps.glyph(&symbolic));
     const unmapped: Wanted = .{ .code = 2, .char = 0, .name = null, .text = 0 };
     try std.testing.expectEqual(@as(u32, 2), maps.glyph(&unmapped)); // Its code its glyph
-}
-
-test "a font is of a family known by its name, however its spaces are spelled" {
-    try std.testing.expect(family_is("TimesNewRomanPS-BoldMT", "TimesNewRoman"));
-    try std.testing.expect(family_is("Times New Roman", "TimesNewRoman"));
-    try std.testing.expect(family_is("Arial,Bold", "Arial"));
-    try std.testing.expect(!family_is("Calibri", "Arial"));
-    try std.testing.expect(!family_is("Times", "TimesNewRoman"));
 }

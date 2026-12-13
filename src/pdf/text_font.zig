@@ -790,12 +790,14 @@ const serif_names = [_][]const u8{ "Times", "Symbol" };
 const bold_names = [_][]const u8{ "Bold", "Black", "Heavy", "Semibold", "Demi" };
 const italic_names = [_][]const u8{ "Italic", "Oblique" };
 
-/// Whether `name` holds any of `parts`.
+/// Whether font name `name`, as `name_compact` makes it, holds any of `parts`.
 pub fn name_holds(name: []const u8, parts: []const []const u8) bool {
     assert(parts.len > 0);
+    var compact_bytes: [name_compact_max]u8 = undefined;
+    const compact = name_compact(name, &compact_bytes);
     for (parts) |part| {
         assert(part.len > 0);
-        if (std.mem.indexOf(u8, name, part) != null) return true;
+        if (std.mem.indexOf(u8, compact, part) != null) return true;
     }
     return false;
 }
@@ -917,6 +919,28 @@ pub fn without_subset_tag(name: []const u8) []const u8 {
     const plus = std.mem.indexOfScalar(u8, name, '+') orelse return name;
     assert(plus < name.len);
     return name[plus + 1 ..];
+}
+
+/// The longest name a PDF writes (annex C.2, table C.1): past it, a font's name is
+/// looked at no further.
+pub const name_compact_max = 127;
+
+/// Font name `name` as its family and style are matched by (9.6.2.2, 9.6.3): its subset
+/// tag left off, and the spaces, hyphens and underscores its words may be written with
+/// taken out, so "Times New Roman,Bold", "TimesNewRoman,Bold" and "ABCDEF+MS-PGothic"'s
+/// "MSPGothic" are read alike; as much of it as `out` holds.
+pub fn name_compact(name: []const u8, out: *[name_compact_max]u8) []const u8 {
+    const untagged = without_subset_tag(name);
+    var length: u32 = 0;
+    for (untagged) |byte| {
+        if (byte == ' ' or byte == '-' or byte == '_') continue;
+        if (length == out.len) break;
+        out[length] = byte;
+        length += 1;
+    }
+    assert(length <= out.len);
+    assert(length <= untagged.len);
+    return out[0..length];
 }
 
 /// A Type 3 font's `/FontMatrix`, from its glyph space to text space (9.6.5), as
@@ -1397,6 +1421,18 @@ test "a Type 3 font's widths are in its glyph space, a code they don't cover non
     try std.testing.expectEqual(@as(u21, 0xE9), font.kind.simple.chars['b']);
     const matrix = (try type3_matrix(&doc, dict)).?;
     try std.testing.expectEqual(@as(f32, 0.01), matrix.a);
+}
+
+test "a font's name is matched however its words are spelled apart" {
+    var bytes: [name_compact_max]u8 = undefined;
+    const name = name_compact("ABCDEF+Times New_Roman-Bold,Italic", &bytes);
+    try std.testing.expectEqualStrings("TimesNewRomanBold,Italic", name);
+    try std.testing.expect(std.mem.startsWith(u8, name, "TimesNewRoman"));
+    try std.testing.expect(name_holds("Arial,Semi Bold", &bold_names));
+    try std.testing.expect(!name_holds("ABCDEF+Calibri", &bold_names));
+    // As much as a PDF's longest name, and no more
+    const long: [2 * name_compact_max]u8 = @splat('a');
+    try std.testing.expectEqual(name_compact_max, name_compact(&long, &bytes).len);
 }
 
 test "a font's matrix is taken when glyphs can be drawn through it, else thousandths" {

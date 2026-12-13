@@ -1,9 +1,10 @@
 # Working on noface
 
 These are the owner's rules for anyone changing this code, people and agents alike.
-How to build and test is in [docs/DEVELOPING.md](docs/DEVELOPING.md), and the code style
-(what `zig build check` enforces) is in [docs/TIGER_STYLE.md](docs/TIGER_STYLE.md). Read
-both before changing code.
+How to build and test is in [docs/DEVELOPING.md](docs/DEVELOPING.md), how the code is
+laid out in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and the code style (what
+`zig build check` enforces) is in [docs/TIGER_STYLE.md](docs/TIGER_STYLE.md). Read
+them before changing code.
 
 ## Code
 
@@ -28,17 +29,19 @@ both before changing code.
   when it has a clear purpose and its own asserts, for example to keep a function under
   70 lines.
 - **No magic numbers.** A number is a fact about the device, or is derived from one
-  (millimetres turned into pixels by the screen's density, a share of the width), or
-  is a spec's constant named after its section.
-  - Screen code sizes come from the mm scale in `style.zig`. Never write a bare pixel
-    number in `ui/` or `screens/`. This is settled; don't reopen it.
+  (points turned into pixels by the screen's density, a share of the width), or is a
+  spec's constant named after its section.
+  - Screen code sizes come from the physical point scale in `src/ui/style.zig`
+    (`pt()`). Never write a bare pixel number in `ui/` or `screens/`. This is settled;
+    don't reopen it.
 - **Simple structure.** All imports go at the top of the file. No ad-hoc modules. No
   patch that makes the structure more complex to get something working. After several
   people or agents work in parallel, one person does a structure pass.
 - **No device-name branches.** Device families are plug-in drivers chosen at build
   time.
-  - Only `src/model/device.zig` names Kindle models, and nothing branches on the
-    model.
+  - Kindle models are named only in `src/model/`: the `Model` enum in `models.zig`,
+    each model's profile in `device.zig` and its family in `families.zig`. Nothing
+    branches on the model.
   - A feature only one family has is declared once in code and once in the docs.
 - **Untrusted input.** Every read of a book or file is bounded. A damaged file gives a
   refusal, or less drawn, never a crash or a hang.

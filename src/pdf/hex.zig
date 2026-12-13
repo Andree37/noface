@@ -4,7 +4,7 @@
 //! sign, an underscore) is one.
 const std = @import("std");
 const assert = std.debug.assert;
-const lexer = @import("lexer.zig");
+const postscript = @import("../base/postscript.zig");
 const digit = @import("../base/postscript.zig").hex_digit;
 
 /// The byte two hex digits make, the high one first; null unless both are digits.
@@ -24,7 +24,7 @@ pub fn decode(out: []u8, raw: []const u8) ?u32 {
     var length: u32 = 0;
     var high: ?u4 = null;
     for (raw) |char| {
-        if (lexer.is_space(char)) continue;
+        if (postscript.is_space(char)) continue;
         const digit_value = digit(char) orelse return null;
         if (high) |high_value| {
             if (length == out.len) return length;
@@ -58,7 +58,7 @@ pub fn value(raw: []const u8) ?u32 {
     var number: u32 = 0;
     var digits: u32 = 0;
     for (raw) |char| {
-        if (lexer.is_space(char)) continue;
+        if (postscript.is_space(char)) continue;
         const digit_value = digit(char) orelse return null;
         if (digits == digits_max) return null;
         number = number << 4 | digit_value;

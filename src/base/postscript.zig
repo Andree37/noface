@@ -30,6 +30,17 @@ pub fn is_regular(byte: u8) bool {
     return !is_space(byte) and !is_delimiter(byte);
 }
 
+/// Where the run of regular characters from `from` on ends in `text`: a name's, a
+/// number's or a keyword's (7.2.2). `from` itself when none starts there.
+pub fn regular_end(text: []const u8, from: u32) u32 {
+    assert(text.len <= std.math.maxInt(u32));
+    assert(from <= text.len);
+    var at = from;
+    while (at < text.len and is_regular(text[at])) at += 1;
+    if (at < text.len) assert(!is_regular(text[at]));
+    return at;
+}
+
 /// Whether `byte` ends a line, as a comment runs to (7.2.3).
 fn is_eol(byte: u8) bool {
     return byte == '\n' or byte == '\r';
@@ -80,6 +91,13 @@ test "white space and comments are passed over, to the next token or the end" {
     try std.testing.expectEqual(@as(u32, 2), space_end("1 2", 1));
     try std.testing.expectEqual(@as(u32, 8), space_end("%comment", 0));
     try std.testing.expectEqual(@as(u32, 0), space_end("/Name", 0));
+}
+
+test "a run of regular characters ends at white space or a delimiter" {
+    try std.testing.expectEqual(@as(u32, 4), regular_end("/abc def", 1));
+    try std.testing.expectEqual(@as(u32, 2), regular_end("12[3", 0));
+    try std.testing.expectEqual(@as(u32, 0), regular_end("(x)", 0));
+    try std.testing.expectEqual(@as(u32, 3), regular_end("abc", 0));
 }
 
 test "hex digits are the sixteen alone, either case" {

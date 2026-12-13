@@ -527,7 +527,7 @@ const Tokens = struct {
         if (text[start] == '{') return .open;
         if (text[start] == '}') return .close;
         // A word ends at white space or a delimiter (7.2.2), a brace among them
-        while (tokens.at < text.len and postscript.is_regular(text[tokens.at])) tokens.at += 1;
+        tokens.at = postscript.regular_end(text, tokens.at);
         assert(tokens.at > start);
         return .{ .word = text[start..tokens.at] };
     }

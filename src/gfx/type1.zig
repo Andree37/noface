@@ -518,23 +518,17 @@ const Scanner = struct {
             },
             '/' => {
                 scanner.cursor += 1;
-                scanner.skip_regular();
+                scanner.cursor = postscript.regular_end(scanner.text, scanner.cursor);
             },
-            else => if (postscript.is_regular(rest[0])) scanner.skip_regular() else {
+            else => if (postscript.is_regular(rest[0])) {
+                scanner.cursor = postscript.regular_end(scanner.text, scanner.cursor);
+            } else {
                 scanner.cursor += 1;
             },
         }
         assert(scanner.cursor > start);
         assert(scanner.cursor <= scanner.text.len);
         return .{ .start = start, .len = scanner.cursor - start };
-    }
-
-    fn skip_regular(scanner: *Scanner) void {
-        const text = scanner.text;
-        while (scanner.cursor < text.len and postscript.is_regular(text[scanner.cursor])) {
-            scanner.cursor += 1;
-        }
-        assert(scanner.cursor <= text.len);
     }
 
     /// A string in parentheses, those inside it balanced, a backslash's character

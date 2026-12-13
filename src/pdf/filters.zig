@@ -8,7 +8,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const flate = std.compress.flate;
-const lexer = @import("lexer.zig");
+const postscript = @import("../base/postscript.zig");
 const object = @import("object.zig");
 const hex = @import("hex.zig");
 const base_inflate = @import("../base/inflate.zig");
@@ -654,7 +654,7 @@ fn ascii85(
     for (data) |char| {
         if (out.items.len > size_max) return error.TooLarge;
         if (char == '~') break;
-        if (lexer.is_space(char)) continue;
+        if (postscript.is_space(char)) continue;
         if (char == 'z' and filled == 0) {
             try out.appendNTimes(alloc, 0, 4);
             continue;

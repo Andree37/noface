@@ -221,16 +221,16 @@ pub const Lexer = struct {
         assert(lexer.data[lexer.at] == '/');
         lexer.at += 1;
         const start = lexer.at;
-        while (lexer.at < lexer.data.len and is_regular(lexer.data[lexer.at])) lexer.at += 1;
+        lexer.at = postscript.regular_end(lexer.data, lexer.at);
         assert(lexer.at >= start);
         return lexer.data[start..lexer.at];
     }
 
     /// A run of regular bytes: a number when it reads as one, else a keyword.
     fn regular(lexer: *Lexer) Error!Token {
-        assert(is_regular(lexer.data[lexer.at]));
+        assert(postscript.is_regular(lexer.data[lexer.at]));
         const start = lexer.at;
-        while (lexer.at < lexer.data.len and is_regular(lexer.data[lexer.at])) lexer.at += 1;
+        lexer.at = postscript.regular_end(lexer.data, lexer.at);
         const word = lexer.data[start..lexer.at];
         assert(word.len > 0);
         if (number(word)) |token| return token;
@@ -281,10 +281,6 @@ fn integer(word: []const u8) ?i64 {
     assert(value >= 0);
     return if (negative) -value else value;
 }
-
-/// The character classes of a PDF's syntax (7.2.2), which it shares with PostScript's.
-pub const is_space = postscript.is_space;
-pub const is_regular = postscript.is_regular;
 
 fn all(data: []const u8, out: []Token) !u32 {
     var lexer = Lexer.init(data, 0);

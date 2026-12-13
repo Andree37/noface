@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
+const postscript = @import("../base/postscript.zig");
 const hex_digits = @import("hex.zig");
 const memory = @import("../base/memory.zig");
 const Lexer = lexer.Lexer;
@@ -235,7 +236,7 @@ pub const generation_bounds: lexer.Bounds = .{ .min = 0, .max = std.math.maxInt(
 
 fn keyword(word: []const u8) ?Object {
     assert(word.len > 0);
-    assert(lexer.is_regular(word[0])); // A keyword is a run of regular bytes
+    assert(postscript.is_regular(word[0])); // A keyword is a run of regular bytes
     if (std.mem.eql(u8, word, "true")) return .{ .boolean = true };
     if (std.mem.eql(u8, word, "false")) return .{ .boolean = false };
     if (std.mem.eql(u8, word, "null")) return .null;

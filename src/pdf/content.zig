@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
+const postscript = @import("../base/postscript.zig");
 const object = @import("object.zig");
 const inline_keys = @import("inline_keys.zig");
 const sample_bits_max = @import("filters.zig").sample_bits_max;
@@ -411,12 +412,12 @@ fn sized_end(data: []const u8, begin: u32, size: ?u32) ?Sized {
     const data_end = begin + known;
     var at = data_end;
     for (data[data_end..]) |byte| {
-        if (!lexer.is_space(byte)) break;
+        if (!postscript.is_space(byte)) break;
         at += 1;
     }
     if (!std.mem.startsWith(u8, data[at..], "EI")) return null;
     const after = at + 2;
-    if (after < data.len and !lexer.is_space(data[after])) return null;
+    if (after < data.len and !postscript.is_space(data[after])) return null;
     return .{ .data_end = data_end, .after = after };
 }
 
@@ -476,8 +477,8 @@ fn inline_end(data: []const u8, begin: u32, from: u32) ?u32 {
     var at = from;
     for (0..data.len) |_| {
         const found = std.mem.indexOfPos(u8, data, at, "EI") orelse return null;
-        const before_ok = found > begin and lexer.is_space(data[found - 1]);
-        const after_ok = found + 2 == data.len or lexer.is_space(data[found + 2]);
+        const before_ok = found > begin and postscript.is_space(data[found - 1]);
+        const after_ok = found + 2 == data.len or postscript.is_space(data[found + 2]);
         if (before_ok and after_ok) return @intCast(found - 1);
         at = @intCast(found + 2);
         assert(at <= data.len);

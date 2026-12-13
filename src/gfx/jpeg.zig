@@ -23,7 +23,8 @@
 //! transformed once every scan is read. A picture shown at half its size or less, or
 //! too large for its workspace, is decoded at a half, a quarter or an eighth
 //! (`decoded.Scale`): each block transformed straight to that size from only that much
-//! of its coefficients, the coarsest (jpeg_idct.zig `idct_reduced`).
+//! of its coefficients, the coarsest (jpeg_idct.zig `idct_reduced`), and a progressive
+//! picture's scans of only finer ones passed over unread (`wanted_of`).
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -744,10 +745,13 @@ const Survey = struct {
     /// For each component, how many scans hold it, and the first that does.
     scans: [components_max]u32 = @splat(0),
     first_scan: [components_max]u32 = @splat(0),
+    /// For each component, which coefficients some scan holding it reads together:
+    /// bit k when one scan's band holds both zigzag places k and k + 1 (`joined_of`).
+    joined: [components_max]u64 = @splat(0),
 };
 
 /// Walks the whole file, its tables read into `tables`, for its frame, its colour
-/// markers and which components each scan holds.
+/// markers, which components each scan holds and which of their coefficients.
 fn survey(data: []const u8, tables: *Tables) Error!Survey {
     var walk = try Walk.init(data, tables);
     var found = Survey{ .frame = walk.frame, .colour = undefined };
@@ -765,12 +769,47 @@ fn survey(data: []const u8, tables: *Tables) Error!Survey {
                 for (scan.order[0..scan.count]) |index| {
                     if (found.scans[index] == 0) found.first_scan[index] = scan_index;
                     found.scans[index] +|= 1;
+                    found.joined[index] |= joined_of(scan.band);
                 }
                 scan_index += 1;
             },
         }
     }
     unreachable; // Each step reads at least two bytes: the walk ended before the turns
+}
+
+/// The zigzag places `band` reads together, as `Survey.joined` has them: bit k for
+/// places k and k + 1 both in it.
+fn joined_of(band: Band) u64 {
+    assert(band.first <= band.last);
+    assert(band.last < block_length);
+    if (band.first == band.last) return 0;
+    return band_bits(band.first, band.last - 1);
+}
+
+/// The coefficients of a component whose scans read places together as `joined` says
+/// that are decoded at `scale`: those a block's samples are made of there (its top-left
+/// square `scale.side()` a side, as `Sparse` keeps it), and every place a scan reading
+/// one of them reads too, and so on. A scan whose band holds none of them changes
+/// nothing a scan holding one reads or what's shown, so it's passed over unread: at an
+/// eighth, every AC scan.
+fn wanted_of(scale: Scale, joined: u64) u64 {
+    const side = scale.side();
+    var wanted: u64 = 0;
+    for (dezigzag[0..block_length], 0..) |place, zigzag| {
+        const shown = place / block_side < side and place % block_side < side;
+        if (shown) wanted |= @as(u64, 1) << @intCast(zigzag);
+    }
+    assert(wanted & 1 == 1); // The DC, always
+    // Each turn adds a place, or ends
+    for (0..block_length) |_| {
+        const grown = wanted | ((wanted & joined) << 1) | ((wanted >> 1) & joined);
+        if (grown == wanted) break;
+        wanted = grown;
+    } else unreachable;
+    // Closed: a band holding a place wanted holds only places wanted
+    assert(((wanted & joined) << 1) & ~wanted == 0);
+    return wanted;
 }
 
 /// What the gray of a picture is made from: the components a colour marker or their
@@ -941,6 +980,9 @@ const Decoder = struct {
     tables: *const Tables,
     plan: Plan,
     scale: Scale,
+    /// For each component, the coefficients decoded (`wanted_of`): none of one the gray
+    /// isn't made of.
+    wanted: [components_max]u64,
     work: Allocator,
     sink: *scaler.Sink,
     components: [components_max]Component = @splat(.{}),
@@ -971,12 +1013,13 @@ const Decoder = struct {
         return index < decoder.plan.gray_from.count();
     }
 
-    /// Whether a scan holds any component the gray is made of: one that doesn't is
-    /// passed over unread.
+    /// Whether a scan holds any coefficient decoded, of a component the gray is made
+    /// of: one that doesn't is passed over unread.
     fn reads(decoder: *const Decoder, scan: *const Scan) bool {
         assert(scan.count >= 1);
+        const band = band_bits(scan.band.first, scan.band.last);
         for (scan.order[0..scan.count]) |index| {
-            if (decoder.kept(index)) return true;
+            if (decoder.wanted[index] & band != 0) return true;
         }
         return false;
     }
@@ -1007,11 +1050,14 @@ pub fn decode_rows(
     // The tables again from the start, as the file changes them between scans
     tables.* = std.mem.zeroes(Tables);
     var walk = try Walk.init(data, tables);
+    var wanted: [components_max]u64 = @splat(0); // None of a component the gray isn't made of
+    for (0..plan.gray_from.count()) |index| wanted[index] = wanted_of(scale, found.joined[index]);
     var decoder = Decoder{
         .frame = &walk.frame,
         .tables = tables,
         .plan = plan,
         .scale = scale,
+        .wanted = wanted,
         .work = work,
         .sink = sink,
     };
@@ -1024,7 +1070,7 @@ pub fn decode_rows(
             .scan => |segment| {
                 const scan = try read_scan_header(&walk.frame, segment.body);
                 if (!decoder.reads(&scan)) {
-                    walk.pass_scan(); // Colour alone: never needed
+                    walk.pass_scan(); // Colour alone, or finer than shown: never needed
                     continue;
                 }
                 decoder.restart_interval = walk.restart_interval;
@@ -2752,6 +2798,23 @@ fn test_decode_read(data: []const u8, reading: ColourReading) !TestDecoded {
 
 fn test_picture(comptime name: []const u8) []const u8 {
     return @embedFile("../testdata/pictures/" ++ name);
+}
+
+test "a scan of only coefficients finer than a block's samples at its scale is passed over" {
+    // The script libjpeg makes for a gray picture: DC, then AC in two bands, each refined
+    const script = joined_of(.{ .first = 0, .last = 0 }) |
+        joined_of(.{ .first = 1, .last = 5 }) | joined_of(.{ .first = 6, .last = 63 });
+    const dc = band_bits(0, 0);
+    // At an eighth a block is its DC alone: no AC scan is read
+    try std.testing.expectEqual(dc, wanted_of(.eighth, script));
+    // At a quarter, 2 x 2: zigzag places 0, 1, 2 and 4, so the whole band 1 to 5 its
+    // scans read together, but not 6 to 63
+    try std.testing.expectEqual(band_bits(0, 5), wanted_of(.quarter, script));
+    // A band joining both brings in every place its scan reads, and the scans of those
+    const joining = script | joined_of(.{ .first = 1, .last = 63 });
+    try std.testing.expectEqual(band_bits(0, 63), wanted_of(.quarter, joining));
+    // At its own size, every coefficient is shown
+    try std.testing.expectEqual(band_bits(0, 63), wanted_of(.whole, script));
 }
 
 test "a colour marker after the first scan is known before decoding, as one before it" {

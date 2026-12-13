@@ -11,6 +11,7 @@ const lexer = @import("lexer.zig");
 const hex = @import("hex.zig");
 const ranges_mod = @import("ranges.zig");
 const cjk = @import("cjk.zig");
+const big_endian = @import("../base/arithmetic.zig").big_endian;
 const Lexer = lexer.Lexer;
 
 /// The longest code, in bytes (9.7.6.2).
@@ -65,12 +66,12 @@ pub const Cmap = struct {
                 shortest = @min(shortest, space.len);
                 if (length > bytes.len) continue;
                 if (space.holds(bytes[0..length])) {
-                    return .{ .value = value_of(bytes[0..length]), .len = space.len };
+                    return .{ .value = big_endian(u32, bytes[0..length]), .len = space.len };
                 }
             }
         }
         if (shortest > bytes.len) return null;
-        return .{ .value = value_of(bytes[0..shortest]), .len = shortest };
+        return .{ .value = big_endian(u32, bytes[0..shortest]), .len = shortest };
     }
 
     /// The predefined CMap `table`: its codespaces, the way it sets its glyphs, and its
@@ -247,13 +248,6 @@ pub fn found(ranges: []const CidRange, code: u32) ?u32 {
     assert(range.first <= code);
     assert(code <= range.last);
     return range.cid + (code - range.first);
-}
-
-fn value_of(bytes: []const u8) u32 {
-    assert(bytes.len <= code_bytes_max);
-    var value: u32 = 0;
-    for (bytes) |byte| value = value << 8 | byte;
-    return value;
 }
 
 /// The CMap a stream embeds (9.7.5.3): its codespace ranges and its CIDs, from `cidrange`

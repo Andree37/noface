@@ -8,6 +8,7 @@ const assert = std.debug.assert;
 const lexer = @import("lexer.zig");
 const object = @import("object.zig");
 const filters = @import("filters.zig");
+const big_endian = @import("../base/arithmetic.zig").big_endian;
 const Lexer = lexer.Lexer;
 const Object = object.Object;
 const Dict = object.Dict;
@@ -329,10 +330,13 @@ fn widths(dict: Dict) Error![3]u32 {
 /// or for one whose numbers no object can have.
 fn stream_row(fields: []const u8, field_widths: [3]u32) ?Entry {
     assert(fields.len == field_widths[0] + field_widths[1] + field_widths[2]);
-    const kind = if (field_widths[0] == 0) 1 else big_endian(fields[0..field_widths[0]]);
-    const second = big_endian(fields[field_widths[0]..][0..field_widths[1]]);
-    const third = big_endian(fields[field_widths[0] + field_widths[1] ..][0..field_widths[2]]);
     assert(field_widths[0] <= field_bytes_max);
+    assert(field_widths[1] <= field_bytes_max);
+    assert(field_widths[2] <= field_bytes_max);
+    const kind = if (field_widths[0] == 0) 1 else big_endian(u64, fields[0..field_widths[0]]);
+    const second = big_endian(u64, fields[field_widths[0]..][0..field_widths[1]]);
+    const third_at = field_widths[0] + field_widths[1];
+    const third = big_endian(u64, fields[third_at..][0..field_widths[2]]);
     return switch (kind) {
         1 => if (second <= lexer.file_size_max and third <= std.math.maxInt(u16))
             .{ .at = .{ .offset = @intCast(second), .gen = @intCast(third) } }
@@ -345,13 +349,6 @@ fn stream_row(fields: []const u8, field_widths: [3]u32) ?Entry {
             null,
         else => null, // 0 is free; other kinds are reserved, read as nothing
     };
-}
-
-fn big_endian(bytes: []const u8) u64 {
-    assert(bytes.len <= field_bytes_max);
-    var value: u64 = 0;
-    for (bytes) |byte| value = (value << 8) | byte;
-    return value;
 }
 
 /// The objects `/Index` numbers, pairs of a first and a count; all of `/Size` without it.

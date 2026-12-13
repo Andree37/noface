@@ -42,6 +42,7 @@ const page_work = @import("render/page_work.zig");
 const pdf_cover = @import("render/cover.zig");
 const stand_in = @import("render/stand_in.zig");
 const truetype = @import("gfx/truetype.zig");
+const sfnt = @import("gfx/sfnt.zig");
 const page_shapes = @import("gfx/page.zig").Shapes;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.setup);
@@ -329,7 +330,7 @@ fn mapped_face(face_path: [*:0]const u8, what: []const u8) ?truetype.Info {
         log.info("no {s} face: {s}", .{ what, @errorName(err) });
         return null;
     };
-    const face = if (truetype.tables_inside(data)) truetype.init(data) else null;
+    const face = if (sfnt.tables_inside(data)) truetype.init(data) else null;
     if (face == null) {
         log.info("no {s} face: not a font", .{what});
         file.unmap(data);

@@ -4,6 +4,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Page = @import("page.zig").Page;
 const truetype = @import("truetype.zig");
+const sfnt = @import("sfnt.zig");
 const glyph_cache = @import("glyph_cache.zig");
 const unicode = @import("../text/unicode.zig");
 
@@ -33,14 +34,14 @@ pub const Font = struct {
     /// the file.
     pub fn usable(ttf: []const u8) bool {
         if (!tables_inside(ttf)) return false;
-        assert(ttf.len >= truetype.table_directory_size);
+        assert(ttf.len >= sfnt.table_directory_size);
         const info = truetype.init(ttf) orelse return false;
         return truetype.glyph_index(&info, 'a') != 0 and truetype.glyph_index(&info, 'A') != 0;
     }
 
     /// A TrueType or OpenType font (or the first of a collection) whose tables all lie
     /// within `data`: the font reader's own rule (gfx/truetype.zig).
-    pub const tables_inside = truetype.tables_inside;
+    pub const tables_inside = sfnt.tables_inside;
 
     pub fn init(ttf: []const u8, px: f32, line_spacing: f32) !Font {
         // Sizes and spacings are noface's own, from its tables, never a book's
@@ -387,7 +388,7 @@ test "a font with no height is turned down, not scaled by infinity or flipped" {
     for ([_]i16{ 0, 1 }) |above| {
         var flat: [go.len]u8 = go.*;
         // Moves the font's descent, in its hhea table after its version and ascent
-        const offset = truetype.table_in(&flat, "hhea").?.offset;
+        const offset = sfnt.table_at(&flat, 0, "hhea").?.offset;
         const ascent = std.mem.readInt(i16, flat[offset + 4 ..][0..2], .big);
         std.mem.writeInt(i16, flat[offset + 6 ..][0..2], ascent + above, .big);
         try std.testing.expectError(error.BadFont, Font.init(&flat, 30, 1.2));

@@ -166,7 +166,7 @@ fn view_box_of(text: []const u8) ?ViewBox {
 /// `meet` or `slice`); the default, `xMidYMid meet`, for what isn't one.
 // Assertions: it reads the file's own attribute, which may hold anything.
 pub fn fit_of(text: []const u8) Fit {
-    var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    var words = std.mem.tokenizeAny(u8, text, xml.whitespace);
     var first = words.next() orelse return .{};
     if (std.mem.eql(u8, first, "defer")) first = words.next() orelse return .{};
     var fit: Fit = .{};
@@ -253,7 +253,7 @@ fn first_svg(t: *xml.Tokenizer) ?xml.Tag {
     // Bounded: each token moves on through the data
     while (t.next()) |token| switch (token) {
         .text => |text| {
-            for (text) |byte| if (!numbers.is_space(byte)) return null;
+            for (text) |byte| if (!xml.is_space(byte)) return null;
         },
         .open => |tag| return if (std.mem.eql(u8, tag.name, "svg")) tag else null,
         .close => return null,

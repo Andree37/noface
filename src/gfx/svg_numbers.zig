@@ -6,6 +6,7 @@
 //! file's numbers are read as far as they go and no further. The picture's size (its
 //! root, svg_header.zig) and its drawing (render/svg.zig) read numbers only here.
 const std = @import("std");
+const xml = @import("../base/xml.zig");
 const assert = std.debug.assert;
 
 /// CSS pixels to an inch (CSS 2.1, 4.3.2): what every absolute unit is measured by.
@@ -75,7 +76,7 @@ pub const Scanner = struct {
     /// The text past white space from where it is.
     pub fn skip_space(s: *Scanner) void {
         assert(s.at <= s.text.len);
-        while (s.at < s.text.len and is_space(s.text[s.at])) s.at += 1;
+        while (s.at < s.text.len and xml.is_space(s.text[s.at])) s.at += 1;
     }
 
     /// White space, then a comma and white space after it if there is one: what
@@ -163,11 +164,6 @@ pub fn number_of(text: []const u8) ?f32 {
     const found = s.number() orelse return null;
     if (!s.done()) return null;
     return found;
-}
-
-/// White space as XML has it (2.3, `S`).
-pub fn is_space(byte: u8) bool {
-    return byte == ' ' or byte == '\t' or byte == '\n' or byte == '\r';
 }
 
 /// Where the number starting at `start` ends: past a sign, digits with a point among or

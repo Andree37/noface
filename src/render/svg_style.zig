@@ -655,7 +655,7 @@ fn skip_space_and_comments(text: []const u8, from: u32) u32 {
     var at = from;
     // Bounded: each pass moves past a comment, or ends
     while (at < text.len) {
-        while (at < text.len and numbers.is_space(text[at])) at += 1;
+        while (at < text.len and xml.is_space(text[at])) at += 1;
         if (!std.mem.startsWith(u8, text[at..], "/*")) break;
         const end = std.mem.indexOfPos(u8, text, at + 2, "*/") orelse return @intCast(text.len);
         at = @intCast(end + 2);

@@ -21,7 +21,9 @@ pub const Token = union(enum) {
 /// Markup comes out of a book's zip, whose files are far smaller (zip.zig's size_max),
 /// so a position in it fits in 32 bits.
 const data_size_max = std.math.maxInt(u32);
-const whitespace = " \t\r\n";
+/// White space as XML has it (2.3, `S`): space, tab, carriage return, line feed; not a
+/// vertical tab or a form feed, which XML doesn't allow at all.
+pub const whitespace = " \t\r\n";
 const cdata_open = "<![CDATA[";
 const cdata_close = "]]>";
 /// Longer names between `&` and `;` aren't entities: the longest known is "hellip".
@@ -133,12 +135,17 @@ pub fn local_name(name: []const u8) []const u8 {
     return local;
 }
 
+/// Whether `byte` is white space as XML has it (`whitespace`).
+pub fn is_space(byte: u8) bool {
+    return std.mem.indexOfScalar(u8, whitespace, byte) != null;
+}
+
 /// The first position from `from` on that isn't whitespace, or the end.
 fn skip_whitespace(text: []const u8, from: u32) u32 {
     assert(text.len <= data_size_max);
     assert(from <= text.len);
     var at = from;
-    while (at < text.len and std.ascii.isWhitespace(text[at])) at += 1;
+    while (at < text.len and is_space(text[at])) at += 1;
     return at;
 }
 
@@ -152,7 +159,7 @@ pub fn attribute(attributes: []const u8, name: []const u8) ?[]const u8 {
         at = skip_whitespace(attributes, at);
         const name_start = at;
         while (at < attributes.len and attributes[at] != '=' and
-            !std.ascii.isWhitespace(attributes[at])) at += 1;
+            !is_space(attributes[at])) at += 1;
         const this = local_name(attributes[name_start..at]);
         at = skip_whitespace(attributes, at);
         if (at >= attributes.len or attributes[at] != '=') {
@@ -257,6 +264,13 @@ test "attributes read with any quoting, and missing ones are null" {
     try std.testing.expectEqualStrings("en", attribute(a, "lang").?);
     try std.testing.expectEqualStrings("y", attribute(a, "data-x").?);
     try std.testing.expect(attribute(a, "src") == null);
+}
+
+test "white space is XML's four, no vertical tab or form feed" {
+    for (" \t\r\n") |byte| try std.testing.expect(is_space(byte));
+    for ("\x0b\x0c\x00a") |byte| try std.testing.expect(!is_space(byte));
+    // A form feed is no gap between an attribute's name and its value
+    try std.testing.expect(attribute("x\x0c=\"1\"", "x") == null);
 }
 
 test "entities decode, unknown ones stay" {

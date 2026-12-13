@@ -221,7 +221,7 @@ const Walk = struct {
         const declared: svg_style.Declared = .of(root.element(), walk.doc.sheet);
         const style = svg_style.computed(&.{}, &declared, viewport);
         if (!style.displayed) return;
-        const opened = try walk.open(&style, null, whole, ctm);
+        const opened = try walk.open(&style, null, whole, ctm, viewport);
         walk.push(.{
             .element = 0,
             .next = root.first_child,
@@ -317,7 +317,13 @@ const Walk = struct {
         const parent = placing.parent;
         const node = &walk.doc.nodes[element];
         assert(node.kind == .g or node.kind == .a or node.kind == .@"switch");
-        const opened = try walk.open(placing.style, null, parent.opened_clip(), placing.ctm);
+        const opened = try walk.open(
+            placing.style,
+            null,
+            parent.opened_clip(),
+            placing.ctm,
+            parent.viewport,
+        );
         walk.push(.{
             .element = element,
             .next = node.first_child,
@@ -343,7 +349,13 @@ const Walk = struct {
         const x = length_of(node, "x", placing.style, parent.viewport.width, 0);
         const y = length_of(node, "y", placing.style, parent.viewport.height, 0);
         const moved = (Matrix{ .e = x, .f = y }).then(placing.ctm);
-        const opened = try walk.open(placing.style, null, parent.opened_clip(), moved);
+        const opened = try walk.open(
+            placing.style,
+            null,
+            parent.opened_clip(),
+            moved,
+            parent.viewport,
+        );
         walk.push(.{
             .element = element,
             .next = target,
@@ -383,7 +395,7 @@ const Walk = struct {
             viewport = .{ .width = box.width, .height = box.height };
         }
         const bounds: Box = .{ .x0 = 0, .y0 = 0, .x1 = width, .y1 = height };
-        var opened = try walk.open(style, null, parent.opened_clip(), placing.ctm);
+        var opened = try walk.open(style, null, parent.opened_clip(), placing.ctm, parent.viewport);
         opened = try walk.clip_box(opened, bounds, at);
         walk.push(.{
             .element = element,
@@ -406,7 +418,13 @@ const Walk = struct {
         var bounds: svg_path.Bounds = .{};
         geometry(node, style, viewport, &bounds);
         const box = bounds.box();
-        const opened = try walk.open(style, box, placing.parent.opened_clip(), placing.ctm);
+        const opened = try walk.open(
+            style,
+            box,
+            placing.parent.opened_clip(),
+            placing.ctm,
+            viewport,
+        );
         defer walk.close(&opened);
         if (!style.visible) return;
         const placed: svg_paint.Placed = .{ .box = box, .ctm = placing.ctm, .viewport = viewport };
@@ -458,7 +476,13 @@ const Walk = struct {
     fn text(walk: *Walk, node: u32, placing: *const Placing) error{OutOfMemory}!void {
         assert(walk.doc.nodes[node].kind == .text);
         const parent = placing.parent;
-        const opened = try walk.open(placing.style, null, parent.opened_clip(), placing.ctm);
+        const opened = try walk.open(
+            placing.style,
+            null,
+            parent.opened_clip(),
+            placing.ctm,
+            parent.viewport,
+        );
         defer walk.close(&opened);
         var scratch = std.heap.ArenaAllocator.init(walk.work);
         defer scratch.deinit();
@@ -499,7 +523,7 @@ const Walk = struct {
         const scale = ctm.scale();
         const gray = try walk.decoded_part(index, width * scale, height * scale) orelse return;
         const box: Box = .{ .x0 = x, .y0 = y, .x1 = x + width, .y1 = y + height };
-        var opened = try walk.open(style, box, placing.parent.opened_clip(), ctm);
+        var opened = try walk.open(style, box, placing.parent.opened_clip(), ctm, whole);
         defer walk.close(&opened);
         const fit = svg_header.fit_of(node.attribute("preserveAspectRatio") orelse "");
         if (fit.slice) opened = try walk.clip_box(opened, box, ctm);
@@ -556,17 +580,19 @@ const Walk = struct {
     }
 
     /// What an element opens before it's drawn: its clip path (14.3.5) narrowing the
-    /// clip `within`, then, its opacity less than whole, a group it's drawn in (14.5).
+    /// clip `within`, its lengths of `viewport`, the one the element is in; then, its
+    /// opacity less than whole, a group it's drawn in (14.5).
     fn open(
         walk: *Walk,
         style: *const Style,
         box: ?Box,
         within: Clip,
         ctm: Matrix,
+        viewport: Viewport,
     ) error{OutOfMemory}!Opened {
         assert(walk.painter.raster.between_shapes());
         var opened: Opened = .{ .clip = within };
-        if (style.clip_path) |id| opened = try walk.clip_path(opened, id, box, ctm);
+        if (style.clip_path) |id| opened = try walk.clip_path(opened, id, box, ctm, viewport);
         const layers = &walk.layers;
         // Past the groups the layers hold, drawn straight, its opacity left out
         if (style.opacity < 1 and layers.holds_another()) {
@@ -589,14 +615,15 @@ const Walk = struct {
 
     /// The clip narrowed by the `clipPath` `id` names (14.3.5): its shapes' union, each
     /// through its own transform and the clip path's, in user space or the element's
-    /// box (`clipPathUnits`); left as it is for one that names none, or of a box the
-    /// element hasn't.
+    /// box (`clipPathUnits`), their lengths of `viewport`; left as it is for one that
+    /// names none, or of a box the element hasn't.
     fn clip_path(
         walk: *Walk,
         opened: Opened,
         id: []const u8,
         box: ?Box,
         ctm: Matrix,
+        viewport: Viewport,
     ) error{OutOfMemory}!Opened {
         assert(id.len > 0);
         const doc = walk.doc;
@@ -615,18 +642,17 @@ const Walk = struct {
             };
         }
         const placed = own_transform(node).then(units).then(ctm);
-        const rule = walk.clip_shapes(clip_node, placed);
+        const rule = walk.clip_shapes(clip_node, placed, viewport);
         const made = try walk.narrowed(opened, rule);
         assert(made.clipped);
         return made;
     }
 
     /// The clip path's shapes made one path, each through its own transform and
-    /// `placed`: the clip rule of its first, or nonzero.
-    fn clip_shapes(walk: *Walk, clip_node: u32, placed: Matrix) raster.Rule {
+    /// `placed`, their lengths of `viewport`: the clip rule of its first, or nonzero.
+    fn clip_shapes(walk: *Walk, clip_node: u32, placed: Matrix, viewport: Viewport) raster.Rule {
         const doc = walk.doc;
         assert(doc.nodes[clip_node].kind == .clip_path);
-        const viewport = walk.top().viewport;
         var rule: ?raster.Rule = null;
         var child = doc.nodes[clip_node].first_child;
         for (0..svg_tree.elements_max) |_| {
@@ -910,6 +936,17 @@ test "an image draws the picture its part holds, placed as it asks" {
     try std.testing.expect(test_gray(pixels, 40, 3, 10) < 32); // Its black half
     try std.testing.expect(test_gray(pixels, 40, 16, 10) > 224); // Its white half
     try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 40, 30, 10)); // None there
+}
+
+test "the root's own clip path is of its viewport, as it opens before anything's in it" {
+    // Once its clip path's shapes read the viewport of a frame not yet there (found by
+    // the SVG fuzzer, seed 7)
+    const clipped = "<svg viewBox='0 0 10 10' clip-path='url(#left)'><clipPath id='left'>" ++
+        "<rect width='50%' height='100%'/></clipPath><rect width='10' height='10'/></svg>";
+    const pixels = try test_drawn(clipped, 10, 10, &.{});
+    defer std.testing.allocator.free(pixels);
+    try std.testing.expect(test_gray(pixels, 10, 2, 5) < 64); // Inside the clip
+    try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 10, 8, 5)); // Past it
 }
 
 test "what isn't an SVG isn't drawn, and a damaged one is drawn as far as it reads" {

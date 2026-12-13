@@ -1,7 +1,10 @@
 //! A reading place kept outside noface, by the device's own software: where its reader,
 //! or another device it syncs with, last had a book. Each device family finds and keeps
 //! these its own way (src/platform.zig picks which); the reader only sees what's here,
-//! in its own numbering.
+//! in its own numbering. The device's place is asked once as a book opens: taken when
+//! this device's own reader made it later than noface's save, and offered on a card
+//! when another device did. noface's own is kept as the book closes or the device
+//! locks, stamped with its save's time, so it never reads back as a later one.
 const std = @import("std");
 const assert = std.debug.assert;
 const book_model = @import("book.zig");

@@ -5,7 +5,17 @@
 //! forward). Read once as a book opens; kept as noface closes it or locks, queued for
 //! Amazon as the stock reader queues them, so the Kindle apps and other devices open
 //! where noface left off. A book is named as its highlights are (`annotations.name_of`).
-//! (Found on firmware 5.20: docs/DEVELOPING.md.)
+//!
+//! The database is laid out as firmware 5.20 has it. `local_most_recent_read` is a row
+//! of `nonsyncable_annotations`, never sent; Amazon's two, each with the name of the
+//! device that made it (`Local` for this Kindle), are sent from the `local_edit` outbox
+//! in a row the same shape as Amazon's own, as highlights are. A book's dataset id
+//! (whose last digit says whether it's owned) and its `book_data` are copied from its
+//! own rows, so a book the Kindle has never named is left alone. The database is asked
+//! once, read-only, waiting a moment for a write (annotation_db.zig): a reader that
+//! holds it makes the stock reader's own saves fail. The stock reader on this Kindle
+//! opens at a place of its own, in the book's `.sdr` sidecar, not at these, so a place
+//! noface keeps reaches it only through Amazon.
 const std = @import("std");
 const assert = std.debug.assert;
 const annotation_db = @import("annotation_db.zig");

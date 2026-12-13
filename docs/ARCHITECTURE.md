@@ -1,0 +1,380 @@
+# How noface is built
+
+How the code is laid out, how device families plug in, and how a screen works. How to
+build and test it is in [DEVELOPING.md](DEVELOPING.md).
+
+## Folders
+
+Code is split by who owns it. `zig build check` fails if a file imports across these lines.
+
+- `src/kindle/`: everything that knows Amazon: the KFX format, lipc services, the
+  store, annotation sync, the catalog export, fonts, and the Kindle's own event
+  sources (`events.zig`: powerd's and the USB watchers, the power key). Reached only
+  as "Device families" below says.
+- `src/epd/`: the e-ink screen on any device: the framebuffer (`fb.zig`) and the
+  screen drawn into it (`screen.zig`). Screens ask for a kind of refresh (`.page`,
+  `.screen`, `.flash`, `.quick`, `.clock`, `.clean`); the panel driver turns those into
+  its waveforms.
+- `src/panels/`: each panel driver: `kindle_hwtcon.zig`, MediaTek's, on every Kindle
+  noface knows, and `pretend.zig`, the pretend reader's.
+- `src/input/`: touch input on any device: what touches become (`action.zig`), how a
+  screen takes them (`modes.zig`), the thumb zones (`touch.zig`), gestures, and the
+  wait (`input.zig`), joined to the device's own event sources.
+- `src/platform/`: the contracts each family's code keeps (`contracts.zig`) and the
+  check of them (`conforms.zig`).
+- `src/sys/`: the system: files, processes with timeouts, time. `sys/calls.zig` is the
+  system calls under Linux's names: Linux's own on a device, the C library's on a
+  Mac (`sys/calls_portable.zig`), so everything but a device's screen and touch
+  drivers builds and runs on a computer too.
+- `src/model/`: our data, with no I/O: books, settings, the library, highlights,
+  bookmarks, search, the dictionary format, the reading journal, reading stats.
+- `src/gfx/`: pixels, fonts and pictures.
+- `src/layout/`: setting a book's text into pages, and hyphenation.
+- `src/ui/`: drawing screens and mapping taps to controls.
+- `src/epub/`: the open EPUB format, read into our model.
+- `src/library/`: the library's index on the user drive: built from the catalog, the
+  EPUBs found and the series set by hand, mapped, and its books' ids sorted in memory
+  (8 bytes a book) by the comparisons `model/catalog.zig` sorts a list with.
+- `src/base/`: building blocks every folder may use: memory budgets, checks.
+- `src/screens/`: the flow of each screen.
+- `src/testing/`: the fake devices the scenario tests run against, each family's in
+  `src/testing/<family>/`. No other folder may import it.
+- Files at the top of `src/`: the App (`app.zig`, what screens share) and what it's
+  made of, each owning its part: `display.zig` (the screen, the page cache and the
+  overlay sheets are composed in), `user_data.zig` (the reader's settings, speed and
+  journal, and their files), `regions.zig` (the memory read into), `languages.zig`
+  (hyphenation and dictionaries) and `typefaces.zig` (the reading fonts). These may
+  import anything but `screens/` and `testing/`, as screens build on them. The roots
+  put a program together and may import anything: `setup.zig` (assembling an App, the
+  same way for the device and the tests), `main.zig` (startup), `scenarios.zig` (the
+  scenario tests, also run on the device as `noface selftest`; the scenarios
+  themselves are in `scenarios/`, by what they're about, with `harness.zig`, which
+  plays them, and `taps.zig`, their touches by name), `core.zig` (what the
+  tools share) and `tests.zig` (every unit test). The scenarios stay at the top
+  because a Zig program's main file can only import files below it.
+- What a screen keeps between openings sits beside the drawing it serves, in `ui/`
+  (`aa.Kept`, `lock.Kept`), and the App holds it.
+- Where noface, the reader's things and the books are on a device is its family's
+  `storage` part (`src/kindle/paths.zig` on the Kindle), for the app and its launcher
+  alike; a test checks that KPM's `launch.sh` and the startup file name the launcher
+  it does. The names of noface's own files in its data folder are in `sys/paths.zig`.
+- `device/<family>/`: what's installed on a device besides the programs, packed from
+  its `family_builds` row. `device/kindle/` holds KPM's `launch.sh` shim, the startup
+  file, and `jxr2pgm`, the picture helper that decodes JPEG XR with the Kindle's own
+  library.
+- `tools/`: development tools, not part of the app. `tools/check/` holds the boundary
+  check, `build_dictionary` builds the dictionaries, `pgm2png` converts snapshots,
+  `package` packs a release, `zip_table` writes the release's table of the models it
+  carries, and `fbrec` and `touchsim` record the screen and fake taps, for timing and
+  demos. `e2e` and `panelshot` run on the device and reach its family's parts through
+  `core.zig` (its book list, its touch panel, its power key), which exports
+  `platform.zig`'s, never a family's files. A family's own tools are named in its
+  `family_builds` row (the Kindle's `xtap`, which taps its stock screens through their
+  X server).
+
+The exact rules are at the top of `tools/check/boundaries.zig`.
+
+## Device families
+
+The Kindle is the one device family noface ships for. The code is shaped so another (a
+Kobo, or any Linux e-ink reader) is added as new folders plus the edits outside them
+listed under "Adding a family" below, never as a test of which device this is.
+`-Dlayout=<model>` is the one choice: the model says its family (`model/families.zig`),
+and everything else follows from it. A second family, the pretend reader
+(`src/pretend/`), exists for the tests alone and never ships: it has every part a
+family must have and none of the features a family may have, so every contract is
+written for two families and every stand-in is used.
+
+- Each family declares itself once, in `src/<family>/family.zig`: `parts`, a
+  `platform/contracts.zig` `Parts` value naming each part as a module (its panel
+  driver, its event sources, its book tables, its `storage`, its `system_fonts`, its
+  `status`, `power` and `lights`, its `launch`, its `diagnosis` and its
+  `downloads`), and
+  `parts.features`, each of the
+  family's own features as a module or a written `null` for a family without it; and
+  `device_word`, the device as the screens name it. Its imports are top-level consts.
+- A family is switched on in three places: `src/platform.zig` for the app
+  (`declared_of`), `scenarios/family.zig` for the scenarios (its own scenarios and
+  its fake device), and `build.zig` for what is built (`family_builds`, one row a
+  family: what its programs are built for, its helper program, the files its package
+  carries, and whether it ships). Only those three may import `model/families.zig`.
+- `platform.zig` exports what was chosen: `Screen` (with the family's panel driver),
+  `Input` (with its event sources), `books` (its own book formats, covers and picture
+  decoders, as tables `formats.zig` walks), `panel`, `events`, `storage` (where the
+  app, its data and the books are), `system_fonts` (the device's typefaces' files, in
+  the order its models' profiles name them, and where the reader's own and a
+  typeface for missing characters are, if it has them; `font_files.zig` offers
+  them), `status` (what the status bar and quick panel show, read at once), `power`
+  (whether the device is awake, asked by the app and the launcher's watchdog alike;
+  keeping it so; `sleep`, which the lock screen calls once its last drawing is sent,
+  nothing where the device's own software suspends it; and `wake`, its power key
+  pressed, for the device tests), `lights` (the front light and its warmth), `launch`
+  (how the launcher starts noface: its waits, and what it stops first), `diagnosis`
+  (the family's own lines of `noface doctor`, `src/doctor.zig`), `downloads` (how it
+  fetches a file and unpacks a zip, as two shell functions a download's script
+  calls), `device_word`,
+  `family_tests`, one line per feature (`reading_place`, `notes`, `catalog`, `store`,
+  `cloud_sync`, `radio`, `bluetooth`, `warmth_schedule`, `home`, `start_at_boot`),
+  and `wifi_saver`. It is the only place a feature's `null` is looked at:
+  `feature_of` holds each feature's stand-in in `platform/absent/` and its line in
+  the table below, and a feature is resolved to the family's module or that
+  stand-in. The app calls every verb with no condition. A stand-in answers neutrally
+  (null, false, nothing done) when a generic flow, saved state or a setting can reach
+  the verb, and may panic only for a verb whose every
+  caller is a control shown only when the feature is offered, or one taking a book
+  as the feature names it, which its stand-in never makes.
+- `platform.offers` is what the screens may show: each feature the family declares
+  (one a model can't use, as the warmth's schedule on a model without warmth, left
+  out by its profile), its `device_word`, its store's name for the reader's books
+  there (`store_library`), and its way back to its own screens (`home_name`). It is
+  known at compile time, and the screens pass it to the ui tables that filter by it
+  (the quick panel's tiles and switches, `ui/menu.zig`, the Aa sheet's switches,
+  `ui/aa.zig`, and a book's actions, `ui/book_actions.zig`, each with the feature it
+  `needs`; a label names the device as `{device}` or `{home}`, which
+  `model/offers.zig` `worded` puts in); nothing else may depend
+  on a feature. A scenario says the features it `needs`, and runs only where they are
+  all offered. None but
+  `platform.zig` asks what a family's module has (`@hasDecl` or `@hasField` of
+  `platform` or a name for it, read token by token by `tools/check/boundaries.zig`).
+- Each part keeps a contract (`platform/contracts.zig`): every declaration it names,
+  of exactly that type, and no `pub var`, checked by `platform/conforms.zig` for every
+  family on every build, not only the one built, and every stand-in on its own. A
+  feature's contract and invariants are named beside its stand-in in `platform.zig`
+  `feature_of`. A part gets a contract only once its
+  shape doesn't depend on the one family there is. Add one with its implementers in
+  the same commit.
+- What a device does differently is data in its profile (`model/device.zig`: memory
+  free, input fallbacks, how its touch panel lies against its screen, lights, its own
+  typefaces), a member of a family's table, or a feature it declares, never an `if`.
+  The input loop beats the launcher's watchdog's heartbeat on every device; a
+  family's events only say what its device did (`.lock`, `.unlock`, `.page_key`,
+  `.charger`, `.computer`).
+- Each family has a folder of its own in each layer: its code in `src/<family>/`, its
+  fake device in `src/testing/<family>/`, its scenarios in `src/scenarios/<family>/`,
+  and its recorded commands in `src/testdata/recorded/<family>/`. Its code's folder has
+  one boundary rule, made from `tools/check/family_reach.zig` `device_family_folders`.
+  Its code's unit tests and its panel driver's run through `platform.family_tests`
+  (listed in `src/<family>/tests.zig`), its fake's through `scenarios/family.zig`
+  `fake_tests` (listed in `src/testing/<family>/tests.zig`), on its layouts alone.
+  `src/tests.zig` lists the tests every layout runs, and names no family.
+- `tools/check/family_reach.zig` `family_importers` lists, exactly, the files outside
+  the families' folders and `src/panels/` that reach them: the selectors
+  (`platform.zig`, the fakes, each family's `family.zig` and the Kindle's
+  self-test books). `zig build check` fails on a file reaching a family's code that it
+  doesn't list, or one it lists that no longer does.
+- Every model of every family is built and tested: `zig build layouts`, in `gates`,
+  builds the app and its launcher for each and runs the unit tests and the scenarios
+  on each, the pretend reader's among them, so a generic flow is played against every
+  stand-in. A model is shipped only if its family's `family_builds` row says it
+  ships, which the pretend reader's never does.
+- Every command a scenario asks of the fake device that changes it (a setting set,
+  a job started, a store action, a database written) and every program it would have
+  started is recorded and compared with `src/testdata/recorded/<family>/calls.txt`,
+  one file for every model of the family. What only reads (properties, the time,
+  device files) isn't: a run asks it over and over as it waits. A change to what
+  noface does to the device is seen there, and a commit that makes one says why. The
+  event loop's own turn, its waits and watchers, is tested on its own
+  (`input/input.zig`) with a pretend family's sources.
+- `noface selftest` runs the scenarios on the device, then checks its own fonts,
+  dictionaries and `storage.checked_files`, and opens a few of its books: EPUBs from
+  the documents folder, and the device's own, which `scenarios/family.zig`
+  `selftest` lists (the Kindle's in `scenarios/kindle/selftest.zig`, from its book
+  list, with their notes as Amazon's database has them).
+
+### What each family provides
+
+Made from the code: a test in `src/platform.zig` fails while this table differs from
+what the families declare, and prints the table to paste. `pretend` is the tests'
+family, never shipped.
+
+| feature | what | contract | when absent | kindle | pretend |
+|---|---|---|---|---|---|
+| reading_place | Reading places kept and synced by the device's own software | `ReadingPlace` | `src/platform/absent/reading_place.zig` | yes | none |
+| notes | Highlights and bookmarks kept and sent by the device's own software | `Notes` | `src/platform/absent/notes.zig` | yes | none |
+| catalog | The device's own list of its books, read beside the EPUBs found | `Catalog` | `src/platform/absent/catalog.zig` | yes | none |
+| store | A store's cloud books: download, remove a download, mark read | `Store` | `src/platform/absent/store.zig` | yes | none |
+| cloud_sync | The device's own sync, from the quick panel's Sync tile | `CloudSync` | `src/platform/absent/cloud_sync.zig` | yes | none |
+| radio | Airplane mode, its tiles, and Wi-Fi off while reading | `Radio` | `src/platform/absent/radio.zig` | yes | none |
+| bluetooth | Bluetooth's tile | `Bluetooth` | `src/platform/absent/bluetooth.zig` | yes | none |
+| warmth_schedule | The warmth's schedule switch, on a model with warmth | `WarmthSchedule` | `src/platform/absent/warmth_schedule.zig` | yes | none |
+| home | The device's own screens, paused while noface runs, and the way back | `Home` | `src/platform/absent/home.zig` | yes | none |
+| start_at_boot | Opening noface as the device starts, from the Aa sheet's switch | `StartAtBoot` | `src/platform/absent/start_at_boot.zig` | yes | none |
+
+On the Kindle, `reading_place` is `src/kindle/reading_place.zig`: places kept in the
+annotation database, synced with Amazon's Kindle apps. `notes` is
+`src/kindle/notes.zig`: the highlights and bookmarks of every book Amazon names, in
+the same database, sent by Amazon's sync. A book the family's notes name none of (on
+the Kindle, an EPUB copied over the cable; on a family without `notes`, every book)
+keeps its notes in noface's own file beside its state
+(`screens/reader/note_store.zig`). `catalog` is `src/kindle/catalog.zig`: the book
+list the launcher exports from Amazon's catalog into library.tsv, read a line at a
+time. The list's file is the one the launcher names and starts noface with
+(`src/launch.zig` `device_folders`); a family without a catalog never writes it. The
+library (`library/builder.zig`) can't ask the device, so the screens hand it a
+`model/catalog.zig` `Source` made from that file and the family's catalog; each book it lists is
+marked `origin = .device`, and a file noface's own walk of the documents folder finds
+that the list already gave is listed once, as the device's. `store` is
+`src/kindle/store.zig`, Amazon's cloud library: Download, Remove download and Hide are
+offered only with a store, and a book's read mark is the store's where it
+`keeps_mark` (on the Kindle, every book but an EPUB), noface's with the book's place
+otherwise. A store needs the catalog, the one way a book in its cloud is listed, and
+a catalog that lists books in the cloud (`lists_cloud`) needs a store; a store needs
+`home` too, the device's own screens, where a hidden book is deleted from the store
+(`ui/book_actions.zig` `hide_note`). All three are checked in `platform.zig`.
+`cloud_sync` is `src/kindle/cloud_sync.zig`, the
+stock Sync, which the Kindle's places and notes are sent by too; `radio` is
+`src/kindle/radio.zig`, airplane mode, which cuts Bluetooth (`cuts_bluetooth`, so the
+family must have `bluetooth`, `src/kindle/bluetooth.zig`), with how long its
+connection manager takes at boot (`ready_ms`) before the launcher puts back a radio
+noface left off; `warmth_schedule` is `src/kindle/warmth_schedule.zig`, powerd's
+schedule, offered only on a model whose profile has warmth, which `platform.zig`
+`offers` decides once and the quick panel asserts. `home` is `src/kindle/home.zig`, the stock screens (the
+screensaver, pillow and awesome) paused while noface runs and put back by the
+launcher, named "Kindle" on the quick panel's way out; a family without one has no
+way out on its panel. `start_at_boot` is `src/kindle/start_at_boot.zig`, the upstart
+job the Aa switch installs after asking, with how long into a boot noface waits for the
+stock home to draw (`boot_wait_ms`), longer than a launched start's.
+
+Wi-Fi off while reading (`src/wifi_saver.zig` `Saver`) is made by `platform.zig` over
+the family's `radio` and `bluetooth`, as `platform.wifi_saver`; a family without a
+radio has its stand-in, `platform/absent/wifi_saver.zig`, which never pauses. Its note
+is `sys/wifi_note.zig` `NotePath`, owned by whoever acts on the radio: the app, and the
+launcher, which puts the radio back after the device's own screens, on every exit and
+crash.
+
+### Adding a family
+
+The family's own code goes in new folders. These edits are made outside them; all but
+the last are checked, by the compiler, the tests or `zig build check`:
+
+1. `model/models.zig`: each of its models in `Model`.
+2. `model/families.zig`: its member of `Family`, and its models' arm in `family`.
+3. `model/device.zig`: each model's arm in every profile switch (its names, screen,
+   memory, input fallbacks, how its touch panel lies against its screen, lights and
+   typefaces).
+4. `src/<family>/family.zig`: every part and feature declared, a feature it lacks as a
+   written `null` (the compiler names what's missing), with the folder's modules and
+   its `tests.zig`. Among the parts: its storage, with the folders of its own the walk
+   for books passes over; its events, which open whatever its device has beside the
+   touch panel (keys, its own services) and say what it did, its page keys as
+   `.page_key`; its power, whose `sleep` suspends a device whose own software
+   doesn't, once the lock screen is drawn, and whose `wake` presses its power key;
+   and its downloads, its `fetch` and `unpack`.
+5. `src/platform.zig` `declared_of`: its arm.
+6. `src/panels/`: its panel driver, unless it uses one already there, with its
+   `prepare`, which sets the framebuffer's depth and rotation as noface draws (a byte
+   a pixel, upright) before its size is checked; the family's home puts the device's
+   own back.
+7. `src/testing/<family>/`: its fake device and its `tests.zig`. The fake keeps
+   `scenarios/fake_device.zig` `FakeDevice`: it starts as the scenario's
+   `World.device` says and tells what it saw in `World.Seen`, both keyed by feature in
+   `testing/world.zig`.
+8. `src/scenarios/<family>/`: its own scenarios, its self-test books (with which
+   errors opening one say it's a book noface doesn't open, `refused`), and its book of
+   the device's own for the scenarios that open one (`device_book`). Only these and
+   `scenarios/family.zig` reach its fake.
+9. `scenarios/family.zig`: its arm in each switch (its scenarios, its fake, its fake's
+   tests, its self-test books and its device book).
+10. `src/testdata/recorded/<family>/calls.txt`: its recorded commands, and
+    `src/testdata/recorded/<model>/` for each model's screens and page breaks
+    ([DEVELOPING.md](DEVELOPING.md#tests)).
+11. `tools/check/family_reach.zig`: its folder in `device_family_folders`, and its
+    `family.zig`, its fake and any other file outside its folders that reaches its
+    code in `family_importers`.
+12. `build.zig`: its `family_builds` row (what its programs are built for, its helper
+    program, its own development tools, its package's one folder, `package_root`,
+    which is the last part of its storage's `app_dir`, the files its package carries
+    from `device/<family>/`, and whether it ships), and in `unit_tests` any file of its
+    own its unit tests embed, as the Kindle's `launch.sh`.
+13. This file: the table under "What each family provides", pasted from what its test
+    prints, which then has the family's column.
+14. `docs/DEVICES.md`: its section, saying what it needs, how to install and remove
+    noface, and what only it offers. A model joins `model/models.zig` `shipped` once
+    it has passed on a real one ([DEVELOPING.md](DEVELOPING.md#which-devices)), and
+    the supported table with it, pasted from what `tools/zip_table.zig`'s test prints.
+
+### Adding a family-only feature
+
+1. Add its tag to `model/offers.zig` `Feature` and its field to
+   `platform/contracts.zig` `Features`, in the same place.
+2. Write its contract and its invariants in `platform/contracts.zig`.
+3. Write its stand-in in `platform/absent/<tag>.zig`, saying whether each verb is
+   neutral or panics, and naming the offered control that is a panicking verb's only
+   caller.
+4. Add its `<tag>_part` to `platform.zig`, naming its contract, its invariants, its
+   stand-in and its line for the table, its arm in `feature_of`, and its export.
+5. Add any assert on what it depends on.
+6. If it has a control, add it to its ui table with the feature it `needs`, shown only
+   when offered, and give the scenarios that use it their `needs`.
+7. Write it, or `null`, in every family's `family.zig`.
+8. Paste the table the test prints.
+9. Say what it is on each family's device that has it, in that family's section of
+   `docs/DEVICES.md`.
+
+## How a screen works
+
+noface has one event loop, `screen.run_root` (`screens/screen.zig`), and every screen
+runs on it. The screens open are a stack of fixed depth: the library
+(`screens/library.zig`) at its root, a book (`screens/reader.zig`) over it, and over
+either a card, a sheet, a list, the keyboard, the lock screen, the picture viewer or a
+finger being followed. Each turn the loop waits once for something to happen and hands
+it to exactly one screen: the one in front. A lock or a stop goes instead to the first
+screen under it that takes it (`takes`: the library, a book, the lock screen), and every
+screen in front of that one ends `interrupted` first. A tap whose finger touched while
+another screen was in front is dropped, as it was meant for that one.
+
+A screen is a struct that says only what makes it different:
+
+```zig
+const Bubble = struct {
+    pub const Result = void; // What it gives back when done
+    pub const touches = input_modes.Modes.sheet; // Optional: how it takes touches
+    a: *app.App,
+
+    pub fn draw(b: *Bubble, part: screen.Part) !void { ... } // .all, or .changing
+    pub fn on_tap(b: *Bubble, t: screen.Tap) !screen.Step(void) {
+        return .close; // Or .stay, .{ .redraw = .changing }, .{ .done = result }
+    }
+};
+```
+
+The screen under it keeps it in a field of its own, opens it by returning
+`.{ .push = screen.open(&self.bubble, &self.bubble_ending) }`, and reads how it ended
+(done with a result, closed, or interrupted) in its `on_resume`. A screen is drawn whole
+as it opens and again as each step asks. A screen that changes on its own adds
+`tick_us` and `on_tick`; holds, swipes and drags go to `on_action`; one whose touches or
+tick change as it's used says so in `setting` (the library, a book). A screen that only
+leads to others (a book's actions, setting a series, getting a dictionary) draws
+nothing itself and opens its first in `on_open`. Typing on the keyboard is
+`screens/typing.zig`, shared by every screen with a field: each keeps a `Typist` (the
+keyboard's layer, shift, and a held letter's accents), takes touches as `typing.touches`
+says, and hands it taps and holds; the keys and layers are `ui/keyboard.zig`'s. A list
+shown a page at a
+time is `goto.Pages` (`ui/goto.zig`); a card of rows is `card.over`
+(`screens/card.zig`); following a finger is `Drag` (`screens/drag.zig`).
+
+The build checks each screen: anything else made `pub` on it, a misspelled hook
+(`onTik`), or `tick_us` without `on_tick` fails with a message saying what's wrong. The
+`Example` at the end of `screens/screen.zig` is the screen to copy from.
+
+So a new screen never writes a wait loop, redraw flags or touch settings: there is
+only the one loop.
+
+## Where common changes go
+
+Most changes are one entry in one table; the code around it places, draws and saves
+it. The build or a test fails if a second place is needed and missed.
+
+| To add | Change | What follows by itself |
+|---|---|---|
+| A switch in Aa | a field in `Settings` (`model/settings.zig`), a line in `saved` there, a line in `switches` (`ui/aa.zig`) | its place on the tab, drawing, taps, saving; the page-break key counts it unless it's in `not_layout` |
+| A tile in the quick panel | a `Hit`, a line in `tiles` (`ui/menu.zig`), its action in `panel_control` (`screens/panel.zig`) | its place, icon, on/off look and label; the compiler wants the action |
+| A value from the device in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/status.zig`) | reading it with the others, the redraw when it changes, the fake device's answer |
+| A value kept per book | a field in `State` (`sys/state.zig`) | saving and reading it by name; older files read it as its default |
+| A file noface keeps | `sys/paths.zig` | the app and the launcher both use it |
+| A change to what a saved store holds or how it works it out | raise its version, as [DEVELOPING.md](DEVELOPING.md#saved-data) says | every reader's files of that store made again once |
+| A place on the device | its family's `storage` (`kindle/paths.zig`) | the app and the launcher both use it |
+| A tone, corner or the status strip's height | `ui/style.zig` | every screen using it |
+| An item in the reader's ⋮ menu | `screens/reader/more.zig` | |
+| A sheet, card or list | a struct opened with `screen.open` (see above) | its waiting, touches and redraws |
+| An App-wide font size or page margin | `setup.zig` | the device and the tests alike |

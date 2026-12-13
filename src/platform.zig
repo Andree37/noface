@@ -34,9 +34,9 @@ const epd = @import("epd/screen.zig");
 const input = @import("input/input.zig");
 const epub_format = @import("epub/format.zig");
 const pdf_format = @import("pdf/format.zig");
-/// The developer's guide, docs/DEVELOPING.md, whose table of what each family provides
+/// How noface is built, docs/ARCHITECTURE.md, whose table of what each family provides
 /// is checked below: the unit tests are given it (build.zig).
-const developing = @embedFile("developing_md");
+const architecture = @embedFile("architecture_md");
 /// The folder the family's package holds the app in (build.zig `family_builds`).
 const package_root = @import("layout").package_root;
 
@@ -57,7 +57,7 @@ const parts = declared.parts;
 
 /// What a family-only feature is: its contract and its invariants in
 /// platform/contracts.zig, its stand-in for a family that writes `null`, the line
-/// docs/DEVELOPING.md's table says of it, and whether it's offered only on a model with
+/// docs/ARCHITECTURE.md's table says of it, and whether it's offered only on a model with
 /// warmth (model/device.zig `light_levels`), as a model without has nothing for it to set.
 const FeaturePart = struct {
     contract: fn (comptime type) type,
@@ -390,7 +390,7 @@ comptime {
     contracts.wifi_saver_invariants(no_radio);
 }
 
-/// The table of what each family provides, in docs/DEVELOPING.md, as the code has it: a
+/// The table of what each family provides, in docs/ARCHITECTURE.md, as the code has it: a
 /// row a feature, a column a family.
 fn provides_table() []const u8 {
     comptime {
@@ -416,10 +416,10 @@ fn provides_table() []const u8 {
     }
 }
 
-test "docs/DEVELOPING.md lists what each family provides, as the code declares it" {
+test "docs/ARCHITECTURE.md lists what each family provides, as the code declares it" {
     const table = comptime provides_table();
-    if (std.mem.indexOf(u8, developing, table) == null) {
-        std.debug.print("docs/DEVELOPING.md's table is out of date; paste:\n{s}", .{table});
+    if (std.mem.indexOf(u8, architecture, table) == null) {
+        std.debug.print("docs/ARCHITECTURE.md's table is out of date; paste:\n{s}", .{table});
         return error.TableOutOfDate;
     }
 }

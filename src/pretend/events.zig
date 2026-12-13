@@ -1,6 +1,6 @@
 //! The pretend reader's event sources: none besides its touches, as a device whose own
 //! software tells noface nothing. Conforms to platform/contracts.zig `Events`; it lets
-//! the tests run every part of noface on a second family (docs/DEVELOPING.md).
+//! the tests run every part of noface on a second family (docs/ARCHITECTURE.md).
 const std = @import("std");
 const assert = std.debug.assert;
 const input = @import("../input/input.zig");

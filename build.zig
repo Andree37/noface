@@ -886,8 +886,8 @@ fn unit_tests(
         .root_source_file = b.path("device/kindle/noface-autostart.conf"),
     });
     // So src/platform.zig can check the docs' table of what each family provides
-    tests.root_module.addAnonymousImport("developing_md", .{
-        .root_source_file = b.path("docs/DEVELOPING.md"),
+    tests.root_module.addAnonymousImport("architecture_md", .{
+        .root_source_file = b.path("docs/ARCHITECTURE.md"),
     });
     assert(tests.root_module.link_libc.?); // Asked for, as set above
     return tests;

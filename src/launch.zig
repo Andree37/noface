@@ -6,9 +6,10 @@
 //! `.radio`, `.start_at_boot`, `.wifi_saver`, `.storage`); what runs and watches noface
 //! is src/launcher/.
 //!
-//!   noface-launch [launched] From the device's own launcher (KPM's ";kpm launch
-//!                            noface" on a Kindle): returns at once, and opens noface
-//!                            once that launcher has drawn its screen (`start_wait_ms`).
+//!   noface-launch [launched] From the device's own launcher (the family's, as its
+//!                            starter in device/<family>/ calls it): returns at once,
+//!                            and opens noface once that launcher has drawn its screen
+//!                            (`start_wait_ms`).
 //!   noface-launch now        The same without the wait: over SSH, or after an update.
 //!   noface-launch autostart  From the device's startup file, at boot
 //!                            (src/launcher/boot_guard.zig).

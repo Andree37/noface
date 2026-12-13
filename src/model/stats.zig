@@ -15,7 +15,7 @@ const line = @import("../text/line.zig");
 /// Longer than this, the reader stepped away: not reading.
 pub const max_page_seconds = 300;
 pub const min_page_seconds = 3; // Quicker than this is flicking past
-const min_wpm = 40; // Same bounds as the Kindle's
+const min_wpm = 40; // The bounds of a speed that is reading, on any device
 const max_wpm = 900;
 const min_page_words = 20; // Fewer words (a title page) says little about speed
 const learn_pages = 5; // Before estimates are shown: this many pages...

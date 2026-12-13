@@ -63,7 +63,8 @@ other devices may not have them.
   copied over USB they stay with noface, as Amazon doesn't know those books.
 - Books in your Amazon library are listed with the rest. You can download one, remove
   the download, or hide one and show it again later. Deleting a book from your Amazon
-  library is done in the Kindle's own screens.
+  library is done in the Kindle's own screens. Books bought in the Kindle's own
+  screens or on Amazon show up in noface's library.
 - The Kindle's own sync can be started from noface.
 - Airplane mode can be turned on and off from noface. Wi‑Fi is off while a book is open
   and comes back when you leave it.

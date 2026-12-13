@@ -34,7 +34,7 @@ comptime {
     }
 }
 
-/// Reads the status again (a quarter second of the device's own calls, on a Kindle),
+/// Reads the status again (the device's own calls, which may take a quarter second),
 /// and redraws the panel only if something changed.
 fn refresh_status(a: *app.App, background: display.Backdrop) !void {
     var fresh = platform.status.read(a.quick);

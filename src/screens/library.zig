@@ -462,8 +462,8 @@ pub fn run_library(a: *app.App) !void {
     // Started while the device is locked: the "going to lock" event has passed, so
     // show the lock screen now, as if it had just arrived. Otherwise the library
     // would sit under a locked device with touch switched off.
-    // No answer, or a state powerd passes through: taken as awake, the library shown,
-    // as the stock screens are
+    // No answer, or a state the device passes through: taken as awake, the library
+    // shown, as the device's own screens are
     if (platform.power.state()) |state| switch (state) {
         .asleep => a.input.hold_back(.lock),
         .awake => {},

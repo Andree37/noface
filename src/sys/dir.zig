@@ -26,26 +26,30 @@ const steps_max: u32 = 1 << 24;
 pub const Walked = struct { files: u32 = 0, unreadable: u32 = 0, cut_short: bool = false };
 
 /// Calls `each(context, path)` for every file under `root` whose name ends with one of
-/// `suffixes` (ignoring case), as it's found. Hidden folders and the Kindle's ".sdr" sidecar
-/// folders are skipped. `alloc` holds only the folders on the way down and the names of
-/// those still to walk beside them, never the files.
+/// `suffixes` (ignoring case), as it's found. Hidden folders, and folders whose names end
+/// with one of `skipped` (the device's own beside its books, its family's to say), are
+/// passed over. `alloc` holds only the folders on the way down and the names of those
+/// still to walk beside them, never the files.
 pub fn walk(
     alloc: std.mem.Allocator,
     root: []const u8,
     suffixes: []const []const u8,
+    skipped: []const []const u8,
     context: anytype,
     comptime each: fn (@TypeOf(context), [:0]const u8) void,
 ) !Walked {
     assert(root.len > 0);
     assert(suffixes.len > 0);
     for (suffixes) |suffix| assert(suffix.len > 0);
+    for (skipped) |suffix| assert(suffix.len > 0);
+    const kinds: Kinds = .{ .suffixes = suffixes, .skipped = skipped };
     var walked: Walked = .{};
     var stack: std.ArrayList(Frame) = .empty;
     defer {
         for (stack.items) |*frame| frame.free(alloc);
         stack.deinit(alloc);
     }
-    try stack.append(alloc, try Frame.open(alloc, root, suffixes, &walked, context, each));
+    try stack.append(alloc, try Frame.open(alloc, root, kinds, &walked, context, each));
     for (0..steps_max) |_| {
         const top = &stack.items[stack.items.len - 1];
         if (top.folder_next == top.folders.items.len) {
@@ -60,7 +64,7 @@ pub fn walk(
         const path = path_in(&path_buffer, top.path, name) catch
             continue; // Longer than Linux opens: it can't hold a book either
         assert(stack.items.len <= depth_max); // Each level adds to a path that fits
-        const frame = Frame.open(alloc, path, suffixes, &walked, context, each) catch {
+        const frame = Frame.open(alloc, path, kinds, &walked, context, each) catch {
             walked.cut_short = true;
             continue;
         };
@@ -83,7 +87,7 @@ pub fn find_files(alloc: std.mem.Allocator, root: []const u8, suffix: []const u8
         for (found.list.items) |path| alloc.free(path);
         found.list.deinit(alloc);
     }
-    const walked = try walk(alloc, root, &.{suffix}, &found, Found.add);
+    const walked = try walk(alloc, root, &.{suffix}, &.{}, &found, Found.add);
     if (found.failed) return error.OutOfMemory;
     // What was found is listed; that it isn't everything is said
     if (walked.cut_short) log.info("walk: {s} only partly listed", .{root});
@@ -114,6 +118,10 @@ const Found = struct {
     }
 };
 
+/// What a walk lists: files whose names end with one of `suffixes` (ignoring case),
+/// under folders but those whose names end with one of `skipped` (exactly).
+const Kinds = struct { suffixes: []const []const u8, skipped: []const []const u8 };
+
 /// A folder being walked: its path, and the names of its folders still to walk. Its
 /// files were passed on as it was listed.
 const Frame = struct {
@@ -125,7 +133,7 @@ const Frame = struct {
     fn open(
         alloc: std.mem.Allocator,
         dir: []const u8,
-        suffixes: []const []const u8,
+        kinds: Kinds,
         walked: *Walked,
         context: anytype,
         comptime each: fn (@TypeOf(context), [:0]const u8) void,
@@ -137,7 +145,7 @@ const Frame = struct {
         const Listing = struct {
             alloc: std.mem.Allocator,
             frame: *Frame,
-            suffixes: []const []const u8,
+            kinds: Kinds,
             walked: *Walked,
             context: @TypeOf(context),
             failed: bool = false,
@@ -146,7 +154,10 @@ const Frame = struct {
                 assert(name.len > 0); // What calls.each_entry passes on: never "." or ".."
                 if (name[0] == '.') return;
                 if (is_dir) {
-                    if (std.mem.endsWith(u8, name, ".sdr")) return;
+                    // Exactly as the device names its own: a name's case is its own
+                    for (l.kinds.skipped) |suffix| {
+                        if (std.mem.endsWith(u8, name, suffix)) return;
+                    }
                     const copy = l.alloc.dupe(u8, name) catch {
                         l.failed = true;
                         return;
@@ -157,7 +168,7 @@ const Frame = struct {
                     };
                     return;
                 }
-                if (!ends_with_one(name, l.suffixes)) return;
+                if (!ends_with_one(name, l.kinds.suffixes)) return;
                 var path_buffer: [file.path_bytes_max]u8 = undefined;
                 // Longer than Linux opens
                 const path = path_in(&path_buffer, l.frame.path, name) catch return;
@@ -168,7 +179,7 @@ const Frame = struct {
         var listing: Listing = .{
             .alloc = alloc,
             .frame = &frame,
-            .suffixes = suffixes,
+            .kinds = kinds,
             .walked = walked,
             .context = context,
         };
@@ -233,7 +244,7 @@ test "a folder that can't be read is unreadable, not a walk cut short to try aga
     defer _ = process.run(&open_again, &out); // Ignored: rm says if it can't remove it
     var found: Found = .{ .alloc = std.testing.allocator };
     defer found.list.deinit(std.testing.allocator);
-    const walked = try walk(std.testing.allocator, root, &.{".epub"}, &found, Found.add);
+    const walked = try walk(std.testing.allocator, root, &.{".epub"}, &.{}, &found, Found.add);
     try std.testing.expectEqual(@as(u32, 1), walked.unreadable);
     try std.testing.expect(!walked.cut_short); // The same at the next walk: not retried
 }

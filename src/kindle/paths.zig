@@ -16,6 +16,9 @@ pub const app_dir: [:0]const u8 = "/mnt/us/noface";
 pub const data_dir: [:0]const u8 = "/mnt/us/noface-data";
 /// The Kindle's books, and EPUBs copied over USB.
 pub const documents: [:0]const u8 = "/mnt/us/documents";
+/// The Kindle's own folders beside its books, passed over by the walk for books: each
+/// book's sidecar, "<book>.sdr", where the stock reader keeps its notes and places.
+pub const skipped_folders: []const []const u8 = &.{".sdr"};
 /// Typefaces the reader adds.
 pub const own_fonts: [:0]const u8 = "/mnt/us/fonts";
 

@@ -8,6 +8,8 @@ pub const app_dir: [:0]const u8 = "/opt/pretend/noface";
 pub const data_dir: [:0]const u8 = "/opt/pretend/noface-data";
 /// The reader's books.
 pub const documents: [:0]const u8 = "/opt/pretend/books";
+/// No folders of its own among them.
+pub const skipped_folders: []const []const u8 = &.{};
 /// The app itself.
 pub const reader: [:0]const u8 = app_dir ++ "/noface";
 /// Starts the app.

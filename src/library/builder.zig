@@ -91,6 +91,9 @@ pub const Buffers = struct {
 pub const Places = struct {
     source: catalog.Source, // The device's own list of books, and how it's read
     documents: []const u8, // Where noface's walk finds EPUBs and PDFs
+    /// The device's own folders beside its books, by how their names end, which the
+    /// walk passes over (the family's storage says them).
+    skipped_folders: []const []const u8,
     state_dir: []const u8, // Each book's place and cover, and the series set by hand
     dir: []const u8, // The index's folder
     /// The launcher's watchdog's heartbeat, beaten as books are added and merged: a
@@ -134,7 +137,9 @@ pub fn sources_now(scratch: *memory.Budget, places: Places) index.Sources {
     var hash: WalkedHash = .{};
     const documents = places.documents;
     const add = WalkedHash.add;
-    const walked = dir.walk(scratch.allocator(), documents, &walked_extensions, &hash, add) catch
+    const skipped = places.skipped_folders;
+    const alloc = scratch.allocator();
+    const walked = dir.walk(alloc, documents, &walked_extensions, skipped, &hash, add) catch
         dir.Walked{ .cut_short = true };
     // Each book found summed, whatever stopped the walk after
     if (!walked.cut_short) assert(hash.count == walked.files);
@@ -583,7 +588,8 @@ fn add_walked_books(b: *Build) void {
         list.close();
         b.list = null;
     };
-    const walked = dir.walk(alloc, documents, &walked_extensions, b, add_walked) catch
+    const skipped = b.places.skipped_folders;
+    const walked = dir.walk(alloc, documents, &walked_extensions, skipped, b, add_walked) catch
         dir.Walked{ .cut_short = true };
     // For want of memory: built again at the next load, which may have it. A folder that
     // can't be listed is built from what was listed of it, as `sources_now` sums it
@@ -1747,6 +1753,7 @@ const TestBuild = struct {
         t.places = .{
             .source = source,
             .documents = made[1],
+            .skipped_folders = &.{},
             .state_dir = made[2],
             .dir = made[3],
             .heartbeat = null,

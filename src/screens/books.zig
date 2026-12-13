@@ -832,6 +832,7 @@ fn open_index(sources: Sources, s: *State) void {
     const places: builder.Places = .{
         .source = sources.catalog,
         .documents = sources.documents,
+        .skipped_folders = platform.storage.skipped_folders,
         .state_dir = sources.state_dir,
         .dir = s.dir(),
         .heartbeat = sources.heartbeat,

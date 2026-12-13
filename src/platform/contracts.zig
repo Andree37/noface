@@ -94,14 +94,17 @@ pub fn books_invariants(comptime M: type) void {
 }
 
 /// Where noface and the reader's things are on the device: the app's folder, which an
-/// update replaces whole; the data folder, which none touches; the books; the program
-/// and its launcher; and the device's own files the self-test looks for.
+/// update replaces whole; the data folder, which none touches; the books, and the
+/// device's own folders among them that the walk for books passes over, by how their
+/// names end; the program and its launcher; and the device's own files the self-test
+/// looks for.
 pub fn Storage(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const app_dir = [:0]const u8;
         pub const data_dir = [:0]const u8;
         pub const documents = [:0]const u8;
+        pub const skipped_folders = []const []const u8;
         pub const reader = [:0]const u8;
         pub const launcher = [:0]const u8;
         pub const checked_files = []const own_paths.Checked;
@@ -114,6 +117,10 @@ pub fn storage_invariants(comptime M: type) void {
     comptime {
         for ([_][:0]const u8{ M.app_dir, M.data_dir, M.documents, M.reader, M.launcher }) |p| {
             assert(std.fs.path.isAbsolutePosix(p));
+        }
+        for (M.skipped_folders) |suffix| {
+            assert(suffix.len > 0);
+            assert(std.mem.indexOfScalar(u8, suffix, '/') == null); // A name's end
         }
         for (M.checked_files) |checked| {
             assert(checked.what.len > 0);

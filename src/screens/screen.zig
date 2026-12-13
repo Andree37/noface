@@ -483,6 +483,9 @@ pub fn Ending(comptime Result: type) type {
 const Stack = struct {
     frames: [depth_max]Frame = undefined,
     input: *platform.Input,
+    /// The screen they're drawn on, whose refreshes a screen put up waits for before
+    /// it's counted shown (`mark_shown`).
+    eink: *platform.Screen,
     depth: u32 = 0,
     changes: u32 = 0, // Screens opened and ended, counting on (wrapping)
     /// When the screen in front was put up: a tap touched before then wasn't meant
@@ -540,10 +543,12 @@ const Stack = struct {
         return f;
     }
 
-    /// The screen in front is drawn, its panel refresh done: taps touched from now on
-    /// are meant for it, and earlier ones are dropped.
-    fn mark_shown(stack: *Stack) void {
+    /// The screen in front is drawn, and its panel refresh waited for, one shown soon
+    /// too: taps touched from now on are meant for it, and earlier ones are dropped.
+    fn mark_shown(stack: *Stack) !void {
         assert(stack.depth <= depth_max);
+        try stack.eink.settle();
+        assert(stack.eink.in_flight == null);
         const now = os.now_us();
         assert(now >= stack.shown_us); // The monotonic clock
         stack.shown_us = now;
@@ -558,7 +563,7 @@ const Stack = struct {
         assert(stack.depth <= depth_max);
         // Another screen is in front, drawn: from now on taps are meant for it. A
         // failed hand-off leaves the loop, so nothing more is meant for any
-        if (stack.changes != changes_before) stack.mark_shown();
+        if (stack.changes != changes_before) try stack.mark_shown();
     }
 
     /// `route`'s hand-off, the screens it opens or ends drawn by its end.
@@ -599,7 +604,7 @@ const Stack = struct {
         // before was meant for the screen as it was, whose places may have moved
         const redrawn_unasked = action == .tick and turn == .redraw and turn.redraw == .all;
         try stack.settle(turn);
-        if (redrawn_unasked) stack.mark_shown();
+        if (redrawn_unasked) try stack.mark_shown();
     }
 
     /// Does what the screen in front asked: and as each screen ends, what the one
@@ -705,7 +710,7 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
         assert(takes.leave);
     }
     var ending: ?Ending(R) = null;
-    var stack = Stack{ .input = a.input };
+    var stack = Stack{ .input = a.input, .eink = a.display.screen };
     // However the loop ends, the last refresh is waited for, after every screen has
     // ended (deferred first, so run last): one left running as noface exits would be
     // under the launcher's flash, and two at once can wedge the panel's driver
@@ -714,14 +719,16 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
     };
     errdefer stack.end_all();
     try stack.settle(.{ .push = open(root, &ending) });
-    stack.mark_shown();
+    try stack.mark_shown();
     // The event loop, noface's only one, which runs for as long as the reader reads:
-    // each turn waits once for something to happen, and hands what happened, if
-    // anything, to the screen that takes it. The root can end as it opens (a book
-    // whose first page fails), leaving nothing to wait for
+    // each turn sends a refresh kept to show soon if the panel is free, waits once for
+    // something to happen (the panel freed among them, while one is kept), and hands
+    // what happened, if anything, to the screen that takes it. The root can end as it
+    // opens (a book whose first page fails), leaving nothing to wait for
     while (stack.depth > 0) {
+        try stack.eink.catch_up();
         stack.input.apply(stack.scope(), false);
-        const action = stack.input.poll() orelse continue;
+        const action = stack.input.poll(stack.eink.wake_fd()) orelse continue;
         try stack.route(action);
     }
     assert(stack.depth == 0);

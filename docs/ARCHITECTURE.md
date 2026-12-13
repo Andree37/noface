@@ -360,6 +360,12 @@ The build checks each screen: anything else made `pub` on it, a misspelled hook
 So a new screen never writes a wait loop, redraw flags or touch settings: there is
 only the one loop.
 
+What a screen redraws as it's used, such as a field as it's typed in, it shows with
+`display.show_band` or `show_rect`, which never wait for the panel: drawn while the
+last refresh still runs, it's kept, joined with anything else drawn meanwhile, and
+sent as one refresh once the panel is free (`epd/screen.zig` `show_soon`), never two
+at once. Any other refresh, and a new screen put up, waits for what's kept first.
+
 ## Where common changes go
 
 Most changes are one entry in one table; the code around it places, draws and saves

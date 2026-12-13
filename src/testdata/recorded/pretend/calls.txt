@@ -117,6 +117,9 @@
 ## every key typed in the library's search shows, a space at the end too
 -- run
 -- run
+## keys typed while the panel still shows the last are drawn at once, and the newest text shown in one refresh after it, never two at once
+-- run
+-- run
 ## the library's search finds a book by its title as it's typed, and opens it
 -- run
 -- run

@@ -566,8 +566,10 @@ pub fn Input(comptime E: type) type {
         /// computer, a tick of the timer, or a request to stop. Waits once, until
         /// something happens or the next tick is due, and returns null when that was
         /// nothing to act on: one turn of noface's event loop (screens/screen.zig).
-        pub fn poll(in: *I) ?Action {
-            const action = next_action(E, I, in) orelse return null;
+        /// `wake`, when there's one, ends the wait too once it has something to read:
+        /// the screen's, its refresh in flight finished with another kept to send.
+        pub fn poll(in: *I, wake: ?i32) ?Action {
+            const action = next_action(E, I, in, wake) orelse return null;
             in.panel.handed(action);
             return action;
         }
@@ -621,7 +623,7 @@ pub fn Input(comptime E: type) type {
 /// before has been handled: the event loop asks for the next only then. A tick due
 /// waits for the device's news already in: with short ticks (a book laid out in idle
 /// moments) it would otherwise go unread for seconds.
-fn next_action(comptime E: type, comptime I: type, in: *I) ?Action {
+fn next_action(comptime E: type, comptime I: type, in: *I, wake: ?i32) ?Action {
     in.panel.invariants();
     if (in.panel.ready()) |action| return action;
     if (in.panel.tick_due() and !E.news_waiting(&in.sources)) return in.panel.take_tick();
@@ -629,7 +631,7 @@ fn next_action(comptime E: type, comptime I: type, in: *I) ?Action {
     // The launcher's watchdog hears noface is alive before the wait, however long
     heartbeat.beat_when_due(heartbeat.path, &in.heartbeat_us);
     E.before_wait(&in.sources, in.panel.moment());
-    wait_for_events(E, I, in);
+    wait_for_events(E, I, in, wake);
     const action = E.after_wait(&in.sources, in.panel.moment()) orelse return null;
     if (action == .unlock) beat_awake(I, in);
     return action;
@@ -644,12 +646,15 @@ fn beat_awake(comptime I: type, in: *I) void {
     heartbeat.beat_to(heartbeat.path);
 }
 
-/// Sleeps until a touch or one of the device's sources has something, or the next tick
-/// is due. Locked, with nothing to tick, it sleeps as long as the device says.
-fn wait_for_events(comptime E: type, comptime I: type, in: *I) void {
-    var fds: [1 + E.slots]linux.pollfd = undefined;
+/// Sleeps until a touch, `wake` or one of the device's sources has something, or the
+/// next tick is due. Locked, with nothing to tick, it sleeps as long as the device says.
+fn wait_for_events(comptime E: type, comptime I: type, in: *I, wake: ?i32) void {
+    if (wake) |fd| assert(fd >= 0);
+    var fds: [2 + E.slots]linux.pollfd = undefined;
     fds[0] = .{ .fd = in.panel.touch, .events = linux.POLL.IN, .revents = 0 };
-    E.poll_fds(&in.sources, in.panel.moment(), fds[1..]);
+    // Without one, a slot poll passes over, as it does any negative descriptor
+    fds[1] = .{ .fd = wake orelse -1, .events = linux.POLL.IN, .revents = 0 };
+    E.poll_fds(&in.sources, in.panel.moment(), fds[2..]);
     const timeout = in.panel.wait_ms(E.locked_wait_ms(&in.sources));
     assert(timeout == -1 or timeout >= 1);
     // Ignored: woken, timed out or interrupted, the loop looks at every source alike
@@ -781,7 +786,7 @@ test "the device's news ends the wait, its sources told before it and after" {
     var in = try test_input(&told, &pipes);
     defer test_close(&pipes);
     try std.testing.expectEqual(@as(usize, 1), linux.write(pipes[1][1], "!", 1));
-    const action = next_action(TestEvents, TestInput, &in);
+    const action = next_action(TestEvents, TestInput, &in, null);
     try std.testing.expectEqual(Action.lock, action.?);
     const want = [_]TestEvents.Turn{ .before_wait, .poll_fds, .locked_wait_ms, .after_wait };
     try std.testing.expectEqualSlices(TestEvents.Turn, &want, told.points[0..told.count]);
@@ -793,16 +798,36 @@ test "a tick due is taken at once with no news in, and waits for news already in
     var in = try test_input(&told, &pipes);
     defer test_close(&pipes);
     in.panel.tick_us = 1; // Due already: its last was long ago
-    const ticked = next_action(TestEvents, TestInput, &in);
+    const ticked = next_action(TestEvents, TestInput, &in, null);
     try std.testing.expectEqual(Action.tick, ticked.?);
     const asked = told.points[0..told.count];
     try std.testing.expectEqualSlices(TestEvents.Turn, &.{.news_waiting}, asked);
     told.count = 0;
     in.panel.last_tick = 0; // Due again, however little time the first took
     try std.testing.expectEqual(@as(usize, 1), linux.write(pipes[1][1], "!", 1));
-    const news = next_action(TestEvents, TestInput, &in);
+    const news = next_action(TestEvents, TestInput, &in, null);
     try std.testing.expectEqual(Action.lock, news.?); // The news first, the tick after
     try std.testing.expectEqual(TestEvents.Turn.news_waiting, told.points[0]);
+    try std.testing.expectEqual(TestEvents.Turn.after_wait, told.points[told.count - 1]);
+}
+
+test "the screen's wake ends the wait at once, with nothing to act on" {
+    var told: TestEvents.Told = .{};
+    var pipes: [2][2]i32 = undefined;
+    var in = try test_input(&told, &pipes);
+    defer test_close(&pipes);
+    var wake: [2]i32 = undefined;
+    try std.testing.expect(!failed(linux.pipe2(&wake, .{ .CLOEXEC = true })));
+    defer for (wake) |fd| {
+        _ = linux.close(fd); // Ignored: a test's pipe, gone with it
+    };
+    try std.testing.expectEqual(@as(usize, 1), linux.write(wake[1], "!", 1));
+    // Nothing to tick: without the wake, the wait would last its longest
+    const before = now_us();
+    const action = next_action(TestEvents, TestInput, &in, wake[0]);
+    try std.testing.expectEqual(@as(?Action, null), action);
+    const waited_ms = (now_us() - before) / std.time.us_per_ms;
+    try std.testing.expect(waited_ms < wait_ms_max);
     try std.testing.expectEqual(TestEvents.Turn.after_wait, told.points[told.count - 1]);
 }
 

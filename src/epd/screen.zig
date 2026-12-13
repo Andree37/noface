@@ -9,6 +9,13 @@
 //! and wedge it until the device restarts. One thread, started with the screen, waits
 //! for each (`Waiter`), so whoever sent it can do other work meanwhile and look whether
 //! it has finished (`show_ahead`).
+//!
+//! A refresh asked while one is in flight need not wait for it (`show_soon`): what was
+//! drawn is in the framebuffer at once, and the part it covers is kept, joined with any
+//! asked after it, to send once the one in flight has finished (`catch_up`), so typing
+//! faster than the panel refreshes shows the newest text in one refresh, never two at
+//! once. The waiter says each refresh finished down a pipe too (`wake_fd`), which the
+//! event loop's wait listens to while a refresh is kept.
 const std = @import("std");
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.screen);
@@ -18,6 +25,7 @@ const geometry = @import("../base/geometry.zig");
 const fb = @import("fb.zig");
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
+const failed = os.failed;
 const device = @import("../model/device.zig");
 
 /// What a screen asks the panel for. Which waveform does it is the panel's business.
@@ -54,8 +62,12 @@ pub const Size = fb.Size;
 pub const OpenError = fb.OpenError;
 pub const SendError = error{SendUpdate};
 pub const WaitError = error{WaitComplete};
-pub const StartError = std.Thread.SpawnError;
+pub const StartError = std.Thread.SpawnError || error{WakePipe};
 pub const ShowError = SendError || WaitError;
+
+/// What a refresh asked to be shown soon (`Screen.show_soon`) is sent as: a part of the
+/// screen redrawn as it's used, such as a field as it's typed in.
+const soon_refresh: Refresh = .page;
 
 /// Work done ahead of the reader while a refresh is in flight, such as the pages either
 /// side of the one shown: as many steps as fit before the refresh finishes
@@ -110,7 +122,7 @@ pub const Shown = struct { queued_us: u64, ahead_us: u64, done_us: u64 };
 /// only has a wait that blocks. Started once, before memory is sealed, as a thread's
 /// stack is memory asked of the system; it lives as long as noface. Each update sent is
 /// posted to it by its marker, and it says when each finished, in two words a futex
-/// sleeps on.
+/// sleeps on, and a byte down its pipe (`wake`), for a wait that polls.
 const Waiter = struct {
     /// The marker of the update to wait for next: what the waiter sleeps on. Markers
     /// count up from the driver's first, above `none`.
@@ -121,6 +133,10 @@ const Waiter = struct {
     /// Whether the driver said that one finished well, written before `finished`.
     finished_ok: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
+    /// A pipe, both ends non-blocking: a byte written to it each time an update
+    /// finishes, after `finished`, so a poll on its read end ends as one does. Made
+    /// with the thread, and only emptied by the screen (`Screen.catch_up`).
+    wake: [2]i32 = .{ -1, -1 },
 
     /// No marker: none posted, or none finished, yet.
     const none: u32 = 0;
@@ -168,6 +184,7 @@ pub fn Screen(comptime P: type) type {
     comptime panel_invariants(P);
     return struct {
         const S = @This();
+        const refreshing = Refreshing(P, S);
 
         fd: ?i32, // The display's device; null for a screen in memory only
         map: []align(4096) u8,
@@ -177,6 +194,9 @@ pub fn Screen(comptime P: type) type {
         stride: u32,
         next_marker: u32 = P.marker_first,
         in_flight: ?u32 = null, // The update sent and not yet waited for (`send_area`)
+        pending: ?Area = null, // Drawn since it was sent, to show after it (`show_soon`)
+        sent_us: u64 = 0, // When the update in flight was sent
+        memory_refresh_us: u64 = 0, // In memory: each update's time on noface's clock
         done_unread: u32 = 0, // Finished since the driver's were collected (`collect_done`)
         waiter: Waiter = .{}, // Its thread holds its address: the screen never moves
         updates: u32 = 0, // Updates sent: a scenario test checks what was redrawn
@@ -201,36 +221,77 @@ pub fn Screen(comptime P: type) type {
             return start_screen_waiter(P, S, s);
         }
 
+        pub const show = refreshing.show;
+        pub const show_region = refreshing.show_region;
+        pub const show_soon = refreshing.show_soon;
+        pub const catch_up = refreshing.catch_up;
+        pub const wake_fd = refreshing.wake_fd;
+        pub const settle = refreshing.settle;
+        pub const settle_driver = refreshing.settle_driver;
+        pub const show_ahead = refreshing.show_ahead;
+
+        /// The whole screen flashed, from none held: for the launcher handing it back.
+        pub fn flash_whole() void {
+            flash_screen(P, S);
+        }
+    };
+}
+
+/// How screen `S` refreshes through panel driver `P`: the screen's own (`Screen`), one
+/// update in flight at a time, and what's asked to be shown soon kept until it's done.
+fn Refreshing(comptime P: type, comptime S: type) type {
+    return struct {
         /// Queue a whole-screen refresh of the kind asked for: in flight until `settle`.
-        pub fn show(s: *S, r: Refresh) SendError!void {
-            return s.show_region(0, 0, s.width, s.height, r);
+        pub fn show(s: *S, r: Refresh) ShowError!void {
+            return show_region(s, 0, 0, s.width, s.height, r);
         }
 
-        /// Queue a refresh of part of the screen: in flight until `settle`.
-        pub fn show_region(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) SendError!void {
+        /// Queue a refresh of part of the screen: in flight until `settle`. Whatever
+        /// the screen has in flight or kept to show soon is shown and waited for first.
+        pub fn show_region(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
             const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
+            try settle(s);
             s.in_flight = try send_area(P, S, s, area, r);
         }
 
-        /// Waits for the update in flight, if any: the only way to, as only it knows it.
-        pub fn settle(s: *S) WaitError!void {
-            return if (s.in_flight) |marker| wait_marker(P, S, s, marker);
+        /// A page refresh of part of the screen, already drawn in the framebuffer,
+        /// never waited for: sent at once if the panel is free, else kept, joined with
+        /// whatever else is kept, and sent once the update in flight has finished
+        /// (`catch_up`). Only ever one update in flight.
+        pub fn show_soon(s: *S, left: u32, top: u32, w: u32, h: u32) ShowError!void {
+            return show_area_soon(P, S, s, .{ .x = left, .y = top, .w = w, .h = h });
+        }
+
+        /// What was kept to show soon, sent if the update in flight has finished: never
+        /// waits. The event loop calls it each turn, before it waits, with `wake_fd`.
+        pub fn catch_up(s: *S) ShowError!void {
+            return catch_up_kept(P, S, s);
+        }
+
+        /// What ends the event loop's wait once the update in flight finishes, while a
+        /// refresh is kept to send after it: null when none is, or with no waiter.
+        pub fn wake_fd(s: *const S) ?i32 {
+            if (s.pending == null) return null;
+            if (s.waiter.thread == null) return null; // In memory: done as time passes
+            assert(s.waiter.wake[0] >= 0);
+            return s.waiter.wake[0];
+        }
+
+        /// Waits for the update in flight, if any, and then sends whatever was kept to
+        /// show soon and waits for that too: the only way to, as only it knows them.
+        pub fn settle(s: *S) ShowError!void {
+            return settle_all(P, S, s);
         }
 
         /// Waits, bounded, for the driver to finish what any program sent (`wait_driver_idle`).
-        pub fn settle_driver(s: *S) WaitError!void {
-            try s.settle();
+        pub fn settle_driver(s: *S) ShowError!void {
+            try settle(s);
             wait_driver_idle(P, S, s);
         }
 
         /// A whole-screen refresh, `work` done a step at a time while it runs (`Ahead`).
         pub fn show_ahead(s: *S, r: Refresh, ahead: *Ahead, work: Ahead.Work) ShowError!Shown {
             return show_with_ahead(S, s, r, ahead, work);
-        }
-
-        /// The whole screen flashed, from none held: for the launcher handing it back.
-        pub fn flash_whole() void {
-            flash_screen(P, S);
         }
     };
 }
@@ -290,6 +351,15 @@ fn start_screen_waiter(comptime P: type, comptime S: type, s: *S) StartError!voi
     assert(fd >= 0);
     assert(s.in_flight == null); // Started before anything is sent
     const config: std.Thread.SpawnConfig = .{ .stack_size = waiter_stack_bytes };
+    var wake: [2]i32 = undefined;
+    if (failed(linux.pipe2(&wake, .{ .CLOEXEC = true }))) return error.WakePipe;
+    errdefer close_wake(&wake);
+    // Neither end blocks: the waiter never waits on a full pipe, nor a read on an empty one
+    for (wake) |end| {
+        if (!linux.set_nonblocking(end)) return error.WakePipe;
+    }
+    s.waiter.wake = wake; // Before the thread, which writes to it
+    errdefer s.waiter.wake = .{ -1, -1 };
     // A signal on the waiter would cut the driver's wait short while the refresh still
     // runs, and the screen would send the next over it: the waiter starts with every
     // one blocked, as a thread takes its starter's, so none reaches it even before its
@@ -298,6 +368,14 @@ fn start_screen_waiter(comptime P: type, comptime S: type, s: *S) StartError!voi
     const before = linux.block_signals();
     defer linux.restore_signals(before);
     s.waiter.thread = try std.Thread.spawn(config, wait_each(P), .{ fd, &s.waiter });
+    assert(s.waiter.wake[0] >= 0);
+}
+
+/// Closes both ends of the waiter's pipe, made with it.
+fn close_wake(wake: *const [2]i32) void {
+    assert(wake[0] >= 0);
+    assert(wake[1] >= 0);
+    for (wake) |end| _ = linux.close(end); // Ignored: only bytes saying an update ended pass
 }
 
 /// Ends the waiter, once nothing is in flight: for a test, as noface's lives as long.
@@ -306,6 +384,7 @@ fn stop_screen_waiter(comptime S: type, s: *S) void {
     const thread = s.waiter.thread.?;
     s.waiter.post(Waiter.stop);
     thread.join();
+    close_wake(&s.waiter.wake);
     s.waiter = .{};
     assert(s.waiter.thread == null);
 }
@@ -332,6 +411,9 @@ fn wait_each(comptime P: type) fn (i32, *Waiter) void {
                 w.finished_ok.store(wait_driver(P, fd, marker), .monotonic);
                 w.finished.store(marker, .release);
                 linux.futex_wake(&w.finished);
+                const byte = [1]u8{0};
+                // Ignored: a full pipe has a wake-up waiting already, all a byte says
+                _ = linux.write(w.wake[1], &byte, 1);
             }
         }
     }.run;
@@ -369,6 +451,7 @@ fn send_area(comptime P: type, comptime S: type, s: *S, area: Area, r: Refresh) 
     assert(marker < Waiter.stop);
     s.next_marker += 1;
     s.updates += 1;
+    s.sent_us = os.now_us();
     // In memory: nothing to send, but waited for all the same
     const fd = s.fd orelse return marker;
     collect_done(P, S, s, fd);
@@ -414,7 +497,7 @@ fn wait_marker(comptime P: type, comptime S: type, s: *S, marker: u32) WaitError
     assert(marker < s.next_marker);
     check.thatf(s.in_flight == marker, "screen update {d} waited for in flight", .{marker});
     s.in_flight = null;
-    const fd = s.fd orelse return; // In memory: nothing to wait for
+    const fd = s.fd orelse return wait_in_memory(S, s); // Its time, on noface's clock
     // The waiter's word, or the driver's own without one (a program that only flashes)
     const waiter = s.waiter.thread != null;
     const ok = if (waiter) s.waiter.wait_for(marker) else wait_driver(P, fd, marker);
@@ -432,10 +515,82 @@ fn wait_driver_idle(comptime P: type, comptime S: type, s: *S) void {
     s.done_unread = 0; // Every marker the driver kept was taken with it
 }
 
+/// A screen in memory waits out its update's time (`memory_refresh_us`), on the clock
+/// noface reads: a scenario's test clock moves on by it.
+fn wait_in_memory(comptime S: type, s: *const S) void {
+    assert(s.fd == null);
+    assert(s.in_flight == null); // Let go of by `wait_marker`
+    const until_us = s.sent_us + s.memory_refresh_us;
+    const now = os.now_us();
+    if (now >= until_us) return;
+    // Rounded up: a wait a little long, never one that ends before the update does
+    os.sleep_ms(@divFloor(until_us - now + std.time.us_per_ms - 1, std.time.us_per_ms));
+}
+
+/// `area`, drawn already, kept to show soon and sent if the panel is free
+/// (`Screen.show_soon`).
+fn show_area_soon(comptime P: type, comptime S: type, s: *S, area: Area) ShowError!void {
+    assert(area.w > 0);
+    assert(area.h > 0);
+    assert(area.within(s.width, s.height));
+    s.pending = if (s.pending) |kept| kept.joined(area) else area;
+    try catch_up_kept(P, S, s);
+    // Sent, or kept behind the one in flight
+    if (s.pending != null) assert(s.in_flight != null);
+}
+
+/// What was kept to show soon, sent once the update in flight has finished
+/// (`Screen.catch_up`). The waiter's pipe is emptied before the look, so a byte written
+/// after it, its update finished since, ends the next wait.
+fn catch_up_kept(comptime P: type, comptime S: type, s: *S) ShowError!void {
+    drain_wake(S, s);
+    const area = s.pending orelse return;
+    if (!in_flight_done(S, s)) return;
+    // Finished: let go of at once, nothing left to wait for
+    if (s.in_flight) |marker| try wait_marker(P, S, s, marker);
+    s.in_flight = try send_area(P, S, s, area, soon_refresh);
+    s.pending = null;
+    assert(s.in_flight != null);
+}
+
+/// The update in flight waited for, then what was kept to show soon sent and waited
+/// for (`Screen.settle`). Kept until it's sent, so a send that fails is sent again by
+/// the next settle or catch up.
+fn settle_all(comptime P: type, comptime S: type, s: *S) ShowError!void {
+    if (s.in_flight) |marker| try wait_marker(P, S, s, marker);
+    if (s.pending) |area| {
+        const marker = try send_area(P, S, s, area, soon_refresh);
+        s.in_flight = marker;
+        s.pending = null;
+        try wait_marker(P, S, s, marker);
+    }
+    assert(s.in_flight == null);
+    assert(s.pending == null);
+}
+
+/// What a read of the waiter's pipe takes at most, and the most reads that empty it:
+/// a pipe holds Linux's default of 16 pages of 4 KiB.
+const wake_read_bytes = 64;
+const wake_reads_max = 16 * 4096 / wake_read_bytes;
+
+/// Empties the waiter's pipe of the bytes each finished update wrote: none with no
+/// waiter (a screen in memory).
+fn drain_wake(comptime S: type, s: *S) void {
+    if (s.waiter.thread == null) return;
+    const read_end = s.waiter.wake[0];
+    assert(read_end >= 0);
+    var bytes: [wake_read_bytes]u8 = undefined;
+    for (0..wake_reads_max) |_| {
+        const got = linux.read(read_end, &bytes, bytes.len);
+        if (failed(got) or got < bytes.len) return; // Empty, as it's non-blocking
+    }
+}
+
 /// Whether the update in flight has finished, or none is: never blocks.
 fn in_flight_done(comptime S: type, s: *const S) bool {
     const marker = s.in_flight orelse return true;
-    if (s.fd == null) return true; // In memory: done as it's sent
+    // In memory: done once its time has passed on noface's clock
+    if (s.fd == null) return os.now_us() -| s.sent_us >= s.memory_refresh_us;
     // Only a screen with a waiter can tell without waiting
     assert(s.waiter.thread != null);
     return s.waiter.has_finished(marker);
@@ -507,12 +662,17 @@ const NoPanel = struct {
     var collects: u32 = 0;
     var keeps = true;
     var collect_fails = false;
+    /// The last update sent: its part of the screen and its refresh.
+    var sent_area: Area = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+    var sent_refresh: Refresh = .page;
 
     pub fn accepts(name: []const u8) bool {
         return name.len == 0;
     }
     pub fn send(fd: i32, area: Area, r: Refresh, marker: u32) bool {
-        _ = .{ fd, area, r, marker };
+        _ = .{ fd, marker };
+        sent_area = area;
+        sent_refresh = r;
         return true;
     }
     pub fn wait(fd: i32, marker: u32) Waited {
@@ -560,6 +720,8 @@ const NoPanel = struct {
         collects = 0;
         keeps = true;
         collect_fails = false;
+        sent_area = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+        sent_refresh = .page;
     }
 };
 
@@ -777,4 +939,104 @@ test "the updates done are collected once a collect's worth finished, and never 
     NoPanel.keeps = true;
     for (0..NoPanel.done_kept_max) |_| try show_settled(&screen, .page);
     try std.testing.expectEqual(@as(u32, 6), NoPanel.collects);
+}
+
+/// Whether `fd` has something to read, waiting up to `timeout_ms` for it.
+fn readable(fd: i32, timeout_ms: i32) bool {
+    var fds = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+    return linux.poll(&fds, 1, timeout_ms) == 1;
+}
+
+test "refreshes asked while one runs are kept, joined, and sent as one once it's done" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    defer screen.fd = null;
+    NoPanel.reset();
+    defer NoPanel.reset();
+    screen.fd = 0; // NoPanel reads nothing from it
+    try screen.start_waiter();
+    defer stop_screen_waiter(Screen(NoPanel), &screen);
+    const band = own.height_px / 4;
+    // The panel free: the first is sent at once, and nothing is kept
+    NoPanel.held.store(1, .release);
+    try screen.show_soon(0, 0, own.width_px, band);
+    try std.testing.expectEqual(@as(u32, 1), screen.updates);
+    try std.testing.expectEqual(@as(?Area, null), screen.pending);
+    try std.testing.expectEqual(@as(?i32, null), screen.wake_fd());
+    // Two while it runs, as keys typed faster than the panel: drawn, kept, joined
+    try screen.show_soon(0, band, own.width_px, band);
+    try screen.show_soon(0, 2 * band, own.width_px, band);
+    try screen.catch_up();
+    try std.testing.expectEqual(@as(u32, 1), screen.updates);
+    const joined: Area = .{ .x = 0, .y = band, .w = own.width_px, .h = 2 * band };
+    try std.testing.expectEqual(joined, screen.pending.?);
+    const wake = screen.wake_fd().?;
+    try std.testing.expect(!readable(wake, 0));
+    // The panel done: the wake says so, and the next look sends the two as one
+    NoPanel.held.store(0, .release);
+    linux.futex_wake(&NoPanel.held);
+    try std.testing.expect(readable(wake, -1)); // Bounded: the waiter writes as it's let go
+    try screen.catch_up();
+    try std.testing.expectEqual(@as(u32, 2), screen.updates);
+    try std.testing.expectEqual(joined, NoPanel.sent_area);
+    try std.testing.expectEqual(soon_refresh, NoPanel.sent_refresh);
+    try std.testing.expectEqual(@as(?Area, null), screen.pending);
+    try screen.settle();
+    try std.testing.expectEqual(@as(?i32, null), screen.wake_fd()); // Nothing kept
+}
+
+test "settling, or a refresh of another kind, sends what was kept first" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    defer screen.fd = null;
+    NoPanel.reset();
+    defer NoPanel.reset();
+    screen.fd = 0; // NoPanel reads nothing from it
+    try screen.start_waiter();
+    defer stop_screen_waiter(Screen(NoPanel), &screen);
+    const band = own.height_px / 4;
+    NoPanel.held.store(1, .release);
+    try screen.show_soon(0, 0, own.width_px, band);
+    try screen.show_soon(0, band, own.width_px, band);
+    NoPanel.held.store(0, .release);
+    linux.futex_wake(&NoPanel.held);
+    try screen.settle();
+    try std.testing.expectEqual(@as(u32, 2), screen.updates);
+    try std.testing.expectEqual(@as(?u32, null), screen.in_flight);
+    try std.testing.expectEqual(@as(?Area, null), screen.pending);
+    // Kept again, then a flash: the kept one goes first, never under it
+    NoPanel.held.store(1, .release);
+    try screen.show_soon(0, 0, own.width_px, band);
+    try screen.show_soon(0, band, own.width_px, band);
+    NoPanel.held.store(0, .release);
+    linux.futex_wake(&NoPanel.held);
+    try screen.show(.flash);
+    try std.testing.expectEqual(@as(u32, 5), screen.updates);
+    try std.testing.expectEqual(Refresh.flash, NoPanel.sent_refresh);
+    try screen.settle();
+}
+
+test "a screen in memory takes its refresh's time on noface's clock" {
+    const own = device.screen(device.target);
+    const allocator = std.testing.allocator;
+    var screen = try Screen(NoPanel).fake(allocator, own.width_px, own.height_px);
+    defer allocator.free(screen.map);
+    const start_us: u64 = 1_000_000;
+    os.fake_us = start_us;
+    defer os.fake_us = null;
+    screen.memory_refresh_us = device.refreshes(device.target).quickest_ms * std.time.us_per_ms;
+    const band = own.height_px / 4;
+    try screen.show_soon(0, 0, own.width_px, band);
+    try screen.show_soon(0, band, own.width_px, band); // Kept: the first still runs
+    try screen.catch_up();
+    try std.testing.expectEqual(@as(u32, 1), screen.updates);
+    os.fake_us = start_us + screen.memory_refresh_us;
+    try screen.catch_up(); // Its time passed: the kept one sent
+    try std.testing.expectEqual(@as(u32, 2), screen.updates);
+    try screen.settle(); // Waited out on the clock
+    try std.testing.expectEqual(start_us + 2 * screen.memory_refresh_us, os.now_us());
 }

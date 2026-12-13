@@ -327,5 +327,6 @@ fn show_notice_drawn(a: *App, message: []const u8) !void {
     const baseline = a.ui.small.centred_baseline(@intCast(top), notice_height_px);
     try draw.centered(a.ui.small, screen_page, center_x, baseline, message);
     try d.show_rect(left, top, notice_width_px, notice_height_px);
+    try d.screen.settle(); // On the panel, for the moment it's said for
     os.sleep_ms(notice_ms);
 }

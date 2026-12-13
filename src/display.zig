@@ -182,18 +182,20 @@ pub const Display = struct {
         d.screen.settle() catch {}; // Ignored: the outline is shown either way.
     }
 
-    /// Refreshes part of the screen with the page waveform, and waits for it.
+    /// Refreshes part of the screen, drawn already, with the page waveform as soon as
+    /// the panel is free, never waiting for it (epd/screen.zig `show_soon`): what changes
+    /// as a screen is used, such as a field as it's typed in, so a key typed while the
+    /// last one's refresh still runs is drawn at once, and shown with it in the next.
     pub fn show_rect(d: *Display, left: u32, top: u32, width: u32, height: u32) !void {
         // The same as the screen checks for every update, said where it's asked for
         assert(width > 0);
         assert(height > 0);
         assert(left + width <= d.screen.width);
         assert(top + height <= d.screen.height);
-        try d.screen.show_region(left, top, width, height, .page);
-        try d.screen.settle();
+        try d.screen.show_soon(left, top, width, height);
     }
 
-    /// Refreshes a full-width band of the screen, and waits for it.
+    /// Refreshes a full-width band of the screen as soon as the panel is free (`show_rect`).
     pub fn show_band(d: *Display, top: u32, height: u32) !void {
         assert(height > 0);
         assert(top + height <= d.screen.height);

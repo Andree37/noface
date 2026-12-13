@@ -41,6 +41,7 @@ const linux = @import("../sys/calls.zig");
 const book_model = @import("../model/book.zig");
 const placed = @import("../screens/placed.zig");
 const test_books = @import("../testdata/books.zig");
+const device = @import("../model/device.zig");
 /// How far a pixel's gray may stray from its reference snapshot's, as fonts render a
 /// little differently from one computer to the next, and how many pixels a snapshot
 /// holds for each one that may stray further before it differs.
@@ -244,7 +245,14 @@ pub const World = struct {
     speed: stats.Speed = .{},
     /// "Show time left" (Aa, More), on as shipped.
     time_left: bool = true,
+    /// Each refresh takes the panel's quickest time on the test clock
+    /// (model/device.zig `refreshes`), so a touch made while one runs finds it running;
+    /// otherwise each is done as it's sent.
+    panel_takes_time: bool = false,
 };
+
+/// How long a refresh takes in a world whose panel takes time (`World.panel_takes_time`).
+const panel_refresh_us = device.refreshes(device.target).quickest_ms * std.time.us_per_ms;
 
 /// Which book was read before, and its place, as its state file keeps it.
 pub const ReadBefore = struct {
@@ -645,6 +653,7 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
     const fixed_name = try state.sibling(&fixed_buf, state_path, .fixed);
     const fixed_path = try harness.dupeSentinel(u8, fixed_name, 0);
     const devices = try play_on_devices(harness, steps, &fake, fixed_path);
+    if (world.panel_takes_time) devices.screen.memory_refresh_us = panel_refresh_us;
 
     // Before any font: the decoders allocate through it, in the region the device has,
     // so a picture with no room there has none here

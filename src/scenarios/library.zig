@@ -267,6 +267,32 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "keys typed while the panel still shows the last are drawn at once, and the " ++
+            "newest text shown in one refresh after it, never two at once",
+        .run = struct {
+            fn run() !void {
+                const search_books = tap_on(library_ui.place(.search));
+                const word = "gard";
+                // Each key once the last one's refresh is done: a refresh each
+                var apart: [2 * word.len]Step = undefined;
+                for (typed(word), 0..) |key, i| {
+                    apart[2 * i] = key;
+                    apart[2 * i + 1] = settle;
+                }
+                // Every key after the first touched as the first is shown: kept, joined
+                var burst = typed(word);
+                for (burst[1..]) |*key| key.* = queued(key.*);
+                const slow: World = .{ .library = true, .panel_takes_time = true };
+                const one_by_one = try play_on(slow, &(.{search_books} ++ apart));
+                const at_once = try play_on(slow, &(.{search_books} ++ burst ++ .{settle}));
+                try expect(at_once.screen_hash == one_by_one.screen_hash, "a key typed was lost");
+                // The first key's refresh, then one for all the rest
+                const saved = one_by_one.updates - at_once.updates;
+                try expect(saved == word.len - 2, "the keys kept weren't shown as one");
+            }
+        }.run,
+    },
+    .{
         .name = "the library's search finds a book by its title as it's typed, and opens it",
         .run = struct {
             fn run() !void {

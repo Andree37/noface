@@ -83,6 +83,7 @@ pub const Footnote = struct {
             .width = a.display.screen.width,
             .height = fitted.height,
             .stride = stride,
+            .shapes = whole.shapes,
         };
         try notes.render(font, a.ui, panel, parts, start, fitted.next != null);
         a.display.put_composed();

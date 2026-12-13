@@ -3,7 +3,8 @@
 //! draw onto the screen and every refresh of the panel goes through here.
 const std = @import("std");
 const assert = std.debug.assert;
-const Page = @import("gfx/page.zig").Page;
+const page_mod = @import("gfx/page.zig");
+const Page = page_mod.Page;
 const platform = @import("platform.zig");
 const epd = @import("epd/screen.zig");
 const text = @import("layout/text.zig");
@@ -63,8 +64,12 @@ pub const Display = struct {
     /// screen (`compose`, `put_composed`): a screen's while it draws, good for nothing
     /// after, so nothing keeps anything in it.
     overlay: []u8,
+    /// What the interface's shapes are filled with, lent with every page it hands out
+    /// (`page`): made once, with the rest, and counted with them (setup.zig
+    /// `app_shapes`).
+    shapes: *page_mod.Shapes,
 
-    /// A display for `screen`, its page cache and overlay made in `alloc`. The screen
+    /// A display for `screen`, its page cache, overlay and shapes made in `alloc`. The screen
     /// is the one every layout is worked out for (style.screen): checked here, where the
     /// real screen meets the layout, so code may read its size from either. Each screen
     /// is drawn whole before it's read (a slot holds no page until drawn), so none is
@@ -77,7 +82,14 @@ pub const Display = struct {
         var slots: [slots_count]Slot = undefined;
         for (&slots) |*s| s.* = .{ .buf = try memory.untouched_in(alloc, u8, pixels) };
         const overlay = try memory.untouched_in(alloc, u8, pixels);
-        const d: Display = .{ .screen = screen, .slots = slots, .overlay = overlay };
+        const shapes = try alloc.create(page_mod.Shapes);
+        shapes.* = try .init(alloc);
+        const d: Display = .{
+            .screen = screen,
+            .slots = slots,
+            .overlay = overlay,
+            .shapes = shapes,
+        };
         assert(d.overlay.len == pixels);
         // Every screen it made, as setup.zig counts them
         assert(d.slots.len * pixels + d.overlay.len == screens_kept * pixels);
@@ -92,6 +104,8 @@ pub const Display = struct {
         }
         assert(d.overlay.len == d.screen.pixels.len);
         alloc.free(d.overlay);
+        d.shapes.deinit(alloc);
+        alloc.destroy(d.shapes);
         d.* = undefined;
     }
 
@@ -105,6 +119,7 @@ pub const Display = struct {
             .width = d.screen.width,
             .height = d.screen.height,
             .stride = d.screen.stride,
+            .shapes = d.shapes,
         };
     }
 

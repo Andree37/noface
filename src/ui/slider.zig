@@ -2,7 +2,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const style = @import("style.zig");
-const Page = @import("../gfx/page.zig").Page;
+const page_mod = @import("../gfx/page.zig");
+const Page = page_mod.Page;
 
 pub const Slider = struct { left: u32, right: u32, y: u32 };
 
@@ -149,9 +150,13 @@ test "moving the knob changes nothing outside what `changed` says, at the bar's 
     const s = Slider{ .left = left, .right = right, .y = knob_reach + 1 };
     var before_pixels: [width * height]u8 = undefined;
     var after_pixels: [width * height]u8 = undefined;
+    var shapes: page_mod.Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
     const w = width; // Short, so each page fits a line
-    const before: Page = .{ .buf = &before_pixels, .width = w, .height = height, .stride = w };
-    const after: Page = .{ .buf = &after_pixels, .width = w, .height = height, .stride = w };
+    var before: Page = .{ .buf = &before_pixels, .width = w, .height = height, .stride = w };
+    before.shapes = &shapes;
+    var after: Page = .{ .buf = &after_pixels, .width = w, .height = height, .stride = w };
+    after.shapes = &shapes;
     const middle = (left + right) / 2;
     // At the start and leaving it, past its rounded end, mid-bar, back, and at the end
     const moves = [_][2]u32{

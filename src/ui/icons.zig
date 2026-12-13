@@ -595,7 +595,14 @@ pub fn draw_white(
     comptime assert(h > 0);
     comptime assert(w * h <= 64 * 1024); // The tile is on the stack: a glyph's size
     var buffer: [w * h]u8 = @splat(0xff);
-    const tile = Page{ .buf = &buffer, .width = w, .height = h, .stride = w };
+    // Its shapes filled with the page's, lent on
+    const tile = Page{
+        .buf = &buffer,
+        .width = w,
+        .height = h,
+        .stride = w,
+        .shapes = page.shapes,
+    };
     try glyph.draw(tile, @as(f32, w) / 2, @as(f32, h) / 2);
     page.stamp_white(tile, cx, cy);
 }

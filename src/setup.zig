@@ -42,6 +42,7 @@ const page_work = @import("render/page_work.zig");
 const pdf_cover = @import("render/cover.zig");
 const stand_in = @import("render/stand_in.zig");
 const truetype = @import("gfx/truetype.zig");
+const page_shapes = @import("gfx/page.zig").Shapes;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.setup);
 
@@ -56,7 +57,7 @@ pub const region_bytes = struct {
     pub const app: u32 = std.mem.alignForward(
         u32,
         @max(app_floor, (app_screens_kept + app_screens_later + app_pictures) * screen_bytes +
-            app_rest),
+            app_shapes + app_rest),
         memory.unit_bytes,
     );
     /// The glyph cache: its table and its log of bitmaps (`glyph_cache.Config`), at
@@ -112,6 +113,9 @@ pub const app_screens_kept = display.screens_kept + lock_ui.Kept.screens_kept;
 pub const app_screens_later = 2;
 /// The open book's pictures kept drawn (gfx/picture_cache.zig), each at most a screen.
 pub const app_pictures = picture_cache.Pictures.slots;
+/// What the interface's shapes are filled with, made once with the display and lent
+/// with each page it hands out (display.zig, gfx/page.zig `Shapes`).
+pub const app_shapes: u32 = page_shapes.bytes;
 /// Room for the rest the app keeps: its fonts' tables, the settings, hyphenation's
 /// patterns, a dictionary's index once one is opened, and the open book's lists of
 /// pictures and covers. About 1 MB measured on the Paperwhite before a dictionary is
@@ -165,6 +169,10 @@ comptime {
     const glyphs_bytes = regions.glyphs + regions.glyph_scratch;
     const in_use = regions.app + regions.decoders + glyphs_bytes + reading_bytes;
     assert(in_use < device.bytes_free_max(device.target));
+    // The shapes' raster and room, a share of the app's region beside its screens, a
+    // fraction of the rest it keeps
+    assert(app_shapes > 0);
+    assert(app_shapes < app_rest / 16);
     // Regions are whole units
     assert(regions.glyphs % memory.unit_bytes == 0);
     assert(regions.glyph_scratch % memory.unit_bytes == 0);

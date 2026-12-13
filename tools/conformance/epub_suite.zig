@@ -420,11 +420,16 @@ fn lay_out(
     };
     const screen = core.device.screen(core.device.target);
     const pixels = try ctx.gpa.alloc(u8, screen.width_px * screen.height_px);
+    // A picture's placeholder is a shape: filled with the book's own, as the app's display
+    // lends its pages theirs
+    var shapes: core.page.Shapes = try .init(ctx.gpa);
+    defer shapes.deinit(ctx.gpa);
     const page: Page = .{
         .buf = pixels,
         .width = screen.width_px,
         .height = screen.height_px,
         .stride = screen.width_px,
+        .shapes = &shapes,
     };
     const hits = try ctx.gpa.create(core.text.Hits);
     var shown: Shown = .{};

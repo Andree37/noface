@@ -5,8 +5,9 @@
 //! filled by the one rasterizer (raster.zig), each pixel by the share of it they cover,
 //! exactly, by the nonzero rule (`Page.fill`). Their round parts are arcs of circles cut
 //! into lines as every curve drawn is (flatten.zig). The raster and the room for a
-//! shape's edges are made once, at the first shape, and kept here alone: one shape is
-//! filled at a time, and between shapes the raster's every cell is nothing.
+//! shape's edges (`Shapes`) are made once by whoever makes the pages drawn on
+//! (display.zig, in the app's region) and lent with each page: one shape is filled at a
+//! time, and between shapes the raster's every cell is nothing.
 const std = @import("std");
 const assert = std.debug.assert;
 const check = @import("../base/check.zig");
@@ -46,32 +47,43 @@ const arcs_per_turn = 4;
 const control_reach_per_tan = 4.0 / 3.0;
 const control_sweep_parts = 4;
 
-const shape_cells = raster.Raster.cells_count(shape_width_max, shape_band_rows);
-
 comptime {
-    assert(shape_width_max * shape_band_rows <= shape_cells); // A band's cells all held
     assert(arcs_per_turn * quarter_turn == 2 * std.math.pi);
 }
 
-/// The raster's cells and marks and a shape's edges: made zero once, as the program
-/// is loaded, and held by `shapes_raster` alone.
-var shape_cell_room: [shape_cells]f32 = @splat(0);
-var shape_mark_room: [raster.Raster.marks_count(shape_cells)]u64 = @splat(0);
-var shape_edge_room: [shape_edges_max]raster.Edge = undefined;
-var shape_raster: ?raster.Raster = null;
+/// What a page's shapes are filled with: the raster, made for shapes as wide as
+/// `shape_width_max`, and the room for one shape's edges. Made once by whoever makes the
+/// pages drawn on and lent with each (`Page.shapes`), never grown.
+pub const Shapes = struct {
+    raster: raster.Raster,
+    edges: []raster.Edge,
 
-/// The raster every shape on a page is filled with, made over its rooms at the first:
-/// between shapes, every cell nothing.
-fn shapes_raster() *raster.Raster {
-    if (shape_raster == null) {
-        const cells = &shape_cell_room;
-        shape_raster = .of_cells(cells, &shape_mark_room, shape_width_max, shape_band_rows);
+    /// The memory it takes: the raster's cells and their marks, and the edges' room.
+    pub const bytes: u32 = cells * @sizeOf(f32) +
+        raster.Raster.marks_count(cells) * @sizeOf(u64) +
+        shape_edges_max * @sizeOf(raster.Edge);
+    const cells = raster.Raster.cells_count(shape_width_max, shape_band_rows);
+
+    /// Shapes made in `alloc`, which keeps them as long as pages are drawn with them:
+    /// let go of by `deinit`.
+    pub fn init(alloc: std.mem.Allocator) error{OutOfMemory}!Shapes {
+        var made: raster.Raster = try .init(alloc, shape_width_max, shape_band_rows);
+        errdefer made.deinit(alloc);
+        const edges = try alloc.alloc(raster.Edge, shape_edges_max);
+        assert(made.cells.len == cells);
+        assert(made.between_shapes());
+        return .{ .raster = made, .edges = edges };
     }
-    const made = &shape_raster.?;
-    assert(made.cells.ptr == &shape_cell_room);
-    assert(made.between_shapes()); // One shape at a time: none is being filled
-    return made;
-}
+
+    /// Lets go of the raster and the room, made in `alloc` by `init`.
+    pub fn deinit(shapes: *Shapes, alloc: std.mem.Allocator) void {
+        assert(shapes.raster.between_shapes());
+        assert(shapes.edges.len == shape_edges_max);
+        alloc.free(shapes.edges);
+        shapes.raster.deinit(alloc);
+        shapes.* = undefined;
+    }
+};
 
 /// A box in a page's pixels, from its left and top to its right and bottom: every point
 /// of a shape lies in its box.
@@ -382,6 +394,9 @@ pub const Page = struct {
     width: u32,
     height: u32,
     stride: u32,
+    /// What its shapes are filled with (`fill`), lent by whoever made the page: none for
+    /// a page only copied to, or drawn on by its own painter (a PDF's).
+    shapes: ?*Shapes = null,
 
     /// Whether the buffer holds every row, each `stride` apart and the last at least
     /// `width` long, with every pixel's index in 32 bits: what drawing relies on to stay
@@ -419,11 +434,14 @@ pub const Page = struct {
         const clipped = p.clip(spared) orelse return; // None of it on the page
         const width = clipped.x1 - clipped.x0;
         const height = clipped.y1 - clipped.y0;
-        const shapes = shapes_raster();
+        check.that(p.shapes != null, "a page drawn on with shapes has their raster lent");
+        const lent = p.shapes.?;
+        const shapes = &lent.raster;
+        assert(shapes.between_shapes()); // One shape at a time: none is being filled
         assert(shapes.holds(width));
         shapes.resize(width, height);
         var budget: Budget = .unlimited;
-        var shape: raster.Shape = .init(&shape_edge_room, width, height, &budget);
+        var shape: raster.Shape = .init(lent.edges, width, height, &budget);
         var t: Trace = .{
             .shape = &shape,
             .origin = .{ .x = @floatFromInt(clipped.x0), .y = @floatFromInt(clipped.y0) },
@@ -622,7 +640,9 @@ fn covered(page: Page) f32 {
 
 test "rounded rectangles at the page's left edge with corners of half their width draw" {
     var buf: [12 * 12]u8 = undefined;
-    const p = Page{ .buf = &buf, .width = 12, .height = 12, .stride = 12 };
+    var shapes: Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const p = Page{ .buf = &buf, .width = 12, .height = 12, .stride = 12, .shapes = &shapes };
     // Their straight middle is a column or none: before, a -1 there stopped the app
     for (1..12) |w| for (1..12) |h| {
         @memset(&buf, 0xff);
@@ -637,7 +657,9 @@ test "rounded rectangles at the page's left edge with corners of half their widt
 
 test "rounded rectangles fill square in the middle and leave the corners" {
     var buf: [20 * 20]u8 = @splat(0xff);
-    const p = Page{ .buf = &buf, .width = 20, .height = 20, .stride = 20 };
+    var shapes: Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const p = Page{ .buf = &buf, .width = 20, .height = 20, .stride = 20, .shapes = &shapes };
     p.round_rect(0, 0, 20, 20, 6, 0x00);
     try std.testing.expectEqual(@as(u8, 0x00), buf[10 * 20 + 10]);
     try std.testing.expectEqual(@as(u8, 0x00), buf[0 * 20 + 10]); // Straight edge
@@ -670,7 +692,9 @@ test "stamped icons lighten by how much they cover, over any gray" {
 
 test "discs have smooth edges" {
     var buf: [21 * 21]u8 = @splat(0xff);
-    const page = Page{ .buf = &buf, .width = 21, .height = 21, .stride = 21 };
+    var shapes: Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const page = Page{ .buf = &buf, .width = 21, .height = 21, .stride = 21, .shapes = &shapes };
     page.disc(10, 10, 6, 0x00);
     try std.testing.expectEqual(@as(u8, 0x00), buf[10 * 21 + 10]);
     try std.testing.expectEqual(@as(u8, 0xff), buf[0]);
@@ -697,7 +721,9 @@ test "tints clip to the page, lift black to their floor and leave white white" {
 
 test "every shape covers its own area, to within the cut of its round parts" {
     var buf: [96 * 80]u8 = undefined;
-    const page = Page{ .buf = &buf, .width = 90, .height = 80, .stride = 96 };
+    var shapes: Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const page = Page{ .buf = &buf, .width = 90, .height = 80, .stride = 96, .shapes = &shapes };
     const pi = std.math.pi;
     // Each shape's area and the length of its round parts, worked out, and the shape
     const Case = struct { area: f32, round: f32, shape: u8 };
@@ -731,7 +757,9 @@ test "every shape covers its own area, to within the cut of its round parts" {
 
 test "pills fill their middle and blend their edge" {
     var buf: [20 * 10]u8 = @splat(0xff);
-    const p = Page{ .buf = &buf, .width = 20, .height = 10, .stride = 20 };
+    var shapes: Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const p = Page{ .buf = &buf, .width = 20, .height = 10, .stride = 20, .shapes = &shapes };
     p.pill(5, 14, 5, 4, 0x00);
     try std.testing.expectEqual(@as(u8, 0x00), buf[5 * 20 + 10]); // Middle
     try std.testing.expectEqual(@as(u8, 0xff), buf[0 * 20 + 0]); // Outside
@@ -742,7 +770,9 @@ test "pills fill their middle and blend their edge" {
 
 test "shapes blend toward their gray over what's drawn, and leave the rest" {
     var buf: [40 * 40]u8 = @splat(0x40);
-    const page = Page{ .buf = &buf, .width = 40, .height = 40, .stride = 40 };
+    var shapes: Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const page = Page{ .buf = &buf, .width = 40, .height = 40, .stride = 40, .shapes = &shapes };
     page.pill(10, 30, 20, 6, 0xc0);
     try std.testing.expectEqual(@as(u8, 0xc0), buf[20 * 40 + 20]); // Covered whole
     try std.testing.expectEqual(@as(u8, 0x40), buf[2 * 40 + 2]); // Outside

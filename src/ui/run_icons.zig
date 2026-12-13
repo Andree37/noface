@@ -179,7 +179,15 @@ fn ink(page: Page, left: u32, top: u32, side: u32) u64 {
 test "the dial darkens as it sweeps, and its arrow and the button's stop show" {
     const side = 2 * pause_radius_px + 1;
     var pixels: [side * side]u8 = undefined;
-    const page: Page = .{ .buf = &pixels, .width = side, .height = side, .stride = side };
+    var shapes: page_mod.Shapes = try .init(std.testing.allocator);
+    defer shapes.deinit(std.testing.allocator);
+    const page: Page = .{
+        .buf = &pixels,
+        .width = side,
+        .height = side,
+        .stride = side,
+        .shapes = &shapes,
+    };
     const middle = pause_radius_px;
     const corner = pause_radius_px - dial_radius_px;
     const dial_side = 2 * dial_radius_px + 1;

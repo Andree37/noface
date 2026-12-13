@@ -643,7 +643,7 @@ pub const Raster = struct {
     /// A raster for shapes up to `width` wide, its band `rows` rows of it, set to that
     /// size, over `cells` and `marks`, as many as `cells_count` and `marks_count` say:
     /// whoever made them keeps them, for as long as the raster draws.
-    pub fn of_cells(cells: []f32, marks: []u64, width: u32, rows: u32) Raster {
+    fn of_cells(cells: []f32, marks: []u64, width: u32, rows: u32) Raster {
         assert(cells.len == cells_count(width, rows));
         assert(marks.len == marks_count(@intCast(cells.len)));
         @memset(cells, 0);

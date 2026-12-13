@@ -9,8 +9,9 @@ device is supported once noface's full test run has passed on a real one.
 
 Other Kindles aren't supported yet; a
 [device report](https://github.com/Andree37/noface/issues/new?template=device-report.md)
-helps. On a device a zip isn't for, noface checks the screen, says it can't run and
-returns to the device's own home screen.
+helps. On a device a zip isn't for, noface checks the device when it's first opened,
+says on the screen that it can't run and where its report is, and stays on the device's
+own screens.
 
 ## Kindle
 
@@ -23,9 +24,17 @@ jailbreak anything.
 
 1. Download the zip for your Kindle from the
    [latest release](https://github.com/Andree37/noface/releases/latest) and unzip it.
-2. Connect the Kindle over USB. Copy the `noface` folder to its drive, and copy
-   `noface/kpm/noface` into `kmc/kpm/packages`.
-3. Eject the Kindle and type `;kpm launch noface` in its search bar.
+2. Connect the Kindle over USB. Copy the `noface` folder onto its drive, and copy
+   `noface.sh` into its `documents` folder.
+3. Eject the Kindle and tap noface in its library.
+
+If your jailbreak doesn't list scripts in the library, type `;kpm launch noface` in the
+search bar instead. That works once noface has run once: each time it starts, it puts
+its entry in KPM's packages, and keeps `documents/noface.sh` up to date.
+
+The first time each version opens, noface checks that it can run on this Kindle and
+writes what it found to `noface-data/doctor.txt`. If it can't run, it says so on the
+screen and leaves the Kindle's own screens as they are.
 
 noface can also be set to open when the Kindle starts. If it keeps failing to start,
 it turns that off by itself.
@@ -39,7 +48,8 @@ Kindle's own books folder, where EPUBs and PDFs copied over USB go too. Typeface
 add go in `fonts`.
 
 **Remove:** turn off opening noface when the Kindle starts, then delete the `noface`
-folder and `kmc/kpm/packages/noface`. If you had turned it on, also delete
+folder, `documents/noface.sh` and `kmc/kpm/packages/noface` (noface puts the last two
+back only when it's started). If you had turned it on, also delete
 `/etc/upstart/noface-autostart.conf`.
 
 **Offline dictionaries:** noface offers to download a book's dictionary over Wi‑Fi the
@@ -47,12 +57,14 @@ first time you look up a word. Without Wi‑Fi, download `dict-en.zip` or `dict-
 from the [Dictionaries release](https://github.com/Andree37/noface/releases/tag/dictionaries),
 unzip it, and copy the `dict-en` or `dict-pt` file into `noface-data`.
 
-**If something's wrong:** over SSH, run `/mnt/us/noface/noface doctor`, which reports
-what noface finds on the Kindle and whether it can run there, and
-`/mnt/us/noface/noface selftest`, which runs noface's own checks without touching the
-screen, your library or the Kindle's settings, and names books only by kind and number.
-Paste both, with `noface-data/noface.log`, into a
+**If something's wrong:** attach `noface-data/doctor.txt`, what noface found on the
+Kindle and whether it can run there, and `noface-data/noface.log` to a
 [device report](https://github.com/Andree37/noface/issues/new?template=device-report.md).
+`doctor.txt` names none of your books; `noface.log` may name a book's file where
+something went wrong with it. With SSH, `/mnt/us/noface/noface doctor` writes the same
+report again, and `/mnt/us/noface/noface selftest` runs noface's own checks without
+touching the screen, your library or the Kindle's settings, naming books only by kind
+and number.
 
 **What only a Kindle offers:** these come from the Kindle's own software.
 

@@ -56,10 +56,10 @@ Code is split by who owns it. `zig build check` fails if a file imports across t
   (`aa.Kept`, `lock.Kept`), and the App holds it.
 - Where noface, the reader's things and the books are on a device is its family's
   `storage` part (`src/kindle/paths.zig` on the Kindle), for the app and its launcher
-  alike; a test checks that KPM's `launch.sh` and the startup file name the launcher
+  alike; a test checks that `noface.sh` and the startup file name the launcher
   it does. The names of noface's own files in its data folder are in `sys/paths.zig`.
 - `device/<family>/`: what's installed on a device besides the programs, packed from
-  its `family_builds` row. `device/kindle/` holds KPM's `launch.sh` shim, the startup
+  its `family_builds` row. `device/kindle/` holds the `noface.sh` shim, the startup
   file, and `jxr2pgm`, the picture helper that decodes JPEG XR with the Kindle's own
   library.
 - `tools/`: development tools, not part of the app. `tools/check/` holds the boundary
@@ -109,7 +109,8 @@ written for two families and every stand-in is used.
   keeping it so; `sleep`, which the lock screen calls once its last drawing is sent,
   nothing where the device's own software suspends it; and `wake`, its power key
   pressed, for the device tests), `lights` (the front light and its warmth), `launch`
-  (how the launcher starts noface: its waits, and what it stops first), `diagnosis`
+  (how the launcher starts noface: its waits, what it stops first and readies, and how
+  it says noface can't run), `diagnosis`
   (the family's own lines of `noface doctor`, `src/doctor.zig`), `downloads` (how it
   fetches a file and unpacks a zip, as two shell functions a download's script
   calls), `device_word`,
@@ -282,10 +283,11 @@ the last are checked, by the compiler, the tests or `zig build check`:
     `family.zig`, its fake and any other file outside its folders that reaches its
     code in `family_importers`.
 12. `build.zig`: its `family_builds` row (what its programs are built for, its helper
-    program, its own development tools, its package's one folder, `package_root`,
-    which is the last part of its storage's `app_dir`, the files its package carries
-    from `device/<family>/`, and whether it ships), and in `unit_tests` any file of its
-    own its unit tests embed, as the Kindle's `launch.sh`.
+    program, its own development tools, the zip's folder for the app, `package_root`,
+    which is its storage's `app_dir` on the drive, the files its package carries from
+    `device/<family>/`, each at its path on the drive or loose at the zip's top, never
+    in a folder already on the drive, and whether it ships), and in `unit_tests` any
+    file of its own its unit tests embed, as the Kindle's `noface.sh`.
 13. This file: the table under "What each family provides", pasted from what its test
     prints, which then has the family's column.
 14. `docs/DEVICES.md`: its section, saying what it needs, how to install and remove

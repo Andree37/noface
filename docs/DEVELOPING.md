@@ -245,15 +245,35 @@ Pushing a tag like `v1.2.3` has GitHub build and publish them
 `docs/releases/1.2.3.md`, the table, and `docs/RELEASE_NOTES.md`. The dictionaries are
 built and published by hand from the Actions tab (`dictionaries.yml`).
 
-On the Kindle, KPM opens noface through `kmc/kpm/packages/noface/launch.sh`, a
-one-line shim that runs `noface-launch`. `noface-launch` (`src/launch.zig`) is a
+A zip's paths are those on the device's drive, the folder a computer sees over USB:
+build.zig's `family_builds` row places each file by its path on the device
+(`on_drive`), so it lands where the family's `storage` says. Nothing in a zip shares a
+name with a folder already on the drive, as Finder replaces such a folder rather than
+adding to it. On the Kindle the zip holds `noface/`, the app, and `noface.sh` loose,
+which the reader copies into `documents`. That file, `device/kindle/noface.sh`, a
+one-line shim that runs `noface-launch`, ships in the app's folder too: each start, the
+Kindle's `launch.before_start` copies it to `documents/noface.sh`, which the library
+lists as noface (by the `# Name:` and `# Icon:` lines of its header) and runs when
+tapped, and, where KPM is installed, to `kmc/kpm/packages/noface/launch.sh`, for
+`;kpm launch noface`, wherever either is missing or an older version's
+(`src/kindle/kept_copy.zig`, which also keeps the startup file).
+
+`noface-launch` (`src/launch.zig`) is a
 program of its own, apart from the app, so nothing the app does can take it down. It
 writes the book list, pauses the device's own screens, runs noface with its output in
 `noface.log`, and puts the screens back however noface ends (it leaves, crashes, is
 killed, or hangs: a watchdog ends noface when its heartbeat stops for 2 minutes with
 the device awake), then the radio noface turned off. A crash of the launcher itself
-puts both back too, from its panic handler. What runs and watches noface, and the
-boot crash guard, are in `src/launcher/`, given the family's parts; what differs
+puts both back too, from its panic handler. The first launch of each version from
+the device's own launcher runs `noface doctor` first (`src/launcher/first_run.zig`),
+its report written to `noface-data/doctor.txt` whether it passes or not, so a device
+report can attach it; noface starts only if the doctor passes, and the version is
+noted in `noface-data/doctor-passed` so its later launches start at once. If the
+doctor fails, the family's `launch.notice` says on the device's own screen that noface
+can't run and where the report is (the Kindle prints it with `eips`), and nothing is
+paused or started. `noface-launch now` and `autostart` don't check. What runs and
+watches noface, the first launch's check and the boot crash guard are in
+`src/launcher/`, given the family's parts; what differs
 between devices is the family's `launch`, `home`, `power`, `catalog` and `storage`.
 
 Opening noface as the Kindle starts installs `/etc/upstart/noface-autostart.conf`,

@@ -17,6 +17,8 @@ const own_paths = @import("sys/paths.zig");
 const setup = @import("setup.zig");
 const font_files = @import("font_files.zig");
 const memory = @import("base/memory.zig");
+const worker = @import("sys/worker.zig");
+const device = @import("model/device.zig");
 const decoder_memory = @import("gfx/decoder_memory.zig");
 const Font = @import("gfx/font.zig").Font;
 const Page = @import("gfx/page.zig").Page;
@@ -143,9 +145,16 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     try files.init(state_dir);
     assert(files.settings.len > state_dir.len); // The data folder, then the file's name
     const offered = main_reader_offered(init, alloc);
+    // Started before memory is sealed, its thread's stack asked of the system; stopped
+    // after the library, which finishes any cover it was making, has ended
+    var work: worker.Worker = .{ .runs = main_reader_runs() };
+    try work.start();
+    defer work.stop();
+    log.info("work: {s}", .{@tagName(work.runs)});
     var shared = try setup.assemble(.{
         .alloc = alloc,
         .app_budget = &app_budget,
+        .work = &work,
         .screen = &screen,
         .input = &input,
         .kit = &kit,
@@ -160,6 +169,14 @@ fn main_reader(init: std.process.Init.Minimal) !void {
     memory.seal(); // From here on, every allocation comes out of a region reserved above
     try library_screen.run_library(&shared);
     log.info("quit", .{});
+}
+
+/// Where work is done beside the event loop: on another core where the model has one
+/// and the device has it online (sys/worker.zig `runs_on`).
+fn main_reader_runs() worker.Runs {
+    // A count the system can't give is taken as one: work done in turn, as always works
+    const online: u32 = @intCast(std.Thread.getCpuCount() catch 1);
+    return worker.runs_on(device.cores(device.target), @max(online, 1));
 }
 
 /// Gives the fonts the device's typeface for characters they haven't got. A device

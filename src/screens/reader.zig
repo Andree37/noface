@@ -111,8 +111,10 @@ pub fn open(r: *Reader, a: *app.App, entry: *const catalog.Entry, password: []co
     // Only one book is open at a time, so its regions start empty
     assert(a.regions.book.empty());
     assert(a.regions.scratch.empty());
-    // Never in use beside the library's scratch, as setup.zig counts them
+    // Never in use beside the library's scratches, as setup.zig counts them: a cover
+    // being made is finished before a book opens (books.zig `Library.settle_cover`)
     assert(a.regions.library_scratch.empty());
+    assert(a.regions.cover_scratch.empty());
     // Their peaks this book's own, as its close reports them
     a.regions.book.restart_peak();
     a.regions.scratch.restart_peak();

@@ -52,6 +52,8 @@ const assert = std.debug.assert;
 const log = std.log.scoped(.screen);
 const app = @import("../app.zig");
 const input_mod = @import("../input/input.zig");
+const Wakes = input_mod.Wakes;
+const Worker = @import("../sys/worker.zig").Worker;
 const platform = @import("../platform.zig");
 const input_modes = @import("../input/modes.zig");
 const os = @import("../sys/os.zig");
@@ -486,6 +488,8 @@ const Stack = struct {
     /// The screen they're drawn on, whose refreshes a screen put up waits for before
     /// it's counted shown (`mark_shown`).
     eink: *platform.Screen,
+    /// The work done beside the loop, whose job done ends a wait as the panel's does.
+    work: *Worker,
     depth: u32 = 0,
     changes: u32 = 0, // Screens opened and ended, counting on (wrapping)
     /// When the screen in front was put up: a tap touched before then wasn't meant
@@ -710,7 +714,7 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
         assert(takes.leave);
     }
     var ending: ?Ending(R) = null;
-    var stack = Stack{ .input = a.input, .eink = a.display.screen };
+    var stack = Stack{ .input = a.input, .eink = a.display.screen, .work = a.work };
     // However the loop ends, the last refresh is waited for, after every screen has
     // ended (deferred first, so run last): one left running as noface exits would be
     // under the launcher's flash, and two at once can wedge the panel's driver
@@ -727,8 +731,10 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
     // opens (a book whose first page fails), leaving nothing to wait for
     while (stack.depth > 0) {
         try stack.eink.catch_up();
+        stack.work.catch_up();
         stack.input.apply(stack.scope(), false);
-        const action = stack.input.poll(stack.eink.wake_fd()) orelse continue;
+        const wakes: Wakes = .{ .screen = stack.eink.wake_fd(), .work = stack.work.wake_fd() };
+        const action = stack.input.poll(wakes) orelse continue;
         try stack.route(action);
     }
     assert(stack.depth == 0);
@@ -834,6 +840,8 @@ test "a screen draws whole, takes taps until done, and gives back its result" {
     });
     var a: app.App = undefined;
     a.input = &input;
+    var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
+    a.work = &work;
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -939,6 +947,8 @@ test "a root that ends as it opens ends the loop, with no touch waited for" {
     });
     var a: app.App = undefined;
     a.input = &input;
+    var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
+    a.work = &work;
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;
@@ -959,6 +969,8 @@ test "an error out of the loop still ends every screen, as leaving does" {
     });
     var a: app.App = undefined;
     a.input = &input;
+    var work: Worker = .{ .runs = .in_turn }; // Nothing done beside: no job is posted
+    a.work = &work;
     var eink = try test_eink();
     defer std.testing.allocator.free(eink.map);
     a.display.screen = &eink;

@@ -40,6 +40,7 @@ const png_write = @import("../gfx/png_write.zig");
 const pdf_cover = @import("../render/cover.zig");
 const zip_write = @import("../epub/zip_write.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
+const worker = @import("../sys/worker.zig");
 const picture_header = @import("../gfx/picture_header.zig");
 const formats = @import("../formats.zig");
 const app = @import("../app.zig");
@@ -66,6 +67,8 @@ pub const Sources = struct {
     shared: *view.Shared,
     budget: *memory.Budget, // The library's: outlives it
     scratch: *memory.Budget, // Bump: each EPUB as it's read, and a walk's folders
+    cover_scratch: *memory.Budget, // Bump: a cover being made, lent to it alone
+    work: *worker.Worker, // Where a cover is made: beside the event loop, or in turn
     catalog: catalog.Source, // The device's own list of books, and how it's read
     documents: []const u8, // Where EPUBs are found
     state_dir: []const u8, // Each book's place and cover, and the index's folder
@@ -209,6 +212,54 @@ const CoversLater = struct {
 
 /// A library's index open, its arrangement, and its books read back: one block of the
 /// library's region.
+/// A book's cover being made by the worker (`Library.make_cover`): what it's made from,
+/// copied in, and the memory it's made in, lent to it alone, so the worker touches
+/// nothing the event loop does; and what came of it, read once it's taken back.
+const CoverJob = struct {
+    id: u32 = 0, // The book's record, its cover written into it once made
+    book: Path = .{},
+    cover: Path = .{},
+    scratch: ?*memory.Budget = null, // The covers' scratch, while it's posted
+    made: builder.Made = .later,
+
+    /// A path copied in: as long as the index keeps one (`files.path_bytes_max`).
+    const Path = struct {
+        bytes: [files.path_bytes_max + 1]u8 = undefined,
+        len: u32 = 0,
+
+        fn of(text: []const u8) Path {
+            assert(text.len > 0);
+            assert(text.len <= files.path_bytes_max); // Cut to it as the index keeps it
+            var p: Path = .{ .len = @intCast(text.len) };
+            @memcpy(p.bytes[0..text.len], text);
+            p.bytes[text.len] = 0;
+            return p;
+        }
+
+        fn path(p: *const Path) [:0]const u8 {
+            assert(p.len > 0);
+            assert(p.bytes[p.len] == 0);
+            return p.bytes[0..p.len :0];
+        }
+    };
+
+    fn job(j: *CoverJob) worker.Job {
+        assert(j.scratch != null);
+        assert(j.made == .later); // Nothing made yet
+        return .{ .context = j, .run = run };
+    }
+
+    /// Makes the cover, on the worker's thread where it runs beside.
+    fn run(context: *anyopaque) void {
+        const j: *CoverJob = @ptrCast(@alignCast(context));
+        const scratch = j.scratch.?;
+        assert(scratch.live == 0);
+        const book = j.book.path();
+        j.made = builder.make_cover(scratch, book, j.cover.path(), cover_size, formats.kind);
+        assert(scratch.live == 0); // Rewound as it returned
+    }
+};
+
 const State = struct {
     ix: ?index.Index = null, // Null for a library whose index won't read
     dir_buffer: [files.path_bytes_max]u8 = undefined,
@@ -233,6 +284,8 @@ const State = struct {
     search_filled: u32 = 0,
     /// The books whose cover couldn't be made for now (`CoversLater`).
     covers_later: CoversLater = .{},
+    /// The cover being made, the worker's while it's posted (`Library.make_cover`).
+    cover_job: CoverJob = .{},
 
     fn dir(s: *const State) []const u8 {
         assert(s.dir_len > 0);
@@ -261,6 +314,7 @@ pub const Library = struct {
     pub fn deinit(l: *Library) void {
         assert(l.sources.budget.live >= @sizeOf(State));
         assert(l.shared.in_use);
+        l.settle_cover(); // Its record written in the index, before it closes
         if (l.state.opened()) |ix| ix.close();
         l.sources.budget.allocator().destroy(l.state);
         l.shared.in_use = false;
@@ -519,6 +573,8 @@ pub const Library = struct {
         assert(page_index < library_ui.page_count(s.count)); // A page there is
         const ix = s.opened() orelse return false;
         if (l.make_cover(page_view, null)) return true;
+        // A cover being made beside: the rest wait for it, each made before it's prepared
+        if (l.sources.work.busy()) return false;
         var ids: [library_ui.page_books_max]u32 = undefined;
         for (l.page_ids(ix, page_index, &ids)) |id| {
             const e = ix.entry(id);
@@ -551,17 +607,48 @@ pub const Library = struct {
     /// (`catalog.CoverState.unmade`), and writes its record so: drawn from then on, the
     /// cover shows the picture, where it showed the title set in type. Its copy in
     /// `read_back`, the caller's books of that page if it keeps them, is read again with
-    /// the library's own. False when none is left to make. One a call: each decodes a
-    /// picture, or draws a PDF's first page.
+    /// the library's own. One a call: each decodes a picture, or draws a PDF's first page.
+    ///
+    /// The cover is made by the worker (`Sources.work`): beside the event loop, its record
+    /// written by the call after it's done; or in turn, made and written by this call. A
+    /// call that takes one back done writes its record, and makes no other. False when
+    /// none is left to make, or one is still being made beside (`worker.Worker.busy`).
     pub fn make_cover(l: *Library, page_view: library_ui.View, read_back: ?*PageBooks) bool {
         const s = l.state;
         assert(page_view.index < library_ui.page_count(s.count)); // A page there is
         if (read_back) |r| assert(r.page.? == page_view.index);
+        if (l.take_cover(read_back)) return true;
+        if (l.sources.work.busy()) return false; // Still being made beside
         const ix = s.opened() orelse return false;
         const id = l.unmade_on(ix, page_view) orelse return false;
         assert(id < ix.header.records()); // Listed or hidden: a book on the device
-        l.make_cover_of(ix, id, read_back);
+        l.post_cover(ix, id);
+        // In turn, it was made as it was posted: its record written now. Beside, written
+        // now only if it's done already, else by a call after
+        _ = l.take_cover(read_back);
         return true;
+    }
+
+    /// Whether a cover is being made, or made and its record not written yet.
+    pub fn making_cover(l: *const Library) bool {
+        return l.sources.work.busy();
+    }
+
+    /// Whether a cover made beside is done, its record not written yet: the next
+    /// `make_cover` writes it.
+    pub fn cover_done(l: *const Library) bool {
+        return l.sources.work.done();
+    }
+
+    /// The cover being made, waited for if it's still being made beside, and its record
+    /// written: before the index is closed, or a book is opened, as the cover's scratch
+    /// and the book's regions are never in use at once (setup.zig).
+    pub fn settle_cover(l: *Library) void {
+        const work = l.sources.work;
+        if (!work.busy()) return;
+        work.finish();
+        l.cover_made(null);
+        assert(!work.busy());
     }
 
     /// Whether a cover of library page `page_view` is still to be made (`make_cover`).
@@ -595,31 +682,50 @@ pub const Library = struct {
         return unmade and !l.state.covers_later.has(id);
     }
 
-    /// Makes book `id`'s cover, which isn't yet, and writes its record as it came out:
-    /// saved, none, or one that can't be made, never tried again till its file changes.
-    /// One that couldn't be made for now stays to be made, put off for a while
-    /// (`State.covers_later`). Its copies read back (the hero, a search's, and the
-    /// caller's in `read_back`) are read again.
-    fn make_cover_of(
-        l: *Library,
-        ix: *const index.Index,
-        id: u32,
-        read_back: ?*PageBooks,
-    ) void {
+    /// Lends the worker the job of making book `id`'s cover, which isn't yet: its book's
+    /// and its cover's paths copied in, and the covers' scratch to make it in.
+    fn post_cover(l: *Library, ix: *const index.Index, id: u32) void {
         const e = ix.entry(id);
         assert(e.cover == .unmade);
         assert(e.origin == .walked); // Only noface's own books have covers it makes
-        const cover_path = e.thumbnail.?;
-        const scratch = l.sources.scratch;
-        const made = builder.make_cover(scratch, e.path, cover_path, cover_size, formats.kind);
-        const cover: catalog.CoverState = switch (made) {
+        assert(!l.sources.work.busy());
+        assert(l.sources.cover_scratch.live == 0); // Emptied after each cover
+        const job = &l.state.cover_job;
+        job.* = .{ .id = id, .scratch = l.sources.cover_scratch };
+        job.book = CoverJob.Path.of(e.path);
+        job.cover = CoverJob.Path.of(e.thumbnail.?);
+        l.sources.work.post(job.job());
+    }
+
+    /// Takes back the cover posted, if it's done, and writes its record: false while
+    /// it's still being made beside, or none was posted.
+    fn take_cover(l: *Library, read_back: ?*PageBooks) bool {
+        if (!l.sources.work.take()) return false;
+        l.cover_made(read_back);
+        return true;
+    }
+
+    /// Writes the record of the cover just taken back as it came out: saved, none, or
+    /// one that can't be made, never tried again till its file changes. One that
+    /// couldn't be made for now stays to be made, put off for a while
+    /// (`State.covers_later`). Its copies read back (the hero, a search's, and the
+    /// caller's in `read_back`) are read again.
+    fn cover_made(l: *Library, read_back: ?*PageBooks) void {
+        const job = &l.state.cover_job;
+        assert(!l.sources.work.busy()); // The poster's again
+        assert(job.scratch.?.live == 0); // Let go of as it was made
+        const id = job.id;
+        const ix = l.state.opened().?; // Settled before any index is closed
+        assert(id < ix.header.records());
+        assert(ix.record(id).flags.cover == .unmade); // As it was posted
+        const cover: catalog.CoverState = switch (job.made) {
             .later => return l.state.covers_later.note(id),
             .saved => .saved,
             .none => .none,
             .failed => .failed,
         };
         // None made: no older picture saved there (an older noface's) is left behind
-        if (cover != .saved) files.remove(cover_path);
+        if (cover != .saved) files.remove(job.cover.path());
         var r = ix.record(id);
         r.flags.cover = cover;
         ix.write_record(id, &r) catch |err| {
@@ -750,6 +856,9 @@ pub const Library = struct {
         if (exported_from) |before| l.saw_catalog(before);
         const s = l.state;
         assert(l.shared.in_use);
+        // The cover being made names its book by its id, which the new index may give
+        // another: its record written in this one first
+        l.settle_cover();
         if (s.opened()) |ix| ix.close();
         s.ix = null;
         s.sorted = false;
@@ -789,6 +898,8 @@ pub fn load_library(a: *app.App) !Library {
         .shared = &a.regions.library_shared,
         .budget = &a.regions.library_budget,
         .scratch = &a.regions.library_scratch_budget,
+        .cover_scratch = &a.regions.cover_scratch_budget,
+        .work = a.work,
         .catalog = .{
             .path = std.mem.span(a.library_path),
             .parse_row = platform.catalog.parse_row,
@@ -1087,6 +1198,9 @@ const TestLibrary = struct {
     budget: memory.Budget,
     scratch: memory.Region,
     scratch_budget: memory.Budget,
+    cover_scratch: memory.Region,
+    cover_scratch_budget: memory.Budget,
+    work: worker.Worker,
     shared: *view.Shared,
     paths: [3][file.own_path_bytes_max]u8,
     sources: Sources,
@@ -1094,7 +1208,8 @@ const TestLibrary = struct {
     /// as it's saved.
     decoders: memory.Budget,
 
-    fn init(t: *TestLibrary, root: []const u8) !void {
+    /// Its covers made as `runs` says: in turn, as the scenarios make them, or beside.
+    fn init(t: *TestLibrary, root: []const u8, runs: worker.Runs) !void {
         assert(root.len > 0);
         t.decoders = .{ .name = "decoders", .child = std.testing.allocator, .limit = 16 << 20 };
         decoder_memory.use(&t.decoders);
@@ -1106,12 +1221,22 @@ const TestLibrary = struct {
             .region = &t.scratch,
             .limit = t.scratch.bytes.len,
         };
+        t.cover_scratch = try .reserve("cover scratch", .bump, setup.region_bytes.cover_scratch);
+        t.cover_scratch_budget = .{
+            .name = "cover scratch",
+            .region = &t.cover_scratch,
+            .limit = t.cover_scratch.bytes.len,
+        };
+        t.work = .{ .runs = runs };
+        try t.work.start();
         t.shared = try t.budget.allocator().create(view.Shared);
         try t.shared.init(&t.budget);
         t.sources = .{
             .shared = t.shared,
             .budget = &t.budget,
             .scratch = &t.scratch_budget,
+            .cover_scratch = &t.cover_scratch_budget,
+            .work = &t.work,
             .catalog = .{
                 .path = try path_in(&t.paths[0], root, "catalog"),
                 .parse_row = test_parse_row,
@@ -1126,8 +1251,11 @@ const TestLibrary = struct {
 
     fn deinit(t: *TestLibrary) void {
         assert(t.scratch.empty());
+        assert(t.cover_scratch.empty());
         assert(!t.shared.in_use);
+        t.work.stop();
         decoder_memory.stop_using(&t.decoders);
+        t.cover_scratch.release();
         t.scratch.release();
         t.region.release();
     }
@@ -1157,7 +1285,7 @@ test "hundreds of EPUBs list in memory that doesn't grow with them, read once" {
     const root = try test_folder(&buffer, 0, epubs, 256 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const before = t.budget.live;
     var library = try load(t.sources);
@@ -1197,7 +1325,7 @@ test "a build beats the watchdog only once a beat's interval has passed since it
     const root = try test_folder(&buffer, 20, 3, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var beat_buffer: [file.own_path_bytes_max]u8 = undefined;
     const beat_path = try t.data_path(&beat_buffer, "alive");
@@ -1216,7 +1344,7 @@ test "an EPUB whose cover can't be saved for now stays to be made, put off, then
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     // A folder where the cover's new file goes: writing it fails, as on a full drive
     var cover_buffer: [file.own_path_bytes_max]u8 = undefined;
@@ -1254,6 +1382,49 @@ test "an EPUB whose cover can't be saved for now stays to be made, put off, then
     try std.testing.expect(file.exists(cover));
 }
 
+test "covers made beside the event loop come out as those made in turn" {
+    var sums: [2]u64 = undefined;
+    for ([_]worker.Runs{ .in_turn, .beside }, &sums) |runs, *sum| {
+        var buffer: [64]u8 = undefined;
+        const root = try test_folder(&buffer, 0, test_covers_made, 1 << 10);
+        defer test_paths.remove_folder(root);
+        var t: TestLibrary = undefined;
+        try t.init(root, runs);
+        defer t.deinit();
+        var library = try load(t.sources);
+        defer library.deinit();
+        test_arrange(&library, .title, .all, "");
+        // Each made, beside or in turn: a call making none while one is made beside
+        // waits for it, as the library does when it must
+        for (0..4 * test_covers_made) |_| {
+            if (!library.making_cover() and !test_covers_unmade(&library, 0)) break;
+            if (!test_make_cover(&library, 0)) library.settle_cover();
+        }
+        try std.testing.expect(!library.making_cover());
+        try std.testing.expect(!test_covers_unmade(&library, 0));
+        sum.* = try test_covers_sum(&t, root);
+    }
+    try std.testing.expectEqual(sums[0], sums[1]);
+}
+
+/// How many books the test of covers made beside makes covers of.
+const test_covers_made = 3;
+
+/// A sum of the bytes of every cover the test of covers made beside saved, in order.
+fn test_covers_sum(t: *const TestLibrary, root: []const u8) !u64 {
+    var hash = std.hash.Wyhash.init(0);
+    for (0..test_covers_made) |i| {
+        var name_buffer: [32]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buffer, "Book {d}.epub", .{i});
+        var cover_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const cover = try test_cover_path(t, &cover_buffer, root, name);
+        const data = try file.map(cover);
+        defer file.unmap(data);
+        hash.update(data);
+    }
+    return hash.final();
+}
+
 /// Where the test library at `root` keeps the cover of its book `name`, in documents.
 fn test_cover_path(
     t: *const TestLibrary,
@@ -1281,7 +1452,7 @@ test "a PDF is listed by its own title or its file's name, its cover made as it'
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var path: [file.own_path_bytes_max]u8 = undefined;
     const plain = try path_in(&path, root, "documents/Plain.pdf");
@@ -1329,7 +1500,7 @@ test "a build keeps each cover as made while its file is the same, but one remov
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const locked = try test_write_book(root, "Locked.pdf", @embedFile("../testdata/locked.pdf"));
     // The locked one's series set by hand: the book is read again for its own
@@ -1367,7 +1538,7 @@ test "a book replaced under the same name shows its own cover, made again, not t
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1432,7 +1603,7 @@ test "a book the walk finds that can't be read whole is listed by its name, neve
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     // A PDF damaged past reading: still a PDF by its bytes, listed by its name
     var path: [file.own_path_bytes_max]u8 = undefined;
@@ -1501,7 +1672,7 @@ test "a book listed by its name is read again at the next build, till it reads w
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const alloc = std.testing.allocator;
     const whole = try test_epub(alloc, "Own Title", 1 << 10, null);
@@ -1546,7 +1717,7 @@ test "an EPUB is added when its file was put here, for the newest first" {
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var book_buffer: [file.own_path_bytes_max]u8 = undefined;
     const book = try path_in(&book_buffer, root, "documents/Book 0.epub");
@@ -1565,7 +1736,7 @@ test "an EPUB's cover is saved at the library's size as it's first shown, over o
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1625,7 +1796,7 @@ test "a page's books have the hero on the first page alone, and none while searc
     const root = try test_folder(&buffer, 2 * library_ui.page_books_max, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const kindle = "/mnt/us/documents/Kindle 1.azw3";
@@ -1653,7 +1824,7 @@ test "a book's place is read from its state file, found by one listing of the fo
     const root = try test_folder(&buffer, 3, 2, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const kindle = "/mnt/us/documents/Kindle 1.azw3";
@@ -1687,7 +1858,7 @@ test "files an older noface named by a book's file name move to its whole path's
         other ++ "\tOther\tA\t0\t0\t0\t\t0\t0\n";
     try std.testing.expect(file.write_small(try path_in(&path, root, "catalog"), rows));
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const dir = t.sources.state_dir;
     // As 0.2 named them: Dune's place and notes, shared by both; Other's, old and new
@@ -1742,7 +1913,7 @@ test "0.2.0's shared files stay for a book of the same name still downloading, a
     const downloading = try std.fmt.bufPrint(&rows_buffer, rows, .{ here, 0, coming, 2 });
     try std.testing.expect(file.write_small(catalog_file, downloading));
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const dir = t.sources.state_dir;
     try test_old_file(dir, .state, here, "para 3\npercent 42\nopened 1000\n");
@@ -1775,7 +1946,7 @@ test "a folder of books that can't be listed builds the library once, not at eve
     const root = try test_folder(&buffer, 0, 1, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = try path_in(&folder_buffer, root, "documents/Shut");
@@ -1809,7 +1980,7 @@ test "a catalog that couldn't be read is read again at the next load, unchanged"
     const root = try test_folder(&buffer, 3, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var path: [file.own_path_bytes_max]u8 = undefined;
     const catalog_file = try path_in(&path, root, "catalog");
@@ -1841,7 +2012,7 @@ test "a move of a book's files cut short goes on at the next load, from what's l
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n";
     try std.testing.expect(file.write_small(try path_in(&path, root, "catalog"), rows));
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const dir = t.sources.state_dir;
     // Cut short after the place moved: only the notes still have the old name
@@ -1868,7 +2039,7 @@ test "a place there but unreadable leaves the book's record as it was, never sho
     const rows = "\n" ++ dune ++ "\tDune\tA\t0\t0\t0\t\t0\t0\n";
     try std.testing.expect(file.write_small(try path_in(&path, root, "catalog"), rows));
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const dune_state = try state.path_for(&path, t.sources.state_dir, dune);
     const place: state.State = .{ .para = 3, .percent = 42, .opened = 1000 };
@@ -1892,7 +2063,7 @@ test "an EPUB whose place can't be read keeps how far it was through a rebuild" 
     defer test_paths.remove_folder(root);
     var path: [file.own_path_bytes_max]u8 = undefined;
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const book = try path_in(&path, root, "documents/Book 0.epub");
     var state_buffer: [file.own_path_bytes_max]u8 = undefined;
@@ -1928,7 +2099,7 @@ test "a listed book whose place can't be read keeps how far it was through a reb
         "\tAway\tB\t0\t0\t0\t\t0\t1\tKEYAWAY\tPDOC\n";
     try std.testing.expect(file.write_small(try path_in(&path, root, "catalog"), rows));
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var state_buffer: [file.own_path_bytes_max]u8 = undefined;
     const dune_state = try state.path_for(&state_buffer, t.sources.state_dir, dune);
@@ -1957,7 +2128,7 @@ test "books on the device are hidden by their paths, read on among the hidden bo
     const root = try test_folder(&buffer, 1, 2, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var library = try load(t.sources);
     defer library.deinit();
@@ -2001,7 +2172,7 @@ test "a cloud book hidden from its card is left out, and stays hidden once downl
     const kept_cloud = "\tKept\tC\t0\t0\t0\t\t0\t1\tKEYKEPT\tPDOC\tg\n";
     try std.testing.expect(file.write_small(catalog_path, away_cloud ++ kept_cloud));
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var library = try load(t.sources);
     defer library.deinit();
@@ -2092,7 +2263,7 @@ test "a book read and saved moves up, and keeps its place through a reload" {
     const root = try test_folder(&buffer, 30, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var library = try load(t.sources);
     test_arrange(&library, .recent, .all, "");
@@ -2125,7 +2296,7 @@ test "a book with a long path is listed, where one past 320 bytes was silently d
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     const name: [600]u8 = @splat('x');
     var row_buffer: [800]u8 = undefined;
@@ -2147,7 +2318,7 @@ test "an EPUB's own series is listed when its package is stored, not deflated" {
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     // Its package read in the book's file itself, which is let go of before it's listed
     const data = try test_epub(std.testing.allocator, "Dune", 1 << 10, "The Dune Saga");
@@ -2169,7 +2340,7 @@ test "a download is watched by its own file, not by reading the whole catalog ag
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var book_buffer: [file.own_path_bytes_max]u8 = undefined;
     const book = try path_in(&book_buffer, root, "documents/B.kfx");
@@ -2193,7 +2364,7 @@ test "an EPUB the device's list gives is listed once, as the device's, not found
     const root = try test_folder(&buffer, 0, 2, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var row_buffer: [400]u8 = undefined;
     const row = try std.fmt.bufPrint(&row_buffer, "{s}/documents/Book 0.epub\tListed\tx\n", .{
@@ -2242,7 +2413,7 @@ test "a walked EPUB whose path shares its key with one the device lists is liste
     try test_add_epub(root, listed_name);
     try test_add_epub(root, walked_name);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     // The listed one after another book's line, so its own is read back where it starts
     var rows_buffer: [600]u8 = undefined;
@@ -2263,7 +2434,7 @@ test "an index torn, damaged or cut short is built again as it's loaded" {
     const root = try test_folder(&buffer, 50, 3, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var good = try load(t.sources);
     test_arrange(&good, .author, .all, "");
@@ -2308,7 +2479,7 @@ test "a build whose files can't be put in place leaves the library empty, not cr
     const root = try test_folder(&buffer, 5, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     // A folder where the records go: renaming the new ones over it fails, as on a
     // drive that's full, after both new files were written and closed
@@ -2339,7 +2510,7 @@ test "every order lists the books as the catalog sorts the same books in a list"
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
     var t: TestLibrary = undefined;
-    try t.init(root);
+    try t.init(root, .in_turn);
     defer t.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2400,7 +2571,7 @@ test "a large library takes the same memory as a small one, and is looked throug
         const root = try test_folder(&buffer, books, 0, 1 << 10);
         defer test_paths.remove_folder(root);
         var t: TestLibrary = undefined;
-        try t.init(root);
+        try t.init(root, .in_turn);
         defer t.deinit();
         const t0 = os.now_us();
         var library = try load(t.sources);

@@ -30,6 +30,7 @@ const hidden_pin = @import("../model/hidden_pin.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
+const worker = @import("../sys/worker.zig");
 const actions = @import("book_actions.zig");
 const page_cache = @import("../layout/page_cache.zig");
 const quick_model = @import("../model/quick.zig");
@@ -461,10 +462,11 @@ const Next = union(enum) {
 
 /// What the library's ticks have to do, the first due first (`Browser.due`): the list
 /// read again after waking, the status read again (once drawn whole, a charger come or
-/// gone, a new minute, or settling after a book), the page shown drawn again once what
+/// gone, a new minute, or settling after a book), a cover made beside taken back, the
+/// page shown drawn again once what
 /// it's drawn from moved on (a cover saved, a day begun), a step of the pages either
 /// side made ready, the catalog or a download looked at again, or nothing.
-const Chore = enum { woken_list, status, redraw, near_step, look, idle };
+const Chore = enum { woken_list, status, cover_made, redraw, near_step, look, idle };
 
 pub fn run_library(a: *app.App) !void {
     const budget = &a.regions.library_budget;
@@ -636,6 +638,9 @@ const Browser = struct {
         assert(b.status_read_us <= now.mono_us);
         if (b.list_stale) return .woken_list;
         if (b.status_stale) return .status;
+        // A cover made beside, its record still to be written: the work around the page
+        // shown, which waited for it, goes on (`prepare_near`)
+        if (b.lib.cover_done()) return .cover_made;
         // Every cover of the page shown saved since it was drawn, or anything else it's
         // drawn from moved on: the page alone drawn again, without a flash
         if (b.shown_stale(now)) return .redraw;
@@ -680,7 +685,7 @@ const Browser = struct {
         const now: Now = .read();
         const tick_us: u64 = switch (b.due(now)) {
             .idle => b.until_due(now),
-            .woken_list, .status, .redraw, .near_step, .look => screen.after_shown_us,
+            .woken_list, .status, .cover_made, .redraw, .near_step, .look => screen.after_shown_us,
         };
         assert(tick_us > 0);
         assert(tick_us <= idle_tick_us);
@@ -704,6 +709,12 @@ const Browser = struct {
             .status => status: {
                 try b.read_status();
                 break :status .nothing;
+            },
+            .cover_made => made: {
+                // Begun again, its first step writing the cover's record (`make_cover`)
+                b.ahead.begin(b.near_work());
+                _ = b.ahead.step(b.near_work());
+                break :made .nothing;
             },
             .redraw => .{ .page = .{ .notice = b.pages.held[b.pages.shown].?.notice } },
             .near_step => near: {
@@ -1124,6 +1135,9 @@ const Browser = struct {
         // The page shown's covers first: it's drawn again once they're saved (`due`)
         const shown_view = b.view_of(b.pages.page, "", now);
         if (b.lib.make_cover(shown_view, b.shown_books)) return true;
+        // A cover being made beside: the rest waits for it, each page's covers made
+        // before it's drawn, and goes on as it's done (`Chore.cover_made`)
+        if (b.lib.making_cover()) return false;
         const pages = library.page_count(b.lib.count());
         const near = neighbours(b.pages.page, b.toward, pages);
         for (near.slice()) |page| {
@@ -1437,6 +1451,9 @@ const Browser = struct {
         assert(entry.is_local());
         assert(b.lib.local_count() > 0);
         const was_read = entry.is_read();
+        // The cover being made finished first: its scratch and the book's regions are
+        // never in use at once (setup.zig)
+        b.lib.settle_cover();
         b.over = .{ .book = .{
             .child = .{ .screen = undefined },
             .id = chosen.id,
@@ -1740,6 +1757,9 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
         .near_books = &read[1],
         .next_look_us = 2 * idle_tick_us,
     };
+    // No cover being made: the worker asked, in turn, holds none
+    var work: worker.Worker = .{ .runs = .in_turn };
+    b.lib.sources.work = &work;
     // The wall clock anywhere but in the decision's reading is another minute
     // altogether: a decision that read it again would find the strip's minute gone
     os.fake_us = 0;

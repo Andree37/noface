@@ -19,6 +19,7 @@ const offers_model = @import("../model/offers.zig");
 const touch_zones = @import("../input/touch.zig");
 const input_mod = @import("../input/input.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
+const Worker = @import("../sys/worker.zig").Worker;
 const memory = @import("../base/memory.zig");
 const catalog = @import("../model/catalog.zig");
 const settings_model = @import("../model/settings.zig");
@@ -692,9 +693,16 @@ pub fn play_on_app(world: World, steps: []const Step, stage: Stage) !Outcome {
     // What an earlier scenario's app kept, which that scenario reported
     const live_before = app_budget.live;
     defer app_budget.limit_to(setup.region_bytes.app); // Whatever the scenario left
+    // Work done in turn, on the scenario's own thread: what a step does is done by the
+    // next, so each scenario plays the same every time (sys/worker.zig tests a job run
+    // beside gives back the same)
+    var work: Worker = .{ .runs = .in_turn };
+    try work.start();
+    defer work.stop();
     var a = try setup.assemble(.{
         .alloc = app_budget.allocator(),
         .app_budget = app_budget,
+        .work = &work,
         .screen = stage.devices.screen,
         .input = stage.devices.input,
         .kit = kept.kit,

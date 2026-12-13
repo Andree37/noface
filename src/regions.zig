@@ -1,6 +1,7 @@
 //! The memory an App reads in, reserved once (setup.zig) and kept for good: the
 //! library's list and covers, what each EPUB is read for while the library is found,
-//! the open book, its pages after a settings change, and one action's scratch.
+//! the open book, its pages after a settings change, one action's scratch, and what a
+//! cover is made in.
 const memory = @import("base/memory.zig");
 const covers = @import("ui/covers.zig");
 const library_view = @import("library/view.zig");
@@ -14,6 +15,10 @@ pub const Regions = struct {
     library_scratch: memory.Region,
     /// Emptied after each use: a library's load, a book's series lists.
     library_scratch_budget: memory.Budget,
+    /// What a book's cover is made in (screens/books.zig `CoverJob`), lent to the cover
+    /// being made alone, on the worker's thread where it runs beside: emptied after each.
+    cover_scratch: memory.Region,
+    cover_scratch_budget: memory.Budget,
     book: memory.Region,
     pages: memory.Region,
     pages_budget: memory.Budget, // Emptied before each layout after a settings change

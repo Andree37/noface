@@ -106,6 +106,24 @@ pub fn bytes_free_max(model: Model) u64 {
     return bytes;
 }
 
+/// How many cores a model's processor has: past one, work is done beside the event
+/// loop on another (sys/worker.zig). A model not read yet is taken to have one, so its
+/// work is done in turn, as on any single-core device; the pretend reader too, so the
+/// tests' second family runs that way.
+pub fn cores(model: Model) u32 {
+    const result: u32 = switch (model) {
+        // Read off one (/proc/cpuinfo, /sys/devices/system/cpu/online): two
+        .paperwhite_12 => 2,
+        .basic_11, .scribe, .basic_10, .pretend_reader => 1,
+    };
+    assert(result > 0);
+    assert(result <= cores_max);
+    return result;
+}
+
+/// The most cores a model is said to have.
+const cores_max = 8;
+
 /// The longest a model may take to draw one page of a PDF: past it the rest of the
 /// page is passed over (render/page_work.zig `page_work_max`), so a page made to be slow
 /// shows what it drew by then instead of holding the reader.

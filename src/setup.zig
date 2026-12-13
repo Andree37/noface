@@ -14,6 +14,7 @@ const display = @import("display.zig");
 const lock_ui = @import("ui/lock.zig");
 const paths = @import("sys/paths.zig");
 const memory = @import("base/memory.zig");
+const Worker = @import("sys/worker.zig").Worker;
 const picture_cache = @import("gfx/picture_cache.zig");
 const platform = @import("platform.zig");
 const NotePath = @import("sys/wifi_note.zig").NotePath;
@@ -83,14 +84,11 @@ pub const region_bytes = struct {
             library_slack,
         memory.unit_bytes,
     );
-    /// What the library is found and its covers made in: the larger of what finding it
-    /// takes (`library_finding`) and what drawing a PDF's first page as its cover takes
-    /// (render/cover.zig `first_page_bytes`). Emptied after each book and each cover.
-    pub const library_scratch: u32 = std.mem.alignForward(
-        u32,
-        @max(library_finding, pdf_cover.first_page_bytes),
-        memory.unit_bytes,
-    );
+    /// What the library is found in (`library_finding`). Emptied after each book.
+    pub const library_scratch: u32 = std.mem.alignForward(u32, library_finding, memory.unit_bytes);
+    /// What a book's cover is made in: what drawing a PDF's first page as its cover takes
+    /// (render/cover.zig `first_page_bytes`), the most a cover takes. Emptied after each.
+    pub const cover_scratch: u32 = pdf_cover.first_page_bytes;
     /// An open book: its text, pages and pictures' bytes. 12 to 78 MB measured (the
     /// 78 from a 70 MB EPUB); kept at the old limit, so every book that opened still
     /// does. A larger one shows a notice instead of opening, as before.
@@ -161,12 +159,13 @@ comptime {
 
 comptime {
     // Every region in use at once fits in what the device has free beside its own
-    // software (model/device.zig): the library's scratch only between books, an open book's three
-    // only while it's open, each pair emptied before the other is used (asserted as
-    // the library loads and as a book opens)
+    // software (model/device.zig): the library's two scratches (its own and its covers')
+    // only between books, an open book's three only while it's open, each group emptied
+    // before the other is used (asserted as the library loads and as a book opens)
     const regions = region_bytes;
     const book_bytes = regions.book + regions.pages + regions.scratch;
-    const reading_bytes = regions.library + @max(regions.library_scratch, book_bytes);
+    const between_books = regions.library_scratch + regions.cover_scratch;
+    const reading_bytes = regions.library + @max(between_books, book_bytes);
     const glyphs_bytes = regions.glyphs + regions.glyph_scratch;
     const in_use = regions.app + regions.decoders + glyphs_bytes + reading_bytes;
     assert(in_use < device.bytes_free_max(device.target));
@@ -187,13 +186,14 @@ comptime {
     assert(regions.pages % memory.unit_bytes == 0);
     // A PDF's page is drawn in the pages region: it holds what drawing one may take
     assert(page_work.page_work_bytes <= regions.pages);
-    // A PDF's cover is drawn in the library's scratch: it holds a page's work, the
+    // A PDF's cover is drawn in the covers' scratch: it holds a page's work, the
     // rooms and fonts made for the cover alone, and its document
-    assert(pdf_cover.first_page_bytes <= regions.library_scratch);
-    assert(page_work.page_work_bytes < regions.library_scratch);
-    // Free beside an open book: the library's scratch is never used with its regions,
-    // so the larger of the two is what's in use
-    assert(regions.library_scratch <= book_bytes);
+    assert(pdf_cover.first_page_bytes <= regions.cover_scratch);
+    assert(page_work.page_work_bytes < regions.cover_scratch);
+    assert(regions.cover_scratch % memory.unit_bytes == 0);
+    // Free beside an open book: the library's scratches are never used with its
+    // regions, so the larger of the two groups is what's in use
+    assert(between_books <= book_bytes);
     // The decoders have what the stb C libraries had
     assert(regions.decoders >= 128 << 20);
     // A picture's workspace leaves a quarter of the decoders' region to glyphs
@@ -216,6 +216,8 @@ fn reserve_reading() !*Regions {
         assert(reading.scratch.empty());
         assert(reading.library_scratch.empty());
         assert(reading.library_scratch_budget.live == 0);
+        assert(reading.cover_scratch.empty());
+        assert(reading.cover_scratch_budget.live == 0);
         // Every library let go of, only the cover pool and the shared buffers left
         assert(reading.library_budget.live == reading.covers_bytes);
         reading.covers.clear(); // The next App's covers may differ under the same names
@@ -236,6 +238,12 @@ fn reserve_reading() !*Regions {
         .name = "library scratch",
         .region = &reading.library_scratch,
         .limit = region_bytes.library_scratch,
+    };
+    reading.cover_scratch = try .reserve("cover scratch", .bump, region_bytes.cover_scratch);
+    reading.cover_scratch_budget = .{
+        .name = "cover scratch",
+        .region = &reading.cover_scratch,
+        .limit = region_bytes.cover_scratch,
     };
     reading.book = try .reserve("book", .bump, region_bytes.book);
     reading.pages = try .reserve("pages", .bump, region_bytes.pages);
@@ -408,6 +416,7 @@ pub const DataFiles = struct {
 pub const Parts = struct {
     alloc: std.mem.Allocator, // Counted by app_budget
     app_budget: *memory.Budget,
+    work: *Worker,
     screen: *platform.Screen,
     input: *Input,
     kit: *Kit,
@@ -464,6 +473,7 @@ pub fn assemble(parts: Parts) !app.App {
         .alloc = parts.alloc,
         .app_budget = parts.app_budget,
         .regions = regions,
+        .work = parts.work,
         .display = try display.Display.init(parts.alloc, parts.screen),
         .input = parts.input,
         .body = &kit.body,

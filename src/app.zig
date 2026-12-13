@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const rows = @import("gfx/rows.zig");
 const wifi_pause_policy = @import("model/wifi_pause.zig");
 const memory = @import("base/memory.zig");
+const Worker = @import("sys/worker.zig").Worker;
 const typefaces = @import("typefaces.zig");
 const Typefaces = typefaces.Typefaces;
 const settings_model = @import("model/settings.zig");
@@ -72,6 +73,9 @@ pub const App = struct {
     app_budget: *memory.Budget,
     /// The memory it reads in, reserved at startup like the app's (regions.zig).
     regions: *Regions,
+    /// What does work beside the event loop, a cover made at a time (sys/worker.zig):
+    /// started at startup, as long as the app lives.
+    work: *Worker,
     /// The screen, the page cache and the overlay (display.zig).
     display: Display,
     input: *Input,

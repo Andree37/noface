@@ -851,6 +851,16 @@ test "a clip past the picture clips all away, and what's drawn in it is nothing"
     for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 255), pixel);
 }
 
+test "the root's clip path clips the picture, its lengths in the root's viewport" {
+    // Once its shapes' viewport was looked for in the frames, before the root's was one
+    const svg = "<svg width='10' height='10' clip-path='url(#c)'><clipPath id='c'>" ++
+        "<rect width='50%' height='10'/></clipPath><rect width='10' height='10'/></svg>";
+    const pixels = try test_drawn(svg, 10, 10, &.{});
+    defer std.testing.allocator.free(pixels);
+    try std.testing.expectEqual(@as(u8, 0), test_gray(pixels, 10, 2, 5));
+    try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 10, 7, 5));
+}
+
 test "shapes are filled and stroked where their geometry and transforms put them" {
     const svg =
         \\<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">

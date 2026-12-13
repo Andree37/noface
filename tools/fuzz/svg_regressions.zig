@@ -10,6 +10,7 @@ pub fn all(alloc: Allocator) error{OutOfMemory}![]const []const u8 {
     const makers = [_]*const fn (Allocator) error{OutOfMemory}![]const u8{
         clip_past_the_picture,
         font_past_a_float,
+        clip_on_the_root,
     };
     comptime assert(makers.len > 0);
     const inputs = try alloc.alloc([]const u8, makers.len);
@@ -36,6 +37,16 @@ fn clip_past_the_picture(alloc: Allocator) error{OutOfMemory}![]const u8 {
 fn font_past_a_float(alloc: Allocator) error{OutOfMemory}![]const u8 {
     const svg = "<svg width='10' height='10'><text font-size='1e38%'>a<tspan " ++
         "font-size='3e38em'>b</tspan></text></svg>";
+    const made = try alloc.dupe(u8, svg);
+    assert(made.len == svg.len);
+    return made;
+}
+
+/// A clip path on the root: its shapes' lengths were read in the viewport of the frame
+/// drawing, before the root's frame was one, and none was there.
+fn clip_on_the_root(alloc: Allocator) error{OutOfMemory}![]const u8 {
+    const svg = "<svg width='10' height='10' clip-path='url(#c)'><clipPath id='c'>" ++
+        "<rect width='50%' height='10'/></clipPath></svg>";
     const made = try alloc.dupe(u8, svg);
     assert(made.len == svg.len);
     return made;

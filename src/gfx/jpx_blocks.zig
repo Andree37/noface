@@ -14,6 +14,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const mq_decoder = @import("mq.zig");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Mq = mq_decoder.Decoder;
 const Context = mq_decoder.Context;
 
@@ -39,11 +40,11 @@ const bypass_first_raw = 10;
 /// a test: the most any code-block of at most `samples_max` samples and `side_max` a
 /// side has.
 const bordered_max: u32 = most: {
-    @setEvalBranchQuota(4 * side_max);
+    @setEvalBranchQuota(16 * side_max);
     var most: u32 = 0;
     for (1..side_max + 1) |height| {
         const width: u32 = @min(side_max, samples_max / height);
-        const stripes = (height + stripe_rows - 1) / stripe_rows;
+        const stripes = div_ceil(u32, height, stripe_rows);
         most = @max(most, (stripes + 2) * (width + 2));
     }
     break :most most;
@@ -381,7 +382,7 @@ pub fn decode(scratch: *Scratch, block: *const Block, out: []i32, stride: u32) v
     assert(@as(u64, block.width) * block.height <= samples_max);
     assert(block.planes <= planes_max);
     assert(out.len >= @as(u64, block.height - 1) * stride + block.width);
-    const stripes = (block.height + stripe_rows - 1) / stripe_rows;
+    const stripes = div_ceil(u32, block.height, stripe_rows);
     const bordered = (stripes + 2) * (block.width + 2);
     assert(bordered <= bordered_max);
     @memset(scratch.columns[0..bordered], 0);

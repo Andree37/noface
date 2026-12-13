@@ -11,6 +11,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const blocks = @import("jpx_blocks.zig");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 
 pub const Error = error{ BadJpx, OutOfMemory };
 
@@ -77,11 +78,11 @@ pub const Size = struct {
     components: []Component,
 
     pub fn tiles_across(size: *const Size) u32 {
-        return @intCast(div_ceil_64(size.x1 - size.tile_x0, size.tile_width));
+        return @intCast(div_ceil(u64, size.x1 - size.tile_x0, size.tile_width));
     }
 
     pub fn tiles_down(size: *const Size) u32 {
-        return @intCast(div_ceil_64(size.y1 - size.tile_y0, size.tile_height));
+        return @intCast(div_ceil(u64, size.y1 - size.tile_y0, size.tile_height));
     }
 
     /// Tile `index`'s rectangle on the reference grid (B.3, B-7).
@@ -105,9 +106,12 @@ pub const Size = struct {
 /// A rectangle, its first coordinates in and its last out.
 pub const Rect = struct { x0: u32, y0: u32, x1: u32, y1: u32 };
 
-fn div_ceil_64(a: u64, b: u64) u64 {
-    assert(b > 0);
-    return (a + b - 1) / b;
+/// `value` divided by 2^`exponent`, rounded up: a coordinate on the reference grid, or
+/// a size, `exponent` halvings down (B.5, B-14), or the cell of 2^`exponent` it ends in.
+pub fn shrunk(value: u32, exponent: u32) u32 {
+    assert(exponent < 64);
+    const one: u64 = 1;
+    return @intCast(div_ceil(u64, value, one << @intCast(exponent)));
 }
 
 /// The progression orders (A.6.1, table A.16).

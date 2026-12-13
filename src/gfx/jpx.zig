@@ -268,17 +268,17 @@ const Decoder = struct {
     ) Error!Decoder {
         const grid = &main.size;
         const reduce: u5 = @backingInt(scale);
-        const x0 = shrunk(grid.x0, reduce);
-        const y0 = shrunk(grid.y0, reduce);
+        const x0 = codestream.shrunk(grid.x0, reduce);
+        const y0 = codestream.shrunk(grid.y0, reduce);
         const size: scaler.Size = .{
-            .width = shrunk(grid.x1, reduce) - x0,
-            .height = shrunk(grid.y1, reduce) - y0,
+            .width = codestream.shrunk(grid.x1, reduce) - x0,
+            .height = codestream.shrunk(grid.y1, reduce) - y0,
         };
         // No sample left across or down at this scale (B.5: a picture narrower than the
         // steps it's reduced by, off the grid's origin): none to decode
         if (size.width == 0 or size.height == 0) return error.BadJpx;
         if (@as(u64, size.width) * size.height > decoded.pixels_max) return error.BadJpx;
-        const band_rows = @min(size.height, shrunk(grid.tile_height, reduce) + 1);
+        const band_rows = @min(size.height, codestream.shrunk(grid.tile_height, reduce) + 1);
         const decoder: Decoder = .{
             .workspace = workspace,
             .file = file,
@@ -301,8 +301,8 @@ const Decoder = struct {
         const across = grid.tiles_across();
         assert(row < grid.tiles_down());
         const first = grid.tile(row * across);
-        const top = shrunk(first.y0, decoder.reduce) - decoder.y0;
-        const bottom = shrunk(first.y1, decoder.reduce) - decoder.y0;
+        const top = codestream.shrunk(first.y0, decoder.reduce) - decoder.y0;
+        const bottom = codestream.shrunk(first.y1, decoder.reduce) - decoder.y0;
         if (top == bottom) return; // Thinner than a pixel at this scale: no row its own
         assert(@as(u64, bottom - top) * decoder.size.width <= decoder.band.len);
         for (0..across) |column| {
@@ -320,10 +320,10 @@ const Decoder = struct {
         assert(index < decoder.main.size.tiles_across() * decoder.main.size.tiles_down());
         const rect = decoder.main.size.tile(index);
         const out: Out = .{
-            .x0 = shrunk(rect.x0, decoder.reduce) - decoder.x0,
-            .x1 = shrunk(rect.x1, decoder.reduce) - decoder.x0,
-            .y0 = shrunk(rect.y0, decoder.reduce) - decoder.y0 - top,
-            .y1 = shrunk(rect.y1, decoder.reduce) - decoder.y0 - top,
+            .x0 = codestream.shrunk(rect.x0, decoder.reduce) - decoder.x0,
+            .x1 = codestream.shrunk(rect.x1, decoder.reduce) - decoder.x0,
+            .y0 = codestream.shrunk(rect.y0, decoder.reduce) - decoder.y0 - top,
+            .y1 = codestream.shrunk(rect.y1, decoder.reduce) - decoder.y0 - top,
             .row_first = top,
         };
         assert(out.x1 <= decoder.size.width);
@@ -384,12 +384,6 @@ fn block_work(rect: codestream.Rect, state: *const packets.BlockState, bytes: u6
 /// Where a tile goes in the band: its columns, its rows from the band's first, and the
 /// band's first row in the picture.
 const Out = struct { x0: u32, x1: u32, y0: u32, y1: u32, row_first: u32 };
-
-/// A coordinate on the reference grid, or a size, `reduce` levels down: rounded up (B.5).
-fn shrunk(value: u32, reduce: u5) u32 {
-    const one: u64 = 1;
-    return @intCast((@as(u64, value) + (one << reduce) - 1) >> reduce);
-}
 
 /// One tile decoded into the band at `out`, all its memory in `room`: refused (the
 /// placeholder's) for a tile without data or whose headers can't be read.
@@ -1272,8 +1266,8 @@ fn test_decode_as(
     defer work.reset();
     const whole = frame_size(picture).?;
     const size: scaler.Size = .{
-        .width = shrunk(whole.width, @backingInt(scale)),
-        .height = shrunk(whole.height, @backingInt(scale)),
+        .width = codestream.shrunk(whole.width, @backingInt(scale)),
+        .height = codestream.shrunk(whole.height, @backingInt(scale)),
     };
     assert(size.width > 0);
     var sink: scaler.Sink = .{ .size = size, .out = std.testing.allocator };

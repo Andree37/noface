@@ -6,6 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const decoded = @import("decoded.zig");
 const codestream = @import("jpx_codestream.zig");
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 
 pub const Error = codestream.Error;
 
@@ -198,8 +199,9 @@ fn read_palette(content: []const u8, component: u16, space: Space) Error!Palette
         for (0..columns) |index| {
             // A column past those kept is read past at a byte's depth
             const depth: u32 = if (index < depths.len) depths[index] else 8;
+            const bytes = div_ceil(u32, depth, 8);
             var value: u32 = 0;
-            for (0..(depth + 7) / 8) |_| value = value << 8 | try reader.byte();
+            for (0..bytes) |_| value = value << 8 | try reader.byte();
             if (index < depths.len) channels[index] = Levels.of(depth).level(value);
         }
         gray.* = gray_of_channels(space, channels[0..read_columns]);

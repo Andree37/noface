@@ -15,6 +15,7 @@ const Allocator = std.mem.Allocator;
 const blocks = @import("jpx_blocks.zig");
 const codestream = @import("jpx_codestream.zig");
 const Rect = codestream.Rect;
+const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 
 /// The most a block's Lblock grows to (B.10.7.1): a segment's length past it would be
 /// longer than any codestream.
@@ -143,22 +144,11 @@ fn component_rect(rect: Rect, component: codestream.Component) Rect {
     assert(component.dx > 0);
     assert(component.dy > 0);
     return .{
-        .x0 = ceil_div(rect.x0, component.dx),
-        .y0 = ceil_div(rect.y0, component.dy),
-        .x1 = ceil_div(rect.x1, component.dx),
-        .y1 = ceil_div(rect.y1, component.dy),
+        .x0 = @intCast(div_ceil(u64, rect.x0, component.dx)),
+        .y0 = @intCast(div_ceil(u64, rect.y0, component.dy)),
+        .x1 = @intCast(div_ceil(u64, rect.x1, component.dx)),
+        .y1 = @intCast(div_ceil(u64, rect.y1, component.dy)),
     };
-}
-
-fn ceil_div(value: u32, divisor: u32) u32 {
-    assert(divisor > 0);
-    return @intCast((@as(u64, value) + divisor - 1) / divisor);
-}
-
-fn ceil_shift(value: u32, shift: u32) u32 {
-    assert(shift < 64);
-    const one: u64 = 1;
-    return @intCast((@as(u64, value) + (one << @intCast(shift)) - 1) >> @intCast(shift));
 }
 
 /// Resolution `r` of a tile-component `rect` coded as `coding` (B.5, B-14), its precincts
@@ -175,10 +165,10 @@ fn resolution_of(
     assert(r <= coding.levels);
     const down = coding.levels - r;
     const area: Rect = .{
-        .x0 = ceil_shift(rect.x0, down),
-        .y0 = ceil_shift(rect.y0, down),
-        .x1 = ceil_shift(rect.x1, down),
-        .y1 = ceil_shift(rect.y1, down),
+        .x0 = codestream.shrunk(rect.x0, down),
+        .y0 = codestream.shrunk(rect.y0, down),
+        .x1 = codestream.shrunk(rect.x1, down),
+        .y1 = codestream.shrunk(rect.y1, down),
     };
     const precinct = coding.precincts[r];
     var resolution: Resolution = .{
@@ -209,7 +199,7 @@ fn resolution_of(
 /// How many cells of 2^`exponent` from 0 the span `first` to `end` touches.
 fn grid_count(first: u32, end: u32, exponent: u32) u32 {
     if (end <= first) return 0;
-    const count = ceil_shift(end, exponent) - (first >> @intCast(exponent));
+    const count = codestream.shrunk(end, exponent) - (first >> @intCast(exponent));
     assert(count > 0);
     return count;
 }
@@ -296,8 +286,8 @@ fn precinct_blocks(
     const rect: Rect = .{
         .x0 = @as(u32, @intCast(x0 >> band.block_x)) - band.blocks_first_x,
         .y0 = @as(u32, @intCast(y0 >> band.block_y)) - band.blocks_first_y,
-        .x1 = ceil_shift(@intCast(x1), band.block_x) - band.blocks_first_x,
-        .y1 = ceil_shift(@intCast(y1), band.block_y) - band.blocks_first_y,
+        .x1 = codestream.shrunk(@intCast(x1), band.block_x) - band.blocks_first_x,
+        .y1 = codestream.shrunk(@intCast(y1), band.block_y) - band.blocks_first_y,
     };
     assert(rect.x1 <= band.blocks_across);
     assert(rect.y1 <= band.blocks_down);

@@ -320,7 +320,7 @@ pub const Beside = struct {
     beside_buffer: [path_bytes_max + suffix.len]u8,
     beside_len: u32,
 
-    const suffix = ".tmp";
+    pub const suffix = ".tmp";
     const Step = enum { writing, finished, placed, abandoned };
 
     pub const Error = error{ PathTooLong, CantWrite, CantReplace };

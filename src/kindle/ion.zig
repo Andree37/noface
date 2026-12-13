@@ -6,6 +6,7 @@
 //! handed out lies inside the bytes it was read from, and padding never leaves the
 //! decoder.
 const std = @import("std");
+const big_endian = @import("../base/arithmetic.zig").big_endian;
 const assert = std.debug.assert;
 
 pub const Kind = enum {
@@ -202,14 +203,6 @@ fn read_var_uint(data: []const u8, position: *u32) Error!u64 {
     return error.Truncated;
 }
 
-/// A big-endian unsigned number. Bytes past eight push the first ones out.
-fn be_int(bytes: []const u8) u64 {
-    var value: u64 = 0;
-    for (bytes) |byte| value = (value << 8) | byte;
-    if (bytes.len < 8) assert(value >> @intCast(bytes.len * 8) == 0);
-    return value;
-}
-
 /// One value as read: a value, or an annotation wrapper's body, whose annotations
 /// precede the value it wraps.
 const Read = union(enum) { value: Value, annotation: []const u8 };
@@ -239,14 +232,16 @@ fn read_one(data: []const u8, position: *u32) Error!Read {
     assert(body.len < position.* - start);
 
     if (type_code == type_code_annotation) return .{ .annotation = body };
+    // A number's last eight bytes, as many as a u64 holds: those past push the first out
+    const number = big_endian(u64, body[body.len - @min(body.len, @sizeOf(u64)) ..]);
     const value: Value = switch (type_code) {
         0 => .{ .kind = .pad },
-        2 => .{ .kind = .uint, .body = body, .int = be_int(body) },
-        3 => .{ .kind = .nint, .body = body, .int = be_int(body) },
+        2 => .{ .kind = .uint, .body = body, .int = number },
+        3 => .{ .kind = .nint, .body = body, .int = number },
         4 => .{ .kind = .float, .body = body },
         5 => .{ .kind = .decimal, .body = body },
         6 => .{ .kind = .timestamp, .body = body },
-        7 => .{ .kind = .symbol, .body = body, .int = be_int(body) },
+        7 => .{ .kind = .symbol, .body = body, .int = number },
         8 => .{ .kind = .string, .body = body },
         9 => .{ .kind = .clob, .body = body },
         10 => .{ .kind = .blob, .body = body },

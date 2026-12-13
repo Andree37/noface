@@ -22,7 +22,7 @@ const failed = os.failed;
 /// The book list, where the launcher has noface read it: the data folder's
 /// (src/launch.zig `device_folders`).
 pub const library_path = paths.data_dir ++ "/" ++ own_paths.data.library;
-const library_tmp = library_path ++ ".tmp";
+const library_tmp = library_path ++ file.Beside.suffix;
 /// Where sqlite3 may be: busybox sh's own search path when none is set, which is how
 /// noface ran it before.
 const sqlite_places = [_][*:0]const u8{
@@ -137,7 +137,7 @@ comptime {
     // The copy goes to RAM first, which the Kindle has little of: it's removed straight
     // after, and taken only with room to spare
     assert(std.mem.startsWith(u8, paths.catalog_copy, "/tmp/"));
-    assert(std.mem.endsWith(u8, library_tmp, ".tmp"));
+    assert(std.mem.endsWith(u8, library_tmp, file.Beside.suffix));
     assert(copy_to_ram_bytes_max < 64 << 20);
 }
 

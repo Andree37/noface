@@ -16,17 +16,13 @@ const Budget = @import("work_budget.zig").Budget;
 
 pub const Point = raster.Point;
 
-/// What dimming leaves of a pixel: a light floor, and a fifth of what was there, so
-/// what's under a sheet still shows, faintly.
-const dim_floor = 0xc8;
-const dim_share = 5;
 /// The gray at and above which a pixel is white in black and white.
 const threshold_gray = 0x80;
 /// The gray strokes, arcs and polygons are drawn in: black, as an icon's lines are.
 const ink = 0x00;
 
 /// The widest a shape's box on a page may be: wider than any model's screen
-/// (ui/style.zig checks it against the screen laid out for).
+/// (ui/draw.zig checks it against the screen laid out for).
 pub const shape_width_max = 2048;
 /// The rows of a shape's box the raster fills at once when the box is as wide as it
 /// may be: a narrower shape has more, so an icon's or a button's is filled in one
@@ -53,7 +49,6 @@ const control_sweep_parts = 4;
 const shape_cells = raster.Raster.cells_count(shape_width_max, shape_band_rows);
 
 comptime {
-    assert(dim_floor + 0xff / dim_share <= 0xff); // White dimmed is still a gray
     assert(shape_width_max * shape_band_rows <= shape_cells); // A band's cells all held
     assert(arcs_per_turn * quarter_turn == 2 * std.math.pi);
 }
@@ -412,20 +407,6 @@ pub const Page = struct {
         }
     }
 
-    /// Fades an area toward white, for disabled controls. Clipped to the page.
-    pub fn dim(p: Page, x: u32, y: u32, w: u32, h: u32) void {
-        assert(p.holds_rows());
-        if (x >= p.width) return;
-        const width = @min(w, p.width - x);
-        const row_end = @min(y +| h, p.height);
-        assert(x + width <= p.width);
-        var row = y;
-        while (row < row_end) : (row += 1) {
-            const start = row * p.stride + x;
-            for (p.buf[start .. start + width]) |*px| px.* = dim_floor + px.* / dim_share;
-        }
-    }
-
     /// Fills the closed outline `outline` traces (`outline.trace(*Trace)`), every point
     /// of it within `box`, in gray `value`: each pixel blended toward it by the share of
     /// it the outline covers, by the nonzero rule, clipped to the page. Drawn by the
@@ -566,7 +547,8 @@ pub const Page = struct {
         p.fill(round.box(), value, round);
     }
 
-    /// Lifts black toward `floor`, for secondary text and lines.
+    /// Lifts each gray toward white in step, black to `floor` and white kept white: for
+    /// secondary text and lines, and what a sheet rises over.
     pub fn tint(p: Page, x: u32, y: u32, w: u32, h: u32, floor: u8) void {
         assert(p.holds_rows());
         if (x >= p.width) return;
@@ -700,13 +682,17 @@ test "discs have smooth edges" {
     page.disc(-30, 0, 4, 0x00); // Off the page: nothing happens
 }
 
-test "dim and tint clip to the page" {
+test "tints clip to the page, lift black to their floor and leave white white" {
     var buf: [4 * 4]u8 = @splat(0x00);
+    buf[15] = 0xff;
     const page = Page{ .buf = &buf, .width = 4, .height = 4, .stride = 4 };
-    page.dim(5, 0, 2, 2);
+    page.tint(5, 0, 2, 2, 0xc8); // Past the right edge: nothing
+    try std.testing.expectEqual(@as(u8, 0x00), buf[0]);
     page.tint(0, 1, 2, std.math.maxInt(u32), 0x50);
-    page.dim(0, 0, 10, 10);
-    try std.testing.expect(buf[0] != 0x00);
+    try std.testing.expectEqual(@as(u8, 0x50), buf[4]);
+    page.tint(0, 0, 10, 10, 0xc8);
+    try std.testing.expectEqual(@as(u8, 0xc8), buf[0]);
+    try std.testing.expectEqual(@as(u8, 0xff), buf[15]);
 }
 
 test "every shape covers its own area, to within the cut of its round parts" {

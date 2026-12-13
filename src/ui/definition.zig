@@ -188,7 +188,7 @@ const Writer = struct {
 pub fn render(comptime offers: Offers, fonts: Fonts, page: Page, found: Found) !void {
     assert(page.height > top);
     assert(page.width > 2 * style.margin);
-    page.dim(0, 0, page.width, top);
+    page.tint(0, 0, page.width, top, style.under_sheet);
     draw.sheet(page, top);
     const avail: f32 = @floatFromInt(page.width - 2 * style.margin);
 

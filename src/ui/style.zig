@@ -128,6 +128,7 @@ pub const faded = 0x50; // Tint over choices that aren't selected
 pub const quiet = 0x60; // Tint over secondary text: a caption, a hint, a sample
 pub const disabled = 0xc8; // Tint over a control that can't be used now
 pub const finished_cover = 0xa0; // Tint over the cover of a book that's been read
+pub const under_sheet = 0xc8; // Tint over what a sheet or card rises over: still seen, faintly
 pub const note_rule = 0xa0; // The line under a footnote's header
 pub const panel_rule = 0x80; // The line across the quick panel
 pub const type_paper = 0xf0; // A typed cover's paper: a shade off white, read as one

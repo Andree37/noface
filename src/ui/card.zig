@@ -138,7 +138,7 @@ pub fn render_with(
     rows: []const Row,
     cover: ?Cover,
 ) !void {
-    page.dim(0, 0, page.width, page.height);
+    page.tint(0, 0, page.width, page.height, style.under_sheet);
     const h = height_with(@intCast(rows.len), cover);
     const sheet_top = style.screen_height - h;
     draw.sheet(page, sheet_top);

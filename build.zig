@@ -1,6 +1,8 @@
 const std = @import("std");
 const models = @import("src/model/models.zig");
 const families = @import("src/model/families.zig");
+/// Each model's processor, which its app and helper are compiled for.
+const processor = @import("src/model/processor.zig");
 const family_reach = @import("tools/check/family_reach.zig");
 /// The names of what the app carries beside its program, the CJK and symbols faces among
 /// them.
@@ -96,12 +98,11 @@ const kindle_starter = "device/kindle/noface.sh";
 /// Every family's build, one row each: a new family fails here until it has one.
 const family_builds = std.EnumArray(families.Family, Build).init(.{
     .kindle = .{
-        // Every Kindle noface knows: 32-bit ARM, Cortex-A7
+        // Every Kindle noface knows: 32-bit ARM, its processor each model's own
         .app = .{
             .cpu_arch = .arm,
             .os_tag = .linux,
             .abi = .musleabihf,
-            .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
         },
         // The picture helper. Built against the Kindle's own glibc, because it loads the
         // Kindle's JPEG XR decoder at run time, which a static musl program can't.
@@ -113,7 +114,6 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
                 .os_tag = .linux,
                 .abi = .gnueabihf,
                 .glibc_version = .{ .major = 2, .minor = 35, .patch = 0 },
-                .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
             },
         },
         // Taps the stock screens through their X server, beside noface's own taps
@@ -148,7 +148,6 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
             .cpu_arch = .arm,
             .os_tag = .linux,
             .abi = .musleabihf,
-            .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 },
         },
         .helper = null,
         .tools = &.{},
@@ -166,11 +165,19 @@ comptime {
     for (folders, tags) |folder, tag| assert(std.mem.eql(u8, folder, tag));
 }
 
-/// The build of `model`'s family.
+/// The build of `model`'s family, its programs compiled for the model's processor.
 fn family_build(model: Layout) Build {
-    const row = family_builds.get(families.family(model));
+    var row = family_builds.get(families.family(model));
     assert(row.app.os_tag == .linux);
     assert(row.ships or row.package.len == 0); // A package only for a shipped family
+    // A family's row leaves the processor to each model (src/model/processor.zig)
+    assert(row.app.cpu_model == .determined_by_arch_os);
+    const cpu_model: std.Target.Query.CpuModel = .{ .explicit = processor.cpu(model) };
+    row.app.cpu_model = cpu_model;
+    if (row.helper) |*helper| {
+        assert(helper.target.cpu_model == .determined_by_arch_os);
+        helper.target.cpu_model = cpu_model;
+    }
     return row;
 }
 

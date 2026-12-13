@@ -219,6 +219,10 @@ const Run = struct {
     out_dir: []const u8,
     /// The log's length as the last touch began: a `log` step reads what came after.
     log_mark: u64 = 0,
+    /// Where the line the last `log` step found ends, past `log_mark`: a `still` after it
+    /// waits for noface to go idle after that line, so an idle line it wrote before it
+    /// had read the touch (the power button's, which powerd tells it late) never counts.
+    answered_mark: u64 = 0,
     /// The screen just before the last touch, and when that touch lifted.
     before: ?u64 = null, // Null: not read, so whether it changed can't be told
     lifted_us: u64 = 0,
@@ -232,6 +236,7 @@ const Run = struct {
     fn mark(run: *Run) void {
         assert(run.screen.fd >= 0);
         run.log_mark = core.file.size_of(run.log_path);
+        run.answered_mark = run.log_mark;
         run.before = run.screen.sample();
         run.lifting_us = null;
         run.pressed_us = null;
@@ -866,7 +871,8 @@ fn settled(run: *const Run) Failure!void {
     // Its lift read, or for the power button anything since it was pressed
     const lifted_us_min = run.lifting_us orelse 0;
     // Bounded by the deadline
-    while (!try idle_since(run.log_path, run.log_mark, lifted_us_min)) {
+    assert(run.answered_mark >= run.log_mark); // The answer came after the touch
+    while (!try idle_since(run.log_path, run.answered_mark, lifted_us_min)) {
         if (now_us() >= deadline) return error.Timeout;
         sleep_ms(poll_ms * 10);
     }
@@ -908,13 +914,17 @@ fn shot(run: *const Run, name: []const u8) Failure!void {
     if (!run.screen.save(full)) return error.CantSave;
 }
 
-/// Waits for a line with `wanted` in what the log gained since the last touch.
-fn wait_for_log(run: *const Run, wanted: []const u8) Failure!void {
+/// Waits for a line with `wanted` in what the log gained since the last touch, and
+/// notes where it ends (`Run.answered_mark`).
+fn wait_for_log(run: *Run, wanted: []const u8) Failure!void {
     assert(wanted.len > 0);
     const deadline = now_us() + wait_ms_max * 1000;
     // Bounded by the deadline
     while (now_us() < deadline) {
-        if (try log_has(run.log_path, run.log_mark, wanted)) return;
+        if (try log_find(run.log_path, run.log_mark, wanted)) |end| {
+            run.answered_mark = @max(run.answered_mark, end);
+            return;
+        }
         sleep_ms(poll_ms * 10);
     }
     return error.Timeout;
@@ -922,10 +932,13 @@ fn wait_for_log(run: *const Run, wanted: []const u8) Failure!void {
 
 var log_buffer: [log_read_max]u8 = undefined;
 
-/// Whether the log, from byte `from` on, has `wanted` in it.
-fn log_has(path: [*:0]const u8, from: u64, wanted: []const u8) Failure!bool {
+/// Where in the log the first `wanted` from byte `from` on ends, as a byte of the whole
+/// log; null when it has none yet.
+fn log_find(path: [*:0]const u8, from: u64, wanted: []const u8) Failure!?u64 {
     assert(wanted.len > 0);
-    return std.mem.indexOf(u8, try log_since(path, from), wanted) != null;
+    const start = if (core.file.size_of(path) < from) 0 else from;
+    const at = std.mem.indexOf(u8, try read_log(path, start), wanted) orelse return null;
+    return start + at + wanted.len;
 }
 
 /// Whether the log, from byte `from` on, says noface went idle having read a lift at

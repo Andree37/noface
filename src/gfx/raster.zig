@@ -616,16 +616,37 @@ pub const Raster = struct {
         width: u32,
         rows: u32,
     ) error{OutOfMemory}!Raster {
+        const count = cells_count(width, rows);
+        const cells = try alloc.alloc(f32, count);
+        errdefer alloc.free(cells);
+        const marks = try alloc.alloc(u64, marks_count(count));
+        return .of_cells(cells, marks, width, rows);
+    }
+
+    /// The cells a raster for shapes up to `width` wide, its band `rows` rows of it,
+    /// holds.
+    pub fn cells_count(width: u32, rows: u32) u32 {
         assert(width > 0);
         assert(rows > 0);
         // A screen's or a page's size: its cells fit 32 bits, as the device's do
         assert((@as(u64, width) + row_past) * rows <= std.math.maxInt(u32));
-        const count = (width + row_past) * rows;
-        const cells = try alloc.alloc(f32, count);
-        errdefer alloc.free(cells);
+        return (width + row_past) * rows;
+    }
+
+    /// The words marking `cells` cells: a word for each whole word's cells, and one for
+    /// those past them.
+    pub fn marks_count(cells: u32) u32 {
+        assert(cells > 0);
+        return cells / (chunk_cells * word_marks) + 1;
+    }
+
+    /// A raster for shapes up to `width` wide, its band `rows` rows of it, set to that
+    /// size, over `cells` and `marks`, as many as `cells_count` and `marks_count` say:
+    /// whoever made them keeps them, for as long as the raster draws.
+    pub fn of_cells(cells: []f32, marks: []u64, width: u32, rows: u32) Raster {
+        assert(cells.len == cells_count(width, rows));
+        assert(marks.len == marks_count(@intCast(cells.len)));
         @memset(cells, 0);
-        // A word for each whole word's cells, and one for those past them
-        const marks = try alloc.alloc(u64, count / (chunk_cells * word_marks) + 1);
         @memset(marks, 0);
         var raster: Raster = .{
             .width = undefined,

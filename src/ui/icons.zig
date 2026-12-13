@@ -63,7 +63,7 @@ const Pen = struct {
     fn disc(p: Pen, ox: f32, oy: f32, radius: f32, value: u8) void {
         assert(radius > 0);
         const r: i32 = @intFromFloat(@max(@round(p.size(radius)), 1));
-        p.page.disc(@intFromFloat(p.x(ox)), @intFromFloat(p.y(oy)), r, 0, value);
+        p.page.disc(@intFromFloat(p.x(ox)), @intFromFloat(p.y(oy)), r, value);
     }
 
     fn pill(p: Pen, x0: f32, x1: f32, oy: f32, radius: f32, value: u8) void {
@@ -130,7 +130,7 @@ pub fn ring(page: Page, cx: f32, cy: f32, radius: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     assert(radius > 0);
-    page.arc(cx, cy, radius, 0, 2 * pi, stroke.fine * unit);
+    page.stroke_ring(cx, cy, radius, stroke.fine * unit);
 }
 
 /// How far out a ring of `radius` reaches: to the outer side of its line.
@@ -374,7 +374,7 @@ pub fn search_scaled(page: Page, cx: f32, cy: f32, scale: f32) void {
     assert(scale > 0);
     const p = Pen{ .page = page, .cx = cx, .cy = cy, .scale = scale * unit };
     // Its lines keep their weight at any size: the scale draws the shape
-    p.page.arc(p.x(-5), p.y(-5), p.size(17), 0, 2 * pi, stroke.regular * unit);
+    p.page.stroke_ring(p.x(-5), p.y(-5), p.size(17), stroke.regular * unit);
     p.page.stroke(p.x(8), p.y(8), p.x(23), p.y(23), stroke.heavy * unit);
 }
 

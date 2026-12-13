@@ -177,8 +177,8 @@ fn draw_view_close_button(page: Page) void {
     const center_x: f32 = close_center_x;
     const center_y: f32 = close_center_y;
     comptime assert(arm < close_radius - style.border);
-    page.disc(close_center_x, close_center_y, close_radius, 0, style.black);
-    page.disc(close_center_x, close_center_y, close_radius - style.border, 0, style.white);
+    page.disc(close_center_x, close_center_y, close_radius, style.black);
+    page.disc(close_center_x, close_center_y, close_radius - style.border, style.white);
     page.stroke(center_x - arm, center_y - arm, center_x + arm, center_y + arm, close_stroke);
     page.stroke(center_x - arm, center_y + arm, center_x + arm, center_y - arm, close_stroke);
 }

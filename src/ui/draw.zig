@@ -3,7 +3,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 const line_of = @import("../text/line.zig").of;
 const unicode = @import("../text/unicode.zig");
-const Page = @import("../gfx/page.zig").Page;
+const page_mod = @import("../gfx/page.zig");
+const Page = page_mod.Page;
 const Font = @import("../gfx/font.zig").Font;
 const style = @import("style.zig");
 const Fonts = @import("fonts.zig").Fonts;
@@ -299,6 +300,8 @@ comptime {
     // A sheet's edge is thinner than its corner is round, so its inside curves too
     assert(sheet_edge > 0);
     assert(sheet_edge < style.sheet_corner);
+    // A shape as wide as the screen fits the raster the shapes are filled with
+    assert(style.screen_width <= page_mod.shape_width_max);
 }
 
 test "the shared pager takes taps to the bottom edge" {

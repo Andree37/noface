@@ -511,8 +511,11 @@ pub fn wifi_saver_invariants(comptime M: type) void {
     comptime assert(M.check_us > 0);
 }
 
-/// A panel driver: whether the framebuffer's driver is it (by the name it gives), and
-/// how a refresh is sent to it and waited for, each by a marker counted from its
+/// A panel driver: whether the framebuffer's driver is it (by the name it gives); how
+/// the framebuffer `fd` is put in the form noface draws before its size and depth are
+/// read (`prepare`: a byte a pixel, held upright, its depth and rotation set where the
+/// driver keeps others, false when it can't be; the family's home puts the device's
+/// own back), and how a refresh is sent to it and waited for, each by a marker counted from its
 /// `marker_first`, and the markers of updates done that it keeps for whoever reads them
 /// collected: whether it keeps them now (`keeps_done`, never waiting), and a collect of
 /// up to `done_kept_max` (`collect`, how many, or an error, never taken for none). Every
@@ -524,6 +527,7 @@ pub fn Panel(comptime M: type) type {
     return struct {
         pub const marker_first = u32;
         pub const accepts = fn ([]const u8) bool;
+        pub const prepare = fn (i32) bool;
         pub const send = fn (i32, epd.Area, epd.Refresh, u32) bool;
         pub const wait = fn (i32, u32) epd.Waited;
         pub const wait_idle = fn (i32) void;

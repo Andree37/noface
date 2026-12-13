@@ -19,6 +19,12 @@ pub fn accepts(name: []const u8) bool {
     return mine;
 }
 
+/// The framebuffer as noface draws it: the pretend one is a byte a pixel and upright.
+pub fn prepare(fd: i32) bool {
+    assert(fd >= 0);
+    return true;
+}
+
 /// A refresh of `area`, taken: there's no panel to send it to.
 pub fn send(fd: i32, area: epd.Area, r: epd.Refresh, marker: u32) bool {
     assert(fd >= 0);

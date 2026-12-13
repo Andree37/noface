@@ -131,6 +131,13 @@ pub fn accepts(name: []const u8) bool {
     return std.mem.startsWith(u8, name, driver_prefix);
 }
 
+/// The framebuffer as noface draws it: a Kindle's is a byte a pixel and upright
+/// already, so nothing is set.
+pub fn prepare(fd: i32) bool {
+    assert(fd >= 0);
+    return true;
+}
+
 /// Sends refresh `r` of `area` to the driver on `fd`, as update `marker`.
 pub fn send(fd: i32, area: Area, r: Refresh, marker: u32) bool {
     assert(fd >= 0);

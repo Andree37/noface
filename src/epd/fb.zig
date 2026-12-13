@@ -119,6 +119,7 @@ pub const Mapped = struct {
 pub const OpenError = error{
     UnsupportedDisplay,
     OpenFailed,
+    PrepareFailed,
     VScreenInfo,
     FScreenInfo,
     UnexpectedDepth,
@@ -128,9 +129,13 @@ pub const OpenError = error{
     MmapFailed,
 };
 
-/// Opens and maps the framebuffer, if its driver is one `accepts` takes, its pixels a
-/// byte each, and its screen a size noface knows.
-pub fn open(accepts: *const fn ([]const u8) bool) OpenError!Mapped {
+/// Opens and maps the framebuffer, if its driver is one `accepts` takes, once `prepare`
+/// has put it in the form noface draws (the panel driver's, platform/contracts.zig
+/// `Panel`): its pixels a byte each, and its screen, held upright, a size noface knows.
+pub fn open(
+    accepts: *const fn ([]const u8) bool,
+    prepare: *const fn (i32) bool,
+) OpenError!Mapped {
     var name_buffer: [64]u8 = undefined;
     if (!accepts(driver_name(&name_buffer))) return error.UnsupportedDisplay;
     const rc = linux.open(fb_path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
@@ -139,6 +144,8 @@ pub fn open(accepts: *const fn ([]const u8) bool) OpenError!Mapped {
     assert(fd >= 0);
     // A screen it can't drive is let go of: the launcher opens one at every restore
     errdefer _ = linux.close(fd); // Ignored: nothing was drawn through it, so nothing is lost
+    // Its depth and rotation as noface draws, before they're read and checked
+    if (!prepare(fd)) return error.PrepareFailed;
 
     const info = try read_info(fd);
     const width = info.width;

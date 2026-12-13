@@ -181,9 +181,9 @@ pub fn Screen(comptime P: type) type {
         waiter: Waiter = .{}, // Its thread holds its address: the screen never moves
         updates: u32 = 0, // Updates sent: a scenario test checks what was redrawn
 
-        /// The framebuffer, if its driver is `P`'s.
+        /// The framebuffer, if its driver is `P`'s, as `P` prepares it.
         pub fn open() OpenError!S {
-            return from_mapped(S, try fb.open(P.accepts));
+            return from_mapped(S, try fb.open(P.accepts, P.prepare));
         }
 
         /// Lets go of the display opened by `open`: for a program that only flashes it.

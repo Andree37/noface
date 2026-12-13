@@ -159,7 +159,7 @@ fn linear(
     node: u32,
     bounded: bool,
     viewport: svg_style.Viewport,
-    ramp: *const shading.Ramp,
+    ramp: *shading.Ramp,
 ) ?shading.Shading {
     assert(node < doc.nodes.len);
     assert(doc.nodes[node].kind == .linear_gradient);
@@ -182,7 +182,7 @@ fn radial(
     node: u32,
     bounded: bool,
     viewport: svg_style.Viewport,
-    ramp: *const shading.Ramp,
+    ramp: *shading.Ramp,
 ) ?shading.Shading {
     assert(node < doc.nodes.len);
     assert(doc.nodes[node].kind == .radial_gradient);

@@ -321,51 +321,84 @@ fn bbox_of(doc: *Document, work: std.mem.Allocator, dict: Dict) error{OutOfMemor
     return box;
 }
 
-/// The grays a function of one input gives along its domain, worked out once: a point
-/// along an axial, a radial or a mesh's `t` looked up in it.
+/// The grays a function of one input gives along its domain, each worked out the first
+/// time a point looks it up, then kept: a point along an axial, a radial or a mesh's `t`
+/// looked up in it. So a shading drawn small, or clipped to a sliver, works out only the
+/// grays its pixels fall on, each the gray it would be with all the rest worked out.
 pub const Ramp = struct {
     domain: [2]f64,
     grays: [ramp_size]u8,
+    /// Which of `grays` are worked out: every one of a ramp given whole.
+    made: std.StaticBitSet(ramp_size),
+    /// What works out the rest: none for a ramp given whole.
+    source: ?Source,
+
+    /// A ramp's function, and the colour space its outputs are in.
+    const Source = struct { functions: function.Functions, space: color.Space };
 
     /// The grays along a domain from 0 to 1, each `grays`' as `t` goes, evenly: a
     /// gradient's stops worked out by whoever has them (render/svg_paint.zig).
     pub fn of_grays(grays: *const [ramp_size]u8) Ramp {
-        const ramp: Ramp = .{ .domain = .{ 0, 1 }, .grays = grays.* };
+        const ramp: Ramp = .{
+            .domain = .{ 0, 1 },
+            .grays = grays.*,
+            .made = .full,
+            .source = null,
+        };
         assert(ramp.domain[0] < ramp.domain[1]);
         assert(ramp.grays[0] == grays[0]);
         return ramp;
     }
 
-    /// The gray at `t`, within the domain.
-    fn at(ramp: *const Ramp, t: f64) u8 {
+    /// The gray at `t`, within the domain: worked out by the ramp's function the first
+    /// time it's looked up.
+    fn at(ramp: *Ramp, t: f64) u8 {
         assert(ramp.grays.len == ramp_size);
+        if (ramp.source == null) assert(ramp.made.count() == ramp_size);
         const span = ramp.domain[1] - ramp.domain[0];
-        if (span == 0) return ramp.grays[0];
-        const share = std.math.clamp((t - ramp.domain[0]) / span, 0, 1);
-        const index: u32 = @intFromFloat(@round(share * (ramp_size - 1)));
+        const index: u32 = if (span == 0) 0 else index: {
+            const share = std.math.clamp((t - ramp.domain[0]) / span, 0, 1);
+            break :index @intFromFloat(@round(share * (ramp_size - 1)));
+        };
         assert(index < ramp_size);
+        if (!ramp.made.isSet(index)) {
+            ramp.grays[index] = gray_at(&ramp.source.?, ramp.domain, index);
+            ramp.made.set(index);
+        }
         return ramp.grays[index];
     }
 };
 
-/// A ramp of the grays `functions` gives in `space` along `domain`, made in `work`.
+/// The gray of a ramp along `domain` at its `index`: `source`'s function at the point
+/// as far along the domain as the index is along the ramp.
+fn gray_at(source: *const Ramp.Source, domain: [2]f64, index: u32) u8 {
+    assert(index < ramp_size);
+    assert(source.functions.inputs == 1);
+    const last: f64 = ramp_size - 1;
+    const t = domain[0] + (domain[1] - domain[0]) * @as(f64, @floatFromInt(index)) / last;
+    var out: [function.values_max]f64 = undefined;
+    source.functions.eval(&.{t}, out[0..source.functions.outputs]);
+    return color.of_numbers(source.space, out[0..source.space.components()]);
+}
+
+/// A ramp of the grays `functions` gives in `space` along `domain`, made in `work`,
+/// none worked out until it's looked up.
 fn ramp_of(
     work: std.mem.Allocator,
     functions: *const function.Functions,
     space: color.Space,
     domain: [2]f64,
-) error{OutOfMemory}!*const Ramp {
+) error{OutOfMemory}!*Ramp {
     assert(functions.inputs == 1);
     assert(functions.outputs >= space.components());
     const ramp = try work.create(Ramp);
-    ramp.domain = domain;
-    var out: [function.values_max]f64 = undefined;
-    const last: f64 = ramp_size - 1;
-    for (&ramp.grays, 0..) |*gray, index| {
-        const t = domain[0] + (domain[1] - domain[0]) * @as(f64, @floatFromInt(index)) / last;
-        functions.eval(&.{t}, out[0..functions.outputs]);
-        gray.* = color.of_numbers(space, out[0..space.components()]);
-    }
+    ramp.* = .{
+        .domain = domain,
+        .grays = undefined,
+        .made = .empty,
+        .source = .{ .functions = functions.*, .space = space },
+    };
+    assert(ramp.made.count() == 0);
     return ramp;
 }
 
@@ -459,11 +492,11 @@ const Axial = struct {
     length_squared: f64,
     extend: [2]bool,
     domain: [2]f64,
-    ramp: *const Ramp,
+    ramp: *Ramp,
 
     /// The axial shading along the line `coords` gives (`/Coords`: its start, then its
     /// end); null where its ends are one point, which paints nothing.
-    fn of(coords: [4]f64, extend: [2]bool, domain: [2]f64, ramp: *const Ramp) ?Axial {
+    fn of(coords: [4]f64, extend: [2]bool, domain: [2]f64, ramp: *Ramp) ?Axial {
         const along: [2]f64 = .{ coords[2] - coords[0], coords[3] - coords[1] };
         const length_squared = along[0] * along[0] + along[1] * along[1];
         if (!(length_squared > 0)) return null; // Its ends one point: nothing painted
@@ -527,7 +560,7 @@ fn read_axial(common: *const Common) error{OutOfMemory}!?Axial {
 /// it, going on past both ends: an SVG linear gradient spread by padding (SVG 1.1,
 /// 13.2.2, 13.2.4), which an axial shading extended both ways is (8.7.4.5.3). Null
 /// where its ends are one point.
-pub fn padded_axial(start: [2]f64, end: [2]f64, ramp: *const Ramp) ?Shading {
+pub fn padded_axial(start: [2]f64, end: [2]f64, ramp: *Ramp) ?Shading {
     const coords = [4]f64{ start[0], start[1], end[0], end[1] };
     const axial = Axial.of(coords, .{ true, true }, ramp.domain, ramp) orelse return null;
     return of_ramp(.{ .axial = axial });
@@ -537,7 +570,7 @@ pub fn padded_axial(start: [2]f64, end: [2]f64, ramp: *const Ramp) ?Shading {
 /// at `centre` of `radius`, going on past it: an SVG radial gradient spread by padding
 /// (SVG 1.1, 13.2.3, 13.2.4), which a radial shading from a circle of none to that
 /// circle, extended both ways, is (8.7.4.5.4). Null for a radius of none or less.
-pub fn padded_radial(focus: [2]f64, centre: [2]f64, radius: f64, ramp: *const Ramp) ?Shading {
+pub fn padded_radial(focus: [2]f64, centre: [2]f64, radius: f64, ramp: *Ramp) ?Shading {
     if (!(radius > 0)) return null;
     const coords = [6]f64{ focus[0], focus[1], 0, centre[0], centre[1], radius };
     const radial = Radial.of(coords, .{ true, true }, ramp.domain, ramp) orelse return null;
@@ -578,12 +611,12 @@ const Radial = struct {
     grows: f64,
     extend: [2]bool,
     domain: [2]f64,
-    ramp: *const Ramp,
+    ramp: *Ramp,
 
     /// The radial shading between the circles `coords` gives (`/Coords`: the start's
     /// centre and radius, then the end's); null where a radius is less than none.
     // Assertions: arithmetic on the file's own numbers, which may be anything.
-    fn of(coords: [6]f64, extend: [2]bool, domain: [2]f64, ramp: *const Ramp) ?Radial {
+    fn of(coords: [6]f64, extend: [2]bool, domain: [2]f64, ramp: *Ramp) ?Radial {
         if (coords[2] < 0 or coords[5] < 0) return null; // A radius of less than none
         return .{
             .centre = .{ coords[0], coords[1] },
@@ -643,7 +676,7 @@ fn read_radial(common: *const Common) error{OutOfMemory}!?Radial {
 /// through when they're a function's `t`, or none when they're grays.
 const Meshed = struct {
     mesh: mesh.Mesh,
-    ramp: ?*const Ramp,
+    ramp: ?*Ramp,
 
     fn at(meshed: *const Meshed, x: f32, y: f32) ?u8 {
         const value = meshed.mesh.value_at(x, y) orelse return null;

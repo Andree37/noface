@@ -386,15 +386,10 @@ test "a font with no height is turned down, not scaled by infinity or flipped" {
     // Its descent made equal to its ascent, then one unit above it
     for ([_]i16{ 0, 1 }) |above| {
         var flat: [go.len]u8 = go.*;
-        // Finds the hhea table and moves the font's descent
-        const tables = std.mem.readInt(u16, flat[4..6], .big);
-        for (0..tables) |i| {
-            const record = flat[12 + i * 16 ..][0..16];
-            if (!std.mem.eql(u8, record[0..4], "hhea")) continue;
-            const offset = std.mem.readInt(u32, record[8..12], .big);
-            const ascent = std.mem.readInt(i16, flat[offset + 4 ..][0..2], .big);
-            std.mem.writeInt(i16, flat[offset + 6 ..][0..2], ascent + above, .big);
-        }
+        // Moves the font's descent, in its hhea table after its version and ascent
+        const offset = truetype.table_in(&flat, "hhea").?.offset;
+        const ascent = std.mem.readInt(i16, flat[offset + 4 ..][0..2], .big);
+        std.mem.writeInt(i16, flat[offset + 6 ..][0..2], ascent + above, .big);
         try std.testing.expectError(error.BadFont, Font.init(&flat, 30, 1.2));
         try std.testing.expect(!Font.usable(&flat));
     }

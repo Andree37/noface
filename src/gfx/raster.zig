@@ -1171,16 +1171,6 @@ fn finite(point: Point) bool {
     return std.math.isFinite(point.x) and std.math.isFinite(point.y);
 }
 
-/// The coverage a test reads back: one byte a pixel.
-const TestSink = struct {
-    pixels: []u8,
-    width: u32,
-
-    pub fn run(sink: *TestSink, x0: u32, x1: u32, y: u32, coverage: f32) void {
-        for (x0..x1) |x| sink.pixels[y * sink.width + x] = @intFromFloat(@round(coverage * 255));
-    }
-};
-
 /// The edges a test's shape holds.
 const test_edges_max = 1 << 10;
 /// The work a test's budget starts with: more than any test's shapes take.
@@ -1239,7 +1229,7 @@ test "a square fills its pixels whole, a half-pixel edge half" {
     var raster = try Raster.init(std.testing.allocator, 8, 8);
     defer raster.deinit(std.testing.allocator);
     var pixels: [64]u8 = @splat(0);
-    var sink: TestSink = .{ .pixels = &pixels, .width = 8 };
+    var sink: Capture = .{ .bytes = &pixels, .width = 8 };
     const square = [_]Point{
         .{ .x = 2, .y = 2 }, .{ .x = 5.5, .y = 2 }, .{ .x = 5.5, .y = 6 }, .{ .x = 2, .y = 6 },
     };
@@ -1261,7 +1251,7 @@ test "a square inside a square: a hole by even-odd, filled by nonzero" {
         .{ .x = 3, .y = 3 }, .{ .x = 7, .y = 3 }, .{ .x = 7, .y = 7 }, .{ .x = 3, .y = 7 },
     };
     var pixels: [100]u8 = @splat(0);
-    var sink: TestSink = .{ .pixels = &pixels, .width = 10 };
+    var sink: Capture = .{ .bytes = &pixels, .width = 10 };
     try draw_polygons(&raster, &.{ &outer, &inner }, .even_odd, &sink);
     try std.testing.expectEqual(@as(u8, 0), pixels[5 * 10 + 5]);
     try std.testing.expectEqual(@as(u8, 255), pixels[1 * 10 + 1]);
@@ -1274,7 +1264,7 @@ test "shapes past the page's edges and points no number gives are drawn safely" 
     var raster = try Raster.init(std.testing.allocator, 4, 4);
     defer raster.deinit(std.testing.allocator);
     var pixels: [16]u8 = @splat(0);
-    var sink: TestSink = .{ .pixels = &pixels, .width = 4 };
+    var sink: Capture = .{ .bytes = &pixels, .width = 4 };
     const nan = std.math.nan(f32);
     const infinity = std.math.inf(f32);
     try draw_polygons(&raster, &.{
@@ -1312,7 +1302,7 @@ test "one raster serves widths up to the one it was made for, at any height" {
         .{ .x = 1, .y = 1 }, .{ .x = 3, .y = 1 }, .{ .x = 3, .y = 45 }, .{ .x = 1, .y = 45 },
     };
     var pixels: [200]u8 = @splat(0);
-    var sink: TestSink = .{ .pixels = &pixels, .width = 4 };
+    var sink: Capture = .{ .bytes = &pixels, .width = 4 };
     try draw_polygons(&raster, &.{&tall}, .nonzero, &sink);
     for (0..50) |y| {
         const inside = y >= 1 and y < 45;
@@ -1487,7 +1477,7 @@ test "a page's shapes past its budget are drawn as nothing" {
     add_polygons(&shape, &.{&square});
     try std.testing.expectEqual(@as(?Over, .work_spent), shape.over);
     var pixels: [64]u8 = @splat(0);
-    var sink: TestSink = .{ .pixels = &pixels, .width = 8 };
+    var sink: Capture = .{ .bytes = &pixels, .width = 8 };
     raster.draw(&shape, .nonzero, .blended, &sink);
     try std.testing.expect(std.mem.allEqual(u8, &pixels, 0)); // Not drawn half closed
     shape.begin(shape.whole(), .each_edge);
@@ -1509,8 +1499,8 @@ test "an edge's work is its making, then its rows and columns as it's stepped" {
     // columns it crosses there: from 23 and a third, where it enters the page's rows,
     // to the page's right edge
     var pixels: [40 * 30]u8 = @splat(0);
-    var sink: TestSink = .{ .pixels = &pixels, .width = 40 };
-    var counted: Counted(*TestSink) = .{ .sink = &sink, .area = .stored };
+    var sink: Capture = .{ .bytes = &pixels, .width = 40 };
+    var counted: Counted(*Capture) = .{ .sink = &sink, .area = .stored };
     raster.band_top = 0;
     raster.band_end = 30;
     const before = budget.left;

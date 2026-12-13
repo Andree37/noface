@@ -578,6 +578,6 @@ test "a series saved keeps every other book's, and one unreadable is never writt
     // Still the link: nothing was renamed over it, and nothing left beside it
     try std.testing.expectError(error.CantRead, files.Reader.open(target, &read_buffer));
     var fresh_buffer: [80]u8 = undefined;
-    const fresh = try std.fmt.bufPrintSentinel(&fresh_buffer, "{s}.tmp", .{target}, 0);
+    const fresh = try file.Beside.path_of(&fresh_buffer, target);
     try std.testing.expectError(error.NotFound, files.Reader.open(fresh, &read_buffer));
 }

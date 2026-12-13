@@ -333,10 +333,7 @@ pub const Beside = struct {
         const name = std.mem.sliceTo(path, 0);
         const target_path = std.fmt.bufPrintSentinel(&b.target_buffer, "{s}", .{name}, 0) catch
             return error.PathTooLong;
-        const format = "{s}" ++ suffix;
-        const beside_path = std.fmt.bufPrintSentinel(&b.beside_buffer, format, .{name}, 0) catch
-            return error.PathTooLong;
-        assert(std.mem.endsWith(u8, beside_path, suffix)); // Beside the real file, never it
+        const beside_path = try path_of(&b.beside_buffer, name);
         const flags: linux.O = .{
             .ACCMODE = .WRONLY,
             .CREAT = true,
@@ -349,6 +346,15 @@ pub const Beside = struct {
         b.step = .writing;
         b.target_len = @intCast(target_path.len);
         b.beside_len = @intCast(beside_path.len);
+    }
+
+    /// The path a file at `path` is written beside, into `out`.
+    pub fn path_of(out: []u8, path: []const u8) error{PathTooLong}![:0]u8 {
+        assert(path.len > 0);
+        const beside_path = std.fmt.bufPrintSentinel(out, "{s}" ++ suffix, .{path}, 0) catch
+            return error.PathTooLong;
+        assert(std.mem.endsWith(u8, beside_path, suffix)); // Beside the real file, never it
+        return beside_path;
     }
 
     /// The file it replaces.
@@ -664,7 +670,7 @@ test "a save that can't be written leaves the old file as it was" {
     defer _ = linux.unlink(path);
     try std.testing.expect(write_small(path, "old"));
     var tmp_buffer: [64]u8 = undefined;
-    const tmp_path = try std.fmt.bufPrintSentinel(&tmp_buffer, "{s}.tmp", .{path}, 0);
+    const tmp_path = try Beside.path_of(&tmp_buffer, path);
     try std.testing.expect(!failed(linux.symlink(tmp_path, tmp_path))); // Can't be opened
     defer _ = linux.unlink(tmp_path);
     // Said, as well as kept: the caller learns its save didn't happen
@@ -694,6 +700,6 @@ test "a save to a long path is written, and leaves nothing beside it" {
     defer unmap(data);
     try std.testing.expectEqualStrings("ab", data);
     var tmp_buffer: [path_bytes_max]u8 = undefined;
-    const tmp_path = try std.fmt.bufPrintSentinel(&tmp_buffer, "{s}.tmp", .{path}, 0);
+    const tmp_path = try Beside.path_of(&tmp_buffer, path);
     try std.testing.expect(!exists(tmp_path));
 }

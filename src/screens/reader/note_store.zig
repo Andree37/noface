@@ -390,7 +390,7 @@ test "notes that are there but can't be read open as none, and are never written
     // Still the link: nothing was renamed over it
     try std.testing.expectError(error.OpenFailed, file.map(path));
     var fresh_buffer: [160]u8 = undefined;
-    const fresh = try std.fmt.bufPrintSentinel(&fresh_buffer, "{s}.tmp", .{path}, 0);
+    const fresh = try file.Beside.path_of(&fresh_buffer, path);
     try std.testing.expect(!file.exists(fresh));
 }
 

@@ -10,6 +10,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Vertex = @import("outline.zig").Vertex;
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
+const truetype = @import("truetype.zig");
 const standard_strings = @import("cff_strings.zig").names;
 
 /// A stretch of the font: where a reader is in it. Reading past its end gives zeros.
@@ -1112,17 +1113,9 @@ test "random data is refused or read for its glyphs without a crash" {
 }
 
 /// The bare CFF table of an OpenType font, as a PDF embeds one.
-// Assertions: it reads a test font's table directory, data from outside the code.
 fn cff_table(otf: []const u8) []const u8 {
-    const tables = std.mem.readInt(u16, otf[4..6], .big);
-    for (0..tables) |t| {
-        const record = otf[12 + t * 16 ..][0..16];
-        if (!std.mem.eql(u8, record[0..4], "CFF ")) continue;
-        const at = std.mem.readInt(u32, record[8..12], .big);
-        const len = std.mem.readInt(u32, record[12..16], .big);
-        return otf[at..][0..len];
-    }
-    return "";
+    const table = truetype.table_in(otf, "CFF ").?;
+    return otf[table.offset..][0..table.length];
 }
 
 test "a font's charset names its glyphs, by standard strings and its own" {

@@ -864,15 +864,6 @@ const test_room: Room = .{ .points = 1 << 10, .contours = 1 << 8 };
 /// The edges a test's shape holds.
 const test_edges_max = 1 << 12;
 
-const TestSink = struct {
-    pixels: []u8,
-    width: u32,
-
-    pub fn run(sink: *TestSink, x0: u32, x1: u32, y: u32, coverage: f32) void {
-        for (x0..x1) |x| sink.pixels[y * sink.width + x] = @intFromFloat(@round(coverage * 255));
-    }
-};
-
 /// A test's path, stroked in `style` into `pixels` through `shape_raster`.
 fn test_stroke(shape_raster: *raster.Raster, path: *const Path, style: Stroke, pixels: []u8) !void {
     assert(pixels.len == shape_raster.width * shape_raster.height);
@@ -883,7 +874,7 @@ fn test_stroke(shape_raster: *raster.Raster, path: *const Path, style: Stroke, p
     var shape: Shape = .init(room, shape_raster.width, shape_raster.height, &budget);
     stroke(path, style, &shape);
     @memset(pixels, 0);
-    var sink: TestSink = .{ .pixels = pixels, .width = shape_raster.width };
+    var sink: raster.Capture = .{ .bytes = pixels, .width = shape_raster.width };
     shape_raster.draw(&shape, .nonzero, .blended, &sink);
 }
 
@@ -1067,7 +1058,7 @@ test "a filled curve and rectangle, and a path with no start, draw safely" {
     var shape: Shape = .init(room, 20, 20, &budget);
     fill(&path, &shape);
     var pixels: [400]u8 = @splat(0);
-    var sink: TestSink = .{ .pixels = &pixels, .width = 20 };
+    var sink: raster.Capture = .{ .bytes = &pixels, .width = 20 };
     shape_raster.draw(&shape, .nonzero, .blended, &sink);
     try std.testing.expectEqual(@as(u8, 255), pixels[8 * 20 + 10]);
     try std.testing.expectEqual(@as(u8, 0), pixels[19 * 20 + 10]);

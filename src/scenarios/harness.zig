@@ -524,7 +524,7 @@ pub fn matches_reference_write(
     const out = try alloc.alloc(u8, head.len + pixels.len);
     @memcpy(out[0..head.len], head);
     @memcpy(out[head.len..], pixels);
-    try write_file(path, out);
+    if (!file.write_small(path, out)) return error.CantWrite;
 }
 
 /// Every word in the scenario book, for a small English dictionary of them.
@@ -564,7 +564,7 @@ pub fn write_dictionary(alloc: std.mem.Allocator, path: [*:0]const u8) !void {
     }
     try out.appendSlice(alloc, body.items);
     assert(dictionary.Dictionary.open(out.items) != null); // As noface reads it
-    try write_file(path, out.items);
+    if (!file.write_small(path, out.items)) return error.CantWrite;
 }
 
 /// How many books the hidden books' file lists: none when there's no file.
@@ -899,7 +899,10 @@ pub fn play_on_folder(
     assert(std.mem.startsWith(u8, dir, "/tmp/"));
     for (world.books, 0..) |name, i| {
         book_paths[i] = try path_in_allocated(alloc, dir, name);
-        if (world.real_book == null) try write_file(book_paths[i], try world.book.bytes(alloc));
+        if (world.real_book == null) {
+            const bytes = try world.book.bytes(alloc);
+            if (!file.write_small(book_paths[i], bytes)) return error.CantWrite;
+        }
     }
     if (world.real_book) |real| book_paths[0] = real.path;
     if (world.dictionary) {
@@ -981,7 +984,7 @@ pub fn play_on_start(
         const state_path = try a.state_path(&state_buf, book_paths[0]);
         var notes_buf: [file.own_path_bytes_max]u8 = undefined;
         const notes_path = try state.sibling(&notes_buf, state_path, .notes);
-        try write_file(notes_path, world.notes_before);
+        if (!file.write_small(notes_path, world.notes_before)) return error.CantWrite;
     }
     if (world.read_before) |before| {
         var before_buf: [file.own_path_bytes_max]u8 = undefined;
@@ -1007,8 +1010,8 @@ pub fn play_on_start(
     if (world.place_unwritable) {
         var place_buf: [file.own_path_bytes_max]u8 = undefined;
         const place_path = try a.state_path(&place_buf, book_paths[0]);
-        var beside_buf: [file.own_path_bytes_max + ".tmp".len]u8 = undefined;
-        const beside = try std.fmt.bufPrintSentinel(&beside_buf, "{s}.tmp", .{place_path}, 0);
+        var beside_buf: [file.path_bytes_max]u8 = undefined;
+        const beside = try file.Beside.path_of(&beside_buf, place_path);
         if (os.failed(linux.symlink(beside, beside))) return error.CantWrite;
     }
 }
@@ -1344,17 +1347,6 @@ pub fn pages_shown(alloc: std.mem.Allocator, a: *const app.App) ![3]?Shown {
         out.* = .{ .page = page, .words = try alloc.dupe(book_model.Word, words) };
     }
     return shown;
-}
-
-pub fn write_file(path: [*:0]const u8, data: []const u8) !void {
-    assert(data.len > 0); // Each file a scenario writes has something in it
-    const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644);
-    if (os.failed(rc)) return error.CantWrite;
-    const fd: i32 = @intCast(rc);
-    assert(fd >= 0);
-    // Ignored: the write says whether it worked; its close adds nothing to a test's file
-    defer _ = linux.close(fd);
-    if (linux.write(fd, data.ptr, data.len) != data.len) return error.CantWrite;
 }
 
 /// Removes a scenario's folder (`play_on_dir`) and what's in it.

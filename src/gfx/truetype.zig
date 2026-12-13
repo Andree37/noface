@@ -123,10 +123,14 @@ const loca_long_bytes = 4;
 /// table: its tag, checksum, offset and length.
 pub const table_directory_size = 12;
 const table_record_size = 16;
+/// Where a table's offset and length are in its record.
+const record_offset_at = 8;
+const record_length_at = 12;
 
 comptime {
     assert(table_directory_size >= 4 + 2); // The version and the table count read from it
     assert(table_record_size == 4 * 4);
+    assert(record_length_at + 4 == table_record_size);
 }
 
 /// Whether `data` holds a font (the first, in a collection) whose every table lies
@@ -146,8 +150,8 @@ pub fn tables_inside(data: []const u8) bool {
     const records = data[at + table_directory_size ..][0..records_size];
     for (0..tables) |i| {
         const record = records[i * table_record_size ..][0..table_record_size];
-        const offset = std.mem.readInt(u32, record[8..12], .big);
-        const length = std.mem.readInt(u32, record[12..16], .big);
+        const offset = std.mem.readInt(u32, record[record_offset_at..][0..4], .big);
+        const length = std.mem.readInt(u32, record[record_length_at..][0..4], .big);
         if (@as(u64, offset) + length > data.len) return false;
     }
     assert(records.len == records_size);
@@ -180,8 +184,26 @@ fn first_font_offset(data: []const u8) ?u32 {
 /// itself starts, is no table: stb_truetype took it as none, and so does this.
 fn find_table(data: []const u8, start: u32, tag: *const [4]u8) ?u32 {
     const record = find_record(data, start, tag) orelse return null;
-    const offset = ulong(data, record + 8);
+    const offset = ulong(data, record + record_offset_at);
     return if (offset == 0) null else offset;
+}
+
+/// Where table `tag` lies in font `data` (the first, in a collection), as its directory
+/// gives it. Null for a font without one, or one running past the data.
+pub const Table = struct { offset: u32, length: u32 };
+
+pub fn table_in(data: []const u8, tag: *const [4]u8) ?Table {
+    if (data.len > std.math.maxInt(u32)) return null;
+    const start = first_font_offset(data) orelse return null;
+    const record = find_record(data, start, tag) orelse return null;
+    const table: Table = .{
+        .offset = ulong(data, record + record_offset_at),
+        .length = ulong(data, record + record_length_at),
+    };
+    if (@as(u64, table.offset) + table.length > data.len) return null;
+    assert(table.offset <= data.len);
+    assert(table.length <= data.len);
+    return table;
 }
 
 /// Where table `tag`'s record is in the font's directory: its tag, checksum, offset and
@@ -376,13 +398,17 @@ pub fn units_per_em(info: *const Info) u16 {
 fn find_outlines(data: []const u8, start: u32, head: u32, glyph_count: u32) ?Outlines {
     if (find_table(data, start, "glyf")) |glyf| {
         const loca = find_record(data, start, "loca") orelse return null;
-        const offset = ulong(data, loca + 8);
+        const offset = ulong(data, loca + record_offset_at);
         if (offset == 0) return null; // No table, as `find_table` takes it
         return .{ .truetype = .{
             .glyf = glyf,
             .loca = offset,
-            .loc_format = loca_format(data, head, ulong(data, loca + 12), glyph_count) orelse
-                return null,
+            .loc_format = loca_format(
+                data,
+                head,
+                ulong(data, loca + record_length_at),
+                glyph_count,
+            ) orelse return null,
         } };
     }
     const table = find_table(data, start, "CFF ") orelse return null;

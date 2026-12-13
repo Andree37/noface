@@ -124,13 +124,9 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   outlines drawn from them are kept in the PDF fonts' own fixed memory
   (render/text_draw.zig `kept_bytes`).
 
-- **Smallest possible scope** for every variable, and as few in scope as possible.
-
 - **Functions of at most 70 lines [checked].** Keep control flow (every `if` and
   `switch`) in the parent, and push work into helpers that don't branch; keep state in
   the parent and let helpers compute, not change it.
-
-- **Every compiler warning, at the strictest setting.**
 
 - **Don't act directly on outside events.** noface runs at its own pace: touches, power
   events and lipc answers are read into its loop and handled there, never in a
@@ -146,8 +142,6 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   starting `// Ignored: ` with the reason; the check accepts that and nothing else.
 
 - **Always say why.** In comments, in commit messages, in this file.
-
-- **Pass options explicitly** to library functions instead of relying on defaults.
 
 ## Performance
 
@@ -177,36 +171,12 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
   function returning a type keeps Zig's TitleCase (`fn Step(comptime T: type) type`),
   and one the standard library looks up in the program's root by name keeps the name
   it asks for (`debug.handleSegfault` in `src/main.zig`).
-- No abbreviations (`index`, not `idx`), except the loop counter of a short numeric loop.
-- Units and qualifiers last, most significant first: `latency_ms_max`, `page_index`,
-  `width_px`.
-- Names that line up: `source` and `target`, not `src` and `dest`.
-- A helper called from one function is named after it: `read_sector`,
-  `read_sector_callback`.
-- Callbacks last in a parameter list.
-- In a struct: fields, then types, then functions. Important things near the top.
-- One meaning per name.
-- An options struct when arguments could be mixed up (two `u32`s).
 
 ### Comments and commits
 
 - Comments are sentences: a capital letter, a full stop **[checked: the space after `//`
   and the capital]**. A comment after code may be a phrase.
 - Commit messages say what changed and why, in a line a reader can scan in `git log`.
-
-### Avoiding cache bugs
-
-- Don't copy state or keep aliases of it.
-- Pass arguments over 16 bytes as `*const`.
-- Build large structs in place, through an out pointer.
-- Compute a value next to where it's used.
-- Simple return types: `void` over `bool`, `bool` over `u32`, `u32` over `?u32`, and
-  `?u32` over `!u32`.
-
-### Off-by-one
-
-- An `index`, a `count` and a `size` are different things, and their names say which.
-- Division states its rounding: `@divExact`, `@divFloor`, `std.math.divCeil`.
 
 ### By the numbers
 

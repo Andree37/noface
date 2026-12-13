@@ -113,6 +113,9 @@ const Results = struct {
     plain_us: u64 = 0,
     text: Stat = .{},
     samples_us: u64 = 0,
+    /// The book's box found again as it opens again, every page measured saved: no
+    /// page drawn for it.
+    samples_again_us: u64 = 0,
     measure: Stat = .{},
     draw: Stat = .{},
     words: Stat = .{},
@@ -480,9 +483,29 @@ fn time_pages(
     results.samples_us = core.os.now_us() - t0;
     for (0..count) |i| try time_view(results, &view, &budget, screen, @intCast(i));
     results.work_peak = budget.peak;
+    results.samples_again_us = try time_book_again(&view, &budget, arena.allocator(), showing);
     try time_shown(results, &view, &budget, arena.allocator(), showing);
     assert(results.view.count == count);
     return kept.dupe(?pdf.crop.Measured, view.measured);
+}
+
+/// The book's box found in a view opened afresh with every page `view` measured, as the
+/// book opens again with its saved measures, in `budget` and `alloc`: its time.
+fn time_book_again(
+    view: *const View,
+    budget: *memory.Budget,
+    alloc: std.mem.Allocator,
+    showing: Showing,
+) !u64 {
+    assert(view.book != null);
+    const doc = try Document.open(alloc, view.doc.data, "");
+    const area = view.area;
+    var again = try View.open(alloc, doc, showing.faces, showing.ink, view.measured, area, budget);
+    const t0 = core.os.now_us();
+    if (again.book == null) again.find_book(budget);
+    const took = core.os.now_us() - t0;
+    assert(std.meta.eql(again.book.?, view.book.?));
+    return took;
 }
 
 /// What the pages are shown with: their ink as their text lays it out, the stand-in
@@ -786,7 +809,7 @@ fn print_shown(w: *std.Io.Writer, results: *const Results, again: u64) !void {
         ms(results.shown_put_us),
     });
     try w.print(" = {d:.1} ms; saved shown {d} bytes, written {d:.1} ms\n", .{
-        ms(again + results.samples_us + results.shown_put_us),
+        ms(again + results.samples_again_us + results.shown_put_us),
         results.shown_bytes,
         ms(results.shown_save_us),
     });
@@ -812,9 +835,9 @@ fn print_tail(w: *std.Io.Writer, results: *const Results) !void {
         ms(results.load_us), ms(results.plain_us), ms(open_us),
     });
     try w.print(" + book margins {d:.1} + page 1 unmeasured {d:.1} = {d:.1} ms\n", .{
-        ms(results.samples_us),
+        ms(results.samples_again_us),
         ms(first_saved),
-        ms(again + results.samples_us + first_saved),
+        ms(again + results.samples_again_us + first_saved),
     });
     try print_shown(w, results, again);
     try w.print("saved file {d} bytes: written {d:.1} ms with its text, {d:.1} ms", .{

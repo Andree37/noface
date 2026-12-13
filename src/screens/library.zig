@@ -669,6 +669,7 @@ const Browser = struct {
             .tap, .tick => unreachable, // `on_tap` and `on_tick` take those
             .hold => |h| try b.on_hold(h.x, h.y, now),
             .swipe => |swipe| b.turn(swipe.direction, swipe.touch()),
+            .page_key => |key| b.turn(key.direction, key.touch()),
             .pull => b.open_panel(),
             .lock => b.on_lock(),
             .charger => blk: {
@@ -1537,6 +1538,7 @@ const Turns = struct {
                 .tab, .sort, .search, .stats, .book => null,
             },
             .swipe => |swipe| swipe.direction,
+            .page_key => |key| key.direction,
             .hold, .pull, .drag, .drag_end, .tick, .charger => null,
             .lock, .unlock, .computer, .stop => null,
         };

@@ -112,7 +112,8 @@ fn takes_it(t: Takes, action: Action) bool {
         .lock => t.lock,
         .computer, .stop => t.leave,
         // Touches, ticks and waking go to the screen in front, whichever it is
-        .tap, .hold, .pull, .drag, .swipe, .drag_end, .tick, .charger, .unlock => false,
+        .tap, .hold, .pull, .drag, .swipe, .page_key, .drag_end, .tick, .charger => false,
+        .unlock => false,
     };
 }
 
@@ -341,6 +342,7 @@ fn call_act(comptime S: type, s: *S, action: Action) !Step(S.Result) {
         .pull,
         .drag,
         .swipe,
+        .page_key,
         .drag_end,
         .charger,
         .lock,
@@ -369,6 +371,7 @@ fn log_ending(name: []const u8, how: []const u8, c: Frame.Call) void {
         .pull,
         .drag,
         .swipe,
+        .page_key,
         .drag_end,
         .tick,
         .charger,
@@ -580,6 +583,7 @@ const Stack = struct {
             .pull,
             .drag,
             .swipe,
+            .page_key,
             .drag_end,
             .tick,
             .charger,

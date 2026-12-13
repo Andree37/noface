@@ -149,7 +149,7 @@ pub const Script = struct {
             },
             .hold => |hold| if (in.ignores(hold.x, hold.y)) return null,
             .pull, .drag, .swipe, .drag_end, .tick, .charger => {},
-            .lock, .unlock, .computer, .stop => {},
+            .page_key, .lock, .unlock, .computer, .stop => {},
         }
         in.last_input = now_us();
         assert(in.last_input > touched_us);
@@ -351,7 +351,7 @@ pub const Touch = struct {
             switch (action) {
                 .drag => |point| latest = point,
                 .tap, .hold, .pull, .swipe, .drag_end, .tick, .charger => in.stashed = action,
-                .lock, .unlock, .computer, .stop => in.stashed = action,
+                .page_key, .lock, .unlock, .computer, .stop => in.stashed = action,
             }
         }
         // Stopped by something other than a drag, kept for the next call to `poll`, or
@@ -433,7 +433,7 @@ pub const Touch = struct {
         switch (action) {
             .tick, .charger => {},
             .tap, .hold, .pull, .drag, .swipe, .drag_end => in.busy = true,
-            .lock, .unlock, .computer, .stop => in.busy = true,
+            .page_key, .lock, .unlock, .computer, .stop => in.busy = true,
         }
         if (action != .tick and action != .charger) assert(in.busy);
         in.invariants();
@@ -824,6 +824,7 @@ const TestPages = struct {
         return switch (action) {
             .tap => |t| if (t.y < touch_zones.top_zone) null else turn_direction(t.x, p.width),
             .swipe => |s| s.direction,
+            .page_key => |k| k.direction,
             .hold, .pull, .drag, .drag_end, .tick, .charger => null,
             .lock, .unlock, .computer, .stop => null,
         };

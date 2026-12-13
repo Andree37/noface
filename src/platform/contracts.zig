@@ -544,9 +544,12 @@ pub fn Panel(comptime M: type) type {
 }
 
 /// A device's own event sources, besides touches: its lock and wake, a charger, a
-/// computer, and what it's owed while noface waits. `Sources` is their state, owned by
-/// the input by value; `slots` the poll slots `poll_fds` fills; the verbs run at the
-/// input's two points each turn, before the wait and after it (input/input.zig).
+/// computer, its page-turn keys if it has them, and what it's owed while noface waits.
+/// `Sources` is their state, owned by the input by value, which may hold devices its
+/// `open` finds itself besides the touch panel and power button found; `slots` the poll
+/// slots `poll_fds` fills; the verbs run at the input's two points each turn, before the
+/// wait and after it (input/input.zig), where `after_wait` says what the device did:
+/// `.lock`, `.unlock`, `.page_key`, `.charger` or `.computer`.
 pub fn Events(comptime M: type) type {
     comptime assert(@typeInfo(M.Sources) == .@"struct");
     comptime assert(@typeInfo(M.OpenError) == .error_set);

@@ -258,6 +258,7 @@ const Turns = struct {
                 .back, .highlight, .reference, .toolbar => null,
             },
             .swipe => |swipe| swipe.direction,
+            .page_key => |key| key.direction,
             .hold, .pull, .drag, .drag_end, .tick, .charger => null,
             .lock, .unlock, .computer, .stop => null,
         };
@@ -559,7 +560,7 @@ pub const Reader = struct {
             .charger => r.status_stale = true,
             .computer, .stop => return r.finish(.quit),
             .unlock, .drag, .drag_end => {},
-            .tap, .hold, .swipe, .pull => {
+            .tap, .hold, .swipe, .page_key, .pull => {
                 if (try r.on_touch(action)) |outcome| return r.finish(outcome);
             },
         }
@@ -863,6 +864,13 @@ pub const Reader = struct {
                     const touch: run_mode.Touch = .{ .touched_us = swipe.us };
                     try r.tap_running(x, @intCast(r.a.display.screen.height / 2), touch);
                 },
+                .page_key => |key| {
+                    // As a swipe its way: a tap at that side's edge
+                    const right: i32 = @intCast(r.a.display.screen.width - 1);
+                    const x: i32 = if (key.direction > 0) right else 0;
+                    const touch: run_mode.Touch = .{ .touched_us = key.us };
+                    try r.tap_running(x, @intCast(r.a.display.screen.height / 2), touch);
+                },
                 .pull => {},
                 .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                     unreachable; // `on_touch` brings touches alone
@@ -874,6 +882,7 @@ pub const Reader = struct {
             .tap => |t| try r.tap_page(t.x, t.y, t.touch()),
             .hold => |h| try r.hold_page(h.x, h.y),
             .swipe => |swipe| try r.turn_by(swipe.direction, swipe.touch()),
+            .page_key => |key| try r.turn_by(key.direction, key.touch()),
             .pull => {
                 const page = try r.s.lend_current();
                 r.open_child(.{ .panel = .{ .screen = panel.open(r.a, page) } });
@@ -1125,7 +1134,7 @@ pub const Reader = struct {
         assert(r.view == .toolbar);
         const t = switch (action) {
             .tap => |t| t,
-            .hold, .swipe, .pull => return null,
+            .hold, .swipe, .page_key, .pull => return null,
             .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                 unreachable; // `on_touch` brings touches alone
             },
@@ -1210,7 +1219,7 @@ pub const Reader = struct {
         assert(r.view == .highlight);
         const t = switch (action) {
             .tap => |t| t,
-            .hold, .swipe, .pull => return null,
+            .hold, .swipe, .page_key, .pull => return null,
             .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                 unreachable; // `on_touch` brings touches alone
             },
@@ -1251,7 +1260,7 @@ pub const Reader = struct {
         assert(r.view == .note);
         const t = switch (action) {
             .tap => |t| t,
-            .hold, .swipe, .pull => return null,
+            .hold, .swipe, .page_key, .pull => return null,
             .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                 unreachable; // `on_touch` brings touches alone
             },

@@ -66,7 +66,7 @@ pub fn Drag(comptime Follow: type) type {
                 },
                 .drag_end => return .{ .done = {} },
                 // A finger is followed until it lifts: nothing else it does counts
-                .hold, .pull, .swipe, .charger, .unlock => return .stay,
+                .hold, .pull, .swipe, .page_key, .charger, .unlock => return .stay,
                 // Taps and ticks have hooks of their own, and a lock or a leaving ends
                 // the drag before it could come here (it takes neither)
                 .tap, .tick, .lock, .computer, .stop => unreachable,

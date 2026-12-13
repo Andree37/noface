@@ -31,6 +31,19 @@ pub const Swipe = struct {
     }
 };
 
+/// A device's page-turn key pressed, its family's events say (platform/contracts.zig
+/// `Events`): `direction` 1 is on, -1 back, as a swipe's; `us` when it went down, on the
+/// monotonic clock, so a turn by key is timed as one by tap.
+pub const PageKey = struct {
+    direction: i32,
+    us: u64,
+
+    pub fn touch(k: PageKey) Touch {
+        assert(k.direction == 1 or k.direction == -1);
+        return .{ .touched_us = k.us };
+    }
+};
+
 /// What a turn is timed from: when the finger touched, and how long it stayed before
 /// it was taken (null when taken as it touched), so what the finger took can be told
 /// from what noface took after it lifted.
@@ -109,6 +122,7 @@ pub const Action = union(enum) {
     pull,
     drag: Point, // Where a finger being followed is
     swipe: Swipe,
+    page_key: PageKey, // A page-turn key: turns as a swipe does, on a device with them
     drag_end,
     tick,
     charger, // A charger came or went: the status bar's bolt follows
@@ -122,7 +136,7 @@ pub const Action = union(enum) {
     pub fn by_finger(action: Action) bool {
         return switch (action) {
             .tap, .hold, .pull, .drag, .swipe, .drag_end => true,
-            .tick, .charger, .lock, .unlock, .computer, .stop => false,
+            .page_key, .tick, .charger, .lock, .unlock, .computer, .stop => false,
         };
     }
 };

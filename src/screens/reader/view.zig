@@ -82,6 +82,7 @@ pub fn needs_all_pages(
             .note, .highlight => false,
         },
         .swipe => |swipe| swipe.direction < 0 and s.current == 0,
+        .page_key => |key| key.direction < 0 and s.current == 0,
         // Locking, waking and leaving don't count pages, and must not wait for them;
         // nor does holding a word, which looks it up on the page on screen, the
         // charger's bolt, or the quick panel, which only covers the page

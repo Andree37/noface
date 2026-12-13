@@ -78,7 +78,7 @@ pub const Program = struct {
     /// The space every glyph is drawn from to text space (`glyph_matrix`), worked out
     /// once as the program is read: but a CID-keyed CFF font's, whose font dictionaries
     /// may each give their own, found for each glyph.
-    matrix: Matrix = glyph_space_default,
+    matrix: Matrix = text_font.glyph_space_default,
 
     /// The program for font `dict`, whose text `read_font` already read; for one with
     /// none noface draws, a face of those `stand_in` gives, else none.
@@ -154,7 +154,7 @@ pub const Program = struct {
     /// Adobe Type 1 Font Format 5.3; a CFF font's, 5176 table 9, a CID-keyed one's font
     /// dictionary's concatenated with its top dictionary's, 18), or a TrueType font's em
     /// (its head table's units). Thousandths for a program that gives none (9.2.4), or
-    /// one of no sensible size (`font_matrix`).
+    /// one no glyph can be drawn through (pdf/text_font.zig `glyph_space`).
     pub fn glyph_matrix(font_program: *const Program, glyph_index: u32) Matrix {
         const matrix = switch (font_program.outlines) {
             .cff => |*font| if (cff.cid_keyed(font))
@@ -163,9 +163,8 @@ pub const Program = struct {
                 font_program.matrix,
             .sfnt, .stand_in, .type1, .procs, .none => font_program.matrix,
         };
-        // A TrueType font's em may be past `font_scale_min`, as its head gives it
         assert(matrix.scale() > 0);
-        assert(matrix.scale() <= font_scale_max);
+        assert(std.math.isFinite(matrix.scale()));
         return matrix;
     }
 
@@ -175,12 +174,12 @@ pub const Program = struct {
     fn program_matrix(font_program: *const Program) Matrix {
         const matrix = switch (font_program.outlines) {
             .sfnt, .stand_in => |*info| em_matrix(truetype.units_per_em(info)),
-            .cff => |*font| font_matrix(matrix_of(cff.top_matrix(font))),
-            .type1 => |*font| font_matrix(matrix_of(font.matrix)),
-            .procs, .none => glyph_space_default,
+            .cff => |*font| text_font.glyph_space(matrix_of(cff.top_matrix(font))),
+            .type1 => |*font| text_font.glyph_space(matrix_of(font.matrix)),
+            .procs, .none => text_font.glyph_space_default,
         };
         assert(matrix.scale() > 0);
-        assert(matrix.scale() <= font_scale_max);
+        assert(std.math.isFinite(matrix.scale()));
         return matrix;
     }
 
@@ -312,24 +311,11 @@ pub const Program = struct {
     }
 };
 
-/// Glyph space to text space for a font that gives no matrix of its own: thousandths
-/// (9.2.4).
-const glyph_space_default: Matrix = .{ .a = 0.001, .d = 0.001 };
-/// The least and most a font's matrix may scale by: an em of 16384 units, TrueType's
-/// most (as some fonts converted from it keep), and an em of one.
-const font_scale_min: f32 = 1.0 / 16384.0;
-const font_scale_max: f32 = 1;
-
-comptime {
-    assert(glyph_space_default.scale() >= font_scale_min);
-    assert(glyph_space_default.scale() <= font_scale_max);
-}
-
 /// A TrueType font's glyph space: `units` to an em.
 fn em_matrix(units: u16) Matrix {
     assert(units > 0); // As truetype.zig `units_per_em` reads it
     const em = 1 / @as(f32, @floatFromInt(units));
-    assert(em <= font_scale_max);
+    assert(em <= 1); // A unit no larger than the em
     return .{ .a = em, .d = em };
 }
 
@@ -337,9 +323,10 @@ fn em_matrix(units: u16) Matrix {
 /// dictionary's when that gives one, else the top dictionary's.
 fn cff_matrix(font: *const cff.Font, glyph: u32) Matrix {
     const top = matrix_of(cff.top_matrix(font));
-    const own = matrix_of(cff.glyph_dict_matrix(font, glyph)) orelse return font_matrix(top);
+    const own = matrix_of(cff.glyph_dict_matrix(font, glyph)) orelse
+        return text_font.glyph_space(top);
     const given = if (top) |top_given| own.then(top_given) else own;
-    return font_matrix(given);
+    return text_font.glyph_space(given);
 }
 
 /// A font program's numbers [a b c d e f] as a matrix; null for none.
@@ -353,19 +340,6 @@ fn matrix_of(numbers: ?[6]f32) ?Matrix {
         .e = given[4],
         .f = given[5],
     };
-}
-
-/// `given`, a font program's matrix, when it's of a sensible size: its numbers finite
-/// and its scale that of an em of 1 to 16384 units. Else, or for none, thousandths.
-// Assertions: it checks a font's own numbers, outside data: what's of no size is none.
-fn font_matrix(given: ?Matrix) Matrix {
-    const matrix = given orelse return glyph_space_default;
-    const scale = matrix.scale(); // NaN for a number of no size
-    if (!(scale >= font_scale_min and scale <= font_scale_max)) return glyph_space_default;
-    if (!std.math.isFinite(matrix.e) or !std.math.isFinite(matrix.f)) {
-        return glyph_space_default;
-    }
-    return matrix;
 }
 
 /// The character a composite font's CID stands for, to find it in the stand-in face:

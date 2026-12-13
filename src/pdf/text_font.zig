@@ -34,9 +34,9 @@ pub const chars_max = 4;
 const missing_width_default = 0;
 /// Widths are in thousandths of a unit of text space (9.2.4).
 const thousandths = @import("text_state.zig").thousandths;
-/// A Type 3 font's glyph space when it gives none that can be read: the thousandth of
-/// a unit of text space other fonts' glyphs are in (9.6.5, table 112).
-const font_matrix_default: Matrix = .{ .a = 0.001, .d = 0.001 };
+/// Glyph space to text space for a font that gives none that can be drawn through: the
+/// thousandth of a unit of text space glyphs are in (9.2.4; 9.6.5, table 112).
+pub const glyph_space_default: Matrix = .{ .a = 0.001, .d = 0.001 };
 
 /// A `ToUnicode` map: code to characters.
 pub const Map = std.AutoHashMapUnmanaged(u32, Chars);
@@ -442,8 +442,8 @@ fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
     const last_listed = first + @max(count, 1) - 1;
     const last = @max(first, last_object.int_in(u32, simple_code_bounds) orelse last_listed);
     // A Type 3 font's widths are in its glyph space (9.6.5), the others' in thousandths
-    const glyph_space = try type3_matrix(doc, dict) orelse font_matrix_default;
-    const scale = glyph_space.a * thousandths;
+    const widths_space = try type3_matrix(doc, dict) orelse glyph_space_default;
+    const scale = widths_space.a * thousandths;
     // A code past those it covers is as wide as `/MissingWidth` says, 0 when it says
     // none (9.6.2.1, table 122), not half an em: the font gives its widths
     const missing = try missing_width(doc, dict) orelse missing_width_default;
@@ -919,17 +919,31 @@ pub fn without_subset_tag(name: []const u8) []const u8 {
     return name[plus + 1 ..];
 }
 
-/// A Type 3 font's `/FontMatrix`, from its glyph space to text space (9.6.5): the
-/// default's for one that can't be read, null for a font of any other kind.
-// Assertions: it reads the file's own dictionary, whatever it holds.
+/// A Type 3 font's `/FontMatrix`, from its glyph space to text space (9.6.5), as
+/// `glyph_space` takes it; null for a font of any other kind.
 pub fn type3_matrix(doc: *Document, dict: Dict) error{OutOfMemory}!?Matrix {
     const subtype: Object = try doc.deref(dict.get("Subtype") orelse .null);
     if (!std.mem.eql(u8, subtype.as_name() orelse "", "Type3")) return null;
     const given = try doc.deref(dict.get("FontMatrix") orelse .null);
-    if (given != .array) return font_matrix_default;
-    const read = Matrix.of(given.array) orelse return font_matrix_default;
-    // One that squashes the plane flat draws nothing anyone could see, nor any width
-    return if (read.inverted() == null) font_matrix_default else read;
+    if (given != .array) return glyph_space_default;
+    return glyph_space(Matrix.of(given.array));
+}
+
+/// `given`, a font's matrix from its glyph space to text space (a Type 3 font's
+/// `/FontMatrix`, 9.6.5, or its program's own), when glyphs can be drawn through it:
+/// its numbers and the area it gives a unit square finite, and the plane not squashed
+/// flat, which would draw nothing anyone could see, nor any width. Else, or for none,
+/// `glyph_space_default` (9.2.4).
+// Assertions: it checks a font's own numbers, outside data, whatever they are.
+pub fn glyph_space(given: ?Matrix) Matrix {
+    const matrix = given orelse return glyph_space_default;
+    const numbers = [_]f32{ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f };
+    for (numbers) |number| {
+        if (!std.math.isFinite(number)) return glyph_space_default;
+    }
+    if (!std.math.isFinite(matrix.determinant())) return glyph_space_default;
+    if (matrix.inverted() == null) return glyph_space_default;
+    return matrix;
 }
 
 fn base_named(name: []const u8) ?Encoding.Base {
@@ -1383,6 +1397,21 @@ test "a Type 3 font's widths are in its glyph space, a code they don't cover non
     try std.testing.expectEqual(@as(u21, 0xE9), font.kind.simple.chars['b']);
     const matrix = (try type3_matrix(&doc, dict)).?;
     try std.testing.expectEqual(@as(f32, 0.01), matrix.a);
+}
+
+test "a font's matrix is taken when glyphs can be drawn through it, else thousandths" {
+    const turned: Matrix = .{ .a = 0, .b = 0.002, .c = -0.002, .d = 0, .e = 5 };
+    try std.testing.expectEqual(turned, glyph_space(turned));
+    // Any size an invertible matrix has, as a Type 3 font's may (9.6.5)
+    const large: Matrix = .{ .a = 10, .d = 10 };
+    try std.testing.expectEqual(large, glyph_space(large));
+    const flat: Matrix = .{ .a = 0.001, .b = 0.001, .c = 0.001, .d = 0.001 };
+    try std.testing.expectEqual(glyph_space_default, glyph_space(flat));
+    const endless: Matrix = .{ .a = 0.001, .d = 0.001, .e = std.math.inf(f32) };
+    try std.testing.expectEqual(glyph_space_default, glyph_space(endless));
+    const vast: Matrix = .{ .a = 1e30, .d = 1e30 }; // Its area past any f32
+    try std.testing.expectEqual(glyph_space_default, glyph_space(vast));
+    try std.testing.expectEqual(glyph_space_default, glyph_space(null));
 }
 
 test "a composite font's codes are split by its own CMap, each width by its CID" {

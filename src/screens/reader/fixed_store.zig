@@ -154,7 +154,10 @@ const saved_file = @import("../../base/saved_file.zig");
 /// key leaving its samples out (render/picture.zig `key_gray`), so such a page inks
 /// less. And a font giving no widths, or too few, as wide as the standard font of its
 /// kind (pdf/text_font.zig `own_widths`), where each code was half an em, so such text
-/// is read and set otherwise.
+/// is read and set otherwise. And a Flate picture charged the page's time its own
+/// inflater takes (render/picture.zig `inflated_byte_work`), less than the standard
+/// library's took, so a page that ran out of time before its last pictures draws them,
+/// and inks more.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

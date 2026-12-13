@@ -56,7 +56,9 @@ const book_picture = @import("book_picture.zig");
 ///    samples were averaged and rounded down. Both in one raise, as neither shipped.
 ///    Also in 2, as it didn't ship either: a PDF cover's text in a stroking mode
 ///    stroked, its outline alone where it isn't filled (render/text_draw.zig), where it
-///    was filled.
+///    was filled. And a Flate picture charged the page's time its own inflater takes
+///    (render/picture.zig `inflated_byte_work`), so a first page that ran out of time
+///    before its last pictures draws them on its cover.
 pub const drawn_by: u32 = 2;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

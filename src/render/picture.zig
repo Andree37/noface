@@ -114,15 +114,20 @@ const Gray = struct { pixels: []const u8, width: u32, height: u32 };
 /// tables read, measured as a page of thousands of tiny pictures, each its own, drew.
 const picture_work_least = 1 << 11;
 /// The bytes of a picture's samples, inflated or as they are, read into its rows for a
-/// piece of the page's work, and the pieces each byte of the data their filters read
-/// takes (`Decoded.packed_bytes`): measured against a piece's 1.74 ns (gfx/jpx.zig
+/// piece of the page's work, and the pieces each byte of the data Flate reads takes
+/// (`Decoded.packed_data`): measured against a piece's 1.74 ns (gfx/jpx.zig
 /// `pass_samples_per_work`), built with the app's own safety checks as the device runs it,
-/// as the pdf.js corpus's Flate pictures (images.pdf, issue12963) and page-sized
-/// pictures of a scan and of a photograph that hardly compresses are read, their rows
-/// made grays apart: 0.5 ns a byte of samples and 11.5 ns a byte of Flate's own,
-/// whose codes for single bytes take the time. 0.29 and 6.6 pieces, rounded up to a
-/// third and to seven, so the budget sees more than is done, never less.
+/// as the pdf.js corpus's Flate pictures (images.pdf, issue12963, perf_images_masks) and
+/// page-sized pictures of a scan and of a photograph that hardly compresses are read,
+/// their rows made grays apart: 0.5 ns a byte of samples and 3.2 ns a byte of Flate's
+/// own, whose codes for single bytes take the time (perf_images_masks' photographs,
+/// base/inflate.zig). 0.29 and 1.8 pieces, rounded up to a third and to two, so the
+/// budget sees more than is done, never less: every picture of those within its charge.
 const unpacked_bytes_per_work = 3;
+const inflated_byte_work = 2;
+/// The pieces each byte the other general filters read takes, LZW's, run length's and
+/// the ASCII ones': Flate's as it was measured before its inflater was made faster
+/// (11.5 ns a byte), which they were charged with alike.
 const packed_byte_work = 7;
 
 /// A page's pictures' grays, made once a page however often the page draws each: by
@@ -680,12 +685,12 @@ fn gray_of(
     assert(info.bits() >= 1);
     assert(info.components() >= 1);
     if (info.width == 0 or info.height == 0) return null;
-    // Its data read, and its filters' own (`packed_byte_work`)
+    // Its data read, and its filters' own (`packed_work`)
     const samples_bytes = row_bytes_of(info) * info.height;
     const read_work = switch (data) {
-        .coded => |unpacked| unpacked.bytes.len + unpacked.packed_bytes * packed_byte_work,
+        .coded => |unpacked| unpacked.bytes.len + packed_work(unpacked.packed_data),
         .samples => |reading| div_ceil(u64, samples_bytes, unpacked_bytes_per_work) +
-            reading.packed_bytes * packed_byte_work,
+            packed_work(reading.packed_data),
     };
     const cost = picture_work_least + read_work;
     if (!painter.budget.spend(cost)) return null; // The page's time spent
@@ -703,6 +708,18 @@ fn gray_of(
     if (asked.part == .opacity) assert(data.coded.undecoded == .jpx);
     assert(gray.pixels.len == @as(u64, gray.width) * gray.height);
     return gray;
+}
+
+/// The work a picture's general filters take reading its data as given: Flate's
+/// (`inflated_byte_work`) or another's (`packed_byte_work`) for each byte.
+fn packed_work(packed_data: pdf_document.Packed) u64 {
+    const by = packed_data.by orelse return 0;
+    assert(by.codec() == null);
+    return switch (by) {
+        .flate => packed_data.bytes * inflated_byte_work,
+        .lzw, .ascii_hex, .ascii85, .run_length => packed_data.bytes * packed_byte_work,
+        .dct, .jpx, .ccitt, .jbig2 => unreachable, // Asserted above
+    };
 }
 
 /// A CCITT picture's grays (7.4.6): its rows decoded one at a time (pdf/ccitt.zig), each
@@ -2119,7 +2136,7 @@ test "a colour key drawn small leaves out of each square the share of its sample
 
 /// Samples given as they are, no filter undoing them.
 fn test_decoded(bytes: []const u8) pdf_document.Decoded {
-    return .{ .bytes = bytes, .undecoded = null, .codec_params = null, .packed_bytes = 0 };
+    return .{ .bytes = bytes, .undecoded = null, .codec_params = null, .packed_data = .none };
 }
 
 test "byte samples of gray, an index and RGB read through tables as the general path does" {
@@ -2267,7 +2284,7 @@ test "a CCITT picture's grays are the means of its squares, a sample a gray when
         .bytes = @embedFile("../pdf/testdata/ccitt/text.g4"),
         .undecoded = .ccitt,
         .codec_params = .{ .dict = .{ .entries = &entries } },
-        .packed_bytes = 0,
+        .packed_data = .none,
     };
     const info: Info = .{
         .width = width,
@@ -2320,7 +2337,7 @@ test "a JBIG2 picture's grays are the means of its page's squares, black a JBIG2
         .bytes = @embedFile("../pdf/testdata/jbig2/blocks.generic"),
         .undecoded = .jbig2,
         .codec_params = null,
-        .packed_bytes = 0,
+        .packed_data = .none,
     };
     const info: Info = .{
         .width = width,

@@ -551,7 +551,7 @@ pub const Document = struct {
         const last_input = (try doc.unfiltered_by(alloc, before, bytes, size_max)).bytes;
         reading.* = .{
             .source = .{ .streamed = undefined },
-            .packed_bytes = bytes.len,
+            .packed_data = .of(bytes, &chain, chain.count),
             .lent = .{ .doc = doc, .alloc = alloc },
         };
         const last = chain.filters[chain.count - 1];
@@ -612,7 +612,7 @@ pub const Document = struct {
                     .bytes = bytes,
                     .undecoded = codec,
                     .codec_params = chain.given[i],
-                    .packed_bytes = if (i > 0) data.len else 0,
+                    .packed_data = .of(data, &chain, @intCast(i)),
                 };
             }
             const params = chain.params[i];
@@ -620,12 +620,11 @@ pub const Document = struct {
             bytes = try filters.decode(alloc, bytes, filter, params, size_max, made);
         }
         assert(bytes.len <= @max(size_max, data.len));
-        const packed_bytes = if (chain.count > 0) data.len else 0;
         return .{
             .bytes = bytes,
             .undecoded = null,
             .codec_params = null,
-            .packed_bytes = packed_bytes,
+            .packed_data = .of(data, &chain, chain.count),
         };
     }
 
@@ -941,17 +940,34 @@ pub const Decoded = struct {
     bytes: []const u8,
     undecoded: ?filters.Codec,
     codec_params: ?Object,
-    /// The bytes its general filters read, the data as given: none when no filter
-    /// undid it (the work undoing them took, render/picture.zig `packed_byte_work`).
-    packed_bytes: u64,
+    packed_data: Packed,
+};
+
+/// The bytes a stream's general filters read, the data as given, and the last of those
+/// filters, whose own work reading them is what they cost (render/picture.zig
+/// `packed_work`): none when no filter undid it.
+pub const Packed = struct {
+    bytes: u64,
+    by: ?filters.Filter,
+
+    pub const none: Packed = .{ .bytes = 0, .by = null };
+
+    /// `data`, read by `chain`'s filters up to its `count`th, the last of them `by`.
+    fn of(data: []const u8, chain: *const Chain, count: u32) Packed {
+        assert(count <= chain.count);
+        if (count == 0) return .none;
+        const by = chain.filters[count - 1];
+        assert(by.codec() == null); // A general filter's, never a picture codec's
+        return .{ .bytes = data.len, .by = by };
+    }
 };
 
 /// A stream's data read a piece at a time as its filters undo it
 /// (`Document.begin_reading`), or bytes already undone read the same way (`of_bytes`).
 pub const Reading = struct {
     source: union(enum) { streamed: filters.Streamed, whole: []const u8 },
-    /// The bytes its filters read, as `Decoded.packed_bytes`.
-    packed_bytes: u64,
+    /// The bytes its filters read, as `Decoded.packed_data`.
+    packed_data: Packed,
     /// How much of whole bytes is read.
     at: u64 = 0,
     /// The document whose window a streamed source holds, and where its room was made.
@@ -960,7 +976,7 @@ pub const Reading = struct {
     /// Data already undone (`Document.unfiltered`), read as it is.
     pub fn of_decoded(decoded: Decoded) Reading {
         assert(decoded.undecoded == null); // Samples, never a codec's
-        return .{ .source = .{ .whole = decoded.bytes }, .packed_bytes = decoded.packed_bytes };
+        return .{ .source = .{ .whole = decoded.bytes }, .packed_data = decoded.packed_data };
     }
 
     /// The next bytes into `out`: all of it, or fewer at the data's end. Refused for

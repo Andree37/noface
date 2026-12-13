@@ -2,8 +2,8 @@
 //! launcher alike: the family's storage (platform/contracts.zig `Storage`), and the
 //! Kindle's own places besides. The two files that start the launcher, noface.sh (the
 //! library's item, and KPM's launch.sh) and the startup file, name it too; a test below
-//! checks they agree. The release's zip is laid out as the drive, each file it brings
-//! at its place here (build.zig `family_builds`).
+//! checks they agree. The release's zip holds the app's folder, its paths those on the
+//! drive (build.zig `family_builds`), and the starter loose, for documents.
 //!
 //! The app sits in `app_dir`, which an update replaces whole. What the reader keeps
 //! (settings, places, stats, notes, dictionaries) sits in `data_dir`, which no update
@@ -36,12 +36,18 @@ pub const launcher: [:0]const u8 = app_dir ++ "/noface-launch";
 pub const jxr_helper = app_dir ++ "/jxr2pgm";
 /// The startup file shipped with the app, copied into /etc when autostart is on.
 pub const autostart_conf = app_dir ++ "/noface-autostart.conf";
-/// What opens noface from the Kindle's library: a shell file among the books, which the
-/// library lists by the name in its header and runs when tapped (device/kindle/noface.sh).
+/// The shell file that opens noface (device/kindle/noface.sh), shipped with the app, which
+/// keeps its copies below current on every start (launch_host.zig `before_start`).
+pub const starter = app_dir ++ "/noface.sh";
+/// What opens noface from the Kindle's library: the starter among the books, which the
+/// library lists by the name in its header and runs when tapped. The reader copies it
+/// there from the zip the first time.
 pub const library_item = documents ++ "/noface.sh";
-/// The same file as KPM's package, for `;kpm launch noface` where a jailbreak's library
-/// doesn't list shell files.
-pub const kpm_item = drive ++ "/kmc/kpm/packages/noface/launch.sh";
+/// KPM's packages, there where KPM is installed, and noface's among them: the starter
+/// again, for `;kpm launch noface` where a jailbreak's library doesn't list shell files.
+pub const kpm_packages = drive ++ "/kmc/kpm/packages";
+pub const kpm_package = kpm_packages ++ "/noface";
+pub const kpm_item = kpm_package ++ "/launch.sh";
 
 /// The Kindle's own files noface needs besides its fonts, which the self-test looks for.
 pub const checked_files: []const own_paths.Checked = &.{
@@ -79,10 +85,10 @@ const item_header = [_][]const u8{ "#!/bin/sh", "# Name: noface", "# Author: nof
 const item_icon = "# Icon: data:image/png;base64,";
 
 test "noface.sh and the startup file start the launcher named here" {
-    const starters = [_][]const u8{ @embedFile("noface_sh"), @embedFile("autostart_conf") };
-    for (starters) |starter| {
-        if (std.mem.indexOf(u8, starter, launcher) == null) {
-            std.debug.print("a starter doesn't name {s}:\n{s}\n", .{ launcher, starter });
+    const starting = [_][]const u8{ @embedFile("noface_sh"), @embedFile("autostart_conf") };
+    for (starting) |text| {
+        if (std.mem.indexOf(u8, text, launcher) == null) {
+            std.debug.print("a starting file doesn't name {s}:\n{s}\n", .{ launcher, text });
             return error.TestExpectedEqual;
         }
     }
@@ -109,11 +115,18 @@ test "noface.sh opens with the header the library lists it by, its icon a PNG" {
     try std.testing.expectEqualSlices(u8, "\x89PNG\r\n\x1a\n", png[0..8]);
 }
 
-test "what the zip brings lands on the drive, the library's item among the books" {
+test "the starter ships in the app's folder, and its copies go among the books and KPM's" {
     for ([_][]const u8{ app_dir, data_dir, documents, library_item, kpm_item }) |path| {
         try std.testing.expect(std.mem.startsWith(u8, path, drive ++ "/"));
     }
+    try std.testing.expectEqualStrings(app_dir, std.fs.path.dirname(starter).?);
     try std.testing.expectEqualStrings(documents, std.fs.path.dirname(library_item).?);
-    try std.testing.expect(std.mem.endsWith(u8, library_item, ".sh"));
+    // The zip's loose copy, which the reader puts in documents, is named as the item
+    try std.testing.expectEqualStrings(
+        std.fs.path.basename(starter),
+        std.fs.path.basename(library_item),
+    );
+    try std.testing.expectEqualStrings(kpm_package, std.fs.path.dirname(kpm_item).?);
+    try std.testing.expectEqualStrings(kpm_packages, std.fs.path.dirname(kpm_package).?);
     try std.testing.expect(std.mem.endsWith(u8, kpm_item, "/launch.sh"));
 }

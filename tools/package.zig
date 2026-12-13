@@ -1,12 +1,11 @@
-//! Packs noface as one zip laid out as the device's drive, the folder a computer sees
-//! over USB, so the reader copies everything in it onto the drive in one go and each
-//! file lands where the family's paths say (build.zig `family_builds`). The app's
-//! folder (its storage's `app_dir`) holds the app, its launcher and helper, the CJK and
-//! symbols faces PDFs are drawn in, and the notices; the family's own files from
-//! device/<family>/ go where they belong. On a Kindle that is `noface/`, the app;
-//! `documents/noface.sh`, which its library lists as noface; and
-//! `kmc/kpm/packages/noface/launch.sh`, the same file for KPM. The folders that are on
-//! the drive already (documents, kmc) merge with the zip's.
+//! Packs noface as one zip whose paths are those on the device's drive, the folder a
+//! computer sees over USB (build.zig `family_builds`). The app's folder (its storage's
+//! `app_dir`) holds the app, its launcher and helper, the CJK and symbols faces PDFs
+//! are drawn in, and the notices; the family's own files from device/<family>/ go
+//! beside them or loose at the top. On a Kindle that is `noface/`, and `noface.sh`
+//! loose, which the reader copies into documents. Nothing in the zip shares a name with
+//! a folder already on the drive, so copying it never asks to replace one (Finder
+//! replacing "documents" would delete the books, "kmc" KMC).
 //!
 //! Run by `zig build package -Dversion=1.2.3`, which builds everything first and
 //! writes zig-out/noface-1.2.3-<model>.zip for each model it ships. build.zig names
@@ -171,14 +170,14 @@ test "the zip lists each folder once, then every file, readable by std's zip rea
     const program: [800]u8 = @splat(0x7f); // An app's bytes, which deflate makes smaller
     const items = [_]Item{
         .{ .path = "noface/noface", .data = &program, .mode = 0o755 },
-        .{ .path = "documents/noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
+        .{ .path = "noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
         .{ .path = "noface/VERSION", .data = "noface 1.0.0\n", .mode = 0o644 },
     };
     const zip = try build_zip(gpa, &items, dos_time(1_794_700_800));
-    // The end record: five entries (two folders, three files)
+    // The end record: four entries (one folder, three files)
     const end = zip[zip.len - 22 ..];
     try std.testing.expectEqualSlices(u8, &std.zip.end_record_sig, end[0..4]);
-    try std.testing.expectEqual(@as(u16, 5), std.mem.readInt(u16, end[10..12], .little));
+    try std.testing.expectEqual(@as(u16, 4), std.mem.readInt(u16, end[10..12], .little));
     // The first entry is the top folder, stored, then the app, deflated and smaller
     try std.testing.expectEqualStrings("noface/", zip[30..37]);
     const second = zip[37..];
@@ -215,31 +214,26 @@ fn central_names(zip: []const u8, names: [][]const u8) !u32 {
     return count;
 }
 
-test "a zip laid out as the drive holds the app's folder and the family's files where they go" {
+test "a Kindle's zip holds the app's folder and the starter loose, and no other folder" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
-    // A Kindle's: the app, the library's item among the books, and KPM's package
+    // The app, the starter it keeps its copies from, and the starter for documents
     const items = [_]Item{
         .{ .path = "noface/noface", .data = "app", .mode = 0o755 },
-        .{ .path = "documents/noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
-        .{ .path = "kmc/kpm/packages/noface/launch.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
+        .{ .path = "noface/noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
+        .{ .path = "noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
     };
     for (items) |item| try std.testing.expect(on_drive(item.path));
     const zip = try build_zip(gpa, &items, dos_time(1_794_700_800));
     var names: [16][]const u8 = undefined;
     const count = try central_names(zip, &names);
-    // Each folder before the first file in it, the three top ones among them
+    // One folder, before the files in it: none that's on the drive already
     const expected = [_][]const u8{
         "noface/",
         "noface/noface",
-        "documents/",
-        "documents/noface.sh",
-        "kmc/",
-        "kmc/kpm/",
-        "kmc/kpm/packages/",
-        "kmc/kpm/packages/noface/",
-        "kmc/kpm/packages/noface/launch.sh",
+        "noface/noface.sh",
+        "noface.sh",
     };
     try std.testing.expectEqual(@as(u32, expected.len), count);
     for (expected, names[0..count]) |want, got| try std.testing.expectEqualStrings(want, got);

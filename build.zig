@@ -118,9 +118,10 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
         },
         // Taps the stock screens through their X server, beside noface's own taps
         .tools = &.{"xtap"},
-        // The zip is copied onto the Kindle's drive whole, its folders merging with the
-        // drive's: the app's folder, the library's item among the books, and KPM's
-        // package, the same shell file
+        // Nothing in the zip shares a name with a folder already on the drive, so
+        // copying never asks to replace one (Finder replacing "documents" would delete
+        // the books): the app's folder, with the starter it keeps its copies from, and
+        // the starter loose, which the reader copies into documents
         .package_root = on_drive(kindle_paths.drive, kindle_paths.app_dir),
         .package = &.{
             .{
@@ -130,12 +131,12 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
             },
             .{
                 .mode = executable_mode,
-                .zip_path = on_drive(kindle_paths.drive, kindle_paths.library_item),
+                .zip_path = on_drive(kindle_paths.drive, kindle_paths.starter),
                 .source = kindle_starter,
             },
             .{
                 .mode = executable_mode,
-                .zip_path = on_drive(kindle_paths.drive, kindle_paths.kpm_item),
+                .zip_path = std.fs.path.basename(kindle_paths.library_item),
                 .source = kindle_starter,
             },
         },

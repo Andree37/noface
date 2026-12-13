@@ -238,7 +238,8 @@ pub fn lights_invariants(comptime M: type) void {
 
 /// How the launcher (src/launch.zig) starts noface on the device: `start_wait_ms` after
 /// the device's own launcher asks, once that has drawn its screen; `before_start`,
-/// what the device stops first so it doesn't compete for the screen; and `notice`, a
+/// what the device stops first so it doesn't compete for the screen, and readies (its
+/// own ways to open noface, kept current); and `notice`, a
 /// few short lines shown over the device's own screen by the device's own means, as
 /// noface may not be able to drive that screen: the launcher's word that noface can't
 /// run here.

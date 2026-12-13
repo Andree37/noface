@@ -225,7 +225,7 @@ doesn't look at, so the rules for the code it tests (assertions, ignored errors,
 
   *The one exception:* the Kindle's library, which lists a shell file among the books
   and runs it when tapped, and KPM, which runs a package's `launch.sh`, run nothing but
-  shell, so `device/kindle/noface.sh`, shipped to both, stays shell. It is a shim: its
+  shell, so `device/kindle/noface.sh`, which both run, stays shell. It is a shim: its
   header (the name and icon the library lists it by) and comments, then one line that
   execs `noface-launch`. The check accepts that file by its path, and only while it
   has one line of code; a second line counts it again. The startup file, `device/kindle/noface-autostart.conf`, is an upstart job

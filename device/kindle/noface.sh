@@ -7,6 +7,7 @@
 # The one script noface keeps, as the Kindle's launchers run only a shell file. Its
 # library lists this file, copied into documents/, as noface and runs it when tapped;
 # KPM runs the same file as kmc/kpm/packages/noface/launch.sh (";kpm launch noface").
+# noface keeps both copies current from the one in its own folder.
 # noface-launch does the rest (src/launch.zig): it leaves this script's session at
 # once, so whatever ran it has its screen back, and opens noface once that is drawn.
 exec /mnt/us/noface/noface-launch

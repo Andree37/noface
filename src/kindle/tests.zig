@@ -21,4 +21,5 @@ test {
     _ = @import("kfx.zig");
     _ = @import("catalog_export.zig");
     _ = @import("home.zig");
+    _ = @import("kept_copy.zig");
 }

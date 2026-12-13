@@ -180,7 +180,7 @@ pub fn label(o: Option, comptime offers: Offers) []const u8 {
         .download => "Download",
         .remove => "Remove download",
         .hide => "Hide from this library",
-        .unhide => "Show in this library",
+        .unhide => "Unhide",
         .mark_read => "Mark as read",
         .mark_unread => "Mark as unread",
         .series => "Series\u{2026}",

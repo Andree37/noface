@@ -336,7 +336,7 @@ pub const all = [_]Scenario{
                     hold_in(library_ui.book_rect(0, 0)), // The hidden book, alone
                     lift,
                     settle,
-                    card_row(3, 2), // Show in this library
+                    card_row(3, 2), // Unhide
                     settle,
                 }));
                 try expect(shown.hidden == 0, "the book wasn't shown again");

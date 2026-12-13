@@ -152,7 +152,13 @@ fn view_box_of(text: []const u8) ?ViewBox {
         value.* = s.number() orelse return null;
     }
     if (!s.done()) return null;
+    for (values) |value| {
+        if (!std.math.isFinite(value)) return null; // A number past what a float holds
+    }
     if (!(values[2] > 0) or !(values[3] > 0)) return null;
+    // A shape its sides give: one so long and thin its ratio is no number is none
+    const shape = values[2] / values[3];
+    if (!(shape > 0) or !std.math.isFinite(shape)) return null;
     return .{ .x = values[0], .y = values[1], .width = values[2], .height = values[3] };
 }
 

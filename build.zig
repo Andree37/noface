@@ -211,14 +211,10 @@ var layout_model: []const u8 = @tagName(default_layout);
 const Layout = models.Model;
 const all_layouts = std.meta.fieldNames(Layout);
 
-/// The models a release carries a zip for: each only once `e2e all` has passed on a
-/// real one (docs/DEVELOPING.md, "Which devices"). A layout that merely builds
-/// (`zig build layouts`) isn't shipped.
-const shipped = [_]Layout{.paperwhite_12};
-
 comptime {
-    for (shipped, 0..) |model, index| {
-        for (shipped[index + 1 ..]) |other| assert(model != other); // One zip each
+    // The models a release carries a zip for (src/model/models.zig `shipped`)
+    for (models.shipped, 0..) |model, index| {
+        for (models.shipped[index + 1 ..]) |other| assert(model != other); // One zip each
         assert(family_build(model).ships); // Of a family a release carries
     }
 }
@@ -463,6 +459,10 @@ const HostTools = struct {
                 }),
             });
         }
+        // So tools/zip_table.zig can check docs/DEVICES.md's table of the models shipped
+        host.tool("zip_table").root_module.addAnonymousImport("devices_md", .{
+            .root_source_file = b.path("docs/DEVICES.md"),
+        });
         return host;
     }
 
@@ -500,7 +500,7 @@ fn build_package(b: *std.Build, host: *const HostTools) void {
     const table = b.addRunArtifact(host.tool("zip_table"));
     const table_file = table.addOutputFileArg("ZIPS.md");
     table.addArg(version);
-    for (shipped) |layout| {
+    for (models.shipped) |layout| {
         const model = @tagName(layout);
         const family = family_build(layout);
         assert(family.ships);
@@ -516,10 +516,9 @@ fn build_package(b: *std.Build, host: *const HostTools) void {
         package_step.dependOn(&b.addInstallFile(zip, zip_name).step);
         const symbols_name = b.fmt("noface-{s}-{s}-symbols", .{ version, model });
         package_step.dependOn(&b.addInstallFile(laid_out.noface.symbols, symbols_name).step);
-        table.addArg(model);
     }
     package_step.dependOn(&b.addInstallFile(table_file, "ZIPS.md").step);
-    assert(package_step.dependencies.items.len == 2 * shipped.len + 1);
+    assert(package_step.dependencies.items.len == 2 * models.shipped.len + 1);
 }
 
 /// `app` packed as `zip_name`, its VERSION file saying `version`.

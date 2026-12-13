@@ -33,6 +33,8 @@ pub const catalog = @import("model/catalog.zig");
 pub const quick = @import("model/quick.zig");
 pub const search = @import("model/search.zig");
 pub const device = @import("model/device.zig");
+/// The models noface knows, and those a release carries a zip for.
+pub const models = @import("model/models.zig");
 /// What a character is, by Unicode's tables: the only way to uucode.
 pub const unicode = @import("text/unicode.zig");
 pub const settings = @import("model/settings.zig");

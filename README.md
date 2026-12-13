@@ -13,8 +13,6 @@
 
 <p align="center">
   <a href="https://github.com/Andree37/noface/releases/latest"><b>Download</b></a> ·
-  <a href="#install">Install</a> ·
-  <a href="#features">Features</a> ·
   <a href="docs/DEVICES.md">Devices</a> ·
   <a href="#faq">FAQ</a> ·
   <a href="docs/DEVELOPING.md">Developing</a>
@@ -22,111 +20,53 @@
 
 <p align="center"><a href="docs/speed.mp4"><img src="docs/speed.gif" width="720" alt="The stock reader and noface side by side doing the same things in the same book: four page turns, opening the toolbar, opening the contents, going to a chapter and two more page turns. Under each, the time each step took."></a></p>
 
-<p align="center"><b>Same book, same steps, on the same e-reader.</b><br>
-Page turn: about 90 ms with noface, about 300 ms with the stock reader.<br>
-Going to a chapter: 84 ms with noface, 1.2 s with the stock reader.<br>
-<sub>Measured on the device, from finger down until the new screen is complete. <a href="docs/DEVELOPING.md#how-the-speed-comparison-was-measured">How</a> · <a href="docs/speed.mp4">Video</a></sub></p>
+noface replaces the home screen and the reader on an e-reader, and leaves the rest of
+the device's own software in place. A page turns in about 90 ms with noface and about
+300 ms with the stock reader on the same device, from finger down until the new page
+is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-was-measured)).
 
-## About
+## What it does
 
-noface replaces the home screen and the reader on an e-reader. It was written because
-the device's own reader takes about a third of a second to show the next page; noface
-takes under a tenth of a second on the same device.
+- Shows your books and nothing else: no store, recommendations or ads.
+- Opens EPUBs and PDFs copied over USB, with no conversion. PDF pages are cropped to
+  the book's margins, and a PDF with a password asks for it.
+- Definitions, highlights, bookmarks, footnotes, contents and search.
+- Your own typefaces, with the size, spacing, margins and hyphenation you choose.
+- How long a book has left, learned from your own reading speed in it.
+- Books in a series grouped by their file names, with the next one offered.
+- A mode for reading on a treadmill, and one that sets the start of each word in bold.
+- Your places, notes and stats kept in a folder of their own, which updates don't
+  touch.
 
-noface is opinionated. It is a place to read: your books, the page, and the few
-controls reading needs. There is no store, no recommendations and nothing to scroll
-past, and where the device's own software does something better, noface leaves it to
-it rather than copying it.
+## Supported devices
 
-It works with the books already on your device and with EPUBs and PDFs you copy over
-USB, and it keeps the parts of the device you'd miss working (see
-[What keeps working](#what-keeps-working)). noface doesn't change the device's own
-software: you can go back to it from noface's panel at any time.
-
-## Features
-
-- Pages turn in about 90 ms, against about 300 ms in the device's own reader. The
-  toolbar and contents open in about 110 ms, against about 580 ms.
-- The home screen shows your books only. The store, recommendations and ads aren't
-  part of it.
-- EPUBs copied over USB show up in the library and open in noface, with no conversion.
-- PDFs open too, each page cropped to the book's margins so the text fills the screen.
-  Holding a word looks it up or highlights it, and a PDF with a password asks for it.
-- Wi‑Fi is turned off while you read and turned back on when you leave the book.
-  The battery shows an estimate of how long the charge will last at the rate you read.
-- The book you're reading shows how much time it has left on the home screen. Each
-  book learns your speed in it from the pages you read for the first time, and the
-  estimate settles as you read on, only ever going down while you read. Until a book
-  has learned your speed, it says it's still learning.
-- Your place is kept in step with your other devices, both ways, and noface opens
-  where the device's own reader left off. Read further on your phone, and the library
-  shows how far you got, and noface offers to go there when you open the book.
-- Books in a series are grouped and sorted using their file names, and when you finish
-  one, noface offers the next.
-- Running mode, for reading on a treadmill, shows the text a little at a time in large
-  type and moves on at your pace.
-- An optional bold-word-starts mode sets the first half of each word in bold.
-- Your places, highlights and stats are kept in a separate folder that updates don't
-  touch. A file noface can't read is left as it is rather than written over.
-- Also: definitions (the dictionary downloads the first time you look up a word),
-  highlights and bookmarks, footnotes, contents and Go To, a Back button after jumps,
-  search, the device's typefaces and your own, size, spacing, margins, justification
-  and hyphenation, a clock, full-screen pictures with zoom, reading stats, your own
-  picture on the lock screen, and a pull-down panel for Wi‑Fi, Bluetooth, sync, light
-  and warmth.
-
-## What keeps working
-
-noface sits on top of the device's own software instead of replacing all of it, so
-what the device does well carries on: syncing places and notes, its own book list and
-store, its wireless switches, and the way back to its own screens. What each kind of
-device keeps is in its section of [Supported devices](docs/DEVICES.md).
+noface runs on the Kindle Paperwhite (12th generation). [DEVICES.md](docs/DEVICES.md)
+lists each supported device and what only it offers.
 
 ## Install
 
-1. Find your device in [Supported devices](docs/DEVICES.md), which says what it needs
-   first.
-2. Download the zip for your device from the
-   [latest release](https://github.com/Andree37/noface/releases/latest).
-3. Follow your device's install steps in [Supported devices](docs/DEVICES.md).
-
-To update, install the new zip the same way. Your reading data is kept in a separate
-`noface-data` folder, which updates don't touch.
+Download the zip for your device from the
+[latest release](https://github.com/Andree37/noface/releases/latest), then follow its
+steps in [DEVICES.md](docs/DEVICES.md), which also covers updating and removing it.
 
 ## FAQ
 
-**Will I lose my books, highlights or places?**
-No. Your books stay where they are, highlights on books from the device's store still
-sync, and noface keeps its places, notes and stats in `noface-data`.
+**Will I lose my books, highlights or places?** No. Your books stay where they are,
+and noface keeps its own places, notes and stats in a folder updates don't touch.
 
-**How do I go back to the device's own software?**
-noface's panel has a button that switches back to the device's own screens. Removing
-noface is described for each device in [Supported devices](docs/DEVICES.md).
+**Can I go back to the device's own software?** Yes, from noface's panel, at any time.
 
-**Does it work on my device?**
-[Supported devices](docs/DEVICES.md) lists the devices noface runs on, and those being
-worked on.
+**Can it open books I bought?** They're listed with the rest. noface never removes or
+works around DRM, so books with DRM open in the device's own reader.
 
-**Can it open books I bought?**
-Bought books show up in noface's library with the rest. Those with DRM, which is most
-of them, open in the device's own reader, as noface doesn't remove or work around DRM.
-Books without DRM, and books you send or copy to the device, open in noface.
+**How do I report a problem?** [DEVICES.md](docs/DEVICES.md) says what to run and what
+to send.
 
-**How do I report a problem?**
-Run `noface doctor` and `noface selftest`; the
-[release notes](https://github.com/Andree37/noface/releases/latest) explain how. Open an
-issue with their output and `noface-data/noface.log`, which records crashes.
+## Legal
 
-## Good to know
-
-- noface never removes or works around DRM. Protected books open in the device's own
-  reader instead.
-- Some devices need to be jailbroken first. That is your own choice, under your own
-  agreement with the device's maker: it may go against their terms and void your
-  warranty. noface doesn't jailbreak anything.
-- noface comes as is, with no warranty. It is an independent project, not made,
-  endorsed or supported by any device maker. Device names are trademarks of their
-  owners, used here only to say which devices noface runs on.
+noface comes as is, with no warranty. It is an independent project, not made,
+endorsed or supported by any device maker. "Kindle" is a trademark of Amazon.com, Inc.
+or its affiliates, used here only to name the devices noface runs on.
 
 ## License
 

@@ -238,7 +238,29 @@ pub const Entry = struct {
     }
 };
 
-pub const Filter = enum { all, unread, read };
+/// Which of the library's books show: every one, those not read yet, those read, those
+/// on the device, or those hidden from the library (model/hidden.zig), which no other
+/// filter lets through.
+pub const Filter = enum {
+    all,
+    unread,
+    read,
+    downloaded,
+    hidden,
+
+    // Assertions: a table, which the switch keeps complete.
+    pub fn label(f: Filter) []const u8 {
+        const text = switch (f) {
+            .all => "All",
+            .unread => "Unread",
+            .read => "Read",
+            .downloaded => "Downloaded",
+            .hidden => "Hidden",
+        };
+        assert(text.len > 0);
+        return text;
+    }
+};
 
 const finished_percent = 99;
 
@@ -860,15 +882,22 @@ pub fn pick_hero(books: anytype) ?u32 {
     return hero;
 }
 
-/// Whether `filter` and a search for `query` (empty for none) let book `e` through.
+/// Whether `filter` and a search for `query` (empty for none) let book `e` through. A
+/// hidden book is let through by the hidden filter alone, and that filter lets nothing
+/// else through: the one rule that keeps hidden books out of every other view.
 pub fn lets_through(e: Entry, filter: Filter, query: []const u8) bool {
+    assert(query.len <= search.query_bytes_max); // A search's words, as typed
+    const in_view = e.hidden == (filter == .hidden);
     // Every filter decided here, by name: a new one won't build until it says its rule
     const by_filter = switch (filter) {
-        .all => true,
+        .all, .hidden => true,
         .unread => !e.is_read(),
         .read => e.is_read(),
+        .downloaded => e.is_local(),
     };
-    return by_filter and (query.len == 0 or matches_query(e, query));
+    const result = in_view and by_filter and (query.len == 0 or matches_query(e, query));
+    if (result) assert(e.hidden == (filter == .hidden));
+    return result;
 }
 
 /// Fills `out` with indexes of matching entries, leaving out the hero, and returns how
@@ -1134,6 +1163,23 @@ test "hero is the latest book in progress, and leaves the grid" {
     try std.testing.expectEqual(@as(u32, 1), out[0]);
     try std.testing.expectEqual(@as(u32, 1), select(&rows, .read, hero, "", &out));
     try std.testing.expectEqual(@as(u32, 0), out[0]);
+}
+
+test "a hidden book shows under the hidden filter alone, and a downloaded one is here" {
+    var here: Entry = .{ .path = "/a", .title = "Here", .author = "", .percent = 0, .last = 1 };
+    var away = here;
+    away.availability = .cloud;
+    var hidden = away;
+    hidden.hidden = true;
+    for (std.enums.values(Filter)) |f| {
+        try std.testing.expectEqual(f == .hidden, lets_through(hidden, f, ""));
+        if (f == .hidden) try std.testing.expect(!lets_through(away, f, ""));
+    }
+    try std.testing.expect(lets_through(here, .downloaded, ""));
+    try std.testing.expect(!lets_through(away, .downloaded, ""));
+    try std.testing.expect(lets_through(away, .all, ""));
+    here.availability = .downloading;
+    try std.testing.expect(!lets_through(here, .downloaded, ""));
 }
 
 test "search keeps books whose title or author match" {

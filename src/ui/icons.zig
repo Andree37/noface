@@ -672,6 +672,15 @@ pub fn sort_arrows(page: Page, cx: f32, cy: f32) void {
     p.line(r, 13, r + 6, 6, stroke.fine);
 }
 
+/// A list that drops open: a small caret pointing down.
+pub fn caret_down(page: Page, cx: f32, cy: f32) void {
+    assert(inside(cx, page.width));
+    assert(inside(cy, page.height));
+    const p = Pen{ .page = page, .cx = cx, .cy = cy };
+    p.line(-10, -4, 0, 5, stroke.fine);
+    p.line(0, 5, 10, -4, stroke.fine);
+}
+
 /// A badge's disc over a cover, and the white ring round it that keeps it clear of
 /// whatever the cover has there (the cloud's rim too).
 const badge_radius = 22;

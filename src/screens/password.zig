@@ -13,8 +13,8 @@ const input_mod = @import("../input/action.zig");
 const search = @import("../model/search.zig");
 const Query = search.Query;
 
-/// The dot shown for each character typed.
-const dot = "\u{2022}";
+/// The dot shown for each character typed, here and for a PIN (screens/pin.zig).
+pub const dot = "\u{2022}";
 
 /// What the sheet says under its field: why it's asked, or that the last one was wrong.
 pub const Ask = enum { first, wrong };
@@ -42,7 +42,7 @@ pub const Entry = struct {
             .first => "This book is locked with a password.",
             .wrong => "That password didn't open it. Try again.",
         };
-        try a.ui.small.draw(page, style.margin, search_sheet.note_baseline(a.ui.small), note);
+        try a.ui.small.draw(page, style.margin, search_sheet.note_baseline(a.ui.small, 0), note);
         const keys_due = e.typist.redraw_keys(part == .all);
         if (keys_due) try keyboard.render(a.ui, page, e.typist.keys);
         const bottom: u32 = if (keys_due) a.display.screen.height else keyboard.top;
@@ -76,7 +76,7 @@ pub const Entry = struct {
 };
 
 /// A dot for each character of `typed`, never the characters themselves.
-fn shown(buffer: []u8, typed: []const u8) []const u8 {
+pub fn shown(buffer: []u8, typed: []const u8) []const u8 {
     const count = std.unicode.utf8CountCodepoints(typed) catch typed.len;
     assert(count * dot.len <= buffer.len);
     for (0..count) |i| @memcpy(buffer[i * dot.len ..][0..dot.len], dot);

@@ -18,6 +18,9 @@ const covers = @import("covers.zig");
 const digest = @import("../base/digest.zig");
 const memory = @import("../base/memory.zig");
 const search = @import("../model/search.zig");
+const offers_model = @import("../model/offers.zig");
+const Offers = offers_model.Offers;
+const Feature = offers_model.Feature;
 
 const margin = style.margin;
 const whole_percent = 100; // A book read through
@@ -97,53 +100,34 @@ const menu_right = style.space.band + style.space.tall;
 const status_menu_rise = style.space.small; // The menu's lines' top over it
 const battery_reach = style.button_width; // And the battery this far from the right edge
 
-/// A filter's tab: `left` and `right` bound its taps, and its label starts at `label_left`.
-const Tab = struct {
-    filter: catalog.Filter,
-    label: []const u8,
-    left: i32,
-    label_left: i32,
-    right: i32,
-};
-/// The funnel's part of the first tab, before its label, and a label's room in from its
-/// tab's left otherwise.
+/// The filter's button, one rounded button from the margin: a funnel, the name of the
+/// filter shown, and a caret, as it opens the filters' list (`list_rect`). The name's
+/// room is a step of the scale that the longest name in the small font fits, with a pad
+/// after it (drawing checks it, measured); the caret's room follows, its middle as far
+/// in from the button's right end as the funnel's is from its left.
 const funnel_width = style.space.band;
-const tab_label_pad = style.space.snug;
-// Inside one rounded button that starts with a funnel, side by side from the margin,
-// each at least a fingertip wide and as wide as its label needs: its room past the
-// funnel is a step of the scale that its label in the small font fits, with a pad
-// either side (drawing checks it, measured). The first takes the funnel's taps too,
-// as it's drawn as part of it.
-const tabs = tabs: {
-    const Each = struct { filter: catalog.Filter, label: []const u8, width: i32 };
-    const each = [_]Each{
-        .{ .filter = .all, .label = "All", .width = funnel_width + style.space.band },
-        .{ .filter = .unread, .label = "Unread", .width = style.space.band + style.space.wider },
-        .{ .filter = .read, .label = "Read", .width = style.space.tall },
-    };
-    var placed: [each.len]Tab = undefined;
-    var left: i32 = margin;
-    for (each, 0..) |t, i| {
-        const label_in: i32 = if (i == 0) funnel_width else tab_label_pad;
-        placed[i] = .{
-            .filter = t.filter,
-            .label = t.label,
-            .left = left,
-            .label_left = left + label_in,
-            .right = left + t.width,
-        };
-        left += t.width;
-    }
-    break :tabs placed;
-};
+const filter_label_pad = style.space.snug;
+const filter_label_room = style.space.band + style.space.tall;
+const caret_room = style.space.wide + style.space.roomy;
+const filter_left = margin;
+const filter_label_left = filter_left + funnel_width;
+const filter_right = filter_label_left + filter_label_room + caret_room;
+const caret_cx = filter_right - icon_inset;
+
+/// The filters' list, dropped under the filter's button as it's tapped: a rounded box
+/// as wide as the button, its gap under it, a row a fingertip tall for each filter the
+/// family offers, inside a pad at its top and foot, each name where the button has it.
+const list_gap = style.space.snug;
+const list_pad = style.space.small;
+const list_row = style.fingertip;
+const list_width = filter_right - filter_left;
 
 // Filter, search and sort buttons fill the tabs row: a fingertip tall
 const button_top = 0;
 const button_height = tabs_height;
 const icon_inset = style.space.wide; // From a button's rounded end to its icon's centre
-/// The tabs row's labels, centred in its buttons: the line under the chosen one, down
-/// from the row's top; the others faded.
-const tab_underline = style.space.wider;
+/// The line under the filter shown, in the filters' list: down from its name's baseline.
+const choice_underline_below = style.space.small;
 /// A heading in the hero's place (a search's, the hidden books'), down from its top:
 /// the headline, the count, and the button back to all books, its label's room either
 /// side.
@@ -187,12 +171,12 @@ pub const Hit = union(enum) {
     search,
     stats,
     clear_heading,
-    tab: catalog.Filter,
+    filter,
 };
 
 // The round search button, a clear gap right of the filter button
 const search_gap = style.space.roomy;
-const search_cx = tabs[tabs.len - 1].right + search_gap + button_height / 2;
+const search_cx = filter_right + search_gap + button_height / 2;
 /// Taps this far either side of its centre: a fingertip across.
 const search_reach = style.space.wide;
 // The round stats button, beside search, their taps just short of meeting
@@ -222,11 +206,10 @@ comptime {
     assert(plain_grid_top + plain_rows * row_height < message_baseline);
     assert(message_baseline < footer.top);
     assert(footer.bottom <= style.screen_height);
-    // The filter's tabs side by side, each a fingertip, then search, stats and sort apart
-    for (tabs[0 .. tabs.len - 1], tabs[1..]) |left, right| assert(left.right == right.left);
-    for (tabs) |t| assert(t.right - t.left >= style.fingertip);
+    // The filter's button a fingertip and more, then search, stats and sort apart
+    assert(filter_right - filter_left >= style.fingertip);
     assert(2 * search_reach >= style.fingertip);
-    assert(tabs[tabs.len - 1].right < search_cx - search_reach);
+    assert(filter_right < search_cx - search_reach);
     assert(search_cx + search_reach < stats_cx - search_reach);
     // The sort button's taps and circle clear the stats button's, on every screen
     assert(stats_cx + search_reach < sort_cx - search_reach);
@@ -239,11 +222,16 @@ comptime {
     // The tabs row takes taps a fingertip tall and more, across the gaps around it
     assert(hero_grid_top - hero_bottom >= style.fingertip);
     assert(plain_grid_top - status_height >= style.fingertip);
-    // The filter's taps cover its whole button, funnel and all, each label inside its tab
-    assert(tabs[0].left == margin);
-    assert(margin + icon_inset < tabs[0].label_left);
-    for (tabs) |t| assert(t.left < t.label_left);
-    for (tabs) |t| assert(t.label_left < t.right);
+    // The filter's taps cover its whole button, funnel and caret too, its name between
+    assert(filter_left == margin);
+    assert(margin + icon_inset < filter_label_left);
+    assert(filter_label_left + filter_label_room == filter_right - caret_room);
+    assert(filter_right - caret_room < caret_cx);
+    assert(caret_cx < filter_right);
+    // The filters' list: each row a fingertip, every filter's under the hero's button
+    // above the pager, as the list is laid out for the most filters a family offers
+    assert(list_row >= style.fingertip);
+    assert(list_top(true) + list_height(filters_most) <= footer.top);
 }
 
 pub fn grid_size(hero: bool) u32 {
@@ -348,13 +336,116 @@ fn hit_tabs(x: i32) Hit {
     if (@abs(x - sort_cx) <= search_reach) return .sort;
     if (@abs(x - search_cx) <= search_reach) return .search;
     if (@abs(x - stats_cx) <= search_reach) return .stats;
-    for (tabs) |t| {
-        if (x >= t.left and x < t.right) return .{ .tab = t.filter };
-    }
+    if (x >= filter_left and x < filter_right) return .filter;
     return .none;
 }
 
 pub const Rect = style.Rect;
+
+/// What a filter needs the family to offer: telling the store's books in the cloud from
+/// those on the device, and hiding them from the library, are a store's (a book's
+/// actions offer Hide only with one, ui/book_actions.zig).
+fn filter_needs(f: catalog.Filter) ?Feature {
+    return switch (f) {
+        .all, .unread, .read => null,
+        .downloaded, .hidden => .store,
+    };
+}
+
+/// The most filters a family offers: every one.
+const filters_most: u32 = std.enums.values(catalog.Filter).len;
+
+/// The filters the list offers, of those the family `offers` has, in their order.
+pub fn filters_offered(comptime offers: Offers) []const catalog.Filter {
+    const offered = comptime offered: {
+        var list: []const catalog.Filter = &.{};
+        for (std.enums.values(catalog.Filter)) |f| {
+            const needed = filter_needs(f);
+            if (needed == null or offers.has.contains(needed.?)) list = list ++ .{f};
+        }
+        break :offered list[0..list.len].*;
+    };
+    comptime assert(offered.len > 0); // Every family offers All
+    comptime assert(offered.len <= filters_most);
+    return &offered;
+}
+
+/// Where the filters' list starts: under the filter's button, on the page with the hero
+/// or one without.
+fn list_top(hero: bool) i32 {
+    const result = tabs_top(hero) + button_top + button_height + list_gap;
+    assert(result > tabs_top(hero));
+    return result;
+}
+
+/// How tall the filters' list is with `rows` filters.
+fn list_height(rows: u32) i32 {
+    assert(rows > 0);
+    assert(rows <= filters_most);
+    return 2 * list_pad + @as(i32, @intCast(rows)) * list_row;
+}
+
+/// The filters' list's box, with the filters the family `offers`, under the button of
+/// the page with the hero or one without: what it's drawn in, and shown.
+pub fn list_rect(comptime offers: Offers, hero: bool) Rect {
+    const rows: u32 = @intCast(filters_offered(offers).len);
+    const r: Rect = .{
+        .x = filter_left,
+        .y = @intCast(list_top(hero)),
+        .w = list_width,
+        .h = @intCast(list_height(rows)),
+    };
+    assert(r.within(style.screen_width, style.screen_height));
+    assert(r.w >= style.fingertip);
+    return r;
+}
+
+/// Which filter of the list a tap at `x`,`y` lands on, or null for anywhere off its
+/// rows, which closes it.
+pub fn list_hit(comptime offers: Offers, hero: bool, x: i32, y: i32) ?catalog.Filter {
+    const offered = filters_offered(offers);
+    const rows_top = list_top(hero) + list_pad;
+    if (x < filter_left or x >= filter_left + list_width) return null;
+    if (y < rows_top) return null;
+    const row: u32 = @intCast(@divTrunc(y - rows_top, list_row));
+    if (row >= offered.len) return null;
+    assert(row < filters_most);
+    return offered[row];
+}
+
+/// The middle of filter `f`'s row in the list under the first page's button, for a
+/// script to tap: null for a filter the family `offers` no row.
+pub fn list_place(comptime offers: Offers, f: catalog.Filter) ?style.Point {
+    const offered = filters_offered(offers);
+    const row = std.mem.indexOfScalar(catalog.Filter, offered, f) orelse return null;
+    assert(row < offered.len);
+    const y = list_top(true) + list_pad + @as(i32, @intCast(row)) * list_row + list_row / 2;
+    const point: style.Point = .{ .x = filter_left + list_width / 2, .y = y };
+    assert(list_hit(offers, true, point.x, point.y) == f);
+    return point;
+}
+
+/// Draws the filters' list the family `offers` over `page`, under the button of the
+/// page with the hero or one without, the filter `shown` marked as chosen.
+pub fn render_list(
+    comptime offers: Offers,
+    fonts: Fonts,
+    page: Page,
+    hero: bool,
+    shown: catalog.Filter,
+) !void {
+    const box = list_rect(offers, hero);
+    assert(box.x == filter_left);
+    draw.box(page, box.x, box.y, box.w, box.h);
+    const rows_top = list_top(hero) + list_pad;
+    const x: f32 = filter_label_left;
+    for (filters_offered(offers), 0..) |f, i| {
+        const top = rows_top + @as(i32, @intCast(i)) * list_row;
+        const baseline = fonts.small.centred_baseline(top, list_row);
+        const underline: u32 = @intCast(baseline + choice_underline_below);
+        try draw.choice(fonts, page, x, .left, baseline, f.label(), f == shown, underline);
+    }
+}
 
 /// The middle of a control's taps on the library's first page, the hero's: a book's,
 /// of the grid's `book`th; the heading's button's, the hero's place while headed.
@@ -371,10 +462,7 @@ pub fn place(h: Hit) style.Point {
             .x = (hero_dots_left + screen_width) / 2,
             .y = (status_height + hero_dots_bottom) / 2,
         },
-        .tab => |filter| for (tabs) |t| {
-            const middle = @divTrunc(t.left + t.right, 2);
-            if (t.filter == filter) break .{ .x = middle, .y = tabs_middle };
-        } else unreachable, // Every filter has its tab
+        .filter => .{ .x = @divTrunc(filter_left + filter_right, 2), .y = tabs_middle },
         .search => .{ .x = search_cx, .y = tabs_middle },
         .stats => .{ .x = stats_cx, .y = tabs_middle },
         .sort => .{ .x = sort_cx, .y = tabs_middle },
@@ -843,6 +931,15 @@ fn draw_heading(fonts: Fonts, page: Page, heading: HeadingText) !void {
     try fonts.small.draw(page, left + pad, baseline, label);
 }
 
+/// Whether a filter's name `label` fits its room in the filter's button, before the
+/// caret's, with its pad, measured in the small font.
+fn filter_label_fits(fonts: Fonts, label: []const u8) !bool {
+    assert(label.len > 0);
+    const width: i32 = @intFromFloat(@ceil(try fonts.small.measure(label)));
+    assert(width > 0);
+    return width + filter_label_pad <= filter_label_room;
+}
+
 fn draw_tabs(
     fonts: Fonts,
     page: Page,
@@ -866,18 +963,12 @@ fn draw_tabs(
     }
     button_outline(page, stats_cx - r, stats_cx + r, top);
     icons.bar_chart(page, stats_cx, cy);
-    button_outline(page, margin, @floatFromInt(tabs[tabs.len - 1].right), top);
-    icons.funnel(page, margin + icon_inset, cy);
-    for (tabs) |t| {
-        const left: u32 = @intCast(t.label_left);
-        const active = t.filter == filter;
-        const x: f32 = @floatFromInt(left);
-        try draw.choice(fonts, page, x, .left, y, t.label, active, @intCast(top + tab_underline));
-        // Over its label alone, clear of the pill's outline round the tabs
-        const width: u32 = @intFromFloat(@ceil(try fonts.small.measure(t.label)));
-        assert(t.label_left + @as(i32, @intCast(width)) + tab_label_pad <= t.right);
-        if (!active) fonts.small.fade(page, left, y, width, style.faded);
-    }
+    button_outline(page, filter_left, filter_right, top);
+    icons.funnel(page, filter_left + icon_inset, cy);
+    const label = filter.label();
+    assert(try filter_label_fits(fonts, label));
+    try fonts.small.draw(page, filter_label_left, y, label);
+    icons.caret_down(page, caret_cx, cy);
     button_outline(page, sort_cx - r, sort_cx + r, top);
     icons.sort_arrows(page, sort_cx, cy);
 }
@@ -896,10 +987,9 @@ pub const Books = struct {
 /// Which of the library's pages shows, and what's set over it.
 pub const View = struct {
     index: u32, // Which page: the first, with the hero, is 0
+    /// The filter shown: the hidden books' (each offered to be shown again) or another.
     filter: catalog.Filter,
     query: []const u8 = "", // The search's words: a search's results show when set
-    /// The books hidden from the library show, each offered to be shown again.
-    hidden: bool = false,
     notice: []const u8 = "", // A line said at the foot, if there's one
     today: Day,
 
@@ -907,11 +997,12 @@ pub const View = struct {
     /// results, or the hidden books; null for the hero, when there is one. The one place
     /// this is decided, for drawing, for taps, and for which books a page reads.
     pub fn heading(v: View) ?Heading {
+        const hidden = v.filter == .hidden;
         if (v.query.len > 0) {
-            assert(!v.hidden); // One or the other, as a search looks through every book
+            assert(!hidden); // One or the other, as a search looks through every book
             return .{ .search = v.query };
         }
-        if (v.hidden) return .hidden;
+        if (hidden) return .hidden;
         return null;
     }
 
@@ -1016,12 +1107,11 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     if (!view.draws_hero()) assert(books.hero == null);
     // Each of the books' and the view's fields is added below: one more must be too
     comptime assert(@typeInfo(Books).@"struct".field_names.len == 4);
-    comptime assert(@typeInfo(View).@"struct".field_names.len == 6);
+    comptime assert(@typeInfo(View).@"struct".field_names.len == 5);
     var h = digest.Hasher.init(0);
     digest.add(&h, view.index);
     digest.add(&h, view.filter);
     digest.add(&h, view.query);
-    digest.add(&h, view.hidden);
     digest.add(&h, view.notice);
     // Only the hero says when: every other page, and the first without a book to lead
     // it, is the same past midnight
@@ -1034,15 +1124,13 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     return .{ .books_and_view = h.final() };
 }
 
-/// Where tests tap: the middle of the `slot`th cover on a page, of a filter's tab, of the
-/// tabs row, of each pager arrow, and inside the hero's place clear of its dots.
+/// Where tests tap: the middle of the `slot`th cover on a page, of the filter's name, of
+/// the tabs row, of each pager arrow, and inside the hero's place clear of its dots.
 fn test_book(slot: u32, hero: bool) [2]i32 {
     const at = cell_origin(slot, hero);
     return .{ @intCast(at.x + style.cover.width / 2), @intCast(at.y + style.cover.height / 2) };
 }
-fn test_tab_x(t: Tab) i32 {
-    return @divTrunc(t.label_left + t.right, 2);
-}
+const test_filter_x = filter_label_left + filter_label_room / 2;
 fn test_tabs_y(hero: bool) i32 {
     return tabs_top(hero) + tabs_height / 2;
 }
@@ -1076,15 +1164,12 @@ test "later pages lead on from page one's last book" {
 
 test "every control's place is a tap on it" {
     const books = grid_size(true) + grid_size(false); // A second page, for the pager
-    const filters = std.enums.values(catalog.Filter);
-    var controls: [12 + filters.len]Hit = undefined;
     const last_on_page = grid_size(true) - 1;
-    const fixed = [_]Hit{
+    const controls = [_]Hit{
         .hero,    .hero_dots, .prev,  .next,          .sort,                     .menu,
         .battery, .search,    .stats, .{ .book = 0 }, .{ .book = last_on_page }, .clear_heading,
+        .filter,
     };
-    @memcpy(controls[0..fixed.len], &fixed);
-    for (controls[fixed.len..], filters) |*c, f| c.* = .{ .tab = f };
     for (controls) |h| {
         const p = place(h);
         const searching = h == .clear_heading;
@@ -1092,13 +1177,53 @@ test "every control's place is a tap on it" {
     }
 }
 
+test "the filters' list offers what the family has, each row a tap on its filter" {
+    const every: Offers = .{
+        .has = .full,
+        .device_word = "Kindle",
+        .store_library = "Amazon library",
+        .home_name = "Kindle",
+    };
+    const plain: Offers = .{
+        .has = .empty,
+        .device_word = "reader",
+        .store_library = "",
+        .home_name = "",
+    };
+    const all = std.enums.values(catalog.Filter);
+    try std.testing.expectEqualSlices(catalog.Filter, all, filters_offered(every));
+    const without_store = [_]catalog.Filter{ .all, .unread, .read };
+    try std.testing.expectEqualSlices(catalog.Filter, &without_store, filters_offered(plain));
+    for (all) |f| {
+        const p = list_place(every, f).?;
+        try std.testing.expectEqual(@as(?catalog.Filter, f), list_hit(every, true, p.x, p.y));
+    }
+    // Above its rows, and right of the box: nothing, which closes it
+    const box = list_rect(every, true);
+    const right: i32 = @intCast(box.x + box.w);
+    const middle: i32 = @intCast(box.y + box.h / 2);
+    try std.testing.expectEqual(@as(?catalog.Filter, null), list_hit(every, true, right, middle));
+    const above: i32 = @intCast(box.y);
+    const on_pad = list_hit(every, true, right - 1, above);
+    try std.testing.expectEqual(@as(?catalog.Filter, null), on_pad);
+    // Under a later page's button too, which sits higher
+    const later = list_rect(every, false);
+    try std.testing.expect(later.y < box.y);
+    try std.testing.expect(later.y + later.h <= footer.top);
+}
+
+test "every filter's name fits the filter's button" {
+    var test_fonts: covers.TestFonts = undefined;
+    try test_fonts.init();
+    for (std.enums.values(catalog.Filter)) |f| {
+        try std.testing.expect(try filter_label_fits(test_fonts.fonts(), f.label()));
+    }
+}
+
 test "header and footer controls" {
     try std.testing.expectEqual(Hit.menu, hit(margin, status_height / 2, 0, test_books, false));
     const y = test_tabs_y(true);
-    for (tabs) |t| {
-        const expected: Hit = .{ .tab = t.filter };
-        try std.testing.expectEqual(expected, hit(test_tab_x(t), y, 0, test_books, false));
-    }
+    try std.testing.expectEqual(Hit.filter, hit(test_filter_x, y, 0, test_books, false));
     // Between stats and sort
     const gap_x = stats_cx + search_reach + 1;
     try std.testing.expectEqual(Hit.none, hit(gap_x, y, 0, test_books, false));
@@ -1127,7 +1252,7 @@ test "search button sits beside the filter, and the search takes the hero's plac
     const y = test_tabs_y(true);
     try std.testing.expectEqual(Hit.search, hit(search_cx, y, 0, test_books, false));
     // The gap between the filter and search
-    const gap_x = tabs[tabs.len - 1].right + 1;
+    const gap_x = filter_right + 1;
     try std.testing.expectEqual(Hit.none, hit(gap_x, y, 0, test_books, false));
     try std.testing.expectEqual(Hit.stats, hit(stats_cx, y, 0, test_books, false));
     const search_edge = search_cx + search_reach;
@@ -1135,7 +1260,7 @@ test "search button sits beside the filter, and the search takes the hero's plac
     try std.testing.expectEqual(Hit.stats, hit(stats_cx - search_reach, y, 0, test_books, false));
     const later_y = test_tabs_y(false);
     try std.testing.expectEqual(Hit.search, hit(search_cx, later_y, 1, test_books, false));
-    for (tabs) |t| try std.testing.expect(t.right - t.left >= style.fingertip);
+    try std.testing.expect(filter_right - filter_left >= style.fingertip);
     try std.testing.expect(2 * search_reach >= style.fingertip);
     const cleared = hit(test_hero_x, test_hero_y, 0, test_books, true);
     try std.testing.expectEqual(Hit.clear_heading, cleared);
@@ -1159,8 +1284,8 @@ test "a book's title is part of the book, and the hero keeps its dots" {
 
 test "the tabs row takes taps just off its pills, and the filter's from its funnel" {
     // Page one: from the hero's place down to the grid
-    const all: Hit = .{ .tab = .all };
-    const x = test_tab_x(tabs[0]);
+    const all: Hit = .filter;
+    const x = test_filter_x;
     try std.testing.expectEqual(all, hit(x, hero_bottom, 0, test_books, false));
     try std.testing.expectEqual(all, hit(x, hero_grid_top - 1, 0, test_books, false));
     try std.testing.expectEqual(Hit.sort, hit(sort_cx, hero_grid_top - 1, 0, test_books, false));
@@ -1172,10 +1297,11 @@ test "the tabs row takes taps just off its pills, and the filter's from its funn
     try std.testing.expectEqual(all, hit(x, status_height, 1, test_books, false));
     try std.testing.expectEqual(all, hit(x, plain_grid_top - 1, 1, test_books, false));
     try std.testing.expectEqual(Hit.menu, hit(margin, status_height - 1, 1, test_books, false));
-    // The funnel, at the button's rounded end, is part of the first tab
+    // The funnel and the caret, at the button's rounded ends, are part of it
     const y = test_tabs_y(true);
     try std.testing.expectEqual(all, hit(margin + icon_inset, y, 0, test_books, false));
     try std.testing.expectEqual(all, hit(margin, y, 0, test_books, false));
+    try std.testing.expectEqual(all, hit(caret_cx, y, 0, test_books, false));
     try std.testing.expectEqual(Hit.none, hit(margin - 1, y, 0, test_books, false));
 }
 
@@ -1293,7 +1419,7 @@ test "only the first page without a heading draws the hero" {
     try std.testing.expect(!searched.draws_hero());
     try std.testing.expectEqualStrings("words", searched.heading().?.search);
     var hidden = first;
-    hidden.hidden = true;
+    hidden.filter = .hidden;
     try std.testing.expect(!hidden.draws_hero());
     try std.testing.expect(hidden.heading().? == .hidden);
 }

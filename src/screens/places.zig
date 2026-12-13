@@ -15,7 +15,6 @@ const library = @import("../ui/library.zig");
 const menu = @import("../ui/menu.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const toolbar = @import("../ui/toolbar.zig");
-const catalog = @import("../model/catalog.zig");
 const settings_model = @import("../model/settings.zig");
 const running = @import("../model/running.zig");
 const touch = @import("../input/touch.zig");
@@ -89,13 +88,16 @@ pub const all = places: {
         list = list ++ .{Place{ .name = "toolbar." ++ @tagName(h), .point = point }};
     }
     for ([_]library.Hit{
-        .menu, .battery, .hero, .hero_dots, .search, .stats, .sort, .prev, .next, .clear_heading,
+        .menu, .battery, .hero, .hero_dots, .search,        .stats,
+        .sort, .prev,    .next, .filter,    .clear_heading,
     }) |h| {
         list = list ++ .{Place{ .name = "library." ++ @tagName(h), .point = library.place(h) }};
     }
-    for (std.enums.values(catalog.Filter)) |f| {
-        const point = library.place(.{ .tab = f });
-        list = list ++ .{Place{ .name = "library.tab." ++ @tagName(f), .point = point }};
+    // Each filter the family offers, in the list the filter's button drops on the first
+    // page: "library.filter.unread"
+    for (library.filters_offered(platform.offers)) |f| {
+        const point = library.list_place(platform.offers, f).?; // Each offered
+        list = list ++ .{Place{ .name = "library.filter." ++ @tagName(f), .point = point }};
     }
     // The grid's first book on the first page, under the hero
     list = list ++ .{Place{ .name = "library.book.first", .point = library.place(.{ .book = 0 }) }};

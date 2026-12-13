@@ -17,18 +17,152 @@ drawn 150
 log library tap prev at
 still
 
-# The filter's tabs: Unread, Read, then All again
-tap library.tab.unread
+# The filter's list, from its button: Unread, Read, Downloaded, then All again; a tap
+# off the list closes it
+tap library.filter
 drawn 150
-log library tap tab at
+log screen: FilterList opened
 still
-tap library.tab.read
+tap library.filter.unread
 drawn 150
-log library tap tab at
+log library filter unread
 still
-tap library.tab.all
+tap library.filter
 drawn 150
-log library tap tab at
+log screen: FilterList opened
+still
+tap library.filter.read
+drawn 150
+log library filter read
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.downloaded
+drawn 150
+log library filter downloaded
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.all
+drawn 150
+log library filter all
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap screen.middle
+drawn 150
+log screen: FilterList closed by tap
+still
+
+# Hidden, behind a PIN, on the test folder's own data: the first visit chooses one,
+# typed twice, and the hidden books show (none yet)
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.hidden
+drawn 150
+log screen: PinEntry opened
+still
+shot pin-choose
+tap key.123.1
+drawn 150
+still
+tap key.123.2
+drawn 150
+still
+tap key.123.3
+drawn 150
+still
+tap key.123.4
+drawn 150
+still
+tap key.123.1
+drawn 150
+still
+tap key.123.2
+drawn 150
+still
+tap key.123.3
+drawn 150
+still
+tap key.123.4
+drawn 150
+log pin: chosen
+log screen: PinEntry done by tap
+still
+shot hidden-books
+
+# Another filter puts them behind the PIN again: asked for, a wrong one said, the
+# right one shows them
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.all
+drawn 150
+log library filter all
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.hidden
+drawn 150
+log screen: PinEntry opened
+still
+tap key.123.9
+drawn 150
+still
+tap key.123.9
+drawn 150
+still
+tap key.123.9
+drawn 150
+still
+tap key.123.9
+drawn 150
+log pin: wrong, 1 in a row
+still
+tap key.123.1
+drawn 150
+still
+tap key.123.2
+drawn 150
+still
+tap key.123.3
+drawn 150
+still
+tap key.123.4
+drawn 150
+log screen: PinEntry done by tap
+still
+
+# Locking puts them behind the PIN too: woken, the library shows every book, and the
+# hidden ones ask for it again, which Cancel leaves for now
+power
+log screen: Lock opened
+power
+drawn 500
+log screen: Lock done by unlock
+still
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.hidden
+drawn 150
+log screen: PinEntry opened
+still
+tap library.search.cancel
+drawn 150
+log screen: PinEntry closed by tap
 still
 
 # Sorting: each of the six orders, round to the first

@@ -27,6 +27,9 @@ pub const data = struct {
     /// What noface prints, and the copy kept from before it last grew too large.
     pub const log = "noface.log";
     pub const log_old = "noface.log.old";
+    /// The PIN the hidden books are kept behind (model/hidden_pin.zig): deleting it
+    /// resets it.
+    pub const hidden_pin = "hidden-pin";
     /// What the launcher prints.
     pub const launch_log = "launch.log";
     /// Boots in a row that started noface without it running a minute.

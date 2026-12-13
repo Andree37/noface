@@ -138,12 +138,11 @@ pub const PageBooks = struct {
 /// that slot is read again (another page, search or next book).
 pub const Picked = struct { id: u32, entry: *const catalog.Entry };
 
-/// How the library's books are arranged: those listed or those hidden (`part`), in what
-/// order, and which of them a filter and a search (`words`, none when empty) let
-/// through. The library's own, one for its life, which the screens read
-/// (`Library.look`) and change whole (`Library.arrange`).
+/// How the library's books are arranged: in what order, and which of them a filter and
+/// a search (`words`, none when empty) let through, the hidden filter the hidden books
+/// alone (`part`). The library's own, one for its life, which the screens read
+/// (`Library.look`) and change whole (`Library.arrange`, `Library.unlock_hidden`).
 pub const Look = struct {
-    part: index.Part = .listed,
     order: catalog.Order = .recent,
     filter: catalog.Filter = .all,
     words: search.Query = .{},
@@ -151,7 +150,17 @@ pub const Look = struct {
     /// What holds of a look: a search looks through the books listed, never the hidden.
     fn invariants(look: *const Look) void {
         assert(look.words.len <= look.words.buf.len);
-        if (look.part == .hidden) assert(look.words.len == 0);
+        if (look.filter == .hidden) assert(look.words.len == 0);
+    }
+
+    /// The index's run of ids the look's books are among: the hidden filter's, the
+    /// hidden books' own, which no other look ever meets (library/index.zig `Part`).
+    fn part(look: *const Look) index.Part {
+        look.invariants();
+        return switch (look.filter) {
+            .hidden => .hidden,
+            .all, .unread, .read, .downloaded => .listed,
+        };
     }
 };
 
@@ -270,12 +279,6 @@ pub const Library = struct {
         return l.shelf().downloading;
     }
 
-    /// How many books are hidden from the library (model/hidden.zig).
-    pub fn hidden_count(l: *const Library) u32 {
-        const ix = l.state.ix orelse return 0;
-        return ix.header.hidden;
-    }
-
     pub fn shelf(l: *const Library) Shelf {
         const ix = l.state.ix orelse return .{ .generation = 0, .local = 0, .downloading = 0 };
         const header = &ix.header;
@@ -340,47 +343,46 @@ pub const Library = struct {
     }
 
     /// Arranges the books by `look_new`: which are let through, how many, and the book
-    /// to continue, which only the books listed lead with.
+    /// to continue, which only the books listed lead with. The hidden books are kept in
+    /// sight here only while they show already, never brought into it: that's
+    /// `unlock_hidden`'s, once their PIN is entered, and any other filter puts them
+    /// behind it again.
     pub fn arrange(l: *Library, look_new: Look) void {
+        if (look_new.filter == .hidden) assert(l.state.look.filter == .hidden);
+        l.arranged(look_new);
+    }
+
+    /// The hidden books shown, arranged by `look_new`, whose filter is theirs: called by
+    /// the library screen alone, once their PIN was entered (screens/pin.zig). The one
+    /// way they come into sight.
+    pub fn unlock_hidden(l: *Library, look_new: Look) void {
+        assert(look_new.filter == .hidden);
+        assert(l.state.look.filter != .hidden); // Behind their PIN till now
+        l.arranged(look_new);
+    }
+
+    /// The books laid out by `look_new`, as `arrange` and `unlock_hidden` allow it.
+    fn arranged(l: *Library, look_new: Look) void {
         look_new.invariants();
         assert(l.shared.in_use);
         const s = l.state;
         // Another filter or search lets other books through, in the same order
-        if (look_new.order != s.look.order or look_new.part != s.look.part) s.sorted = false;
+        if (look_new.order != s.look.order or look_new.part() != s.look.part()) s.sorted = false;
         s.look = look_new;
-        l.lay_out_look();
-    }
-
-    /// The look as the books now let it be, then the books laid out for it: the one way
-    /// a library is laid out (`lay_out`).
-    fn lay_out_look(l: *Library) void {
-        l.listed_once_none_hidden();
         l.lay_out();
     }
 
-    /// The hidden books show till none is hidden (the last shown again, or downloaded):
-    /// then the books listed, as there's nothing else to show. The one change to the
-    /// look the library makes itself, made before every laying out, never inside it.
-    fn listed_once_none_hidden(l: *Library) void {
-        const s = l.state;
-        if (s.look.part != .hidden) return;
-        if (l.hidden_count() > 0) return;
-        s.look.part = .listed;
-        s.sorted = false;
-        assert(s.look.part == .listed);
-    }
-
     /// Sorts the books, unless they are already, and counts those the look lets through:
-    /// the look as `listed_once_none_hidden` left it, never changed here.
+    /// the look as it is, never changed here. The one way a library is laid out.
     fn lay_out(l: *Library) void {
         const s = l.state;
-        if (s.look.part == .hidden) assert(l.hidden_count() > 0);
+        s.look.invariants();
         s.count = 0;
         s.hero_slot.id = null;
         // No index: loading or reloading tried to build one, and a drive that won't
         // take it leaves the library empty till the next reload
         const ix = s.opened() orelse return;
-        const part = s.look.part;
+        const part = s.look.part();
         const all = l.shared.items[0..ix.header.ids(part).len];
         const in_order = if (s.sorted) all else view.sort(ix, l.shared.items, s.look.order, part);
         // The hidden books are shown on their own: none of them leads
@@ -404,7 +406,7 @@ pub const Library = struct {
         const s = l.state;
         assert(&s.ix.? == ix); // This library's own index, open
         assert(s.sorted);
-        return l.shared.items[0..ix.header.ids(s.look.part).len];
+        return l.shared.items[0..ix.header.ids(s.look.part()).len];
     }
 
     /// The hero, picked to read or act on.
@@ -453,7 +455,6 @@ pub const Library = struct {
             .index = page_index,
             .filter = look_now.filter,
             .query = look_now.words.words(),
-            .hidden = look_now.part == .hidden,
             .notice = notice,
             .today = today,
         };
@@ -674,7 +675,7 @@ pub const Library = struct {
             return;
         };
         s.sorted = false;
-        l.lay_out_look();
+        l.lay_out();
     }
 
     /// The next book of `e`'s series not read yet, read back and picked, or null.
@@ -697,7 +698,7 @@ pub const Library = struct {
     pub fn matches(l: *Library, words: []const u8) Matches {
         const s = l.state;
         assert(words.len > 0);
-        assert(s.look.part == .listed); // A search finds among the books listed
+        assert(s.look.part() == .listed); // A search finds among the books listed
         s.search_filled = 0;
         const ix = s.opened() orelse return .{ .entries = &.{}, .more = false };
         var ids: [search_sheet.max_rows]u32 = undefined;
@@ -752,7 +753,7 @@ pub const Library = struct {
         s.ix = null;
         s.sorted = false;
         open_index(l.sources, s);
-        l.lay_out_look();
+        l.lay_out();
         assert(s.sorted == (s.ix != null)); // Laid out once there's an index to lay out
     }
 };
@@ -813,7 +814,7 @@ pub fn load(sources: Sources) !Library {
     sources.shared.in_use = true;
     open_index(sources, s);
     var result: Library = .{ .shared = sources.shared, .sources = sources, .state = s };
-    result.lay_out_look(); // Arranged as a look starts, before anything reads it
+    result.lay_out(); // Arranged as a look starts, before anything reads it
     return result;
 }
 
@@ -896,19 +897,23 @@ fn test_covers_unmade(library: *Library, page_index: u32) bool {
 /// The books a test reads back, as a screen keeps those of the page it shows.
 var test_read: PageBooks = .{};
 
-/// `library` arranged as a test asks: `part`, in `order`, through `filter` and `words`.
+/// `library` arranged as a test asks: in `order`, through `filter` and `words`, the
+/// hidden books unlocked as the library screen unlocks them once their PIN is entered.
 fn test_arrange(
     library: *Library,
-    part: index.Part,
     order: catalog.Order,
     filter: catalog.Filter,
     words: []const u8,
 ) void {
     assert(words.len <= search.query_bytes_max);
-    var look: Look = .{ .part = part, .order = order, .filter = filter };
+    var look: Look = .{ .order = order, .filter = filter };
     @memcpy(look.words.buf[0..words.len], words);
     look.words.len = @intCast(words.len);
-    library.arrange(look);
+    if (filter == .hidden and library.look().filter != .hidden) {
+        library.unlock_hidden(look);
+    } else {
+        library.arrange(look);
+    }
     assert(library.look().order == order);
 }
 
@@ -1156,7 +1161,7 @@ test "hundreds of EPUBs list in memory that doesn't grow with them, read once" {
     const before = t.budget.live;
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     const listed = library.count() + @intFromBool(library.hero() != null);
     try std.testing.expectEqual(@as(u32, epubs), listed);
     // Its cover found, to be made as it's first shown
@@ -1177,7 +1182,7 @@ test "hundreds of EPUBs list in memory that doesn't grow with them, read once" {
     const extra_path = try path_in(&path_buffer, root, "documents/Extra.epub");
     try std.testing.expect(file.write_small(extra_path, extra));
     library.reload(null);
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const titles = try test_titles(&library, arena.allocator());
@@ -1200,7 +1205,7 @@ test "a build beats the watchdog only once a beat's interval has passed since it
     // (every one in the tests) never writes it, so the scenarios leave the device's alone
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     try std.testing.expectEqual(23, library.count() + @intFromBool(library.hero() != null));
     try std.testing.expect(!file.exists(beat_path));
 }
@@ -1219,7 +1224,7 @@ test "an EPUB whose cover can't be saved for now stays to be made, put off, then
     const tmp = try file.Beside.path_of(&tmp_buffer, cover);
     try std.testing.expect(!os.failed(calls.mkdir(tmp, 0o755)));
     var library = try load(t.sources);
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     const listed = library.hero() orelse &test_page(&library, 0)[0];
     try std.testing.expectEqualStrings("Book 0", listed.title);
     // Listed, its cover not made yet: shown in type till it is
@@ -1233,7 +1238,7 @@ test "an EPUB whose cover can't be saved for now stays to be made, put off, then
     try std.testing.expect(!file.exists(cover));
     // Read again: the ids put off were that reading's, so it's tried again, once
     library.reload(null);
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     try std.testing.expect(test_covers_unmade(&library, 0));
     try std.testing.expect(test_make_cover(&library, 0));
     try std.testing.expect(!test_covers_unmade(&library, 0));
@@ -1242,7 +1247,7 @@ test "an EPUB whose cover can't be saved for now stays to be made, put off, then
     try std.testing.expect(std.c.rmdir(tmp) == 0);
     library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     try std.testing.expect(test_make_cover(&library, 0));
     try std.testing.expectEqual(catalog.CoverState.saved, test_cover_state(&library, "Book 0"));
     try std.testing.expect(file.exists(cover));
@@ -1285,7 +1290,7 @@ test "a PDF is listed by its own title or its file's name, its cover made as it'
     const locked = try path_in(&locked_path, root, locked_name);
     try std.testing.expect(file.write_small(locked, @embedFile("../testdata/locked.pdf")));
     var library = try load(t.sources);
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     try std.testing.expectEqual(@as(u32, 2), test_listed(&library));
     // The locked one by its file's name, as a shared library writes it, series and all
     const named = test_book_titled(&library, "Locked");
@@ -1312,7 +1317,7 @@ test "a PDF is listed by its own title or its file's name, its cover made as it'
     try std.testing.expect(std.c.chmod(locked, 0) == 0);
     library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     try std.testing.expectEqual(@as(u32, 3), test_listed(&library));
     try std.testing.expectEqual(catalog.CoverState.failed, test_cover_state(&library, "Locked"));
     try std.testing.expectEqual(catalog.CoverState.saved, test_cover_state(&library, plain_title));
@@ -1337,7 +1342,7 @@ test "a build keeps each cover as made while its file is the same, but one remov
     {
         var library = try load(t.sources);
         defer library.deinit();
-        test_arrange(&library, .listed, .title, .all, "");
+        test_arrange(&library, .title, .all, "");
         try std.testing.expect(test_make_cover(&library, 0));
         try std.testing.expect(test_make_cover(&library, 0));
         const failed = test_cover_state(&library, "Locked");
@@ -1374,7 +1379,7 @@ test "a book replaced under the same name shows its own cover, made again, not t
     {
         var library = try load(t.sources);
         defer library.deinit();
-        test_arrange(&library, .listed, .title, .all, "");
+        test_arrange(&library, .title, .all, "");
         try std.testing.expect(test_make_cover(&library, 0));
         const made = test_book_titled(&library, "Book 0");
         try std.testing.expectEqual(catalog.CoverState.saved, made.cover);
@@ -1389,7 +1394,7 @@ test "a book replaced under the same name shows its own cover, made again, not t
     try test_add_epub(root, "Book 1");
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     const replaced_title = "Three Pages"; // The PDF's own
     // Its old picture gone with the file it was made from: made as it's first shown
     const state_now = test_cover_state(&library, replaced_title);
@@ -1449,7 +1454,7 @@ test "a book the walk finds that can't be read whole is listed by its name, neve
     _ = try test_write_book(root, "Spineless.epub", spineless);
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     try std.testing.expectEqual(@as(u32, 2), test_listed(&library));
     const torn = test_book_titled(&library, "Torn");
     try std.testing.expectEqual(catalog.Origin{ .walked = .by_name }, torn.origin);
@@ -1548,7 +1553,7 @@ test "an EPUB is added when its file was put here, for the newest first" {
     try std.testing.expect(facts.modified_s > 0);
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .added, .all, "");
+    test_arrange(&library, .added, .all, "");
     const listed = library.hero() orelse &test_page(&library, 0)[0];
     try std.testing.expectEqualStrings("Book 0", listed.title);
     try std.testing.expectEqual(@as(u64, @intCast(facts.modified_s)), listed.added);
@@ -1581,7 +1586,7 @@ test "an EPUB's cover is saved at the library's size as it's first shown, over o
     const drawn = try png_write.gray(alloc, large, &.{pdf_cover.drawn_by_note});
     try std.testing.expect(file.write_small(cover, drawn));
     var library = try load(t.sources);
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     const listed = library.hero() orelse &test_page(&library, 0)[0];
     // The build decoded no picture: the older one is kept from showing till it's made
     try std.testing.expectEqualStrings(cover, listed.thumbnail.?);
@@ -1628,7 +1633,7 @@ test "a page's books have the hero on the first page alone, and none while searc
     try std.testing.expect(state.save(&file.Kept.at(kindle_state), place));
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .recent, .all, "");
+    test_arrange(&library, .recent, .all, "");
     try std.testing.expect(library_ui.page_count(library.count()) > 1);
     const first = library.read_page(test_view(&library, 0), &test_read);
     try std.testing.expectEqualStrings(kindle, first.hero.?.path);
@@ -1636,7 +1641,7 @@ test "a page's books have the hero on the first page alone, and none while searc
     const second = library.read_page(test_view(&library, 1), &test_read);
     try std.testing.expectEqual(@as(?*catalog.Entry, null), second.hero);
     // A search's heading takes its place: the hero is listed among the matches instead
-    test_arrange(&library, .listed, .recent, .all, "Kindle");
+    test_arrange(&library, .recent, .all, "Kindle");
     const searched = library.read_page(test_view(&library, 0), &test_read);
     try std.testing.expectEqual(@as(?*catalog.Entry, null), searched.hero);
     try std.testing.expectEqual(2 * library_ui.page_books_max, library.count());
@@ -1659,7 +1664,7 @@ test "a book's place is read from its state file, found by one listing of the fo
     }));
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .recent, .all, "");
+    test_arrange(&library, .recent, .all, "");
     // The one in progress leads, as the book to continue
     const hero = library.hero().?;
     try std.testing.expectEqualStrings(kindle, hero.path);
@@ -1693,7 +1698,7 @@ test "files an older noface named by a book's file name move to its whole path's
     try std.testing.expect(state.save(&file.Kept.at(other_state), other_place));
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .recent, .all, "");
+    test_arrange(&library, .recent, .all, "");
     for ([_][]const u8{ dune, old_dune }) |book| {
         const saved = state.look(try state.path_for(&path, dir, book));
         try std.testing.expectEqual(@as(?u32, 42), saved.percent);
@@ -1781,7 +1786,7 @@ test "a folder of books that can't be listed builds the library once, not at eve
     try test_chmod("000", folder);
     errdefer test_chmod("755", folder) catch {}; // Ignored: only /tmp is left fuller
     var first = try load(t.sources);
-    test_arrange(&first, .listed, .title, .all, "");
+    test_arrange(&first, .title, .all, "");
     try std.testing.expectEqual(@as(u32, 1), test_listed(&first));
     const generation = first.shelf().generation;
     first.deinit();
@@ -1793,7 +1798,7 @@ test "a folder of books that can't be listed builds the library once, not at eve
     try test_chmod("755", folder);
     var listed = try load(t.sources);
     defer listed.deinit();
-    test_arrange(&listed, .listed, .title, .all, "");
+    test_arrange(&listed, .title, .all, "");
     try std.testing.expect(listed.shelf().generation != generation);
     try std.testing.expectEqual(@as(u32, 2), test_listed(&listed));
 }
@@ -1809,14 +1814,14 @@ test "a catalog that couldn't be read is read again at the next load, unchanged"
     const catalog_file = try path_in(&path, root, "catalog");
     try test_chmod("000", catalog_file); // There, but can't be read: none of its books
     var unread = try load(t.sources);
-    test_arrange(&unread, .listed, .recent, .all, "");
+    test_arrange(&unread, .recent, .all, "");
     try std.testing.expectEqual(@as(u32, 0), unread.count());
     unread.deinit();
     // Readable again, its size and time as they were: built again all the same
     try test_chmod("644", catalog_file);
     var read = try load(t.sources);
     defer read.deinit();
-    test_arrange(&read, .listed, .recent, .all, "");
+    test_arrange(&read, .recent, .all, "");
     try std.testing.expectEqual(@as(u32, 3), read.count() + @intFromBool(read.hero() != null));
 }
 
@@ -1969,8 +1974,12 @@ test "a cloud book hidden from its card is left out, and back for good once on t
     library.reload(null);
     try std.testing.expect(!test_shows(&library, "Away"));
     try std.testing.expect(test_shows(&library, "Kept"));
+    // Under no other filter, nor found by a search
+    for ([_]catalog.Filter{ .unread, .read, .downloaded }) |f| {
+        try std.testing.expect(!test_shows_in(&library, f, "Away"));
+    }
+    try std.testing.expectEqual(@as(u32, 0), library.matches("Away").entries.len);
     // Among the hidden books alone, marked so, none of them leading
-    try std.testing.expectEqual(@as(u32, 1), library.hidden_count());
     try std.testing.expect(test_shows_in(&library, .hidden, "Away"));
     try std.testing.expect(!test_shows_in(&library, .hidden, "Kept"));
     try std.testing.expect(library.hero() == null);
@@ -1988,13 +1997,13 @@ test "a cloud book hidden from its card is left out, and back for good once on t
 
 /// Whether the library shows the book titled `title`, as the hero or in its list.
 fn test_shows(library: *Library, title: []const u8) bool {
-    return test_shows_in(library, .listed, title);
+    return test_shows_in(library, .all, title);
 }
 
-/// Whether the books of `part` include the one titled `title`, hero or not.
-fn test_shows_in(library: *Library, part: index.Part, title: []const u8) bool {
+/// Whether the books `filter` lets through include the one titled `title`, hero or not.
+fn test_shows_in(library: *Library, filter: catalog.Filter, title: []const u8) bool {
     assert(title.len > 0);
-    test_arrange(library, part, .recent, .all, "");
+    test_arrange(library, .recent, filter, "");
     if (library.hero()) |h| assert(h.title.len > 0); // Every test names its books
     if (library.hero()) |h| {
         if (std.mem.eql(u8, h.title, title)) return true;
@@ -2015,7 +2024,7 @@ fn test_percent_of(library: *Library, title: []const u8) u32 {
 fn test_book_titled(library: *Library, title: []const u8) *catalog.Entry {
     assert(title.len > 0);
     assert(library.shared.in_use);
-    test_arrange(library, .listed, .recent, .all, "");
+    test_arrange(library, .recent, .all, "");
     if (library.hero()) |h| {
         if (std.mem.eql(u8, h.title, title)) return h;
     }
@@ -2045,7 +2054,7 @@ test "a book read and saved moves up, and keeps its place through a reload" {
     try t.init(root);
     defer t.deinit();
     var library = try load(t.sources);
-    test_arrange(&library, .listed, .recent, .all, "");
+    test_arrange(&library, .recent, .all, "");
     _ = test_page(&library, 0);
     // Not the hero: page one's last
     const last = test_read.picked(test_read.filled - 1);
@@ -2058,13 +2067,13 @@ test "a book read and saved moves up, and keeps its place through a reload" {
     progress.seconds_read = 60;
     progress.words_left = 1234;
     library.save(last.id, progress);
-    test_arrange(&library, .listed, .recent, .all, "");
+    test_arrange(&library, .recent, .all, "");
     try std.testing.expectEqualStrings(title, library.hero().?.title);
     try std.testing.expectEqual(@as(?u64, 1234), library.hero().?.words_left);
     library.deinit();
     var again = try load(t.sources);
     defer again.deinit();
-    test_arrange(&again, .listed, .progress, .unread, "");
+    test_arrange(&again, .progress, .unread, "");
     try std.testing.expectEqualStrings(title, again.hero().?.title);
     try std.testing.expectEqual(@as(u32, 50), again.hero().?.percent);
     try std.testing.expectEqual(@as(?u64, 1234), again.hero().?.words_left);
@@ -2085,7 +2094,7 @@ test "a book with a long path is listed, where one past 320 bytes was silently d
     try std.testing.expect(file.write_small(t.sources.catalog.path, row));
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .recent, .all, "");
+    test_arrange(&library, .recent, .all, "");
     _ = test_page(&library, 0);
     const listed = library.hero() orelse test_read.book(0);
     try std.testing.expectEqualStrings("Long", listed.title);
@@ -2107,7 +2116,7 @@ test "an EPUB's own series is listed when its package is stored, not deflated" {
     try std.testing.expect(file.write_small(written, data));
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     _ = test_page(&library, 0);
     const listed = library.hero() orelse test_read.book(0);
     try std.testing.expectEqualStrings("Dune", listed.title);
@@ -2152,7 +2161,7 @@ test "an EPUB the device's list gives is listed once, as the device's, not found
     try std.testing.expect(file.write_small(t.sources.catalog.path, row));
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     const listed = library.count() + @intFromBool(library.hero() != null);
     try std.testing.expectEqual(@as(u32, 2), listed);
     try std.testing.expect(test_shows(&library, "Listed"));
@@ -2201,7 +2210,7 @@ test "a walked EPUB whose path shares its key with one the device lists is liste
     try std.testing.expect(file.write_small(t.sources.catalog.path, rows));
     var library = try load(t.sources);
     defer library.deinit();
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     try std.testing.expect(test_shows(&library, "Listed"));
     try std.testing.expect(!test_shows(&library, listed_name)); // The device's, once
     try std.testing.expect(test_shows(&library, walked_name)); // Its key shared, walked
@@ -2216,7 +2225,7 @@ test "an index torn, damaged or cut short is built again as it's loaded" {
     try t.init(root);
     defer t.deinit();
     var good = try load(t.sources);
-    test_arrange(&good, .listed, .author, .all, "");
+    test_arrange(&good, .author, .all, "");
     const count = good.count();
     const generation = good.shelf().generation;
     good.deinit();
@@ -2237,7 +2246,7 @@ test "an index torn, damaged or cut short is built again as it's loaded" {
         try std.testing.expect(files.write_at(d.path, d.at, d.bytes));
         var rebuilt = try load(t.sources);
         defer rebuilt.deinit();
-        test_arrange(&rebuilt, .listed, .author, .all, "");
+        test_arrange(&rebuilt, .author, .all, "");
         try std.testing.expectEqual(count, rebuilt.count());
         try std.testing.expect(rebuilt.shelf().generation != last);
         last = rebuilt.shelf().generation;
@@ -2249,7 +2258,7 @@ test "an index torn, damaged or cut short is built again as it's loaded" {
     try std.testing.expect(file.write_small(records_path, shorter));
     var rebuilt = try load(t.sources);
     defer rebuilt.deinit();
-    test_arrange(&rebuilt, .listed, .author, .all, "");
+    test_arrange(&rebuilt, .author, .all, "");
     try std.testing.expectEqual(count, rebuilt.count());
 }
 
@@ -2274,7 +2283,7 @@ test "a build whose files can't be put in place leaves the library empty, not cr
     // Built once as it loaded: arranging it, or watching a download by a timer, doesn't
     // build again what failed, though now it would take
     try std.testing.expectEqual(0, std.c.rmdir(records_path));
-    test_arrange(&library, .listed, .title, .all, "");
+    test_arrange(&library, .title, .all, "");
     try std.testing.expect(library.state.ix == null);
     try std.testing.expectEqual(Download.waiting, library.watch_download());
     try std.testing.expect(library.state.ix == null);
@@ -2312,7 +2321,7 @@ test "every order lists the books as the catalog sorts the same books in a list"
     var library = try load(t.sources);
     defer library.deinit();
     const entries = blk: {
-        test_arrange(&library, .listed, .recent, .all, "");
+        test_arrange(&library, .recent, .all, "");
         var all: std.ArrayList(catalog.Entry) = .empty;
         const ix = library.state.ix.?;
         for (0..ix.header.count) |id| {
@@ -2329,7 +2338,7 @@ test "every order lists the books as the catalog sorts the same books in a list"
         break :blk all.items;
     };
     for (std.enums.values(catalog.Order)) |order| {
-        test_arrange(&library, .listed, order, .all, "");
+        test_arrange(&library, order, .all, "");
         const listed = try test_titles(&library, alloc);
         catalog.sort(entries, order);
         const hero_title = library.hero().?.title;
@@ -2356,9 +2365,9 @@ test "a large library takes the same memory as a small one, and is looked throug
         var library = try load(t.sources);
         defer library.deinit();
         const t1 = os.now_us();
-        test_arrange(&library, .listed, .title, .unread, "");
+        test_arrange(&library, .title, .unread, "");
         const t2 = os.now_us();
-        test_arrange(&library, .listed, .title, .unread, "17");
+        test_arrange(&library, .title, .unread, "17");
         const t3 = os.now_us();
         _ = test_page(&library, library_ui.page_count(library.count()) - 1);
         const t4 = os.now_us();

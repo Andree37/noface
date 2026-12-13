@@ -126,9 +126,24 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSL --retry 2 --connect-timeout 20 --m
 ## a book in the cloud is hidden from its card, which asks first and says deleting it is the device's own screens', and the library no longer lists it
 -- run
 -- run
-## the search sheet offers the hidden books while nothing's typed, they show on their own under a heading, and one is shown in the library again from its card
+## the filter's button drops the list of the filters the family offers, the one shown marked; a tap off it closes it, and one on Unread shows those
 -- run
 -- run
+-- run
+-- run
+## the hidden books ask for a PIN, chosen on the first visit and typed twice, show on their own under a heading, and one is shown in the library again
+-- run
+-- run
+-- run
+-- run
+## another filter, a search and locking each put the hidden books behind their PIN again; a wrong PIN is tried again, and the right one shows them
+-- run
+-- run
+-- run
+-- run
+-- run
+-- run
+/mnt/us/noface/noface-launch export
 -- run
 ## every key typed in the library's search shows, a space at the end too
 -- run

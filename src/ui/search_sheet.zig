@@ -13,7 +13,6 @@ const catalog = @import("../model/catalog.zig");
 const search = @import("../model/search.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const Font = @import("../gfx/font.zig").Font;
-const line_of = @import("../text/line.zig").of;
 
 /// Where the bar's layout starts: under the library's status strip. A screen may draw
 /// the sheet from higher up (`render_bar`'s `from`); the band down to here is then
@@ -62,10 +61,13 @@ const more_rise = style.space.small;
 /// search's count, a page that isn't there.
 pub const note_height = row_height;
 
-/// The note line's baseline, its text centred in its band.
-pub fn note_baseline(font: *const Font) i32 {
-    const baseline = font.centred_baseline(rows_top, note_height);
-    assert(baseline < rows_top + note_height);
+/// The baseline of note line `line` (the first is 0), its text centred in its band, a
+/// row's under the line before it.
+pub fn note_baseline(font: *const Font, line: u32) i32 {
+    assert(line < max_rows);
+    const band_top: i32 = @intCast(rows_top + line * note_height);
+    const baseline = font.centred_baseline(band_top, note_height);
+    assert(baseline < band_top + note_height);
     return baseline;
 }
 
@@ -87,11 +89,7 @@ comptime {
     assert(cancel_width >= style.fingertip);
 }
 
-pub const Hit = union(enum) { none, cancel, field, row: u32, hidden };
-
-/// While nothing's typed, the books hidden from the library are offered on the row
-/// under the hint, to list them.
-const hidden_row = 1;
+pub const Hit = union(enum) { none, cancel, field, row: u32 };
 
 /// The bar's own taps, from `from` (where the sheet is drawn from, as given to
 /// `render_bar`) down to the bar's foot, or null outside them.
@@ -101,34 +99,23 @@ pub fn bar_hit(from: u32, x: i32, y: i32) ?Hit {
     return if (x >= field_right) .cancel else .field;
 }
 
-/// What a tap on a sheet drawn from `from` lands on, with `rows` rows listed, or the
-/// hidden books offered (`hidden_offered`, with none listed).
-pub fn hit(from: u32, x: i32, y: i32, rows: u32, hidden_offered: bool) Hit {
+/// What a tap on a sheet drawn from `from` lands on, with `rows` rows listed.
+pub fn hit(from: u32, x: i32, y: i32, rows: u32) Hit {
     assert(rows <= max_rows);
-    if (hidden_offered) assert(rows == 0); // Offered only while nothing's typed
     if (bar_hit(from, x, y)) |h| return h;
     if (y >= rows_top and y < rows_bottom) {
         const row: u32 = @intCast(@divTrunc(y - rows_top, row_height));
         assert(row < max_rows + 1); // The band below the last whole row is a part row
         if (row < rows) return .{ .row = row };
-        if (hidden_offered and row == hidden_row) return .hidden;
     }
     return .none;
-}
-
-/// The middle of the hidden books' row's taps, while it's offered.
-pub fn place_hidden() style.Point {
-    const y: i32 = @intCast(rows_top + hidden_row * row_height + row_height / 2);
-    const point: style.Point = .{ .x = style.screen_width / 2, .y = y };
-    assert(hit(top, point.x, point.y, 0, true) == .hidden);
-    return point;
 }
 
 /// The middle of the Cancel button's taps.
 pub fn place_cancel() style.Point {
     const y: i32 = @intCast(bar_top + bar_height / 2);
     const point: style.Point = .{ .x = field_right + cancel_width / 2, .y = y };
-    assert(hit(top, point.x, point.y, 0, true) == .cancel);
+    assert(hit(top, point.x, point.y, 0) == .cancel);
     return point;
 }
 
@@ -137,7 +124,7 @@ pub fn place_row(row: u32) style.Point {
     assert(row < max_rows);
     const y: i32 = @intCast(rows_top + row * row_height + row_height / 2);
     const point: style.Point = .{ .x = style.screen_width / 2, .y = y };
-    assert(std.meta.eql(hit(top, point.x, point.y, row + 1, false), Hit{ .row = row }));
+    assert(std.meta.eql(hit(top, point.x, point.y, row + 1), Hit{ .row = row }));
     return point;
 }
 
@@ -207,8 +194,7 @@ fn draw_row(fonts: Fonts, page: Page, y: u32, title: []const u8, under: []const 
 
 /// The sheet over the status strip's screen, with `typed` in its field as typed, spaces
 /// and all, so every key shows. `matches` are indexes into `entries`, at most
-/// `max_rows` of them; `more` says whether others matched too. While nothing's typed,
-/// the `hidden` books hidden from the library are offered, when there are any.
+/// `max_rows` of them; `more` says whether others matched too.
 pub fn render(
     fonts: Fonts,
     page: Page,
@@ -216,7 +202,6 @@ pub fn render(
     entries: []const catalog.Entry,
     matches: []const u32,
     more: bool,
-    hidden: u32,
     keys: ?keyboard.State,
 ) !void {
     assert(matches.len <= max_rows);
@@ -228,18 +213,11 @@ pub fn render(
     const width = page.width - 2 * style.margin;
     if (search.words_of(typed).len == 0) {
         const hint = "Find a book by its title or its author.";
-        const hint_y = note_baseline(fonts.small);
+        const hint_y = note_baseline(fonts.small, 0);
         try fonts.small.draw(page, style.margin, hint_y, hint);
         fonts.small.fade(page, style.margin, hint_y, width, style.quiet);
-        if (hidden > 0) {
-            var count_buffer: [32]u8 = undefined;
-            const plural = if (hidden == 1) "" else "s";
-            const count = line_of(&count_buffer, "{d} book{s}", .{ hidden, plural });
-            const y = rows_top + hidden_row * row_height;
-            try draw_row(fonts, page, y, "Hidden books", count);
-        }
     } else if (matches.len == 0) {
-        const note_y = note_baseline(fonts.small);
+        const note_y = note_baseline(fonts.small, 0);
         try fonts.small.draw(page, style.margin, note_y, "No books match.");
     }
     for (matches, 0..) |match, index| {
@@ -260,21 +238,13 @@ pub fn render(
 test "bar, rows and keyboard each get their own taps" {
     const bar_y = bar_top + bar_height / 2;
     const cancel_x = field_right + cancel_width / 2;
-    try std.testing.expectEqual(Hit.cancel, hit(top, cancel_x, bar_y, 3, false));
-    try std.testing.expectEqual(Hit.field, hit(top, style.screen_width / 4, bar_y, 3, false));
+    try std.testing.expectEqual(Hit.cancel, hit(top, cancel_x, bar_y, 3));
+    try std.testing.expectEqual(Hit.field, hit(top, style.screen_width / 4, bar_y, 3));
     const x = style.screen_width / 4;
     const first_row = rows_top + row_height / 2;
-    try std.testing.expectEqual(Hit{ .row = 0 }, hit(top, x, first_row, 3, false));
-    try std.testing.expectEqual(Hit{ .row = 2 }, hit(top, x, first_row + 2 * row_height, 3, false));
-    try std.testing.expectEqual(Hit.none, hit(top, x, first_row + 3 * row_height, 3, false));
-}
-
-test "the hidden books' row is tapped only while it's offered" {
-    const x = style.screen_width / 4;
-    const y = rows_top + hidden_row * row_height + row_height / 2;
-    try std.testing.expectEqual(Hit.hidden, hit(top, x, y, 0, true));
-    try std.testing.expectEqual(Hit.none, hit(top, x, y, 0, false));
-    try std.testing.expectEqual(Hit.none, hit(top, x, rows_top + row_height / 2, 0, true));
+    try std.testing.expectEqual(Hit{ .row = 0 }, hit(top, x, first_row, 3));
+    try std.testing.expectEqual(Hit{ .row = 2 }, hit(top, x, first_row + 2 * row_height, 3));
+    try std.testing.expectEqual(Hit.none, hit(top, x, first_row + 3 * row_height, 3));
 }
 
 test "a sheet drawn from higher up takes taps from where it's drawn" {

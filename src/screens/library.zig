@@ -25,6 +25,8 @@ const reader = @import("reader.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const password_screen = @import("password.zig");
+const pin_screen = @import("pin.zig");
+const hidden_pin = @import("../model/hidden_pin.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
@@ -68,13 +70,12 @@ fn log_page(shown: []const catalog.Entry, page_index: u32) void {
 
 /// How the search sheet ended: cancelled, searching for what was typed, or a book
 /// opened from its list.
-const SearchEnd = union(enum) { cancel, search, open: u32, hidden }; // A match, by its row
+const SearchEnd = union(enum) { cancel, search, open: u32 }; // A match, by its row
 
 /// The search sheet, its matches listed as they're typed. Ends by cancelling (what was
-/// searched before stays), searching for what's typed (nothing clears the search),
-/// opening a book from the list, or, while nothing's typed, listing the hidden books.
-/// What's typed is the sheet's own (`typed`) until it ends: the library's look takes it
-/// only then, as its search (`Browser.searched`).
+/// searched before stays), searching for what's typed (nothing clears the search), or
+/// opening a book from the list. What's typed is the sheet's own (`typed`) until it
+/// ends: the library's look takes it only then, as its search (`Browser.searched`).
 const LibrarySearch = struct {
     pub const Result = SearchEnd;
     pub const touches = typing.touches;
@@ -104,9 +105,8 @@ const LibrarySearch = struct {
         // What's typed in the field, a space at its end too, so the key shows
         const keys_due = ls.typist.redraw_keys(part == .all);
         const keys: ?keyboard.State = if (keys_due) ls.typist.keys else null;
-        const hidden = if (words.len == 0) ls.lib.hidden_count() else 0;
         const typed = ls.typed.slice();
-        try search_sheet.render(a.ui, page, typed, ls.matches, listed, more, hidden, keys);
+        try search_sheet.render(a.ui, page, typed, ls.matches, listed, more, keys);
         // The keyboard only when its keys changed: otherwise the part above it
         const bottom: u32 = if (keys_due) a.display.screen.height else keyboard.top;
         try a.display.show_band(search_sheet.top, bottom - search_sheet.top);
@@ -117,11 +117,8 @@ const LibrarySearch = struct {
         // Cancel and the books listed act at once, a letter's accents showing or not
         if (t.y < keyboard.top) {
             const listed: u32 = @intCast(ls.matches.len);
-            // Offered while nothing's typed, as drawn
-            const hidden_offered = ls.typed.words().len == 0 and ls.lib.hidden_count() > 0;
-            switch (search_sheet.hit(search_sheet.top, t.x, t.y, listed, hidden_offered)) {
+            switch (search_sheet.hit(search_sheet.top, t.x, t.y, listed)) {
                 .cancel => return .close,
-                .hidden => return .{ .done = .hidden },
                 .row => |i| {
                     // A row tapped is one of those listed
                     assert(i < ls.matches.len);
@@ -149,6 +146,33 @@ const LibrarySearch = struct {
             return if (edit.any()) .{ .redraw = .changing } else .stay;
         }
         return ls.on_tap(.{ .x = h.x, .y = h.y, .us = 0 });
+    }
+};
+
+/// The filters' list, dropped under the filter's button over the library as drawn
+/// (ui/library.zig `render_list`): done with the filter tapped, or closed by a tap
+/// anywhere else (`Browser.filters_ended` puts back what it covered). Drawn in its box
+/// alone on the page waveform, as the battery's bubble is: no flash.
+const FilterList = struct {
+    pub const Result = catalog.Filter;
+    /// A tap picks or closes as it lands, as on the battery's bubble.
+    pub const touches = input_modes.Modes.sheet;
+    a: *app.App,
+    hero: bool, // Under the button of the page with the hero's place
+    shown: catalog.Filter, // Marked as chosen
+
+    pub fn draw(f: *FilterList, _: screen.Part) !void {
+        const a = f.a;
+        const box = library.list_rect(platform.offers, f.hero);
+        assert(box.w > 0);
+        try library.render_list(platform.offers, a.ui, a.display.on_screen(), f.hero, f.shown);
+        try a.display.show_rect(box.x, box.y, box.w, box.h);
+    }
+
+    pub fn on_tap(f: *FilterList, t: screen.Tap) !screen.Step(catalog.Filter) {
+        const picked = library.list_hit(platform.offers, f.hero, t.x, t.y) orelse return .close;
+        log.info("library filter {s}", .{@tagName(picked)});
+        return .{ .done = picked };
     }
 };
 
@@ -514,6 +538,8 @@ const Browser = struct {
     /// Drawn whole with the status as last read, or a charger came or went: it's read
     /// again on the first tick, a moment after, so the drawing never waits for it.
     status_stale: bool = false,
+    /// Wrong PINs typed for the hidden books lately, kept from one asking to the next.
+    pin_tries: hidden_pin.Tries = .{},
 
     /// What the library showed as the search sheet opened: its look and its page, put
     /// back if the search is cancelled.
@@ -532,9 +558,35 @@ const Browser = struct {
         /// The card offering `next`, the next of a series just finished.
         up_next: struct { offer: actions.UpNext, next: Picked },
         /// A book open, its record, and whether it was read before it was opened.
-        book: struct { child: screen.Child(reader.Reader), id: u32, was_read: bool },
+        book: BookOpen,
         /// A locked book's password asked for, the book then opened with it.
         password: struct { child: screen.Child(password_screen.Entry), chosen: Picked },
+        /// The filters' list, dropped from the filter's button.
+        filters: screen.Child(FilterList),
+        /// The hidden books' PIN asked for, or chosen: they show once it's right.
+        pin: screen.Child(pin_screen.PinEntry),
+    };
+
+    /// A book open, its record, and whether it was read before it was opened.
+    const BookOpen = struct {
+        child: screen.Child(reader.Reader),
+        id: u32,
+        was_read: bool,
+
+        /// How it ended, read before its slot is let go of. A book takes the lock and
+        /// leaving, so it only ever ends itself.
+        fn closed(open: *const BookOpen) Closed {
+            const result: Closed = .{
+                .outcome = open.child.ended().done,
+                .was_read = open.was_read,
+                .place_saved = open.child.screen.place_saved,
+                .progress = open.child.screen.read_so_far,
+                .leaving = open.child.screen.leaving,
+            };
+            // Never opened: never read, its place never saved over
+            if (result.outcome == .failed) assert(result.place_saved);
+            return result;
+        }
     };
 
     pub const Result = void;
@@ -756,31 +808,112 @@ const Browser = struct {
             },
             .up_next => return b.step(try b.offer_ended(), now),
             .book => |*open| {
-                // A book takes the lock and leaving, so it only ever ends itself
-                const closed: Closed = .{
-                    .outcome = open.child.ended().done,
-                    .was_read = open.was_read,
-                    .place_saved = open.child.screen.place_saved,
-                    .progress = open.child.screen.read_so_far,
-                    .leaving = open.child.screen.leaving,
-                };
+                const closed = open.closed();
                 const id = open.id;
                 const entry = open.child.screen.entry;
                 b.over = .none;
                 return b.step(try b.book_closed(id, entry, closed), now);
             },
-            .password => |*asked| {
-                // Read before the slot it's in is let go of, and its copies wiped there:
-                // the password is kept only here, while the book opens with it
-                const chosen = asked.chosen;
-                var ended = asked.child.ended();
-                defer if (ended == .done) forget_password(&ended.done);
-                forget_password(&asked.child.screen.typed);
-                if (asked.child.ending.? == .done) forget_password(&asked.child.ending.?.done);
+            .password => return b.password_resumed(now),
+            .filters => |c| {
                 b.over = .none;
-                return b.password_ended(chosen, ended, now);
+                return b.filters_ended(c.screen.hero, c.ended(), now);
+            },
+            .pin => |c| {
+                b.over = .none;
+                return b.pin_ended(c.screen.tries, c.ended(), now);
             },
         }
+    }
+
+    /// The filters' list, dropped under the button of the page with the hero's place or
+    /// one without (`hero`), ended: a filter picked, or none, which puts back what it
+    /// covered, its box alone.
+    fn filters_ended(
+        b: *Browser,
+        hero: bool,
+        ending: screen.Ending(catalog.Filter),
+        now: Now,
+    ) !screen.Step(void) {
+        const a = b.a;
+        assert(b.over == .none);
+        switch (ending) {
+            .done => |picked| return b.step(b.filtered(picked), now),
+            .closed, .interrupted => {
+                const box = library.list_rect(platform.offers, hero);
+                assert(box.w > 0);
+                a.display.put_back(b.under());
+                try a.display.show_rect(box.x, box.y, box.w, box.h);
+                return .stay;
+            },
+        }
+    }
+
+    /// The PIN's sheet ended, its count of wrong ones `tries` kept for the next asking:
+    /// the hidden books shown once it's right, else the page as it was.
+    fn pin_ended(
+        b: *Browser,
+        tries: hidden_pin.Tries,
+        ending: screen.Ending(void),
+        now: Now,
+    ) !screen.Step(void) {
+        assert(b.over == .none);
+        assert(b.lib.look().filter != .hidden); // Asked for only while they don't show
+        b.pin_tries = tries;
+        if (ending == .done) b.unlock();
+        return b.step(.{ .page = .{} }, now);
+    }
+
+    /// Filter `picked` from the list: its books shown, from their first page. The hidden
+    /// books ask their PIN first, unless they show already.
+    fn filtered(b: *Browser, picked: catalog.Filter) Next {
+        assert(b.over == .none);
+        var look = b.lib.look().*;
+        if (picked == .hidden and look.filter != .hidden) {
+            b.over = .{ .pin = .{ .screen = pin_screen.make(b.a, b.pin_tries) } };
+            return .{ .open = b.over.pin.frame() };
+        }
+        // Any other filter puts the hidden books behind their PIN again
+        look.filter = picked;
+        b.arrange(look);
+        return .{ .page = .{} };
+    }
+
+    /// The hidden books shown, their PIN just entered, from their first page: the one
+    /// place the library brings them into sight (books.zig `unlock_hidden`).
+    fn unlock(b: *Browser) void {
+        var look = b.lib.look().*;
+        assert(look.filter != .hidden); // Asked for only while they don't show
+        look.filter = .hidden;
+        look.words = .{}; // A search looks through the books listed alone
+        b.lib.unlock_hidden(look);
+        b.looked_anew();
+    }
+
+    /// The hidden books put behind their PIN again, should they show: All shown, from
+    /// its first page. As the device locks, and as a search opens, which looks through
+    /// the books listed alone; any other filter picked does it as it's picked.
+    fn relock(b: *Browser) void {
+        var look = b.lib.look().*;
+        if (look.filter != .hidden) return; // Behind their PIN already
+        look.filter = .all;
+        b.arrange(look);
+        assert(b.lib.look().filter != .hidden);
+    }
+
+    /// The password sheet ended, read before the slot it's in is let go of, and its
+    /// copies wiped there: the password is kept only here, while the book opens with it.
+    fn password_resumed(b: *Browser, now: Now) !screen.Step(void) {
+        assert(b.over == .password);
+        const asked = &b.over.password;
+        const chosen = asked.chosen;
+        assert(chosen.entry.is_local()); // A book here, locked
+        var ended = asked.child.ended();
+        defer if (ended == .done) forget_password(&ended.done);
+        forget_password(&asked.child.screen.typed);
+        if (asked.child.ending.? == .done) forget_password(&asked.child.ending.?.done);
+        b.over = .none;
+        return b.password_ended(chosen, ended, now);
     }
 
     /// The password sheet ended: the book opened with what was typed, or not at all.
@@ -830,7 +963,15 @@ const Browser = struct {
     /// The books arranged as `look`, from their first page.
     fn arrange(b: *Browser, look: books.Look) void {
         b.lib.arrange(look);
+        b.looked_anew();
+    }
+
+    /// The books just arranged anew: shown from their first page, and those read for the
+    /// page shown, read through the look before, read again as it's next drawn, never
+    /// taken for what it would be drawn from now (`shown_stale`).
+    fn looked_anew(b: *Browser) void {
         b.pages.page = 0;
+        b.shown_books.page = null;
         b.invariants();
     }
 
@@ -1097,15 +1238,21 @@ const Browser = struct {
             .prev => return b.turn(-1, t.touch()),
             .search => return b.open_search(),
             .clear_heading => {
+                // Back to every book: a search let go of, or the hidden books behind
+                // their PIN again
                 look.words = .{};
-                look.part = .listed;
+                if (look.filter == .hidden) look.filter = .all;
                 b.arrange(look);
                 return .{ .page = .{} };
             },
-            .tab => |f| {
-                look.filter = f;
-                b.arrange(look);
-                return .{ .page = .{} };
+            .filter => {
+                const list: FilterList = .{
+                    .a = a,
+                    .hero = b.pages.page == 0,
+                    .shown = look.filter,
+                };
+                b.over = .{ .filters = .{ .screen = list } };
+                return .{ .open = b.over.filters.frame() };
             },
             .sort => {
                 look.order = look.order.next();
@@ -1179,24 +1326,19 @@ const Browser = struct {
             .search,
             .stats,
             .clear_heading,
-            .tab,
+            .filter,
             => .nothing,
         };
     }
 
     /// The search sheet, over the books listed: a search finds among them, so the
-    /// hidden books, if they show, give way to them under it.
+    /// hidden books, if they show, go behind their PIN again first.
     fn open_search(b: *Browser) Next {
         assert(b.over == .none);
-        b.invariants();
+        b.relock();
         // Kept before the sheet changes them: a cancelled search shows that page again
         const kept: SearchKept = .{ .look = b.lib.look().*, .page = b.pages.page };
-        // A search looks through every book, not the hidden ones alone
-        if (kept.look.part == .hidden) {
-            var look = kept.look;
-            look.part = .listed;
-            b.arrange(look);
-        }
+        assert(kept.look.filter != .hidden);
         const sheet = LibrarySearch{ .a = b.a, .lib = &b.lib, .typed = kept.look.words };
         b.over = .{ .search = .{ .child = .{ .screen = sheet }, .kept = kept } };
         return .{ .open = b.over.search.child.frame() };
@@ -1220,8 +1362,7 @@ const Browser = struct {
     }
 
     /// The search sheet ended: cancelled, locked or leaving, what was searched before
-    /// (`kept`) stays; else the library searches for what was `typed`, shows the hidden
-    /// books, or opens a match.
+    /// (`kept`) stays; else the library searches for what was `typed`, or opens a match.
     fn searched(
         b: *Browser,
         ending: screen.Ending(SearchEnd),
@@ -1237,23 +1378,16 @@ const Browser = struct {
         var look = b.lib.look().*;
         switch (end) {
             .cancel => {
-                // The page shown before the sheet, and what it was drawn from, so the
-                // page held as shown is still the one on screen
+                // The page shown before the sheet, made ready again: a copy of the one
+                // held, unless the hidden books showed, which the sheet put behind
+                // their PIN as it opened
                 b.lib.arrange(kept.look);
                 b.pages.page = kept.page;
                 b.invariants();
-                try b.a.display.present(b.under().get(&b.a.display), .screen);
-                return .nothing;
+                return .{ .page = .{} };
             },
             .search => {
                 look.words = typed;
-                b.arrange(look);
-                return .{ .page = .{} };
-            },
-            .hidden => {
-                look.words = .{};
-                look.part = .hidden;
-                look.filter = .all; // Every one of them, as few as they are
                 b.arrange(look);
                 return .{ .page = .{} };
             },
@@ -1488,6 +1622,8 @@ const Browser = struct {
     }
 
     fn on_lock(b: *Browser) Next {
+        // Woken, the hidden books ask their PIN again
+        b.relock();
         const hero: ?*const catalog.Entry = b.lib.hero();
         // Not put back on waking: it's all drawn again, fresh
         assert(b.over == .none);
@@ -1535,7 +1671,7 @@ const Turns = struct {
                 .next => 1,
                 .prev => -1,
                 .none, .menu, .battery, .hero, .hero_dots, .clear_heading => null,
-                .tab, .sort, .search, .stats, .book => null,
+                .filter, .sort, .search, .stats, .book => null,
             },
             .swipe => |swipe| swipe.direction,
             .page_key => |key| key.direction,

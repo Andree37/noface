@@ -439,7 +439,8 @@ pub const Snapshot = enum {
     highlight,
     offer,
     hide,
-    @"search-hidden",
+    filters,
+    pin,
     @"hidden-books",
     downloading,
 };
@@ -450,10 +451,10 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
     return switch (which) {
         // Another device's place, offered on a card
         .offer => .initOne(.reading_place),
-        // A cloud book's actions, the books hidden from the store's list, and a book
-        // coming down from it
+        // A cloud book's actions, the PIN the books hidden from the store's list are
+        // kept behind, those books, and a book coming down from it
         .hide,
-        .@"search-hidden",
+        .pin,
         .@"hidden-books",
         .downloading,
         => .initMany(&.{ .catalog, .store }),
@@ -474,6 +475,7 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .note,
         .picture,
         .highlight,
+        .filters,
         => .empty,
     };
 }

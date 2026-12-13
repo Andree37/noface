@@ -64,7 +64,7 @@ pub const PageEntry = struct {
         const note_height = keyboard.top - search_sheet.content_top;
         page.fill_rect(0, search_sheet.content_top, page.width, note_height, style.white);
         if (e.note.len > 0) {
-            const baseline = search_sheet.note_baseline(a.ui.small);
+            const baseline = search_sheet.note_baseline(a.ui.small, 0);
             try a.ui.small.draw(page, style.margin, baseline, e.note);
         }
         const keys_due = e.typist.redraw_keys(part == .all);

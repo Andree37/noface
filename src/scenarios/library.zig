@@ -30,6 +30,12 @@ const hold = taps.hold;
 const keyboard = @import("../ui/keyboard.zig");
 const wait = taps.wait;
 const library_screen = @import("../screens/library.zig");
+const catalog = @import("../model/catalog.zig");
+const hidden_pin = @import("../model/hidden_pin.zig");
+const platform = @import("../platform.zig");
+const lock_it = taps.lock_it;
+const lock_shown = taps.lock_shown;
+const wake = taps.wake;
 
 /// A wait past the library's idle tick, its clock's, by `taps.settle_ms`: the pages
 /// either side are looked at again on it.
@@ -44,6 +50,42 @@ const swipe = taps.swipe;
 
 /// What a book in the cloud needs of the device: its list, and a store it's kept in.
 const cloud_needs: std.EnumSet(Feature) = .initMany(&.{ .catalog, .store });
+
+/// The filter's button, which drops the filters' list.
+const filter_button = tap_on(library_ui.place(.filter));
+
+/// Filter `f`'s row in the list the filter's button drops: tapped only in a scenario
+/// that needs what the family must offer for it (`library_ui.filters_offered`).
+fn filter_row(f: catalog.Filter) Step {
+    const p = library_ui.list_place(platform.offers, f) orelse unreachable; // Offered
+    return tap_on(p);
+}
+
+/// The grid's first book, `cloud`'s one in the cloud, hidden from its card, then the
+/// hidden books asked for from the filters' list: their PIN's sheet.
+fn to_hidden() [8 + to_pin_steps]Step {
+    return [_]Step{
+        settle,
+        hold_in(library_ui.book_rect(0, 0)),
+        lift,
+        settle,
+        card_row(3, 2), // Hide from this library
+        settle,
+        card_row(2, 0), // Hide it
+        settle,
+    } ++ to_pin();
+}
+
+/// The hidden books asked for from the filters' list: their PIN's sheet.
+fn to_pin() [to_pin_steps]Step {
+    return .{ filter_button, settle, filter_row(.hidden), settle };
+}
+const to_pin_steps = 4;
+
+/// `to_hidden`, then "1234" chosen as their PIN, typed twice: the hidden books shown.
+fn unlocked() [8 + to_pin_steps + 2 * (hidden_pin.digits_count + 1)]Step {
+    return to_hidden() ++ typed("1234") ++ [_]Step{settle} ++ typed("1234") ++ [_]Step{settle};
+}
 
 /// A device whose catalog lists one book in the cloud, not on it.
 const cloud: World.Device = .{ .catalog = .{ .books = &.{.{
@@ -207,43 +249,49 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "the search sheet offers the hidden books while nothing's typed, they show " ++
-            "on their own under a heading, and one is shown in the library again from its card",
+        .name = "the filter's button drops the list of the filters the family offers, the " ++
+            "one shown marked; a tap off it closes it, and one on Unread shows those",
+        .run = struct {
+            fn run() !void {
+                const open_list = [_]Step{ settle, filter_button, settle };
+                const listed = try play_on(.{ .library = true, .snapshot = .filters }, &open_list);
+                try expect(listed.looks_right, "the filters' list looks different");
+                const plain = try play_on(.{ .library = true }, &.{settle});
+                const closed = try play_on(.{ .library = true }, &(open_list ++ [_]Step{
+                    page_middle,
+                    settle,
+                }));
+                try expect(closed.screen_hash == plain.screen_hash, "the list left a mark");
+                const unread = try play_on(.{ .library = true }, &(open_list ++ [_]Step{
+                    filter_row(.unread),
+                    settle,
+                }));
+                try expect(unread.screen_hash != plain.screen_hash, "Unread wasn't shown");
+            }
+        }.run,
+    },
+    .{
+        .name = "the hidden books ask for a PIN, chosen on the first visit and typed twice, " ++
+            "show on their own under a heading, and one is shown in the library again",
         .needs = cloud_needs,
         .run = struct {
             fn run() !void {
-                const hide_steps = [_]Step{
-                    settle,
-                    hold_in(library_ui.book_rect(0, 0)), // The grid's first: the cloud book
-                    lift,
-                    settle,
-                    card_row(3, 2), // Hide from this library
-                    settle,
-                    card_row(2, 0), // Hide it
-                    settle,
-                    tap_on(library_ui.place(.search)),
-                    settle,
-                };
-                const offering: World = .{
-                    .library = true,
-                    .device = cloud,
-                    .snapshot = .@"search-hidden",
-                };
-                const offered = try play_on(offering, &hide_steps);
-                try expect(offered.looks_right, "the hidden books' row looks different");
-                const list_steps = hide_steps ++ [_]Step{
-                    tap_on(search_sheet.place_hidden()),
-                    settle,
-                };
+                const asking: World = .{ .library = true, .device = cloud, .snapshot = .pin };
+                const asked = try play_on(asking, &to_hidden());
+                try expect(asked.looks_right, "the PIN sheet looks different");
+                try expect(asked.hidden == 1, "the book wasn't hidden");
                 const listing: World = .{
                     .library = true,
                     .device = cloud,
                     .snapshot = .@"hidden-books",
                 };
-                const listed = try play_on(listing, &list_steps);
+                const listed = try play_on(listing, &unlocked());
                 try expect(listed.looks_right, "the hidden books look different");
-                try expect(listed.hidden == 1, "the book wasn't hidden");
-                const shown = try play_on(.{ .library = true, .device = cloud }, &(list_steps ++
+                // Typed differently the second time: chosen again, the books still hidden
+                const differ = try play_on(.{ .library = true, .device = cloud }, &(to_hidden() ++
+                    typed("1234") ++ [_]Step{settle} ++ typed("4321") ++ [_]Step{settle}));
+                try expect(differ.screen_hash != listed.screen_hash, "a PIN unsure was taken");
+                const shown = try play_on(.{ .library = true, .device = cloud }, &(unlocked() ++
                     [_]Step{
                         hold_in(library_ui.book_rect(0, 0)), // The hidden book, alone
                         lift,
@@ -252,6 +300,42 @@ pub const all = [_]Scenario{
                         settle,
                     }));
                 try expect(shown.hidden == 0, "the book wasn't shown again");
+            }
+        }.run,
+    },
+    .{
+        .name = "another filter, a search and locking each put the hidden books behind " ++
+            "their PIN again; a wrong PIN is tried again, and the right one shows them",
+        .needs = cloud_needs,
+        .run = struct {
+            fn run() !void {
+                const world: World = .{ .library = true, .device = cloud };
+                const listed = try play_on(world, &unlocked());
+                // Every book, then the hidden asked for again: the PIN's sheet, as chosen
+                const to_all = [_]Step{ filter_button, settle, filter_row(.all), settle };
+                const relocked = unlocked() ++ to_all;
+                const every = try play_on(world, &relocked);
+                try expect(every.hidden == 1, "the book wasn't hidden still");
+                const asked = try play_on(world, &(relocked ++ to_pin()));
+                try expect(asked.screen_hash != listed.screen_hash, "shown without the PIN");
+                const wrong = try play_on(world, &(relocked ++ to_pin() ++ typed("9999") ++
+                    [_]Step{settle}));
+                try expect(wrong.screen_hash != listed.screen_hash, "a wrong PIN showed them");
+                const right = try play_on(world, &(relocked ++ to_pin() ++ typed("9999") ++
+                    [_]Step{settle} ++ typed("1234") ++ [_]Step{settle}));
+                try expect(right.screen_hash == listed.screen_hash, "the right PIN didn't");
+                // Locked and woken: every book, as before they were asked for
+                const locked = [_]Step{ lock_it, lock_shown, wake, settle };
+                const woken = try play_on(world, &(unlocked() ++ locked));
+                try expect(woken.screen_hash == every.screen_hash, "they showed past a lock");
+                // A search cancelled: every book too
+                const searched = try play_on(world, &(unlocked() ++ [_]Step{
+                    tap_on(library_ui.place(.search)),
+                    settle,
+                    tap_on(search_sheet.place_cancel()),
+                    settle,
+                }));
+                try expect(searched.screen_hash == every.screen_hash, "they showed past a search");
             }
         }.run,
     },
@@ -429,7 +513,9 @@ pub const all = [_]Scenario{
                 const last = library_ui.grid_size(true);
                 const r = try play_on(.{ .library = true, .books = &unread_books }, &.{
                     // Each once the screen before it is drawn, as taps are dropped till then
-                    tap_on(library_ui.place(.{ .tab = .unread })),
+                    filter_button,
+                    settle,
+                    filter_row(.unread),
                     settle,
                     tap_on(library_ui.place(.next)),
                     settle,

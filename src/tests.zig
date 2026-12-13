@@ -61,6 +61,7 @@ test {
     _ = @import("render/picture_kept.zig");
     _ = @import("render/page_work.zig");
     _ = @import("screens/password.zig");
+    _ = @import("screens/pin.zig");
     _ = @import("gfx/picture_zoom.zig");
     _ = @import("gfx/png.zig");
     _ = @import("gfx/png_write.zig");
@@ -143,6 +144,7 @@ test {
     _ = @import("sys/zone.zig");
     _ = @import("screens/lock.zig");
     _ = @import("model/hidden.zig");
+    _ = @import("model/hidden_pin.zig");
     _ = @import("screens/screen.zig");
     _ = @import("screens/places.zig");
     _ = @import("screens/drag.zig");

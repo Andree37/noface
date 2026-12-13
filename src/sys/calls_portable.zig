@@ -312,6 +312,11 @@ pub fn getpid() i32 {
     assert(pid > 0);
     return pid;
 }
+
+/// The user this process runs as: 0 for root.
+pub fn getuid() u32 {
+    return c.getuid();
+}
 pub fn ioctl(fd: i32, request: u32, argument: usize) usize { // usize: Linux's syscall ABI
     assert(request != 0);
     return linux_result(c.ioctl(fd, @intCast(request), argument));
@@ -354,6 +359,14 @@ pub fn restore_signals(before: SignalMask) void {
     var replaced: c.sigset_t = 0;
     const rc = c.pthread_sigmask(c.SIG.SETMASK, &before, &replaced);
     assert(rc == 0); // A set the system gave: never refused
+}
+
+/// As calls.zig `ignore_broken_pipe` says.
+pub fn ignore_broken_pipe() void {
+    var c_action: c.Sigaction = std.mem.zeroes(c.Sigaction);
+    c_action.handler = .{ .handler = c.SIG.IGN };
+    const rc = c.sigaction(c.SIG.PIPE, &c_action, null);
+    assert(rc == 0); // PIPE may be ignored, and the action is a valid one
 }
 
 // usize: Linux's syscall ABI

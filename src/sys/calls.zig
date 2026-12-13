@@ -81,6 +81,7 @@ pub const fsync = chosen.fsync;
 pub const symlink = chosen.symlink;
 pub const mkdir = chosen.mkdir;
 pub const getpid = chosen.getpid;
+pub const getuid = chosen.getuid;
 pub const ioctl = chosen.ioctl;
 pub const Sigaction = chosen.Sigaction;
 pub const sigaction = chosen.sigaction;
@@ -98,6 +99,21 @@ pub const block_signals = if (is_linux) block_signals_linux else portable.block_
 /// Sets the calling thread's blocked signals back to `before`, as `block_signals`
 /// returned them.
 pub const restore_signals = if (is_linux) restore_signals_linux else portable.restore_signals;
+
+/// A write to a pipe nobody reads fails with an error from then on, rather than ending
+/// the process: for a program whose printing is only to be seen, by a reader that may
+/// go away before it's done.
+pub const ignore_broken_pipe = if (is_linux)
+    ignore_broken_pipe_linux
+else
+    portable.ignore_broken_pipe;
+
+fn ignore_broken_pipe_linux() void {
+    var action = std.mem.zeroes(linux.Sigaction);
+    action.handler = .{ .handler = linux.SIG.IGN };
+    const rc = linux.sigaction(linux.SIG.PIPE, &action, null);
+    assert(!failed(rc)); // PIPE may be ignored, and the action is a valid one
+}
 
 fn block_signals_linux() SignalMask {
     const all = linux.sigfillset();

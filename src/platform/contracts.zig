@@ -242,15 +242,24 @@ pub fn lights_invariants(comptime M: type) void {
 /// own ways to open noface, kept current); and `notice`, a
 /// few short lines shown over the device's own screen by the device's own means, as
 /// noface may not be able to drive that screen: the launcher's word that noface can't
-/// run here.
+/// run here. And `with_rights`, first: the device's own launcher may run noface's
+/// without the rights noface needs (the screen's, the touch panel's), which it gets the
+/// device's way (`Rights`).
 pub fn Launch(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const start_wait_ms = u32;
         pub const before_start = fn () void;
         pub const notice = fn ([]const [:0]const u8) void;
+        pub const with_rights = fn () Rights;
     };
 }
+
+/// What `Launch.with_rights` found: the launcher has the rights noface needs already,
+/// and goes on; a copy of it run with them took over (started noface, or said why it
+/// couldn't), so this one ends; or none could be had, which it said where the
+/// device's launcher shows what it prints, so this one ends having failed.
+pub const Rights = enum { here, handed_over, refused };
 
 /// Nothing beyond their types.
 pub fn launch_invariants(comptime M: type) void {

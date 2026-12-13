@@ -38,6 +38,7 @@ const first_run = @import("launcher/first_run.zig");
 const NotePath = @import("sys/wifi_note.zig").NotePath;
 const service = @import("sys/service.zig");
 const os = @import("sys/os.zig");
+const linux = @import("sys/calls.zig");
 const file = @import("sys/file.zig");
 const logging = @import("logging.zig");
 const calendar = @import("base/calendar.zig");
@@ -146,6 +147,15 @@ pub fn main(init: std.process.Init.Minimal) void {
         .autostart => autostart(envp),
         .e2e => e2e(envp, if (argv.len >= 3) std.mem.sliceTo(argv[2], 0) else ""),
         .launched, .now => {
+            // The rights noface needs first, while what the launcher prints still goes
+            // where the device's launcher shows it, a reader that may stop reading
+            // before it's done: its printing is only to be seen
+            linux.ignore_broken_pipe();
+            switch (launch.with_rights()) {
+                .here => {},
+                .handed_over => return, // The copy with them goes on
+                .refused => std.process.exit(1),
+            }
             // The device's launcher (or the shell) gets its prompt back straight away
             const side = service.detach(launch_log) catch |err| {
                 log.info("launch: {s}", .{@errorName(err)});

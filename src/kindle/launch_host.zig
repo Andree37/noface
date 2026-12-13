@@ -12,6 +12,8 @@ const file = @import("../sys/file.zig");
 const calls = @import("../sys/calls.zig");
 const paths = @import("paths.zig");
 const Kept = @import("kept_copy.zig").Kept;
+const os = @import("../sys/os.zig");
+const contracts = @import("../platform/contracts.zig");
 
 /// From the search bar, KPM repaints the stock screen about 2 s after launching:
 /// noface starts after that, so it isn't drawn over.
@@ -58,6 +60,49 @@ fn keep(kept: *const Kept) void {
             log.info("launch: {s} was {s}, copied: {}", .{ kept.copy, @tagName(state), ok });
         },
     }
+}
+
+/// Where a KMC jailbreak keeps its su (gandalf), which runs a command as root for a
+/// program that isn't: the library launcher's, KPM's, then each architecture's own,
+/// the first two linked to the right one by KMC's hotfix. One of another architecture
+/// may run too; one that can't is passed over.
+const su_paths = [_][:0]const u8{
+    "/var/local/mkk/su",
+    "/var/local/kmc/bin/su",
+    "/var/local/kmc/kindlehf/bin/su",
+    "/var/local/kmc/kindlepw2/bin/su",
+};
+
+/// The longest su may take to run the launcher as root: that copy only leaves its
+/// session (src/launch.zig) and returns.
+const su_wait_ms: u64 = 10_000;
+
+/// What the library's launcher shows, from what noface-launch prints, when no su gave
+/// it root.
+const refused_lines =
+    \\noface needs root to start, and the jailbreak's su refused it.
+    \\Run the KMC hotfix again, then open noface once more.
+;
+
+/// Root, which noface needs for the screen and the touch panel: had already from SSH
+/// and KPM; the library's launcher runs noface's starter as the framework user, so the
+/// launcher runs again as root through KMC's su, the first that does it.
+pub fn with_rights() contracts.Rights {
+    comptime assert(su_paths.len > 0);
+    comptime assert(std.mem.startsWith(u8, paths.launcher, "/")); // As su's shell runs it
+    if (calls.getuid() == 0) return .here;
+    for (su_paths) |su| {
+        if (!file.exists(su)) continue;
+        const argv = [_:null]?[*:0]const u8{ su, "-c", paths.launcher };
+        const child = process.spawn(&argv) orelse continue;
+        _ = calls.close(child.out); // Ignored: only read, never written: what it prints is unread
+        const code = process.wait_until(child.pid, os.now_us() + su_wait_ms * 1000);
+        if (code == 0) return .handed_over;
+        log.info("launch: {s} gave no root ({?d})", .{ su, code });
+    }
+    // To where the library's launcher shows it: its pipe, the launcher's own output
+    std.debug.print("{s}\n", .{refused_lines});
+    return .refused;
 }
 
 /// Prints `lines` over the Kindle's own screen with eips, a row each, left there until

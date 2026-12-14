@@ -8,7 +8,6 @@ const assert = std.debug.assert;
 const Box = @import("../../pdf/matrix.zig").Box;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.pdf_view);
-const app = @import("../../app.zig");
 const pdf_text = @import("../../pdf/text.zig");
 const book_model = @import("../../model/book.zig");
 const layout_text = @import("../../layout/text.zig");
@@ -18,16 +17,47 @@ const style = @import("../../ui/style.zig");
 const Matrix = @import("../../pdf/matrix.zig").Matrix;
 const memory = @import("../../base/memory.zig");
 const shown_store = @import("shown_store.zig");
+const worker = @import("../../sys/worker.zig");
+const workspace = @import("../../gfx/workspace.zig");
+const pdf_document = @import("../../pdf/document.zig");
+const page_ink = @import("../../model/page_ink.zig");
+const stand_in_faces = @import("../../render/stand_in.zig");
 const Held = render_view.Held;
 const View = render_view.View;
 
-/// Draws page `index` into `page`, the view's area its top rows (pdf_place.zig), or
-/// puts it there as `saved` holds it when that's this page (shown_store.zig): its
-/// words found by where they're drawn into `hits`, those `marks` highlight underlined
-/// as `underline` says, as on a book's own pages.
+/// A page drawn by the worker (sys/worker.zig), beside the event loop: what `draw`
+/// takes, lent to it alone until it's taken back. The view, `budget` and the screen's
+/// decoders the view decodes in (gfx/decoder_memory.zig) its own meanwhile, and what it
+/// draws into (`page`, `hits`), its poster leaving them be, and `marks` unchanged.
+pub const Job = struct {
+    view: *View,
+    budget: *memory.Budget,
+    index: u32,
+    page: Page,
+    saved: ?shown_store.Shown,
+    hits: *layout_text.Hits,
+    marks: []const book_model.Mark,
+    underline: layout_text.Underline,
+
+    pub fn job(j: *Job) worker.Job {
+        assert(j.index < j.view.doc.pages.len);
+        return .{ .context = j, .run = run };
+    }
+
+    /// Draws the page, on the worker's thread where it runs beside.
+    fn run(context: *anyopaque) void {
+        const j: *Job = @ptrCast(@alignCast(context));
+        draw(j.view, j.budget, j.index, j.page, j.saved, j.hits, j.marks, j.underline);
+    }
+};
+
+/// Draws page `index` into `page`, the view's area its top rows (pdf_place.zig), in
+/// `budget`, the pages budget, or puts it there as `saved` holds it when that's this
+/// page (shown_store.zig): its words found by where they're drawn into `hits`, those
+/// `marks` highlight underlined as `underline` says, as on a book's own pages.
 pub fn draw(
     view: *View,
-    a: *app.App,
+    budget: *memory.Budget,
     index: u32,
     page: Page,
     saved: ?shown_store.Shown,
@@ -37,7 +67,6 @@ pub fn draw(
 ) void {
     assert(index < view.doc.pages.len);
     assert(view.area.height <= page.height);
-    const budget = &a.regions.pages_budget;
     hits.clear();
     const placing = put_saved(view, budget, index, page, saved) orelse
         shown_now(view, budget, index, page) orelse return; // Nothing drawn: no words to hold
@@ -170,4 +199,62 @@ fn draw_underline(page: Page, box: style.Rect, underline: layout_text.Underline)
     assert(box.h > 0);
     const rows = @min(box.h, underline.thick_px);
     page.fill_rect(box.x, box.y + box.h - rows, box.w, rows, style.black);
+}
+
+/// The area a test's page is shown in: of no device in particular, so every layout's
+/// tests agree.
+const test_area: render_view.Area = .{ .width = 300, .height = 400, .side = 8, .top = 24 };
+
+/// What a test's page is drawn by, as the reader draws it: the testing allocator its
+/// decoders' memory, as large a workspace as the app's, and the reading underline.
+const test_decoders: workspace.Memory = .{
+    .parent = std.testing.allocator,
+    .limit = workspace.bytes_max,
+};
+const test_underline: layout_text.Underline = .{
+    .thick_px = style.reading.underline_thick,
+    .above_foot_px = style.reading.underline_above_foot,
+};
+
+test "a page drawn by the worker beside the event loop is the page drawn in turn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var region = try memory.Region.reserve("pdf view test", .bump, 8 << 20);
+    defer region.release();
+    var budget: memory.Budget = .{ .name = "pdf view test", .region = &region, .limit = 8 << 20 };
+    const doc = try pdf_document.Document.open(alloc, @embedFile("../../testdata/pages.pdf"), "");
+    const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
+    @memset(ink, null); // None from its text: its box found from its pages drawn
+    const faces: stand_in_faces.Faces = .{ .cjk = null };
+    var view = try View.open(alloc, test_decoders, doc, faces, ink, null, test_area, &budget);
+    var drawn: [2]struct { pixels: []u8, hits: *layout_text.Hits } = undefined;
+    for ([_]worker.Runs{ .beside, .in_turn }, &drawn) |runs, *d| {
+        var w: worker.Worker = .{ .runs = runs };
+        try w.start();
+        defer w.stop();
+        d.pixels = try alloc.alloc(u8, test_area.width * test_area.height);
+        d.hits = try alloc.create(layout_text.Hits);
+        d.hits.* = .{};
+        var job: Job = .{
+            .view = &view,
+            .budget = &budget,
+            .index = 0,
+            .page = .{
+                .buf = d.pixels,
+                .width = test_area.width,
+                .height = test_area.height,
+                .stride = test_area.width,
+            },
+            .saved = null,
+            .hits = d.hits,
+            .marks = &.{},
+            .underline = test_underline,
+        };
+        w.post(job.job());
+        w.finish();
+    }
+    try std.testing.expectEqualSlices(u8, drawn[1].pixels, drawn[0].pixels);
+    try std.testing.expect(drawn[0].hits.word_count > 0); // Its words found, as in turn
+    try std.testing.expectEqual(drawn[1].hits.word_count, drawn[0].hits.word_count);
 }

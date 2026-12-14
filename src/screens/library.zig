@@ -1116,9 +1116,9 @@ const Browser = struct {
         return .{ .context = b, .step = prepare_near_step, .steps_max = near_steps_max };
     }
 
-    fn prepare_near_step(context: *anyopaque) bool {
+    fn prepare_near_step(context: *anyopaque) epd.Ahead.Did {
         const b: *Browser = @ptrCast(@alignCast(context));
-        return b.prepare_near();
+        return if (b.prepare_near()) .piece else .none_left;
     }
 
     /// One step of making the pages either side of the one shown ready, the way

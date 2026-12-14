@@ -77,13 +77,19 @@ const soon_refresh: Refresh = .page;
 pub const Ahead = struct {
     steps_left: u32 = 0,
 
-    /// What a step does: one piece of the work, and whether any is left after it; and
-    /// the most steps the work takes, after which it's dropped.
+    /// What a step does: one piece of the work, and what's left after it (`Did`); and
+    /// the most pieces the work takes, after which it's dropped.
     pub const Work = struct {
         context: *anyopaque,
-        step: *const fn (context: *anyopaque) bool,
+        step: *const fn (context: *anyopaque) Did,
         steps_max: u32,
     };
+
+    /// What a step did: a piece of the work, more maybe left (`piece`); nothing, as the
+    /// piece is being done beside the event loop (sys/worker.zig), the next step taking
+    /// it back once it's done (`waits`), which counts no step, as the piece it waits
+    /// for is bounded and counted as it's taken back; or nothing, none left (`none_left`).
+    pub const Did = enum { piece, waits, none_left };
 
     /// Whether any of the work is left to do.
     pub fn pending(ahead: *const Ahead) bool {
@@ -98,12 +104,18 @@ pub const Ahead = struct {
         assert(ahead.pending());
     }
 
-    /// One step of `work`, if any are left: false once it's done, or out of steps.
-    pub fn step(ahead: *Ahead, work: Work) bool {
-        if (ahead.steps_left == 0) return false;
-        ahead.steps_left -= 1;
-        if (!work.step(work.context)) ahead.steps_left = 0;
-        return ahead.pending();
+    /// One step of `work`, if any are left, and what it did: `none_left` once it's done,
+    /// or out of steps.
+    pub fn step(ahead: *Ahead, work: Work) Did {
+        if (ahead.steps_left == 0) return .none_left;
+        const did = work.step(work.context);
+        switch (did) {
+            .piece => ahead.steps_left -= 1,
+            .waits => assert(ahead.steps_left > 0), // Still pending: taken back by a step
+            .none_left => ahead.steps_left = 0,
+        }
+        if (ahead.steps_left == 0) return .none_left;
+        return did;
     }
 
     /// The work dropped: what it was for has gone.
@@ -613,7 +625,11 @@ fn show_with_ahead(
     // rest are the screen's, a tick at a time
     for (0..work.steps_max) |_| {
         if (in_flight_done(S, s)) break;
-        if (!ahead.step(work)) break;
+        // A piece being done beside leaves nothing to do here: the refresh waited for
+        switch (ahead.step(work)) {
+            .piece => {},
+            .waits, .none_left => break,
+        }
     }
     const ahead_us = os.now_us();
     try s.settle();
@@ -867,11 +883,11 @@ const TestWork = struct {
     done: u32 = 0,
     steps: u32,
 
-    fn step(context: *anyopaque) bool {
+    fn step(context: *anyopaque) Ahead.Did {
         const w: *TestWork = @ptrCast(@alignCast(context));
         assert(w.done < w.steps);
         w.done += 1;
-        return w.done < w.steps;
+        return if (w.done < w.steps) .piece else .none_left;
     }
 };
 
@@ -888,9 +904,9 @@ test "work ahead runs while the refresh does, the rest a step at a time after" {
     try std.testing.expect(shown.queued_us <= shown.done_us);
     try std.testing.expectEqual(@as(u32, 0), work.done);
     try std.testing.expect(ahead.pending());
-    try std.testing.expect(ahead.step(as_work));
-    try std.testing.expect(ahead.step(as_work));
-    try std.testing.expect(!ahead.step(as_work)); // Its last: nothing left
+    try std.testing.expectEqual(Ahead.Did.piece, ahead.step(as_work));
+    try std.testing.expectEqual(Ahead.Did.piece, ahead.step(as_work));
+    try std.testing.expectEqual(Ahead.Did.none_left, ahead.step(as_work)); // Its last
     try std.testing.expect(!ahead.pending());
     try std.testing.expectEqual(@as(u32, 3), work.done);
     // Out of steps before the work is done: dropped all the same
@@ -898,7 +914,7 @@ test "work ahead runs while the refresh does, the rest a step at a time after" {
     var one_step = as_work;
     one_step.steps_max = 1;
     ahead.begin(one_step);
-    try std.testing.expect(!ahead.step(as_work));
+    try std.testing.expectEqual(Ahead.Did.none_left, ahead.step(as_work));
     try std.testing.expectEqual(@as(u32, 1), work.done);
 }
 

@@ -68,6 +68,14 @@ pub const Display = struct {
     /// (`page`): made once, with the rest, and counted with them (setup.zig
     /// `app_shapes`).
     shapes: *page_mod.Shapes,
+    /// How many times every page drawn was dropped (`forget_pages`): a page whose draw
+    /// began before the last time is drawn from what was dropped, so never kept.
+    forgets: u32 = 0,
+
+    /// A page being drawn into a slot (`begin_draw`), and when: kept as drawn by
+    /// `end_draw` only if no page was dropped since, as one drawn beside the event loop
+    /// may be while it's drawn (screens/reader/session.zig `draw_near`).
+    pub const Drawing = struct { slot: *Slot, forgets: u32 };
 
     /// A display for `screen`, its page cache, overlay and shapes made in `alloc`. The screen
     /// is the one every layout is worked out for (style.screen): checked here, where the
@@ -235,7 +243,7 @@ pub const Display = struct {
     /// given up for it if none is free (layout/page_cache.zig). It holds no page until
     /// `end_draw`, and pixels lent from it before now are known stale: a draw that
     /// fails leaves it empty, never half of another page that still looks cached.
-    pub fn begin_draw(d: *Display, page_index: u32, center: u32) *Slot {
+    pub fn begin_draw(d: *Display, page_index: u32, center: u32) Drawing {
         assert(d.slot_for(page_index) == null); // Drawn only when not cached already
         var cached: [slots_count]?u32 = undefined;
         for (&d.slots, &cached) |*slot, *c| c.* = slot.page;
@@ -245,15 +253,20 @@ pub const Display = struct {
         slot.page = null;
         slot.drawn +%= 1;
         slot.hits.clear();
-        return slot;
+        return .{ .slot = slot, .forgets = d.forgets };
     }
 
-    /// The slot `begin_draw` gave, drawn whole: it now holds page `page_index`.
-    pub fn end_draw(d: *Display, slot: *Slot, page_index: u32) void {
+    /// The slot `begin_draw` gave, drawn whole: it now holds page `page_index`, unless
+    /// every page was dropped since the draw began, when it holds none. Whether it's
+    /// kept.
+    pub fn end_draw(d: *Display, drawing: Drawing, page_index: u32) bool {
+        const slot = drawing.slot;
         assert(slot.page == null); // As `begin_draw` left it
         assert(d.slot_for(page_index) == null);
+        if (drawing.forgets != d.forgets) return false; // Drawn from what was dropped
         slot.page = page_index;
         assert(d.slot_for(page_index).? == slot);
+        return true;
     }
 
     /// The screen as it is now, kept in a page slot given up for it and lent as a
@@ -277,6 +290,7 @@ pub const Display = struct {
             assert(slot.buf.len == d.screen.pixels.len); // Each holds a whole screen
             slot.page = null;
         }
+        d.forgets +%= 1; // A page being drawn is drawn from what was dropped too
     }
 };
 
@@ -288,23 +302,39 @@ test "a page drawn into the cache is cached once drawn whole; pixels lent before
     defer d.release(alloc);
     // Page 5 drawn whole, and lent to a sheet
     const five = d.begin_draw(5, 5);
-    d.end_draw(five, 5);
+    try std.testing.expect(d.end_draw(five, 5));
     const lent: Backdrop = .{
-        .pixels = five.buf,
-        .lent = .{ .slot = @intCast(five - &d.slots[0]), .drawn = five.drawn },
+        .pixels = five.slot.buf,
+        .lent = .{ .slot = @intCast(five.slot - &d.slots[0]), .drawn = five.slot.drawn },
     };
     try std.testing.expect(lent.holds(&d));
     // Pages 4 and 6 fill the other slots; page 9's draw takes 5's slot and fails
     // before it's done
-    d.end_draw(d.begin_draw(4, 5), 4);
-    d.end_draw(d.begin_draw(6, 5), 6);
+    try std.testing.expect(d.end_draw(d.begin_draw(4, 5), 4));
+    try std.testing.expect(d.end_draw(d.begin_draw(6, 5), 6));
     const nine = d.begin_draw(9, 9);
-    try std.testing.expect(nine == five);
+    try std.testing.expect(nine.slot == five.slot);
     try std.testing.expect(d.slot_for(5) == null);
     try std.testing.expect(d.slot_for(9) == null);
     try std.testing.expect(!lent.holds(&d));
     // Drawn again, it's cached
     const again = d.begin_draw(9, 9);
-    d.end_draw(again, 9);
-    try std.testing.expect(d.slot_for(9).? == again);
+    try std.testing.expect(d.end_draw(again, 9));
+    try std.testing.expect(d.slot_for(9).? == again.slot);
+}
+
+test "a page whose draw began before every page was dropped isn't kept" {
+    const alloc = std.testing.allocator;
+    var screen = try platform.Screen.fake(alloc, style.screen_width, style.screen_height);
+    defer alloc.free(screen.map);
+    var d = try Display.init(alloc, &screen);
+    defer d.release(alloc);
+    // Page 5 being drawn (beside, say) as the pages are dropped: drawn from what was
+    const five = d.begin_draw(5, 5);
+    d.forget_pages();
+    try std.testing.expect(!d.end_draw(five, 5));
+    try std.testing.expect(d.slot_for(5) == null);
+    // Drawn again from now on, it's kept
+    try std.testing.expect(d.end_draw(d.begin_draw(5, 5), 5));
+    try std.testing.expect(d.slot_for(5) != null);
 }

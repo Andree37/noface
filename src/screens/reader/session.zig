@@ -34,6 +34,7 @@ const back_button = @import("back_button.zig");
 const placed = @import("../placed.zig");
 const book_notes = @import("book_notes.zig");
 const epd = @import("../../epd/screen.zig");
+const decoder_memory = @import("../../gfx/decoder_memory.zig");
 const touch_zones = @import("../../input/touch.zig");
 
 /// The page counter in the footer's middle: its left, this far left of the middle.
@@ -101,6 +102,21 @@ pub const Session = struct {
     /// Drawing the pages either side of the one shown, so a turn to either is a copy:
     /// while its refresh runs, then a step a tick (`epd.Ahead`), the reader's.
     ahead: epd.Ahead = .{},
+    /// A PDF's page being drawn ahead by the worker (`draw_near`), lent the book's view,
+    /// the pages budget and the screen's decoders until it's taken back (`take_beside`,
+    /// `settle`): null with none.
+    beside: ?Beside = null,
+
+    /// A page being drawn by the worker: page `page`, by `job`, into `drawing`'s slot.
+    const Beside = struct {
+        page: u32,
+        drawing: display.Display.Drawing,
+        job: pdf_view.Job,
+    };
+
+    /// What became of a page drawn beside, looked at (`take_beside`): still being drawn,
+    /// or taken back, drawn whole, or not, to be drawn as it's turned to.
+    const Taken = enum { drawing, drawn, failed };
 
     /// How many pages there are so far: a page per break, which a book's paragraphs bound.
     pub fn page_count(s: *const Session) u32 {
@@ -153,6 +169,7 @@ pub const Session = struct {
     /// encoded in `alloc`: where the reader stops (locking, closing), never between taps.
     pub fn save_derived(s: *Session, alloc: std.mem.Allocator) void {
         assert(s.current < s.paging.pages.len);
+        assert(s.beside == null); // The view the event loop's
         // Counted as the book opened, whichever pages are saved
         assert(s.pace.words.before.len == s.paragraphs.len + 1);
         s.paging.save(alloc, s.paragraphs, s.pace.words);
@@ -163,6 +180,7 @@ pub const Session = struct {
     /// book closes, where its time is the library's opening, never the lock screen's.
     pub fn save_shown(s: *Session, alloc: std.mem.Allocator) void {
         assert(s.current < s.paging.pages.len);
+        assert(s.beside == null); // The view and the pages budget the event loop's
         const f = switch (s.paging.kind) {
             .fixed => |*f| f,
             .flowing => return, // Laid out by noface: its pages are drawn as they're laid
@@ -492,17 +510,21 @@ pub const Session = struct {
         try a.footer.draw(page, right - try a.footer.measure(t), y, t);
     }
 
-    /// Get a rendered page, reusing a cached one when possible.
+    /// Page `index` drawn, a cached one when it is: the page drawn beside taken back first
+    /// (`settle`), as it may be this one, and what it was lent the event loop's again,
+    /// to draw another with. A page not cached is drawn on the event loop, the slot for
+    /// it given up from the window around `center`.
     pub fn ensure(s: *Session, index: u32, center: u32) ![]const u8 {
         check.thatf(index < s.paging.pages.len, "page {d} of {d}", .{ index, s.paging.pages.len });
         const count = s.paging.pages.len;
         check.thatf(center < count, "page {d} of {d}", .{ center, count });
         const a = s.app;
         if (a.display.slot_for(index)) |slot| return slot.buf;
-        const slot = a.display.begin_draw(index, center);
-        const buf = slot.buf;
-        const page = a.display.page(buf);
-        const hits = &slot.hits;
+        s.settle();
+        if (a.display.slot_for(index)) |slot| return slot.buf;
+        const drawing = a.display.begin_draw(index, center);
+        const page = a.display.page(drawing.slot.buf);
+        const hits = &drawing.slot.hits;
         // Drawn to end where the next page starts, as it was laid out: the page before
         // the reader's place was cut short there, and would otherwise run on into it
         // The App's layout, from the settings, with the book's own: its marks and its
@@ -516,15 +538,27 @@ pub const Session = struct {
         switch (s.paging.kind) {
             .fixed => |f| {
                 const para = s.paging.pages[index].para;
+                const budget = &a.regions.pages_budget;
                 const marks = layout.marks;
-                pdf_view.draw(f.view, a, para, page, f.shown, hits, marks, layout.underline);
+                pdf_view.draw(f.view, budget, para, page, f.shown, hits, marks, layout.underline);
             },
             .flowing => {
                 const at = s.paging.pages[index];
                 _ = try text.render_page(a.body, page, s.paragraphs, at, &layout, hits);
             },
         }
+        try s.draw_over(page, index);
+        const kept = a.display.end_draw(drawing, index);
+        assert(kept); // Nothing drops the pages while the event loop draws one
+        return drawing.slot.buf;
+    }
 
+    /// What's drawn over page `index`, its text or PDF page drawn into `page`: its
+    /// counter, a bookmark's ribbon, the time left and the Back button.
+    fn draw_over(s: *Session, page: Page, index: u32) !void {
+        assert(index < s.paging.pages.len);
+        const a = s.app;
+        assert(page.width == a.display.screen.width);
         const pages: u32 = @intCast(s.paging.pages.len); // A book's pages fit a u32, as indexes
         const most = std.math.maxInt(u32);
         var label: [std.fmt.count("{d} / {d}", .{ most, most })]u8 = undefined;
@@ -541,9 +575,6 @@ pub const Session = struct {
         if (s.back.place != null) {
             try s.back.draw_on(page, a.ui.small, s.paging.pages, !s.layout_pending());
         }
-
-        a.display.end_draw(slot, index);
-        return buf;
     }
 
     /// The page the reader is on, drawn, lent from the page cache to a sheet drawn over
@@ -602,7 +633,15 @@ pub const Session = struct {
 
     /// Whether some of the pages either side of the one shown are still to be drawn.
     pub fn ahead_pending(s: *const Session) bool {
+        if (s.beside != null) assert(s.ahead.pending()); // Taken back by a step
         return s.ahead.pending();
+    }
+
+    /// Whether a page drawn ahead is still being drawn beside the event loop: its next
+    /// step only waits, till the worker's wake says it's done (sys/worker.zig `wake_fd`).
+    pub fn waits_beside(s: *const Session) bool {
+        if (s.beside == null) return false;
+        return !s.app.work.done();
     }
 
     /// One step of drawing the pages either side of the one shown, for a tick.
@@ -616,36 +655,135 @@ pub const Session = struct {
         return .{ .context = s, .step = draw_near_step, .steps_max = near_steps_max };
     }
 
-    fn draw_near_step(context: *anyopaque) bool {
+    fn draw_near_step(context: *anyopaque) epd.Ahead.Did {
         const s: *Session = @ptrCast(@alignCast(context));
         return s.draw_near();
     }
 
     /// Draws one of the pages either side of the one shown that isn't drawn, the next
-    /// first: false once none is left, or one couldn't be drawn, which is then drawn as
-    /// it's turned to, saying why. One page a step, so a touch waits for one page at
-    /// most: the steps yield between pages, to the refresh's end (`epd.Ahead`) and to
-    /// the input between ticks. A page isn't cut into smaller steps, as its drawing
-    /// can't be left and taken up again (a PDF's content is walked once, start to end);
-    /// a PDF page's is bounded instead by the renderer's bound on a page's work
-    /// (render/page_work.zig), past which the rest of it is passed over.
-    fn draw_near(s: *Session) bool {
+    /// first, and says what it did (`epd.Ahead.Did`): none left once both are, or one
+    /// couldn't be drawn, which is then drawn as it's turned to, saying why. One page
+    /// a step, so a touch waits for one page at most: the steps yield between pages, to
+    /// the refresh's end (`epd.Ahead`) and to the input between ticks. A page isn't cut
+    /// into smaller steps, as its drawing can't be left and taken up again (a PDF's
+    /// content is walked once, start to end); a PDF page's is bounded instead by the
+    /// renderer's bound on a page's work (render/page_work.zig), past which the rest of
+    /// it is passed over.
+    ///
+    /// A PDF's page is drawn by the worker (`post_beside`), beside the event loop where
+    /// the device has a core to give it, so a touch waits for none: a step meanwhile
+    /// only looks whether it's done, and takes it back once it is.
+    fn draw_near(s: *Session) epd.Ahead.Did {
+        if (s.beside != null) return did_of(s.take_beside());
+        const page = s.near_undrawn() orelse return .none_left;
+        switch (s.paging.kind) {
+            .fixed => {
+                s.post_beside(page);
+                return did_of(s.take_beside()); // In turn, drawn as it was posted
+            },
+            .flowing => {
+                _ = s.ensure(page, s.current) catch |err| {
+                    log.info("page {d} not drawn ahead: {s}", .{ page + 1, @errorName(err) });
+                    return .none_left;
+                };
+                return .piece;
+            },
+        }
+    }
+
+    /// The page after the one shown, else the one before, that isn't drawn: null once
+    /// both are, or the book has neither.
+    fn near_undrawn(s: *Session) ?u32 {
         const index = s.current;
         assert(index < s.paging.pages.len);
         const after: ?u32 = if (index + 1 < s.paging.pages.len) index + 1 else null;
         const before: ?u32 = if (index > 0) index - 1 else null;
         for ([_]?u32{ after, before }) |near| {
             const page = near orelse continue;
-            if (s.app.display.slot_for(page) != null) continue;
-            _ = s.ensure(page, index) catch |err| {
-                log.info("page {d} not drawn ahead: {s}", .{ page + 1, @errorName(err) });
-                return false;
-            };
-            return true;
+            if (s.app.display.slot_for(page) == null) return page;
         }
-        return false;
+        return null;
+    }
+
+    /// Lends the worker the drawing of PDF page `page` into a slot given up for it
+    /// (`pdf_view.Job`): the book's view, the pages budget, the screen's decoders, and
+    /// the slot are its own until it's taken back (`take_beside`, `settle`), as are the
+    /// book's marks, which nothing changes meanwhile. Run beside the event loop where
+    /// the device has a core to give it, else as it's posted.
+    fn post_beside(s: *Session, page: u32) void {
+        assert(page < s.paging.pages.len);
+        assert(s.beside == null);
+        const a = s.app;
+        assert(!a.work.busy()); // The library's covers settled as the book opened
+        const f = &s.paging.kind.fixed;
+        const drawing = a.display.begin_draw(page, s.current);
+        s.beside = .{ .page = page, .drawing = drawing, .job = .{
+            .view = f.view,
+            .budget = &a.regions.pages_budget,
+            .index = s.paging.pages[page].para,
+            .page = a.display.page(drawing.slot.buf),
+            .saved = f.shown,
+            .hits = &drawing.slot.hits,
+            .marks = s.notes.marks.items,
+            .underline = a.layout.underline,
+        } };
+        decoder_memory.lend_beside();
+        a.work.post(s.beside.?.job.job());
+        assert(a.work.busy());
+    }
+
+    /// Takes back the page drawn beside, if it's done (`finish_beside`), and says what
+    /// became of it.
+    fn take_beside(s: *Session) Taken {
+        assert(s.beside != null);
+        if (!s.app.work.take()) return .drawing;
+        return s.finish_beside();
+    }
+
+    /// Waits for the page drawn beside, if one is still drawn, and takes it back: for
+    /// anything but a turn, which may use what it's lent (the reader's `on_act`), and
+    /// for a page to draw on the event loop (`ensure`).
+    pub fn settle(s: *Session) void {
+        if (s.beside == null) return;
+        s.app.work.finish();
+        // A page not drawn whole is drawn as it's turned to, as `finish_beside` says
+        _ = s.finish_beside();
+        assert(s.beside == null);
+    }
+
+    /// Whether a page is being drawn beside, not yet taken back.
+    pub fn drawing_beside(s: *const Session) bool {
+        return s.beside != null;
+    }
+
+    /// The page drawn beside, done and taken back from the worker: the screen's decoders
+    /// the event loop's again, what goes over the page drawn (`draw_over`), and the page
+    /// kept as drawn, unless every page was dropped since it was posted (display.zig
+    /// `end_draw`). Failed when what goes over it can't be drawn, saying why: the slot
+    /// is left holding no page, to be drawn as it's turned to.
+    fn finish_beside(s: *Session) Taken {
+        const beside = s.beside.?;
+        assert(!s.app.work.busy()); // Taken back
+        decoder_memory.take_back();
+        s.beside = null;
+        s.draw_over(beside.job.page, beside.page) catch |err| {
+            log.info("page {d} not drawn ahead: {s}", .{ beside.page + 1, @errorName(err) });
+            return .failed;
+        };
+        // Dropped since it was posted: drawn again as a step finds it undrawn
+        _ = s.app.display.end_draw(beside.drawing, beside.page);
+        return .drawn;
     }
 };
+
+/// What a step drawing a page beside did (`epd.Ahead.Did`), by what became of it.
+fn did_of(taken: Session.Taken) epd.Ahead.Did {
+    return switch (taken) {
+        .drawing => .waits,
+        .drawn => .piece,
+        .failed => .none_left,
+    };
+}
 
 /// Logs a turn to page `index` (counted from 0) from the touch that asked for it, its
 /// refresh `shown`. A tap on a page is taken as the finger lifts, so from the touch
@@ -840,6 +978,7 @@ const pages_fallback = [_]book_model.Pos{.{}};
 /// is drawn: a save on the user drive can take a while, and the drawing never waits.
 pub fn relayout(a: *app.App, s: *Session) !void {
     assert(s.current < s.paging.pages.len);
+    assert(s.beside == null); // From over the book, which waited for it
     assert(a.regions.pages_budget.region.?.kind == .bump);
     a.apply_settings() catch |err| {
         log.info("settings failed: {s}", .{@errorName(err)});

@@ -382,6 +382,7 @@ pub const Reader = struct {
         assert(r.reading_started);
         assert(r.view == .page);
         if (r.outside.offer == null) return r.ready();
+        r.s.settle(); // The first page's neighbour, drawn beside, back before the card
         // Read further on another device: asked over the first page, as stock asks
         const c = r.outside.open_offer(r.a, r.alloc, r.s) catch |err| {
             return r.fail(@errorName(err));
@@ -402,7 +403,9 @@ pub const Reader = struct {
             }
         }
         if (r.s.layout_pending()) tick_us = layout_tick_us;
-        if (r.status_due() or r.draws_ahead()) tick_us = screen.after_shown_us;
+        // A page drawn beside wakes the wait as it's done (sys/worker.zig `wake_fd`)
+        const ahead_due = r.draws_ahead() and !r.s.waits_beside();
+        if (r.status_due() or ahead_due) tick_us = screen.after_shown_us;
         // The Back button counts, where a resting thumb otherwise wouldn't
         const exempt = if (r.reading()) r.s.back_zone() else null;
         assert(tick_us > 0);
@@ -530,6 +533,7 @@ pub const Reader = struct {
     fn after(r: *Reader) screen.Step(Outcome) {
         if (r.opening) |f| {
             assert(r.over != .none);
+            r.s.settle(); // What's over the book may decode, or draw pages
             r.opening = null;
             return .{ .push = f };
         }
@@ -552,6 +556,7 @@ pub const Reader = struct {
     fn on_act(r: *Reader, action: input_mod.Action) !screen.Step(Outcome) {
         assert(r.s.current < r.s.paging.pages.len);
         assert(r.reading_started);
+        if (!r.goes_on_beside(action)) r.s.settle();
         if (r.s.layout_pending() and view_rules.needs_all_pages(action, r.view, r.sheet(), r.s)) {
             try r.s.finish_layout();
             // The page's footer gains its count; anything else is about to be redrawn
@@ -569,6 +574,22 @@ pub const Reader = struct {
             },
         }
         return r.after();
+    }
+
+    /// Whether `action` goes on while a page is drawn beside (sess.Session `draw_near`):
+    /// a turn, which waits for it only to show that page (sess.Session `ensure`), and
+    /// the tick that takes it back once it's done. Anything else may use what it's lent
+    /// (the book's view, the memory the pages and the screen's pictures are drawn in,
+    /// the marks), so waits for it first.
+    fn goes_on_beside(r: *Reader, action: input_mod.Action) bool {
+        if (!r.reading() or r.run != null) return false; // Its own touches: none turns alone
+        return switch (action) {
+            .tick => r.draws_ahead(),
+            .swipe, .page_key => true,
+            .tap => |t| r.classify_tap(t.x, t.y) == .turn,
+            .hold, .pull, .drag, .drag_end, .charger => false,
+            .lock, .unlock, .computer, .stop => false,
+        };
     }
 
     /// Ready for the next action, the book still in front: what the last one left in
@@ -604,6 +625,7 @@ pub const Reader = struct {
     /// The book closes: its place saved, Wi-Fi back, and its memory let go of.
     fn finish(r: *Reader, outcome: Outcome) screen.Step(Outcome) {
         assert(r.data.len > 0); // Its file mapped until `release` lets go of it
+        r.s.settle(); // Failing from anywhere: what the page drawn beside holds, back
         // Running ends with the book: its pace saved, and the device free to sleep
         if (r.run != null) r.leave_running();
         if (r.reading_started) {
@@ -658,6 +680,9 @@ pub const Reader = struct {
         assert(r.reading_started);
         assert(r.s.current < r.s.paging.pages.len);
         assert(r.data.len > 0);
+        // Only the page alone draws ahead beside, a step taking it back
+        if (r.s.drawing_beside()) assert(r.reading());
+        if (r.s.drawing_beside()) assert(r.s.ahead_pending());
     }
 
     /// The page alone is up: the reading clock runs, and the page's own corners count.
@@ -810,6 +835,7 @@ pub const Reader = struct {
             r.s.step_ahead();
             return;
         }
+        assert(!r.s.drawing_beside()); // Taken back by the steps above, or `on_act`
         if (r.s.layout_pending()) { // A first open laid out a little more
             if (try r.s.layout_step()) try r.show_page_count();
             // Running goes on meanwhile: its pages are laid out ahead as it turns

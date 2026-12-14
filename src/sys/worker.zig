@@ -48,6 +48,10 @@ pub const Worker = struct {
     /// A pipe, both ends non-blocking: a byte written to it as each job is done, before
     /// `stage` says so, so a poll on its read end ends then. Only on a thread of its own.
     wake: [2]i32 = .{ -1, -1 },
+    /// Whether the byte the job done wrote has been read (`catch_up`, `take`): until it
+    /// is, a wait still polls the pipe, which ends it at once. Written on the event
+    /// loop's thread alone.
+    byte_read: bool = false,
 
     /// No job: one may be posted.
     const idle: u32 = 0;
@@ -117,6 +121,7 @@ pub const Worker = struct {
         assert(w.job == null);
         if (w.runs == .beside) assert(w.thread != null); // Started
         w.job = job;
+        w.byte_read = false;
         switch (w.runs) {
             .in_turn => {
                 job.run(job.context);
@@ -160,13 +165,19 @@ pub const Worker = struct {
         assert(taken);
     }
 
-    /// The pipe's read end while a job runs beside, for a wait to end as it's done; null
-    /// with none running: none posted, one done (its byte read by `catch_up`, whoever
-    /// takes it back and whenever), or in turn, where a job is done before `post`
-    /// returns. A job done and not taken back never keeps a wait from waiting.
+    /// The pipe's read end while a job runs beside, for a wait to end as it's done, and
+    /// once it's done until its byte is read: a job done after the event loop last
+    /// looked (`catch_up`), before it decided how long to wait, still ends the wait.
+    /// Null with none running: none posted, one done and its byte read (by `catch_up`,
+    /// whoever takes it back and whenever), or in turn, where a job is done before
+    /// `post` returns. A job done and caught up never keeps a wait from waiting.
     pub fn wake_fd(w: *const Worker) ?i32 {
         if (w.runs == .in_turn) return null;
-        if (w.stage.load(.acquire) != posted) return null;
+        switch (w.stage.load(.acquire)) {
+            posted => {},
+            finished => if (w.byte_read) return null,
+            else => return null, // Idle, or stopping, which `stop` waits out
+        }
         assert(w.wake[0] >= 0);
         return w.wake[0];
     }
@@ -182,6 +193,7 @@ pub const Worker = struct {
 
     /// Reads every byte the thread wrote, so the next poll waits again.
     fn empty_wake(w: *Worker) void {
+        w.byte_read = true; // Written before `finished`: read with the rest below
         if (w.runs == .in_turn) return;
         assert(w.wake[0] >= 0);
         var bytes: [8]u8 = undefined;
@@ -317,6 +329,8 @@ test "a job done and not taken back ends no wait after its byte is read" {
     _ = linux.poll(&fds, fds.len, -1);
     test_wait_done(&w);
     try std.testing.expect(w.done());
+    // Done since the event loop last looked: its wait still ends at once on the byte
+    try std.testing.expectEqual(@as(?i32, w.wake[0]), w.wake_fd());
     w.catch_up();
     // Done, not taken back: nothing to wait on, and its pipe empty for the next job
     try std.testing.expectEqual(@as(?i32, null), w.wake_fd());

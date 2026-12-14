@@ -89,11 +89,13 @@ pub const sigaction = chosen.sigaction;
 /// The signals a thread blocks, as `block_signals` hands them back to restore.
 pub const SignalMask = if (is_linux) linux.sigset_t else portable.SignalMask;
 
-/// Blocks every signal on the calling thread alone, and returns those it blocked
-/// before, for `restore_signals`. A thread started meanwhile starts with every signal
-/// blocked, as a new thread takes its starter's: for a thread that must never be cut
-/// short, from its first instruction, a signal then going to a thread that takes it
-/// (the main one, which handles it).
+/// Blocks every signal on the calling thread alone but the faults its own code raises
+/// (`faults`), and returns those it blocked before, for `restore_signals`. A thread
+/// started meanwhile starts with them blocked, as a new thread takes its starter's: for
+/// a thread that must never be cut short, from its first instruction, a signal then
+/// going to a thread that takes it (the main one, which handles it). A fault is the
+/// faulting thread's alone, and blocked the kernel ends the process with no handler
+/// run, so no crash report: it's left to the handler.
 pub const block_signals = if (is_linux) block_signals_linux else portable.block_signals;
 
 /// Sets the calling thread's blocked signals back to `before`, as `block_signals`
@@ -115,8 +117,13 @@ fn ignore_broken_pipe_linux() void {
     assert(!failed(rc)); // PIPE may be ignored, and the action is a valid one
 }
 
+/// The signals a thread's own code raises, at the instruction that faults: a bad
+/// address, a mapped file cut short under it, a bad instruction, a division, a trap.
+const faults = [_]linux.SIG{ .SEGV, .BUS, .ILL, .FPE, .TRAP };
+
 fn block_signals_linux() SignalMask {
-    const all = linux.sigfillset();
+    var all = linux.sigfillset();
+    for (faults) |fault| linux.sigdelset(&all, fault);
     var before = linux.sigemptyset();
     const rc = linux.sigprocmask(linux.SIG.BLOCK, &all, &before);
     assert(!failed(rc)); // A full set, of the kernel's own size: never refused

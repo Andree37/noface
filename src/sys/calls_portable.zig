@@ -343,10 +343,14 @@ pub const Sigaction = struct {
 /// The signals a thread blocks (calls.zig `SignalMask`).
 pub const SignalMask = c.sigset_t;
 
-/// Blocks every signal on the calling thread alone, and returns those it blocked
-/// before (calls.zig `block_signals`).
+/// Blocks every signal on the calling thread alone but the faults its own code raises,
+/// and returns those it blocked before (calls.zig `block_signals`).
 pub fn block_signals() SignalMask {
-    const all: c.sigset_t = std.math.maxInt(c.sigset_t);
+    var all: c.sigset_t = std.math.maxInt(c.sigset_t);
+    for ([_]c.SIG{ .SEGV, .BUS, .ILL, .FPE, .TRAP }) |fault| {
+        const removed = c.sigdelset(&all, fault);
+        assert(removed == 0); // A signal the system has
+    }
     var before: c.sigset_t = 0;
     const rc = c.pthread_sigmask(c.SIG.BLOCK, &all, &before);
     assert(rc == 0); // A full set: never refused

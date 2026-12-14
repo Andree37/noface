@@ -889,6 +889,12 @@ fn progress_label(
     return line_of(buf, format, .{ percent, time });
 }
 
+test "an empty page says why, by what it shows" {
+    try std.testing.expectEqualStrings("No books here yet.", empty_text(null));
+    try std.testing.expectEqualStrings("No books match.", empty_text(.{ .search = "dune" }));
+    try std.testing.expectEqualStrings("No hidden books.", empty_text(.hidden));
+}
+
 test "the hero's progress says how long is left once it's known" {
     var buf: [progress_label_bytes_max]u8 = undefined;
     try std.testing.expectEqualStrings("62% read", progress_label(&buf, 62, .none));
@@ -1184,13 +1190,22 @@ pub fn render(pool: *covers.Pool, fonts: Fonts, page: Page, books: Books, view: 
     }
     // Nothing at all shown: the hero, when there is one, is a book here too
     if (books.count == 0 and books.hero == null) {
-        const empty = if (searching) "No books match." else "No books here yet.";
+        const empty = empty_text(view.heading());
         try fonts.small.draw(page, margin, @intCast(top + empty_drop), empty);
     }
     try footer.render(fonts, page, index, page_count(books.count));
     if (view.notice.len > 0) {
         try fonts.caption.draw(page, margin, message_baseline, view.notice);
     }
+}
+
+/// What an empty page says, under `heading` when one shows: why nothing is there.
+fn empty_text(heading: ?Heading) []const u8 {
+    const shown = heading orelse return "No books here yet.";
+    return switch (shown) {
+        .search => "No books match.",
+        .hidden => "No hidden books.",
+    };
 }
 
 /// What `heading` says over `books`: what's shown, how many, and the way back.

@@ -870,7 +870,11 @@ pub fn make_cover(
     const at = scratch.mark();
     defer scratch.rewind(at);
     const decoders_at = decoders.mark();
-    defer decoders.rewind(decoders_at);
+    defer {
+        decoders.rewind(decoders_at);
+        // A large picture's pages handed back: the next cover may need none of them
+        decoders.region.?.give_back_past_end();
+    }
     const lent = pdf_cover.decoders_in(decoders);
     const data = file.map(book) catch return .later;
     defer file.unmap(data);
@@ -1655,7 +1659,7 @@ test "a PDF's cover short of memory for its picture is made later, never saved b
 }
 
 /// The tests' cover decoders: a picture's whole workspace, as the app's.
-const test_decoders_bytes: u32 = pdf_cover.decoders_bytes;
+const test_decoders_bytes: u32 = pdf_cover.decoders_region_bytes;
 
 /// The books `TestBuild` puts in its documents folder, by name, with their bytes: an
 /// EPUB, a PDF, and one damaged, listed by its name.

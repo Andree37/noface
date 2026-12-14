@@ -99,6 +99,15 @@ pub fn draw(
     // A picture shown, of a screen's pixels or a viewer's at the most: they fit 32 bits
     assert(@as(u64, size.width) * size.height <= std.math.maxInt(u32));
     const parent = memory_in.parent;
+    // Its own memory taken first, the pictures it draws decoded in what's left of the
+    // limit lent: one too large for that is decoded smaller, never short of memory
+    // that's taken by the drawing itself
+    const own_bytes = work_bytes + painter_mod.Raster.bytes(size.width, painter_mod.raster_rows);
+    assert(own_bytes < memory_in.limit);
+    const for_pictures: workspace.Memory = .{
+        .parent = parent,
+        .limit = memory_in.limit - own_bytes,
+    };
     const block = try parent.alloc(u8, work_bytes);
     defer parent.free(block);
     var fixed: std.heap.FixedBufferAllocator = .init(block);
@@ -128,7 +137,7 @@ pub fn draw(
         .rooms = &lent.rooms,
         .masks = &masks,
         .work = work,
-        .decoders = memory_in,
+        .decoders = for_pictures,
         .budget = &budget,
     }) catch return pixels; // No room for its rows' counts: blank, as drawn so far
     // Its frames, a few hundred kilobytes, in its own memory rather than on the stack

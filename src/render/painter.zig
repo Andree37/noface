@@ -826,6 +826,14 @@ pub const Raster = struct {
         return .{ .raster = made, .rooms = try .init(alloc) };
     }
 
+    /// The memory `init` takes for pages up to `width` wide, a band of `rows` rows: the
+    /// raster's cells and their marks, and the rooms.
+    pub fn bytes(width: u32, rows: u32) u64 {
+        const cells = raster.Raster.cells_count(width, rows);
+        const marks = raster.Raster.marks_count(cells);
+        return @as(u64, cells) * @sizeOf(f32) + @as(u64, marks) * @sizeOf(u64) + Rooms.bytes;
+    }
+
     /// Lets go of the raster and its rooms, made in `alloc` by `init`.
     pub fn deinit(lent: *Raster, alloc: std.mem.Allocator) void {
         assert(lent.raster.between_shapes());

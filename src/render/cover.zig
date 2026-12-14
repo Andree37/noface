@@ -105,13 +105,25 @@ comptime {
 }
 
 /// The most a cover's pictures' decoding holds: a picture's whole workspace, as the
-/// screen's decoders lend one, so no cover is decoded smaller than it would be shown.
+/// screen's decoders lend one, so no picture of a cover is decoded smaller than it
+/// would be shown. An SVG's own drawing comes out of it too (svg.zig `draw`), so the
+/// pictures an SVG cover draws may be.
 pub const decoders_bytes: u32 = workspace.bytes_max;
+/// The region a cover's decoders are lent from: `decoders_bytes`, and a unit past it
+/// for its blocks' alignment, so the workspace's own limit is what turns a picture
+/// down, never the region running short below it.
+pub const decoders_region_bytes: u32 = decoders_bytes + memory.unit_bytes;
+
+comptime {
+    // Every block a picture's decoding takes, each aligned to a cache line at most,
+    // fits the unit past
+    assert(workspace.blocks_max * std.atomic.cache_line <= memory.unit_bytes);
+}
 
 /// A cover's decoders in `budget`, emptied after each cover: a picture's workspace
-/// may take all of it.
+/// may take `decoders_bytes` of it.
 pub fn decoders_in(budget: *memory.Budget) workspace.Memory {
-    assert(budget.limit == decoders_bytes); // Sized as covers decode
+    assert(budget.limit == decoders_region_bytes); // Sized as covers decode
     assert(budget.live == 0); // Each cover's own
     return .{ .parent = budget.allocator(), .limit = decoders_bytes };
 }

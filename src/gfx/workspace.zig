@@ -24,7 +24,7 @@ const progressive_besides_bytes: u64 = 4 << 20;
 
 /// The most blocks a picture's decoding takes: tables, a few rows or planes per
 /// component, and the scaler's sums. A decoder that took more would be a bug.
-const blocks_max = 32;
+pub const blocks_max = 32;
 
 comptime {
     assert(bytes_max <= std.math.maxInt(u32));

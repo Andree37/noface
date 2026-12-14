@@ -91,7 +91,7 @@ pub const region_bytes = struct {
     pub const cover_scratch: u32 = pdf_cover.first_page_bytes;
     /// Where a cover's pictures are decoded (render/cover.zig `decoders_bytes`), used
     /// only between books as the library's scratches are.
-    pub const cover_decoders: u32 = pdf_cover.decoders_bytes;
+    pub const cover_decoders: u32 = pdf_cover.decoders_region_bytes;
     /// An open book: its text, pages and pictures' bytes. 12 to 78 MB measured (the
     /// 78 from a 70 MB EPUB); kept at the old limit, so every book that opened still
     /// does. A larger one shows a notice instead of opening, as before.

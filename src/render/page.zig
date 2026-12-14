@@ -21,6 +21,7 @@ const text_draw = @import("text_draw.zig");
 const Page = @import("../gfx/page.zig").Page;
 const raster = @import("../gfx/raster.zig");
 const page_work = @import("page_work.zig");
+const workspace = @import("../gfx/workspace.zig");
 const page_work_max = page_work.page_work_max;
 const path_mod = @import("path.zig");
 const color_mod = @import("color.zig");
@@ -61,10 +62,12 @@ pub const State = walk.Graphics(text_draw.Font, Paint);
 /// raster, which must hold a row of the width, and is left empty again for the next
 /// draw. A part of it that can't be read leaves it drawn as far as it got, still the
 /// page; memory running out goes up, its pictures too (picture.zig `draw`), as what's
-/// left out may be ink it has: never a page without a picture it has.
+/// left out may be ink it has: never a page without a picture it has. Its pictures
+/// are decoded in `decoders`.
 pub fn draw_fitted(
     doc: *Document,
     work: std.mem.Allocator,
+    decoders: workspace.Memory,
     page_index: u32,
     size_most: Size,
     fonts: *text_draw.Fonts,
@@ -90,6 +93,7 @@ pub fn draw_fitted(
         .fonts = fonts,
         .pictures = pictures,
         .shape_raster = shape_raster,
+        .decoders = decoders,
         .budget = &budget,
     };
     draw_lent(picture.draw, doc, work, page_index, target, device, lent, null) catch |err| {
@@ -110,10 +114,11 @@ pub fn draw_fitted(
 /// `pdf_text.chars` reads them by: all of them once it returns, some of them when it
 /// fails. Every picture appears, as itself or, where the page's memory can't hold it,
 /// as a box of the placeholder's gray, and the page goes on past it (picture.zig
-/// `draw_or_box`).
+/// `draw_or_box`). Its pictures are decoded in `decoders`.
 pub fn draw_shown(
     doc: *Document,
     work: std.mem.Allocator,
+    decoders: workspace.Memory,
     page_index: u32,
     target: Page,
     device: Matrix,
@@ -128,6 +133,7 @@ pub fn draw_shown(
         .fonts = fonts,
         .pictures = pictures,
         .shape_raster = shape_raster,
+        .decoders = decoders,
         .budget = &budget,
     };
     const boxed = picture.draw_or_box;
@@ -136,11 +142,12 @@ pub fn draw_shown(
 }
 
 /// What drawing a page borrows from whoever draws it: the fonts, the pictures kept, the
-/// raster and its rooms, the page's budget of work.
+/// raster and its rooms, where its pictures are decoded, the page's budget of work.
 const Lent = struct {
     fonts: *text_draw.Fonts,
     pictures: *Kept,
     shape_raster: *Raster,
+    decoders: workspace.Memory,
     budget: *Budget,
 };
 
@@ -171,7 +178,15 @@ fn draw_lent(
     var masks: painter_mod.Masks = .{};
     var drawing: Drawing = .{
         .doc = doc,
-        .painter = try .init(target, &shape_raster.raster, rooms, &masks, work, lent.budget),
+        .painter = try .init(.{
+            .page = target,
+            .raster = &shape_raster.raster,
+            .rooms = rooms,
+            .masks = &masks,
+            .work = work,
+            .decoders = lent.decoders,
+            .budget = lent.budget,
+        }),
         .fonts = fonts,
         .pictures = .{ .kept = lent.pictures },
         .device = device,
@@ -942,7 +957,18 @@ fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u
     var shape_raster = try Raster.init(alloc, size, size);
     var fonts = try Fonts.init(alloc, null);
     var kept_none: Kept = .none;
-    try draw_shown(&doc, alloc, 0, target, to_device, &fonts, &kept_none, &shape_raster, null);
+    try draw_shown(
+        &doc,
+        alloc,
+        test_decoders,
+        0,
+        target,
+        to_device,
+        &fonts,
+        &kept_none,
+        &shape_raster,
+        null,
+    );
     assert(pixels.len == @as(u64, size) * size);
     return pixels;
 }
@@ -950,6 +976,12 @@ fn test_draw(alloc: std.mem.Allocator, page_content: []const u8, size: u32) ![]u
 fn pixel_at(pixels: []const u8, size: u32, x: u32, y: u32) u8 {
     return pixels[y * size + x];
 }
+
+/// The tests' decoders: the testing allocator, as large a workspace as the app's.
+const test_decoders: workspace.Memory = .{
+    .parent = std.testing.allocator,
+    .limit = workspace.bytes_max,
+};
 
 test "a page's fills, strokes, clip and picture land where its content puts them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -1076,7 +1108,18 @@ fn drawn_with(alloc: std.mem.Allocator, pdf: []const u8, fonts: *Fonts) ![]u8 {
     var shape_raster = try Raster.init(alloc, target.width, target.height);
     var kept_none: Kept = .none;
     const device: Matrix = .{ .d = -1, .f = 60 };
-    try draw_shown(&doc, alloc, 0, target, device, fonts, &kept_none, &shape_raster, null);
+    try draw_shown(
+        &doc,
+        alloc,
+        test_decoders,
+        0,
+        target,
+        device,
+        fonts,
+        &kept_none,
+        &shape_raster,
+        null,
+    );
     assert(shape_raster.raster.between_shapes()); // Left empty, as the next draw needs it
     return pixels;
 }
@@ -1224,7 +1267,18 @@ test "a font that can't be kept is read once a page however often the page sets 
         const device: Matrix = .{ .d = -1, .f = 60 };
         var kept: Kept = .none;
         const into = work.allocator();
-        try draw_shown(&doc, into, 0, target, device, &fonts, &kept, &shape_raster, null);
+        try draw_shown(
+            &doc,
+            into,
+            test_decoders,
+            0,
+            target,
+            device,
+            &fonts,
+            &kept,
+            &shape_raster,
+            null,
+        );
         try std.testing.expect(fonts.full); // Not kept
         used.* = work.end_index;
     }
@@ -1254,17 +1308,50 @@ test "a page that runs out of memory partway keeps no letter it didn't draw" {
     // and when tracing ran out it stayed kept blank, missing from every page after
     var fonts = try Fonts.init(alloc, null);
     var kept_none: Kept = .none;
-    try draw_shown(&doc, alloc, 0, target, device, &fonts, &kept_none, &shape_raster, null);
+    try draw_shown(
+        &doc,
+        alloc,
+        test_decoders,
+        0,
+        target,
+        device,
+        &fonts,
+        &kept_none,
+        &shape_raster,
+        null,
+    );
     var failures: u32 = 0;
     for (0..1 << 12) |fail_index| {
         fonts.letters.empty();
         var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = fail_index });
         const work = failing.allocator();
         const kept = &kept_none;
-        draw_shown(&doc, work, 0, target, device, &fonts, kept, &shape_raster, null) catch |err| {
+        draw_shown(
+            &doc,
+            work,
+            test_decoders,
+            0,
+            target,
+            device,
+            &fonts,
+            kept,
+            &shape_raster,
+            null,
+        ) catch |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
             failures += 1;
-            try draw_shown(&doc, alloc, 0, target, device, &fonts, &kept_none, &shape_raster, null);
+            try draw_shown(
+                &doc,
+                alloc,
+                test_decoders,
+                0,
+                target,
+                device,
+                &fonts,
+                &kept_none,
+                &shape_raster,
+                null,
+            );
             try std.testing.expectEqualSlices(u8, want, pixels);
             continue;
         };
@@ -1343,6 +1430,7 @@ test "the characters collected as a page is drawn are the page's text's, to the 
                 try draw_shown(
                     &doc,
                     alloc,
+                    test_decoders,
                     index,
                     target,
                     device,
@@ -1355,6 +1443,7 @@ test "the characters collected as a page is drawn are the page's text's, to the 
                 try draw_shown(
                     &doc,
                     alloc,
+                    test_decoders,
                     index,
                     plain_target,
                     device,
@@ -1479,6 +1568,7 @@ const CaseTools = struct {
             .fonts = &tools.fonts,
             .pictures = &tools.pictures,
             .shape_raster = &tools.shape_raster,
+            .decoders = test_decoders,
             .budget = &tools.budget,
         };
     }
@@ -1938,6 +2028,7 @@ fn drawn_in_page_memory(alloc: std.mem.Allocator, pdf: []const u8, sheet: Sheet)
         .fonts = &fonts,
         .pictures = &pictures,
         .shape_raster = &shape_raster,
+        .decoders = test_decoders,
         .budget = &budget,
     };
     const scale: f32 = @floatFromInt(sheet.pixels_per_unit);

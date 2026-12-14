@@ -44,6 +44,7 @@ const inline_keys = @import("../pdf/inline_keys.zig");
 const ccitt = @import("../pdf/ccitt.zig");
 const jbig2 = @import("../pdf/jbig2.zig");
 const sample = pdf_filters.sample;
+const workspace = @import("../gfx/workspace.zig");
 const image = @import("../gfx/image.zig");
 const jpx = @import("../gfx/jpx.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
@@ -1113,8 +1114,11 @@ fn decoded(
     const for_decoding = painter.budget.left -| placing_work(asked.wanted);
     var decoding: Budget = .{ .left = for_decoding };
     const made_or = switch (codec) {
-        .dct => image.decode_gray_from(painter.work, .{ .bytes = bytes, .colour = colour }, most),
-        .jpx => image.decode_jpx_gray(painter.work, bytes, .{
+        .dct => image.decode_gray_from(painter.work, painter.decoders, .{
+            .bytes = bytes,
+            .colour = colour,
+        }, most),
+        .jpx => image.decode_jpx_gray(painter.work, painter.decoders, bytes, .{
             .colour = colour,
             .components = components_of(info, asked.part),
             .budget = &decoding,
@@ -2007,7 +2011,15 @@ fn test_painter(page: Page, work: std.mem.Allocator, budget: *Budget) !Painter {
     rooms.* = try .init(work);
     const masks = try work.create(painter_mod.Masks);
     masks.* = .{};
-    return .init(page, undefined, rooms, masks, work, budget);
+    return .init(.{
+        .page = page,
+        .raster = undefined,
+        .rooms = rooms,
+        .masks = masks,
+        .work = work,
+        .decoders = .{ .parent = work, .limit = workspace.bytes_max },
+        .budget = budget,
+    });
 }
 
 test "a picture lands the same under a clip's mask of every pixel as under its rectangle" {

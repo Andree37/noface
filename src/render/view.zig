@@ -19,6 +19,7 @@ const page_ink = @import("../model/page_ink.zig");
 const memory = @import("../base/memory.zig");
 const Page = @import("../gfx/page.zig").Page;
 const render = @import("page.zig");
+const workspace = @import("../gfx/workspace.zig");
 const fit = @import("fit.zig");
 const stand_in_faces = @import("stand_in.zig");
 const crop = @import("crop.zig");
@@ -111,15 +112,19 @@ pub const View = struct {
     pictures: Kept,
     /// Where pages are shown.
     area: Area,
+    /// Where its pages' pictures are decoded, lent by whoever opened it.
+    decoders: workspace.Memory,
 
     /// The PDF `doc`, opened in the book's memory `alloc`, kept there for showing its
-    /// pages in `area`, in the stand-in faces `stand_in` where its fonts need them, its
+    /// pages in `area`, its pictures decoded in `decoders`, in the stand-in faces
+    /// `stand_in` where its fonts need them, its
     /// box found from `ink`, its pages' ink as their text lays it out (the parse's), in
     /// `work`. Its pages as `saved` has them measured
     /// (screens/reader/fixed_store.zig), copied, are never measured again; none saved
     /// (null) is none measured.
     pub fn open(
         alloc: std.mem.Allocator,
+        decoders: workspace.Memory,
         doc: Document,
         stand_in: stand_in_faces.Faces,
         ink: []const ?page_ink.Shape,
@@ -147,6 +152,7 @@ pub const View = struct {
             // Taken as they come, never written: a picture kept is copied in whole
             .pictures = .{ .room = try memory.untouched_in(alloc, u8, kept_bytes) },
             .area = area,
+            .decoders = decoders,
         };
     }
 
@@ -196,8 +202,20 @@ pub const View = struct {
         const fonts = &view.fonts;
         const pictures = &view.pictures;
         const raster_lent = &view.raster;
-        const measured =
-            crop.measure(doc, work, index, small.width, small.height, fonts, pictures, raster_lent);
+        const decoders = view.decoders;
+        const w = small.width;
+        const h = small.height;
+        const measured = crop.measure(
+            doc,
+            work,
+            decoders,
+            index,
+            w,
+            h,
+            fonts,
+            pictures,
+            raster_lent,
+        );
         budget.reset(.keep);
         view.measured[index] = measured;
         return measured;
@@ -239,7 +257,9 @@ fn draw_held(
     const pictures = &view.pictures;
     const raster_lent = &view.raster;
     const doc = &view.doc;
-    try render.draw_shown(doc, work, index, into, at, fonts, pictures, raster_lent, &collector);
+    const decoders = view.decoders;
+    const lent = raster_lent;
+    try render.draw_shown(doc, work, decoders, index, into, at, fonts, pictures, lent, &collector);
     return collector.list.items;
 }
 

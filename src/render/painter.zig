@@ -17,6 +17,7 @@ const Page = @import("../gfx/page.zig").Page;
 const raster = @import("../gfx/raster.zig");
 const memory = @import("../base/memory.zig");
 const page_work = @import("page_work.zig");
+const workspace = @import("../gfx/workspace.zig");
 const path_mod = @import("path.zig");
 const color = @import("color.zig");
 const letters = @import("letters.zig");
@@ -888,6 +889,9 @@ pub const Painter = struct {
     /// The page's own memory, emptied when the page is drawn: one allocator for all
     /// that lives as long as the page.
     work: std.mem.Allocator,
+    /// Where the page's pictures are decoded (picture.zig), lent by whoever draws the
+    /// page: the screen's decoders, or a cover's own on the worker.
+    decoders: workspace.Memory,
     /// The page's budget of work (gfx/work_budget.zig), lent by whoever draws the page.
     budget: *Budget,
     /// The shape every path, glyph and letter is made into, one at a time, its edges in
@@ -911,34 +915,42 @@ pub const Painter = struct {
     /// objects.
     text_clip_bytes: []u8 = &.{},
 
-    /// Painting onto `page`, its shapes filled in `raster_lent`, set to the page's size,
-    /// and made in `rooms`, its clips' masks kept in `masks`, all lent by whoever draws
-    /// the page, what the page makes kept in `work`, its work charged to `budget`. The
-    /// rooms' paths are emptied, as a page before may have left one built.
-    pub fn init(
+    /// What a painter is made with, all lent by whoever draws the page (`init`).
+    pub const Lent = struct {
         page: Page,
-        raster_lent: *raster.Raster,
+        raster: *raster.Raster,
         rooms: *Rooms,
         masks: *Masks,
         work: std.mem.Allocator,
+        decoders: workspace.Memory,
         budget: *Budget,
-    ) error{OutOfMemory}!Painter {
+    };
+
+    /// Painting onto `lent.page`, its shapes filled in `lent.raster`, set to the page's
+    /// size, and made in `lent.rooms`, its clips' masks kept in `lent.masks`, what the
+    /// page makes kept in `lent.work`, its pictures decoded in `lent.decoders`, its work
+    /// charged to `lent.budget`. The rooms' paths are emptied, as a page before may
+    /// have left one built.
+    pub fn init(lent: Lent) error{OutOfMemory}!Painter {
+        const page = lent.page;
         assert(page.width > 0);
         assert(page.height > 0);
-        assert(masks.depth == 0); // A page begins with no state saved
-        rooms.path.clear();
-        rooms.glyph_path.clear();
+        assert(lent.masks.depth == 0); // A page begins with no state saved
+        assert(lent.decoders.limit > 0);
+        lent.rooms.path.clear();
+        lent.rooms.glyph_path.clear();
         return .{
             .page = page,
             .surface = .of_page(page),
-            .raster = raster_lent,
-            .work = work,
-            .budget = budget,
-            .shape = .init(rooms.edges, page.width, page.height, budget),
-            .counts = try .init(work, page.height),
-            .path = &rooms.path,
-            .glyph_path = &rooms.glyph_path,
-            .masks = masks,
+            .raster = lent.raster,
+            .work = lent.work,
+            .decoders = lent.decoders,
+            .budget = lent.budget,
+            .shape = .init(lent.rooms.edges, page.width, page.height, lent.budget),
+            .counts = try .init(lent.work, page.height),
+            .path = &lent.rooms.path,
+            .glyph_path = &lent.rooms.glyph_path,
+            .masks = lent.masks,
         };
     }
 
@@ -963,6 +975,7 @@ pub const Painter = struct {
             .surface = .of_page(page),
             .raster = painter.raster,
             .work = painter.work,
+            .decoders = painter.decoders,
             .budget = painter.budget,
             .shape = .init(edges, page.width, page.height, painter.budget),
             .counts = try .init(painter.work, page.height),
@@ -1494,7 +1507,15 @@ test "a clip's mask holds what its rectangle holds, however far a damaged path r
         @memset(pixels, byte_full);
         var budget: Budget = .{ .left = page_work.page_work_max };
         var masks: Masks = .{};
-        var painter: Painter = try .init(page, &shape_raster, rooms, &masks, work, &budget);
+        var painter: Painter = try .init(.{
+            .page = page,
+            .raster = &shape_raster,
+            .rooms = rooms,
+            .masks = &masks,
+            .work = work,
+            .decoders = .{ .parent = work, .limit = workspace.bytes_max },
+            .budget = &budget,
+        });
         painter.path.move_to(points[0]);
         for (points[1..]) |point| painter.path.line_to(point);
         painter.path.close();

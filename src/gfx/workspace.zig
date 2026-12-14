@@ -33,6 +33,21 @@ comptime {
     assert(coefficients_bytes + progressive_besides_bytes <= bytes_max);
 }
 
+/// Where pictures are decoded: the memory each one's workspace takes its blocks from,
+/// and the most one may take of it. Lent by whoever decodes, so a picture decoded on
+/// another thread takes nothing from the screen's (decoder_memory.zig `lent`).
+pub const Memory = struct {
+    parent: Allocator,
+    limit: u64,
+
+    /// A workspace for one picture, within `memory`'s limit.
+    pub fn workspace(memory: Memory) Workspace {
+        assert(memory.limit > 0);
+        assert(memory.limit <= bytes_max); // No picture's decoding holds more
+        return .init(memory.parent, memory.limit);
+    }
+};
+
 pub const Workspace = struct {
     parent: Allocator,
     limit: u64,

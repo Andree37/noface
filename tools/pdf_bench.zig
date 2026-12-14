@@ -260,7 +260,16 @@ fn break_down(
         .stride = area.width,
     };
     const doc = try Document.open(alloc, data, "");
-    var view = try View.open(alloc, doc, faces, ink, null, area, &budget);
+    var view = try View.open(
+        alloc,
+        core.decoder_memory.lent(),
+        doc,
+        faces,
+        ink,
+        null,
+        area,
+        &budget,
+    );
     if (view.book == null) view.find_book(&budget);
     try w.print("\npage {d} broken down: ms, letters made\n", .{index + 1});
     const letters = &view.fonts.letters;
@@ -476,7 +485,16 @@ fn time_pages(
     // The screen's buffer, as the display's slot is: not the page budget's
     const screen = try arena.allocator().alloc(u8, area.width * area.height);
     const t0 = core.os.now_us();
-    var view = try View.open(arena.allocator(), doc, faces, ink, null, area, &budget);
+    var view = try View.open(
+        arena.allocator(),
+        core.decoder_memory.lent(),
+        doc,
+        faces,
+        ink,
+        null,
+        area,
+        &budget,
+    );
     results.book_from_text = view.book != null;
     if (view.book == null) view.find_book(&budget);
     results.book = view.book.?;
@@ -500,7 +518,16 @@ fn time_book_again(
     assert(view.book != null);
     const doc = try Document.open(alloc, view.doc.data, "");
     const area = view.area;
-    var again = try View.open(alloc, doc, showing.faces, showing.ink, view.measured, area, budget);
+    var again = try View.open(
+        alloc,
+        core.decoder_memory.lent(),
+        doc,
+        showing.faces,
+        showing.ink,
+        view.measured,
+        area,
+        budget,
+    );
     const t0 = core.os.now_us();
     if (again.book == null) again.find_book(budget);
     const took = core.os.now_us() - t0;
@@ -547,7 +574,16 @@ fn time_shown(
         .stride = area.width,
     };
     const doc = try Document.open(alloc, view.doc.data, "");
-    var again = try View.open(alloc, doc, showing.faces, showing.ink, view.measured, area, budget);
+    var again = try View.open(
+        alloc,
+        core.decoder_memory.lent(),
+        doc,
+        showing.faces,
+        showing.ink,
+        view.measured,
+        area,
+        budget,
+    );
     var back: shown.Store = .{ .path = showing.shown_path, .key = 0 };
     const t1 = core.os.now_us();
     const saved = shown.load(&back, alloc) orelse return error.NotSaved;
@@ -710,7 +746,9 @@ fn time_cover(results: *Results, data: []const u8) void {
     const width: u32 = core.style.cover.hero_width;
     const height: u32 = core.style.cover.hero_height;
     const t0 = core.os.now_us();
-    const png = pdf.cover.first_page(arena.allocator(), data, width, height);
+    // In the screen's decoders: what the cover's own lend is as large
+    const decoders = core.decoder_memory.lent();
+    const png = pdf.cover.first_page(arena.allocator(), decoders, data, width, height);
     results.cover_us = core.os.now_us() - t0;
     // A cover not drawn is a size of 0, timed all the same
     results.cover_bytes = if (png) |file| file.len else |_| 0;

@@ -852,10 +852,12 @@ pub const Made = enum { saved, none, failed, later };
 
 /// Makes the library's cover of the book at `book`, by what its bytes say it is: an
 /// EPUB's picture, or a PDF's first page, saved at `cover_path` at `size`, over any
-/// saved before, made in `scratch` and let go of after. For a book whose cover is made
-/// as it's first shown (`catalog.CoverState.unmade`).
+/// saved before, made in `scratch` and its pictures decoded in `decoders`, both let go
+/// of after: memory of its own, so it can be made on any thread. For a book whose cover
+/// is made as it's first shown (`catalog.CoverState.unmade`).
 pub fn make_cover(
     scratch: *memory.Budget,
+    decoders: *memory.Budget,
     book: [:0]const u8,
     cover_path: [:0]const u8,
     size: CoverSize,
@@ -864,15 +866,22 @@ pub fn make_cover(
     assert(book.len > 0);
     assert(cover_path.len > 0);
     assert(scratch.region.?.kind == .bump);
+    assert(decoders.region.?.kind == .bump);
     const at = scratch.mark();
     defer scratch.rewind(at);
+    const decoders_at = decoders.mark();
+    defer decoders.rewind(decoders_at);
+    const lent = pdf_cover.decoders_in(decoders);
     const data = file.map(book) catch return .later;
     defer file.unmap(data);
     const kind = kind_of(data) orelse return .failed; // Not a book any more
     const alloc = scratch.allocator();
     const png = switch (kind) {
-        .epub => epub_cover(alloc, data, size),
-        .pdf => pdf_cover.first_page(alloc, data, size.width, size.height),
+        .epub => if (epub_picture(alloc, data)) |picture|
+            pdf_cover.of_picture(alloc, lent, picture, size.width, size.height)
+        else |err|
+            err,
+        .pdf => pdf_cover.first_page(alloc, lent, data, size.width, size.height),
         .device => return .failed, // The device's own: its catalog gives its cover
     } catch |err| return switch (err) {
         error.OutOfMemory => .later,
@@ -885,19 +894,19 @@ pub fn make_cover(
     return .later;
 }
 
-/// The EPUB in `data`'s cover picture made a PNG at `size`, in `alloc`.
-fn epub_cover(
+/// The EPUB in `data`'s cover picture, its bytes as the book keeps them, read in
+/// `alloc`: `NoCover` for one it hasn't, or can't be found in a damaged book.
+fn epub_picture(
     alloc: std.mem.Allocator,
     data: []const u8,
-    size: CoverSize,
-) error{ OutOfMemory, NotAPicture, NoCover }![]const u8 {
-    assert(size.width > 0);
+) error{ OutOfMemory, NoCover }![]const u8 {
+    assert(data.len > 0);
     const picture = epub.cover_of(alloc, data) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.NoCover, // Damaged past finding it: none to show
     } orelse return error.NoCover;
     assert(picture.len > 0);
-    return pdf_cover.of_picture(alloc, picture, size.width, size.height);
+    return picture;
 }
 
 /// The size covers are saved at (`Places.cover`).
@@ -1620,7 +1629,15 @@ test "a PDF's cover short of memory for its picture is made later, never saved b
         .region = &short,
         .limit = short.bytes.len,
     };
-    const made_short = make_cover(&short_budget, book, cover, size, test_kind);
+    // The cover's own decoders, as the library lends them (setup.zig `cover_decoders`)
+    var decoders_region = try memory.Region.reserve("cover decoders", .bump, test_decoders_bytes);
+    defer decoders_region.release();
+    var decoders: memory.Budget = .{
+        .name = "cover decoders",
+        .region = &decoders_region,
+        .limit = test_decoders_bytes,
+    };
+    const made_short = make_cover(&short_budget, &decoders, book, cover, size, test_kind);
     try std.testing.expectEqual(Made.later, made_short);
     try std.testing.expect(!file.exists(cover));
     // In the room a cover's drawing takes, it's made
@@ -1631,9 +1648,14 @@ test "a PDF's cover short of memory for its picture is made later, never saved b
         .region = &whole,
         .limit = whole.bytes.len,
     };
-    try std.testing.expectEqual(Made.saved, make_cover(&budget, book, cover, size, test_kind));
+    const made = make_cover(&budget, &decoders, book, cover, size, test_kind);
+    try std.testing.expectEqual(Made.saved, made);
     try std.testing.expect(file.exists(cover));
+    try std.testing.expectEqual(@as(u64, 0), decoders.live); // Let go of after each
 }
+
+/// The tests' cover decoders: a picture's whole workspace, as the app's.
+const test_decoders_bytes: u32 = pdf_cover.decoders_bytes;
 
 /// The books `TestBuild` puts in its documents folder, by name, with their bytes: an
 /// EPUB, a PDF, and one damaged, listed by its name.

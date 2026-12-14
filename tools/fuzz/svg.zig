@@ -65,7 +65,12 @@ pub const Format = common.FileFormat(struct {
         };
         const parts = [_]core.book.Part{.{ .href = "p.png", .image = part }};
         const source: core.svg.Source = .{ .bytes = input, .parts = &parts };
-        const pixels = core.svg.draw(gpa, &source, size) catch |err| switch (err) {
+        const pixels = core.svg.draw(
+            gpa,
+            core.decoder_memory.lent(),
+            &source,
+            size,
+        ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Undecodable => {
                 // Laid out, its root read, it's drawn: a picture is never laid out blank
@@ -76,7 +81,12 @@ pub const Format = common.FileFormat(struct {
         assert(pixels.len == size.width * size.height);
         gpa.free(pixels);
         const box: core.rows.Size = .{ .width = side_most, .height = side_most };
-        const cover = core.book_picture.fitted(gpa, input, box) catch |err| switch (err) {
+        const cover = core.book_picture.fitted(
+            gpa,
+            core.decoder_memory.lent(),
+            input,
+            box,
+        ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Undecodable => return .read, // Drawn at its size, a cover or not
         };

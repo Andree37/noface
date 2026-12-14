@@ -155,13 +155,23 @@ fn asked(gpa: std.mem.Allocator, source: image.Encoded, ask: Ask) ?[]u8 {
             return ready;
         },
         .fitted => |box| {
-            const fitted = image.decode_fitted(gpa, source, box) catch return null;
+            const fitted = image.decode_fitted(
+                gpa,
+                core.decoder_memory.lent(),
+                source,
+                box,
+            ) catch return null;
             assert(fitted.width <= box.width);
             assert(fitted.height <= box.height);
             return fitted.pixels;
         },
         .own => |most| {
-            const own = image.decode_gray_from(gpa, source, most) catch return null;
+            const own = image.decode_gray_from(
+                gpa,
+                core.decoder_memory.lent(),
+                source,
+                most,
+            ) catch return null;
             assert(@as(u64, own.width) * own.height <= most);
             return own.pixels;
         },

@@ -33,6 +33,7 @@ const png_write = @import("../gfx/png_write.zig");
 const raster = @import("../gfx/raster.zig");
 const image = @import("../gfx/image.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
+const workspace = @import("../gfx/workspace.zig");
 const svg_header = @import("../gfx/svg_header.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
 const page_work = @import("page_work.zig");
@@ -85,13 +86,19 @@ pub const Source = struct {
 /// grays in `out`, which the caller owns. `Undecodable` for one that isn't an SVG, or
 /// won't inflate; `OutOfMemory` for one whose drawing can't be given its memory now,
 /// which may come later. Its own memory running short as it's drawn leaves it drawn
-/// as far as it got, as memory that's always the same size will be short again.
-pub fn draw(out: std.mem.Allocator, source: *const Source, size: rows.Size) Error![]u8 {
+/// as far as it got, as memory that's always the same size will be short again. Its
+/// own memory, and the pictures' it draws decoded, come from `memory_in`.
+pub fn draw(
+    out: std.mem.Allocator,
+    memory_in: workspace.Memory,
+    source: *const Source,
+    size: rows.Size,
+) Error![]u8 {
     assert(size.width > 0);
     assert(size.height > 0);
     // A picture shown, of a screen's pixels or a viewer's at the most: they fit 32 bits
     assert(@as(u64, size.width) * size.height <= std.math.maxInt(u32));
-    const parent = decoder_memory.allocator();
+    const parent = memory_in.parent;
     const block = try parent.alloc(u8, work_bytes);
     defer parent.free(block);
     var fixed: std.heap.FixedBufferAllocator = .init(block);
@@ -115,8 +122,15 @@ pub fn draw(out: std.mem.Allocator, source: *const Source, size: rows.Size) Erro
     lent.raster.resize(size.width, size.height); // Its band moves down the picture
     var budget: Budget = .{ .left = page_work.page_work_max };
     var masks: painter_mod.Masks = .{};
-    var painter = Painter.init(page, &lent.raster, &lent.rooms, &masks, work, &budget) catch
-        return pixels; // No room for its rows' counts: blank, as drawn so far
+    var painter = Painter.init(.{
+        .page = page,
+        .raster = &lent.raster,
+        .rooms = &lent.rooms,
+        .masks = &masks,
+        .work = work,
+        .decoders = memory_in,
+        .budget = &budget,
+    }) catch return pixels; // No room for its rows' counts: blank, as drawn so far
     // Its frames, a few hundred kilobytes, in its own memory rather than on the stack
     const walk = work.create(Walk) catch return pixels;
     walk.* = .{
@@ -570,7 +584,8 @@ const Walk = struct {
         const own = walk.parts[index].image;
         const box: rows.Size = .{ .width = whole_pixels(width), .height = whole_pixels(height) };
         const encoded: image.Encoded = .{ .bytes = own.data, .inflate_to = own.inflate_to };
-        const gray = image.decode_fitted(walk.work, encoded, box) catch |err| switch (err) {
+        const decoding = image.decode_fitted(walk.work, walk.painter.decoders, encoded, box);
+        const gray = decoding catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Undecodable => return null,
         };
@@ -834,7 +849,7 @@ fn test_drawn(svg: []const u8, width: u32, height: u32, parts: []const book.Part
     decoder_memory.use(&decoders);
     defer decoder_memory.stop_using(&decoders);
     const source: Source = .{ .bytes = svg, .parts = parts };
-    return draw(alloc, &source, .{ .width = width, .height = height });
+    return draw(alloc, decoder_memory.lent(), &source, .{ .width = width, .height = height });
 }
 
 fn test_gray(pixels: []const u8, width: u32, x: u32, y: u32) u8 {

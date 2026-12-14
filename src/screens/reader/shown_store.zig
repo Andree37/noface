@@ -46,6 +46,7 @@ const pdf_document = @import("../../pdf/document.zig");
 const page_ink = @import("../../model/page_ink.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const fixed_store = @import("fixed_store.zig");
+const workspace = @import("../../gfx/workspace.zig");
 
 /// Raised by hand when what a saved page holds, or how it's written, changes in a way
 /// the key doesn't say; `made_by_print` says when.
@@ -334,7 +335,16 @@ fn shown_packed(
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
     @memset(ink, null); // None from its text: its box found from its pages drawn
     const faces: stand_in_faces.Faces = .{ .cjk = null };
-    var view = try render_view.View.open(alloc, doc, faces, ink, null, print_area, budget);
+    var view = try render_view.View.open(
+        alloc,
+        test_decoders,
+        doc,
+        faces,
+        ink,
+        null,
+        print_area,
+        budget,
+    );
     const pixels = try alloc.alloc(u8, print_area.width * print_area.height);
     const page: Page = .{
         .buf = pixels,
@@ -353,6 +363,12 @@ fn print_of(alloc: std.mem.Allocator, budget: *memory.Budget) !u64 {
     for (test_pdfs) |data| hasher.update(try shown_packed(alloc, budget, data, 0));
     return hasher.final();
 }
+
+/// The tests' decoders: the testing allocator, as large a workspace as the app's.
+const test_decoders: workspace.Memory = .{
+    .parent = std.testing.allocator,
+    .limit = workspace.bytes_max,
+};
 
 /// A budget for a test's pages, in `region`.
 fn test_budget(region: *memory.Region) memory.Budget {
@@ -419,7 +435,16 @@ test "a page saved through the drive reads back as shown; under another key, non
     const ink = try alloc.alloc(?page_ink.Shape, doc.pages.len);
     @memset(ink, null);
     const faces: stand_in_faces.Faces = .{ .cjk = null };
-    var view = try render_view.View.open(alloc, doc, faces, ink, null, print_area, &budget);
+    var view = try render_view.View.open(
+        alloc,
+        test_decoders,
+        doc,
+        faces,
+        ink,
+        null,
+        print_area,
+        &budget,
+    );
     var store: Store = .{ .path = path, .key = 7 };
     const size: Size = .{ .width = print_area.width, .height = print_area.height };
     save(&store, alloc, &view, &budget, 0, size);

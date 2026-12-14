@@ -12,6 +12,7 @@ const book = @import("../model/book.zig");
 const memory = @import("../base/memory.zig");
 const image = @import("../gfx/image.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
+const workspace = @import("../gfx/workspace.zig");
 const svg_header = @import("../gfx/svg_header.zig");
 const svg = @import("svg.zig");
 
@@ -28,7 +29,7 @@ pub fn prepare(
         const encoded: image.Encoded = .{ .bytes = picture.data, .inflate_to = picture.inflate_to };
         return image.prepare_from(alloc, encoded, size);
     }
-    const pixels = try svg.draw(alloc, &source_of(picture), size);
+    const pixels = try svg.draw(alloc, decoder_memory.lent(), &source_of(picture), size);
     errdefer alloc.free(pixels);
     try image.dither(alloc, pixels, size.width);
     assert(pixels.len == @as(u64, size.width) * size.height);
@@ -46,29 +47,33 @@ pub fn whole(
     assert(pixels_max > 0);
     if (!picture.svg) {
         const encoded: image.Encoded = .{ .bytes = picture.data, .inflate_to = picture.inflate_to };
-        return image.decode_gray_from(alloc, encoded, pixels_max);
+        return image.decode_gray_from(alloc, decoder_memory.lent(), encoded, pixels_max);
     }
     const own: rows.Size = .{ .width = picture.width, .height = picture.height };
     const size = within_pixels(own, pixels_max);
-    const pixels = try svg.draw(alloc, &source_of(picture), size);
+    const pixels = try svg.draw(alloc, decoder_memory.lent(), &source_of(picture), size);
     const gray: decoded.Gray = .{ .pixels = pixels, .width = size.width, .height = size.height };
     gray.invariants();
     return gray;
 }
 
 /// A cover's bytes, a picture kept as it is, as large as fits `box` in its own shape,
-/// its grays as they are (image.zig `decode_fitted`). The caller owns the pixels.
+/// its grays as they are (image.zig `decode_fitted`), decoded or drawn in `decoders`.
+/// The caller owns the pixels.
 pub fn fitted(
     alloc: std.mem.Allocator,
+    decoders: workspace.Memory,
     bytes: []const u8,
     box: rows.Size,
 ) image.Error!decoded.Gray {
     assert(box.width > 0);
     assert(box.height > 0);
-    if (!svg_header.is_svg(bytes)) return image.decode_fitted(alloc, .{ .bytes = bytes }, box);
+    if (!svg_header.is_svg(bytes)) {
+        return image.decode_fitted(alloc, decoders, .{ .bytes = bytes }, box);
+    }
     const own = svg_header.size(bytes) orelse return error.Undecodable;
     const size = rows.fitted(own, box);
-    const pixels = try svg.draw(alloc, &.{ .bytes = bytes }, size);
+    const pixels = try svg.draw(alloc, decoders, &.{ .bytes = bytes }, size);
     const gray: decoded.Gray = .{ .pixels = pixels, .width = size.width, .height = size.height };
     gray.invariants();
     return gray;
@@ -113,9 +118,11 @@ test "an SVG is drawn where a picture would be decoded, and a cover's bytes told
     const shown = try whole(alloc, &picture, 800);
     try std.testing.expectEqual(@as(u32, 40), shown.width);
     try std.testing.expectEqual(@as(u32, 20), shown.height);
-    const cover = try fitted(alloc, bytes, .{ .width = 100, .height = 100 });
+    const square: rows.Size = .{ .width = 100, .height = 100 };
+    const cover = try fitted(alloc, decoder_memory.lent(), bytes, square);
     try std.testing.expectEqual(@as(u32, 100), cover.width);
     try std.testing.expectEqual(@as(u32, 50), cover.height);
     const box: rows.Size = .{ .width = 10, .height = 10 };
-    try std.testing.expectError(error.Undecodable, fitted(alloc, "neither", box));
+    const neither = fitted(alloc, decoder_memory.lent(), "neither", box);
+    try std.testing.expectError(error.Undecodable, neither);
 }

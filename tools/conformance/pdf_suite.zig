@@ -181,7 +181,16 @@ pub fn child(
     try stage(ctx, out, "book", 0);
     const area = pdf.place.device_area();
     const faces = core.setup.stand_in_faces(.{ .cjk = ctx.cjk_face, .symbols = ctx.symbols_face });
-    var view = try View.open(alloc, doc, faces, ink, null, area, &budget);
+    var view = try View.open(
+        alloc,
+        core.decoder_memory.lent(),
+        doc,
+        faces,
+        ink,
+        null,
+        area,
+        &budget,
+    );
     if (view.book == null) view.find_book(&budget);
     try draw_pages(ctx, &view, &budget, out, &report);
     const paths: Paths = .{ .file = file, .out = out, .program = program };
@@ -327,8 +336,9 @@ fn compare_page(
     const pictures = &view.pictures;
     const raster_lent = &view.raster;
     const draw = pdf.render.draw_shown;
+    const decoders = view.decoders;
     // Ignored: a page not drawn whole was counted as it was drawn at the device's size
-    draw(doc, work, index, page, device, fonts, pictures, raster_lent, null) catch {};
+    draw(doc, work, decoders, index, page, device, fonts, pictures, raster_lent, null) catch {};
     const theirs = try reference_page(ctx, paths, index, height, report) orelse return null;
     const blocks = reference.compare_blocks(pixels, &theirs);
     if (looks_wrong(&blocks)) try keep_pictures(ctx, paths.out, index, page, &theirs);

@@ -13,6 +13,7 @@ const Page = @import("../gfx/page.zig").Page;
 const png_write = @import("../gfx/png_write.zig");
 const image = @import("../gfx/image.zig");
 const decoder_memory = @import("../gfx/decoder_memory.zig");
+const workspace = @import("../gfx/workspace.zig");
 const memory = @import("../base/memory.zig");
 const fit = @import("fit.zig");
 const render = @import("page.zig");
@@ -103,13 +104,26 @@ comptime {
     assert(100_000 * (@sizeOf(u32) + @sizeOf(xref.Entry)) < document_bytes / 2);
 }
 
+/// The most a cover's pictures' decoding holds: a picture's whole workspace, as the
+/// screen's decoders lend one, so no cover is decoded smaller than it would be shown.
+pub const decoders_bytes: u32 = workspace.bytes_max;
+
+/// A cover's decoders in `budget`, emptied after each cover: a picture's workspace
+/// may take all of it.
+pub fn decoders_in(budget: *memory.Budget) workspace.Memory {
+    assert(budget.limit == decoders_bytes); // Sized as covers decode
+    assert(budget.live == 0); // Each cover's own
+    return .{ .parent = budget.allocator(), .limit = decoders_bytes };
+}
+
 /// The JPEG, PNG, WebP or SVG in `picture` as a PNG file as large as fits `width` by
 /// `height` in its shape, made in `alloc`. `NotAPicture` for one that isn't a picture noface
 /// decodes or draws, damaged, or past what the decoders ever hold: never one to try
 /// again. `OutOfMemory` for one that couldn't be made now, for want of memory the
-/// decoders may have later: tried again then.
+/// decoders may have later: tried again then. It's decoded in `decoders`.
 pub fn of_picture(
     alloc: std.mem.Allocator,
+    decoders: workspace.Memory,
     picture: []const u8,
     width: u32,
     height: u32,
@@ -117,7 +131,7 @@ pub fn of_picture(
     assert(width > 0);
     assert(height > 0);
     const box = rows.Size{ .width = width, .height = height };
-    const gray = book_picture.fitted(alloc, picture, box) catch |err| switch (err) {
+    const gray = book_picture.fitted(alloc, decoders, picture, box) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Undecodable => return error.NotAPicture,
     };
@@ -135,9 +149,11 @@ pub fn of_picture(
 /// The PDF in `data`'s first page as a PNG file at most `width` by `height`, made in
 /// `alloc`. `NotDrawn` for one locked with a password, damaged past opening, or without
 /// pages: never one to try again. `OutOfMemory` for one that couldn't be drawn now. A
-/// font it doesn't carry is left out: there's no reader's font here.
+/// font it doesn't carry is left out: there's no reader's font here. Its pictures are
+/// decoded in `decoders`.
 pub fn first_page(
     alloc: std.mem.Allocator,
+    decoders: workspace.Memory,
     data: []const u8,
     width: u32,
     height: u32,
@@ -156,21 +172,30 @@ pub fn first_page(
     var fonts = try text_draw.Fonts.init(alloc, null);
     var pictures: Kept = .none;
     // A damaged page drawn as far as it got: still the page, and better than no cover
-    const page = try render.draw_fitted(&doc, alloc, 0, size, &fonts, &pictures, &shape_raster);
+    const raster = &shape_raster;
+    const page = try render.draw_fitted(&doc, alloc, decoders, 0, size, &fonts, &pictures, raster);
     const file = try png_write.gray(alloc, page, &.{drawn_by_note});
     assert(file.len > 0);
     return file;
 }
 
+/// The tests' decoders where none of the screen's are in use: the testing allocator, as
+/// large a workspace as the app's.
+const test_decoders: workspace.Memory = .{
+    .parent = std.testing.allocator,
+    .limit = workspace.bytes_max,
+};
+
 test "a PDF's cover is its first page, the page's shape, within the size asked" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const plain = @embedFile("../pdf/testdata/plain.pdf");
-    const file = try first_page(arena.allocator(), plain, 120, 160);
+    const file = try first_page(arena.allocator(), test_decoders, plain, 120, 160);
     try std.testing.expect(png.is_png(file));
     // Locked: never drawn, and never to try again
     const locked = @embedFile("../pdf/testdata/aes_256_user.pdf");
-    try std.testing.expectError(error.NotDrawn, first_page(arena.allocator(), locked, 120, 160));
+    const refused = first_page(arena.allocator(), test_decoders, locked, 120, 160);
+    try std.testing.expectError(error.NotDrawn, refused);
 }
 
 test "a book's picture is saved as a PNG as large as fits the size asked, in its shape" {
@@ -185,7 +210,7 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
     for (&pixels, 0..) |*pixel, i| pixel.* = @intCast(i % 251);
     const tall: Page = .{ .buf = &pixels, .width = 300, .height = 600, .stride = 300 };
     const picture = try png_write.gray(alloc, tall, &.{});
-    const file = try of_picture(alloc, picture, 120, 160);
+    const file = try of_picture(alloc, decoder_memory.lent(), picture, 120, 160);
     const saved = image.decode_gray(alloc, file).?;
     try std.testing.expectEqual(@as(u32, 80), saved.width);
     try std.testing.expectEqual(@as(u32, 160), saved.height);
@@ -194,7 +219,7 @@ test "a book's picture is saved as a PNG as large as fits the size asked, in its
     try std.testing.expect(drawn_now(file));
     try std.testing.expect(!drawn_now(picture));
     try std.testing.expect(!drawn_now("not a picture"));
-    const not_one = of_picture(alloc, "not a picture", 120, 160);
+    const not_one = of_picture(alloc, decoder_memory.lent(), "not a picture", 120, 160);
     try std.testing.expectError(error.NotAPicture, not_one);
 }
 
@@ -253,7 +278,7 @@ test "a PDF's cover of a page-sized picture is drawn in the library's scratch, n
             .region = &region,
             .limit = first_page_bytes,
         };
-        const file = try first_page(budget.allocator(), pdf, 270, 360);
+        const file = try first_page(budget.allocator(), decoder_memory.lent(), pdf, 270, 360);
         const saved = image.decode_gray(alloc, file).?;
         // Random samples, each pixel their mean: the cover gray throughout, white if blank
         var gray: u32 = 0;
@@ -272,5 +297,6 @@ test "a PDF's cover memory can't hold its picture for is out of memory, never dr
     var region = try memory.Region.reserve("library scratch", .bump, short);
     defer region.release();
     var budget: memory.Budget = .{ .name = "library scratch", .region = &region, .limit = short };
-    try std.testing.expectError(error.OutOfMemory, first_page(budget.allocator(), pdf, 270, 360));
+    const drawn = first_page(budget.allocator(), test_decoders, pdf, 270, 360);
+    try std.testing.expectError(error.OutOfMemory, drawn);
 }

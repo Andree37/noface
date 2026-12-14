@@ -45,6 +45,7 @@ const truetype = @import("../../gfx/truetype.zig");
 const stand_in_faces = @import("../../render/stand_in.zig");
 const formats = @import("../../formats.zig");
 const saved_file = @import("../../base/saved_file.zig");
+const workspace = @import("../../gfx/workspace.zig");
 
 /// Raised by hand when reading a PDF's text or its ink (pdf/text.zig, pdf/text_ink.zig,
 /// model/page_ink.zig) or measuring its pages (render/) finds anything else, so saved
@@ -551,12 +552,25 @@ fn read_as_reader(alloc: std.mem.Allocator, data: []const u8) !Saved {
     var shape_raster = try painter_mod.Raster.init(alloc, measure.width, measure.height);
     var fonts = try text_draw.Fonts.init(alloc, null);
     var pictures: Kept = .none;
+    // The test's own decoders, as large a workspace as the app's
+    const decoders: workspace.Memory = .{ .parent = alloc, .limit = workspace.bytes_max };
     const measured = try alloc.alloc(?crop.Measured, book.paragraphs.len);
     for (measured, 0..) |*page, i| {
         const width = print_measure.width;
         const height = print_measure.height;
         const index: u32 = @intCast(i);
-        page.* = crop.measure(&doc, alloc, index, width, height, &fonts, &pictures, &shape_raster);
+        const raster = &shape_raster;
+        page.* = crop.measure(
+            &doc,
+            alloc,
+            decoders,
+            index,
+            width,
+            height,
+            &fonts,
+            &pictures,
+            raster,
+        );
     }
     assert(measured.len == doc.pages.len); // Read from the same file
     assert(!fonts.stand_in_drawn); // None given

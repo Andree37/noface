@@ -68,6 +68,7 @@ pub const Sources = struct {
     budget: *memory.Budget, // The library's: outlives it
     scratch: *memory.Budget, // Bump: each EPUB as it's read, and a walk's folders
     cover_scratch: *memory.Budget, // Bump: a cover being made, lent to it alone
+    cover_decoders: *memory.Budget, // Bump: where that cover's pictures are decoded
     work: *worker.Worker, // Where a cover is made: beside the event loop, or in turn
     catalog: catalog.Source, // The device's own list of books, and how it's read
     documents: []const u8, // Where EPUBs are found
@@ -223,6 +224,7 @@ const CoverJob = struct {
     book: Path = .{},
     cover: Path = .{},
     scratch: ?*memory.Budget = null, // The covers' scratch, while it's posted
+    decoders: ?*memory.Budget = null, // The covers' decoders, while it's posted
     made: builder.Made = .later,
 
     /// A path copied in: as long as the index keeps one (`files.path_bytes_max`).
@@ -248,6 +250,7 @@ const CoverJob = struct {
 
     fn job(j: *CoverJob) worker.Job {
         assert(j.scratch != null);
+        assert(j.decoders != null);
         assert(j.made == .later); // Nothing made yet
         return .{ .context = j, .run = run };
     }
@@ -256,10 +259,14 @@ const CoverJob = struct {
     fn run(context: *anyopaque) void {
         const j: *CoverJob = @ptrCast(@alignCast(context));
         const scratch = j.scratch.?;
+        const decoders = j.decoders.?;
         assert(scratch.live == 0);
+        assert(decoders.live == 0);
         const book = j.book.path();
-        j.made = builder.make_cover(scratch, book, j.cover.path(), cover_size, formats.kind);
+        const cover = j.cover.path();
+        j.made = builder.make_cover(scratch, decoders, book, cover, cover_size, formats.kind);
         assert(scratch.live == 0); // Rewound as it returned
+        assert(decoders.live == 0);
     }
 };
 
@@ -693,11 +700,13 @@ pub const Library = struct {
         assert(e.origin == .walked); // Only noface's own books have covers it makes
         assert(!l.sources.work.busy());
         assert(l.sources.cover_scratch.live == 0); // Emptied after each cover
+        assert(l.sources.cover_decoders.live == 0);
         const job = &l.state.cover_job;
         job.* = .{
             .id = id,
             .generation = ix.header.generation(),
             .scratch = l.sources.cover_scratch,
+            .decoders = l.sources.cover_decoders,
         };
         job.book = CoverJob.Path.of(e.path);
         job.cover = CoverJob.Path.of(e.thumbnail.?);
@@ -723,6 +732,7 @@ pub const Library = struct {
         const job = &l.state.cover_job;
         assert(!l.sources.work.busy()); // The poster's again
         assert(job.scratch.?.live == 0); // Let go of as it was made
+        assert(job.decoders.?.live == 0);
         const id = job.id;
         const ix = l.state.opened() orelse return;
         if (ix.header.generation() != job.generation) return;
@@ -908,6 +918,7 @@ pub fn load_library(a: *app.App) !Library {
         .budget = &a.regions.library_budget,
         .scratch = &a.regions.library_scratch_budget,
         .cover_scratch = &a.regions.cover_scratch_budget,
+        .cover_decoders = &a.regions.cover_decoders_budget,
         .work = a.work,
         .catalog = .{
             .path = std.mem.span(a.library_path),
@@ -1209,6 +1220,8 @@ const TestLibrary = struct {
     scratch_budget: memory.Budget,
     cover_scratch: memory.Region,
     cover_scratch_budget: memory.Budget,
+    cover_decoders: memory.Region,
+    cover_decoders_budget: memory.Budget,
     work: worker.Worker,
     shared: *view.Shared,
     paths: [3][file.own_path_bytes_max]u8,
@@ -1236,6 +1249,12 @@ const TestLibrary = struct {
             .region = &t.cover_scratch,
             .limit = t.cover_scratch.bytes.len,
         };
+        t.cover_decoders = try .reserve("cover decoders", .bump, setup.region_bytes.cover_decoders);
+        t.cover_decoders_budget = .{
+            .name = "cover decoders",
+            .region = &t.cover_decoders,
+            .limit = t.cover_decoders.bytes.len,
+        };
         t.work = .{ .runs = runs };
         try t.work.start();
         t.shared = try t.budget.allocator().create(view.Shared);
@@ -1245,6 +1264,7 @@ const TestLibrary = struct {
             .budget = &t.budget,
             .scratch = &t.scratch_budget,
             .cover_scratch = &t.cover_scratch_budget,
+            .cover_decoders = &t.cover_decoders_budget,
             .work = &t.work,
             .catalog = .{
                 .path = try path_in(&t.paths[0], root, "catalog"),
@@ -1261,9 +1281,11 @@ const TestLibrary = struct {
     fn deinit(t: *TestLibrary) void {
         assert(t.scratch.empty());
         assert(t.cover_scratch.empty());
+        assert(t.cover_decoders.empty());
         assert(!t.shared.in_use);
         t.work.stop();
         decoder_memory.stop_using(&t.decoders);
+        t.cover_decoders.release();
         t.cover_scratch.release();
         t.scratch.release();
         t.region.release();

@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
 const log = std.log.scoped(.book_open);
 const app = @import("../../app.zig");
+const decoder_memory = @import("../../gfx/decoder_memory.zig");
 const book_model = @import("../../model/book.zig");
 const catalog = @import("../../model/catalog.zig");
 const formats = @import("../../formats.zig");
@@ -334,7 +335,9 @@ fn fixed_pages(
     const area = pdf_place.area(a.display.screen.width, a.display.screen.height);
     const measured = fixed.measured;
     const faces = a.stand_in;
-    view.* = try .open(alloc, fixed.document, faces, fixed.ink, measured, area, budget);
+    const decoders = decoder_memory.lent(); // Shown on the screen's thread
+    const doc = fixed.document;
+    view.* = try .open(alloc, decoders, doc, faces, fixed.ink, measured, area, budget);
     const paging: pagination.Pagination = .{ .pages = pages, .kind = .{ .fixed = .{
         .view = view,
         .store = fixed.store,

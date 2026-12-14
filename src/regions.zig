@@ -19,6 +19,11 @@ pub const Regions = struct {
     /// being made alone, on the worker's thread where it runs beside: emptied after each.
     cover_scratch: memory.Region,
     cover_scratch_budget: memory.Budget,
+    /// Where the cover being made decodes its pictures, as the screen's are decoded in
+    /// the decoders' region (setup.zig `decoders`): its own, so a cover made beside
+    /// takes nothing the screen decodes in. Emptied after each.
+    cover_decoders: memory.Region,
+    cover_decoders_budget: memory.Budget,
     book: memory.Region,
     pages: memory.Region,
     pages_budget: memory.Budget, // Emptied before each layout after a settings change

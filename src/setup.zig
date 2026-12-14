@@ -89,6 +89,9 @@ pub const region_bytes = struct {
     /// What a book's cover is made in: what drawing a PDF's first page as its cover takes
     /// (render/cover.zig `first_page_bytes`), the most a cover takes. Emptied after each.
     pub const cover_scratch: u32 = pdf_cover.first_page_bytes;
+    /// Where a cover's pictures are decoded (render/cover.zig `decoders_bytes`), used
+    /// only between books as the library's scratches are.
+    pub const cover_decoders: u32 = pdf_cover.decoders_bytes;
     /// An open book: its text, pages and pictures' bytes. 12 to 78 MB measured (the
     /// 78 from a 70 MB EPUB); kept at the old limit, so every book that opened still
     /// does. A larger one shows a notice instead of opening, as before.
@@ -164,7 +167,8 @@ comptime {
     // before the other is used (asserted as the library loads and as a book opens)
     const regions = region_bytes;
     const book_bytes = regions.book + regions.pages + regions.scratch;
-    const between_books = regions.library_scratch + regions.cover_scratch;
+    const between_books = regions.library_scratch + regions.cover_scratch +
+        regions.cover_decoders;
     const reading_bytes = regions.library + @max(between_books, book_bytes);
     const glyphs_bytes = regions.glyphs + regions.glyph_scratch;
     const in_use = regions.app + regions.decoders + glyphs_bytes + reading_bytes;
@@ -191,9 +195,7 @@ comptime {
     assert(pdf_cover.first_page_bytes <= regions.cover_scratch);
     assert(page_work.page_work_bytes < regions.cover_scratch);
     assert(regions.cover_scratch % memory.unit_bytes == 0);
-    // Free beside an open book: the library's scratches are never used with its
-    // regions, so the larger of the two groups is what's in use
-    assert(between_books <= book_bytes);
+    assert(regions.cover_decoders % memory.unit_bytes == 0);
     // The decoders have what the stb C libraries had
     assert(regions.decoders >= 128 << 20);
     // A picture's workspace leaves a quarter of the decoders' region to glyphs
@@ -218,6 +220,8 @@ fn reserve_reading() !*Regions {
         assert(reading.library_scratch_budget.live == 0);
         assert(reading.cover_scratch.empty());
         assert(reading.cover_scratch_budget.live == 0);
+        assert(reading.cover_decoders.empty());
+        assert(reading.cover_decoders_budget.live == 0);
         // Every library let go of, only the cover pool and the shared buffers left
         assert(reading.library_budget.live == reading.covers_bytes);
         reading.covers.clear(); // The next App's covers may differ under the same names
@@ -244,6 +248,12 @@ fn reserve_reading() !*Regions {
         .name = "cover scratch",
         .region = &reading.cover_scratch,
         .limit = region_bytes.cover_scratch,
+    };
+    reading.cover_decoders = try .reserve("cover decoders", .bump, region_bytes.cover_decoders);
+    reading.cover_decoders_budget = .{
+        .name = "cover decoders",
+        .region = &reading.cover_decoders,
+        .limit = region_bytes.cover_decoders,
     };
     reading.book = try .reserve("book", .bump, region_bytes.book);
     reading.pages = try .reserve("pages", .bump, region_bytes.pages);

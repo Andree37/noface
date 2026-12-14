@@ -106,7 +106,7 @@ pub fn fill_screen(alloc: std.mem.Allocator, picture: []const u8, screen: Page) 
     assert(screen.holds_rows());
     assert(screen.width > 0);
     const box = Size{ .width = screen.width, .height = screen.height };
-    const memory_in = decoder_memory.allocator();
+    const memory_in = decoder_memory.lent();
     const fit = try decoded_into(alloc, .{ .bytes = picture }, .{ .fit = box }, memory_in);
     defer alloc.free(fit.pixels);
     try dither(alloc, fit.pixels, fit.width);
@@ -166,7 +166,7 @@ pub const Error = error{ Undecodable, OutOfMemory };
 pub fn prepare_from(alloc: std.mem.Allocator, source: Encoded, size: Size) Error![]u8 {
     assert(size.width > 0);
     assert(size.height > 0);
-    const ready = try decoded_into(alloc, source, .{ .size = size }, decoder_memory.allocator());
+    const ready = try decoded_into(alloc, source, .{ .size = size }, decoder_memory.lent());
     errdefer alloc.free(ready.pixels);
     try dither(alloc, ready.pixels, size.width);
     // Paired with `blit`, which copies exactly this many
@@ -177,11 +177,16 @@ pub fn prepare_from(alloc: std.mem.Allocator, source: Encoded, size: Size) Error
 /// Decodes a picture as its book keeps it as large as fits `box` in its own shape, its
 /// grays as they are, undithered: a cover kept to be scaled again as it's shown. The
 /// caller owns the pixels. Running out of memory is told apart from a picture that
-/// can't be decoded, as a cover tried again later is from one that never will be.
-pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, box: Size) Error!Gray {
+/// can't be decoded, as a cover tried again later is from one that never will be. Its
+/// decoding is done in `memory_in`.
+pub fn decode_fitted(
+    alloc: std.mem.Allocator,
+    memory_in: workspace.Memory,
+    source: Encoded,
+    box: Size,
+) Error!Gray {
     assert(box.width > 0);
     assert(box.height > 0);
-    const memory_in = decoder_memory.allocator();
     const gray = try decoded_into(alloc, source, .{ .fit = box }, memory_in);
     assert(gray.width <= box.width);
     assert(gray.height <= box.height);
@@ -192,10 +197,15 @@ pub fn decode_fitted(alloc: std.mem.Allocator, source: Encoded, box: Size) Error
 /// it (`Scale`) when it's larger than `pixels_max` pixels or than memory holds. The
 /// caller owns the pixels. Running out of memory is told apart from a picture that
 /// can't be decoded, as `decode_fitted` tells them: a PDF's page short of memory for
-/// its picture is drawn again later, never kept without it.
-pub fn decode_gray_from(alloc: std.mem.Allocator, source: Encoded, pixels_max: u64) Error!Gray {
+/// its picture is drawn again later, never kept without it. Its decoding is done in
+/// `memory_in`.
+pub fn decode_gray_from(
+    alloc: std.mem.Allocator,
+    memory_in: workspace.Memory,
+    source: Encoded,
+    pixels_max: u64,
+) Error!Gray {
     assert(pixels_max > 0);
-    const memory_in = decoder_memory.allocator();
     const gray = try decoded_into(alloc, source, .{ .own = pixels_max }, memory_in);
     // Paired with `zoomed` and its helpers, which index rows by the width
     gray.invariants();
@@ -204,10 +214,12 @@ pub fn decode_gray_from(alloc: std.mem.Allocator, source: Encoded, pixels_max: u
 }
 
 /// Decodes a picture at full size, or smaller if it won't fit (see
-/// `decode_gray_from`). The caller owns the pixels.
+/// `decode_gray_from`), in the screen's decoders. The caller owns the pixels.
 pub fn decode_gray(alloc: std.mem.Allocator, encoded: []const u8) ?Gray {
+    const memory_in = decoder_memory.lent();
+    const source: Encoded = .{ .bytes = encoded };
     // Either way none to show: its callers show none for both
-    return decode_gray_from(alloc, .{ .bytes = encoded }, decoded.pixels_max) catch null;
+    return decode_gray_from(alloc, memory_in, source, decoded.pixels_max) catch null;
 }
 
 /// The size a picture is decoded to.
@@ -350,14 +362,14 @@ const Webp = struct {
 const formats = .{ Jpeg, Png, Jpx, Webp };
 
 /// Decodes a picture as `target` asks, the result in `out`, its working memory in a
-/// workspace over `parent` that's emptied after. The caller owns the pixels.
+/// workspace in `memory_in` that's emptied after. The caller owns the pixels.
 fn decoded_into(
     out: std.mem.Allocator,
     source: Encoded,
     target: Target,
-    parent: std.mem.Allocator,
+    memory_in: workspace.Memory,
 ) Error!Gray {
-    var work = workspace.Workspace.init(parent, workspace.bytes_max);
+    var work = memory_in.workspace();
     defer work.reset();
     var encoded = source.bytes;
     if (source.inflate_to) |size| encoded = try inflated(&work, source.bytes, size);
@@ -375,16 +387,18 @@ fn decoded_into(
 /// A PDF's JPEG 2000 picture in `bytes`, at its own size or a half, a quarter or less
 /// of it, as `decode_gray_from` decodes any picture: read as `reading` says, its
 /// components taken as the PDF's colour space says, or its opacity alone, and its work
-/// taken from the reading's budget. The caller owns the pixels.
+/// taken from the reading's budget, its decoding done in `memory_in`. The caller owns
+/// the pixels.
 pub fn decode_jpx_gray(
     alloc: std.mem.Allocator,
+    memory_in: workspace.Memory,
     bytes: []const u8,
     reading: jpx_decoder.Reading,
     pixels_max: u64,
 ) Error!Gray {
     assert(pixels_max > 0);
     if (!Jpx.sniff(bytes)) return error.Undecodable;
-    var work = workspace.Workspace.init(decoder_memory.allocator(), workspace.bytes_max);
+    var work = memory_in.workspace();
     defer work.reset();
     const gray = try decoded_as(Jpx, alloc, bytes, reading, .{ .own = pixels_max }, &work);
     gray.invariants();
@@ -530,8 +544,8 @@ pub fn load(alloc: std.mem.Allocator, path: [*:0]const u8, size: Size) ?[]u8 {
     assert(size.height > 0);
     const data = file.map(path) catch return null;
     defer file.unmap(data);
-    const memory_in = decoder_memory.allocator();
     const target = Target{ .size = size };
+    const memory_in = decoder_memory.lent();
     const gray = decoded_into(alloc, .{ .bytes = data }, target, memory_in) catch return null;
     return gray.pixels;
 }
@@ -747,13 +761,13 @@ test "a JPEG cut off is prepared, fitted and decoded as far as its data goes, gr
     const whole = Encoded{ .bytes = data };
     const prepared = try prepare_from(alloc, whole, size);
     defer alloc.free(prepared);
-    const fitted_whole = try decode_fitted(alloc, whole, size);
+    const fitted_whole = try decode_fitted(alloc, decoder_memory.lent(), whole, size);
     defer alloc.free(fitted_whole.pixels);
     // The first cut that keeps a row of MCUs and not all of them
     const row_bytes = size.width;
     const cut = for (0..data.len) |length| {
         const tried = Encoded{ .bytes = data[0..length] };
-        const fitted_cut = decode_fitted(alloc, tried, size) catch continue;
+        const fitted_cut = decode_fitted(alloc, decoder_memory.lent(), tried, size) catch continue;
         defer alloc.free(fitted_cut.pixels);
         const last_row = fitted_cut.pixels[fitted_cut.pixels.len - row_bytes ..];
         const first_row = fitted_cut.pixels[0..row_bytes];
@@ -762,9 +776,9 @@ test "a JPEG cut off is prepared, fitted and decoded as far as its data goes, gr
         break tried;
     } else return error.NeverCut;
     // Fitted and at its own size: its rows as whole down to a row of MCUs, gray below
-    const fitted_cut = try decode_fitted(alloc, cut, size);
+    const fitted_cut = try decode_fitted(alloc, decoder_memory.lent(), cut, size);
     defer alloc.free(fitted_cut.pixels);
-    const own = try decode_gray_from(alloc, cut, decoded.pixels_max);
+    const own = try decode_gray_from(alloc, decoder_memory.lent(), cut, decoded.pixels_max);
     defer alloc.free(own.pixels);
     try std.testing.expectEqualSlices(u8, fitted_cut.pixels, own.pixels);
     const kept = std.mem.indexOfDiff(u8, fitted_whole.pixels, fitted_cut.pixels).?;
@@ -827,16 +841,16 @@ test "a deflated picture draws as the same picture kept as it is" {
     const from = try prepare_from(alloc, source, drawn);
     defer alloc.free(from);
     try std.testing.expectEqualSlices(u8, plain, from);
-    const gray = try decode_gray_from(alloc, source, 41 * 29);
+    const gray = try decode_gray_from(alloc, decoder_memory.lent(), source, 41 * 29);
     defer alloc.free(gray.pixels);
     try std.testing.expectEqual(@as(u32, 41), gray.width);
     // Allowed fewer pixels than it has, it comes at half its size
-    const half = try decode_gray_from(alloc, source, 41 * 29 - 1);
+    const half = try decode_gray_from(alloc, decoder_memory.lent(), source, 41 * 29 - 1);
     defer alloc.free(half.pixels);
     try std.testing.expectEqual(@as(u32, 21), half.width);
     try std.testing.expectEqual(@as(u32, 15), half.height);
     // Allowed two, it comes at a 32nd, its rows scaled down past a JPEG's eighth
-    const least = try decode_gray_from(alloc, source, 2);
+    const least = try decode_gray_from(alloc, decoder_memory.lent(), source, 2);
     defer alloc.free(least.pixels);
     try std.testing.expectEqual(@as(u32, 2), least.width);
     try std.testing.expectEqual(@as(u32, 1), least.height);
@@ -966,7 +980,7 @@ test "a PNG drawn at a size memory won't hold isn't tried again at the same size
     // a PNG's decoding smaller by the sink alone, down to an eighth, and then it's past
     // the workspace's limit, which no wait mends
     try std.testing.expectError(error.Undecodable, test_decode_at(alloc, data, .whole, 1));
-    const own = try decoded_into(alloc, .{ .bytes = data }, .{ .own = 37 * 23 - 1 }, alloc);
+    const own = try decoded_into(alloc, .{ .bytes = data }, .{ .own = 37 * 23 - 1 }, test_memory);
     defer alloc.free(own.pixels);
     try std.testing.expectEqual(@as(u32, 19), own.width);
     try std.testing.expectEqual(@as(u32, 12), own.height);
@@ -983,7 +997,10 @@ test "a picture past the workspace's limit is undecodable, one short of memory n
     const data = test_picture("progressive_restarts.jpg");
     const target = Target{ .own = decoded.pixels_max };
     // The workspace's memory gone now: it may come back, so the picture is tried later
-    const none = std.testing.failing_allocator;
+    const none: workspace.Memory = .{
+        .parent = std.testing.failing_allocator,
+        .limit = workspace.bytes_max,
+    };
     const later = decoded_into(alloc, .{ .bytes = data }, target, none);
     try std.testing.expectError(error.OutOfMemory, later);
     // A deflated picture inflating to more than any workspace holds never will
@@ -992,7 +1009,8 @@ test "a picture past the workspace's limit is undecodable, one short of memory n
     const size_huge = workspace.bytes_max + 1;
     try std.testing.expect(inflate.could_inflate_to(deflated.len, size_huge));
     const huge = Encoded{ .bytes = &deflated, .inflate_to = size_huge };
-    try std.testing.expectError(error.Undecodable, decoded_into(alloc, huge, target, alloc));
+    const decoding = decoded_into(alloc, huge, target, test_memory);
+    try std.testing.expectError(error.Undecodable, decoding);
 }
 
 test "a deflated picture said larger than its data can inflate to is undecodable at once" {
@@ -1001,7 +1019,10 @@ test "a deflated picture said larger than its data can inflate to is undecodable
     const stored = [_]u8{ 1, 0, 0, 0xff, 0xff };
     const past = Encoded{ .bytes = &stored, .inflate_to = stored.len * inflate.expansion_max + 1 };
     // Turned down before any memory is asked for: none to be had isn't what's said
-    const none = std.testing.failing_allocator;
+    const none: workspace.Memory = .{
+        .parent = std.testing.failing_allocator,
+        .limit = workspace.bytes_max,
+    };
     try std.testing.expectError(error.Undecodable, decoded_into(alloc, past, target, none));
 }
 
@@ -1031,11 +1052,18 @@ fn test_decode_at(
     return error.Undecodable;
 }
 
-/// A picture decoded at its own size, all its memory from `alloc`, for the tests that
-/// compare grays.
+/// The tests' decoders: the testing allocator, as large a workspace as the app's.
+const test_memory: workspace.Memory = .{
+    .parent = std.testing.allocator,
+    .limit = workspace.bytes_max,
+};
+
+/// A picture decoded at its own size, all its memory from the testing allocator, for
+/// the tests that compare grays.
 fn test_decode(alloc: std.mem.Allocator, encoded: []const u8) ?Gray {
     const target = Target{ .own = decoded.pixels_max };
-    const picture = decoded_into(alloc, .{ .bytes = encoded }, target, alloc) catch return null;
+    const picture = decoded_into(alloc, .{ .bytes = encoded }, target, test_memory) catch
+        return null;
     picture.invariants();
     return picture;
 }

@@ -17,6 +17,7 @@ const pdf_document = @import("../pdf/document.zig");
 const page_ink = @import("../model/page_ink.zig");
 const Page = @import("../gfx/page.zig").Page;
 const render = @import("page.zig");
+const workspace = @import("../gfx/workspace.zig");
 const Kept = @import("picture_kept.zig").Kept;
 const pdf_cover = @import("cover.zig");
 
@@ -354,10 +355,12 @@ fn span(lo: f32, hi: f32, ink_lo: f32, ink_hi: f32, slack: f32) [2]f32 {
 /// Page `index`, measured: drawn in `work` within `width` by `height` (already shrunk
 /// by the caller), its pictures decoded no bigger than they're drawn, its text in the
 /// caller's `fonts`, its JBIG2 pictures found in and kept in the caller's `pictures`
-/// for the page drawn after, its shapes filled in the caller's `raster`.
+/// for the page drawn after, its shapes filled in the caller's `raster`, its pictures
+/// decoded in `decoders`.
 pub fn measure(
     doc: *pdf_document.Document,
     work: std.mem.Allocator,
+    decoders: workspace.Memory,
     index: u32,
     width: u32,
     height: u32,
@@ -370,8 +373,8 @@ pub fn measure(
     assert(height > 0);
     const size: Size = .{ .width = width, .height = height };
     // Run out of memory, it may have stopped short of ink it has: not known
-    const page = render.draw_fitted(doc, work, index, size, fonts, pictures, raster) catch
-        return .failed;
+    const drawn = render.draw_fitted(doc, work, decoders, index, size, fonts, pictures, raster);
+    const page = drawn catch return .failed;
     // Counts it can't make: nothing known, so nothing cropped
     const shape = shape_of(work, page) catch return .failed;
     return if (shape) |ink_shape| .{ .ink = ink_shape } else .blank;
@@ -441,6 +444,12 @@ pub fn sample_page(sample: u32, count: u32, pages: u32) u32 {
     return page;
 }
 
+/// The tests' decoders: the testing allocator, as large a workspace as the app's.
+const test_decoders: workspace.Memory = .{
+    .parent = std.testing.allocator,
+    .limit = workspace.bytes_max,
+};
+
 test "a page's margins are what its ink leaves bare, as shares of its box" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -451,7 +460,17 @@ test "a page's margins are what its ink leaves bare, as shares of its box" {
     var raster = try painter_mod.Raster.init(alloc, 300, 400);
     var fonts = try text_draw.Fonts.init(alloc, null);
     var kept_none: Kept = .none;
-    const ink_shape = switch (measure(&doc, alloc, 0, 300, 400, &fonts, &kept_none, &raster)) {
+    const ink_shape = switch (measure(
+        &doc,
+        alloc,
+        test_decoders,
+        0,
+        300,
+        400,
+        &fonts,
+        &kept_none,
+        &raster,
+    )) {
         .ink => |ink_shape| ink_shape,
         .blank, .failed => return error.NoInk,
     };
@@ -478,7 +497,17 @@ test "a page measured short of memory for its picture failed, never cropped to t
     // Less than the picture's row and its grays
     const work = try alloc.alloc(u8, 4 << 20);
     var fixed = std.heap.FixedBufferAllocator.init(work);
-    const measured = measure(&doc, fixed.allocator(), 0, 300, 400, &fonts, &kept_none, &raster);
+    const measured = measure(
+        &doc,
+        fixed.allocator(),
+        test_decoders,
+        0,
+        300,
+        400,
+        &fonts,
+        &kept_none,
+        &raster,
+    );
     try std.testing.expectEqual(Measured.failed, measured);
 }
 

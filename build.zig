@@ -210,7 +210,8 @@ pub fn build(b: *std.Build) void {
     build_app(b, &host, target, fast);
     const check = build_checks(b);
     const tools = build_tools(b, target);
-    tools.dependOn(build_pdf_bench(b, target));
+    tools.dependOn(build_bench(b, target, pdf_bench));
+    tools.dependOn(build_bench(b, target, picture_bench));
     // Its run is opt-in (it downloads the suites and runs for minutes); its build and its
     // own tests are a gate, so a change to the code it reads can't break it unseen
     const conformance = build_conformance(b);
@@ -702,22 +703,45 @@ fn build_tools(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step 
     return tools_step;
 }
 
+/// A benchmark of the app's own code: its step, what it says, and its tool's name, the
+/// file tools/<name>.zig and each build named after it.
+const Bench = struct { step: []const u8, description: []const u8, name: []const u8 };
+
 /// `zig build pdf-bench`: tools/pdf_bench.zig, which times each stage of opening and
-/// reading a PDF, built fast for this computer (zig-out/bin/pdf_bench_host) and for
-/// the device (zig-out/bin/pdf_bench), and for the device with the app's own safety
-/// checks (zig-out/bin/pdf_bench_safe), each laid out as the app is.
-fn build_pdf_bench(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step {
+/// reading a PDF.
+const pdf_bench: Bench = .{
+    .step = "pdf-bench",
+    .description = "Build the PDF benchmark for this computer and the device",
+    .name = "pdf_bench",
+};
+
+/// `zig build picture-bench`: tools/picture_bench.zig, which times decoding pictures
+/// into library covers and whole.
+const picture_bench: Bench = .{
+    .step = "picture-bench",
+    .description = "Build the picture benchmark for this computer and the device",
+    .name = "picture_bench",
+};
+
+/// Benchmark `bench`, built fast for this computer (zig-out/bin/<name>_host) and for
+/// the device (zig-out/bin/<name>), and for the device with the app's own safety checks
+/// (zig-out/bin/<name>_safe), each laid out as the app is.
+fn build_bench(b: *std.Build, target: std.Build.ResolvedTarget, bench: Bench) *std.Build.Step {
     assert(target.result.cpu.arch == .arm); // For the device, like the app
-    const step = b.step("pdf-bench", "Build the PDF benchmark for this computer and the device");
+    const step = b.step(bench.step, bench.description);
     const builds = [_]struct {
         name: []const u8,
         target: std.Build.ResolvedTarget,
         optimize: std.builtin.OptimizeMode,
     }{
-        .{ .name = "pdf_bench_host", .target = b.graph.host, .optimize = .ReleaseFast },
-        .{ .name = "pdf_bench", .target = target, .optimize = .ReleaseFast },
+        .{
+            .name = b.fmt("{s}_host", .{bench.name}),
+            .target = b.graph.host,
+            .optimize = .ReleaseFast,
+        },
+        .{ .name = bench.name, .target = target, .optimize = .ReleaseFast },
         // As the app is built unless asked to be fast: its safety checks' cost seen
-        .{ .name = "pdf_bench_safe", .target = target, .optimize = .ReleaseSafe },
+        .{ .name = b.fmt("{s}_safe", .{bench.name}), .target = target, .optimize = .ReleaseSafe },
     };
     for (builds) |made| {
         const core = b.createModule(.{
@@ -730,7 +754,7 @@ fn build_pdf_bench(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.S
         const exe = b.addExecutable(.{
             .name = made.name,
             .root_module = b.createModule(.{
-                .root_source_file = b.path("tools/pdf_bench.zig"),
+                .root_source_file = b.path(b.fmt("tools/{s}.zig", .{bench.name})),
                 .target = made.target,
                 .optimize = made.optimize,
                 .link_libc = true,

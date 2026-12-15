@@ -26,7 +26,7 @@ const log = std.log.scoped(.image);
 /// The panel's grays (decoded.zig).
 const panel_gray_step = decoded.panel_gray_step;
 /// A size in pixels.
-const Size = scaler.Size;
+pub const Size = scaler.Size;
 /// The largest size with a picture's shape that fits inside a box.
 const fitted = scaler.fitted;
 

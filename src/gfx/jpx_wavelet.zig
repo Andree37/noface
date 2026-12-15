@@ -16,7 +16,8 @@ const assert = std.debug.assert;
 /// reaches, four steps of one sample each, an even count so a sample's place in the
 /// extended signal has its own parity.
 const extension = 4;
-/// The columns filtered at once, as a strip, so a row of them is read at a time.
+/// The columns filtered at once, as a strip, so a row of them is read at a time; and the
+/// rows filtered at once, a lane each, so a row's lifting is a vector's.
 pub const lanes = 8;
 
 comptime {
@@ -87,9 +88,10 @@ pub fn inverse(
         assert(level.width() <= stride);
         assert(@as(u64, level.height() - 1) * stride + level.width() <= plane.len);
         assert(line.len >= line_length(@max(level.width(), level.height())));
-        for (0..level.height()) |y| {
-            const row = plane[y * stride ..][0..level.width()];
-            filter_row(T, row, level.x0, level.low_width(), line);
+        var y: u32 = 0;
+        while (y < level.height()) : (y += lanes) {
+            const rows = @min(lanes, level.height() - y);
+            filter_rows(T, plane[y * stride ..], stride, rows, level, line);
         }
         var x: u32 = 0;
         while (x < level.width()) : (x += lanes) {
@@ -99,24 +101,40 @@ pub fn inverse(
     }
 }
 
-/// HOR_SR on one row: its low-pass samples, then its high-pass ones, interleaved by the
-/// parity of their place from `x0`, filtered, and written back in order.
-fn filter_row(comptime T: type, row: []T, x0: u32, low: u32, line: []Lanes(T)) void {
-    assert(low <= row.len);
-    assert(line.len >= row.len + 2 * extension);
-    const length: u32 = @intCast(row.len);
-    const samples: []T = @ptrCast(line);
-    const signal = samples[0 .. length + 2 * extension];
+/// HOR_SR on `rows` rows from the plane's start, `stride` wide, a lane each: their
+/// low-pass samples, then their high-pass ones, interleaved by the parity of their place
+/// from the level's `x0`, filtered a column of the rows at a time, and written back in
+/// order. Each row's samples go through the same steps as a row filtered alone.
+fn filter_rows(
+    comptime T: type,
+    plane: []T,
+    stride: u32,
+    rows: u32,
+    level: Level,
+    line: []Lanes(T),
+) void {
+    assert(rows > 0);
+    assert(rows <= lanes);
+    const length = level.width();
+    assert(line.len >= length + 2 * extension);
+    const signal = line[0 .. length + 2 * extension];
+    const low = level.low_width();
     var lows: u32 = 0;
     var highs: u32 = low;
     for (0..length) |index| {
-        const even = (x0 + index) % 2 == 0;
-        signal[extension + index] = row[if (even) lows else highs];
+        const even = (level.x0 + index) % 2 == 0;
+        const from = if (even) lows else highs;
+        var values: [lanes]T = @splat(0);
+        for (values[0..rows], 0..) |*value, r| value.* = plane[r * stride + from];
+        signal[extension + index] = values;
         if (even) lows += 1 else highs += 1;
     }
     assert(lows == low);
-    filter(T, signal, x0 % 2, length);
-    @memcpy(row, signal[extension..][0..length]);
+    filter(Lanes(T), signal, level.x0 % 2, length);
+    for (0..length) |index| {
+        const values: [lanes]T = signal[extension + index];
+        for (values[0..rows], 0..) |value, r| plane[r * stride + index] = value;
+    }
 }
 
 /// VER_SR on `strip` columns from the plane's start, `stride` wide: their low-pass rows,
@@ -261,11 +279,12 @@ fn lift_reversible(comptime E: type, signal: []E, parity: u32) void {
 fn lift_irreversible(comptime E: type, signal: []E, parity: u32) void {
     assert(parity < 2);
     assert(signal.len > 2 * extension);
-    for (signal, 0..) |*sample, j| {
-        // Even places first from index `parity`, as `first_of` counts them
-        const even = (j + parity) % 2 == 0;
-        sample.* *= if (even) constant(E, kappa) else constant(E, 1 / kappa);
-    }
+    // Even places first from index `parity`, as `first_of` counts them; odd ones from
+    // the other
+    var j: u32 = parity;
+    while (j < signal.len) : (j += 2) signal[j] *= constant(E, kappa);
+    j = 1 - parity;
+    while (j < signal.len) : (j += 2) signal[j] *= constant(E, 1 / kappa);
     lift_step(E, signal, first_of(parity, 0), delta);
     lift_step(E, signal, first_of(parity, 1), gamma);
     lift_step(E, signal, first_of(parity, 0), beta);

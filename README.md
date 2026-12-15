@@ -41,6 +41,12 @@ is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-w
 - A mode for reading on a treadmill, and one that sets the start of each word in bold.
 - Your places, notes and stats kept in a folder of their own, which updates don't
   touch.
+- Written to get the most out of the hardware it runs on. On the Kindle Paperwhite
+  (12th generation), a MediaTek MT8512 system-on-chip with two ARM Cortex-A53 cores,
+  noface is compiled for the Cortex-A53 itself and uses both cores: a PDF's next pages
+  are drawn on the second core while you read, and pictures are decoded and scaled with
+  the A53's NEON vector instructions. Memory is reserved when noface starts and bounded for
+  each screen, so a large library or book never makes it grow.
 
 ## Supported devices
 

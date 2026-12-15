@@ -50,6 +50,7 @@ const jpx = @import("../gfx/jpx.zig");
 const div_ceil = @import("../base/arithmetic.zig").div_ceil;
 const Page = @import("../gfx/page.zig").Page;
 const luma = @import("../gfx/decoded.zig").luma;
+const lumas = @import("../gfx/decoded.zig").lumas;
 const image_pixels_max = @import("../gfx/decoded.zig").pixels_max;
 const placeholder_gray = @import("../gfx/decoded.zig").placeholder_gray;
 const ColourReading = @import("../gfx/decoded.zig").ColourReading;
@@ -1354,9 +1355,10 @@ fn raw_squares(
     assert(out.len == @as(u64, unpacking.width) * unpacking.height);
     assert(unpacking.step >= 1);
     const work = painter.work;
-    // Every sample a byte, read as it is: a byte a component, a pixel's gray found by
-    // its bytes as the space makes it, read through a table when a pixel is one byte
-    const read = reading_of(info.samples, info.bits() == 8 and !info.inverted);
+    // Every sample a byte: a byte a component, a pixel's gray found by its bytes as the
+    // space makes it, read through a table when a pixel is one byte, each byte the
+    // other way round under `/Decode [1 0]` (`RowGrays.flip`)
+    const read = reading_of(info.samples, info.bits() == 8);
     const making: u64 = switch (sampled) {
         .grays => switch (read) {
             .table, .rgb => byte_gray_work,
@@ -1378,7 +1380,7 @@ fn raw_squares(
             if (!painter.budget.spend(@as(u64, info.width) * making)) return false; // Spent
             const row = rows.next_row() orelse return true; // Short: none drawn
             making_row.made(grays, row);
-            for (grays, 0..) |gray, x| sums[x / step] += gray;
+            add_squares(sums, grays, step);
         }
         const line = out[square_y * unpacking.width ..][0..unpacking.width];
         for (line, sums, 0..) |*mean, sum, square| {
@@ -1389,6 +1391,27 @@ fn raw_squares(
     return true;
 }
 
+/// A row's grays added to their squares' sums, `step` grays across each, the last's as
+/// many as are left: each square's run added up on its own, then into its sum, so a
+/// pixel costs an addition, never a division to find its square, nor a 64-bit sum,
+/// which takes two instructions on the device. A hot loop: plain arguments.
+fn add_squares(sums: []u64, grays: []const u8, step: u32) void {
+    assert(step >= 1);
+    assert(sums.len == div_ceil(u64, grays.len, step));
+    // A run's sum: `step` grays at most, each the lightest at most, in 32 bits
+    assert(@as(u64, step) * std.math.maxInt(u8) <= std.math.maxInt(u32));
+    const count: u32 = @intCast(grays.len); // A row's samples, at most `side_max`
+    var from: u32 = 0;
+    for (sums) |*sum| {
+        const to = @min(from + step, count);
+        var run: u32 = 0;
+        for (grays[from..to]) |gray| run += gray;
+        sum.* += run;
+        from = to;
+    }
+    assert(from == count);
+}
+
 /// How a picture's rows of samples are made grays, a gray a pixel: through a table, as
 /// RGB bytes, or each component read (`Reading`); or its colour key's (`Sampled`).
 const RowGrays = struct {
@@ -1396,17 +1419,23 @@ const RowGrays = struct {
     read: Reading,
     sampled: Sampled,
     spans: [color.components_max][2]f64,
-    /// Each byte's gray, for a table's reading.
+    /// What each byte sample is read through, for a table's or RGB's reading: its bits
+    /// flipped where the picture is read the other way round, `/Decode [1 0]` making a
+    /// byte the most less itself (8.9.5.2), else as it is.
+    flip: u8,
+    /// Each byte's gray, for a table's reading, read through `flip`.
     table: [byte_values]u8,
 
     fn of(info: Info, read: Reading, sampled: Sampled) RowGrays {
+        const flip: u8 = if (info.inverted) std.math.maxInt(u8) else 0;
         const making: RowGrays = .{
             .info = info,
             .read = read,
             .sampled = sampled,
             .spans = spans_of(info),
+            .flip = flip,
             .table = switch (read) {
-                .table => |space| byte_table(space),
+                .table => |space| byte_table(space, flip),
                 .rgb, .each => undefined, // Read without one
             },
         };
@@ -1425,7 +1454,7 @@ const RowGrays = struct {
         }
         switch (making.read) {
             .table => through_table(grays, row, &making.table),
-            .rgb => rgb_bytes(grays, row),
+            .rgb => rgb_bytes(grays, row, making.flip),
             .each => any_samples(grays, making.info, row, &making.spans),
         }
     }
@@ -1496,8 +1525,8 @@ fn keyed_samples(
 /// bytes of RGB, or each pixel read and made a gray by its space.
 const Reading = union(enum) { table: color.Space, rgb, each: color.Space };
 
-/// How samples are read, `bytewise` when every one is a byte read as it is: a
-/// stencil's and those of any other depth each, a pixel of one byte through a table.
+/// How samples are read, `bytewise` when every one is a byte: a stencil's and those of
+/// any other depth each, a pixel of one byte through a table.
 fn reading_of(read: Samples, bytewise: bool) Reading {
     const space = switch (read) {
         .stencil => return .{ .each = .gray },
@@ -1512,19 +1541,24 @@ fn reading_of(read: Samples, bytewise: bool) Reading {
     return reading;
 }
 
-/// The gray of each byte sample of a space of one component, as `any_samples` makes it:
-/// an index its table's, any other its share of its range.
-fn byte_table(space: color.Space) [byte_values]u8 {
+/// The gray of each byte sample of a space of one component, read through `flip`
+/// (`RowGrays.flip`), as `any_samples` makes it: an index its table's, any other its
+/// share of its range.
+fn byte_table(space: color.Space, flip: u8) [byte_values]u8 {
     assert(space.components() == 1);
-    if (space == .indexed) return space.indexed.*;
     var table: [byte_values]u8 = undefined;
+    if (space == .indexed) {
+        for (&table, 0..) |*gray, stored| gray.* = space.indexed[@as(u8, @intCast(stored)) ^ flip];
+        return table;
+    }
     const span = space.range(0);
     const most: f64 = std.math.maxInt(u8);
-    for (&table, 0..) |*gray, value| {
+    for (&table, 0..) |*gray, stored| {
+        const value = @as(u8, @intCast(stored)) ^ flip;
         const share = @as(f64, @floatFromInt(value)) / most;
         gray.* = color.of_numbers(space, &.{span[0] + share * (span[1] - span[0])});
     }
-    if (space == .gray) assert(table[0] == 0);
+    if (space == .gray) assert(table[flip] == 0);
     return table;
 }
 
@@ -1536,15 +1570,41 @@ fn through_table(out: []u8, row: []const u8, table: *const [byte_values]u8) void
     for (out, row) |*gray, value| gray.* = table[value];
 }
 
-/// A row of RGB byte samples, three a pixel, made `out`'s grays, each its `luma`, as
-/// `color.of` makes an RGB colour's.
-fn rgb_bytes(out: []u8, row: []const u8) void {
+/// A row of RGB byte samples, three a pixel, each read through `flip`
+/// (`RowGrays.flip`), made `out`'s grays, each its `luma`, as `color.of` makes an RGB
+/// colour's.
+fn rgb_bytes(out: []u8, row: []const u8, flip: u8) void {
     assert(row.len % 3 == 0);
     assert(out.len == row.len / 3);
-    for (out, 0..) |*gray, index| {
-        const rgb = row[index * 3 ..][0..3];
-        gray.* = luma(rgb[0], rgb[1], rgb[2]);
+    // `rgb_lanes` pixels at once, their bytes parted into reds, greens and blues
+    const pixels: u32 = @intCast(out.len); // A row's, at most `side_max`
+    const whole = pixels - pixels % rgb_lanes;
+    var at: u32 = 0;
+    while (at < whole) : (at += rgb_lanes) {
+        const stored: @Vector(3 * rgb_lanes, u8) = row[at * 3 ..][0 .. 3 * rgb_lanes].*;
+        const bytes = stored ^ @as(@Vector(3 * rgb_lanes, u8), @splat(flip));
+        const red = @shuffle(u8, bytes, undefined, rgb_part(0));
+        const green = @shuffle(u8, bytes, undefined, rgb_part(1));
+        const blue = @shuffle(u8, bytes, undefined, rgb_part(2));
+        out[at..][0..rgb_lanes].* = lumas(rgb_lanes, red, green, blue);
     }
+    for (out[whole..], whole..) |*gray, index| {
+        const rgb = row[index * 3 ..][0..3];
+        gray.* = luma(rgb[0] ^ flip, rgb[1] ^ flip, rgb[2] ^ flip);
+    }
+}
+
+/// The pixels `rgb_bytes` makes gray at once: as many bytes as the target's vector
+/// registers hold.
+const rgb_lanes = std.simd.suggestVectorLength(u8) orelse 1;
+
+/// Where component `k` (red 0, green 1, blue 2) of each of `rgb_lanes` pixels is among
+/// their bytes, red, green and blue in turn: the mask that parts them out.
+fn rgb_part(comptime k: u32) @Vector(rgb_lanes, i32) {
+    comptime assert(k < 3);
+    var places: [rgb_lanes]i32 = undefined;
+    for (&places, 0..) |*place, pixel| place.* = @intCast(pixel * 3 + k);
+    return places;
 }
 
 /// Each component's range a sample's value is spread across: an index's its own bits'
@@ -2477,5 +2537,68 @@ test "/Decode turns each component round for every space, an index counted from 
         var plain: [1]u8 = undefined;
         any_samples(&plain, plain_info, most, &spans_of(plain_info));
         try std.testing.expectEqual(plain[0], turned[0]);
+    }
+}
+
+test "a row's grays added into squares are each square's samples added up" {
+    var prng = std.Random.DefaultPrng.init(0x73717561);
+    const random = prng.random();
+    var grays: [97]u8 = undefined;
+    random.bytes(&grays);
+    for (1..grays.len + 2) |step_count| {
+        const step: u32 = @intCast(step_count);
+        var sums: [grays.len]u64 = @splat(7); // Added to what's there
+        var want: [grays.len]u64 = @splat(7);
+        const squares: u32 = @intCast(div_ceil(u64, grays.len, step));
+        for (grays, 0..) |gray, x| want[x / step] += gray;
+        add_squares(sums[0..squares], &grays, step);
+        try std.testing.expectEqualSlices(u64, want[0..squares], sums[0..squares]);
+    }
+}
+
+test "a row of RGB bytes made gray at once is each pixel's luma" {
+    var prng = std.Random.DefaultPrng.init(0x726762);
+    const random = prng.random();
+    var row: [3 * 101]u8 = undefined;
+    random.bytes(&row);
+    // Every length up to past a few vectors' worth, so the lanes' tail is met too
+    for (0..row.len / 3 + 1) |pixels| {
+        var out: [row.len / 3]u8 = undefined;
+        rgb_bytes(out[0..pixels], row[0 .. 3 * pixels], 0);
+        for (out[0..pixels], 0..) |gray, x| {
+            try std.testing.expectEqual(luma(row[3 * x], row[3 * x + 1], row[3 * x + 2]), gray);
+        }
+    }
+    // The extremes, where a weight's rounding would show
+    const white = [3]u8{ 255, 255, 255 };
+    var one: [1]u8 = undefined;
+    rgb_bytes(&one, &white, 0);
+    try std.testing.expectEqual(@as(u8, 255), one[0]);
+}
+
+test "a picture's bytes read through a table or as RGB are its samples read each" {
+    // Every byte reading against the one that reads any depth, either way round: the
+    // same grays, so a picture read bytewise shows as it did read each
+    var prng = std.Random.DefaultPrng.init(0x666c6970);
+    const random = prng.random();
+    const width = 37;
+    var row: [3 * width]u8 = undefined;
+    random.bytes(&row);
+    for ([_]bool{ false, true }) |inverted| {
+        for ([_]color.Space{ .rgb, .gray }) |space| {
+            const info: Info = .{
+                .width = width,
+                .height = 1,
+                .samples = .{ .colour = .{ .space = space, .bits = 8, .named = true } },
+                .inverted = inverted,
+            };
+            const bytes = row[0..@intCast(row_bytes_of(info))];
+            const making: RowGrays = .of(info, reading_of(info.samples, true), .grays);
+            var fast: [width]u8 = undefined;
+            making.made(&fast, bytes);
+            var each: [width]u8 = undefined;
+            any_samples(&each, info, bytes, &making.spans);
+            try std.testing.expectEqualSlices(u8, &each, &fast);
+        }
     }
 }

@@ -62,6 +62,7 @@ test {
     _ = @import("render/page_work.zig");
     _ = @import("screens/password.zig");
     _ = @import("screens/pin.zig");
+    _ = @import("gfx/decoded.zig");
     _ = @import("gfx/picture_zoom.zig");
     _ = @import("gfx/png.zig");
     _ = @import("gfx/png_write.zig");

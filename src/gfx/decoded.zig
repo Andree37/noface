@@ -106,10 +106,26 @@ comptime {
 /// The gray of a colour, its fraction dropped as stb_image dropped it: the one gray
 /// every colour noface shows takes, a picture's samples and a PDF page's colours alike.
 pub fn luma(red: u8, green: u8, blue: u8) u8 {
-    const sum = @as(u32, red) * luma_weights[0] + @as(u32, green) * luma_weights[1] +
-        @as(u32, blue) * luma_weights[2];
-    assert(sum >> luma_shift <= std.math.maxInt(u8));
-    return @intCast(sum >> luma_shift);
+    const one = lumas(1, .{red}, .{green}, .{blue});
+    return one[0];
+}
+
+/// The grays of `lanes` colours at once, each as `luma` makes it: for a row of a
+/// picture's pixels, in the device's vector registers.
+pub fn lumas(
+    comptime lanes: u32,
+    red: @Vector(lanes, u8),
+    green: @Vector(lanes, u8),
+    blue: @Vector(lanes, u8),
+) @Vector(lanes, u8) {
+    const Wide = @Vector(lanes, u32);
+    const sum = @as(Wide, red) * @as(Wide, @splat(luma_weights[0])) +
+        @as(Wide, green) * @as(Wide, @splat(luma_weights[1])) +
+        @as(Wide, blue) * @as(Wide, @splat(luma_weights[2]));
+    const shifted = sum >> @splat(luma_shift);
+    // The weights add up to the whole: the gray of the lightest colour is the lightest
+    assert(@reduce(.Max, shifted) <= std.math.maxInt(u8));
+    return @intCast(shifted);
 }
 
 /// The same for 16-bit samples, kept in 16 bits as stb_image did before dropping the
@@ -162,4 +178,20 @@ pub fn under_black(light: u8, black_light: u8) u8 {
     assert(shown <= light);
     assert(shown <= black_light);
     return @intCast(shown);
+}
+
+test "the grays of colours made at once are each colour's made alone" {
+    const lanes = 16;
+    var prng = std.Random.DefaultPrng.init(0x6c756d61);
+    const random = prng.random();
+    for (0..64) |_| {
+        var rgb: [3][lanes]u8 = undefined;
+        for (&rgb) |*part| random.bytes(part);
+        const grays: [lanes]u8 = lumas(lanes, rgb[0], rgb[1], rgb[2]);
+        for (grays, 0..) |made, k| {
+            const sum = @as(u32, rgb[0][k]) * luma_weights[0] +
+                @as(u32, rgb[1][k]) * luma_weights[1] + @as(u32, rgb[2][k]) * luma_weights[2];
+            try std.testing.expectEqual(@as(u8, @intCast(sum >> luma_shift)), made);
+        }
+    }
 }

@@ -117,8 +117,9 @@ const row_bytes_max = 1 << 20;
 const colors_max = 32;
 
 /// `data` undone through `filter` into `alloc`, no more than `size_max` bytes. The bytes
-/// it makes are added to `made_bytes` as they're made, whether it then decodes or fails:
-/// the work it took, which a document counts (document.zig `bytes_decoded`).
+/// it makes are added to `made_bytes` as they're made, whether it then decodes or fails,
+/// and Flate's input with them (`inflate`): the work it took, which a document counts
+/// (document.zig `bytes_decoded`).
 pub fn decode(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -147,7 +148,8 @@ pub fn decode(
 /// damage, as a damaged stream is common and its start still worth showing. Inflated
 /// straight into `out`, which holds what its copies look back over, grown where it is
 /// (`grown`) as it fills, as nothing else is made meanwhile, and kept at its length
-/// (`kept`). A header that isn't a zlib stream's makes nothing.
+/// (`kept`). A header that isn't a zlib stream's makes nothing. Its input is counted in
+/// `made_bytes` with what it makes, as its blocks may make nothing however many it reads.
 fn inflate(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -159,6 +161,7 @@ fn inflate(
     var inflater: base_inflate.Inflater = .init(base_inflate.zlib_body(data) orelse &.{}, null);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
+    made_bytes.* += data.len; // Read, up to all of it, whatever it makes
     // Each turn fills the room grown, at its least by a window's worth, until the
     // stream stops or its most is made
     for (0..size_max / base_inflate.window_len + grown_doublings_max + 2) |_| {
@@ -257,6 +260,7 @@ pub const Streamed = struct {
             .flate => {
                 const body = base_inflate.zlib_body(data) orelse &.{}; // As `inflate` reads it
                 streamed.source = .{ .flate = .init(window, body, null) };
+                made_bytes.* += data.len; // Its input counted, as `inflate` counts it
             },
             .lzw => streamed.source = .{ .lzw = .{
                 .codes = .of(data, params),
@@ -1175,6 +1179,26 @@ test "the codes LZW data may hold are counted past 32 bits of it" {
     const most: u64 = std.math.maxInt(u32);
     const codes = most * bits_per_byte / lzw_width_min + 1;
     try std.testing.expectEqual(codes, lzw_codes_most(most));
+}
+
+test "a Flate stream that makes nothing counts the bytes it read" {
+    // Once only what it made was counted, and blocks making nothing were no work at all
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const empty = try test_files.flate_of_nothing(alloc, 1000);
+    var made: u64 = 0;
+    const out = try decode(alloc, empty, .flate, .{}, 64, &made);
+    try std.testing.expectEqual(0, out.len);
+    try std.testing.expectEqual(empty.len, made);
+    var window: Window = undefined;
+    var streamed: Streamed = undefined;
+    var counted: u64 = 0;
+    try streamed.begin(alloc, empty, .flate, .{}, &window, &counted);
+    defer streamed.deinit(alloc);
+    var byte: [1]u8 = undefined;
+    try std.testing.expectEqual(0, try streamed.read(&byte));
+    try std.testing.expectEqual(empty.len, counted);
 }
 
 test "random data through every filter is refused or bounded, never a crash" {

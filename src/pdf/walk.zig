@@ -292,15 +292,20 @@ pub fn page_contents(
     var count: u32 = 0;
     // What the parts may still unpack to: the page's content is one stream however
     // it's divided (7.8.2), held to `content_size_max` together, so a part past what's
-    // left is too large, passed over, never more than the page's memory was meant for
+    // left is too large, passed over, never more than the page's memory was meant for.
+    // Each part takes what undoing its filters took as well, its input read among it
+    // (`Document.bytes_decoded`): parts unpacking to nothing, or one named over and
+    // over, are no endless work
     var size_left: u32 = content_size_max;
     for (refs) |part| {
         if (part != .ref) continue;
         if (size_left == 0) break; // Every part after is too large
+        const decoded_before = doc.bytes_decoded;
         // A broken part, or too large, passed over: the rest read
         const unpacked = try doc.stream_bytes(work, part.ref, size_left) orelse continue;
         // An unfiltered part is the file's own, as long as it is
-        size_left -= @intCast(@min(size_left, unpacked.bytes.len));
+        const taken = @max(unpacked.bytes.len, doc.bytes_decoded - decoded_before);
+        size_left -= @intCast(@min(size_left, taken));
         assert(count < streams.len); // A stream for each part at most
         streams[count] = unpacked.bytes;
         count += 1;
@@ -1638,6 +1643,36 @@ test "a page's content parts unpack to its most together, a part past what's lef
     const contents = try page_contents(&doc, fixed.allocator(), doc.pages[0]);
     try std.testing.expectEqual(1, contents.len);
     try std.testing.expectEqual(part_bytes, contents[0].len);
+}
+
+test "content parts unpacking to nothing take what reading them took, never endless" {
+    // Once a part was charged only what it made, and a page naming one that inflates
+    // to nothing over and over read it for as long as the array went on
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const empty = try test_files.flate_of_nothing(alloc, 1 << 16);
+    const part = try stream_of(alloc, "/Filter /FlateDecode", empty);
+    const named = content_size_max / empty.len + 2; // Past what a page may unpack
+    var contents: std.ArrayList(u8) = .empty;
+    try contents.appendSlice(alloc, "<< /Type /Page /Parent 2 0 R /Contents [");
+    for (0..named) |_| try contents.appendSlice(alloc, "4 0 R ");
+    try contents.appendSlice(alloc, "] >>");
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        contents.items,
+        part,
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const decoded_before = doc.bytes_decoded;
+    const read = try page_contents(&doc, alloc, doc.pages[0]);
+    for (read) |bytes| try std.testing.expectEqual(0, bytes.len);
+    // Read until the page's most, and no further
+    const decoded = doc.bytes_decoded - decoded_before;
+    try std.testing.expect(decoded >= content_size_max);
+    try std.testing.expect(decoded < content_size_max + empty.len);
+    try std.testing.expect(read.len < named);
 }
 
 test "a graphics state's font sets the text font and size, as Tf does" {

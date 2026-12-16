@@ -5,6 +5,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const xref = @import("xref.zig");
+const inflate = @import("../base/inflate.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -56,6 +57,24 @@ pub fn flate(alloc: Allocator, data: []const u8) error{OutOfMemory}![]const u8 {
     const out = compressed.written();
     assert(out.len > 0); // A zlib header at least
     return out;
+}
+
+/// A zlib stream of `blocks` empty stored blocks and an empty last one, as a stream's
+/// `/FlateDecode` holds it: one that reads on and makes nothing.
+pub fn flate_of_nothing(alloc: Allocator, blocks: u32) error{OutOfMemory}![]const u8 {
+    assert(blocks > 0);
+    // A block's header byte, its last bit set on the last, then a length of none and
+    // its complement (RFC 1951, 3.2.4)
+    const empty_block = [_]u8{ 0, 0, 0, 0xff, 0xff };
+    const last_block = [_]u8{ 1, 0, 0, 0xff, 0xff };
+    const adler_of_none = [_]u8{ 0, 0, 0, 1 }; // RFC 1950, 9: its sums start at 1 and 0
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(alloc, &inflate.zlib_header);
+    for (0..blocks) |_| try out.appendSlice(alloc, &empty_block);
+    try out.appendSlice(alloc, &last_block);
+    try out.appendSlice(alloc, &adler_of_none);
+    assert(out.items.len > blocks);
+    return out.items;
 }
 
 /// A PDF whose table is a stream of `/W [1 4 2]` rows: objects 1 (the catalog) and 2

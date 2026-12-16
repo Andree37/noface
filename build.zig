@@ -1,7 +1,8 @@
 const std = @import("std");
 const models = @import("src/model/models.zig");
 const families = @import("src/model/families.zig");
-/// Each model's processor, which its app and helper are compiled for.
+/// Each model's processor, which its app and helper are compiled for, and each
+/// family's oldest, which its launcher is.
 const processor = @import("src/model/processor.zig");
 const family_reach = @import("tools/check/family_reach.zig");
 /// The names of what the app carries beside its program, the CJK and symbols faces among
@@ -322,7 +323,7 @@ fn build_layouts(b: *std.Build) *std.Build.Step {
         });
         layouts_step.dependOn(&laid_out.step);
         // The launcher too, which reaches the family's parts through platform.zig
-        layouts_step.dependOn(&launcher_for(b, target, model).step);
+        layouts_step.dependOn(&launcher_for(b, layout).step);
         layouts_step.dependOn(&b.addRunArtifact(unit_tests(b, b.graph.host, model)).step);
         const name = b.fmt("noface-scenarios-{s}", .{model});
         if (host_scenarios(b, name, model)) |run| layouts_step.dependOn(&run.step);
@@ -370,7 +371,7 @@ fn build_app(
     const model = std.meta.stringToEnum(Layout, layout_model).?;
     const app = App{
         .noface = noface_for(b, host, target, layout_model, fast),
-        .launcher = launcher_for(b, target, layout_model),
+        .launcher = launcher_for(b, model),
         .helper = helper_for(b, family_build(model)),
     };
     b.getInstallStep().dependOn(&b.addInstallBinFile(app.noface.app, "noface").step);
@@ -416,13 +417,25 @@ fn noface_for(
 }
 
 /// The launcher, for `model`: starts the app and always puts the device's own screens
-/// back. Small, and apart from the app, so nothing the app does can take it down.
-fn launcher_for(
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    model: []const u8,
-) *std.Build.Step.Compile {
-    assert(model.len > 0);
+/// back. Small, and apart from the app, so nothing the app does can take it down. Built
+/// for the family's oldest processor, not the model's, so it runs on any device of the
+/// family a zip is copied onto, and there runs the doctor and says the app can't run.
+fn launcher_for(b: *std.Build, model: Layout) *std.Build.Step.Compile {
+    const family = families.family(model);
+    var members: [all_layouts.len]Layout = undefined;
+    var count: u32 = 0;
+    for (std.enums.values(Layout)) |member| {
+        if (families.family(member) != family) continue;
+        members[count] = member;
+        count += 1;
+    }
+    assert(count > 0); // The model itself at least
+    var query = family_builds.get(family).app;
+    // A family's row leaves the processor to the build (src/model/processor.zig)
+    assert(query.cpu_model == .determined_by_arch_os);
+    query.cpu_model = .{ .explicit = processor.oldest(members[0..count]) };
+    const target = b.resolveTargetQuery(query);
+    assert(target.result.cpu.arch == .arm);
     const launcher = b.addExecutable(.{
         .name = "noface-launch",
         .root_module = b.createModule(.{
@@ -432,7 +445,7 @@ fn launcher_for(
             .strip = true,
         }),
     });
-    src_imports(b, launcher.root_module, model);
+    src_imports(b, launcher.root_module, @tagName(model));
     // Static, and needing nothing but Linux: libc not asked for (unset is not linked)
     assert(!(launcher.root_module.link_libc orelse false));
     return launcher;
@@ -545,7 +558,7 @@ fn build_package(b: *std.Build, host: *const HostTools) void {
         const target = b.resolveTargetQuery(family.app);
         const laid_out: App = .{
             .noface = noface_for(b, host, target, model, false),
-            .launcher = launcher_for(b, target, model),
+            .launcher = launcher_for(b, layout),
             .helper = helper_for(b, family),
         };
         const zip_name = b.fmt("noface-{s}-{s}.zip", .{ version, model });

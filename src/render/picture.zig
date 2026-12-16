@@ -1192,40 +1192,77 @@ const Unpacking = struct {
     width: u32,
     height: u32,
 
-    /// The fewest steps that make `info`'s samples no more than `most` grays.
-    fn of(info: Info, most: u64) Unpacking {
+    /// The squares `step` samples a side make of `info`'s samples.
+    fn at(info: Info, step: u32) Unpacking {
         assert(info.width > 0);
         assert(info.height > 0);
+        assert(step >= 1);
+        return .{
+            .step = step,
+            .width = div_ceil(u32, info.width, step),
+            .height = div_ceil(u32, info.height, step),
+        };
+    }
+
+    /// The squares' count: never more as the step grows, as each side's never is, so
+    /// the step that gives a count is found by halving (`of`, `for_wanted`).
+    fn count(unpacking: Unpacking) u64 {
+        return @as(u64, unpacking.width) * unpacking.height;
+    }
+
+    /// The fewest steps that make `info`'s samples no more than `most` grays.
+    fn of(info: Info, most: u64) Unpacking {
         assert(most > 0);
-        // A step more each turn: past the longer side, a gray alone
-        for (1..@max(info.width, info.height) + 1) |step_count| {
-            const step: u32 = @intCast(step_count);
-            const width: u32 = @intCast(div_ceil(u64, info.width, step));
-            const height: u32 = @intCast(div_ceil(u64, info.height, step));
-            if (@as(u64, width) * height <= most) {
-                return .{ .step = step, .width = width, .height = height };
+        // The steps between are halved each turn: the fewest is within, as a step of
+        // the longer side makes one gray alone, within any limit
+        var fewest: u32 = 1;
+        var most_steps: u32 = @max(info.width, info.height);
+        assert(Unpacking.at(info, most_steps).count() <= most);
+        for (0..search_turns_max) |_| {
+            if (fewest == most_steps) break;
+            const middle = fewest + (most_steps - fewest) / 2;
+            if (Unpacking.at(info, middle).count() <= most) {
+                most_steps = middle;
+            } else {
+                fewest = middle + 1;
             }
-        } else unreachable; // One gray for the whole picture is within any limit
+        } else unreachable; // Halving a u32's range ends within its bits
+        const unpacking: Unpacking = .at(info, fewest);
+        assert(unpacking.count() <= most);
+        assert(fewest == 1 or Unpacking.at(info, fewest - 1).count() > most);
+        return unpacking;
     }
 
     /// The squares a picture drawn for `wanted` grays is made of: the most samples a side
     /// that still leave `wanted` grays or more, two a side for each pixel it's drawn on
     /// (`decoded_per_drawn`), so a pixel's footprint reads a few squares' means and keeps
-    /// its share of a thin stroke; never more than a page's grays hold (`grays_max`).
+    /// its share of a thin stroke; never more than a page's grays hold (`grays_max`), nor
+    /// past the longer side, where one gray stands for the whole picture at any step.
     fn for_wanted(info: Info, wanted: u64) Unpacking {
         assert(wanted > 0);
-        var unpacking: Unpacking = .of(info, grays_max);
-        // A step more each turn, while the coarser squares still leave `wanted`
-        for (0..@max(info.width, info.height)) |_| {
-            const step = unpacking.step + 1;
-            const width: u32 = @intCast(div_ceil(u64, info.width, step));
-            const height: u32 = @intCast(div_ceil(u64, info.height, step));
-            if (@as(u64, width) * height < wanted) break;
-            unpacking = .{ .step = step, .width = width, .height = height };
-        }
-        assert(@as(u64, unpacking.width) * unpacking.height <= grays_max);
+        const least = Unpacking.of(info, grays_max).step;
+        // The steps between are halved each turn: the most that leaves `wanted` is within,
+        // or none past the least does
+        var most_found: u32 = least;
+        var most_steps: u32 = @max(info.width, info.height);
+        assert(least <= most_steps);
+        for (0..search_turns_max) |_| {
+            if (most_found == most_steps) break;
+            const middle = most_steps - (most_steps - most_found) / 2;
+            if (Unpacking.at(info, middle).count() >= wanted) {
+                most_found = middle;
+            } else {
+                most_steps = middle - 1;
+            }
+        } else unreachable; // Halving a u32's range ends within its bits
+        const unpacking: Unpacking = .at(info, most_found);
+        assert(unpacking.count() <= grays_max);
+        assert(most_found == least or unpacking.count() >= wanted);
         return unpacking;
     }
+
+    /// The turns a search of steps takes at most: a step is a u32, its range halved each.
+    const search_turns_max = @bitSizeOf(u32) + 1;
 };
 
 /// The raw samples' grays, read a row at a time from `reading`, as few as `asked`
@@ -2540,6 +2577,54 @@ test "/Decode turns each component round for every space, an index counted from 
         var plain: [1]u8 = undefined;
         any_samples(&plain, plain_info, most, &spans_of(plain_info));
         try std.testing.expectEqual(plain[0], turned[0]);
+    }
+}
+
+test "a picture's squares are found by halving the steps, the same as a step at a time" {
+    // Once, the step was raised one at a time, two divisions a turn, for as many turns
+    // as the picture's longer side: a picture of 2^27 samples a side drawn at a pixel
+    // took tens of seconds on every Do, before any of the page's time was spent
+    const linear = struct {
+        fn of(info: Info, most: u64) Unpacking {
+            for (1..@max(info.width, info.height) + 1) |step| {
+                const unpacking: Unpacking = .at(info, @intCast(step));
+                if (unpacking.count() <= most) return unpacking;
+            } else unreachable;
+        }
+
+        fn for_wanted(info: Info, wanted: u64) Unpacking {
+            var unpacking = of(info, grays_max);
+            for (0..@max(info.width, info.height)) |_| {
+                const coarser: Unpacking = .at(info, unpacking.step + 1);
+                if (coarser.count() < wanted) break;
+                unpacking = coarser;
+            }
+            return unpacking;
+        }
+    };
+    var prng = std.Random.DefaultPrng.init(0x68616c76);
+    const random = prng.random();
+    for (0..4000) |turn| {
+        // Small sides every way, then sides past a page's grays
+        const side_most: u32 = if (turn < 2000) 40 else 20_000;
+        const info: Info = .{
+            .width = random.intRangeAtMost(u32, 1, side_most),
+            .height = random.intRangeAtMost(u32, 1, side_most),
+            .samples = .stencil,
+            .inverted = false,
+        };
+        const samples_count = @as(u64, info.width) * info.height;
+        const most = random.intRangeAtMost(u64, 1, samples_count + 2);
+        try std.testing.expectEqual(linear.of(info, most), Unpacking.of(info, most));
+        const wanted = random.intRangeAtMost(u64, 1, samples_count + 2);
+        const want = linear.for_wanted(info, wanted);
+        const found: Unpacking = .for_wanted(info, wanted);
+        // A step past the longer side is one gray for the whole picture, as at it
+        try std.testing.expectEqual(want.width, found.width);
+        try std.testing.expectEqual(want.height, found.height);
+        if (want.step <= @max(info.width, info.height)) {
+            try std.testing.expectEqual(want.step, found.step);
+        }
     }
 }
 

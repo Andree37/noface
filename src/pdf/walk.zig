@@ -815,8 +815,9 @@ fn xobject(
 /// The inks the painting operator `op` of the top frame of `frames` paints in made
 /// ready by the sink before it paints: the frame of the cell a tiling pattern's tile
 /// needs drawn first, `op` read again once it's drawn; null when they're ready, as
-/// they are where nothing's shown (8.11.3.2), or the cell can't be entered (`cell_next`),
-/// and once they're made the sink has them ready.
+/// they are where nothing's shown (8.11.3.2), and once they're made the sink has them
+/// ready. A cell that can't be entered (`cell_next`) is never drawn, and the sink is
+/// asked for the next ink's: `op` is read again only for a cell entered, so it runs once.
 fn inks_readied(
     comptime WalkFrame: type,
     reading: anytype,
@@ -827,10 +828,18 @@ fn inks_readied(
     const frame = &frames[frames.len - 1];
     assert(frame.deferred == null); // Taken as it's read again
     if (frame.hidden_from != null) return null; // Nothing painted
-    const cell = try reading.sink.ink_ready(&frame.gs) orelse return null;
-    frame.deferred = op;
-    return cell_next(WalkFrame, reading, frames, cell);
+    // Each ink made ready once, its cell entered or refused: then none is left
+    for (0..inks_painted_max + 1) |_| {
+        const cell = try reading.sink.ink_ready(&frame.gs) orelse return null;
+        const next = try cell_next(WalkFrame, reading, frames, cell) orelse continue;
+        frame.deferred = op;
+        return next;
+    }
+    unreachable; // The sink hands back a cell for each ink at most
 }
+
+/// The inks a painting operator paints in at most: its fill and its stroke (8.5.3).
+const inks_painted_max = 2;
 
 /// An inline picture handed to the sink, `op` its operator: an image mask (8.9.6.2,
 /// its key abbreviated, 8.9.7) painted in the fill once the fill's ink is ready.
@@ -1832,6 +1841,44 @@ test "a pattern's cell runs in a state of its own, as often as asked, never insi
     for (seen, "cca") |glyph, char| try std.testing.expectEqual(@as(u21, char), glyph.code_point);
     try std.testing.expectEqual(@as(f32, 0), seen[0].width);
     try std.testing.expectEqual(@as(f32, 7), seen[2].width);
+    try std.testing.expectEqual(1, collector.list.items.len);
+}
+
+test "text whose pattern's cell is refused is shown once, not read again" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // The cell shows its text in its own pattern: refused, as it would run inside itself
+    const cell = "/P scn BT /F1 1 Tf (c) Tj ET";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " ++
+            "/Resources << /Font << /F1 5 0 R >> >> >>",
+        try stream_of(alloc, "", "/P scn BT /F1 10 Tf (a) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        try stream_of(alloc, "/PatternType 1 /BBox [0 0 1 1]", cell),
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    var recorder: Recorder = .{ .doc = &doc, .work = alloc };
+    const ref: object.Ref = .{ .num = 6, .gen = 0 };
+    const unpacked = (try content_of(&doc, alloc, ref, content_size_max)).?;
+    recorder.cell = .{
+        .ref = ref,
+        .content = unpacked,
+        .matrix = .{},
+        .resources = null,
+        .uncolored = false,
+    };
+    var collector: Collector = .{ .alloc = alloc };
+    const page = doc.pages[0];
+    const contents = try page_contents(&doc, alloc, page);
+    const gs: Recorder.State = .{ .ctm = .{}, .paint = .{} };
+    try walk(&doc, alloc, &recorder, &collector, contents, page.resources, gs);
+    // The cell run twice, its text shown once each run, then the page's once
+    const seen = recorder.glyphs.items;
+    try std.testing.expectEqual(3, seen.len);
+    for (seen, "cca") |glyph, char| try std.testing.expectEqual(@as(u21, char), glyph.code_point);
     try std.testing.expectEqual(1, collector.list.items.len);
 }
 

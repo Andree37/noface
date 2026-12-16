@@ -293,9 +293,10 @@ pub fn page_contents(
     // What the parts may still unpack to: the page's content is one stream however
     // it's divided (7.8.2), held to `content_size_max` together, so a part past what's
     // left is too large, passed over, never more than the page's memory was meant for.
-    // Each part takes what undoing its filters took as well, its input read among it
-    // (`Document.bytes_decoded`): parts unpacking to nothing, or one named over and
-    // over, are no endless work
+    // A part takes the more of what it unpacks to and what undoing its filters read to
+    // make it, which `Document.bytes_decoded` counts besides what they made: parts
+    // unpacking to nothing, or one named over and over, are no endless work, and a
+    // real page's parts, which make more than they read, are held to what they make
     var size_left: u32 = content_size_max;
     for (refs) |part| {
         if (part != .ref) continue;
@@ -303,8 +304,10 @@ pub fn page_contents(
         const decoded_before = doc.bytes_decoded;
         // A broken part, or too large, passed over: the rest read
         const unpacked = try doc.stream_bytes(work, part.ref, size_left) orelse continue;
-        // An unfiltered part is the file's own, as long as it is
-        const taken = @max(unpacked.bytes.len, doc.bytes_decoded - decoded_before);
+        // An unfiltered part is the file's own, as long as it is, and reads nothing more
+        const made = unpacked.bytes.len;
+        const read = (doc.bytes_decoded - decoded_before) -| made;
+        const taken = @max(made, read);
         size_left -= @intCast(@min(size_left, taken));
         assert(count < streams.len); // A stream for each part at most
         streams[count] = unpacked.bytes;
@@ -1643,6 +1646,33 @@ test "a page's content parts unpack to its most together, a part past what's lef
     const contents = try page_contents(&doc, fixed.allocator(), doc.pages[0]);
     try std.testing.expectEqual(1, contents.len);
     try std.testing.expectEqual(part_bytes, contents[0].len);
+}
+
+test "content parts that hardly compress are read whole when what they make fits" {
+    // Once a part took what it read and what it made together from the page's bound,
+    // and a page of parts unpacking to most of it was cut short
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const part_bytes = content_size_max / 4;
+    const noise = try alloc.alloc(u8, part_bytes);
+    var prng = std.Random.DefaultPrng.init(0x6e6f6973);
+    prng.random().bytes(noise);
+    const compressed = try test_files.flate(alloc, noise);
+    try std.testing.expect(compressed.len > part_bytes / 2); // It hardly compresses
+    const part = try stream_of(alloc, "/Filter /FlateDecode", compressed);
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R 6 0 R] >>",
+        part,
+        part,
+        part,
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const contents = try page_contents(&doc, alloc, doc.pages[0]);
+    try std.testing.expectEqual(3, contents.len);
+    for (contents) |bytes| try std.testing.expectEqual(part_bytes, bytes.len);
 }
 
 test "content parts unpacking to nothing take what reading them took, never endless" {

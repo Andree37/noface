@@ -225,15 +225,22 @@ pub fn header_size(data: []const u8) ?scaler.Size {
     return null;
 }
 
-/// Reads every chunk up to IEND, checking them as stb_image did. Returns what IHDR said.
-fn read_chunks(data: []const u8, header: *Header) Error!Ihdr {
+/// What `read_chunks` read: IHDR's picture, and the file up to its IEND, every chunk in
+/// which lies inside the file. Bytes past IEND aren't the picture's, whatever they hold.
+const Read = struct { ihdr: Ihdr, chunks: []const u8 };
+
+/// Reads every chunk up to IEND, checking them as stb_image did.
+fn read_chunks(data: []const u8, header: *Header) Error!Read {
     assert(is_png(data));
     var chunks: Chunks = .init(data);
     while (chunks.next()) |chunk| {
         if (chunk.kind == chunk_type("IEND")) {
             const ihdr = header.ihdr orelse return error.BadPng;
             if (header.idat_count == 0) return error.BadPng;
-            return ihdr;
+            const iend_at = chunk.start - chunk_header_size;
+            const read: Read = .{ .ihdr = ihdr, .chunks = data[0..iend_at] };
+            assert(read.chunks.len >= signature.len);
+            return read;
         }
         if (chunk.end() > data.len) return error.BadPng;
         // A chunk the picture can't be read without (its type's first letter upper case)
@@ -415,13 +422,14 @@ pub fn decode_rows(work: std.mem.Allocator, data: []const u8, sink: *scaler.Sink
     // Chunks are found by 32-bit offsets, so a larger file isn't one this reads
     if (data.len > std.math.maxInt(u32)) return error.BadPng;
     var header: Header = .{};
-    const ihdr = try read_chunks(data, &header);
+    const read = try read_chunks(data, &header);
+    const ihdr = read.ihdr;
     assert(header.idat_count > 0);
     // Turned down as before, when the inflated data couldn't be held in 32 bits
     _ = try raw_size_of(&ihdr);
     const order: scaler.Order = if (ihdr.interlaced) .passes else .rows;
     try sink.begin(work, .{ .width = ihdr.width, .height = ihdr.height }, order);
-    var idat: Idat = .init(data);
+    var idat: Idat = .init(read.chunks);
     if (!header.apple) {
         const method = idat.take_byte() orelse return error.BadPng;
         const flags = idat.take_byte() orelse return error.BadPng;
@@ -467,12 +475,12 @@ const Idat = struct {
         return idat;
     }
 
-    /// The next IDAT chunk's data, or false past the last. `read_chunks` checked each
-    /// chunk lies inside the file, up to IEND.
+    /// The next IDAT chunk's data, or false past the last: the chunks are those
+    /// `read_chunks` checked lie inside the file, up to IEND, so asked again past the
+    /// last, it's still false.
     fn next_body(idat: *Idat) bool {
         assert(idat.body.len == 0);
         while (idat.chunks.next()) |chunk| {
-            if (chunk.kind == chunk_type("IEND")) return false;
             if (chunk.kind == chunk_type("IDAT") and chunk.length > 0) {
                 idat.body = chunk.body(idat.chunks.data);
                 return true;
@@ -739,6 +747,39 @@ const test_gray_alpha: ColourType = .{
 const test_rgb: ColourType = .{ .palette = false, .colour = true, .alpha = false, .above = 0 };
 const test_rgba: ColourType = .{ .palette = false, .colour = true, .alpha = true, .above = 0 };
 const test_palette: ColourType = .{ .palette = true, .colour = true, .alpha = false, .above = 0 };
+
+test "bytes after IEND are never read as the picture's, a chunk's header among them" {
+    var bytes: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&bytes);
+    try writer.writeAll(signature);
+    // A gray pixel (11.2.2)
+    try test_chunk(&writer, "IHDR", &.{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0 });
+    // A stored block promising five bytes, none given (RFC 1951, 3.2.4)
+    try test_chunk(&writer, "IDAT", &.{ 0x78, 0x01, 0x01, 0x05, 0x00, 0xfa, 0xff });
+    try test_chunk(&writer, "IEND", &.{});
+    // An IDAT header whose data runs past the file's end
+    try writer.writeAll(&.{ 0x00, 0x00, 0xff, 0xff, 'I', 'D', 'A', 'T' });
+    // A decoding's memory is handed back whole, as a workspace's is
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const work = arena.allocator();
+    var sink = scaler.Sink{ .size = .{ .width = 1, .height = 1 }, .out = work };
+    try std.testing.expectError(error.BadPng, decode_rows(work, writer.buffered(), &sink));
+}
+
+/// Chunk `kind` of `body` written to `writer`, its checksum the one it makes.
+fn test_chunk(writer: *std.Io.Writer, kind: *const [4]u8, body: []const u8) !void {
+    var whole: [64]u8 = undefined;
+    const size = chunk_header_size + body.len + chunk_checksum_size;
+    assert(size <= whole.len);
+    std.mem.writeInt(u32, whole[0..4], @intCast(body.len), .big);
+    @memcpy(whole[4..8], kind);
+    @memcpy(whole[chunk_header_size..][0..body.len], body);
+    const checksum = checksum_of(whole[0..size]);
+    std.mem.writeInt(u32, whole[size - chunk_checksum_size ..][0..4], checksum, .big);
+    assert(checksum_holds(whole[0..size]));
+    try writer.writeAll(whole[0..size]);
+}
 
 test "an alpha channel shows the page's white through, whatever colour a pixel holds" {
     var samples: [8]u8 = undefined;

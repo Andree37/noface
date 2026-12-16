@@ -100,13 +100,25 @@ pub const Groups = struct {
         const state = !groups.shown_by_default;
         if (named == .array) {
             for (named.array) |group| {
-                if (group == .ref) try groups.states.put(work, group.ref.num, state);
+                const num = group_number(doc, group) orelse continue;
+                try groups.states.put(work, num, state);
             }
             assert(groups.states.count() <= named.array.len);
         }
         try groups.read_usage(doc, work, config);
         groups.invariants();
         return groups;
+    }
+
+    /// The number of the group `given` refers to; null for one that refers to none: a
+    /// group is an object given by reference, and a number the document's table hasn't
+    /// is no object (7.3.10), so no group. So no more groups are set than it has objects.
+    fn group_number(doc: *const Document, given: Object) ?u32 {
+        assert(doc.table.nums.len == doc.table.entries.len);
+        if (given != .ref) return null;
+        const index = doc.table.find(given.ref.num) orelse return null;
+        assert(index < doc.table.entries.len);
+        return given.ref.num;
     }
 
     /// The states the configuration's usage for viewing sets (`/AS`, 8.11.4.4): each
@@ -127,9 +139,9 @@ pub const Groups = struct {
             const listed = try doc.deref(application.get("OCGs") orelse .null);
             if (listed != .array) continue;
             for (listed.array) |group| {
-                if (group != .ref) continue;
+                const num = group_number(doc, group) orelse continue;
                 const state = try view_state(doc, group) orelse continue;
-                try groups.states.put(work, group.ref.num, state);
+                try groups.states.put(work, num, state);
             }
         }
         groups.invariants();
@@ -301,6 +313,28 @@ test "groups are shown as the default configuration sets them, and memberships b
     }
     // Not a group: nothing hides it
     try std.testing.expect(try groups.shown(&doc, .null));
+}
+
+test "groups the table hasn't, named by more references than it has objects, set none" {
+    // Once, each was set and the groups outnumbered the objects, failing an assertion
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var off: std.ArrayList(u8) = .empty;
+    try off.appendSlice(alloc, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /D << /OFF [4 0 R");
+    for (100..200) |num| try off.print(alloc, " {d} 0 R", .{num});
+    try off.appendSlice(alloc, "] >> >> >>");
+    const pdf = try test_files.pdf(alloc, &.{
+        off.items,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /OCG /Name (a) >>",
+    });
+    var doc = try Document.open(alloc, pdf, "");
+    const groups = try Groups.read(&doc, alloc);
+    try std.testing.expectEqual(@as(u32, 1), groups.states.count());
+    const group: Object = .{ .ref = .{ .num = 4, .gen = 0 } };
+    try std.testing.expect(!try groups.shown(&doc, group));
 }
 
 test "a visibility expression nested past its depth is taken as not given" {

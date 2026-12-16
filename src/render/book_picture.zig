@@ -38,7 +38,8 @@ pub fn prepare(
 
 /// `picture` at its own size, or, past `pixels_max`, as large as that many pixels hold
 /// in its shape, its grays as they are: shown whole and zoomed (image.zig
-/// `decode_gray_from`, which decodes one smaller by halves). The caller owns the pixels.
+/// `decode_gray_from`, which decodes one smaller by halves). An SVG is drawn no wider
+/// than its drawing's memory holds (svg.zig `width_most`). The caller owns the pixels.
 pub fn whole(
     alloc: std.mem.Allocator,
     picture: *const book.Image,
@@ -50,8 +51,9 @@ pub fn whole(
         return image.decode_gray_from(alloc, decoder_memory.lent(), encoded, pixels_max);
     }
     const own: rows.Size = .{ .width = picture.width, .height = picture.height };
-    const size = within_pixels(own, pixels_max);
-    const pixels = try svg.draw(alloc, decoder_memory.lent(), &source_of(picture), size);
+    const decoders = decoder_memory.lent();
+    const size = within(own, pixels_max, svg.width_most(decoders.limit));
+    const pixels = try svg.draw(alloc, decoders, &source_of(picture), size);
     const gray: decoded.Gray = .{ .pixels = pixels, .width = size.width, .height = size.height };
     gray.invariants();
     return gray;
@@ -84,14 +86,18 @@ fn source_of(picture: *const book.Image) svg.Source {
     return .{ .bytes = picture.data, .inflate_to = picture.inflate_to, .parts = picture.parts };
 }
 
-/// `own` scaled down to hold no more than `pixels_max` pixels, its shape kept, a pixel
-/// each way at least; as it is when it holds no more already.
-fn within_pixels(own: rows.Size, pixels_max: u64) rows.Size {
+/// `own` scaled down to hold no more than `pixels_max` pixels and be no wider than
+/// `width_max`, its shape kept, a pixel each way at least; as it is when it's within
+/// both already.
+fn within(own: rows.Size, pixels_max: u64, width_max: u32) rows.Size {
     assert(own.width > 0);
     assert(own.height > 0);
+    assert(width_max > 0);
     const pixels = @as(u64, own.width) * own.height;
-    if (pixels <= pixels_max) return own;
-    const scale = @sqrt(@as(f64, @floatFromInt(pixels_max)) / @as(f64, @floatFromInt(pixels)));
+    if (pixels <= pixels_max and own.width <= width_max) return own;
+    const by_pixels = @sqrt(@as(f64, @floatFromInt(pixels_max)) / @as(f64, @floatFromInt(pixels)));
+    const by_width = @as(f64, @floatFromInt(width_max)) / @as(f64, @floatFromInt(own.width));
+    const scale = @min(1, by_pixels, by_width);
     const width: f64 = @floor(@as(f64, @floatFromInt(own.width)) * scale);
     const height: f64 = @floor(@as(f64, @floatFromInt(own.height)) * scale);
     const size: rows.Size = .{
@@ -99,6 +105,7 @@ fn within_pixels(own: rows.Size, pixels_max: u64) rows.Size {
         .height = @intFromFloat(@max(1, height)),
     };
     assert(@as(u64, size.width) * size.height <= @max(pixels_max, size.width + size.height));
+    assert(size.width <= width_max);
     return size;
 }
 
@@ -125,4 +132,23 @@ test "an SVG is drawn where a picture would be decoded, and a cover's bytes told
     const box: rows.Size = .{ .width = 10, .height = 10 };
     const neither = fitted(alloc, decoder_memory.lent(), "neither", box);
     try std.testing.expectError(error.Undecodable, neither);
+}
+
+test "an SVG shown whole is drawn no wider than its drawing's memory holds" {
+    // Once, a very wide, thin SVG held to the pixels asked alone was drawn with a band
+    // of rows as wide, past the memory its drawing is lent, and failed an assertion
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var decoders: memory.Budget = .{ .name = "decoders", .child = alloc, .limit = 256 << 20 };
+    decoder_memory.use(&decoders);
+    defer decoder_memory.stop_using(&decoders);
+    const width_most = svg.width_most(decoder_memory.lent().limit);
+    const wide = width_most + width_most / 10;
+    const bytes = try std.fmt.allocPrint(alloc, "<svg width='{d}' height='300'/>", .{wide});
+    const picture: book.Image = .{ .data = bytes, .width = wide, .height = 300, .svg = true };
+    const shown = try whole(alloc, &picture, 24 << 20);
+    try std.testing.expect(shown.width <= width_most);
+    try std.testing.expect(shown.height < 300); // Its shape kept
+    try std.testing.expect(shown.height > 0);
 }

@@ -82,8 +82,38 @@ pub const Source = struct {
     parts: []const book.Part = &.{},
 };
 
+/// The memory `draw` takes for itself drawing a picture `width` wide, besides the
+/// pictures it draws: its work, and its raster's band as wide.
+fn own_bytes_at(width: u32) u64 {
+    assert(width > 0);
+    const bytes = work_bytes + painter_mod.Raster.bytes(width, painter_mod.raster_rows);
+    assert(bytes > work_bytes);
+    return bytes;
+}
+
+/// The widest picture `draw` draws in memory of `limit`: its own memory, which grows
+/// with its width, under the limit, so the pictures it draws are lent some. None when
+/// not even a pixel's width fits.
+pub fn width_most(limit: u64) u32 {
+    assert(limit <= workspace.bytes_max); // No picture's drawing is lent more
+    // Past this, the band's cells alone, four bytes each, are more than the limit
+    const cells_past: u32 = @intCast(limit / (@sizeOf(f32) * painter_mod.raster_rows) + 1);
+    var fits: u32 = 0;
+    var past: u32 = cells_past;
+    assert(own_bytes_at(past) >= limit);
+    // The widths between halved each turn: `fits` fits, `past` doesn't
+    for (0..@bitSizeOf(u32) + 1) |_| {
+        if (past - fits <= 1) break;
+        const middle = fits + (past - fits) / 2;
+        if (own_bytes_at(middle) < limit) fits = middle else past = middle;
+    } else unreachable; // Halving a u32's range ends within its bits
+    assert(fits == 0 or own_bytes_at(fits) < limit);
+    return fits;
+}
+
 /// The SVG in `source` drawn at `size` on white, its root's viewport that size, its
-/// grays in `out`, which the caller owns. `Undecodable` for one that isn't an SVG, or
+/// grays in `out`, which the caller owns. No wider than `width_most` of the memory
+/// lent. `Undecodable` for one that isn't an SVG, or
 /// won't inflate; `OutOfMemory` for one whose drawing can't be given its memory now,
 /// which may come later. Its own memory running short as it's drawn leaves it drawn
 /// as far as it got, as memory that's always the same size will be short again. Its
@@ -102,7 +132,8 @@ pub fn draw(
     // Its own memory taken first, the pictures it draws decoded in what's left of the
     // limit lent: one too large for that is decoded smaller, never short of memory
     // that's taken by the drawing itself
-    const own_bytes = work_bytes + painter_mod.Raster.bytes(size.width, painter_mod.raster_rows);
+    assert(size.width <= width_most(memory_in.limit));
+    const own_bytes = own_bytes_at(size.width);
     assert(own_bytes < memory_in.limit);
     const for_pictures: workspace.Memory = .{
         .parent = parent,

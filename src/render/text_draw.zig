@@ -24,7 +24,6 @@ const Budget = @import("../gfx/work_budget.zig").Budget;
 const letters_mod = @import("letters.zig");
 const page_work = @import("page_work.zig");
 const memory = @import("../base/memory.zig");
-const Budget = @import("../gfx/work_budget.zig").Budget;
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Matrix = @import("../pdf/matrix.zig").Matrix;
@@ -579,7 +578,8 @@ test "an outlined glyph's contours are stroked closed, joined at their start" {
         .{ .kind = .line, .x = 10, .y = 10 },
         .{ .kind = .move, .x = 2, .y = 2 },
     };
-    trace(&glyph_path, &outline, .{});
+    var tracing: Budget = .unlimited;
+    trace(&glyph_path, &tracing, &outline, .{});
     var pixels: [side * side]u8 = undefined;
     for ([_]path_mod.Cap{ .butt, .round }) |cap| {
         const room = try alloc.alloc(raster.Edge, 1 << 10);

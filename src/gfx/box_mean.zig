@@ -297,8 +297,9 @@ pub fn mean(sum: u64, total: u64) u8 {
     assert(total > 0);
     assert(sum <= total *% gray_max); // A mean of grays is a gray
     const rounded = sum +% total / 2;
-    // Both in 32 bits when the larger is, as the total is at most the rounded sum
-    const quotient = if (rounded <= std.math.maxInt(u32))
+    // In 32 bits only when both fit: a mean under half a gray has a total past its
+    // rounded sum
+    const quotient = if (@max(rounded, total) <= std.math.maxInt(u32))
         @as(u32, @truncate(rounded)) / @as(u32, @truncate(total))
     else
         rounded / total;
@@ -364,6 +365,32 @@ test "a mean is rounded to the nearest gray, half up, in 32 bits or 64 alike" {
     const many: u64 = 100_000_000;
     try std.testing.expectEqual(@as(u8, 255), mean(255 * many, many));
     try std.testing.expectEqual(@as(u8, 128), mean(255 * many / 2, many)); // 127.5
+}
+
+test "a mean in 32 bits is the one 64 bits give, and a dark box past 32 bits is black" {
+    // Totals either side of where 32 bits end, each with sums from black to white
+    const limit: u64 = std.math.maxInt(u32);
+    var prng = std.Random.DefaultPrng.init(0x6d65616e);
+    const random = prng.random();
+    for (0..20_000) |index| {
+        const near = random.uintAtMost(u64, 4096);
+        const far = 1 + random.uintAtMost(u64, limit * 3);
+        const total = if (index % 2 == 0) far else limit - near;
+        const sum = random.uintAtMost(u64, total * gray_max);
+        const wanted: u8 = @intCast((sum + total / 2) / total);
+        try std.testing.expectEqual(wanted, mean(sum, total));
+    }
+    // Small boxes, every sum
+    for (1..64) |total| {
+        for (0..total * gray_max + 1) |sum| {
+            const wanted: u8 = @intCast((sum + total / 2) / total);
+            try std.testing.expectEqual(wanted, mean(sum, total));
+        }
+    }
+    // 2^32 black samples: their rounded sum fits 32 bits, their total doesn't
+    try std.testing.expectEqual(@as(u8, 0), mean(0, limit + 1));
+    try std.testing.expectEqual(@as(u8, 0), mean(0, limit + 3));
+    try std.testing.expectEqual(@as(u8, 1), mean(limit + 3, limit + 3));
 }
 
 test "a picture's box mean weighs each sample by its share across times its share down" {

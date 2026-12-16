@@ -346,7 +346,9 @@ pub fn space_of(
 fn read_space(doc: *Document, work: std.mem.Allocator, object: Object) pdf_document.Error!Space {
     if (object == .name) return by_name(object.name) orelse .gray;
     if (object != .array or object.array.len == 0) return .gray;
-    const family = (try doc.deref(object.array[0])).as_name() orelse return .gray;
+    const given = (try doc.deref(object.array[0])).as_name() orelse return .gray;
+    // An inline picture's indexed space may be abbreviated `/I` (8.9.7, table 94)
+    const family = inline_keys.space_name(given);
     // `[/Pattern under]`: an uncoloured pattern's colour given in `under` (8.6.6.2)
     if (eq(family, "Pattern")) {
         if (object.array.len < 2) return .{ .pattern = null };
@@ -536,6 +538,22 @@ test "an indexed space built on itself, or on another built on it, is refused, n
     // One built on a base reads its table through it
     const good = try doc.deref(.{ .ref = .{ .num = 6, .gen = 0 } });
     const space = try read_space(&doc, alloc, good);
+    try std.testing.expectEqual(@as(u8, 255), space.indexed[1]);
+}
+
+test "an inline picture's indexed space abbreviated, its base too, reads its table" {
+    // `[/I /RGB 1 <...>]` (8.9.7, table 94): once, `/I` named no family, read as gray
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog >>",
+        "[/I /RGB 1 <000000 ffffff>]",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const space = try read_space(&doc, alloc, try doc.value(.{ .num = 2, .gen = 0 }));
+    try std.testing.expect(space == .indexed);
+    try std.testing.expectEqual(@as(u8, 0), space.indexed[0]);
     try std.testing.expectEqual(@as(u8, 255), space.indexed[1]);
 }
 

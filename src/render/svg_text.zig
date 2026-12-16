@@ -314,7 +314,8 @@ fn draw_piece(
         // `.notdef`, a character the face hasn't, is drawn as nothing, as a PDF's is
         if (glyph != 0 and outline.len > 0) {
             const at: Matrix = .{ .a = face.scale, .d = -face.scale, .e = x, .f = pen[1] };
-            text_draw.trace(setting.painter.glyph_path, outline, at.then(setting.ctm));
+            const glyph_path = setting.painter.glyph_path;
+            text_draw.trace(glyph_path, setting.painter.budget, outline, at.then(setting.ctm));
             setting.painter.paint_glyph(&paint);
             setting.painter.glyph_path.clear();
         }

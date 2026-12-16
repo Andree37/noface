@@ -14,6 +14,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Box = @import("../pdf/matrix.zig").Box;
 const raster = @import("../gfx/raster.zig");
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const flatten = @import("../gfx/flatten.zig");
 const numbers = @import("../gfx/svg_numbers.zig");
 const path_mod = @import("path.zig");
@@ -36,6 +37,8 @@ const quarter_control = 4.0 / 3.0 * @tan(quarter_turn / 4.0);
 /// point and its subpath's start in user space, and the same four ways to go on.
 pub const Pen = struct {
     path: *path_mod.Path,
+    /// What its curves' cutting is charged to: the page's.
+    budget: *Budget,
     ctm: Matrix,
     at: [2]f32 = .{ 0, 0 },
     start: [2]f32 = .{ 0, 0 },
@@ -54,7 +57,7 @@ pub const Pen = struct {
     pub fn cubic_to(pen: *Pen, c1: [2]f32, c2: [2]f32, to: [2]f32) void {
         const first = pen.placed(c1[0], c1[1]);
         const second = pen.placed(c2[0], c2[1]);
-        pen.path.curve_to(first, second, pen.placed(to[0], to[1]));
+        pen.path.curve_to(pen.budget, first, second, pen.placed(to[0], to[1]));
         pen.at = to;
     }
 
@@ -514,6 +517,7 @@ fn rotation(degrees: f32, about: [2]f32) Matrix {
 
 const TestPath = struct {
     path: path_mod.Path,
+    budget: Budget = .unlimited,
 
     fn init() !TestPath {
         const room: path_mod.Room = .{ .points = 4096, .contours = 64 };
@@ -530,7 +534,7 @@ test "path data reads every command, relative and repeated, as far as it's right
     defer t.deinit();
     const d = "M10,10 20 10 h10 v10 H10 V20 z m5,5 l1-1 c1,1 2,2 3,3 s1,1 2,2 " ++
         "q1,1 2,2 t2,2 a5,5 0 0,1 10,0 Z";
-    var pen: Pen = .{ .path = &t.path, .ctm = .{} };
+    var pen: Pen = .{ .path = &t.path, .budget = &t.budget, .ctm = .{} };
     path_data(&pen, d);
     try std.testing.expectEqual(@as(usize, 2), t.path.contours.items.len);
     var bounds: Bounds = .{};
@@ -542,7 +546,7 @@ test "path data reads every command, relative and repeated, as far as it's right
     try std.testing.expectEqual(@as(f32, 15), pen.at[0]);
     // An error stops the drawing there: the second move is never made
     t.path.clear();
-    var stopped: Pen = .{ .path = &t.path, .ctm = .{} };
+    var stopped: Pen = .{ .path = &t.path, .budget = &t.budget, .ctm = .{} };
     path_data(&stopped, "M0 0 L10 10 L20 M30 30 L40 40");
     try std.testing.expectEqual(@as(usize, 1), t.path.contours.items.len);
     try std.testing.expectEqual(@as(f32, 10), stopped.at[0]);
@@ -572,7 +576,7 @@ test "shapes and transforms are drawn where SVG puts them" {
     var t = try TestPath.init();
     defer t.deinit();
     const moved = transform_of("translate(10) scale(2, 3)").?;
-    var pen: Pen = .{ .path = &t.path, .ctm = moved };
+    var pen: Pen = .{ .path = &t.path, .budget = &t.budget, .ctm = moved };
     rectangle(&pen, .{ 1, 1 }, .{ 2, 2 }, .{ 0, 0 });
     try std.testing.expectEqual(@as(f32, 12), t.path.points.items[0].x); // Scaled, then moved
     try std.testing.expectEqual(@as(f32, 3), t.path.points.items[0].y);
@@ -584,7 +588,7 @@ test "shapes and transforms are drawn where SVG puts them" {
     try std.testing.expect(transform_of("translate(1") == null);
     try std.testing.expectEqual(Matrix{}, transform_of(" ").?);
     t.path.clear();
-    var round: Pen = .{ .path = &t.path, .ctm = .{} };
+    var round: Pen = .{ .path = &t.path, .budget = &t.budget, .ctm = .{} };
     rectangle(&round, .{ 0, 0 }, .{ 10, 4 }, .{ 9, 1 }); // Held to half its side
     try std.testing.expectEqual(@as(f32, 5), t.path.points.items[0].x);
     var circle: Bounds = .{};

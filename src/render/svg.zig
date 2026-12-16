@@ -459,7 +459,11 @@ const Walk = struct {
         else
             null;
         if (fill == null and stroke == null) return;
-        var pen: svg_path.Pen = .{ .path = painter.path, .ctm = placing.ctm };
+        var pen: svg_path.Pen = .{
+            .path = painter.path,
+            .budget = painter.budget,
+            .ctm = placing.ctm,
+        };
         geometry(node, style, viewport, &pen);
         var paint: Paint = .{ .clip = opened.clip, .line_width = style.stroke_width };
         if (fill) |inked| {
@@ -689,6 +693,7 @@ const Walk = struct {
             if (!style.displayed) continue;
             var pen: svg_path.Pen = .{
                 .path = walk.painter.path,
+                .budget = walk.painter.budget,
                 .ctm = own_transform(node).then(placed),
             };
             geometry(node, &style, viewport, &pen);
@@ -707,7 +712,11 @@ const Walk = struct {
         ctm: Matrix,
     ) error{OutOfMemory}!Opened {
         assert(bounds.x0 <= bounds.x1);
-        var pen: svg_path.Pen = .{ .path = walk.painter.path, .ctm = ctm };
+        var pen: svg_path.Pen = .{
+            .path = walk.painter.path,
+            .budget = walk.painter.budget,
+            .ctm = ctm,
+        };
         const size = [2]f32{ bounds.x1 - bounds.x0, bounds.y1 - bounds.y0 };
         svg_path.rectangle(&pen, .{ bounds.x0, bounds.y0 }, size, .{ 0, 0 });
         const made = try walk.narrowed(opened, .nonzero);

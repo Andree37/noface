@@ -20,6 +20,7 @@ const stand_in_faces = @import("stand_in.zig");
 const painter_mod = @import("painter.zig");
 const path_mod = @import("path.zig");
 const raster = @import("../gfx/raster.zig");
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const letters_mod = @import("letters.zig");
 const page_work = @import("page_work.zig");
 const memory = @import("../base/memory.zig");
@@ -318,7 +319,7 @@ pub fn draw(
     // clip, which that bounds: its lines would be the page's work for nothing
     const reach = if (uses.strokes) stroke_reach(stroke) else 0;
     if (!painter.reaches(widened(box_of(outline, matrix), reach))) return null;
-    trace(painter.glyph_path, outline, matrix);
+    trace(painter.glyph_path, painter.budget, outline, matrix);
     if (uses.fills) painter.paint_glyph(set.paint);
     if (uses.strokes) painter.stroke(painter.glyph_path, stroke, set.paint);
     if (uses.clips) painter.clip_glyph();
@@ -383,7 +384,7 @@ fn letter(
         .e = -@as(f32, @floatFromInt(box[0])),
         .f = -@as(f32, @floatFromInt(box[1])),
     };
-    trace(painter.glyph_path, outline, snapped.then(moved));
+    trace(painter.glyph_path, painter.budget, outline, snapped.then(moved));
     const made = painter.letter_made();
     painter.glyph_path.clear();
     const shape = switch (made) {
@@ -504,13 +505,19 @@ fn floor_within(value: f32, comptime limit: f32) i32 {
 }
 
 /// A glyph's outline as a path through `matrix`, its quadratic curves made cubic, into
-/// `glyph_path`, which the glyph is drawn from and cleared after: over its room, and
-/// drawn as nothing, when its curves are cut into more lines than it holds. Each of its
-/// contours is closed, as a font's outlines are (a TrueType `glyf` contour, a Type 1
-/// or CFF charstring's path): a stroke joins it at its start, as at its other corners,
-/// where open it would end in two caps (8.5.3.2). A move alone is no contour, left
-/// open, so a stroke draws nothing of it.
-pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix) void {
+/// `glyph_path`, which the glyph is drawn from and cleared after, its curves' cutting
+/// charged to `budget`: over its room, and drawn as nothing, when its curves are cut
+/// into more lines than it holds, or past the page's time. Each of its contours is
+/// closed, as a font's outlines are (a TrueType `glyf` contour, a Type 1 or CFF
+/// charstring's path): a stroke joins it at its start, as at its other corners, where
+/// open it would end in two caps (8.5.3.2). A move alone is no contour, left open, so a
+/// stroke draws nothing of it.
+pub fn trace(
+    glyph_path: *path_mod.Path,
+    budget: *Budget,
+    outline: []const Vertex,
+    matrix: Matrix,
+) void {
     assert(glyph_path.points.items.len == 0);
     assert(outline.len <= painter_mod.outline_points_max); // A contour for each, at most
     // Whether the contour being traced has a segment, to be closed as the next begins
@@ -522,8 +529,9 @@ pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix
         switch (vertex.kind) {
             .move => glyph_path.move_to(to),
             .line => glyph_path.line_to(to),
-            .curve => glyph_path.quad_to(at(matrix, vertex.cx, vertex.cy), to),
+            .curve => glyph_path.quad_to(budget, at(matrix, vertex.cx, vertex.cy), to),
             .cubic => glyph_path.curve_to(
+                budget,
                 at(matrix, vertex.cx, vertex.cy),
                 at(matrix, vertex.cx1, vertex.cy1),
                 to,

@@ -798,7 +798,7 @@ fn curve_to(painter: *Painter, ctm: Matrix, curve: walk.Curve) void {
     const to = in_device(ctm, curve.to);
     const current = painter.path.current orelse second;
     const first = if (curve.control_first) |at| in_device(ctm, at) else current;
-    painter.path.curve_to(first, second, to);
+    painter.path.curve_to(painter.budget, first, second, to);
 }
 
 /// `re`: a closed subpath of the rectangle's corners in turn, through the transform,

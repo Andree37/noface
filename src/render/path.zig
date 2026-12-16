@@ -31,6 +31,12 @@ pub const dash_max = 16;
 /// The work a step along a dash pattern takes, a dash begun or ended at each, as much
 /// as blending a dozen or so pixels, measured: its edges are work of their own.
 const dash_step_work = 16;
+/// The work cutting a curve takes for each line it gives (gfx/flatten.zig `Cut`): a
+/// piece's halving and the tests of its flatness, measured against a piece's 1.74 ns
+/// (gfx/jpx.zig `pass_samples_per_work`), built with the app's own safety checks, as
+/// quarter circles of 10 to 1000 pixels and a curve cut to `flatten.depth_max` are
+/// cut: 9 to 12 ns a line, 5.3 to 6.9 pieces, rounded up.
+const cut_line_work = 7;
 /// Points around a round join or cap.
 const round_points = 16;
 /// Below this, half of one plus the cosine between two segments' normals, the corner
@@ -311,8 +317,8 @@ pub const Path = struct {
         path.points.appendAssumeCapacity(at);
     }
 
-    /// Its room ran out: whatever more it's given is left out, and it's drawn as
-    /// nothing.
+    /// Its room, or the page's time, ran out: whatever more it's given is left out, and
+    /// it's drawn as nothing.
     fn overflowed(path: *Path) void {
         assert(path.points.items.len <= path.points.capacity);
         assert(path.contours.items.len <= path.contours.capacity);
@@ -329,9 +335,18 @@ pub const Path = struct {
     }
 
     /// A cubic Bézier from the current point through `control_first` and `control_second`
-    /// to `to`, as the lines its cut gives (gfx/flatten.zig `Cut`). A path out of room
-    /// takes none past it, so its work is its room's at most, whatever curves it's given.
-    pub fn curve_to(path: *Path, control_first: Point, control_second: Point, to: Point) void {
+    /// to `to`, as the lines its cut gives (gfx/flatten.zig `Cut`), each line's cutting
+    /// charged to `budget`. A path out of room, or out of the page's time, takes none
+    /// past it and is over: a curve may be cut into thousands of lines, and a page's
+    /// paths are cut again however often they're cleared unfilled, so its work is its
+    /// page's at most, whatever curves it's given.
+    pub fn curve_to(
+        path: *Path,
+        budget: *Budget,
+        control_first: Point,
+        control_second: Point,
+        to: Point,
+    ) void {
         const from = path.start_of(to) orelse return;
         path.segment_counted();
         var cut: flatten.Cut = .of(.{ from, control_first, control_second, to });
@@ -340,6 +355,10 @@ pub const Path = struct {
         // Bounded: a cut gives `flatten.pieces_max` lines at most
         while (cut.next()) |on_curve| {
             if (path.over) break; // Drawn as nothing: the rest needn't be worked out
+            if (!budget.spend(cut_line_work)) {
+                path.overflowed(); // The page's time spent: nothing more drawn
+                break;
+            }
             if (same(on_curve, last)) continue; // There already: no segment
             path.add(on_curve);
             last = on_curve;
@@ -350,11 +369,11 @@ pub const Path = struct {
     }
 
     /// A quadratic Bézier from the current point through `control` to `to`, as the
-    /// cubic that draws it (gfx/flatten.zig `cubic_controls`).
-    pub fn quad_to(path: *Path, control: Point, to: Point) void {
+    /// cubic that draws it (gfx/flatten.zig `cubic_controls`), charged to `budget`.
+    pub fn quad_to(path: *Path, budget: *Budget, control: Point, to: Point) void {
         const from = path.current orelse to;
         const controls = flatten.cubic_controls(from, control, to);
-        path.curve_to(controls[0], controls[1], to);
+        path.curve_to(budget, controls[0], controls[1], to);
     }
 
     /// Where a segment to `to` starts: the current point, in a new contour when the
@@ -1103,6 +1122,32 @@ test "a hairline through a stretch is a pixel wide every way" {
     try std.testing.expectApproxEqRel(@sqrt(xx * yy) / xx, along_x, 1e-5);
 }
 
+test "a curve's cut is charged to the page's time, and a path past it is over" {
+    // Once, a curve was cut into tens of thousands of lines on no page's time, and a
+    // page repeating one, its path cleared unfilled each time, took minutes
+    const alloc = std.testing.allocator;
+    var path: Path = try .init(alloc, test_room);
+    defer path.deinit(alloc);
+    var budget: Budget = .{ .left = page_work_test };
+    path.move_to(.{ .x = 10, .y = 0 });
+    path.curve_to(&budget, .{ .x = 10, .y = 5.5 }, .{ .x = 5.5, .y = 10 }, .{ .x = 0, .y = 10 });
+    try std.testing.expect(!path.over);
+    const lines = path.points.items.len - 1;
+    try std.testing.expect(lines > 1);
+    try std.testing.expectEqual(page_work_test - lines * cut_line_work, budget.left);
+    // A curve far past the page, cut to the deepest, runs out of the time left
+    path.clear();
+    path.move_to(.{ .x = 0, .y = 0 });
+    const far = 1e8;
+    path.curve_to(&budget, .{ .x = 0, .y = far }, .{ .x = far, .y = 0 }, .{ .x = 0, .y = 0 });
+    try std.testing.expect(path.over);
+    try std.testing.expectEqual(@as(u64, 0), budget.left);
+    try std.testing.expect(path.points.items.len <= page_work_test / cut_line_work + 1);
+}
+
+/// The work a test's page may do: a few curves' lines.
+const page_work_test = 100 * cut_line_work;
+
 test "a filled curve and rectangle, and a path with no start, draw safely" {
     const alloc = std.testing.allocator;
     var shape_raster = try raster.Raster.init(alloc, 20, 20);
@@ -1112,7 +1157,8 @@ test "a filled curve and rectangle, and a path with no start, draw safely" {
     path.close(); // Nothing to close yet
     path.line_to(.{ .x = 2, .y = 2 }); // Begins a contour
     path.line_to(.{ .x = 18, .y = 2 });
-    path.curve_to(.{ .x = 18, .y = 18 }, .{ .x = 2, .y = 18 }, .{ .x = 2, .y = 2 });
+    var cutting: Budget = .unlimited;
+    path.curve_to(&cutting, .{ .x = 18, .y = 18 }, .{ .x = 2, .y = 18 }, .{ .x = 2, .y = 2 });
     path.close();
     const room = try alloc.alloc(raster.Edge, test_edges_max);
     defer alloc.free(room);

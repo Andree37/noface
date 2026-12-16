@@ -764,6 +764,16 @@ comptime {
 /// and one more.
 const lzw_string_max = lzw_codes_max + 1;
 
+/// The most codes `data_bytes` of LZW data hold, each at least the narrowest code's
+/// bits, and one more for the turn that finds the end: worked out in 64 bits, as a
+/// stream's bits overflow 32 from 512 MiB on.
+fn lzw_codes_most(data_bytes: u64) u32 {
+    assert(data_bytes <= std.math.maxInt(u32));
+    const most = data_bytes * bits_per_byte / lzw_width_min + 1;
+    assert(most <= data_bytes + 1); // Fewer codes than bytes: no wider than they are
+    return @intCast(most);
+}
+
 /// LZW's codes, as wide as the table needs: `lzw_clear` clears it, `lzw_end` ends
 /// (`LzwCodes`).
 fn lzw(
@@ -780,7 +790,7 @@ fn lzw(
     errdefer out.deinit(alloc);
     errdefer made_bytes.* += out.items.len; // Made before it failed
     // Each code takes at least the narrowest code's bits
-    for (0..data.len * bits_per_byte / lzw_width_min + 1) |_| {
+    for (0..lzw_codes_most(data.len)) |_| {
         const bytes = try codes.next(&string) orelse break;
         try out.appendSlice(alloc, bytes);
         if (out.items.len > size_max) return error.TooLarge;
@@ -813,7 +823,7 @@ const LzwCodes = struct {
     /// code. The table cleared by a clear code on the way.
     fn next(codes: *LzwCodes, string: *[lzw_string_max]u8) Error!?[]const u8 {
         // Clears one after another, each its code's bits
-        for (0..codes.bits.data.len * bits_per_byte / lzw_width_min + 1) |_| {
+        for (0..lzw_codes_most(codes.bits.data.len)) |_| {
             const width = codes.table.width(codes.early);
             const code: u16 = @intCast(codes.bits.read_within(width) orelse return null);
             if (code == lzw_end) return null;
@@ -1151,6 +1161,20 @@ test "LZW reads its codes back, the spec's own example" {
     const encoded = [_]u8{ 0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01 };
     const out = try decode(arena.allocator(), &encoded, .lzw, .{}, 64, &made);
     try std.testing.expectEqualSlices(u8, &.{ 45, 45, 45, 45, 45, 65, 45, 45, 45, 66 }, out);
+}
+
+test "the codes LZW data may hold are counted past 32 bits of it" {
+    // Once, a stream's bits were counted in the device's 32-bit length, and a stream of
+    // 512 MiB or more overflowed it
+    try std.testing.expectEqual(@as(u32, 1), lzw_codes_most(0));
+    try std.testing.expectEqual(@as(u32, 9), lzw_codes_most(9)); // 72 bits: 8 codes, an end
+    const half_gigabyte: u64 = 512 << 20;
+    const bits = half_gigabyte * bits_per_byte; // Past 32 bits
+    try std.testing.expect(bits > std.math.maxInt(u32));
+    try std.testing.expectEqual(bits / lzw_width_min + 1, lzw_codes_most(half_gigabyte));
+    const most: u64 = std.math.maxInt(u32);
+    const codes = most * bits_per_byte / lzw_width_min + 1;
+    try std.testing.expectEqual(codes, lzw_codes_most(most));
 }
 
 test "random data through every filter is refused or bounded, never a crash" {

@@ -278,7 +278,10 @@ const Decoder = struct {
         // steps it's reduced by, off the grid's origin): none to decode
         if (size.width == 0 or size.height == 0) return error.BadJpx;
         if (@as(u64, size.width) * size.height > decoded.pixels_max) return error.BadJpx;
-        const band_rows = @min(size.height, codestream.shrunk(grid.tile_height, reduce) + 1);
+        // A tile's rows, and one more where its top falls between two of the picture's,
+        // counted past 32 bits: a tile may be as tall as the grid (A.5.1, YTsiz)
+        const tile_rows = @as(u64, codestream.shrunk(grid.tile_height, reduce)) + 1;
+        const band_rows: u32 = @intCast(@min(size.height, tile_rows));
         const decoder: Decoder = .{
             .workspace = workspace,
             .file = file,
@@ -1275,6 +1278,19 @@ fn test_decode_as(
     var sink: scaler.Sink = .{ .size = size, .out = std.testing.allocator };
     try decode_rows(&work, picture, &sink, scale, reading);
     return .{ sink.finish(), size };
+}
+
+test "a picture whose tiles are as tall as the grid allows decodes as one tile" {
+    const original = @embedFile("../testdata/pictures/fuzz/s17x9_gray.j2k");
+    var picture: [original.len]u8 = original.*;
+    const whole, _ = try test_decode(&picture, .whole);
+    defer std.testing.allocator.free(whole);
+    // YTsiz (A.5.1, table A.9) the most 32 bits hold: still the one tile
+    const tile_height_at = 4 + 2 + 2 + 4 * 5;
+    std.mem.writeInt(u32, picture[tile_height_at..][0..4], std.math.maxInt(u32), .big);
+    const tallest, _ = try test_decode(&picture, .whole);
+    defer std.testing.allocator.free(tallest);
+    try std.testing.expectEqualSlices(u8, whole, tallest);
 }
 
 test "a reversible picture decodes to its samples exactly, whole and at half its size" {

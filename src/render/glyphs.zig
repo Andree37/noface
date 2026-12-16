@@ -79,8 +79,12 @@ pub const Program = struct {
     localized: truetype.Localized = .none,
     /// The space every glyph is drawn from to text space (`glyph_matrix`), worked out
     /// once as the program is read: but a CID-keyed CFF font's, whose font dictionaries
-    /// may each give their own, found for each glyph.
+    /// may each give their own (`font_dict_matrices`).
     matrix: Matrix = text_font.glyph_space_default,
+    /// A CID-keyed CFF font's matrix for each font dictionary its FDSelect can pick,
+    /// worked out once as the program is read (`cff_matrices`), so a glyph's is found
+    /// without reading the font's dictionaries again: null for any other font.
+    font_dict_matrices: ?[]const Matrix = null,
 
     /// The program for font `dict`, whose text `read_font` already read; for one with
     /// none noface draws, a face of those `stand_in` gives, else none.
@@ -128,6 +132,13 @@ pub const Program = struct {
         assert(font_program.composite == composite);
         if (font_program.outlines == .none) assert(stand_in == null); // Else one's chosen
         font_program.matrix = font_program.program_matrix();
+        font_program.font_dict_matrices = switch (font_program.outlines) {
+            .cff => |*font| if (cff.cid_keyed(font))
+                try cff_matrices(work, font, font_program.matrix)
+            else
+                null,
+            .sfnt, .stand_in, .type1, .procs, .none => null,
+        };
         return font_program;
     }
 
@@ -137,6 +148,9 @@ pub const Program = struct {
     pub fn copy(font_program: *const Program, alloc: std.mem.Allocator) error{OutOfMemory}!Program {
         var kept = font_program.*;
         if (font_program.cid_to_gid) |map| kept.cid_to_gid = try alloc.dupe(u16, map);
+        if (font_program.font_dict_matrices) |matrices| {
+            kept.font_dict_matrices = try alloc.dupe(Matrix, matrices);
+        }
         switch (font_program.outlines) {
             .sfnt => |info| kept.outlines = .{
                 .sfnt = truetype.moved_to(info, try alloc.dupe(u8, info.data)),
@@ -158,13 +172,11 @@ pub const Program = struct {
     /// (its head table's units). Thousandths for a program that gives none (9.2.4), or
     /// one no glyph can be drawn through (pdf/text_font.zig `glyph_space`).
     pub fn glyph_matrix(font_program: *const Program, glyph_index: u32) Matrix {
-        const matrix = switch (font_program.outlines) {
-            .cff => |*font| if (cff.cid_keyed(font))
-                cff_matrix(font, glyph_index)
-            else
-                font_program.matrix,
-            .sfnt, .stand_in, .type1, .procs, .none => font_program.matrix,
-        };
+        const top = font_program.matrix;
+        const matrix = if (font_program.font_dict_matrices) |matrices|
+            cff_glyph_matrix(&font_program.outlines.cff, matrices, glyph_index, top)
+        else
+            top;
         assert(matrix.scale() > 0);
         assert(std.math.isFinite(matrix.scale()));
         return matrix;
@@ -321,14 +333,42 @@ fn em_matrix(units: u16) Matrix {
     return .{ .a = em, .d = em };
 }
 
-/// A CFF glyph's matrix (5176, table 9 and 18): its font dictionary's, through the top
-/// dictionary's when that gives one, else the top dictionary's.
-fn cff_matrix(font: *const cff.Font, glyph: u32) Matrix {
-    const top = matrix_of(cff.top_matrix(font));
-    const own = matrix_of(cff.glyph_dict_matrix(font, glyph)) orelse
-        return text_font.glyph_space(top);
-    const given = if (top) |top_given| own.then(top_given) else own;
-    return text_font.glyph_space(given);
+/// A CID-keyed CFF font's matrix for each font dictionary its FDSelect can pick (5176,
+/// table 9 and 18): the dictionary's, through the top dictionary's when that gives one,
+/// else `top`, the top dictionary's as `Program.program_matrix` gives it.
+fn cff_matrices(
+    alloc: std.mem.Allocator,
+    font: *const cff.Font,
+    top: Matrix,
+) error{OutOfMemory}![]const Matrix {
+    assert(cff.cid_keyed(font));
+    assert(top.scale() > 0);
+    const top_given = matrix_of(cff.top_matrix(font));
+    const matrices = try alloc.alloc(Matrix, cff.font_dicts_count(font));
+    for (matrices, 0..) |*matrix, index| {
+        const own = matrix_of(cff.font_dict_matrix(font, @intCast(index)));
+        matrix.* = if (own) |own_given|
+            text_font.glyph_space(if (top_given) |given| own_given.then(given) else own_given)
+        else
+            top;
+    }
+    assert(matrices.len <= cff.font_dicts_max);
+    return matrices;
+}
+
+/// The matrix of glyph `glyph` of CID-keyed CFF font `font`: that of the font dictionary
+/// its FDSelect picks, among `matrices` (`cff_matrices`); `top` for a glyph it picks
+/// none for, or a dictionary the font hasn't.
+fn cff_glyph_matrix(
+    font: *const cff.Font,
+    matrices: []const Matrix,
+    glyph: u32,
+    top: Matrix,
+) Matrix {
+    assert(cff.cid_keyed(font));
+    assert(matrices.len <= cff.font_dicts_max);
+    const index = cff.font_dict_index(font, glyph) orelse return top;
+    return if (index < matrices.len) matrices[index] else top;
 }
 
 /// A font program's numbers [a b c d e f] as a matrix; null for none.

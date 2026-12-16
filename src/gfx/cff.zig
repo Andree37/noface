@@ -379,13 +379,23 @@ pub fn cid_keyed(font: *const Font) bool {
     return font.fd_select.data.len > 0;
 }
 
-/// The FontMatrix of the font dictionary CID-keyed `font` draws glyph `glyph` by (5176,
-/// 18), which its reader concatenates with the top dictionary's; null for a font not
-/// CID-keyed, a glyph its FDSelect picks none for, or a dictionary that gives none.
-pub fn glyph_dict_matrix(font: *const Font, glyph: u32) ?FontMatrix {
-    assert(font.cff.data.len > 0);
-    if (!cid_keyed(font)) return null;
-    var font_dict = font_dict_of(font, glyph) orelse return null;
+/// How many font dictionaries CID-keyed `font` has that its FDSelect can pick, which
+/// picks one by a byte (5176, 19): `font_dicts_max` at most.
+pub fn font_dicts_count(font: *const Font) u32 {
+    assert(cid_keyed(font));
+    var font_dicts = font.font_dicts;
+    const count = @min(index_count(&font_dicts), font_dicts_max);
+    assert(count <= font_dicts_max);
+    return count;
+}
+
+/// The FontMatrix of CID-keyed `font`'s font dictionary `index` (5176, 18), which its
+/// reader concatenates with the top dictionary's; null for a dictionary that gives
+/// none, or one the font hasn't.
+pub fn font_dict_matrix(font: *const Font, index: u32) ?FontMatrix {
+    assert(cid_keyed(font));
+    assert(index < font_dicts_max);
+    var font_dict = index_get(font.font_dicts, index);
     assert(font_dict.data.len <= font.cff.data.len); // A part of it
     return matrix_in(&font_dict);
 }
@@ -626,29 +636,64 @@ fn cid_glyph_subrs(font: *const Font, glyph: u32) Buffer {
 /// (5176, 19); null for one it picks none for.
 fn font_dict_of(font: *const Font, glyph: u32) ?Buffer {
     assert(font.fd_select.data.len > 0);
+    const chosen = font_dict_index(font, glyph) orelse return null;
+    assert(chosen < font_dicts_max);
+    return index_get(font.font_dicts, chosen);
+}
+
+/// FDSelect picks a font dictionary by a byte (5176, 19), so a font has no more it can
+/// pick.
+pub const font_dicts_max = 1 << 8;
+/// FDSelect format 3 (5176, 19): after its format byte, the count of its ranges, then
+/// each range's first glyph (two bytes) and font dictionary (one), then the glyph past
+/// the last range.
+const fd_ranges_at = 3;
+const fd_range_first_bytes = 2;
+const fd_range_bytes = fd_range_first_bytes + 1;
+/// The halvings that find a glyph's range among format 3's, at most as many as a font
+/// has glyphs: one more than it takes to halve them to one.
+const fd_halvings_max = std.math.log2_int(u32, glyphs_max) + 1;
+
+/// The font dictionary CID-keyed `font`'s FDSelect picks for glyph `glyph` (5176, 19):
+/// format 0's byte for it; format 3's range holding it, found by halving, its ranges
+/// given in the order of their glyphs. Null for a glyph it picks none for.
+pub fn font_dict_index(font: *const Font, glyph: u32) ?u32 {
+    assert(cid_keyed(font));
     var fd_select = font.fd_select;
     fd_select.seek(0);
     const format = fd_select.get8();
-    var selector: ?u32 = null;
     if (format == 0) {
         fd_select.skip(glyph);
-        selector = fd_select.get8();
-    } else if (format == 3) {
-        const ranges = fd_select.get(2);
-        var start = fd_select.get(2);
-        for (0..ranges) |_| {
-            const value = fd_select.get8();
-            const end = fd_select.get(2);
-            if (glyph >= start and glyph < end) {
-                selector = value;
-                break;
-            }
-            start = end;
-        }
+        return fd_select.get8();
     }
-    assert(fd_select.cursor <= fd_select.data.len);
-    const chosen = selector orelse return null;
-    return index_get(font.font_dicts, chosen);
+    if (format != 3) return null;
+    const ranges = fd_select.get(2);
+    // The ranges starting at or before the glyph, of a font whose ranges go up
+    var low: u32 = 0;
+    var high: u32 = ranges;
+    for (0..fd_halvings_max) |_| {
+        if (low == high) break;
+        const middle = low + (high - low) / 2;
+        if (fd_range_first(font, middle) <= glyph) low = middle + 1 else high = middle;
+    } else unreachable; // Each halving at least halves the ranges left, 2^16 at most
+    assert(low == high);
+    assert(low <= ranges);
+    if (low == 0) return null; // Before the first range
+    const last = low - 1;
+    if (glyph >= fd_range_first(font, last + 1)) return null; // Past the last range's end
+    var fd = font.fd_select;
+    fd.seek(fd_ranges_at + @as(i64, last) * fd_range_bytes + fd_range_first_bytes);
+    return fd.get8();
+}
+
+/// The first glyph of FDSelect format 3's range `range`, the sentinel for one past them.
+fn fd_range_first(font: *const Font, range: u32) u32 {
+    assert(range <= std.math.maxInt(u16) + 1);
+    var fd_select = font.fd_select;
+    fd_select.seek(fd_ranges_at + @as(i64, range) * fd_range_bytes);
+    const first = fd_select.get(fd_range_first_bytes);
+    assert(first <= std.math.maxInt(u16));
+    return first;
 }
 
 /// Where a charstring draws to: counting vertices and their bounds (none until the
@@ -1137,7 +1182,7 @@ test "a font's charset names its glyphs, by standard strings and its own" {
     const matrix = top_matrix(&font).?;
     try std.testing.expectApproxEqRel(@as(f32, 1.0 / 2048.0), matrix[0], 1e-6);
     try std.testing.expectApproxEqRel(@as(f32, 1.0 / 2048.0), matrix[3], 1e-6);
-    try std.testing.expect(glyph_dict_matrix(&font, 3) == null); // Not CID-keyed
+    try std.testing.expect(!cid_keyed(&font));
 }
 
 test "an encoding's supplements give codes glyphs by SID, past its own codes" {
@@ -1218,4 +1263,58 @@ test "endchar's last four operands ask for an accented glyph by Standard codes" 
     try std.testing.expectEqual(accent, accent_of(&.{ 500, 120, 25, 'u', 0xC8 }).?);
     try std.testing.expect(accent_of(&.{ 25, 'u', 0xC8 }) == null);
     try std.testing.expect(accent_of(&.{ 120, 25, 'u', 300 }) == null);
+}
+
+test "a CID-keyed font's FDSelect picks each glyph's font dictionary, by range or by byte" {
+    // Format 3: glyphs 0 to 9 dictionary 0, an empty range, 10 to 29 dictionary 1, then
+    // the sentinel, 30
+    const ranges = [_]u8{ 3, 0, 3, 0, 0, 0, 0, 10, 2, 0, 10, 1, 0, 30 };
+    // Dictionary 0 gives the FontMatrix [2 0 0 2 0 0], dictionary 1 none
+    const dicts = [_]u8{ 0, 2, 1, 1, 9, 11, 141, 139, 139, 141, 139, 139, 12, 7, 139, 17 };
+    const whole: [64]u8 = @splat(0);
+    var font: Font = .{
+        .cff = .{ .data = &whole },
+        .fd_select = .{ .data = &ranges },
+        .font_dicts = .{ .data = &dicts },
+    };
+    try std.testing.expect(cid_keyed(&font));
+    try std.testing.expectEqual(@as(?u32, 0), font_dict_index(&font, 0));
+    try std.testing.expectEqual(@as(?u32, 0), font_dict_index(&font, 9));
+    try std.testing.expectEqual(@as(?u32, 1), font_dict_index(&font, 10));
+    try std.testing.expectEqual(@as(?u32, 1), font_dict_index(&font, 29));
+    try std.testing.expectEqual(@as(?u32, null), font_dict_index(&font, 30));
+    try std.testing.expectEqual(@as(u32, 2), font_dicts_count(&font));
+    const matrix = font_dict_matrix(&font, 0).?;
+    try std.testing.expectEqual(@as(f32, 2), matrix[0]);
+    try std.testing.expectEqual(@as(f32, 2), matrix[3]);
+    try std.testing.expect(font_dict_matrix(&font, 1) == null);
+    try std.testing.expect(font_dict_matrix(&font, 2) == null); // One it hasn't
+    // Format 0: a byte for each glyph, past them all dictionary 0
+    const bytes = [_]u8{ 0, 1, 0, 1 };
+    font.fd_select = .{ .data = &bytes };
+    try std.testing.expectEqual(@as(?u32, 1), font_dict_index(&font, 0));
+    try std.testing.expectEqual(@as(?u32, 0), font_dict_index(&font, 1));
+    try std.testing.expectEqual(@as(?u32, 1), font_dict_index(&font, 2));
+    try std.testing.expectEqual(@as(?u32, 0), font_dict_index(&font, 1000));
+}
+
+test "an FDSelect of the most ranges finds each glyph's in a bounded number of halvings" {
+    // 65535 ranges of one glyph each, dictionary the glyph's low byte
+    const ranges_count = std.math.maxInt(u16);
+    var ranges: [fd_ranges_at + ranges_count * fd_range_bytes + fd_range_first_bytes]u8 =
+        undefined;
+    ranges[0] = 3;
+    std.mem.writeInt(u16, ranges[1..3], ranges_count, .big);
+    for (0..ranges_count + 1) |range| {
+        const at = fd_ranges_at + range * fd_range_bytes;
+        std.mem.writeInt(u16, ranges[at..][0..2], @intCast(range), .big);
+        if (range < ranges_count) ranges[at + fd_range_first_bytes] = @truncate(range);
+    }
+    const whole: [1]u8 = .{0};
+    const font: Font = .{ .cff = .{ .data = &whole }, .fd_select = .{ .data = &ranges } };
+    for (0..ranges_count) |glyph| {
+        const index = font_dict_index(&font, @intCast(glyph));
+        try std.testing.expectEqual(@as(?u32, @as(u8, @truncate(glyph))), index);
+    }
+    try std.testing.expectEqual(@as(?u32, null), font_dict_index(&font, ranges_count));
 }

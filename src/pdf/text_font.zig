@@ -420,9 +420,9 @@ const simple_code_bounds: lexer.Bounds = .{ .min = 0, .max = simple_codes - 1 };
 
 /// A simple font's characters, its encoding's (`Encoding`), and its widths: its
 /// `/Widths` from `/FirstChar`; a code past `/FirstChar` to `/LastChar` the list leaves
-/// out, or every code when it gives none, as wide as its character in the font's own
-/// metrics, which a standard font's are and a font drawn in a stand-in face (one not
-/// embedded) takes from the standard font of its kind (`own_widths`), as other readers
+/// out, or every code when it gives none, as wide as its character in the standard
+/// font of its kind (`own_widths`), embedded or not: a standard font's own metrics, and
+/// for any other font the nearest metrics read without its program, as other readers
 /// fall back to a font's own (9.6.2.1 asks for widths but of the standard fonts).
 fn read_simple(doc: *Document, dict: Dict) error{OutOfMemory}!Font.Simple {
     var simple: Font.Simple = .{

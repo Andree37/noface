@@ -59,7 +59,16 @@ const book_picture = @import("book_picture.zig");
 ///    stroked, its outline alone where it isn't filled (render/text_draw.zig), where it
 ///    was filled. And a Flate picture charged the page's time its own inflater takes
 ///    (render/picture.zig `inflated_byte_work`), so a first page that ran out of time
-///    before its last pictures draws them on its cover.
+///    before its last pictures draws them on its cover. Also in 2, from the review
+///    before it shipped: each shape painted in a tiling pattern given a tile for its
+///    own reach (render/page.zig `ink_ready`), where those after the first lost the
+///    pattern; a shape or text whose pattern cell is refused drawn once, not twice
+///    (pdf/walk.zig); an outlined glyph's contours stroked closed (render/text_draw.zig);
+///    a stroke's reach its device reach (render/path.zig `Stroke.reach`); an inline
+///    picture's /I space read as Indexed, and its in-place space read for it alone
+///    (render/color.zig); content marked by an optional content group the document
+///    doesn't hold shown (pdf/optional.zig); and curves cut and filter chains charged to
+///    the page's time (render/path.zig, pdf/document.zig), so a page of them stops.
 pub const drawn_by: u32 = 2;
 /// The note each saved cover carries of `drawn_by` (png_write.zig `Note`), its type
 /// private to noface: "nf", then "Db", drawn by.

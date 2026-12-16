@@ -158,7 +158,11 @@ const workspace = @import("../../gfx/workspace.zig");
 /// is read and set otherwise. And a Flate picture charged the page's time its own
 /// inflater takes (render/picture.zig `inflated_byte_work`), less than the standard
 /// library's took, so a page that ran out of time before its last pictures draws them,
-/// and inks more.
+/// and inks more. And, from the review before it shipped, a ToUnicode map's CID ranges
+/// turned against one budget for the whole map (pdf/text_font.zig `put_cid_ranges`), so
+/// a map of ranges past any character reads fewer codes; and curves cut and filter
+/// chains charged to the page's time (render/path.zig, pdf/document.zig), so a page of
+/// them inks less once its time is spent.
 const version: u32 = 14;
 
 /// A saved file's kind and version, keyed by `key`.

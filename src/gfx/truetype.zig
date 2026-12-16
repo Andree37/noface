@@ -106,6 +106,8 @@ pub fn init(data: []const u8) ?Info {
     const cmap = find_table(data, start, "cmap") orelse return null;
     const head = find_table(data, start, "head") orelse return null;
     const glyph_count = glyph_count_of(data, find_table(data, start, "maxp"));
+    // A face of no glyphs draws no character: every face read is chosen on having some
+    if (glyph_count == 0) return null;
     const info: Info = .{
         .data = data,
         .start = start,
@@ -1611,6 +1613,17 @@ test "a map naming a glyph past the font's last names none" {
     try std.testing.expectEqual(@as(Glyph, 0), glyph_index_in(&info, map_at, 'C'));
     info.glyph_count = 501;
     try std.testing.expectEqual(@as(Glyph, 500), glyph_index_in(&info, map_at, 'B'));
+}
+
+test "a font whose maxp table counts no glyphs is refused" {
+    // Once read, and the symbols face beside the app so read crashed it at every launch
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const data = try test_font(arena.allocator(), &.{ "", "" });
+    try std.testing.expect(init(data) != null);
+    const maxp = find_table(data, 0, "maxp").?;
+    std.mem.writeInt(u16, data[maxp + maxp_glyph_count_at ..][0..2], 0, .big);
+    try std.testing.expect(init(data) == null);
 }
 
 test "a font without a maxp table may have every glyph a Glyph names, the last too" {

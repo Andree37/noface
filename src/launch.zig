@@ -71,12 +71,14 @@ const first_run_places: first_run.Places = .{
 /// room to spare.
 const doctor_us_max = 10 * platform.status.answer_us;
 /// What the device shows when the doctor finds noface can't run on it: that, and where
-/// its report is, as the drive shows over USB.
+/// its report is, as the drive shows over USB, when it could be written.
+const cannot_run_line = "noface can't run on this " ++ platform.device_word ++ ".";
 const cannot_run_notice = [_][:0]const u8{
-    "noface can't run on this " ++ platform.device_word ++ ".",
+    cannot_run_line,
     "The report is in " ++ std.fs.path.basename(storage.data_dir) ++ "/" ++
         own_paths.data.doctor_report,
 };
+const cannot_run_unreported_notice = [_][:0]const u8{cannot_run_line};
 
 const Mode = enum { launched, now, autostart, export_list, e2e };
 
@@ -174,9 +176,18 @@ pub fn main(init: std.process.Init.Minimal) void {
 fn after_device_launcher(envp: [*:null]const ?[*:0]const u8) void {
     assert(!home.paused());
     os.sleep_ms(launch.start_wait_ms);
-    if (first_run.passes(&first_run_places, envp, doctor_us_max)) return;
-    log.info("launch: noface can't run here, see {s}", .{first_run_places.report});
-    launch.notice(&cannot_run_notice);
+    const verdict = first_run.verdict(&first_run_places, envp, doctor_us_max);
+    switch (verdict) {
+        .runs => return,
+        .refused => {
+            log.info("launch: noface can't run here, see {s}", .{first_run_places.report});
+            launch.notice(&cannot_run_notice);
+        },
+        .refused_unreported => {
+            log.info("launch: noface can't run here, its report unwritten", .{});
+            launch.notice(&cannot_run_unreported_notice);
+        },
+    }
     assert(!home.paused()); // Nothing to put back
     std.process.exit(1);
 }

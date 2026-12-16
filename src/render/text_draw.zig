@@ -23,6 +23,7 @@ const raster = @import("../gfx/raster.zig");
 const letters_mod = @import("letters.zig");
 const page_work = @import("page_work.zig");
 const memory = @import("../base/memory.zig");
+const Budget = @import("../gfx/work_budget.zig").Budget;
 const Document = pdf_document.Document;
 const Object = pdf_object.Object;
 const Matrix = @import("../pdf/matrix.zig").Matrix;
@@ -504,12 +505,20 @@ fn floor_within(value: f32, comptime limit: f32) i32 {
 
 /// A glyph's outline as a path through `matrix`, its quadratic curves made cubic, into
 /// `glyph_path`, which the glyph is drawn from and cleared after: over its room, and
-/// drawn as nothing, when its curves are cut into more lines than it holds.
+/// drawn as nothing, when its curves are cut into more lines than it holds. Each of its
+/// contours is closed, as a font's outlines are (a TrueType `glyf` contour, a Type 1
+/// or CFF charstring's path): a stroke joins it at its start, as at its other corners,
+/// where open it would end in two caps (8.5.3.2). A move alone is no contour, left
+/// open, so a stroke draws nothing of it.
 pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix) void {
     assert(glyph_path.points.items.len == 0);
     assert(outline.len <= painter_mod.outline_points_max); // A contour for each, at most
+    // Whether the contour being traced has a segment, to be closed as the next begins
+    var segmented = false;
     for (outline) |vertex| {
         const to = at(matrix, vertex.x, vertex.y);
+        if (vertex.kind == .move and segmented) glyph_path.close();
+        segmented = vertex.kind != .move;
         switch (vertex.kind) {
             .move => glyph_path.move_to(to),
             .line => glyph_path.line_to(to),
@@ -521,6 +530,7 @@ pub fn trace(glyph_path: *path_mod.Path, outline: []const Vertex, matrix: Matrix
             ),
         }
     }
+    if (segmented) glyph_path.close();
     // Each vertex a contour at most, which its path holds: only its lines can run out
     assert(glyph_path.contours.items.len <= outline.len);
     assert(glyph_path.contours.items.len <= painter_mod.outline_points_max);
@@ -540,5 +550,42 @@ test "each rendering mode fills, strokes and clips as table 106 has it" {
     for (want, 0..) |row, mode| {
         const uses: Uses = .of(@intCast(mode));
         try std.testing.expectEqual(row, [3]bool{ uses.fills, uses.strokes, uses.clips });
+    }
+}
+
+test "an outlined glyph's contours are stroked closed, joined at their start" {
+    // Once traced open: each contour began and ended in a butt cap, its start's corner
+    // cut, with no miter there
+    const alloc = std.testing.allocator;
+    const side: u32 = 40;
+    var shape_raster = try raster.Raster.init(alloc, side, side);
+    defer shape_raster.deinit(alloc);
+    var glyph_path: path_mod.Path = try .init(alloc, .{ .points = 64, .contours = 8 });
+    defer glyph_path.deinit(alloc);
+    // A square from 10 to 30, begun at a corner and back to it, then a move alone
+    const outline = [_]Vertex{
+        .{ .kind = .move, .x = 10, .y = 10 },
+        .{ .kind = .line, .x = 30, .y = 10 },
+        .{ .kind = .line, .x = 30, .y = 30 },
+        .{ .kind = .line, .x = 10, .y = 30 },
+        .{ .kind = .line, .x = 10, .y = 10 },
+        .{ .kind = .move, .x = 2, .y = 2 },
+    };
+    trace(&glyph_path, &outline, .{});
+    var pixels: [side * side]u8 = undefined;
+    for ([_]path_mod.Cap{ .butt, .round }) |cap| {
+        const room = try alloc.alloc(raster.Edge, 1 << 10);
+        defer alloc.free(room);
+        var budget: Budget = .unlimited;
+        var shape: raster.Shape = .init(room, side, side, &budget);
+        path_mod.stroke(&glyph_path, .{ .width = 6, .cap = cap, .join = .miter }, &shape);
+        @memset(&pixels, 0);
+        var sink: raster.Capture = .{ .bytes = &pixels, .width = side };
+        shape_raster.draw(&shape, .nonzero, .blended, &sink);
+        // Its start's corner mitred as its others are, half the width out each way
+        try std.testing.expectEqual(@as(u8, 255), pixels[8 * side + 8]);
+        try std.testing.expectEqual(@as(u8, 255), pixels[31 * side + 31]);
+        // The move alone no contour: nothing drawn of it, not a round cap's dot
+        try std.testing.expectEqual(@as(u8, 0), pixels[2 * side + 2]);
     }
 }

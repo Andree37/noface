@@ -9,6 +9,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 const pdf_document = @import("../pdf/document.zig");
 const pdf_object = @import("../pdf/object.zig");
+const lexer = @import("../pdf/lexer.zig");
+const test_files = @import("../pdf/test_files.zig");
 const text_font = @import("../pdf/text_font.zig");
 const walk = @import("../pdf/walk.zig");
 const truetype = @import("../gfx/truetype.zig");
@@ -772,7 +774,9 @@ fn described_by(
             .simple => null,
         },
     };
-    assert(described.font.name.len <= doc.data.len);
+    // A name is the file's, or an unpacked object stream's, which may be longer than
+    // the file: bounded only by what the lexer reads
+    assert(described.font.name.len <= lexer.file_size_max);
     if (read_font.kind == .simple) assert(described.ordering == null);
     return described;
 }
@@ -811,4 +815,28 @@ test "a symbolic TrueType font's code is found in a Unicode map its codes are gi
     try std.testing.expectEqual(@as(u32, 1), maps.glyph(&symbolic));
     const unmapped: Wanted = .{ .code = 2, .char = 0, .name = null, .text = 0 };
     try std.testing.expectEqual(@as(u32, 2), maps.glyph(&unmapped)); // Its code its glyph
+}
+
+test "a font's name in an object stream may be longer than the file it was unpacked from" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    // Read as an object stream's is, from bytes beside the file's, as long as they are
+    var unpacked: std.ArrayList(u8) = .empty;
+    try unpacked.appendSlice(alloc, "<< /Type /Font /Subtype /TrueType /BaseFont /");
+    try unpacked.appendNTimes(alloc, 'A', pdf.len * 2);
+    try unpacked.appendSlice(alloc, " >>");
+    var tokens = lexer.Lexer.init(unpacked.items, 0);
+    const holder = (try pdf_object.parse(alloc, &tokens)).dict;
+    const font: text_font.Font = .{ .kind = .{ .simple = .{
+        .chars = @splat(0),
+        .widths = @splat(0),
+    } } };
+    const described = try described_by(&doc, holder, null, &font);
+    try std.testing.expectEqual(pdf.len * 2, described.font.name.len);
 }

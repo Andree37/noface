@@ -376,6 +376,16 @@ pub const all = [_]Scenario{
                 try expect(read_locked.opened[0], "the hidden book didn't open");
                 const after_book = read_locked.screen_hash == every.screen_hash;
                 try expect(after_book, "they showed past a lock under a book");
+                // The lock over the hidden books shows no book, as they have no hero: nor
+                // does one under a book opened from them, never its cover or its title
+                const asleep = [_]Step{ lock_it, lock_shown };
+                const lock_listed = try play_on(world, &(unlocked() ++ asleep));
+                const lock_read = try play_on(world, &(unlocked() ++ [_]Step{
+                    tap_in(library_ui.book_rect(0, 0)),
+                    settle,
+                } ++ asleep));
+                const no_book = lock_read.screen_hash == lock_listed.screen_hash;
+                try expect(no_book, "a hidden book showed on the lock under it");
                 // A search cancelled: every book too
                 const searched = try play_on(world, &(unlocked() ++ [_]Step{
                     tap_on(library_ui.place(.search)),

@@ -36,15 +36,18 @@ pub const Options = struct { restore: bool = true, page_clock: bool = false };
 /// book's cover, drawn again when stock paints over it, until the device wakes (done)
 /// or noface leaves (interrupted: a computer, or a stop, goes to the screen under it).
 /// A screen update that fails is logged, never fatal: the device is asleep, and the
-/// reader shouldn't wake to an error.
+/// reader shouldn't wake to an error. A hidden book shows only behind its PIN
+/// (model/hidden.zig), never on the lock, which anyone who picks the device up sees:
+/// its lock shows no book.
 pub fn make(a: *app.App, entry: ?*const catalog.Entry, options: Options) Lock {
     assert(a.lock_kept.saved.len == a.display.screen.pixels.len);
     assert(a.lock_kept.cover.len == a.display.screen.pixels.len);
     a.lock_kept.locks +%= 1; // Every lock opens this screen, the library's or a book's
+    const shown: ?*const catalog.Entry = if (entry) |e| (if (e.hidden) null else e) else null;
     // Touches are taken as they were, though none counts while it's up
     return .{
         .a = a,
-        .entry = entry,
+        .entry = shown,
         .options = options,
         .modes = a.input.modes(),
         .repaints = @TypeOf(a.input.*).lock_repaints,
@@ -189,6 +192,7 @@ fn settle_stock(a: *app.App) !void {
 fn draw_target(a: *app.App, entry: ?*const catalog.Entry) void {
     // Drawn into the kept cover, a whole screen apart from the one shown
     assert(a.lock_kept.cover.len == a.display.screen.pixels.len);
+    if (entry) |e| assert(!e.hidden); // Never shown on the lock (`make`)
     assert(a.lock_kept.cover.ptr != a.display.screen.pixels.ptr);
     var picture_buffer: [file.own_path_bytes_max]u8 = undefined;
     const own = if (a.user.settings.lock_picture) picture_path(a, &picture_buffer) else null;

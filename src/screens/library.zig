@@ -632,10 +632,10 @@ const Browser = struct {
 
     /// What the ticks have to do first at `now`, the one place that's decided: for
     /// `setting`, which ticks at once while any is due, and for `on_tick`, which does it.
-    /// The same `now` always decides the same.
+    /// Not the same each time for the same `now`: a cover made beside may be done
+    /// between two calls.
     fn due(b: *const Browser, now: Now) Chore {
         assert(b.pages.page < library.page_count(b.lib.count())); // A page there is
-        assert(b.status_read_us <= now.mono_us);
         if (b.list_stale) return .woken_list;
         if (b.status_stale) return .status;
         // A cover made beside, its record still to be written: the work around the page
@@ -645,6 +645,14 @@ const Browser = struct {
         // drawn from moved on: the page alone drawn again, without a flash
         if (b.shown_stale(now)) return .redraw;
         if (b.ahead.pending()) return .near_step;
+        return b.due_by_clocks(now);
+    }
+
+    /// What the clocks alone make due at `now`, once nothing else is (`due`): the
+    /// status read, or the next look at the catalog. It reads nothing the second core
+    /// writes, so the same `now` always decides the same.
+    fn due_by_clocks(b: *const Browser, now: Now) Chore {
+        assert(b.status_read_us <= now.mono_us);
         if (now.minute() != b.status_minute) return .status;
         const mono = now.mono_us;
         if (mono < b.status_until and mono >= b.status_read_us + status_poll_us) return .status;
@@ -652,10 +660,11 @@ const Browser = struct {
         return .look;
     }
 
-    /// How long from `now` till a chore is next due, with none due now: a new minute, the
-    /// status's next read while it settles, or the next look at the catalog.
+    /// How long from `now` till the clocks next make a chore due, with none due by them
+    /// now (`due_by_clocks`): a new minute, the status's next read while it settles, or
+    /// the next look at the catalog.
     fn until_due(b: *const Browser, now: Now) u64 {
-        assert(b.due(now) == .idle); // The same `now`: the same decision
+        assert(b.due_by_clocks(now) == .idle); // The same `now`: the same decision
         const mono = now.mono_us;
         var result = @min(now.until_minute_us(), b.next_look_us - mono);
         if (mono < b.status_until) result = @min(result, b.status_read_us + status_poll_us - mono);
@@ -1782,6 +1791,17 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
     // the monotonic clock going on as ever
     const set_back: Now = .{ .mono_us = 3 * std.time.us_per_s, .unix_s = last.unix_s };
     try std.testing.expectEqual(Chore.status, b.due(set_back));
+    // A cover made beside done between the decision and the wait, as the second core
+    // can: the wait is the clocks' still, the cover's record written on the tick after
+    const job = struct {
+        fn run(context: *anyopaque) void {
+            _ = context;
+        }
+    };
+    var nothing: u8 = 0;
+    work.post(.{ .context = &nothing, .run = job.run });
+    try std.testing.expectEqual(Chore.cover_made, b.due(next));
+    try std.testing.expectEqual(@as(u64, std.time.us_per_min), b.until_due(next));
 }
 
 test "a place not saved is said however the book ended, and only then" {

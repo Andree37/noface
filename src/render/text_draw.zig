@@ -475,11 +475,11 @@ fn box_of(outline: []const Vertex, matrix: Matrix) [4]i32 {
     return whole;
 }
 
-/// How far past a path's points its stroke `stroke` may reach, in whole pixels: half
-/// its width, as far as a miter's point at its limit (8.4.3.5), rounded up.
+/// How far past a path's points its stroke `stroke` may reach on the device, in whole
+/// pixels (path.zig `Stroke.reach`), rounded up.
 fn stroke_reach(stroke: path_mod.Stroke) i32 {
     assert(stroke.width >= 1); // A hairline is a pixel wide
-    const reach = @ceil(stroke.width / 2 * @max(1, stroke.miter_limit));
+    const reach = @ceil(stroke.reach());
     const held = raster.least(reach, letters_mod.reach);
     assert(held >= 1);
     return @intFromFloat(held);

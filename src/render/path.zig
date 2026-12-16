@@ -63,6 +63,18 @@ pub const Stroke = struct {
     dashes: []const f32 = &.{}, // In the pen's measure (`Pen.measure`), on and off in turn
     phase: f32 = 0,
     pen: Pen = .{},
+
+    /// How far past a path's points its stroke may reach on the device: half its
+    /// width, as far as a miter's point at its limit (8.4.3.5) or a square cap's
+    /// corner, half its width out each way (8.4.3.3), through its pen's largest
+    /// stretch, as its pen is round in its own space alone.
+    pub fn reach(style: Stroke) f32 {
+        assert(style.width > 0);
+        const out = @max(style.miter_limit, std.math.sqrt2);
+        const stretch = style.pen.shape.stretch_most();
+        assert(stretch > 0); // A pen's shape flattens no way (`through`)
+        return style.width / 2 * out * stretch;
+    }
 };
 
 /// A symmetric linear map, [[a b] [b d]].
@@ -77,6 +89,17 @@ const Symmetric = struct {
             .x = map.a * vector.x + map.b * vector.y,
             .y = map.d * vector.y + map.b * vector.x,
         };
+    }
+
+    /// The most it stretches any way, as it's symmetric: the larger in size of its two
+    /// eigenvalues, half its trace either side of which they lie by the same gap.
+    fn stretch_most(map: Symmetric) f32 {
+        const half_trace = (map.a + map.d) / 2;
+        const det = map.a * map.d - map.b * map.b;
+        const gap = @sqrt(@max(half_trace * half_trace - det, 0));
+        const most = @abs(half_trace) + gap;
+        assert(!(most < 0));
+        return most;
     }
 
     /// The map with eigenvalue `v1` where `g` has its larger, `g1`, and `v2` where it
@@ -981,6 +1004,45 @@ test "a line's width is in user space: through a stretch, as wide as the stretch
     try std.testing.expectEqual(@as(u8, 255), pixels[middle * side + inside]);
     const outside: u32 = middle - @as(u32, @intFromFloat(@ceil(across_columns))) - 1;
     try std.testing.expectEqual(@as(u8, 0), pixels[middle * side + outside]);
+}
+
+test "a stroke's reach holds all it draws on the device, through a stretched pen too" {
+    // Once its width in the pen's space was taken for the device's: a line stretched
+    // three times wider across than down reached past it, and a pattern's tile made for
+    // that reach left its edges unpainted
+    const xx: f32 = 0.3;
+    const yy: f32 = 0.1;
+    const width_user: f32 = 50;
+    const drawn = through(width_user, @sqrt(xx * yy), xx, 0, 0, yy);
+    const style: Stroke = .{ .width = drawn.width, .pen = drawn.pen, .miter_limit = 1 };
+    const reach = style.reach();
+    try std.testing.expect(reach >= width_user * xx / 2); // Half its width across
+    const alloc = std.testing.allocator;
+    const side = 40;
+    var shape_raster = try raster.Raster.init(alloc, side, side);
+    defer shape_raster.deinit(alloc);
+    var path: Path = try .init(alloc, test_room);
+    defer path.deinit(alloc);
+    var pixels: [side * side]u8 = undefined;
+    const middle = side / 2;
+    path.move_to(.{ .x = middle, .y = middle - 5 });
+    path.line_to(.{ .x = middle, .y = middle + 5 });
+    path.line_to(.{ .x = middle + 5, .y = middle + 5 });
+    try test_stroke(&shape_raster, &path, style, &pixels);
+    // Every pixel drawn within its reach of the points' box, a pixel's width more for
+    // one only partly covered
+    const low: [2]f32 = .{ middle, middle - 5 };
+    const high: [2]f32 = .{ middle + 5, middle + 5 };
+    for (0..side) |y| for (0..side) |x| {
+        if (pixels[y * side + x] == 0) continue;
+        const centre: [2]f32 = .{
+            @as(f32, @floatFromInt(x)) + 0.5,
+            @as(f32, @floatFromInt(y)) + 0.5,
+        };
+        for (centre, low, high) |at, least, most| {
+            try std.testing.expect(@abs(at - std.math.clamp(at, least, most)) <= reach + 1);
+        }
+    };
 }
 
 test "a transform that stretches every way alike strokes with the device's own pen" {

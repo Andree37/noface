@@ -735,7 +735,7 @@ const Painted = enum { filled, stroked };
 
 /// The pixels what's about to be painted may reach: the clip's box, narrowed to the path
 /// being painted, a pixel past its points filled, and as far as its stroke may reach
-/// stroked (half its width, its miters to their limit, a pixel more); the clip's box
+/// stroked (path.zig `Stroke.reach`, a pixel more); the clip's box
 /// alone for text or a picture, which leave no path.
 fn painted_reach(painter: *const Painter, graphics: *const State, how: Painted) raster.Box {
     const clip = graphics.paint.clip.box();
@@ -745,7 +745,7 @@ fn painted_reach(painter: *const Painter, graphics: *const State, how: Painted) 
     const stroke = painter_mod.stroke_of(&graphics.paint, graphics.ctm, &dashes);
     const past: f32 = switch (how) {
         .filled => 1,
-        .stroked => stroke.width / 2 * @max(1, stroke.miter_limit) + 1,
+        .stroked => stroke.reach() + 1,
     };
     var low: [2]f32 = .{ std.math.floatMax(f32), std.math.floatMax(f32) };
     var high: [2]f32 = .{ -std.math.floatMax(f32), -std.math.floatMax(f32) };

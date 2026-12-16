@@ -121,7 +121,9 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
         // Nothing in the zip shares a name with a folder already on the drive, so
         // copying never asks to replace one (Finder replacing "documents" would delete
         // the books): the app's folder, with the starter it keeps its copies from, and
-        // the starter loose, which the reader copies into documents
+        // the starter loose, which the reader copies into documents, and KPM's package
+        // in the app's folder, which the reader copies into KPM's packages where the
+        // library lists no shell files, as noface makes that copy only once it has run
         .package_root = on_drive(kindle_paths.drive, kindle_paths.app_dir),
         .package = &.{
             .{
@@ -132,6 +134,11 @@ const family_builds = std.EnumArray(families.Family, Build).init(.{
             .{
                 .mode = executable_mode,
                 .zip_path = on_drive(kindle_paths.drive, kindle_paths.starter),
+                .source = kindle_starter,
+            },
+            .{
+                .mode = executable_mode,
+                .zip_path = on_drive(kindle_paths.drive, kindle_paths.kpm_shipped),
                 .source = kindle_starter,
             },
             .{

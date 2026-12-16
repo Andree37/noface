@@ -48,6 +48,11 @@ pub const library_item = documents ++ "/noface.sh";
 pub const kpm_packages = drive ++ "/kmc/kpm/packages";
 pub const kpm_package = kpm_packages ++ "/noface";
 pub const kpm_item = kpm_package ++ "/launch.sh";
+/// KPM's package as the zip ships it, in the app's folder: the starter again, as
+/// launch.sh in a folder named as noface's in KPM's packages, which the reader copies
+/// there whole where the library lists no shell files, as noface makes its own copy
+/// only once it has run.
+pub const kpm_shipped = app_dir ++ "/kpm/noface/launch.sh";
 
 /// The Kindle's own files noface needs besides its fonts, which the self-test looks for.
 pub const checked_files: []const own_paths.Checked = &.{
@@ -129,4 +134,17 @@ test "the starter ships in the app's folder, and its copies go among the books a
     try std.testing.expectEqualStrings(kpm_package, std.fs.path.dirname(kpm_item).?);
     try std.testing.expectEqualStrings(kpm_packages, std.fs.path.dirname(kpm_package).?);
     try std.testing.expect(std.mem.endsWith(u8, kpm_item, "/launch.sh"));
+}
+
+test "KPM's package ships in the app's folder as the folder it is copied in as" {
+    try std.testing.expect(std.mem.startsWith(u8, kpm_shipped, app_dir ++ "/"));
+    const shipped_package = std.fs.path.dirname(kpm_shipped).?;
+    try std.testing.expectEqualStrings(
+        std.fs.path.basename(kpm_package),
+        std.fs.path.basename(shipped_package),
+    );
+    try std.testing.expectEqualStrings(
+        std.fs.path.basename(kpm_item),
+        std.fs.path.basename(kpm_shipped),
+    );
 }

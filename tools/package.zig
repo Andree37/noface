@@ -218,21 +218,27 @@ test "a Kindle's zip holds the app's folder and the starter loose, and no other 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
-    // The app, the starter it keeps its copies from, and the starter for documents
+    // The app, the starter it keeps its copies from, KPM's package, and the starter for
+    // documents
     const items = [_]Item{
         .{ .path = "noface/noface", .data = "app", .mode = 0o755 },
         .{ .path = "noface/noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
+        .{ .path = "noface/kpm/noface/launch.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
         .{ .path = "noface.sh", .data = "#!/bin/sh\n", .mode = 0o755 },
     };
     for (items) |item| try std.testing.expect(on_drive(item.path));
     const zip = try build_zip(gpa, &items, dos_time(1_794_700_800));
     var names: [16][]const u8 = undefined;
     const count = try central_names(zip, &names);
-    // One folder, before the files in it: none that's on the drive already
+    // Each folder before the files in it, the only one at the top the app's: none that's
+    // on the drive already
     const expected = [_][]const u8{
         "noface/",
         "noface/noface",
         "noface/noface.sh",
+        "noface/kpm/",
+        "noface/kpm/noface/",
+        "noface/kpm/noface/launch.sh",
         "noface.sh",
     };
     try std.testing.expectEqual(@as(u32, expected.len), count);

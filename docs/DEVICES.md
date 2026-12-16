@@ -28,9 +28,10 @@ jailbreak anything.
    `noface.sh` into its `documents` folder.
 3. Eject the Kindle and tap noface in its library.
 
-If your jailbreak doesn't list scripts in the library, type `;kpm launch noface` in the
-search bar instead. That works once noface has run once: each time it starts, it puts
-its entry in KPM's packages, and keeps `documents/noface.sh` up to date.
+If your jailbreak doesn't list scripts in the library, also copy `noface/kpm/noface`
+into the Kindle's `kmc/kpm/packages` folder, and type `;kpm launch noface` in the
+search bar instead. Each time noface starts, it keeps that package and
+`documents/noface.sh` up to date.
 
 The first time each version opens, noface checks that it can run on this Kindle and
 writes what it found to `noface-data/doctor.txt`. If it can't run, it says so on the

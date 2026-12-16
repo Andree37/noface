@@ -257,7 +257,10 @@ Kindle's `launch.before_start` copies it to `documents/noface.sh`, which the lib
 lists as noface (by the `# Name:` and `# Icon:` lines of its header) and runs when
 tapped, and, where KPM is installed, to `kmc/kpm/packages/noface/launch.sh`, for
 `;kpm launch noface`, wherever either is missing or an older version's
-(`src/kindle/kept_copy.zig`, which also keeps the startup file).
+(`src/kindle/kept_copy.zig`, which also keeps the startup file). KPM's package also
+ships in the app's folder, as `noface/kpm/noface/launch.sh`, for a first start where the
+library doesn't list scripts: copied into `kmc/kpm/packages`, `;kpm launch noface`
+starts noface before it has ever run.
 
 `noface-launch` (`src/launch.zig`) is a
 program of its own, apart from the app, so nothing the app does can take it down. It

@@ -8,9 +8,9 @@ every copy of noface, source or binary.
 
 noface's font and picture readers are Zig ports of stb_truetype and stb_image, by Sean
 Barrett and contributors (<https://github.com/nothings/stb>): `src/gfx/truetype.zig`,
-`src/gfx/cff.zig` and `src/gfx/outline.zig` of stb_truetype, and `src/gfx/jpeg.zig`,
-`src/gfx/png.zig` and `src/gfx/decoded.zig` of stb_image. stb is public domain, or MIT
-at your choice; its MIT notice:
+`src/gfx/sfnt.zig`, `src/gfx/cff.zig` and `src/gfx/outline.zig` of stb_truetype, and
+`src/gfx/jpeg.zig`, `src/gfx/jpeg_idct.zig`, `src/gfx/png.zig` and `src/gfx/decoded.zig`
+of stb_image. stb is public domain, or MIT at your choice; its MIT notice:
 
 > Copyright (c) 2017 Sean Barrett
 >

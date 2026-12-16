@@ -260,9 +260,15 @@ fn Refreshing(comptime P: type, comptime S: type) type {
         }
 
         /// Queue a refresh of part of the screen: in flight until `settle`. Whatever
-        /// the screen has in flight or kept to show soon is shown and waited for first.
+        /// the screen has in flight is waited for first, and what's kept to show soon
+        /// shown first, unless this refresh covers it: then it's shown by this one, as
+        /// the framebuffer holds it, never sent on its own over pixels drawn since.
         pub fn show_region(s: *S, left: u32, top: u32, w: u32, h: u32, r: Refresh) ShowError!void {
             const area: Area = .{ .x = left, .y = top, .w = w, .h = h };
+            assert(area.within(s.width, s.height));
+            if (s.pending) |kept| {
+                if (std.meta.eql(area.joined(kept), area)) s.pending = null; // Covered
+            }
             try settle(s);
             s.in_flight = try send_area(P, S, s, area, r);
         }
@@ -1000,15 +1006,28 @@ test "settling, or a refresh of another kind, sends what was kept first" {
     try std.testing.expectEqual(@as(u32, 2), screen.updates);
     try std.testing.expectEqual(@as(?u32, null), screen.in_flight);
     try std.testing.expectEqual(@as(?Area, null), screen.pending);
-    // Kept again, then a flash: the kept one goes first, never under it
+    // Kept again, then a flash of the band under it: the kept one goes first, never
+    // under it
     NoPanel.held.store(1, .release);
     try screen.show_soon(0, 0, own.width_px, band);
     try screen.show_soon(0, band, own.width_px, band);
     NoPanel.held.store(0, .release);
     linux.futex_wake(&NoPanel.held);
-    try screen.show(.flash);
+    try screen.show_region(0, 2 * band, own.width_px, band, .flash);
     try std.testing.expectEqual(@as(u32, 5), screen.updates);
     try std.testing.expectEqual(Refresh.flash, NoPanel.sent_refresh);
+    try screen.settle();
+    // Kept again, then a whole new screen over it: shown by the screen's own refresh,
+    // never sent on its own first, a blink of pixels the screen has drawn over
+    NoPanel.held.store(1, .release);
+    try screen.show_soon(0, 0, own.width_px, band);
+    try screen.show_soon(0, band, own.width_px, band);
+    NoPanel.held.store(0, .release);
+    linux.futex_wake(&NoPanel.held);
+    try screen.show(.screen);
+    try std.testing.expectEqual(@as(u32, 7), screen.updates);
+    try std.testing.expectEqual(Refresh.screen, NoPanel.sent_refresh);
+    try std.testing.expectEqual(@as(?Area, null), screen.pending);
     try screen.settle();
 }
 

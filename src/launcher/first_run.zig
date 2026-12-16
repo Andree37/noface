@@ -19,6 +19,7 @@ const file = @import("../sys/file.zig");
 const calls = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const test_paths = @import("../sys/test_paths.zig");
+const models = @import("../model/models.zig");
 
 /// Where the check reads and writes: the device's own places, or a test's.
 pub const Places = struct {
@@ -102,11 +103,16 @@ pub fn passed_before(version: []const u8, passed: ?[]const u8) bool {
 }
 
 test "only a note of this very version lets the check be skipped" {
-    const version = "noface 1.2.3 for paperwhite_12";
+    // Two models, as src/model names them, the package's version line naming one
+    const all = comptime std.enums.values(models.Model);
+    comptime assert(all.len > 1);
+    const ours = comptime @tagName(all[0]);
+    const other = comptime @tagName(all[1]);
+    const version = "noface 1.2.3 for " ++ ours;
     try std.testing.expect(passed_before(version, version));
     try std.testing.expect(!passed_before(version, null)); // The first launch ever
-    try std.testing.expect(!passed_before(version, "noface 1.2.2 for paperwhite_12"));
-    try std.testing.expect(!passed_before(version, "noface 1.2.3 for scribe"));
+    try std.testing.expect(!passed_before(version, "noface 1.2.2 for " ++ ours));
+    try std.testing.expect(!passed_before(version, "noface 1.2.3 for " ++ other));
 }
 
 /// A test's places in `folder`, its doctor the program `reader`.

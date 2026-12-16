@@ -259,18 +259,21 @@ fn first_of(parity: u32, odd: u32) u32 {
 
 /// The 5-3 reversible filter's lifting (F.3.8.1, F-5 and F-6): each even sample less a
 /// quarter of its neighbours' sum, rounded down, then each odd one plus half of its
-/// neighbours'.
+/// neighbours'. Wrapping: a damaged file's coefficients near 31 bits (Mb of 30, A.6.4)
+/// sum past an i32, and draw wrong grays instead of stopping the reader; a picture as
+/// coded never comes near.
 fn lift_reversible(comptime E: type, signal: []E, parity: u32) void {
     assert(parity < 2);
     assert(signal.len > 2 * extension);
     const end = signal.len - 1;
     var j = first_of(parity, 0);
     while (j < end) : (j += 2) {
-        signal[j] -= (signal[j - 1] + signal[j + 1] + constant(E, 2)) >> constant(Shift(E), 2);
+        const around = signal[j - 1] +% signal[j + 1] +% constant(E, 2);
+        signal[j] -%= around >> constant(Shift(E), 2);
     }
     j = first_of(parity, 1);
     while (j < end) : (j += 2) {
-        signal[j] += (signal[j - 1] + signal[j + 1]) >> constant(Shift(E), 1);
+        signal[j] +%= (signal[j - 1] +% signal[j + 1]) >> constant(Shift(E), 1);
     }
 }
 
@@ -313,6 +316,20 @@ test "a 5-3 level puts back the signal a forward transform split" {
     // One row only: VER_SR of a single sample at an even place keeps it
     inverse(i32, &plane, 7, &.{level}, &line);
     try std.testing.expectEqualSlices(i32, &samples, &plane);
+}
+
+test "a 5-3 level of coefficients near 31 bits, as a damaged file has, wraps" {
+    // A cleanup pass at plane 29 of Mb 30 writes 2^29 and half a step: lows one sign,
+    // highs the other, whose neighbours' sums pass an i32
+    const one_pass: i32 = (1 << 29) + (1 << 28);
+    var plane: [8]i32 = .{ -one_pass, -one_pass, -one_pass, -one_pass } ++
+        .{ one_pass, one_pass, one_pass, one_pass };
+    var line: [line_length(8)]Lanes(i32) = undefined;
+    inverse(i32, &plane, 8, &.{.{ .x0 = 0, .x1 = 8, .y0 = 0, .y1 = 1 }}, &line);
+    // Two high-pass samples at the top of 31 bits, around a low one
+    const most: i32 = std.math.maxInt(i32) >> 1;
+    var row: [4]i32 = .{ 0, 0, most, most };
+    inverse(i32, &row, 4, &.{.{ .x0 = 0, .x1 = 4, .y0 = 0, .y1 = 1 }}, &line);
 }
 
 /// The forward 5-3 transform of one row (F.4.8.1, as an encoder makes it), its lows

@@ -831,6 +831,8 @@ const Tile = struct {
 
     /// The inverse component transform (G.2, G.3) on the first three planes, which it
     /// takes together (`transformed`): reversible on whole numbers, irreversible on reals.
+    /// The reversible one wraps, as the 5-3 lifting does (jpx_wavelet.zig
+    /// `lift_reversible`): a damaged file's samples near 31 bits draw wrong grays.
     fn transform_colour(tile: *const Tile, planes: *[codestream.kept_max]Plane) void {
         assert(tile.transformed());
         const three = planes[0..3];
@@ -838,9 +840,9 @@ const Tile = struct {
         if (three[0].reversible) {
             for (three[0].samples, three[1].samples, three[2].samples) |*y0, *y1, *y2| {
                 // G-6: green first, from the luminance less the chrominances' quarter
-                const green = y0.* - ((y1.* + y2.*) >> 2);
-                y0.* = y2.* + green;
-                y2.* = y1.* + green;
+                const green = y0.* -% ((y1.* +% y2.*) >> 2);
+                y0.* = y2.* +% green;
+                y2.* = y1.* +% green;
                 y1.* = green;
             }
         } else {

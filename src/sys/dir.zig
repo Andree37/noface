@@ -78,8 +78,14 @@ pub fn walk(
     return walked;
 }
 
-/// The paths of the files under `root` whose names end with `suffix`, in `alloc`.
-pub fn find_files(alloc: std.mem.Allocator, root: []const u8, suffix: []const u8) ![][:0]u8 {
+/// The paths of the files under `root` whose names end with `suffix`, in `alloc`, the
+/// folders `walk` passes over passed over, those named by `skipped` among them.
+pub fn find_files(
+    alloc: std.mem.Allocator,
+    root: []const u8,
+    suffix: []const u8,
+    skipped: []const []const u8,
+) ![][:0]u8 {
     assert(root.len > 0);
     assert(suffix.len > 0);
     var found: Found = .{ .alloc = alloc };
@@ -87,7 +93,7 @@ pub fn find_files(alloc: std.mem.Allocator, root: []const u8, suffix: []const u8
         for (found.list.items) |path| alloc.free(path);
         found.list.deinit(alloc);
     }
-    const walked = try walk(alloc, root, &.{suffix}, &.{}, &found, Found.add);
+    const walked = try walk(alloc, root, &.{suffix}, skipped, &found, Found.add);
     if (found.failed) return error.OutOfMemory;
     // What was found is listed; that it isn't everything is said
     if (walked.cut_short) log.info("walk: {s} only partly listed", .{root});
@@ -226,9 +232,16 @@ test "files are found however deep their folders are, past the six levels once w
         len += @intCast(folder.len);
         _ = linux.mkdir(path_buffer[0..len :0], 0o755);
     }
+    // And one in a folder passed over, as a device's sidecars are
+    var skipped_buffer: [file.path_bytes_max]u8 = undefined;
+    const skipped = try std.fmt.bufPrintSentinel(&skipped_buffer, "{s}/b.sdr", .{root}, 0);
+    _ = linux.mkdir(skipped, 0o755);
+    var inside_buffer: [file.path_bytes_max]u8 = undefined;
+    const inside = try std.fmt.bufPrintSentinel(&inside_buffer, "{s}/c.epub", .{skipped}, 0);
+    try std.testing.expect(file.write_small(inside, "PK"));
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const found = try find_files(arena.allocator(), root, ".EPUB");
+    const found = try find_files(arena.allocator(), root, ".EPUB", &.{".sdr"});
     try std.testing.expectEqual(@as(usize, 20), found.len);
 }
 

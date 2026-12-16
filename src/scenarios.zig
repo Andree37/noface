@@ -187,7 +187,8 @@ fn selftest_books() bool {
 /// The first EPUBs in the documents folder. Their notes are in noface's own files,
 /// beside places a run never reads, so they open without any.
 fn selftest_epubs(alloc: std.mem.Allocator) ![]const RealBook {
-    const found = try folders.find_files(alloc, storage.documents, ".epub");
+    const skipped = storage.skipped_folders;
+    const found = try folders.find_files(alloc, storage.documents, ".epub", skipped);
     const books = try alloc.alloc(RealBook, @min(found.len, selftest_books_tried_max));
     assert(books.len <= selftest_books_tried_max);
     for (books, found[0..books.len]) |*book, path| {

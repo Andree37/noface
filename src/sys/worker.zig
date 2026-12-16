@@ -11,7 +11,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = @import("calls.zig");
-const failed = @import("os.zig").failed;
+const wake_pipe = @import("wake_pipe.zig");
+const WakePipe = wake_pipe.WakePipe;
 
 /// Where a worker runs its jobs: on a thread of its own, or on the event loop's.
 pub const Runs = enum { beside, in_turn };
@@ -36,7 +37,7 @@ pub const Job = struct {
 /// as a job goes (epd/screen.zig's waiter takes the same, for the same C library).
 const stack_bytes = std.Thread.SpawnConfig.default_stack_size;
 
-pub const StartError = std.Thread.SpawnError || error{WakePipe};
+pub const StartError = std.Thread.SpawnError || wake_pipe.Error;
 
 pub const Worker = struct {
     runs: Runs,
@@ -45,9 +46,9 @@ pub const Worker = struct {
     /// the worker's thread as a job is done. What the thread sleeps on.
     stage: std.atomic.Value(u32) = .init(idle),
     thread: ?std.Thread = null,
-    /// A pipe, both ends non-blocking: a byte written to it as each job is done, before
-    /// `stage` says so, so a poll on its read end ends then. Only on a thread of its own.
-    wake: [2]i32 = .{ -1, -1 },
+    /// A byte written to it as each job is done, before `stage` says so, so a poll on its
+    /// read end ends then. Only on a thread of its own.
+    wake: WakePipe = .none,
     /// Whether the byte the job done wrote has been read (`catch_up`, `take`): until it
     /// is, a wait still polls the pipe, which ends it at once. Written on the event
     /// loop's thread alone.
@@ -68,23 +69,15 @@ pub const Worker = struct {
         assert(w.thread == null); // Once
         assert(w.stage.load(.monotonic) == idle);
         if (w.runs == .in_turn) return;
-        var wake: [2]i32 = undefined;
-        if (failed(linux.pipe2(&wake, .{ .CLOEXEC = true }))) return error.WakePipe;
-        errdefer close_wake(&wake);
-        // Neither end blocks: the thread never waits on a full pipe, nor a read on an
-        // empty one
-        for (wake) |end| {
-            if (!linux.set_nonblocking(end)) return error.WakePipe;
-        }
-        w.wake = wake; // Before the thread, which writes to it
-        errdefer w.wake = .{ -1, -1 };
+        w.wake = try .open(); // Before the thread, which writes to it
+        errdefer w.wake.close();
         // Signals go to the event loop's thread, which handles them: the worker's starts
         // with them blocked, as a thread takes its starter's, all but its own faults
         const before = linux.block_signals();
         defer linux.restore_signals(before);
         const config: std.Thread.SpawnConfig = .{ .stack_size = stack_bytes };
         w.thread = try std.Thread.spawn(config, run_each, .{w});
-        assert(w.wake[0] >= 0);
+        assert(w.wake.read_end() >= 0);
     }
 
     /// Ends the worker's thread, once its job is taken back: as noface exits, and for a
@@ -95,9 +88,8 @@ pub const Worker = struct {
         w.stage.store(stopping, .release);
         linux.futex_wake(&w.stage);
         thread.join();
-        close_wake(&w.wake);
+        w.wake.close();
         w.thread = null;
-        w.wake = .{ -1, -1 };
         w.stage.store(idle, .monotonic);
         assert(w.job == null);
     }
@@ -178,8 +170,7 @@ pub const Worker = struct {
             finished => if (w.byte_read) return null,
             else => return null, // Idle, or stopping, which `stop` waits out
         }
-        assert(w.wake[0] >= 0);
-        return w.wake[0];
+        return w.wake.read_end();
     }
 
     /// Reads the byte a job done wrote, so a wait isn't ended by it again: each turn of
@@ -195,13 +186,7 @@ pub const Worker = struct {
     fn empty_wake(w: *Worker) void {
         w.byte_read = true; // Written before `finished`: read with the rest below
         if (w.runs == .in_turn) return;
-        assert(w.wake[0] >= 0);
-        var bytes: [8]u8 = undefined;
-        // Bounded: a byte for each job, one job at a time
-        for (0..bytes.len) |_| {
-            const n = linux.read(w.wake[0], &bytes, bytes.len);
-            if (failed(n) or n == 0) break;
-        }
+        w.wake.drain();
     }
 
     /// The thread's loop: each job posted run in turn, until `stop`.
@@ -227,20 +212,11 @@ pub const Worker = struct {
         job.run(job.context);
         // The byte before `finished`: a `take` from then on reads it, so none is left
         // to end a later wait for nothing. A wait it ends early polls again.
-        const byte = [1]u8{0};
-        // Ignored: a full pipe has a wake-up waiting already, all a byte says
-        _ = linux.write(w.wake[1], &byte, 1);
+        w.wake.signal();
         w.stage.store(finished, .release);
         linux.futex_wake(&w.stage);
     }
 };
-
-/// Closes both ends of a worker's pipe.
-fn close_wake(wake: *const [2]i32) void {
-    assert(wake[0] >= 0);
-    assert(wake[1] >= 0);
-    for (wake) |end| _ = linux.close(end); // Ignored: only bytes saying a job is done pass
-}
 
 /// A test's job: sums the numbers it was given.
 const TestSum = struct {
@@ -294,7 +270,7 @@ test "a job waited for leaves no byte to end the next wait" {
         var t: TestSum = .{ .numbers = .{ 1, 2, 3, 4 } };
         w.post(t.job());
         w.finish();
-        var fds = [1]linux.pollfd{.{ .fd = w.wake[0], .events = linux.POLL.IN, .revents = 0 }};
+        var fds = [1]linux.pollfd{.{ .fd = w.wake.ends[0], .events = linux.POLL.IN, .revents = 0 }};
         try std.testing.expectEqual(@as(usize, 0), linux.poll(&fds, fds.len, 0));
     }
 }
@@ -308,7 +284,7 @@ test "a job beside ends a poll on its pipe as it's done" {
         var t: TestSum = .{ .numbers = .{ base, base, base, base } };
         w.post(t.job());
         // Its pipe itself: the job may be done already, `wake_fd` then saying none
-        var fds = [1]linux.pollfd{.{ .fd = w.wake[0], .events = linux.POLL.IN, .revents = 0 }};
+        var fds = [1]linux.pollfd{.{ .fd = w.wake.ends[0], .events = linux.POLL.IN, .revents = 0 }};
         // Ignored: the poll's own count; the job taken back says it's done
         _ = linux.poll(&fds, fds.len, -1);
         test_wait_done(&w);
@@ -324,13 +300,13 @@ test "a job done and not taken back ends no wait after its byte is read" {
     defer w.stop();
     var t: TestSum = .{ .numbers = .{ 1, 1, 1, 1 } };
     w.post(t.job());
-    var fds = [1]linux.pollfd{.{ .fd = w.wake[0], .events = linux.POLL.IN, .revents = 0 }};
+    var fds = [1]linux.pollfd{.{ .fd = w.wake.ends[0], .events = linux.POLL.IN, .revents = 0 }};
     // Ignored: the poll's own count; the job's stage says it's done
     _ = linux.poll(&fds, fds.len, -1);
     test_wait_done(&w);
     try std.testing.expect(w.done());
     // Done since the event loop last looked: its wait still ends at once on the byte
-    try std.testing.expectEqual(@as(?i32, w.wake[0]), w.wake_fd());
+    try std.testing.expectEqual(@as(?i32, w.wake.read_end()), w.wake_fd());
     w.catch_up();
     // Done, not taken back: nothing to wait on, and its pipe empty for the next job
     try std.testing.expectEqual(@as(?i32, null), w.wake_fd());

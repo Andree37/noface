@@ -25,7 +25,8 @@ const geometry = @import("../base/geometry.zig");
 const fb = @import("fb.zig");
 const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
-const failed = os.failed;
+const wake_pipe = @import("../sys/wake_pipe.zig");
+const WakePipe = wake_pipe.WakePipe;
 const device = @import("../model/device.zig");
 
 /// What a screen asks the panel for. Which waveform does it is the panel's business.
@@ -62,7 +63,7 @@ pub const Size = fb.Size;
 pub const OpenError = fb.OpenError;
 pub const SendError = error{SendUpdate};
 pub const WaitError = error{WaitComplete};
-pub const StartError = std.Thread.SpawnError || error{WakePipe};
+pub const StartError = std.Thread.SpawnError || wake_pipe.Error;
 pub const ShowError = SendError || WaitError;
 
 /// What a refresh asked to be shown soon (`Screen.show_soon`) is sent as: a part of the
@@ -145,10 +146,10 @@ const Waiter = struct {
     /// Whether the driver said that one finished well, written before `finished`.
     finished_ok: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
-    /// A pipe, both ends non-blocking: a byte written to it each time an update
-    /// finishes, after `finished`, so a poll on its read end ends as one does. Made
-    /// with the thread, and only emptied by the screen (`Screen.catch_up`).
-    wake: [2]i32 = .{ -1, -1 },
+    /// A byte written to it each time an update finishes, after `finished`, so a poll
+    /// on its read end ends as one does. Made with the thread, and only emptied by the
+    /// screen (`Screen.catch_up`).
+    wake: WakePipe = .none,
 
     /// No marker: none posted, or none finished, yet.
     const none: u32 = 0;
@@ -287,8 +288,7 @@ fn Refreshing(comptime P: type, comptime S: type) type {
         pub fn wake_fd(s: *const S) ?i32 {
             if (s.waiter.thread == null) return null; // In memory: done as time passes
             if (s.pending == null and in_flight_done(S, s)) return null;
-            assert(s.waiter.wake[0] >= 0);
-            return s.waiter.wake[0];
+            return s.waiter.wake.read_end();
         }
 
         /// Waits for the update in flight, if any, and then sends whatever was kept to
@@ -365,15 +365,8 @@ fn start_screen_waiter(comptime P: type, comptime S: type, s: *S) StartError!voi
     assert(fd >= 0);
     assert(s.in_flight == null); // Started before anything is sent
     const config: std.Thread.SpawnConfig = .{ .stack_size = waiter_stack_bytes };
-    var wake: [2]i32 = undefined;
-    if (failed(linux.pipe2(&wake, .{ .CLOEXEC = true }))) return error.WakePipe;
-    errdefer close_wake(&wake);
-    // Neither end blocks: the waiter never waits on a full pipe, nor a read on an empty one
-    for (wake) |end| {
-        if (!linux.set_nonblocking(end)) return error.WakePipe;
-    }
-    s.waiter.wake = wake; // Before the thread, which writes to it
-    errdefer s.waiter.wake = .{ -1, -1 };
+    s.waiter.wake = try .open(); // Before the thread, which writes to it
+    errdefer s.waiter.wake.close();
     // A signal on the waiter would cut the driver's wait short while the refresh still
     // runs, and the screen would send the next over it: the waiter starts with every
     // one blocked, as a thread takes its starter's, so none reaches it even before its
@@ -382,14 +375,7 @@ fn start_screen_waiter(comptime P: type, comptime S: type, s: *S) StartError!voi
     const before = linux.block_signals();
     defer linux.restore_signals(before);
     s.waiter.thread = try std.Thread.spawn(config, wait_each(P), .{ fd, &s.waiter });
-    assert(s.waiter.wake[0] >= 0);
-}
-
-/// Closes both ends of the waiter's pipe, made with it.
-fn close_wake(wake: *const [2]i32) void {
-    assert(wake[0] >= 0);
-    assert(wake[1] >= 0);
-    for (wake) |end| _ = linux.close(end); // Ignored: only bytes saying an update ended pass
+    assert(s.waiter.wake.read_end() >= 0);
 }
 
 /// Ends the waiter, once nothing is in flight: for a test, as noface's lives as long.
@@ -398,7 +384,7 @@ fn stop_screen_waiter(comptime S: type, s: *S) void {
     const thread = s.waiter.thread.?;
     s.waiter.post(Waiter.stop);
     thread.join();
-    close_wake(&s.waiter.wake);
+    s.waiter.wake.close();
     s.waiter = .{};
     assert(s.waiter.thread == null);
 }
@@ -425,9 +411,7 @@ fn wait_each(comptime P: type) fn (i32, *Waiter) void {
                 w.finished_ok.store(wait_driver(P, fd, marker), .monotonic);
                 w.finished.store(marker, .release);
                 linux.futex_wake(&w.finished);
-                const byte = [1]u8{0};
-                // Ignored: a full pipe has a wake-up waiting already, all a byte says
-                _ = linux.write(w.wake[1], &byte, 1);
+                w.wake.signal();
             }
         }
     }.run;
@@ -582,22 +566,11 @@ fn settle_all(comptime P: type, comptime S: type, s: *S) ShowError!void {
     assert(s.pending == null);
 }
 
-/// What a read of the waiter's pipe takes at most, and the most reads that empty it:
-/// a pipe holds Linux's default of 16 pages of 4 KiB.
-const wake_read_bytes = 64;
-const wake_reads_max = 16 * 4096 / wake_read_bytes;
-
 /// Empties the waiter's pipe of the bytes each finished update wrote: none with no
 /// waiter (a screen in memory).
 fn drain_wake(comptime S: type, s: *S) void {
     if (s.waiter.thread == null) return;
-    const read_end = s.waiter.wake[0];
-    assert(read_end >= 0);
-    var bytes: [wake_read_bytes]u8 = undefined;
-    for (0..wake_reads_max) |_| {
-        const got = linux.read(read_end, &bytes, bytes.len);
-        if (failed(got) or got < bytes.len) return; // Empty, as it's non-blocking
-    }
+    s.waiter.wake.drain();
 }
 
 /// Whether the update in flight has finished, or none is: never blocks.

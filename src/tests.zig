@@ -127,6 +127,7 @@ test {
     _ = @import("model/device.zig");
     _ = @import("model/processor.zig");
     _ = @import("sys/worker.zig");
+    _ = @import("sys/wake_pipe.zig");
     _ = @import("model/phrases.zig");
     _ = @import("screens/reader/run.zig");
     _ = @import("sys/heartbeat.zig");

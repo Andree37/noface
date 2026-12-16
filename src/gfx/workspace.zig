@@ -94,6 +94,26 @@ pub const Workspace = struct {
         return .{ .count = work.count, .used = work.used };
     }
 
+    /// `count` items of `T`, counted in 64 bits as a picture's sizes are: refused as
+    /// `alloc` refuses a block past the limit when they'd take more than is left, before
+    /// the count is made a length, which on a 32-bit device can't say every such count.
+    pub fn alloc_items(work: *Workspace, comptime T: type, count: u64) Allocator.Error![]T {
+        comptime assert(@sizeOf(T) > 0);
+        const bytes = std.math.mul(u64, count, @sizeOf(T)) catch std.math.maxInt(u64);
+        if (work.refused(bytes)) return error.OutOfMemory;
+        const items = try work.allocator().alloc(T, @intCast(count));
+        assert(items.len == count);
+        return items;
+    }
+
+    /// Whether `bytes` more are past the limit: a refusal that `limit_reached` records.
+    fn refused(work: *Workspace, bytes: u64) bool {
+        assert(work.used <= work.limit);
+        if (bytes <= work.limit - work.used) return false;
+        work.limit_reached = true;
+        return true;
+    }
+
     /// Hands back every block taken since `at`, the last first.
     pub fn rewind(work: *Workspace, at: Mark) void {
         assert(at.count <= work.count);
@@ -129,10 +149,7 @@ pub const Workspace = struct {
         assert(work.used <= work.limit);
         // Every block a decoder takes is counted: one more is a bug
         assert(work.count < blocks_max);
-        if (len > work.limit - work.used) {
-            work.limit_reached = true;
-            return null;
-        }
+        if (work.refused(len)) return null;
         // The parent counts it too: a picture shows in the decoders' budget
         const pointer = work.parent.rawAlloc(len, alignment, return_address) orelse return null;
         work.blocks[work.count] = .{ .memory = pointer[0..len], .alignment = alignment };
@@ -182,6 +199,23 @@ test "a workspace hands its blocks back at once, and keeps to its limit" {
     try std.testing.expectEqual(@as(u64, 1000), work.peak);
     work.reset();
     try std.testing.expectEqual(@as(u32, 0), work.count);
+}
+
+test "items counted past what 32 bits say are refused for the limit, never made a length" {
+    var work = Workspace.init(std.testing.allocator, 1000);
+    defer work.reset();
+    const items = try work.alloc_items(u32, 250);
+    try std.testing.expectEqual(@as(u64, 1000), work.used);
+    try std.testing.expectEqual(@as(usize, 250), items.len);
+    work.reset();
+    const past_32_bits = @as(u64, std.math.maxInt(u32)) + 1;
+    try std.testing.expectError(error.OutOfMemory, work.alloc_items(i32, past_32_bits));
+    try std.testing.expect(work.limit_reached);
+    work.reset();
+    // Bytes past 64 bits too
+    try std.testing.expectError(error.OutOfMemory, work.alloc_items(u64, std.math.maxInt(u64)));
+    try std.testing.expect(work.limit_reached);
+    try std.testing.expectEqual(@as(u64, 0), work.used);
 }
 
 test "a workspace tells its own limit from the parent's memory running out" {

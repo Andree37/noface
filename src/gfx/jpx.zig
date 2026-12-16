@@ -396,7 +396,7 @@ fn decode_tile(decoder: *Decoder, room: Allocator, index: u16, out: *const Out) 
     var prepared: Prepared = undefined;
     try prepared.read_packets(decoder, room, index);
     const tile = prepared.tile(decoder);
-    try tile.decode(decoder, room, &prepared.plan, out);
+    try tile.decode(decoder, &prepared.plan, out);
 }
 
 /// A tile whose packets are read, all in a room of its own: what decoding it, or
@@ -511,18 +511,15 @@ const Tile = struct {
 
     /// The tile's wanted components decoded into their planes, made levels or a
     /// table's indices, and the band's pixels made gray of them; each one's memory in
-    /// `room`. Planes the colour transform takes together are decoded side by side and
-    /// made bytes in place; any other is decoded into one plane's room after the last,
-    /// and made bytes into its own: one component's whole numbers held at a time.
-    fn decode(
-        tile: *const Tile,
-        decoder: *Decoder,
-        room: Allocator,
-        plan: *const Plan,
-        out: *const Out,
-    ) Error!void {
+    /// the decoder's workspace. Planes the colour transform takes together are decoded
+    /// side by side and made bytes in place; any other is decoded into one plane's room
+    /// after the last, and made bytes into its own: one component's whole numbers held
+    /// at a time.
+    fn decode(tile: *const Tile, decoder: *Decoder, plan: *const Plan, out: *const Out) Error!void {
         assert(tile.wanted.len >= 1);
         assert(tile.wanted.len <= codestream.kept_max);
+        const work = decoder.workspace;
+        const room = work.allocator();
         var sizes: [codestream.kept_max]u64 = undefined;
         var side: u32 = 1;
         for (tile.wanted, sizes[0..tile.wanted.len]) |component, *size| {
@@ -533,8 +530,10 @@ const Tile = struct {
         const together = tile.transformed();
         const all = sizes[0..tile.wanted.len];
         const whole_numbers = if (together) sum_of(all) else std.mem.max(u64, all);
-        const storage = try room.alloc(i32, @intCast(whole_numbers));
-        const bytes = try room.alloc(u8, @intCast(if (together) 0 else sum_of(all)));
+        // Counted in 64 bits: a tile at a scale past its levels keeps its smallest
+        // resolution, which may hold more samples than a 32-bit length says (B.5)
+        const storage = try work.alloc_items(i32, whole_numbers);
+        const bytes = try work.alloc_items(u8, if (together) 0 else sum_of(all));
         const line = try room.alloc(wavelet.Lanes(f32), wavelet.line_length(side));
         const scratch = try room.create(Scratch);
         scratch.gather = try room.alloc(u8, tile.largest_block());
@@ -1313,6 +1312,37 @@ test "a header of many progression order changes takes no memory for each" {
     const change = main.params.changes.at(0);
     try std.testing.expectEqual(@as(u8, 1), change.resolution_end);
     try std.testing.expectEqual(codestream.Order.rpcl, change.order);
+}
+
+test "a tile of more samples than 32 bits count, kept whole, is past the workspace's limit" {
+    // One tile of 65536 by 65537, no levels: at every scale its one resolution is kept
+    const picture = [_]u8{ 0xff, 0x4f } ++ // SOC
+        // SIZ (A.5.1): the grid, its tile and one 8-bit component
+        [_]u8{ 0xff, 0x51, 0x00, 0x29, 0x00, 0x00 } ++
+        [_]u8{ 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01 } ++
+        [_]u8{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01 } ++
+        [_]u8{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x00, 0x01, 0x07, 0x01, 0x01 } ++
+        // COD (A.6.1): a layer, no levels, 64 by 64 blocks, the 5-3 filter
+        [_]u8{ 0xff, 0x52, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01 } ++
+        [_]u8{ 0x00, 0x00, 0x04, 0x04, 0x00, 0x01 } ++
+        // QCD (A.6.4): no quantization, one band
+        [_]u8{ 0xff, 0x5c, 0x00, 0x04, 0x40, 0x48 } ++
+        // SOT (A.4.2), SOD, eight bytes of empty packets, and EOC
+        [_]u8{ 0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x01 } ++
+        [_]u8{ 0xff, 0x93 } ++
+        @as([8]u8, @splat(0)) ++ [_]u8{ 0xff, 0xd9 };
+    var budget: Budget = .unlimited;
+    const reading: Reading = .{ .colour = .raw, .components = .own, .budget = &budget };
+    var work = Workspace.init(std.testing.allocator, workspace_bytes_max);
+    defer work.reset();
+    // Its smallest scale, 512 by 513, still decodes the one resolution whole
+    const size: scaler.Size = .{ .width = 512, .height = 513 };
+    var sink: scaler.Sink = .{ .size = size, .out = std.testing.allocator };
+    const decoding = decode_rows(&work, &picture, &sink, .one_twenty_eighth, reading);
+    try std.testing.expectError(error.OutOfMemory, decoding);
+    try std.testing.expect(work.limit_reached);
 }
 
 test "a reversible picture decodes to its samples exactly, whole and at half its size" {

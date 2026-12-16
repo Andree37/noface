@@ -5,7 +5,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("../sys/file.zig");
-const process = @import("../sys/process.zig");
 const test_paths = @import("../sys/test_paths.zig");
 
 /// The shipped files are small: the startup file a few lines, the shell file a header
@@ -42,16 +41,15 @@ pub const Kept = struct {
         return if (std.mem.eql(u8, want, have)) .current else .outdated;
     }
 
-    /// Copies the shipped file over the copy, with the system's cp, as the startup
-    /// file's folder needs it remounted first, which the caller does. Whether the copy
-    /// is current afterwards, which is what counts.
+    /// Copies the shipped file over the copy, written beside it and renamed over it, so
+    /// a power cut leaves the old copy or the new one whole, never a starter cut short;
+    /// the startup file's folder needs it remounted first, which the caller does.
+    /// Whether the copy is current afterwards, which is what counts.
     pub fn copy_over(k: *const Kept) bool {
         assert(k.shipped[0] == '/');
         assert(k.copy[0] == '/');
-        const argv = [_:null]?[*:0]const u8{ "/bin/cp", k.shipped, k.copy };
-        var out: [256]u8 = undefined;
-        const printed = process.run(&argv, &out);
-        if (printed) |count| assert(count <= out.len);
+        assert(!std.mem.eql(u8, k.shipped, k.copy)); // Never written beside itself
+        if (!file.copy_file(k.shipped, k.copy)) return false;
         return k.state() == .current;
     }
 };
@@ -68,4 +66,7 @@ test "a copy is current, outdated or missing against what's shipped" {
     try std.testing.expectEqual(Kept.State.outdated, kept.state());
     try std.testing.expect(kept.copy_over());
     try std.testing.expectEqual(Kept.State.current, kept.state());
+    // Written beside the copy and renamed over it: nothing is left beside it
+    var beside_buffer: [80]u8 = undefined;
+    try std.testing.expect(!file.exists(try file.Beside.path_of(&beside_buffer, copy)));
 }

@@ -33,6 +33,7 @@ const scaler = @import("rows.zig");
 const ColourReading = decoded.ColourReading;
 const Workspace = @import("workspace.zig").Workspace;
 const workspace_bytes_max = @import("workspace.zig").bytes_max;
+const workspace_blocks_max = @import("workspace.zig").blocks_max;
 const blocks = @import("jpx_blocks.zig");
 const codestream = @import("jpx_codestream.zig");
 const jpx_file = @import("jpx_file.zig");
@@ -1291,6 +1292,27 @@ test "a picture whose tiles are as tall as the grid allows decodes as one tile" 
     const tallest, _ = try test_decode(&picture, .whole);
     defer std.testing.allocator.free(tallest);
     try std.testing.expectEqualSlices(u8, whole, tallest);
+}
+
+test "a header of many progression order changes takes no memory for each" {
+    const original = @embedFile("../testdata/pictures/fuzz/s17x9_gray.j2k");
+    // SOC and the marker of SIZ, then SIZ as long as its length says, which counts itself
+    const siz_end = 4 + std.mem.readInt(u16, original[4..6], .big);
+    // POC (A.6.6, table A.32): resolutions 0 to 1, component 0 to 1, a layer, RPCL
+    const poc = [_]u8{ 0xff, 0x5f, 0, 9, 0, 0, 0, 1, 1, 1, 2 };
+    const pocs = workspace_blocks_max + 1;
+    var picture: [original.len + pocs * poc.len]u8 = undefined;
+    @memcpy(picture[0..siz_end], original[0..siz_end]);
+    for (0..pocs) |index| @memcpy(picture[siz_end + index * poc.len ..][0..poc.len], &poc);
+    @memcpy(picture[siz_end + pocs * poc.len ..], original[siz_end..]);
+    var work = Workspace.init(std.testing.allocator, workspace_bytes_max);
+    defer work.reset();
+    const main = try codestream.read_main(work.allocator(), &picture);
+    // The last segment's changes stand
+    try std.testing.expectEqual(@as(u32, 1), main.params.changes.count());
+    const change = main.params.changes.at(0);
+    try std.testing.expectEqual(@as(u8, 1), change.resolution_end);
+    try std.testing.expectEqual(codestream.Order.rpcl, change.order);
 }
 
 test "a reversible picture decodes to its samples exactly, whole and at half its size" {

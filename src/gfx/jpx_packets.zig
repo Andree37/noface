@@ -899,18 +899,19 @@ pub fn read_all(packets: *Packets, order: []u32) void {
     const geometry = packets.geometry;
     const params = packets.params;
     assert(order.len == geometry.slots.len);
-    const whole = [1]codestream.Change{.{
+    const whole: codestream.Change = .{
         .resolution_first = 0,
         .component_first = 0,
         .layer_end = params.layers,
         .resolution_end = codestream.levels_max + 1,
         .component_end = @intCast(geometry.components.len),
         .order = params.order,
-    }};
-    const changes = if (params.changes.len > 0) params.changes else &whole;
-    for (changes) |*change| {
+    };
+    const listed = params.changes.count();
+    for (0..@max(listed, 1)) |index| {
         if (packets.ended) break;
-        const volume: Volume = .of(change, params.layers, @intCast(geometry.components.len));
+        const change = if (listed > 0) params.changes.at(@intCast(index)) else whole;
+        const volume: Volume = .of(&change, params.layers, @intCast(geometry.components.len));
         switch (change.order) {
             .lrcp => for (0..volume.layer_end) |layer| {
                 packets.layer_volume(&volume, @intCast(layer), null);

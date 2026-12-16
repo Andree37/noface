@@ -158,6 +158,52 @@ pub const Change = struct {
     order: Order,
 };
 
+/// A POC segment's progression order changes (A.6.6, table A.32), read from its body
+/// as they're taken, each checked when the segment is read (`read_changes`): none
+/// takes memory of its own, however many segments a header or a tile's parts hold.
+pub const Changes = struct {
+    body: []const u8 = &.{},
+    /// Whether a component's number takes two bytes, as more than 256 components need.
+    wide: bool = false,
+
+    pub fn count(changes: Changes) u32 {
+        return @intCast(changes.body.len / changes.size());
+    }
+
+    /// Change `index`, which `read_changes` read once already: none is refused now.
+    pub fn at(changes: Changes, index: u32) Change {
+        assert(index < changes.count());
+        return changes.read(index).?;
+    }
+
+    /// The bytes each change takes (table A.32).
+    fn size(changes: Changes) u32 {
+        return if (changes.wide) 9 else 7;
+    }
+
+    /// Change `index` from the body (table A.32): null for an order Part 1 doesn't have.
+    fn read(changes: Changes, index: u32) ?Change {
+        assert(index < changes.count());
+        const each = changes.size();
+        const bytes = changes.body[index * each ..][0..each];
+        // The bytes a component's number takes, CSpoc's and CEpoc's
+        const wide: u32 = if (changes.wide) 2 else 1;
+        const order = bytes[each - 1];
+        if (order > @backingInt(Order.cprl)) return null;
+        const end = std.mem.readVarInt(u32, bytes[4 + wide ..][0..wide], .big);
+        const change: Change = .{
+            .resolution_first = bytes[0],
+            .component_first = std.mem.readVarInt(u16, bytes[1..][0..wide], .big),
+            .layer_end = std.mem.readInt(u16, bytes[1 + wide ..][0..2], .big),
+            .resolution_end = bytes[3 + wide],
+            .component_end = @intCast(if (end == 0) 256 else end),
+            .order = @fromBackingInt(order),
+        };
+        assert(change.component_end > 0);
+        return change;
+    }
+};
+
 /// What the main header or a tile's says: coding, quantization and region of interest
 /// for each component, the tile-wide style, and progression changes.
 pub const Params = struct {
@@ -174,7 +220,7 @@ pub const Params = struct {
     qcc_set: [kept_max]bool,
     /// Each kept component's region of interest shift (A.6.3).
     shifts: [kept_max]u8,
-    changes: []const Change,
+    changes: Changes,
 };
 
 /// Where a tile-part is: its tile, its header's marker segments, and its data.
@@ -266,7 +312,7 @@ pub fn read_main(work: Allocator, codestream: []const u8) Error!Main {
         .quantizations = undefined,
         .qcc_set = @splat(false),
         .shifts = @splat(0),
-        .changes = &.{},
+        .changes = .{},
     };
     @memset(params.codings, default_coding);
     @memset(params.coc_set, false);
@@ -278,7 +324,7 @@ pub fn read_main(work: Allocator, codestream: []const u8) Error!Main {
         if (at >= codestream.len) break;
         const segment = try segment_at(codestream, at);
         if (segment.code == marker.sot) break;
-        try apply(work, &params, segment, @intCast(size.components.len));
+        try apply(&params, segment, @intCast(size.components.len));
         if (segment.code == marker.ppm) ppm_bytes += segment.body.len -| 1;
         at = segment.end;
     }
@@ -380,7 +426,7 @@ fn read_size(work: Allocator, body: []const u8) Error!Size {
 /// A marker segment of the main header or a tile-part's applied to `params`: COD, COC,
 /// QCD, QCC and RGN; POC, PPM and PPT are read where they're gathered, and anything
 /// else is passed over (A.3).
-fn apply(work: Allocator, params: *Params, segment: Segment, count: u32) Error!void {
+fn apply(params: *Params, segment: Segment, count: u32) Error!void {
     assert(count == params.codings.len);
     assert(count > 0);
     var reader: Reader = .{ .bytes = segment.body };
@@ -413,7 +459,7 @@ fn apply(work: Allocator, params: *Params, segment: Segment, count: u32) Error!v
             const shift = try reader.byte();
             if (index < kept_max) params.shifts[index] = shift;
         },
-        marker.poc => params.changes = try read_changes(work, segment.body, count),
+        marker.poc => params.changes = try read_changes(segment.body, count),
         else => {},
     }
 }
@@ -506,25 +552,16 @@ fn read_quantization(reader: *Reader) Error!Quantization {
     return quantization;
 }
 
-/// POC (A.6.6, table A.32): the changes it lists, in `work`.
-fn read_changes(work: Allocator, body: []const u8, count: u32) Error![]const Change {
+/// POC (A.6.6, table A.32): the changes it lists, in `body`, each checked.
+fn read_changes(body: []const u8, count: u32) Error!Changes {
     assert(count > 0);
-    const wide = count >= 257;
-    const each: u32 = if (wide) 9 else 7;
-    const changes = try work.alloc(Change, body.len / each);
-    var reader: Reader = .{ .bytes = body };
-    for (changes) |*change| {
-        change.resolution_first = try reader.byte();
-        change.component_first = if (wide) try reader.int(u16) else try reader.byte();
-        change.layer_end = try reader.int(u16);
-        change.resolution_end = try reader.byte();
-        const end: u32 = if (wide) try reader.int(u16) else try reader.byte();
-        change.component_end = @intCast(if (end == 0) @as(u32, 256) else end);
-        const order = try reader.byte();
-        if (order > @backingInt(Order.cprl)) return error.BadJpx;
-        change.order = @fromBackingInt(order);
+    var changes: Changes = .{ .body = body, .wide = count >= 257 };
+    // Bytes past the last whole change are passed over
+    changes.body = body[0 .. body.len - body.len % changes.size()];
+    for (0..changes.count()) |index| {
+        _ = changes.read(@intCast(index)) orelse return error.BadJpx;
     }
-    assert(reader.left() < each);
+    assert(changes.body.len % changes.size() == 0);
     return changes;
 }
 
@@ -646,7 +683,7 @@ pub fn read_tile(
         for (0..codestream.len) |_| {
             if (at >= part.header.end) break;
             const segment = try segment_at(codestream, at);
-            try apply(work, &params, segment, count);
+            try apply(&params, segment, count);
             if (segment.code == marker.ppt) ppt_bytes += segment.body.len -| 1;
             at = segment.end;
         }

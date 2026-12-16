@@ -322,15 +322,31 @@ inline fn moved(below: u8, toward: u8, share: f32) u8 {
 /// What a shape, a glyph or a stencil is painted in: a gray (0 black, 255 white), a
 /// shading's grays, each pixel its own (8.7.3.3, a shading pattern), a tiling
 /// pattern's tile (8.7.3.2, tile.zig), each pixel its gray and the share of it its
-/// cells cover, or nothing, a pattern's that can't be read. A tiling pattern set whose
-/// tile isn't made yet (`asked`) paints nothing: the walk has it made before anything is
-/// painted in it (page.zig `ink_ready`).
+/// cells cover, or nothing, a pattern's that can't be read. A tiling pattern set as a
+/// colour (`pattern`) is kept as it was asked for, and paints what it's made ready as
+/// for the operator painting in it: the walk has that made before the operator
+/// paints (page.zig `ink_ready`).
 pub const Ink = union(enum) {
     gray: u8,
     shaded: shading.Shaded,
     tiled: tile.Tiled,
-    asked: tile.Asked,
+    pattern: tile.Set,
     nothing,
+
+    /// What it paints now: a tiling pattern set what it's made ready as for the
+    /// operator painting in it (`tile.Set`), any other ink itself.
+    pub fn ready(ink: *const Ink) Ink {
+        const now: Ink = switch (ink.*) {
+            .pattern => |*set| switch (set.ready) {
+                .tiled => |tiled| .{ .tiled = tiled },
+                .gray => |gray| .{ .gray = gray },
+                .nothing => .nothing,
+            },
+            .gray, .shaded, .tiled, .nothing => ink.*,
+        };
+        assert(now != .pattern);
+        return now;
+    }
 
     /// The gray at pixel `x`, `y` and how much of the pixel it paints: null where a
     /// shading or a pattern's cells paint nothing there.
@@ -339,7 +355,8 @@ pub const Ink = union(enum) {
             .gray => |gray| .{ .gray = gray, .share = 1 },
             .shaded => |*shaded| .{ .gray = shaded.gray_at(x, y) orelse return null, .share = 1 },
             .tiled => |*tiled| tiled.dab(x, y),
-            .asked, .nothing => null,
+            .pattern => ink.ready().dab(x, y),
+            .nothing => null,
         };
     }
 
@@ -358,7 +375,8 @@ pub const Ink = union(enum) {
         const box: raster.Box = switch (ink.*) {
             .gray, .tiled => whole,
             .shaded => |*shaded| shaded.reach,
-            .asked, .nothing => .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 },
+            .pattern => ink.ready().reach(whole),
+            .nothing => .{ .x0 = 0, .y0 = 0, .x1 = 0, .y1 = 0 },
         };
         assert(box.x0 <= box.x1);
         assert(box.y0 <= box.y1);
@@ -483,13 +501,16 @@ pub const Sink = struct {
     /// null when each pixel is put alone. Chosen once, by the ink.
     solid: ?u8,
 
-    /// A sink putting `ink`, `alpha` of it, onto `surface` as `paint` lays it.
-    pub fn of(surface: Surface, ink: Ink, alpha: f32, paint: *const Paint) Sink {
+    /// A sink putting `given`, `alpha` of it, onto `surface` as `paint` lays it: what
+    /// it paints now (`Ink.ready`).
+    pub fn of(surface: Surface, given: Ink, alpha: f32, paint: *const Paint) Sink {
         assert(!(alpha < 0));
         const laying: Laying = .of(surface, alpha, paint);
+        const ink = given.ready();
         const flat: ?u8 = switch (ink) {
             .gray => |gray| gray,
-            .shaded, .tiled, .asked, .nothing => null,
+            .shaded, .tiled, .nothing => null,
+            .pattern => unreachable, // Made ready
         };
         const sink: Sink = .{
             .laying = laying,
@@ -554,8 +575,8 @@ pub const Sink = struct {
                     }
                 }
             },
-            // A gray's runs are its own; nothing's reach none
-            .gray, .asked, .nothing => unreachable,
+            // A gray's runs are its own; nothing's reach none; a pattern's made ready
+            .gray, .pattern, .nothing => unreachable,
         }
     }
 
@@ -585,13 +606,15 @@ pub const Sink = struct {
 const TextSink = struct {
     sink: Sink,
 
-    /// Text in `paint`'s fill on `surface`.
+    /// Text in `paint`'s fill, as it paints now (`Ink.ready`), on `surface`.
     pub fn of(surface: Surface, paint: *const Paint) TextSink {
-        const ink: Ink = switch (paint.fill) {
+        const fill = paint.fill.ready();
+        const ink: Ink = switch (fill) {
             .gray => |gray| .{ .gray = text_gray(gray) },
-            .shaded, .tiled, .asked, .nothing => paint.fill,
+            .shaded, .tiled, .nothing => fill,
+            .pattern => unreachable, // Made ready
         };
-        if (ink == .gray) assert(ink.gray <= paint.fill.gray);
+        if (ink == .gray) assert(ink.gray <= fill.gray);
         const sink: Sink = .of(surface, ink, paint.fill_alpha, paint);
         return .{ .sink = sink };
     }

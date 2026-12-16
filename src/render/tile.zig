@@ -146,16 +146,30 @@ const Axis = struct {
     }
 };
 
-/// A tiling pattern set as a colour, its tile not made yet: made as it's first painted,
-/// when what it paints is known, so a pattern set and never painted takes none of the
-/// page's memory for tiles (page.zig `ink_ready`). Pattern `ref`, its dictionary `dict`,
-/// placed by `to_device`, an uncoloured one painted in `gray`.
+/// A tiling pattern set as a colour: pattern `ref`, its dictionary `dict`, placed by
+/// `to_device`, an uncoloured one painted in `gray`. No tile is made as it's set, only
+/// as it's painted, when what it paints is known, so a pattern set and never painted
+/// takes none of the page's memory for tiles (page.zig `ink_ready`).
 pub const Asked = struct {
     ref: pdf_object.Ref,
     dict: Dict,
     to_device: Matrix,
     gray: u8,
 };
+
+/// A tiling pattern as the graphics state keeps it: the pattern `asked` for, never a
+/// tile, as each operator painting in it reaches pixels of its own; and what the
+/// operator being painted paints it in, made ready for that operator's reach
+/// (page.zig `ink_ready`), nothing before any is.
+pub const Set = struct {
+    asked: Asked,
+    ready: Ready = .nothing,
+};
+
+/// What a tiling pattern paints in for one operator: a tile that holds what it
+/// reaches, the pattern gray where its tile doesn't fit the page's memory, or nothing
+/// where none of it shows.
+pub const Ready = union(enum) { tiled: Tiled, gray: u8, nothing };
 
 /// What planning gives: the plan, or nothing to draw, or too large to.
 fn Planned(comptime Plan_: type) type {

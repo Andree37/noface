@@ -395,8 +395,8 @@ const Drawing = struct {
 
     /// A colour set (8.6.8): its space a device space the operator names, or the
     /// target's own; the gray its components make in it, or, in a pattern space, the
-    /// pattern the last of them names, a tiling pattern's tile made as it's first
-    /// painted (`ink_ready`).
+    /// pattern the last of them names, a tiling pattern's made ready as each operator
+    /// paints in it (`ink_ready`).
     pub fn color(
         drawing: *Drawing,
         graphics: *State,
@@ -427,10 +427,12 @@ const Drawing = struct {
         assert(space.components() <= color_mod.components_max);
     }
 
-    /// The inks about to be painted in made ready: a tiling pattern set and not yet
-    /// made into a tile (`Ink.asked`) made one now, for what the painting reaches, its
-    /// cell handed back for the walk to draw before it paints; the fill's first, the
-    /// stroke's when the walk asks again. Null once every ink is ready.
+    /// The inks about to be painted in made ready: a tiling pattern set (`Ink.pattern`)
+    /// made ready for what this operator's painting reaches, through a tile the page has
+    /// made that holds it, or a new one, whose cell is handed back for the walk to draw
+    /// before it paints; the fill's first, the stroke's when the walk asks again. The
+    /// state keeps the pattern as asked, so each operator is made ready for its own
+    /// reach. Null once every ink is ready.
     pub fn ink_ready(drawing: *Drawing, graphics: *State) Error!?walk.Cell {
         // A cell handed back before and not begun was refused: never drawn, its
         // content let go of
@@ -443,11 +445,12 @@ const Drawing = struct {
         };
         for (inks) |each| {
             const painted, const how = each;
-            if (painted.* != .asked) continue;
+            if (painted.* != .pattern) continue;
+            const set = &painted.pattern;
             const seen = painted_reach(&drawing.painter, graphics, how);
-            painted.* = try drawing.tiled_ink(painted.asked, seen);
+            set.ready = try drawing.tiled_ink(set.asked, seen);
             const pending = drawing.pending orelse continue;
-            assert(pending.run == 0); // A tile's first run, begun as it's first painted
+            assert(pending.run == 0); // A new tile's first run
             return pending.cell;
         }
         assert(drawing.pending == null);
@@ -494,7 +497,7 @@ const Drawing = struct {
                 .to_device = to_device,
                 .gray = gray,
             };
-            return .{ .asked = asked };
+            return .{ .pattern = .{ .asked = asked } };
         }
         if (kind != shading_pattern) return flat;
         const given = pattern.get("Shading") orelse return .nothing;
@@ -505,18 +508,18 @@ const Drawing = struct {
         return .{ .shaded = shaded };
     }
 
-    /// The tiling pattern `asked` as an ink, as it's first painted inside `seen`, which
-    /// all it paints now is inside (`painted_reach`): its tile as the page
-    /// has made it, or a new one, its cell handed to the walk to draw (`pending`);
-    /// nothing where none of it shows, the pattern gray for one whose tile doesn't fit
-    /// what's left of the page's memory for them. An uncoloured one painted in its gray.
-    fn tiled_ink(drawing: *Drawing, asked: tile.Asked, seen: raster.Box) Error!Ink {
+    /// The tiling pattern `asked` made ready for an operator painting inside `seen`,
+    /// which all it paints is inside (`painted_reach`): a tile the page has made that
+    /// holds it, or a new one, its cell handed to the walk to draw (`pending`); nothing
+    /// where none of it shows, the pattern gray for one whose tile doesn't fit what's
+    /// left of the page's memory for them. An uncoloured one painted in its gray.
+    fn tiled_ink(drawing: *Drawing, asked: tile.Asked, seen: raster.Box) Error!tile.Ready {
         const doc = drawing.doc;
         const ref = asked.ref;
         const pattern = asked.dict;
         const to_device = asked.to_device;
         const gray = asked.gray;
-        const flat: Ink = .{ .gray = color_mod.pattern_gray };
+        const flat: tile.Ready = .{ .gray = color_mod.pattern_gray };
         const plan = switch (try tile.Plan.of(doc, ref.num, pattern, to_device, seen)) {
             .planned => |plan| plan,
             .nothing => return .nothing,
@@ -2402,6 +2405,40 @@ test "tiling patterns repeat their cells, folded where they overlap, what they l
     // A pattern's cell filled with another, placed in its space
     try std.testing.expectEqual(@as(u8, 0), at(pixels, 52, 32));
     try std.testing.expectEqual(@as(u8, 128), at(pixels, 57, 32));
+}
+
+test "a tiling pattern paints every shape painted in it, not only the first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Once its tile was made for the first shape alone and kept in the state: the
+    // squares and lines after it, and the square after one between its cells, unpainted
+    const content = "/Pattern cs /P scn 10 30 20 20 re f 60 30 20 20 re f " ++
+        "/Pattern CS /P SCN 4 w 10 55 m 30 55 l S 70 55 m 90 55 l S " ++
+        "/G scn 40 2 10 10 re f 2 2 10 10 re f";
+    const steps = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 100 /YStep 100 ";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Pattern << /P 5 0 R /G 6 0 R >> >> >>",
+        try test_files.stream(alloc, "", content),
+        try test_files.stream(alloc, steps ++ "/BBox [0 0 100 100]", "0 g 0 0 100 100 re f"),
+        try test_files.stream(alloc, steps ++ "/BBox [0 0 20 20]", "0 g 0 0 20 20 re f"),
+    });
+    const pixels = try drawn(alloc, pdf);
+    const at = struct {
+        fn gray(all: []const u8, x: u32, y_up: u32) u8 {
+            return all[(59 - y_up) * 100 + x];
+        }
+    }.gray;
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 20, 40));
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 70, 40));
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 20, 55));
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 80, 55));
+    // The square between the cells unpainted, the one inside a cell painted
+    try std.testing.expectEqual(@as(u8, 255), at(pixels, 45, 7));
+    try std.testing.expectEqual(@as(u8, 0), at(pixels, 7, 7));
 }
 
 test "a tiling pattern whose cell can't be read stands in as its gray, its reading let go of" {

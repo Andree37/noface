@@ -263,7 +263,8 @@ fn read_node(
     if (number == 3) {
         if (domain.len != 1) return null;
         const depth = queue.depths[index] + 1;
-        const stitching = try read_stitching(doc, work, dict, queue, depth) orelse return null;
+        const stitching = try read_stitching(doc, work, dict, domain[0], queue, depth) orelse
+            return null;
         // Its outputs its parts', known once they're read (`joined`)
         return .{ .domain = domain, .range = range, .outputs = 0, .kind = .{
             .stitching = stitching,
@@ -324,6 +325,9 @@ pub fn pairs(
         const low = (try doc.deref(array[2 * index])).number() orelse return null;
         const high = (try doc.deref(array[2 * index + 1])).number() orelse return null;
         if (!std.math.isFinite(low) or !std.math.isFinite(high)) return null;
+        // A span past the largest number, each end within it: a share of it, 0 times
+        // infinity, would be no number at all
+        if (!std.math.isFinite(high - low)) return null;
         pair.* = .{ low, high };
     }
     return made;
@@ -528,13 +532,14 @@ const Stitching = struct {
     }
 };
 
-/// A stitching function's dictionary read, its parts added to `queue` at `depth`:
-/// null for one that can't be.
+/// A stitching function's dictionary read, over `domain`, its parts added to `queue` at
+/// `depth`: null for one that can't be.
 // Assertions: it reads the file's own dictionary, which may hold anything.
 fn read_stitching(
     doc: *Document,
     work: std.mem.Allocator,
     dict: Dict,
+    domain: [2]f64,
     queue: *Queue,
     depth: u32,
 ) error{OutOfMemory}!?Stitching {
@@ -549,11 +554,51 @@ fn read_stitching(
     for (bounds[0..bounds.len -| 1], bounds[@min(bounds.len, 1)..]) |low, high| {
         if (!(low <= high)) return null; // In order, as the pieces are
     }
+    // Each piece's span a number, the domain's to its first bound, between its bounds
+    // and its last to the domain's end, as each piece's `x` is a share of it: bounds may
+    // lie past the domain (7.10.4, table 41), never so far that a span is infinite
+    var low = domain[0];
+    for (bounds) |bound| {
+        if (!std.math.isFinite(bound - low)) return null;
+        low = bound;
+    }
+    if (!std.math.isFinite(domain[1] - low)) return null;
     const parts = try work.alloc(u16, functions.array.len);
     for (functions.array, parts) |item, *part| {
         part.* = queue.add(item, depth) orelse return null;
     }
     return .{ .parts = parts, .bounds = bounds, .encode = encode };
+}
+
+test "a function whose domain, or a stitching's piece, spans past the largest number is refused" {
+    // Each end a number, near the largest: once, a share of the span, 0 times infinity,
+    // was no number, and drawing failed an assertion
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const near_most: [308]u8 = @splat('9');
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog >>",
+        "<< /FunctionType 2 /Domain [-" ++ near_most ++ " " ++ near_most ++
+            "] /C0 [0] /C1 [1] /N 1 >>",
+        "<< /FunctionType 3 /Domain [" ++ near_most ++ " " ++ near_most ++ "] " ++
+            "/Functions [4 0 R] /Bounds [] /Encode [0 1] >>",
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>",
+        "<< /FunctionType 3 /Domain [" ++ near_most ++ " " ++ near_most ++ "] " ++
+            "/Functions [4 0 R 4 0 R] /Bounds [-" ++ near_most ++ "] /Encode [0 1 0 1] >>",
+        "<< /FunctionType 3 /Domain [0 1] /Functions [4 0 R 4 0 R] /Bounds [0.5] " ++
+            "/Encode [0 1 0 1] >>",
+    });
+    var doc = try Document.open_objects(alloc, pdf, "");
+    const wide = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 2, .gen = 0 } }, 1);
+    try std.testing.expect(wide == null);
+    // A domain of one point, near the largest, spans nothing: read
+    const point = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 3, .gen = 0 } }, 1);
+    try std.testing.expect(point != null);
+    const far = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 5, .gen = 0 } }, 1);
+    try std.testing.expect(far == null);
+    const near = try Functions.read(&doc, alloc, .{ .ref = .{ .num = 6, .gen = 0 } }, 1);
+    try std.testing.expect(near != null);
 }
 
 test "functions of each type are read from the file and worked out" {

@@ -414,18 +414,19 @@ fn functions_of(common: *const Common, inputs: u32) error{OutOfMemory}!?function
     return functions;
 }
 
-/// `/Domain` of `count` numbers, `default` when none is given; null for one of
-/// another count.
+/// `/Domain` of `count` numbers, read as pairs as a function's is (pdf/function.zig
+/// `pairs`), `default` when none is given; null for one of another count.
 // Assertions: it reads the file's own dictionary, which may hold anything.
 fn domain_of(
     common: *const Common,
     comptime count: u32,
     default: [count]f64,
 ) error{OutOfMemory}!?[count]f64 {
+    comptime assert(count % 2 == 0);
     const given = common.dict.get("Domain") orelse return default;
-    const numbers = try function.numbers(common.doc, common.work, given) orelse return null;
-    if (numbers.len != count) return null;
-    return numbers[0..count].*;
+    const ends = try function.pairs(common.doc, common.work, given) orelse return null;
+    if (ends.len * 2 != count) return null;
+    return @bitCast(ends[0 .. count / 2].*);
 }
 
 /// `/Extend` (8.7.4.5.3): whether the shading goes on past its start and its end.

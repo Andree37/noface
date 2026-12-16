@@ -2293,6 +2293,34 @@ test "a shading is painted over the clip by sh, and fills a shape as a pattern" 
     try std.testing.expectEqual(@as(f32, 255), gray(pixels, 25, 15)); // The broken one's
 }
 
+test "a shading whose domain or decode spans past the largest number paints none" {
+    // Each end a number, near the largest: once, a share of the span, 0 times infinity,
+    // was no number, and the page's drawing failed an assertion
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const near_most: [308]u8 = @splat('9');
+    const triangle = "\x00\x00\x00\xff\x00\x02\x00\xff\x00\x00\x02\xff";
+    const mesh_dict = "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 " ++
+        "/BitsPerComponent 8 /BitsPerFlag 8 /Decode [-" ++ near_most ++ " " ++ near_most ++
+        " 0 255 0 1]";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Shading << /S 5 0 R /M 6 0 R >> >> >>",
+        try test_files.stream(alloc, "", "/S sh /M sh 0 g 0 0 10 10 re f"),
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Domain [-" ++
+            near_most ++ " " ++ near_most ++ "] " ++
+            "/Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>",
+        try test_files.stream(alloc, mesh_dict, triangle),
+    });
+    const pixels = try drawn(alloc, pdf);
+    const width = 100;
+    try std.testing.expectEqual(@as(u8, 255), pixels[30 * width + 50]); // Neither painted
+    try std.testing.expectEqual(@as(u8, 0), pixels[55 * width + 5]); // The square, drawn
+}
+
 test "a page filling shapes many times with a small mesh's pattern is still drawn whole" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

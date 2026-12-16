@@ -43,12 +43,14 @@ pub const Length = struct {
     unit: Unit,
 
     /// The length in user units (CSS pixels): an absolute unit by its size in inches,
-    /// `em` and `ex` by `font_size`, a percentage of `whole`.
-    pub fn px(length: Length, font_size: f32, whole: f32) f32 {
+    /// `em` and `ex` by `font_size`, a percentage of `whole`. Null past what a float
+    /// holds, as a number written past it is (`number`): a length as good as not given,
+    /// never one of no number, whose boxes and sums are none either.
+    pub fn px(length: Length, font_size: f32, whole: f32) ?f32 {
         assert(std.math.isFinite(length.value)); // Only finite numbers are read
         assert(!(font_size < 0));
         const value = length.value;
-        return switch (length.unit) {
+        const user = switch (length.unit) {
             .none, .px => value,
             .pt => value * px_per_inch / pt_per_inch,
             .pc => value * px_per_inch / pc_per_inch,
@@ -59,6 +61,7 @@ pub const Length = struct {
             .ex => value * font_size * ex_per_em,
             .percent => value * whole / 100,
         };
+        return if (std.math.isFinite(user)) user else null;
     }
 
     /// Whether it's a size of its own, not a share of something around it: absolute,
@@ -233,6 +236,9 @@ test "lengths are user units by their unit, a percentage of the whole" {
     try std.testing.expectEqual(@as(f32, 16), length_of("12pt").?.px(16, 0));
     try std.testing.expectEqual(@as(f32, 32), length_of(" 2em ").?.px(16, 0));
     try std.testing.expectEqual(@as(f32, 50), length_of("25%").?.px(16, 200));
+    // A number a float holds, its length past one: none, not one of no number
+    try std.testing.expect(length_of("1e38in").?.px(16, 0) == null);
+    try std.testing.expect(length_of("1e30em").?.px(1e30, 0) == null);
     try std.testing.expect(!length_of("25%").?.absolute());
     try std.testing.expect(length_of("10 px") == null);
     try std.testing.expect(length_of("") == null);

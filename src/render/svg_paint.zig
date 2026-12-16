@@ -224,7 +224,8 @@ fn coordinate(
     if (bounded) {
         return if (length.unit == .percent) length.value / 100 else length.value;
     }
-    return length.px(numbers.font_size_default, whole);
+    const px = length.px(numbers.font_size_default, whole) orelse return default;
+    return px;
 }
 
 /// Whether the gradient's coordinates are in its element's box (13.2.2,

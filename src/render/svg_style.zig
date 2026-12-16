@@ -383,7 +383,9 @@ fn lines_of(style: *Style, declared: *const Declared, viewport: Viewport) void {
     const font = style.font_size;
     const diagonal = viewport.diagonal();
     if (declared.get(.stroke_width)) |value| {
-        if (numbers.length_of(value)) |width| style.stroke_width = width.px(font, diagonal);
+        if (numbers.length_of(value)) |width| {
+            style.stroke_width = width.px(font, diagonal) orelse style.stroke_width;
+        }
     }
     if (declared.get(.stroke_linecap)) |value| style.cap = cap_of(value) orelse style.cap;
     if (declared.get(.stroke_linejoin)) |value| style.join = join_of(value) orelse style.join;
@@ -395,20 +397,22 @@ fn lines_of(style: *Style, declared: *const Declared, viewport: Viewport) void {
     }
     if (declared.get(.stroke_dasharray)) |value| dashes_of(style, value, font, diagonal);
     if (declared.get(.stroke_dashoffset)) |value| {
-        if (numbers.length_of(value)) |offset| style.dash_offset = offset.px(font, diagonal);
+        if (numbers.length_of(value)) |offset| {
+            style.dash_offset = offset.px(font, diagonal) orelse style.dash_offset;
+        }
     }
     assert(style.dash_count <= path_mod.dash_max);
     assert(style.miter_limit >= 1);
 }
 
 fn fonts_of(style: *Style, parent: *const Style, declared: *const Declared) void {
-    if (declared.get(.font_size)) |value| {
-        // A percentage, or an em, of the parent's size (CSS 2.1, 15.7)
-        if (numbers.length_of(value)) |size| {
-            const px = size.px(parent.font_size, parent.font_size);
-            // Less than none is an error (CSS 2.1, 15.7); past a float, no size at all
-            if (px >= 0 and std.math.isFinite(px)) style.font_size = px;
-        }
+    if (declared.get(.font_size)) |value| sized: {
+        // A percentage, or an em, of the parent's size (CSS 2.1, 15.7); past a float,
+        // no size at all
+        const size = numbers.length_of(value) orelse break :sized;
+        const px = size.px(parent.font_size, parent.font_size) orelse break :sized;
+        // Less than none is an error (CSS 2.1, 15.7)
+        if (px >= 0) style.font_size = px;
     }
     if (declared.get(.font_family)) |value| style.family = family_of(value);
     if (declared.get(.font_weight)) |value| style.bold = bold_of(value);
@@ -432,7 +436,8 @@ fn dashes_of(style: *Style, value: []const u8, font: f32, diagonal: f32) void {
         if (s.done()) break;
         if (count == dash_given_max) return; // More than a pattern holds: drawn solid
         const length = s.length() orelse return;
-        const px = length.px(font, diagonal);
+        // A length past a float is as much an error as one less than none
+        const px = length.px(font, diagonal) orelse return;
         if (px < 0) return;
         given[count] = px;
         sum += px;

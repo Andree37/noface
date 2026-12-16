@@ -824,7 +824,7 @@ fn length_of(
 ) f32 {
     const said = node.attribute(name) orelse return default;
     const length = numbers.length_of(said) orelse return default;
-    return length.px(style.font_size, whole);
+    return length.px(style.font_size, whole) orelse default;
 }
 
 /// A shape's geometry (8.3, 9) drawn with `pen`, its lengths' percentages of
@@ -1021,6 +1021,19 @@ test "the root's own clip path is of its viewport, as it opens before anything's
     defer std.testing.allocator.free(pixels);
     try std.testing.expect(test_gray(pixels, 10, 2, 5) < 64); // Inside the clip
     try std.testing.expectEqual(@as(u8, 255), test_gray(pixels, 10, 8, 5)); // Past it
+}
+
+test "a length past a float is as good as not given, never a box of no number" {
+    // Once, 1e38in was made pixels past a float, and a nested viewport's box from it
+    // and its place had no number, failing an assertion
+    const svg = "<svg width='10' height='10'><svg x='-1e38in' width='1e38in' " ++
+        "height='1e38in'><rect width='1e38in' height='5' stroke-width='1e38in' " ++
+        "font-size='1e38in' stroke-dasharray='1e38in 1'/></svg>" ++
+        "<rect y='5' width='10' height='1e38in'/></svg>";
+    const pixels = try test_drawn(svg, 10, 10, &.{});
+    defer std.testing.allocator.free(pixels);
+    // A rectangle's side past a float is its default, none: nothing drawn
+    for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 255), pixel);
 }
 
 test "what isn't an SVG isn't drawn, and a damaged one is drawn as far as it reads" {

@@ -165,6 +165,8 @@
 -- run
 ## the one book on the Unread tab's last page marked read leaves a page there is, never one past the last
 -- run
+## the one book on the Unread tab's last page finished offers the next of its series, and the library is back on a page there is
+-- run
 ## a burst of library page turns, on the pager and by swipes alike, turns once, to where they lead
 -- run
 -- run

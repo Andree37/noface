@@ -1536,6 +1536,9 @@ const Browser = struct {
         // Said on the library as it's drawn again, or at once where it isn't first
         const said = closed.notice();
         b.lib.save(id, closed.progress); // Its place and time read, in the library's index
+        // Laid out again, a book read may have left the books let through (Unread): the
+        // page kept one there is, as a card over the library ends back to it (`on_resume`)
+        b.keep_page();
         if (outcome == .quit) {
             closed.leaving.finish(&a.wifi_note); // No library shown: before noface goes
             say_at_once(a, said);

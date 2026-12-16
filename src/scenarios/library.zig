@@ -588,6 +588,58 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "the one book on the Unread tab's last page finished offers the next of its " ++
+            "series, and the library is back on a page there is",
+        .run = struct {
+            fn run() !void {
+                // As above, the one over the first page the first of a series whose
+                // second is the hero: finishing it takes the last page away
+                const last = library_ui.grid_size(true);
+                const world: World = .{
+                    .library = true,
+                    .books = &unread_books,
+                    .read_before = .{},
+                };
+                const r = try play_on(world, &.{
+                    filter_button,
+                    settle,
+                    filter_row(.unread),
+                    settle,
+                    tap_on(library_ui.place(.next)),
+                    settle,
+                    tap_in(library_ui.book_rect(last, 1)),
+                    settle,
+                    top,
+                    tool(.more),
+                    tap_on(more.place(.finished)), // ⋮, Mark as finished
+                    tool(.home), // Home, where the next one is offered
+                    card_row(1, 0), // Up next: Read it now
+                    settle,
+                    top,
+                    tool(.home),
+                    settle,
+                });
+                try expect(r.opened[1], "the first of the series didn't open");
+                try expect(r.finished[1], "the first of the series wasn't marked finished");
+                try expect(r.opened[0], "the next one didn't open");
+            }
+
+            const unread_books = names: {
+                // Every one the scenario book, titled alike: the books outside a series
+                // first, then the series in its order. The second of the series is the
+                // hero, read a little already, so the first of it is the one over
+                var list: [1 + library_ui.grid_size(true) + 1][]const u8 = undefined;
+                list[0] = "Scenario Book -- noface tests -- Unread Saga #2.epub";
+                list[1] = "Scenario Book -- noface tests -- Unread Saga #1.epub";
+                for (list[2..], 0..) |*name, i| {
+                    name.* = std.fmt.comptimePrint("Unread {d:0>2}.epub", .{i});
+                }
+                const named = list;
+                break :names named;
+            };
+        }.run,
+    },
+    .{
         .name = "a burst of library page turns, on the pager and by swipes alike, turns " ++
             "once, to where they lead",
         .run = struct {

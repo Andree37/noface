@@ -548,14 +548,15 @@ pub const Document = struct {
         }
         var before = chain;
         before.count -= 1;
-        const last_input = (try doc.unfiltered_by(alloc, before, bytes, size_max)).bytes;
-        reading.* = .{
-            .source = .{ .streamed = undefined },
-            .packed_data = .of(bytes, &chain, chain.count),
-            .lent = .{ .doc = doc, .alloc = alloc },
-        };
+        const undone_before = try doc.unfiltered_by(alloc, before, bytes, size_max);
+        const last_input = undone_before.bytes;
         const last = chain.filters[chain.count - 1];
         const params = chain.params[chain.count - 1];
+        reading.* = .{
+            .source = .{ .streamed = undefined },
+            .packed_data = undone_before.packed_data.read_by(last, last_input.len),
+            .lent = .{ .doc = doc, .alloc = alloc },
+        };
         const streamed = &reading.source.streamed;
         try streamed.begin(alloc, last_input, last, params, doc.window, &doc.bytes_decoded);
         doc.window_lent = true;
@@ -606,15 +607,17 @@ pub const Document = struct {
         assert(size_max > 0);
         assert(chain.count <= chain_max);
         var bytes: []const u8 = data;
+        var packed_data: Packed = .none;
         for (chain.filters[0..chain.count], 0..) |filter, i| {
             if (filter.codec()) |codec| {
                 return .{
                     .bytes = bytes,
                     .undecoded = codec,
                     .codec_params = chain.given[i],
-                    .packed_data = .of(data, &chain, @intCast(i)),
+                    .packed_data = packed_data,
                 };
             }
+            packed_data = packed_data.read_by(filter, bytes.len);
             const params = chain.params[i];
             const made = &doc.bytes_decoded;
             bytes = try filters.decode(alloc, bytes, filter, params, size_max, made);
@@ -624,7 +627,7 @@ pub const Document = struct {
             .bytes = bytes,
             .undecoded = null,
             .codec_params = null,
-            .packed_data = .of(data, &chain, chain.count),
+            .packed_data = packed_data,
         };
     }
 
@@ -943,22 +946,22 @@ pub const Decoded = struct {
     packed_data: Packed,
 };
 
-/// The bytes a stream's general filters read, the data as given, and the last of those
-/// filters, whose own work reading them is what they cost (render/picture.zig
-/// `packed_work`): none when no filter undid it.
+/// The bytes a stream's general filters read, by filter: each its own input, the data
+/// as given for the first, what the one before made for each after, whose own work
+/// reading them is what they cost (render/picture.zig `packed_work`). None when no
+/// filter undid it.
 pub const Packed = struct {
-    bytes: u64,
-    by: ?filters.Filter,
+    bytes: std.EnumArray(filters.Filter, u64),
 
-    pub const none: Packed = .{ .bytes = 0, .by = null };
+    pub const none: Packed = .{ .bytes = .initFill(0) };
 
-    /// `data`, read by `chain`'s filters up to its `count`th, the last of them `by`.
-    fn of(data: []const u8, chain: *const Chain, count: u32) Packed {
-        assert(count <= chain.count);
-        if (count == 0) return .none;
-        const by = chain.filters[count - 1];
+    /// The bytes counted, and `input` more read by general filter `by`.
+    fn read_by(packed_data: Packed, by: filters.Filter, input: u64) Packed {
         assert(by.codec() == null); // A general filter's, never a picture codec's
-        return .{ .bytes = data.len, .by = by };
+        var counted = packed_data;
+        counted.bytes.set(by, packed_data.bytes.get(by) + input);
+        assert(counted.bytes.get(by) >= input);
+        return counted;
     }
 };
 
@@ -1745,6 +1748,37 @@ test "a stream's /F is a file it's kept in, no filter; an inline picture's is it
     const inline_dict = (try object.parse(alloc, &tokens)).dict;
     const unfiltered = try doc.unfiltered(alloc, inline_dict, "6869>", 64);
     try std.testing.expectEqualStrings("hi", unfiltered.bytes);
+}
+
+test "a stream's filters each count the bytes they read, the data as given and what's made" {
+    // Once a chain's bytes were counted as the data as given, read by its last filter
+    // alone: a first filter's output, which the last reads, was never counted
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const samples: [4096]u8 = @splat(7);
+    const compressed = try test_files.flate(alloc, &samples);
+    var hex: std.ArrayList(u8) = .empty;
+    for (compressed) |byte| try hex.print(alloc, "{x:0>2}", .{byte});
+    try hex.append(alloc, '>'); // Its end
+    const body = try std.fmt.allocPrint(
+        alloc,
+        "<< /Filter [/ASCIIHexDecode /FlateDecode] /Length {d} >>\nstream\n{s}\nendstream",
+        .{ hex.items.len, hex.items },
+    );
+    const bodies = three_pages ++ [_][]const u8{body};
+    var doc = try Document.open(alloc, try test_files.pdf(alloc, &bodies), "");
+    const stream = (try doc.stream(alloc, .{ .num = 7, .gen = 0 })).?;
+    var reading: Reading = undefined;
+    try doc.begin_reading(alloc, stream, samples.len, &reading);
+    defer reading.end();
+    try std.testing.expectEqual(hex.items.len, reading.packed_data.bytes.get(.ascii_hex));
+    try std.testing.expectEqual(compressed.len, reading.packed_data.bytes.get(.flate));
+    // Undone whole, the same
+    const decoded = try doc.decoded(alloc, stream, samples.len);
+    try std.testing.expectEqualSlices(u8, &samples, decoded.bytes);
+    try std.testing.expectEqual(hex.items.len, decoded.packed_data.bytes.get(.ascii_hex));
+    try std.testing.expectEqual(compressed.len, decoded.packed_data.bytes.get(.flate));
 }
 
 test "a page tree's shared kids are read once: a page listed once, a shared array passed" {

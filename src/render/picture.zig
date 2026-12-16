@@ -723,16 +723,22 @@ fn gray_of(
     return gray;
 }
 
-/// The work a picture's general filters take reading its data as given: Flate's
-/// (`inflated_byte_work`) or another's (`packed_byte_work`) for each byte.
+/// The work a picture's general filters take reading their input, each filter its own:
+/// Flate's (`inflated_byte_work`) or another's (`packed_byte_work`) for each byte.
 fn packed_work(packed_data: pdf_document.Packed) u64 {
-    const by = packed_data.by orelse return 0;
-    assert(by.codec() == null);
-    return switch (by) {
-        .flate => packed_data.bytes * inflated_byte_work,
-        .lzw, .ascii_hex, .ascii85, .run_length => packed_data.bytes * packed_byte_work,
-        .dct, .jpx, .ccitt, .jbig2 => unreachable, // Asserted above
-    };
+    var work: u64 = 0;
+    inline for (comptime std.enums.values(pdf_filters.Filter)) |filter| {
+        const bytes = packed_data.bytes.get(filter);
+        const byte_work = switch (filter) {
+            .flate => inflated_byte_work,
+            .lzw, .ascii_hex, .ascii85, .run_length => packed_byte_work,
+            .dct, .jpx, .ccitt, .jbig2 => 0, // A codec's, never counted
+        };
+        if (byte_work == 0) assert(bytes == 0);
+        work += bytes * byte_work;
+    }
+    assert(work >= packed_data.bytes.get(.flate));
+    return work;
 }
 
 /// A CCITT picture's grays (7.4.6): its rows decoded one at a time (pdf/ccitt.zig), each

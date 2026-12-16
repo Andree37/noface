@@ -80,6 +80,10 @@ const side_max: u32 = unpacked_bytes_max * 8;
 /// of every second, third or so row: no page shows more than a few screens' grays of
 /// one picture.
 const grays_max: u32 = page_work.picture_grays_max;
+/// The most samples a side a gray's square may take (`Unpacking`): a run of a row's
+/// samples' grays as long, each the lightest at most, is added up in 32 bits
+/// (`add_squares`), which takes one instruction on the device where 64 take two.
+const step_max: u32 = std.math.maxInt(u32) / std.math.maxInt(u8);
 
 comptime {
     // An inline picture's bytes joined from the parts of a page's content they run
@@ -91,6 +95,10 @@ comptime {
     // the most of either fits it
     assert(grays_max * gray_work <= page_work.page_work_max);
     assert(unpacked_bytes_max <= page_work.page_work_max);
+    // The fewest steps that make a picture's samples a page's grays (`Unpacking.of`) are
+    // within the most: a step of the longest side over the side of a square of a page's
+    // grays leaves no more than those
+    assert(div_ceil(u32, side_max, std.math.sqrt(grays_max)) <= step_max);
 }
 
 /// The work making a gray of a picture's samples takes: twice a pixel's blending, as a
@@ -1237,14 +1245,15 @@ const Unpacking = struct {
     /// that still leave `wanted` grays or more, two a side for each pixel it's drawn on
     /// (`decoded_per_drawn`), so a pixel's footprint reads a few squares' means and keeps
     /// its share of a thin stroke; never more than a page's grays hold (`grays_max`), nor
-    /// past the longer side, where one gray stands for the whole picture at any step.
+    /// past the longer side, where one gray stands for the whole picture at any step, nor
+    /// past `step_max`, a square's run added up in 32 bits.
     fn for_wanted(info: Info, wanted: u64) Unpacking {
         assert(wanted > 0);
         const least = Unpacking.of(info, grays_max).step;
         // The steps between are halved each turn: the most that leaves `wanted` is within,
         // or none past the least does
         var most_found: u32 = least;
-        var most_steps: u32 = @max(info.width, info.height);
+        var most_steps: u32 = @min(@max(info.width, info.height), step_max);
         assert(least <= most_steps);
         for (0..search_turns_max) |_| {
             if (most_found == most_steps) break;
@@ -1258,6 +1267,7 @@ const Unpacking = struct {
         const unpacking: Unpacking = .at(info, most_found);
         assert(unpacking.count() <= grays_max);
         assert(most_found == least or unpacking.count() >= wanted);
+        assert(unpacking.step <= step_max);
         return unpacking;
     }
 
@@ -1439,7 +1449,7 @@ fn add_squares(sums: []u64, grays: []const u8, step: u32) void {
     assert(step >= 1);
     assert(sums.len == div_ceil(u64, grays.len, step));
     // A run's sum: `step` grays at most, each the lightest at most, in 32 bits
-    assert(@as(u64, step) * std.math.maxInt(u8) <= std.math.maxInt(u32));
+    assert(step <= step_max);
     const count: u32 = @intCast(grays.len); // A row's samples, at most `side_max`
     var from: u32 = 0;
     for (sums) |*sum| {
@@ -2626,6 +2636,27 @@ test "a picture's squares are found by halving the steps, the same as a step at 
             try std.testing.expectEqual(want.step, found.step);
         }
     }
+}
+
+test "a tall, thin picture drawn small takes squares no longer than a run's sum holds" {
+    // Once, a picture a sample wide and 50 million tall drawn at a pixel was made of
+    // squares past what a run of 32 bits adds up, and failed an assertion
+    const info: Info = .{
+        .width = 1,
+        .height = side_max,
+        .samples = .{ .colour = .{ .space = .gray, .bits = 8, .named = true } },
+        .inverted = false,
+    };
+    const unpacking: Unpacking = .for_wanted(info, 1);
+    try std.testing.expectEqual(step_max, unpacking.step);
+    try std.testing.expectEqual(div_ceil(u32, side_max, step_max), unpacking.height);
+    // A row of the lightest grays as long, added up whole
+    const grays = try std.testing.allocator.alloc(u8, step_max);
+    defer std.testing.allocator.free(grays);
+    @memset(grays, std.math.maxInt(u8));
+    var sums: [1]u64 = .{0};
+    add_squares(&sums, grays, step_max);
+    try std.testing.expectEqual(@as(u64, step_max) * std.math.maxInt(u8), sums[0]);
 }
 
 test "a row's grays added into squares are each square's samples added up" {

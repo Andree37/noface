@@ -1008,6 +1008,20 @@ test "a page filling in an indexed space built on itself draws, refused, not rea
     try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 5, 35)); // As gray, black
 }
 
+test "inline pictures drawn one after another each in its own indexed space in place" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The same index, 0, black in the first picture's table and white in the second's:
+    // once, the second was drawn in the first's space, kept by the address both were
+    // read at; and `/I`, Indexed abbreviated, read as gray
+    const content = "q 20 0 0 20 0 0 cm BI /W 1 /H 1 /BPC 8 /CS [/I /G 1 <00ff>] " ++
+        "ID \x00 EI Q q 20 0 0 20 20 0 cm BI /W 1 /H 1 /BPC 8 /CS [/I /G 1 <ff00>] " ++
+        "ID \x00 EI Q";
+    const pixels = try test_draw(arena.allocator(), content, 40);
+    try std.testing.expectEqual(@as(u8, 0), pixel_at(pixels, 40, 10, 30));
+    try std.testing.expectEqual(@as(u8, 255), pixel_at(pixels, 40, 30, 30));
+}
+
 test "a bowtie clips to its two triangles, never to the box its corners sit on" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -290,7 +290,10 @@ pub fn named(
 pub const Spaces = std.AutoHashMapUnmanaged(SpaceKey, Space);
 
 /// A space as the file gives it: an object by number, or an array in place, by its
-/// address, as the document keeps what it reads.
+/// address, as the document keeps what it reads. So an array in place is kept by
+/// address only when the document holds it, for the page at least: never an inline
+/// picture's, read into the content's room, which the next operators are read into
+/// (render/picture.zig `draw_inline`).
 const SpaceKey = union(enum) {
     ref: u32,
     array: usize, // usize: an address

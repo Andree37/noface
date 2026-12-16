@@ -186,7 +186,7 @@ pub fn draw(
             try draw_image(painter, made, spaces, doc, ctm, paint, resources, stream);
         },
         .inline_image => |inline_image| {
-            try draw_inline(painter, spaces, doc, ctm, paint, resources, inline_image);
+            try draw_inline(painter, doc, ctm, paint, resources, inline_image);
         },
     }
 }
@@ -526,17 +526,20 @@ fn making_of(
 const Data = union(enum) { coded: pdf_document.Decoded, samples: *pdf_document.Reading };
 
 /// Draws an inline picture, its data already decrypted with the content stream.
+/// Its dictionary is the content's, read into room the next operators are read into
+/// too, so its spaces are read for it alone, never kept in the page's `color.Spaces`,
+/// which keeps a space in place by its address, the document's own.
 // Assertions: it only reads the file's own picture; Info.of and draw check what's ours.
 fn draw_inline(
     painter: *Painter,
-    spaces: *color.Spaces,
     doc: *Document,
     ctm: Matrix,
     paint: *const Paint,
     resources: Dict,
     inline_image: pdf_content.Inline,
 ) Error!void {
-    const info = try Info.of(doc, painter.work, spaces, inline_image.dict, resources);
+    var own_spaces: color.Spaces = .empty;
+    const info = try Info.of(doc, painter.work, &own_spaces, inline_image.dict, resources);
     const limit = unpacked_limit(painter) orelse return;
     const data = inline_image.data;
     const unpacked = doc.unfiltered(painter.work, inline_image.dict, data, limit) catch |err| {

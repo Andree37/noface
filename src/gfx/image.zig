@@ -444,7 +444,7 @@ fn decoded_as(
             past_limit = true;
             continue;
         }
-        work.rewind(kept);
+        work.begin_try(kept);
         if (decoded_at(Format, out, encoded, reading, attempt, work)) |gray| {
             if (scale != first) {
                 log.info("picture of {d}x{d} decoded at 1/{d}: too large at its own", .{
@@ -1010,6 +1010,20 @@ test "a picture past the workspace's limit is undecodable, one short of memory n
     try std.testing.expect(inflate.could_inflate_to(deflated.len, size_huge));
     const huge = Encoded{ .bytes = &deflated, .inflate_to = size_huge };
     const decoding = decoded_into(alloc, huge, target, test_memory);
+    try std.testing.expectError(error.Undecodable, decoding);
+}
+
+test "a JPEG 2000 picture past the workspace's limit is undecodable, its tiles given back" {
+    const alloc = std.testing.allocator;
+    const data = test_picture("fuzz/s17x9_gray.j2k");
+    const target = Target{ .own = decoded.pixels_max };
+    // Room for its headers, not its tile: each tile's memory is given back as it's
+    // done, and the refusal is still the try's, at every scale
+    var work = workspace.Workspace.init(alloc, 1024);
+    defer work.reset();
+    var budget: Budget = .unlimited;
+    const reading = Jpx.reading_of(.adobe, &budget);
+    const decoding = decoded_as(Jpx, alloc, data, reading, target, &work);
     try std.testing.expectError(error.Undecodable, decoding);
 }
 

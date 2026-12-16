@@ -53,9 +53,11 @@ pub const Workspace = struct {
     limit: u64,
     used: u64 = 0,
     peak: u64 = 0,
-    /// Whether a block was refused since the last `rewind` for the workspace's own
-    /// limit, not for want of the parent's memory: a decoding past its limit never fits
-    /// however long it waits, where the parent may have room later.
+    /// Whether a block was refused for the workspace's own limit since the try under way
+    /// began (`begin_try`), not for want of the parent's memory: a decoding past its
+    /// limit never fits however long it waits, where the parent may have room later.
+    /// Kept across `rewind`, as a decoder rewinds within one try (each JPEG 2000 tile's
+    /// memory is given back), and the refusal is the try's.
     limit_reached: bool = false,
     blocks: [blocks_max]Block = undefined,
     count: u32 = 0,
@@ -102,13 +104,21 @@ pub const Workspace = struct {
             work.parent.rawFree(block.memory, block.alignment, @returnAddress());
         }
         work.used = at.used;
-        work.limit_reached = false;
         assert(work.count == at.count);
     }
 
-    /// Hands back every block.
+    /// Hands back every block taken since `at`, and forgets the refusals of the tries
+    /// before: the try that begins is judged by its own.
+    pub fn begin_try(work: *Workspace, at: Mark) void {
+        work.rewind(at);
+        work.limit_reached = false;
+        assert(work.count == at.count);
+        assert(work.used == at.used);
+    }
+
+    /// Hands back every block, and forgets every refusal: the workspace as new.
     pub fn reset(work: *Workspace) void {
-        work.rewind(.{ .count = 0, .used = 0 });
+        work.begin_try(.{ .count = 0, .used = 0 });
         assert(work.count == 0);
         assert(work.used == 0);
     }
@@ -159,9 +169,12 @@ test "a workspace hands its blocks back at once, and keeps to its limit" {
     try std.testing.expectError(error.OutOfMemory, alloc.alloc(u8, 300));
     try std.testing.expect(work.limit_reached);
     try std.testing.expectEqual(@as(u64, 800), work.used);
+    // Given back within the try, the refusal is still the try's
     work.rewind(kept);
-    try std.testing.expect(!work.limit_reached);
+    try std.testing.expect(work.limit_reached);
     try std.testing.expectEqual(@as(u64, 400), work.used);
+    work.begin_try(kept);
+    try std.testing.expect(!work.limit_reached);
     const last = try alloc.alloc(u8, 600);
     alloc.free(first); // Not the last: waits for the reset
     alloc.free(last); // The last block comes back at once

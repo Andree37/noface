@@ -1063,28 +1063,32 @@ fn encoding_again(ranges: []const cmap_mod.CidRange, selects: *const cmap_mod.Cm
 fn put_cid_ranges(writer: *MapWriter) error{OutOfMemory}!void {
     const ranges = writer.cid_ranges.items;
     assert(ranges.len <= ranges_mod.ranges_max);
-    // A turn whose number no character has writes nothing, so the turns are counted, not
-    // the writes: over all the ranges, against one budget, as `encoding_again` checks
-    // them. Else ranges of numbers past every character would turn billions of times.
-    var turns: u32 = 0;
+    // Only the codes whose numbers are characters are turned through, each turn a write
+    // the map counts (`full`): numbers past every character, or surrogates, are passed
+    // over whole, so a range of them takes nothing from the ranges after it
     for (ranges) |cid_range| {
         assert(cid_range.first <= cid_range.last);
-        const codes = @as(u64, cid_range.last - cid_range.first) + 1;
-        const count: u32 = @intCast(@min(codes, map_writes_max - turns));
-        for (0..count) |i| {
-            if (writer.full()) return;
-            const code = cid_range.first + @as(u32, @intCast(i));
-            const number = cid_range.cid +| (code - cid_range.first);
-            // A number no character has: none for the code
-            if (number > 0 and number <= code_point_max) {
-                const char: u21 = @intCast(number);
-                if (!utf16.is_surrogate(char)) try writer.put(code, Chars.one(char));
+        const number_last = @as(u64, cid_range.cid) + (cid_range.last - cid_range.first);
+        for (char_numbers) |span| {
+            const from = @max(cid_range.cid, span[0]);
+            const to = @min(number_last, span[1]);
+            if (from > to) continue; // None of the range's numbers in it
+            for (@intCast(from)..@intCast(to + 1)) |number| {
+                if (writer.full()) return;
+                const code = cid_range.first + @as(u32, @intCast(number - cid_range.cid));
+                try writer.put(code, Chars.one(@intCast(number)));
             }
         }
-        turns += count;
     }
-    assert(turns <= map_writes_max);
+    assert(writer.written <= map_writes_max);
 }
+
+/// The numbers that are characters, in two spans: past 0, which stands for none, up
+/// to the surrogates, and past them to the last (Unicode 3.9).
+const char_numbers = [_][2]u32{
+    .{ 1, utf16.surrogate_first - 1 },
+    .{ utf16.surrogate_last + 1, code_point_max },
+};
 
 /// The most codes a whole `ToUnicode` map is read for: a font selects 65536 glyphs at
 /// most (a CID's most, `cid_max`), the map's memory a few megabytes then. And the most
@@ -1281,7 +1285,7 @@ test "a ToUnicode map written as CID ranges gives their numbers; the identity, n
     try std.testing.expectEqual(@as(u32, 0), again.count());
 }
 
-test "a ToUnicode map's CID ranges that write nothing are turned a bounded number of times" {
+test "a ToUnicode map's CID ranges that write nothing take no turns from the ranges after" {
     // Every range's numbers past Unicode, so no turn writes a code: once, each range
     // turned as far as the map's writes, billions of turns in all, and the font's
     // reading hung
@@ -1291,15 +1295,18 @@ test "a ToUnicode map's CID ranges that write nothing are turned a bounded numbe
     var data: std.ArrayList(u8) = .empty;
     try data.appendSlice(alloc, "begincmap");
     const section_entries = 100; // As many as a CMap's section holds (9.7.5.4)
-    for (0..ranges_mod.ranges_max / section_entries) |_| {
+    for (0..ranges_mod.ranges_max / section_entries - 1) |_| {
         try data.print(alloc, " {d} begincidrange", .{section_entries});
         for (0..section_entries) |_| try data.appendSlice(alloc, " <0> <3ffff> 1114112");
         try data.appendSlice(alloc, " endcidrange");
     }
-    try data.appendSlice(alloc, " endcmap");
+    // A range of real characters after them is read: once the ranges before, turned
+    // a code at a time, took every turn the map was allowed
+    try data.appendSlice(alloc, " 1 begincidrange <41> <42> 65 endcidrange endcmap");
     var map: Map = .empty;
     try read_cmap(alloc, data.items, &map, &cmap_mod.Cmap.identity);
-    try std.testing.expectEqual(@as(u32, 0), map.count());
+    try std.testing.expectEqual(@as(u32, 2), map.count());
+    try std.testing.expectEqual(@as(u21, 'B'), map.get(0x42).?.slice()[0]);
 }
 
 test "a font's widths vary when two it gives differ, the 0s it gives none left out" {

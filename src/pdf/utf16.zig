@@ -42,6 +42,10 @@ pub fn is_surrogate(code_point: u21) bool {
     return code_point >= high_first and code_point <= low_last;
 }
 
+/// The first and last surrogates, the high ones' first and the low ones' last.
+pub const surrogate_first = high_first;
+pub const surrogate_last = low_last;
+
 const high_first = 0xd800;
 const high_last = 0xdbff;
 const low_first = 0xdc00;

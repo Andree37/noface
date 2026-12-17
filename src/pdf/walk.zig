@@ -293,21 +293,17 @@ pub fn page_contents(
     // What the parts may still unpack to: the page's content is one stream however
     // it's divided (7.8.2), held to `content_size_max` together, so a part past what's
     // left is too large, passed over, never more than the page's memory was meant for.
-    // A part takes the more of what it unpacks to and what undoing its filters read to
-    // make it, which `Document.bytes_decoded` counts besides what they made: parts
-    // unpacking to nothing, or one named over and over, are no endless work, and a
-    // real page's parts, which make more than they read, are held to what they make
+    // A part takes the more of what it unpacks to and what its filters read to make it
+    // (`StreamBytes.read`), each filter's input once: parts unpacking to nothing, or one
+    // named over and over, are no endless work, and a real page's parts, which make more
+    // than they read, are held to what they make
     var size_left: u32 = content_size_max;
     for (refs) |part| {
         if (part != .ref) continue;
         if (size_left == 0) break; // Every part after is too large
-        const decoded_before = doc.bytes_decoded;
         // A broken part, or too large, passed over: the rest read
         const unpacked = try doc.stream_bytes(work, part.ref, size_left) orelse continue;
-        // An unfiltered part is the file's own, as long as it is, and reads nothing more
-        const made = unpacked.bytes.len;
-        const read = (doc.bytes_decoded - decoded_before) -| made;
-        const taken = @max(made, read);
+        const taken = @max(unpacked.bytes.len, unpacked.read);
         size_left -= @intCast(@min(size_left, taken));
         assert(count < streams.len); // A stream for each part at most
         streams[count] = unpacked.bytes;

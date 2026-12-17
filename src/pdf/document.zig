@@ -489,7 +489,11 @@ pub const Document = struct {
         };
         if (unfiltered_data.undecoded != null) return null;
         assert(unfiltered_data.bytes.len <= @max(size_max, given.data.len));
-        return .{ .bytes = unfiltered_data.bytes, .dict = given.dict };
+        return .{
+            .bytes = unfiltered_data.bytes,
+            .dict = given.dict,
+            .read = unfiltered_data.packed_data.total(),
+        };
     }
 
     /// `decoded`, the stream decoded: decrypted, then through its filters.
@@ -963,6 +967,14 @@ pub const Packed = struct {
         assert(counted.bytes.get(by) >= input);
         return counted;
     }
+
+    /// The bytes every general filter read together: the work of undoing them all.
+    pub fn total(packed_data: Packed) u64 {
+        var sum: u64 = 0;
+        for (packed_data.bytes.values) |bytes| sum += bytes;
+        assert(sum >= packed_data.bytes.get(.flate));
+        return sum;
+    }
 };
 
 /// A stream's data read a piece at a time as its filters undo it
@@ -1007,10 +1019,12 @@ pub const Reading = struct {
     }
 };
 
-/// A stream's data unpacked (`Document.stream_bytes`), and its dictionary.
+/// A stream's data unpacked (`Document.stream_bytes`), its dictionary, and the bytes its
+/// general filters read to unpack it (`Packed.total`): none when no filter packs it.
 pub const StreamBytes = struct {
     bytes: []const u8,
     dict: Dict,
+    read: u64,
 };
 
 /// The most filters one stream is run through.
@@ -1779,6 +1793,9 @@ test "a stream's filters each count the bytes they read, the data as given and w
     try std.testing.expectEqualSlices(u8, &samples, decoded.bytes);
     try std.testing.expectEqual(hex.items.len, decoded.packed_data.bytes.get(.ascii_hex));
     try std.testing.expectEqual(compressed.len, decoded.packed_data.bytes.get(.flate));
+    // Each filter's input once, whatever else the document counted undoing it
+    const unpacked = (try doc.stream_bytes(alloc, .{ .num = 7, .gen = 0 }, samples.len)).?;
+    try std.testing.expectEqual(hex.items.len + compressed.len, unpacked.read);
 }
 
 test "a page tree's shared kids are read once: a page listed once, a shared array passed" {

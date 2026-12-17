@@ -285,7 +285,7 @@ pub const Plan = struct {
 
     /// Whether a tile made by `plan` serves `wanted` too: the same pattern placed alike,
     /// as much of it held.
-    fn serves(plan: Plan, wanted: Plan) bool {
+    pub fn serves(plan: Plan, wanted: Plan) bool {
         assert(plan.pattern == wanted.pattern);
         const same_place = std.meta.eql(plan.to_device, wanted.to_device);
         return same_place and plan.x.holds(wanted.x) and plan.y.holds(wanted.y);
@@ -522,6 +522,19 @@ pub const Tiles = struct {
         for (0..tiles.count + 1) |_| {
             const tile = at orelse return null;
             if (tile.plan.serves(plan)) return tile;
+            at = tile.next;
+        } else unreachable; // A list ends: each tile is put at a head once
+    }
+
+    /// Whether a tile is made for `plan`'s pattern placed as `plan` places it, however
+    /// much of it the tile holds.
+    pub fn placed(tiles: *const Tiles, plan: Plan) bool {
+        assert(tiles.heads.count() <= tiles.count);
+        var at = tiles.heads.get(plan.pattern);
+        // Each tile of the pattern once: its list holds no more than all the tiles
+        for (0..tiles.count + 1) |_| {
+            const tile = at orelse return false;
+            if (std.meta.eql(tile.plan.to_device, plan.to_device)) return true;
             at = tile.next;
         } else unreachable; // A list ends: each tile is put at a head once
     }

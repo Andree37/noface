@@ -526,9 +526,33 @@ const Drawing = struct {
             .too_large => return flat,
         };
         const made = drawing.tiles.find(plan) orelse
-            try drawing.tile_begun(plan, ref, pattern) orelse return flat;
+            try drawing.tile_begun(try drawing.tile_planned(asked, plan), ref, pattern) orelse
+            return flat;
         assert(made.plan.pattern == ref.num);
         return .{ .tiled = .{ .tile = made, .gray = if (made.plan.coloured) null else gray } };
+    }
+
+    /// The plan a new tile is made by for `asked`, whose operator's own reach `plan`
+    /// is, no tile serving it: that, the pattern's first tile placed so; past it, one for
+    /// the whole page, when it fits what's left of the page's memory for tiles, so the
+    /// shapes after are served by it, never a tile and a search through them each, as
+    /// shapes scattered over a page painted in one pattern once made.
+    fn tile_planned(drawing: *Drawing, asked: tile.Asked, plan: tile.Plan) Error!tile.Plan {
+        assert(plan.pattern == asked.ref.num);
+        assert(drawing.tiles.find(plan) == null);
+        if (!drawing.tiles.placed(plan)) return plan;
+        const page = drawing.painter.page;
+        const whole: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
+        const doc = drawing.doc;
+        const planned = try tile.Plan.of(doc, asked.ref.num, asked.dict, asked.to_device, whole);
+        const page_plan = switch (planned) {
+            .planned => |page_plan| page_plan,
+            .nothing, .too_large => return plan,
+        };
+        if (!(page_plan.bytes() <= drawing.tiles.bytes_left)) return plan;
+        // The page holds the operator's reach, but its cell's edges are rounded apart
+        if (!page_plan.serves(plan)) return plan;
+        return page_plan;
     }
 
     /// A new tile for `plan`, of pattern `ref` and its dictionary `pattern`: its cell's
@@ -2439,6 +2463,38 @@ test "a tiling pattern paints every shape painted in it, not only the first" {
     // The square between the cells unpainted, the one inside a cell painted
     try std.testing.expectEqual(@as(u8, 255), at(pixels, 45, 7));
     try std.testing.expectEqual(@as(u8, 0), at(pixels, 7, 7));
+}
+
+test "shapes scattered over a page in one pattern are each painted, by one tile past the first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Once each square was made a tile of its own, the page's tiles searched through
+    // for every one after: a page of hundreds took time and memory to its bound
+    var content: std.ArrayList(u8) = .empty;
+    try content.appendSlice(alloc, "/Pattern cs /P scn ");
+    const across = 10;
+    const down = 6;
+    for (0..down) |row| for (0..across) |column| {
+        try content.print(alloc, "{d} {d} 2 2 re f ", .{ column * 10 + 4, row * 10 + 4 });
+    };
+    const steps = "/PatternType 1 /PaintType 1 /TilingType 1 /XStep 100 /YStep 100 ";
+    const pdf = try test_files.pdf(alloc, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Contents 4 0 R " ++
+            "/Resources << /Pattern << /P 5 0 R >> >> >>",
+        try test_files.stream(alloc, "", content.items),
+        try test_files.stream(alloc, steps ++ "/BBox [0 0 100 100]", "0 g 0 0 100 100 re f"),
+    });
+    const pixels = try drawn(alloc, pdf);
+    for (0..down) |row| for (0..across) |column| {
+        const x = column * 10 + 4;
+        const y_up = row * 10 + 4;
+        try std.testing.expectEqual(@as(u8, 0), pixels[(59 - y_up) * 100 + x]);
+        // Between the squares, nothing painted
+        try std.testing.expectEqual(@as(u8, 255), pixels[(59 - y_up) * 100 + x + 3]);
+    };
 }
 
 test "a tiling pattern whose cell can't be read stands in as its gray, its reading let go of" {

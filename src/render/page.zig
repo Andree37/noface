@@ -533,26 +533,32 @@ const Drawing = struct {
     }
 
     /// The plan a new tile is made by for `asked`, whose operator's own reach `plan`
-    /// is, no tile serving it: that, the pattern's first tile placed so; past it, one for
-    /// the whole page, when it fits what's left of the page's memory for tiles, so the
-    /// shapes after are served by it, never a tile and a search through them each, as
-    /// shapes scattered over a page painted in one pattern once made.
+    /// is, no tile serving it: that, or, once the tiles made for the pattern placed so
+    /// take as much memory as it, one grown from the last (`tile.grown_reach`) that
+    /// fits what's left of the page's memory for tiles and the raster's band. So a few
+    /// shapes in a pattern take tiles of their own reach, and shapes scattered over a
+    /// page in one take a few tiles grown, never a tile each and a search through them,
+    /// their memory no more than twice what tiles of each one's reach would take.
     fn tile_planned(drawing: *Drawing, asked: tile.Asked, plan: tile.Plan) Error!tile.Plan {
         assert(plan.pattern == asked.ref.num);
         assert(drawing.tiles.find(plan) == null);
-        if (!drawing.tiles.placed(plan)) return plan;
+        const placed = drawing.tiles.placed(plan) orelse return plan;
         const page = drawing.painter.page;
-        const whole: raster.Box = .{ .x0 = 0, .y0 = 0, .x1 = page.width, .y1 = page.height };
+        const reach = tile.grown_reach(placed.last.plan.seen, plan.seen, page.width, page.height);
         const doc = drawing.doc;
-        const planned = try tile.Plan.of(doc, asked.ref.num, asked.dict, asked.to_device, whole);
-        const page_plan = switch (planned) {
-            .planned => |page_plan| page_plan,
+        const planned = try tile.Plan.of(doc, asked.ref.num, asked.dict, asked.to_device, reach);
+        const grown = switch (planned) {
+            .planned => |grown| grown,
             .nothing, .too_large => return plan,
         };
-        if (!(page_plan.bytes() <= drawing.tiles.bytes_left)) return plan;
-        // The page holds the operator's reach, but its cell's edges are rounded apart
-        if (!page_plan.serves(plan)) return plan;
-        return page_plan;
+        // Grown once the memory its smaller tiles take has paid for it
+        if (placed.bytes < grown.bytes()) return plan;
+        if (!(grown.bytes() <= drawing.tiles.bytes_left)) return plan;
+        // A cell grown may be wider than the raster draws across
+        if (!drawing.painter.raster.holds(grown.x.cell_pixels)) return plan;
+        // It holds the operator's reach, but its cell's edges are rounded apart
+        if (!grown.serves(plan)) return plan;
+        return grown;
     }
 
     /// A new tile for `plan`, of pattern `ref` and its dictionary `pattern`: its cell's
@@ -2465,7 +2471,7 @@ test "a tiling pattern paints every shape painted in it, not only the first" {
     try std.testing.expectEqual(@as(u8, 0), at(pixels, 7, 7));
 }
 
-test "shapes scattered over a page in one pattern are each painted, by one tile past the first" {
+test "shapes scattered over a page in one pattern are each painted, by a few tiles grown" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();

@@ -188,6 +188,8 @@ pub const Plan = struct {
     low: [2]f32,
     x: Axis,
     y: Axis,
+    /// The device pixels it was planned to hold (`of`'s `seen`).
+    seen: raster.Box,
 
     /// Pattern `pattern`, its dictionary `dict`, placed by `to_device`, which already
     /// holds its `/Matrix`, as seen through the device pixels of `seen`: nothing for a
@@ -238,6 +240,7 @@ pub const Plan = struct {
             .low = .{ @floatCast(low_x), @floatCast(low_y) },
             .x = x,
             .y = y,
+            .seen = seen,
         };
         if (!(plan.bytes() <= bytes_most)) return .too_large;
         return .{ .planned = plan };
@@ -291,6 +294,32 @@ pub const Plan = struct {
         return same_place and plan.x.holds(wanted.x) and plan.y.holds(wanted.y);
     }
 };
+
+/// The device pixels a pattern's tile grown from its `last` is planned to hold, for an
+/// operator reaching `seen`: both, twice as wide and high, inside the page `width` by
+/// `height`. So each tile grown for a pattern placed alike holds at least twice the
+/// last's sides, or the page's.
+pub fn grown_reach(last: raster.Box, seen: raster.Box, width: u32, height: u32) raster.Box {
+    assert(last.x0 <= last.x1);
+    assert(seen.x0 <= seen.x1);
+    const joined: raster.Box = .{
+        .x0 = @min(last.x0, seen.x0),
+        .y0 = @min(last.y0, seen.y0),
+        .x1 = @max(last.x1, seen.x1),
+        .y1 = @max(last.y1, seen.y1),
+    };
+    const half_x = @max(1, (joined.x1 - joined.x0) / 2);
+    const half_y = @max(1, (joined.y1 - joined.y0) / 2);
+    const grown: raster.Box = .{
+        .x0 = @min(joined.x0 -| half_x, width),
+        .y0 = @min(joined.y0 -| half_y, height),
+        .x1 = @min(joined.x1 +| half_x, width),
+        .y1 = @min(joined.y1 +| half_y, height),
+    };
+    assert(grown.x0 <= grown.x1);
+    assert(grown.y0 <= grown.y1);
+    return grown;
+}
 
 /// The range of the box's space, from its lower corner, the device pixels of `seen`
 /// reach through `to_cell`, along each axis.
@@ -526,18 +555,29 @@ pub const Tiles = struct {
         } else unreachable; // A list ends: each tile is put at a head once
     }
 
-    /// Whether a tile is made for `plan`'s pattern placed as `plan` places it, however
-    /// much of it the tile holds.
-    pub fn placed(tiles: *const Tiles, plan: Plan) bool {
+    /// The tiles made for `plan`'s pattern placed as `plan` places it, however much of
+    /// it each holds: the last made, and the memory they take together. Null for none.
+    pub fn placed(tiles: *const Tiles, plan: Plan) ?Placed {
         assert(tiles.heads.count() <= tiles.count);
+        var found: ?Placed = null;
         var at = tiles.heads.get(plan.pattern);
-        // Each tile of the pattern once: its list holds no more than all the tiles
+        // Each tile of the pattern once, the last made first: its list holds no more
+        // than all the tiles
         for (0..tiles.count + 1) |_| {
-            const tile = at orelse return false;
-            if (std.meta.eql(tile.plan.to_device, plan.to_device)) return true;
+            const tile = at orelse break;
+            if (std.meta.eql(tile.plan.to_device, plan.to_device)) {
+                if (found) |*so_far| {
+                    so_far.bytes += tile.plan.bytes();
+                } else found = .{ .last = tile, .bytes = tile.plan.bytes() };
+            }
             at = tile.next;
         } else unreachable; // A list ends: each tile is put at a head once
+        if (found) |so_far| assert(so_far.bytes >= so_far.last.plan.bytes());
+        return found;
     }
+
+    /// What `placed` finds.
+    pub const Placed = struct { last: *const Tile, bytes: u64 };
 
     /// A tile for `plan`, made in `work` and kept, its memory taken from what's left;
     /// null when it doesn't fit.

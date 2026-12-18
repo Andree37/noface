@@ -191,17 +191,23 @@ const Event = union(enum) {
 /// Numbered never: an element inside a skipped one, whose content is never read.
 const unnumbered = std.math.maxInt(u32);
 
-/// A walk of a page's elements, nested as a browser nests them: an element closed by a
-/// tag that closes one around it is closed with it; a closing tag with no element of
-/// its name open is passed over. Each element is numbered in the order it opens, the
-/// same on every walk of the same page.
+/// A walk of a page's elements, nested as a browser nests them (HTML 13.2.6): a tag that
+/// a browser takes to end an element open (a block ending a paragraph, an item the item
+/// before) ends it; a closing tag ends the elements open down to its own, and one with
+/// none of its name open is passed over; a `<` starting no tag is text. Each element is
+/// numbered in the order it opens, the same on every walk of the same page.
 const Walk = struct {
     tokens: xml.Tokenizer,
     stack: [depth_max]struct { index: u32, name: []const u8 } = undefined,
     depth: u32 = 0,
     count: u32 = 0,
-    /// The elements still to close, from the top of the stack, before the next token.
+    /// The elements still to close, from the top of the stack, before the next event.
     closing: u32 = 0,
+    /// An opening tag held while the elements it ends close.
+    waiting: ?xml.Tag = null,
+    /// An element opened that closes at once, its closing the next event: one with no
+    /// content, or one nested past the deepest, never put on the stack.
+    closes_now: ?u32 = null,
     /// Inside a skipped element: the depth it's at in the stack.
     skipping: ?u32 = null,
 
@@ -214,18 +220,40 @@ const Walk = struct {
     fn next(w: *Walk) ?Event {
         assert(w.depth <= depth_max);
         assert(w.closing <= w.depth);
-        // A token read each turn, or an element closed
-        for (0..w.tokens.data.len + depth_max + 1) |_| {
+        // A token read each turn, or an element closed or opened
+        for (0..2 * (w.tokens.data.len + depth_max + 1)) |_| {
+            if (w.closes_now) |index| {
+                w.closes_now = null;
+                return .{ .close = index };
+            }
             if (w.closing > 0) {
                 w.closing -= 1;
                 return w.pop();
+            }
+            if (w.waiting) |tag| {
+                w.waiting = null;
+                if (w.opened(tag)) |event| return event;
+                continue;
             }
             const token = w.tokens.next() orelse {
                 if (w.depth == 0) return null;
                 return w.pop();
             };
             switch (token) {
-                .open => |tag| if (w.opened(tag)) |event| return event,
+                .open => |tag| {
+                    // No tag's name: what was read is text, as a browser reads it
+                    if (tag.name.len == 0 or !std.ascii.isAlphabetic(tag.name[0])) {
+                        if (w.skipping != null) continue;
+                        return .{ .text = w.tokens.data[w.tokens.token_start..w.tokens.position] };
+                    }
+                    const ends = if (w.skipping == null) w.implied(tag.name) else 0;
+                    if (ends == 0) {
+                        if (w.opened(tag)) |event| return event;
+                        continue;
+                    }
+                    w.closing = ends;
+                    w.waiting = tag;
+                },
                 .close => |name| w.close_to(name),
                 .text => |text| if (w.skipping == null) return .{ .text = text },
             }
@@ -244,10 +272,10 @@ const Walk = struct {
         return .{ .close = index };
     }
 
-    /// An opening tag's event: none inside a skipped element. One with no content, or
-    /// one nested past the deepest, closes at once.
+    /// An opening tag's event: none inside a skipped element.
     fn opened(w: *Walk, tag: xml.Tag) ?Event {
         assert(w.closing == 0); // Every element due to close closed first
+        assert(w.closes_now == null);
         const kind = kind_of(tag.name);
         const closes_at_once = kind == .empty or tag.self_closing or w.depth == depth_max;
         if (w.skipping != null) {
@@ -256,12 +284,11 @@ const Walk = struct {
         }
         const index = w.count;
         w.count += 1;
-        w.push(index, tag.name);
-        assert(w.count == index + 1);
         if (closes_at_once) {
-            w.closing += 1; // Its closing, the next event
-        } else if (kind == .skipped) {
-            w.skipping = w.depth - 1;
+            w.closes_now = index;
+        } else {
+            w.push(index, tag.name);
+            if (kind == .skipped) w.skipping = w.depth - 1;
         }
         return .{ .open = .{
             .index = index,
@@ -277,6 +304,55 @@ const Walk = struct {
         w.depth += 1;
     }
 
+    /// How many elements open an opening tag `name` ends, as a browser ends them (HTML
+    /// 13.2.6.4.7): a block ends a paragraph open, an item the item open in its list, a
+    /// row or a cell the one open in its table.
+    fn implied(w: *const Walk, name: []const u8) u32 {
+        assert(w.skipping == null);
+        var deepest: ?u32 = null; // The outermost element ended
+        if (one_of(name, &ends_paragraph)) deepest = w.open_within(&.{"p"}, &paragraph_scope);
+        const own = w.own_kind_open(name);
+        if (own) |at| deepest = if (deepest) |p| @min(p, at) else at;
+        const at = deepest orelse return 0;
+        assert(at < w.depth);
+        return w.depth - at;
+    }
+
+    /// Where an item, a term, a row or a cell an opening tag `name` ends is open: the one
+    /// of its own kind, in its own list or table. Null for none, or another tag.
+    fn own_kind_open(w: *const Walk, name: []const u8) ?u32 {
+        assert(name.len > 0);
+        if (std.ascii.eqlIgnoreCase(name, "li")) {
+            return w.open_within(&.{"li"}, &(.{ "ul", "ol" } ++ paragraph_scope));
+        }
+        if (one_of(name, &.{ "dt", "dd" })) {
+            return w.open_within(&.{ "dt", "dd" }, &(.{"dl"} ++ paragraph_scope));
+        }
+        if (std.ascii.eqlIgnoreCase(name, "tr")) return w.open_within(&.{"tr"}, &.{"table"});
+        if (one_of(name, &.{ "td", "th" })) {
+            return w.open_within(&.{ "td", "th" }, &.{ "tr", "table" });
+        }
+        assert(w.depth <= depth_max);
+        return null;
+    }
+
+    /// Where in the stack the innermost element of `names` is open, looking no further
+    /// out than the innermost of `bounds`: null for none there.
+    fn open_within(
+        w: *const Walk,
+        comptime names: []const []const u8,
+        comptime bounds: []const []const u8,
+    ) ?u32 {
+        var at = w.depth;
+        while (at > 0) {
+            at -= 1;
+            const open = w.stack[at].name;
+            if (one_of(open, names)) return at;
+            if (one_of(open, bounds)) return null;
+        }
+        return null;
+    }
+
     /// A closing tag: the elements open down to the one it closes, if one does.
     fn close_to(w: *Walk, name: []const u8) void {
         assert(w.closing == 0);
@@ -290,6 +366,19 @@ const Walk = struct {
             }
         }
     }
+};
+
+/// The tags whose opening ends a paragraph open (HTML 13.2.6.4.7, "in body").
+const ends_paragraph = [_][]const u8{
+    "address", "article",  "aside",      "blockquote", "details", "dialog", "div",
+    "dl",      "fieldset", "figcaption", "figure",     "footer",  "form",   "h1",
+    "h2",      "h3",       "h4",         "h5",         "h6",      "header", "hgroup",
+    "hr",      "main",     "menu",       "nav",        "ol",      "p",      "pre",
+    "section", "table",    "ul",         "li",         "dd",      "dt",
+};
+/// What a paragraph open is looked for inside of, and no further (its "button scope").
+const paragraph_scope = [_][]const u8{
+    "button", "table", "td", "th", "caption", "html", "template", "object", "marquee", "applet",
 };
 
 /// Every element's counts and score, by its number (`Walk`).
@@ -543,17 +632,41 @@ fn picture_source(attributes: []const u8) ?[]const u8 {
     return candidates.next() orelse src;
 }
 
-/// `text` written as XHTML text or an attribute's value: its markup characters escaped.
-fn escaped(out: *std.ArrayList(u8), alloc: std.mem.Allocator, text: []const u8) !void {
+/// `text`, a page's, written as XHTML text or an attribute's value: its markup
+/// characters escaped, and what XML can't hold left out (XML 1.0, 2.2, `Char`): a
+/// control character but a tab or line break, and bytes that aren't UTF-8, each a
+/// replacement character.
+pub fn escaped(out: *std.ArrayList(u8), alloc: std.mem.Allocator, text: []const u8) !void {
     const before = out.items.len;
-    for (text) |byte| switch (byte) {
-        '&' => try out.appendSlice(alloc, "&amp;"),
-        '<' => try out.appendSlice(alloc, "&lt;"),
-        '>' => try out.appendSlice(alloc, "&gt;"),
-        '"' => try out.appendSlice(alloc, "&quot;"),
-        else => try out.append(alloc, byte),
-    };
-    assert(out.items.len - before >= text.len); // Each byte kept or written longer
+    var at: u32 = 0;
+    // A character, or a byte that starts none, each turn
+    while (at < text.len) {
+        const byte = text[at];
+        if (byte < 0x80) {
+            at += 1;
+            switch (byte) {
+                '&' => try out.appendSlice(alloc, "&amp;"),
+                '<' => try out.appendSlice(alloc, "&lt;"),
+                '>' => try out.appendSlice(alloc, "&gt;"),
+                '"' => try out.appendSlice(alloc, "&quot;"),
+                '\t', '\n', '\r' => try out.append(alloc, byte),
+                else => if (byte >= ' ' and byte != 0x7f) try out.append(alloc, byte),
+            }
+            continue;
+        }
+        const length = std.unicode.utf8ByteSequenceLength(byte) catch 0;
+        const whole = length > 0 and at + length <= text.len and
+            std.unicode.utf8ValidateSlice(text[at..][0..length]);
+        if (whole) {
+            try out.appendSlice(alloc, text[at..][0..length]);
+            at += length;
+        } else {
+            try out.appendSlice(alloc, "\u{fffd}");
+            at += 1;
+        }
+    }
+    assert(at == text.len);
+    assert(std.unicode.utf8ValidateSlice(out.items[before..]));
 }
 
 /// The tag an element is written with in the article, null for one written as its
@@ -755,4 +868,41 @@ test "broken markup is read as well as it goes, every tag written closed" {
     // A page with no text has no article
     const pictures_alone = "<html><body><img src=a.png></body>";
     try std.testing.expectEqual(null, try read(alloc, pictures_alone, "https://s.org/"));
+}
+
+test "paragraphs and items left open are ended as a browser ends them, however many" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Once each unclosed paragraph nested inside the one before, past the deepest, and
+    // the walk failed an assertion; and their text ran together, the list after it lost
+    var page: std.ArrayList(u8) = .empty;
+    try page.appendSlice(alloc, "<div>");
+    for (0..depth_max + 100) |_| {
+        try page.appendSlice(alloc, "<p>A paragraph left open, long enough to count, as many are.");
+    }
+    try page.appendSlice(alloc, "<ul><li>first item<li>second item</ul></div>");
+    const article = (try read(alloc, page.items, "https://s.org/")).?;
+    const one = "<p>A paragraph left open, long enough to count, as many are.</p>";
+    try std.testing.expectEqual(@as(usize, depth_max + 100), std.mem.count(u8, article.body, one));
+    const items = "<ul><li>first item</li><li>second item</li></ul>";
+    try std.testing.expect(std.mem.indexOf(u8, article.body, items) != null);
+}
+
+test "a < that starts no tag is text, never a tag without a name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page = "<body><p>We know that x < y holds and that y > z, which is long enough.</p>" ++
+        "<p><></p></body>";
+    const article = (try read(alloc, page, "https://s.org/")).?;
+    try std.testing.expect(std.mem.indexOf(u8, article.body, "x &lt; y holds") != null);
+}
+
+test "text written into the book is XML's: controls left out, bytes not UTF-8 replaced" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    try escaped(&out, arena.allocator(), "a\x01b\xffc<\u{e9}>\t");
+    try std.testing.expectEqualStrings("ab\u{fffd}c&lt;\u{e9}&gt;\t", out.items);
 }

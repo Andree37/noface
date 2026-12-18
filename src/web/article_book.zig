@@ -168,20 +168,8 @@ fn element(
     assert(open.len >= close.len); // The opening tag, its attributes with it
     assert(std.mem.startsWith(u8, open, close));
     try out.print(alloc, "<{s}>", .{open});
-    try escape(out, alloc, text);
+    try article_mod.escaped(out, alloc, text);
     try out.print(alloc, "</{s}>\n", .{close});
-}
-
-fn escape(out: *std.ArrayList(u8), alloc: std.mem.Allocator, text: []const u8) !void {
-    const before = out.items.len;
-    for (text) |byte| switch (byte) {
-        '&' => try out.appendSlice(alloc, "&amp;"),
-        '<' => try out.appendSlice(alloc, "&lt;"),
-        '>' => try out.appendSlice(alloc, "&gt;"),
-        '"' => try out.appendSlice(alloc, "&quot;"),
-        else => try out.append(alloc, byte),
-    };
-    assert(out.items.len - before >= text.len); // Each byte kept or written longer
 }
 
 /// The article's chapter: its title, a byline (its author and site), and its body.
@@ -192,15 +180,15 @@ fn chapter(alloc: std.mem.Allocator, article: Article) ![]const u8 {
         \\<?xml version="1.0" encoding="UTF-8"?>
         \\<html xmlns="http://www.w3.org/1999/xhtml"><head><title>
     );
-    try escape(&out, alloc, article.title);
+    try article_mod.escaped(&out, alloc, article.title);
     try out.appendSlice(alloc, "</title></head>\n<body>\n<h1>");
-    try escape(&out, alloc, article.title);
+    try article_mod.escaped(&out, alloc, article.title);
     try out.appendSlice(alloc, "</h1>\n<p><em>");
     if (article.author.len > 0) {
-        try escape(&out, alloc, article.author);
+        try article_mod.escaped(&out, alloc, article.author);
         try out.appendSlice(alloc, " \u{b7} ");
     }
-    try escape(&out, alloc, article.site);
+    try article_mod.escaped(&out, alloc, article.site);
     try out.appendSlice(alloc, "</em></p>\n");
     try out.appendSlice(alloc, article.body);
     try out.appendSlice(alloc, "\n</body></html>\n");

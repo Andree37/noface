@@ -86,7 +86,13 @@ pub fn typed_address(buffer: *[typed_bytes_max]u8, typed: []const u8) ?[]const u
 /// that isn't to fetch (another scheme, or none to make).
 pub fn resolve(alloc: std.mem.Allocator, base: []const u8, reference: []const u8) !?[]const u8 {
     assert(fetchable(base));
-    const trimmed = std.mem.trim(u8, reference, " \t\r\n");
+    // Its tabs and line breaks dropped wherever they are, as a browser drops them (the
+    // WHATWG URL standard's basic parser), so one address is one line
+    var kept: std.ArrayList(u8) = .empty;
+    for (std.mem.trim(u8, reference, " ")) |byte| {
+        if (byte != '\t' and byte != '\r' and byte != '\n') try kept.append(alloc, byte);
+    }
+    const trimmed = std.mem.trim(u8, kept.items, " ");
     if (trimmed.len == 0) return null;
     if (after_scheme(trimmed) != null) {
         return if (fetchable(trimmed)) try alloc.dupe(u8, trimmed) else null;
@@ -145,6 +151,9 @@ test "an address a page gives is made whole against the page's" {
     try std.testing.expectEqual(null, try resolve(alloc, base, "data:image/png;base64,AA"));
     try std.testing.expectEqual(null, try resolve(alloc, base, "mailto:a@b.c"));
     try std.testing.expectEqual(null, try resolve(alloc, base, "  "));
+    // A line break inside one, as a page may write it, is no part of it
+    const broken = (try resolve(alloc, base, "/img/\n  a.jpg")).?;
+    try std.testing.expectEqualStrings("https://site.org/img/  a.jpg", broken);
 }
 
 test "an address is told from a search's words as it's typed" {

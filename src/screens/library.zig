@@ -26,7 +26,6 @@ const keyboard = @import("../ui/keyboard.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const password_screen = @import("password.zig");
 const pin_screen = @import("pin.zig");
-const hidden_pin = @import("../model/hidden_pin.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
@@ -546,7 +545,6 @@ const Browser = struct {
     /// again on the first tick, a moment after, so the drawing never waits for it.
     status_stale: bool = false,
     /// Wrong PINs typed for the hidden books lately, kept from one asking to the next.
-    pin_tries: hidden_pin.Tries = .{},
     /// The device's count of locks as the hidden books were last unlocked: a lock since
     /// puts them behind their PIN again (`relock_if_locked`).
     unlocked_at_lock: u32 = 0,
@@ -849,7 +847,7 @@ const Browser = struct {
             },
             .pin => |c| {
                 b.over = .none;
-                return b.pin_ended(c.screen.tries, c.ended(), now);
+                return b.pin_ended(c.ended(), now);
             },
         }
     }
@@ -880,17 +878,11 @@ const Browser = struct {
         }
     }
 
-    /// The PIN's sheet ended, its count of wrong ones `tries` kept for the next asking:
-    /// the hidden books shown once it's right, else the page as it was.
-    fn pin_ended(
-        b: *Browser,
-        tries: hidden_pin.Tries,
-        ending: screen.Ending(void),
-        now: Now,
-    ) !screen.Step(void) {
+    /// The PIN's sheet ended: the hidden books shown once it's right, else the page as
+    /// it was.
+    fn pin_ended(b: *Browser, ending: screen.Ending(void), now: Now) !screen.Step(void) {
         assert(b.over == .none);
         assert(b.lib.look().filter != .hidden); // Asked for only while they don't show
-        b.pin_tries = tries;
         if (ending == .done) b.unlock();
         return b.step(.{ .page = .{} }, now);
     }
@@ -901,7 +893,7 @@ const Browser = struct {
         assert(b.over == .none);
         var look = b.lib.look().*;
         if (picked == .hidden and look.filter != .hidden) {
-            b.over = .{ .pin = .{ .screen = pin_screen.make(b.a, b.pin_tries) } };
+            b.over = .{ .pin = .{ .screen = pin_screen.make(b.a) } };
             return .{ .open = b.over.pin.frame() };
         }
         // Any other filter puts the hidden books behind their PIN again

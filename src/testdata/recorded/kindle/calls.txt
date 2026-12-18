@@ -153,6 +153,10 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSL --retry 2 --connect-timeout 20 --m
 -- run
 -- run
 -- run
+-- run
+-- run
+-- run
+-- run
 ## every key typed in the library's search shows, a space at the end too
 -- run
 -- run

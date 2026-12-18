@@ -36,13 +36,12 @@ const Note = enum { choose, confirm, differ, not_saved, enter, wrong, wait };
 
 /// The PIN entry, to open over the library (`screen.open`): asking for the PIN kept, or
 /// for one to be chosen when none is (no file, or one that doesn't read as a PIN),
-/// with `tries`, the library's count of wrong ones, which it reads back as this ends.
-pub fn make(a: *app.App, tries: hidden_pin.Tries) PinEntry {
+/// with the app's count of wrong ones (`App.pin_tries`), which it keeps up.
+pub fn make(a: *app.App) PinEntry {
     const kept = read_kept(a);
     const result: PinEntry = .{
         .a = a,
         .kept = kept,
-        .tries = tries,
         .note = if (kept == null) .choose else .enter,
     };
     assert(result.count == 0);
@@ -96,7 +95,6 @@ pub const PinEntry = struct {
     pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     kept: ?hidden_pin.Kept, // Null: none set, so one is chosen
-    tries: hidden_pin.Tries, // The library's, read back by it as this ends
     note: Note,
     chosen: ?hidden_pin.Pin = null, // Typed once while choosing, to be typed again
     typed: hidden_pin.Pin = @splat(0), // The digits typed so far, the first `count`
@@ -151,7 +149,7 @@ pub const PinEntry = struct {
             },
             .digit => |d| {
                 assert(d <= 9);
-                if (e.tries.wait_left_us(now_us) > 0) {
+                if (e.a.pin_tries.wait_left_us(now_us) > 0) {
                     e.note = .wait;
                     return .{ .redraw = .changing };
                 }
@@ -175,12 +173,12 @@ pub const PinEntry = struct {
         e.count = 0;
         if (e.kept) |*kept| {
             if (kept.matches(&pin)) {
-                e.tries.right();
+                e.a.pin_tries.right();
                 return .{ .done = {} };
             }
-            e.tries.wrong_at(now_us);
-            e.note = if (e.tries.wait_left_us(now_us) > 0) .wait else .wrong;
-            log.info("pin: wrong, {d} in a row", .{e.tries.wrong});
+            e.a.pin_tries.wrong_at(now_us);
+            e.note = if (e.a.pin_tries.wait_left_us(now_us) > 0) .wait else .wrong;
+            log.info("pin: wrong, {d} in a row", .{e.a.pin_tries.wrong});
             return .{ .redraw = .changing };
         }
         const first = e.chosen orelse {
@@ -216,7 +214,7 @@ pub const PinEntry = struct {
             .enter => "Type your PIN to see your hidden books.",
             .wrong => "That isn't the PIN. Try again.",
             .wait => wait: {
-                const left_s = div_ceil(u64, e.tries.wait_left_us(now_us), std.time.us_per_s);
+                const left_s = div_ceil(u64, e.a.pin_tries.wait_left_us(now_us), std.time.us_per_s);
                 break :wait if (left_s == 0)
                     "You can try again now."
                 else

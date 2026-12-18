@@ -36,6 +36,7 @@ const search = @import("reader/search.zig");
 const bookmark = @import("reader/bookmark.zig");
 const panel = @import("panel.zig");
 const lock = @import("lock.zig");
+const pin_screen = @import("pin.zig");
 const screen = @import("screen.zig");
 const sess = @import("reader/session.zig");
 const book_open = @import("reader/book_open.zig");
@@ -340,6 +341,7 @@ pub const Reader = struct {
     const Over = union(enum) {
         none,
         lock: screen.Child(lock.Lock),
+        pin: screen.Child(pin_screen.PinEntry), // A hidden book's, as the device wakes
         menu: screen.Child(more.More),
         searching: screen.Child(search.Search),
         going: screen.Child(goto.GoTo),
@@ -448,7 +450,24 @@ pub const Reader = struct {
         switch (over) {
             .none => unreachable,
             // Leaving: what comes next takes the stop
-            .lock => |c| if (c.ended() == .done) try r.woken(),
+            // A hidden book's page shows again only behind its PIN, as the hidden books
+            // do in the library: the lock put nothing back (`on_lock`)
+            .lock => |c| if (c.ended() == .done) {
+                if (r.entry.hidden) {
+                    r.open_child(.{ .pin = .{ .screen = pin_screen.make(r.a) } });
+                } else try r.woken();
+            },
+            .pin => |c| switch (c.ended()) {
+                .done => {
+                    lock.put_back(r.a, r.view == .page);
+                    try r.woken();
+                },
+                // Not typed: the book closes, and the library has its hidden books
+                // behind their PIN again, as after every lock
+                .closed => return r.finish(.library),
+                // Locked again or leaving: what took it comes next, the page never shown
+                .interrupted => {},
+            },
             .menu => |c| switch (c.ended()) {
                 .done => |result| switch (result) {
                     .stay => try r.draw_toolbar(),
@@ -820,8 +839,12 @@ pub const Reader = struct {
         r.s.save_derived(r.scratch);
         assert(r.since_save == 0);
         if (r.place_saved) r.outside.keep(r.s);
-        // The page's clock is drawn afresh as it's put back, in the same refresh
-        const options: lock.Options = .{ .page_clock = r.view == .page };
+        // The page's clock is drawn afresh as it's put back, in the same refresh; a
+        // hidden book's is put back only once its PIN is typed (`resumed`)
+        const options: lock.Options = .{
+            .restore = !r.entry.hidden,
+            .page_clock = r.view == .page,
+        };
         r.open_child(.{ .lock = .{ .screen = lock.make(r.a, r.entry, options) } });
         return r.after();
     }

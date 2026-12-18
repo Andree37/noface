@@ -31,6 +31,7 @@ const formats = @import("formats.zig");
 const quick_model = @import("model/quick.zig");
 const text = @import("layout/text.zig");
 const journal_model = @import("model/journal.zig");
+const hidden_pin = @import("model/hidden_pin.zig");
 const os = @import("sys/os.zig");
 const battery_model = @import("model/battery.zig");
 const battery_log = @import("battery_log.zig");
@@ -90,6 +91,9 @@ pub const App = struct {
     ui: Fonts,
     /// What the lock screen keeps between locks (ui/lock.zig).
     lock_kept: lock.Kept,
+    /// The hidden books' wrong PINs in a row, one count for every screen that asks for
+    /// it (screens/pin.zig), so asking again elsewhere never starts it over.
+    pin_tries: hidden_pin.Tries = .{},
     state_dir: []const u8,
     library_path: [*:0]const u8,
     battery_path: [*:0]const u8,

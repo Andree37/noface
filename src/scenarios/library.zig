@@ -368,14 +368,30 @@ pub const all = [_]Scenario{
                 const locked = [_]Step{ lock_it, lock_shown, wake, settle };
                 const woken = try play_on(world, &(unlocked() ++ locked));
                 try expect(woken.screen_hash == every.screen_hash, "they showed past a lock");
-                // A book opened from among them, locked and woken, then closed: every book
-                const read_locked = try play_on(world, &(unlocked() ++ [_]Step{
-                    tap_in(library_ui.book_rect(0, 0)),
-                    settle,
-                } ++ locked ++ [_]Step{ top, tool(.home), settle }));
+                // A book opened from among them, locked and woken: its PIN asked before
+                // its page shows again; typed, the page; then closed: every book
+                const first_book = tap_in(library_ui.book_rect(0, 0));
+                const book_open = unlocked() ++ [_]Step{ first_book, settle };
+                const read = try play_on(world, &book_open);
+                const asked_awake = try play_on(world, &(book_open ++ locked));
+                const page_hidden = asked_awake.screen_hash != read.screen_hash;
+                try expect(page_hidden, "its page showed on waking");
+                const pin_right = book_open ++ locked ++ pin_typed("1234") ++ [_]Step{settle};
+                const page_again = try play_on(world, &pin_right);
+                // The page as any book's is woken to, its clock drawn afresh: not the PIN's
+                // pad, nor the library
+                try expect(page_again.screen_hash != asked_awake.screen_hash, "the PIN stayed");
+                try expect(page_again.screen_hash != every.screen_hash, "the book closed");
+                const closed = pin_right ++ [_]Step{ top, tool(.home), settle };
+                const read_locked = try play_on(world, &closed);
                 try expect(read_locked.opened[0], "the hidden book didn't open");
                 const after_book = read_locked.screen_hash == every.screen_hash;
                 try expect(after_book, "they showed past a lock under a book");
+                // Its PIN cancelled on waking: the book closes, and every book shows
+                const cancel = tap_on(pin_pad.place(.cancel));
+                const cancelled = book_open ++ locked ++ [_]Step{ cancel, settle };
+                const left = try play_on(world, &cancelled);
+                try expect(left.screen_hash == every.screen_hash, "cancelling kept the book open");
                 // The lock over the hidden books shows no book, as they have no hero: nor
                 // does one under a book opened from them, never its cover or its title
                 const asleep = [_]Step{ lock_it, lock_shown };

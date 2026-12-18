@@ -141,7 +141,6 @@ pub const Lock = struct {
         assert(l.a.input.panel.locked);
         l.a.input.panel.touched_now();
         if (l.options.restore) {
-            const screen_now = l.a.display.screen;
             // Painted over as it woke, as when it locked (`repaint`): its refresh first
             if (stock_painted(l.a)) {
                 settle_stock(l.a) catch |err| {
@@ -149,15 +148,7 @@ pub const Lock = struct {
                     return;
                 };
             }
-            @memcpy(screen_now.pixels, l.a.lock_kept.saved);
-            if (l.options.page_clock) l.a.stamp_clock();
-            screen_now.show(.flash) catch |err| {
-                log.info("screen not put back: {s}", .{@errorName(err)});
-                return;
-            };
-            screen_now.settle() catch |err| {
-                log.info("screen not put back: {s}", .{@errorName(err)});
-            };
+            put_back(l.a, l.options.page_clock);
         }
         assert(l.a.input.panel.last_input > 0);
     }
@@ -168,6 +159,24 @@ pub const Lock = struct {
         return .stay; // A touch while asleep does nothing
     }
 };
+
+/// The screen from before the last lock back, a book's page's clock drawn afresh into
+/// it when `page_clock`: as the device wakes (`Options.restore`), or later by a caller
+/// that asked first, as a hidden book's reader asks its PIN.
+pub fn put_back(a: *app.App, page_clock: bool) void {
+    const screen_now = a.display.screen;
+    assert(a.lock_kept.saved.len == screen_now.pixels.len);
+    assert(a.lock_kept.saved.ptr != screen_now.pixels.ptr);
+    @memcpy(screen_now.pixels, a.lock_kept.saved);
+    if (page_clock) a.stamp_clock();
+    screen_now.show(.flash) catch |err| {
+        log.info("screen not put back: {s}", .{@errorName(err)});
+        return;
+    };
+    screen_now.settle() catch |err| {
+        log.info("screen not put back: {s}", .{@errorName(err)});
+    };
+}
 
 /// Whether the device's own software painted over the lock screen: the screen no
 /// longer shows the cover noface drew.

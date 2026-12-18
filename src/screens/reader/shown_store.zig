@@ -43,6 +43,7 @@ const cover = @import("../../render/cover.zig");
 const render_view = @import("../../render/view.zig");
 const stand_in_faces = @import("../../render/stand_in.zig");
 const pdf_document = @import("../../pdf/document.zig");
+const Matrix = @import("../../pdf/matrix.zig").Matrix;
 const page_ink = @import("../../model/page_ink.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const fixed_store = @import("fixed_store.zig");
@@ -51,7 +52,11 @@ const workspace = @import("../../gfx/workspace.zig");
 /// Raised by hand when what a saved page holds, or how it's written, changes in a way
 /// the key doesn't say; `made_by_print` says when.
 /// 1: the first.
-const version: u32 = 1;
+/// 2: the matrix the page was placed on the screen by is saved with it, and the page is
+/// shown only where it's placed so again (`put`): one saved while its measure failed,
+/// shown whole, and measured on opening again, is drawn, never shown with its words
+/// where the page is placed now.
+const version: u32 = 2;
 
 /// A saved page's kind and version, keyed by `Store.key`.
 const file_format: saved_file.Format = .{ .magic = "NFSP".*, .version = version };
@@ -88,23 +93,45 @@ pub const Shown = struct {
     index: u32,
     width: u32,
     height: u32,
+    /// How its pixels were placed (`render_view.Placed.device`).
+    device: Matrix,
     packed_bytes: []const u8,
 };
 
-/// A file's start: the head, the page it holds, its size, and its pixels' packed bytes,
-/// which follow.
+/// A file's start: the head, the page it holds, its size, the matrix it was placed by
+/// (a, b, c, d, e, f), and its pixels' packed bytes, which follow.
 const Header = extern struct {
     head: saved_file.Head,
     index: u32,
     width: u32,
     height: u32,
     packed_len: u32,
+    device: [device_numbers]f32,
 };
+
+/// The numbers a placing matrix holds.
+const device_numbers = 6;
 
 const header_len: u32 = @sizeOf(Header);
 
 comptime {
-    assert(header_len == saved_file.head_bytes + 16);
+    assert(header_len == saved_file.head_bytes + 16 + device_numbers * @sizeOf(f32));
+    assert(@typeInfo(Matrix).@"struct".field_names.len == device_numbers);
+}
+
+fn numbers_of(matrix: Matrix) [device_numbers]f32 {
+    return .{ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f };
+}
+
+fn matrix_of(numbers: [device_numbers]f32) Matrix {
+    return .{
+        .a = numbers[0],
+        .b = numbers[1],
+        .c = numbers[2],
+        .d = numbers[3],
+        .e = numbers[4],
+        .f = numbers[5],
+    };
 }
 
 /// The store beside the book's fixed store `fixed`, its state `state_path`'s, its path in
@@ -160,6 +187,7 @@ fn decode(data: []const u8, want_key: u64) ?Shown {
         .index = header.index,
         .width = header.width,
         .height = header.height,
+        .device = matrix_of(header.device),
         .packed_bytes = data[header_len..],
     };
 }
@@ -198,6 +226,7 @@ pub fn save(
         .width = size.width,
         .height = size.height,
         .packed_len = @intCast(packed_bytes.len),
+        .device = numbers_of(showing.device),
     };
     if (!file.write_parts(store.path, &.{ std.mem.asBytes(&header), packed_bytes })) return;
     store.held = index;
@@ -207,8 +236,9 @@ pub fn save(
 pub const Size = struct { width: u32, height: u32 };
 
 /// Page `index` put into `page` as `shown` holds it, and where `view` shows it, worked
-/// out in `budget`, for its words: null when `shown` is another page's or doesn't
-/// unpack, or nothing of the page is on the screen, for it to be drawn instead.
+/// out in `budget`, for its words: null when `shown` is another page's, placed otherwise
+/// than it's placed now, or doesn't unpack, or nothing of the page is on the screen, for
+/// it to be drawn instead.
 pub fn put(
     shown: Shown,
     view: *render_view.View,
@@ -221,6 +251,9 @@ pub fn put(
     if (shown.index != index) return null;
     const placed = view.place(budget, index);
     if (placed.held == null) return null;
+    // Placed otherwise now, as a page measured since it was saved is: its words would
+    // be looked for where they aren't
+    if (!std.meta.eql(placed.device, shown.device)) return null;
     if (!unpack(shown, page)) return null;
     return placed;
 }
@@ -408,6 +441,7 @@ test "pixels packed unpack to themselves; damaged ones, or another size, as none
         .index = 0,
         .width = width,
         .height = height,
+        .device = .{},
         .packed_bytes = packed_bytes,
     };
     try std.testing.expect(unpack(shown, page));
@@ -420,7 +454,7 @@ test "pixels packed unpack to themselves; damaged ones, or another size, as none
     try std.testing.expect(!unpack(wider, page));
 }
 
-test "a page saved through the drive reads back as shown; under another key, none" {
+test "a page saved reads back as shown, put where it's placed; under another key, none" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -469,6 +503,12 @@ test "a page saved through the drive reads back as shown; under another key, non
     };
     _ = view.show(&budget, 0, drawn);
     try std.testing.expectEqualSlices(u8, fresh, out);
+    // Put where it's placed as saved; placed otherwise now, as a page measured since,
+    // drawn instead: once, its words were found where the page no longer was
+    try std.testing.expect(put(back, &view, &budget, 0, page) != null);
+    var moved = back;
+    moved.device.e += 1;
+    try std.testing.expect(put(moved, &view, &budget, 0, page) == null);
     var stale: Store = .{ .path = path, .key = 8 };
     try std.testing.expect(load(&stale, alloc) == null);
 }

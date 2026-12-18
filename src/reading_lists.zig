@@ -479,6 +479,25 @@ pub const Check = struct {
     }
 };
 
+/// The list fetched (`fetch_list`) read in `alloc`: its title (its site's name where it
+/// gives none), or null when what was fetched is no list noface reads.
+pub fn fetched_title(
+    alloc: std.mem.Allocator,
+    data_dir: []const u8,
+    address: []const u8,
+) !?[]const u8 {
+    assert(url.fetchable(address));
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folder = try data_path(&path_buffer, data_dir, working_folder);
+    var list_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const list_path = try path_in(&list_buffer, folder, "list");
+    const data = file.read_whole(alloc, list_path) catch return null;
+    const feed = try feed_mod.read(alloc, data, address) orelse return null;
+    const title = if (feed.title.len > 0) feed.title else url.host(address);
+    assert(title.len > 0);
+    return title;
+}
+
 const list_script = "set -e\n" ++ platform.downloads.tools ++
     \\rm -rf "$1"
     \\mkdir -p "$1"
@@ -486,8 +505,9 @@ const list_script = "set -e\n" ++ platform.downloads.tools ++
     \\test -s "$1/list"
 ;
 
-/// Starts fetching the list at `address` into the working folder of `data_dir`.
-fn fetch_list(data_dir: []const u8, address: []const u8) ?article_download.Job {
+/// Starts fetching the list at `address` into the working folder of `data_dir`: by a
+/// check, or to see that an address is a list before it's followed (`fetched_title`).
+pub fn fetch_list(data_dir: []const u8, address: []const u8) ?article_download.Job {
     assert(url.fetchable(address));
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = data_path(&folder_buffer, data_dir, working_folder) catch return null;

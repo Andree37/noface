@@ -13,7 +13,6 @@ const app = @import("../app.zig");
 const display = @import("../display.zig");
 const card = @import("../ui/card.zig");
 const input_modes = @import("../input/modes.zig");
-const platform = @import("../platform.zig");
 const memory = @import("../base/memory.zig");
 const file = @import("../sys/file.zig");
 const os = @import("../sys/os.zig");
@@ -21,19 +20,16 @@ const article_download = @import("../article_download.zig");
 const article_mod = @import("../web/article.zig");
 const url = @import("../web/url.zig");
 const screen = @import("screen.zig");
+const online = @import("online.zig");
 
-const wifi_saver = platform.wifi_saver;
-
-/// How long to wait for Wi-Fi to connect before giving up.
-const connect_us_max = 30 * std.time.us_per_s;
 /// The longest a whole saving may take: the page's fetch, then the pictures', each a
 /// fetch's most, and a little to read and write them.
 const save_us_max = 2 * @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
 
 comptime {
     // The card shows the wait at least once before giving up
-    assert(Saving.tick_us < connect_us_max);
-    assert(connect_us_max < save_us_max);
+    assert(Saving.tick_us < online.connect_us_max);
+    assert(online.connect_us_max < save_us_max);
 }
 
 /// How saving ended.
@@ -112,8 +108,8 @@ pub const Saving = struct {
     deadline_us: u64 = 0,
     job: ?article_download.Job = null,
     article: ?article_mod.Article = null,
-    /// Whether noface's own Wi-Fi pause was lifted for it, to pause again after.
-    wifi_lifted: bool = false,
+    /// What going online took, given back as it ends.
+    online: ?online.Held = null,
 
     const Step = enum { starting, connecting, page, pictures };
 
@@ -158,7 +154,7 @@ pub const Saving = struct {
         switch (s.step) {
             .starting => return s.start(now),
             .connecting => {
-                if (platform.status.wifi_connected() orelse false) return s.fetch_page(now);
+                if (online.connected()) return s.fetch_page(now);
                 if (now >= s.connect_until) return .{ .done = s.ended(.no_wifi) };
                 return .stay;
             },
@@ -185,18 +181,9 @@ pub const Saving = struct {
     fn start(s: *Saving, now: u64) screen.Step(Saved) {
         assert(s.step == .starting);
         assert(s.job == null);
-        const a = s.a;
-        switch (wifi_saver.airplane(&a.wifi_note)) {
-            .reader => return .{ .done = s.ended(.airplane) },
-            .noface, .off, .unknown => {},
-        }
-        s.wifi_lifted = wifi_saver.marked(&a.wifi_note);
-        if (s.wifi_lifted) wifi_saver.restore(&a.wifi_note);
-        // Held awake while it fetches, which can take longer than the device waits
-        // untouched before it locks, and a lock would end it
-        platform.power.hold_awake(true);
+        s.online = online.take(s.a) orelse return .{ .done = s.ended(.airplane) };
         s.step = .connecting;
-        s.connect_until = now + connect_us_max;
+        s.connect_until = now + online.connect_us_max;
         s.deadline_us = now + save_us_max;
         return .{ .redraw = .all };
     }
@@ -265,8 +252,8 @@ pub const Saving = struct {
         s.article = null;
         s.budget.reset(.give_back);
         assert(s.a.regions.book.empty());
-        if (s.step != .starting) platform.power.hold_awake(false); // Held as it started
-        if (s.wifi_lifted) s.a.wifi_pause.resume_soon(os.now_us());
+        if (s.online) |held| online.give(s.a, held);
+        s.online = null;
         log.info("article: {s}", .{@tagName(how)});
         return how;
     }

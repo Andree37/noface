@@ -28,6 +28,7 @@ const password_screen = @import("password.zig");
 const pin_screen = @import("pin.zig");
 const reading_lists = @import("../reading_lists.zig");
 const article_save = @import("article_save.zig");
+const list_follow = @import("list_follow.zig");
 const url = @import("../web/url.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
@@ -75,7 +76,7 @@ fn log_page(shown: []const catalog.Entry, page_index: u32) void {
 
 /// How the search sheet ended: cancelled, searching for what was typed, a book opened
 /// from its list, or the article at the address typed saved.
-const SearchEnd = union(enum) { cancel, search, open: u32, save }; // A match, by its row
+const SearchEnd = union(enum) { cancel, search, open: u32, save, follow }; // A match by row
 
 /// The search sheet, its matches listed as they're typed. Ends by cancelling (what was
 /// searched before stays), searching for what's typed (nothing clears the search), or
@@ -95,7 +96,7 @@ const LibrarySearch = struct {
 
     /// The row the matches start at: after the article's, when one is offered.
     fn first_match_row(ls: *const LibrarySearch) u32 {
-        const first: u32 = if (ls.address != null) 1 else 0;
+        const first: u32 = if (ls.address != null) search_sheet.address_rows else 0;
         assert(first + ls.matches.len <= search_sheet.max_rows);
         return first;
     }
@@ -114,21 +115,22 @@ const LibrarySearch = struct {
             const found = ls.lib.matches(words);
             ls.matches = found.entries;
             more = found.more;
-            // A row for the article, the last match left out to make room for it
-            if (ls.address != null and ls.matches.len == search_sheet.max_rows) {
-                ls.matches = ls.matches[0 .. ls.matches.len - 1];
+            // Rows for the address, the last matches left out to make room for them
+            const room = search_sheet.max_rows - search_sheet.address_rows;
+            if (ls.address != null and ls.matches.len > room) {
+                ls.matches = ls.matches[0..room];
                 more = true;
             }
         }
         assert(ls.matches.len + ls.first_match_row() <= search_sheet.max_rows);
         const page = a.display.on_screen();
         const listed = rows[0..ls.matches.len];
-        const save_from: ?[]const u8 = if (ls.address) |address| url.host(address) else null;
+        const site: ?[]const u8 = if (ls.address) |address| url.host(address) else null;
         // What's typed in the field, a space at its end too, so the key shows
         const keys_due = ls.typist.redraw_keys(part == .all);
         const keys: ?keyboard.State = if (keys_due) ls.typist.keys else null;
         const typed = ls.typed.slice();
-        try search_sheet.render(a.ui, page, typed, ls.matches, listed, more, keys, save_from);
+        try search_sheet.render(a.ui, page, typed, ls.matches, listed, more, keys, site);
         // The keyboard only when its keys changed: otherwise the part above it
         const bottom: u32 = if (keys_due) a.display.screen.height else keyboard.top;
         try a.display.show_band(search_sheet.top, bottom - search_sheet.top);
@@ -143,7 +145,7 @@ const LibrarySearch = struct {
             switch (search_sheet.hit(search_sheet.top, t.x, t.y, listed)) {
                 .cancel => return .close,
                 .row => |row| {
-                    if (row < first) return .{ .done = .save };
+                    if (row < first) return .{ .done = if (row == 0) .save else .follow };
                     // A row tapped is one of those listed
                     const i = row - first;
                     assert(i < ls.matches.len);
@@ -609,6 +611,8 @@ const Browser = struct {
         pin: screen.Child(pin_screen.PinEntry),
         /// A web page's article being saved, from an address typed in the search.
         saving: screen.Child(article_save.Saving),
+        /// A reading list being followed, from an address typed in the search.
+        following: screen.Child(list_follow.Following),
     };
 
     /// A book open, its record, and whether it was read before it was opened.
@@ -885,21 +889,35 @@ const Browser = struct {
                 b.over = .none;
                 return b.pin_ended(c.ended(), now);
             },
-            .saving => |*c| {
-                const saved: article_save.Saved = switch (c.ended()) {
-                    .done => |saved| saved,
-                    .closed, .interrupted => article_save.interrupted(&c.screen),
-                };
-                b.over = .none;
-                return b.step(b.saving_ended(saved), now);
-            },
+            .saving => |*c| return b.step(b.saving_ended(c), now),
+            .following => |*c| return b.step(b.following_ended(c, now.mono_us), now),
         }
+    }
+
+    /// Following a reading list ended: followed, it's checked at the next look, its
+    /// newest links saved; and what came of it said.
+    fn following_ended(b: *Browser, c: *screen.Child(list_follow.Following), now: u64) Next {
+        const followed: list_follow.Followed = switch (c.ended()) {
+            .done => |followed| followed,
+            .closed, .interrupted => list_follow.interrupted(&c.screen),
+        };
+        b.over = .none;
+        assert(b.a.regions.book.empty()); // The card gave back what it read the list in
+        if (followed == .followed) {
+            b.reading_checked_us = null;
+            b.next_look_us = now;
+        }
+        return .{ .page = .{ .notice = followed.notice() } };
     }
 
     /// Saving an article ended: saved, the library read again, which its walk of the
     /// documents finds it in; and what came of it said.
-    fn saving_ended(b: *Browser, saved: article_save.Saved) Next {
-        assert(b.over == .none);
+    fn saving_ended(b: *Browser, c: *screen.Child(article_save.Saving)) Next {
+        const saved: article_save.Saved = switch (c.ended()) {
+            .done => |saved| saved,
+            .closed, .interrupted => article_save.interrupted(&c.screen),
+        };
+        b.over = .none;
         assert(b.a.regions.book.empty()); // The saving gave back what it made the book in
         if (saved == .saved) b.reload(.as_is);
         return .{ .page = .{ .notice = saved.notice() } };
@@ -1484,6 +1502,21 @@ const Browser = struct {
                 look.words = typed;
                 b.arrange(look);
                 return .{ .page = .{} };
+            },
+            .follow => {
+                // The page shown before the sheet, under the card following the list
+                b.lib.arrange(kept.look);
+                b.pages.page = kept.page;
+                b.invariants();
+                var address_buffer: [url.typed_bytes_max]u8 = undefined;
+                const address = url.typed_address(&address_buffer, typed.slice()).?;
+                // The book's region free for the card: no cover made beside, and the
+                // reading lists' check, which fetches into the same folder, stopped
+                b.lib.settle_cover();
+                b.reading.pause();
+                const following = list_follow.make(b.a, b.under(), address);
+                b.over = .{ .following = .{ .screen = following } };
+                return .{ .open = b.over.following.frame() };
             },
             .save => {
                 // The page shown before the sheet, under the card saving the article

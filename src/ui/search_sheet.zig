@@ -192,11 +192,18 @@ fn draw_row(fonts: Fonts, page: Page, y: u32, title: []const u8, under: []const 
     draw.rule(page, y + row_height - style.fine_line);
 }
 
+/// The rows a web address typed takes first: its article saved, and it followed.
+pub const address_rows = 2;
+
+comptime {
+    assert(address_rows < max_rows); // Room for a match after them
+}
+
 /// The sheet over the status strip's screen, with `typed` in its field as typed, spaces
 /// and all, so every key shows. `matches` are indexes into `entries`, at most
 /// `max_rows` of them; `more` says whether others matched too. When what's typed is a
-/// web address (`save_from` the site it's on), the first row saves its article, the
-/// matches after it.
+/// web address (`site` the one it's on), the first row saves its article and the second
+/// follows it as a reading list (`address_rows`), the matches after them.
 pub fn render(
     fonts: Fonts,
     page: Page,
@@ -205,9 +212,9 @@ pub fn render(
     matches: []const u32,
     more: bool,
     keys: ?keyboard.State,
-    save_from: ?[]const u8,
+    site: ?[]const u8,
 ) !void {
-    const first: u32 = if (save_from != null) 1 else 0; // The row the matches start at
+    const first: u32 = if (site != null) address_rows else 0; // The row the matches start at
     assert(matches.len + first <= max_rows);
     assert(page.height > rows_bottom);
     // Down to the keyboard, or past it when its keys are drawn again too
@@ -215,8 +222,9 @@ pub fn render(
     page.fill_rect(0, top, page.width, cleared_bottom - top, style.white);
     try render_bar(fonts, page, top, typed, "Title or author", .search);
     const width = page.width - 2 * style.margin;
-    if (save_from) |site| {
-        try draw_row(fonts, page, rows_top, "Save article", site);
+    if (site) |from| {
+        try draw_row(fonts, page, rows_top, "Save article", from);
+        try draw_row(fonts, page, rows_top + row_height, "Follow as reading list", from);
     } else if (search.words_of(typed).len == 0) {
         const hint = "Find a book by its title or its author.";
         const hint_y = note_baseline(fonts.small, 0);

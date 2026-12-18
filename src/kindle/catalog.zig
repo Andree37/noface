@@ -29,13 +29,24 @@ pub const watched: []const [:0]const u8 = &.{ paths.catalog, paths.catalog ++ "-
 pub const export_now = catalog_export.run;
 
 /// Whether a book being downloaded is whole: the catalog's flag can stay set long after
-/// a download ended, so the file decides, a partial book pointing past its own end.
+/// a download ended, so the file decides, by its kind: a KFX book pointing past its own
+/// end is partial; a PDF the store sent is whole once its file ends with `%%EOF`, which
+/// a PDF's last line is (ISO 32000-1, 7.5.5), within the last kilobyte readers look in.
 pub fn downloaded(book: [:0]const u8) bool {
     if (book.len == 0) return false;
     const data = file.map(book) catch return false;
     defer file.unmap(data);
+    if (std.ascii.endsWithIgnoreCase(book, ".pdf")) {
+        const end = data[data.len - @min(data.len, pdf_end_bytes) ..];
+        assert(end.len <= pdf_end_bytes);
+        assert(end.len > 0); // A mapped file holds a byte at least
+        return std.mem.indexOf(u8, end, "%%EOF") != null;
+    }
     return kfx.is_complete(data);
 }
+
+/// How far from a PDF's end its `%%EOF` is looked for, as readers look.
+const pdf_end_bytes = 1024;
 
 /// Converted filenames look like "Title -- Author -- Year -- junk".
 pub fn clean_title(raw: []const u8) []const u8 {

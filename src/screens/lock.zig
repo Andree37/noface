@@ -160,10 +160,9 @@ pub const Lock = struct {
     }
 };
 
-/// The screen from before the last lock back, a book's page's clock drawn afresh into
-/// it when `page_clock`: as the device wakes (`Options.restore`), or later by a caller
-/// that asked first, as a hidden book's reader asks its PIN.
-pub fn put_back(a: *app.App, page_clock: bool) void {
+/// The screen from before the lock back as the device wakes (`Options.restore`), a
+/// book's page's clock drawn afresh into it when `page_clock`.
+fn put_back(a: *app.App, page_clock: bool) void {
     const screen_now = a.display.screen;
     assert(a.lock_kept.saved.len == screen_now.pixels.len);
     assert(a.lock_kept.saved.ptr != screen_now.pixels.ptr);

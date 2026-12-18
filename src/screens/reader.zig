@@ -458,8 +458,10 @@ pub const Reader = struct {
                 } else try r.woken();
             },
             .pin => |c| switch (c.ended()) {
+                // Typed: the page alone, drawn afresh from the book, never a screen kept
+                // from before, which a lock while the pad was up would have taken
                 .done => {
-                    lock.put_back(r.a, r.view == .page);
+                    try r.to_page(@intCast(r.s.current));
                     try r.woken();
                 },
                 // Not typed: the book closes, and the library has its hidden books

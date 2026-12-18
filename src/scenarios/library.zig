@@ -387,6 +387,11 @@ pub const all = [_]Scenario{
                 try expect(read_locked.opened[0], "the hidden book didn't open");
                 const after_book = read_locked.screen_hash == every.screen_hash;
                 try expect(after_book, "they showed past a lock under a book");
+                // Locked again while its PIN is asked, then typed: the page all the same,
+                // never the pad a second lock found on the screen
+                const twice = book_open ++ locked ++ locked ++ pin_typed("1234") ++ [_]Step{settle};
+                const page_twice = try play_on(world, &twice);
+                try expect(page_twice.screen_hash == page_again.screen_hash, "the pad came back");
                 // Its PIN cancelled on waking: the book closes, and every book shows
                 const cancel = tap_on(pin_pad.place(.cancel));
                 const cancelled = book_open ++ locked ++ [_]Step{ cancel, settle };

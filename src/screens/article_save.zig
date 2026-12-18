@@ -165,7 +165,13 @@ pub const Saving = struct {
             .page, .pictures => {},
         }
         const job = s.job.?;
-        if (now >= s.deadline_us) return .{ .done = s.ended(.too_long) };
+        if (now >= s.deadline_us) {
+            if (s.step == .page) return .{ .done = s.ended(.too_long) };
+            // Out of time for the pictures: the article saved with those fetched
+            job.cancel();
+            s.job = null;
+            return .{ .done = s.ended(s.saved_book(now)) };
+        }
         const ok = job.done() orelse return .stay;
         s.job = null;
         if (s.step == .page) {

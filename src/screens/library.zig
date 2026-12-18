@@ -1480,6 +1480,9 @@ const Browser = struct {
                 b.invariants();
                 var address_buffer: [url.typed_bytes_max]u8 = undefined;
                 const address = url.typed_address(&address_buffer, typed.slice()).?;
+                // A cover made beside let go of first: its regions and the book's, which
+                // the saving reads in, are never in use at once (setup.zig)
+                b.lib.settle_cover();
                 b.over = .{ .saving = .{ .screen = article_save.make(b.a, b.under(), address) } };
                 return .{ .open = b.over.saving.frame() };
             },

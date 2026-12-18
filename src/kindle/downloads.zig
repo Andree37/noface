@@ -19,8 +19,9 @@ pub const tools: []const u8 = std.fmt.comptimePrint(
 , .{ curl, curl });
 
 /// How every fetch runs curl: quiet but for errors, failing on an HTTP error, trying
-/// twice more, within the most a fetch may take.
+/// twice more, within the most a fetch may take, and reading an address as it is, its
+/// braces and brackets never patterns for many fetches (`-g`).
 const curl = std.fmt.comptimePrint(
-    "curl -fsSL --retry 2 --connect-timeout 20 --max-time {d}",
+    "curl -fsSLg --retry 2 --connect-timeout 20 --max-time {d}",
     .{fetch_s_max},
 );

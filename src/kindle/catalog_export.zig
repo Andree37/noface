@@ -78,8 +78,17 @@ const outside_from_notes = "coalesce((select " ++
     "modified_time from notes.server_view where dataset = 4 and p_cdeKey != '' and " ++
     "substr(dataset_id, 1, length(p_cdeKey) + 1) = p_cdeKey || '-' " ++
     "order by modified_time desc limit 1), char(9))";
+/// The books listed: every KFX file; every book in the cloud the home screen shows; and a
+/// PDF the store sent, once downloaded, which the catalog keeps beside an archived row
+/// of its key (hidden from the home screen as it's here). So that PDF is listed by its
+/// key, as it was in the cloud, and a book hidden there stays hidden once downloaded
+/// (model/hidden.zig); a PDF copied over the cable has no such row, and is noface's
+/// walk's, by its path.
 const from_entries = " from Entries where p_location like '%.kfx'" ++
-    " or (p_isArchived = 1 and p_isVisibleInHome = 1 and p_type = 'Entry:Item')";
+    " or (p_isArchived = 1 and p_isVisibleInHome = 1 and p_type = 'Entry:Item')" ++
+    " or (p_location like '%.pdf' and p_type = 'Entry:Item' and p_cdeKey != '' and " ++
+    "exists (select 1 from Entries sent where sent.p_cdeKey = Entries.p_cdeKey and " ++
+    "sent.p_isArchived = 1))";
 const columns = "select " ++
     one_line("coalesce(p_location, '')") ++ ", " ++
     one_line("p_titles_0_nominal") ++ ", " ++
@@ -356,6 +365,22 @@ test "a book is added when the account had it, not when it came down, in seconds
         for (0..added_column) |_| _ = fields.next().?;
         try std.testing.expectEqualStrings(added, fields.next().?);
     }
+    try std.testing.expectEqual(null, lines.next());
+}
+
+test "a PDF the store sent is listed once downloaded, by its key; one copied on isn't" {
+    var out: [1024]u8 = undefined;
+    // The sent PDF downloaded, beside its archived row, hidden from the home screen; and
+    // a PDF copied over the cable, which the device lists by a key of its own
+    const rows = try test_export(&out, "insert into Entries (p_location, p_cdeKey, " ++
+        "p_cdeType, p_isArchived, p_isVisibleInHome, p_type) values " ++
+        "('/mnt/us/documents/Sent.pdf', 'KEYSENT', 'PDOC', 0, 1, 'Entry:Item'), " ++
+        "(null, 'KEYSENT', 'PDOC', 1, 0, 'Entry:Item'), " ++
+        "('/mnt/us/documents/Copied.pdf', '*KEYCOPIED', 'PDOC', 0, 1, 'Entry:Item');");
+    var lines = std.mem.splitScalar(u8, rows, '\n');
+    const sent = lines.next().?;
+    try std.testing.expect(std.mem.startsWith(u8, sent, "/mnt/us/documents/Sent.pdf\t"));
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\tKEYSENT\tPDOC\t") != null);
     try std.testing.expectEqual(null, lines.next());
 }
 

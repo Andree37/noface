@@ -166,6 +166,21 @@ const italic_names = [_][]const u8{ "i", "em", "cite" };
 const skipped_names = [_][]const u8{ "style", "script", "head" };
 const picture_names = [_][]const u8{ "img", "image" };
 
+/// How preformatted text (`<pre>`, code and verse set as written) is laid out: its own
+/// lines kept, a size smaller, and ragged, so neither indented nor justified (layout
+/// sets only body-size text so), as a browser sets it apart in a fixed-width face.
+const preformatted_look: book.Look = .{
+    .size = book.normal_size - 1,
+    .alignment = .left,
+    .space_before = 4,
+    .space_after = 4,
+};
+/// The spaces a tab in preformatted text stands for, as editors show code.
+const tab_spaces = 4;
+/// U+00A0 NO-BREAK SPACE, in UTF-8: a preformatted line's indent, which layout keeps at
+/// a line's start, where it lets ordinary spaces go.
+const no_break_space = "\u{00a0}";
+
 comptime {
     assert(heading_looks.len <= heading_levels);
     for (heading_looks) |look| {
@@ -613,6 +628,8 @@ const Builder = struct {
     dir: []const u8 = "", // The chapter file's folder, for the paths it refers to
     in_body: bool = false,
     skipping: ?[]const u8 = null, // Inside <head>, <style> or <script>: no text
+    /// Preformatted elements open (`<pre>`): their text keeps its lines and indents.
+    preformatted: u32 = 0,
     // Anchors for the next paragraph: an element's, or a chapter's start. Made when
     // seen, so one carried past its chapter's last paragraph still names that chapter.
     waiting_anchors: std.ArrayList(AnchorKey) = .empty,
@@ -654,15 +671,49 @@ const Builder = struct {
         // Decoded onto the paragraph's text, then squeezed where it lies: no copy
         const start = b.text_length();
         try xml.decode(&b.text, b.alloc, raw);
+        if (b.preformatted > 0) return b.keep_lines(start);
         // Whitespace in markup is layout, not text: runs of it become one space
         b.text.shrinkRetainingCapacity(collapse_whitespace(b.text.items, start));
         if (b.text.items.len > 0) assert(b.text.items[0] != ' ');
     }
 
+    /// Preformatted text from `start` as written: each of its line breaks one (a
+    /// carriage return's too), the line break opening the element dropped (HTML
+    /// 13.2.6.4.7), each tab as spaces, and each line's indent made no-break spaces.
+    fn keep_lines(b: *Builder, start: u32) !void {
+        assert(b.preformatted > 0);
+        assert(start <= b.text.items.len);
+        const written = try b.alloc.dupe(u8, b.text.items[start..]);
+        defer b.alloc.free(written);
+        b.text.shrinkRetainingCapacity(start);
+        var line_start = start == 0 or b.text.items[start - 1] == '\n';
+        for (written, 0..) |byte, at| {
+            if (byte == '\r' and at + 1 < written.len and written[at + 1] == '\n') continue;
+            if (byte == '\n' or byte == '\r') {
+                // The line break right after <pre> is the markup's, not the text's
+                if (b.text.items.len > 0) try b.text.append(b.alloc, '\n');
+                line_start = true;
+                continue;
+            }
+            const spaces: u32 = if (byte == ' ') 1 else if (byte == '\t') tab_spaces else 0;
+            if (spaces == 0) {
+                try b.text.append(b.alloc, byte);
+                line_start = false;
+                continue;
+            }
+            const space: []const u8 = if (line_start) no_break_space else " ";
+            for (0..spaces) |_| try b.text.appendSlice(b.alloc, space);
+        }
+        assert(b.text.items.len >= start);
+    }
+
     /// Ends the paragraph being built, if it has any text.
     fn flush(b: *Builder) !void {
         try b.end_run();
-        while (b.text.items.len > 0 and b.text.items[b.text.items.len - 1] == ' ') {
+        // Spaces and a preformatted text's last line breaks end nothing
+        while (b.text.items.len > 0) {
+            const last = b.text.items[b.text.items.len - 1];
+            if (last != ' ' and last != '\n') break;
             _ = b.text.pop();
         }
         b.trim_ranges();
@@ -934,6 +985,10 @@ const Builder = struct {
         }
         if (xml.attribute(tag.attributes, "id")) |id| try b.note_anchor(id);
         if (is_block(tag.name)) try b.start_block(tag.name);
+        if (std.mem.eql(u8, tag.name, "pre") and !tag.self_closing) {
+            b.preformatted += 1;
+            if (b.heading_depth == 0) b.look = preformatted_look;
+        }
         // A tag that closes itself ("<i/>", "<a id='x'/>") holds no text to style or link
         if (!tag.self_closing) {
             if (eql_any(tag.name, &bold_names)) try b.nest_style(&b.bold, .in);
@@ -960,10 +1015,12 @@ const Builder = struct {
         if (std.mem.eql(u8, name, "a")) try b.end_link();
         if (is_block(name)) {
             try b.flush();
+            if (std.mem.eql(u8, name, "pre") and b.preformatted > 0) b.preformatted -= 1;
             if (heading_look(name) != null and b.heading_depth > 0) b.heading_depth -= 1;
             if (b.heading_depth == 0) b.heading_look_open = null;
-            // Back to the heading's look inside one, else the text's own
-            b.look = b.heading_look_open orelse .{};
+            // Back to the heading's look inside one, a preformatted one's inside that,
+            // else the text's own
+            b.look = b.heading_look_open orelse if (b.preformatted > 0) preformatted_look else .{};
             assert(b.text.items.len == 0);
         }
     }
@@ -1615,6 +1672,32 @@ test "a heading's text after a picture and a line break stays a heading" {
     try std.testing.expectEqualStrings("Chapter I.", paragraphs[1].text);
     try std.testing.expect(paragraphs[1].look.size != book.normal_size); // Still a heading
     try std.testing.expectEqual(book.normal_size, paragraphs[2].look.size);
+}
+
+test "preformatted text keeps its lines and indents, set apart, and the text after it doesn't" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var test_scratch: TestScratch = undefined;
+    try test_scratch.init();
+    defer test_scratch.deinit();
+    var b = Builder{
+        .alloc = arena.allocator(),
+        .scratch = &test_scratch.budget,
+        .files = &.{},
+        .package = &test_no_package,
+    };
+    // Once its lines ran together into one justified paragraph, its indents lost
+    try b.chapter("c.xhtml", "<html><body><pre>\nfn main() {\r\n  go();\n\tdone();\n}\n</pre>" ++
+        "<p>After   it.</p></body></html>");
+    try b.flush();
+    const paragraphs = try b.made.join(b.alloc);
+    const nbsp = "\u{00a0}";
+    const indented = "fn main() {\n" ++ nbsp ++ nbsp ++ "go();\n" ++
+        nbsp ++ nbsp ++ nbsp ++ nbsp ++ "done();\n}";
+    try std.testing.expectEqualStrings(indented, paragraphs[0].text);
+    try std.testing.expectEqual(preformatted_look, paragraphs[0].look);
+    try std.testing.expectEqualStrings("After it.", paragraphs[1].text);
+    try std.testing.expectEqual(book.normal_size, paragraphs[1].look.size);
 }
 
 test "a chapter's file and an <h1> start a page; a title's next lines don't" {

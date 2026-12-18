@@ -75,7 +75,9 @@ const saved_file = @import("../../base/saved_file.zig");
 /// out, as it was drawn all along but never sized.
 /// 19: a line ends where Unicode's line breaking algorithm allows (text/line_break.zig,
 /// UAX #14), not only at spaces: after a hyphen or a slash, between ideographs, never
-/// before closing punctuation, so lines and the pages they make fall otherwise.
+/// before closing punctuation, so lines and the pages they make fall otherwise. And
+/// an EPUB's preformatted text (`<pre>`) keeps its lines and indents, a size smaller
+/// (epub/epub.zig `keep_lines`).
 const layout_version: u32 = 19;
 
 /// A pages file's kind and version, keyed by the book (`book_key`).

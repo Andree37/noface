@@ -954,6 +954,8 @@ const Builder = struct {
         try b.flush();
         // A heading the file left open ends with it
         b.heading_depth = 0;
+        // A preformatted element a chapter leaves open ends with it, as the others do
+        b.preformatted = 0;
         b.heading_look_open = null;
         assert(b.text.items.len == 0);
         assert(b.run_start == null);

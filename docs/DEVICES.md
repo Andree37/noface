@@ -45,8 +45,10 @@ it turns that off by itself.
 **Where things are:** noface itself is in the `noface` folder, which an update
 replaces. Your settings, places, notes, stats, dictionaries and `noface.log` are in
 `noface-data`, which updates never touch. Books are read from `documents`, the
-Kindle's own books folder, where EPUBs and PDFs copied over USB go too. Typefaces you
-add go in `fonts`.
+Kindle's own books folder, where EPUBs and PDFs copied over USB go too. Articles saved
+from the web go in `documents/Articles`, those from a reading list in a folder of its
+own there, and the reading lists followed are in `noface-data/reading-lists.txt`, one
+address a line, which can be edited over USB. Typefaces you add go in `fonts`.
 
 **Remove:** turn off opening noface when the Kindle starts, then delete the `noface`
 folder, `documents/noface.sh` and `kmc/kpm/packages/noface` (noface puts the last two

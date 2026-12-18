@@ -36,6 +36,11 @@ is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-w
 - Books in a series grouped by their file names, with the next one offered.
 - Web articles kept as books: type a page's address into the library's search and its
   article, without the page's menus, ads or comments, is saved to read offline.
+- Reading lists followed from the web: an RSS or Atom feed, such as a read-later
+  service's or a blog's, or a plain list of addresses. Type its address into the
+  library's search, or put it on a line of `reading-lists.txt` in noface's data folder.
+  While Wi-Fi is on, each new link is saved as an article, and a linked EPUB or PDF is
+  kept as it is. Everything saved from the web shows under its own filter.
 - Any book can be hidden. Hidden books stay out of the library and its search, and
   show only behind a PIN you choose. The stats still count them and the time spent
   reading them, without naming them. The PIN is a privacy curtain, not encryption:

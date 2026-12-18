@@ -188,18 +188,28 @@ const FilterList = struct {
     hero: bool, // Under the button of the page with the hero's place
     shown: catalog.Filter, // Marked as in use
     order: catalog.Order, // And this
+    /// The part shown under the list's tabs: what to show, as it opens.
+    tab: library.Part = .show,
 
     pub fn draw(f: *FilterList, _: screen.Part) !void {
         const a = f.a;
         const box = library.list_rect(platform.offers, f.hero);
         assert(box.w > 0);
         const page = a.display.on_screen();
-        try library.render_list(platform.offers, a.ui, page, f.hero, f.shown, f.order);
+        try library.render_list(platform.offers, a.ui, page, f.hero, f.tab, f.shown, f.order);
         try a.display.show_rect(box.x, box.y, box.w, box.h);
     }
 
     pub fn on_tap(f: *FilterList, t: screen.Tap) !screen.Step(library.Choice) {
-        const picked = library.list_hit(platform.offers, f.hero, t.x, t.y) orelse return .close;
+        const tap = library.list_hit(platform.offers, f.hero, f.tab, t.x, t.y) orelse return .close;
+        const picked = switch (tap) {
+            .tab => |part| {
+                if (part == f.tab) return .stay;
+                f.tab = part;
+                return .{ .redraw = .changing }; // The other part, in the same box
+            },
+            .choice => |choice| choice,
+        };
         switch (picked) {
             .filter => |filter| log.info("library filter {s}", .{@tagName(filter)}),
             .order => |order| log.info("library sort {s}", .{@tagName(order)}),

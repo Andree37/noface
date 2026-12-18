@@ -63,7 +63,11 @@ fn filter_row(f: catalog.Filter) Step {
     return tap_on(p);
 }
 
-/// Order `o`'s row in the list the filter's button drops: every one is offered.
+/// The list's Sort by tab, which shows the orders in place of the filters.
+const sort_tab = tap_on(library_ui.tab_place(platform.offers, .sort));
+
+/// Order `o`'s row in the list the filter's button drops, its Sort by tab shown: every
+/// one is offered.
 fn sort_row(o: catalog.Order) Step {
     const choice: library_ui.Choice = .{ .order = o };
     const p = library_ui.list_place(platform.offers, choice) orelse unreachable; // Every one
@@ -288,11 +292,15 @@ pub const all = [_]Scenario{
                     settle,
                 }));
                 try expect(unread.screen_hash != plain.screen_hash, "Unread wasn't shown");
-                const by_author = open_list ++ [_]Step{ sort_row(.author), settle };
+                // Sort by's tab shows the orders in place of the filters
+                const orders = open_list ++ [_]Step{ sort_tab, settle };
+                const sorts = try play_on(.{ .library = true }, &orders);
+                try expect(sorts.screen_hash != listed.screen_hash, "the orders didn't show");
+                const by_author = orders ++ [_]Step{ sort_row(.author), settle };
                 const sorted = try play_on(.{ .library = true }, &by_author);
                 try expect(sorted.screen_hash != plain.screen_hash, "Author wasn't said");
-                const again = try play_on(.{ .library = true }, &(by_author ++ open_list));
-                try expect(again.screen_hash != listed.screen_hash, "Author wasn't marked");
+                const again = try play_on(.{ .library = true }, &(by_author ++ orders));
+                try expect(again.screen_hash != sorts.screen_hash, "Author wasn't marked");
             }
         }.run,
     },

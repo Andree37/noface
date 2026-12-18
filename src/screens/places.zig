@@ -104,6 +104,11 @@ pub const all = places: {
         const point = library.list_place(platform.offers, .{ .order = o }).?; // Every one
         list = list ++ .{Place{ .name = "library.sort." ++ @tagName(o), .point = point }};
     }
+    // The list's tabs, each showing its part: "library.list.sort" before a sort's row
+    for (std.enums.values(library.Part)) |part| {
+        const point = library.tab_place(platform.offers, part);
+        list = list ++ .{Place{ .name = "library.list." ++ @tagName(part), .point = point }};
+    }
     // The grid's first book on the first page, under the hero
     list = list ++ .{Place{ .name = "library.book.first", .point = library.place(.{ .book = 0 }) }};
     for (std.enums.values(aa.Tab)) |t| {

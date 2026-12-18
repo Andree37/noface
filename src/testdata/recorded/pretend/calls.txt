@@ -121,6 +121,7 @@
 -- run
 -- run
 -- run
+-- run
 ## a book on the device is hidden from its card; the hidden books ask for a PIN, chosen on the first visit and typed twice, show on their own under a heading, open from there, and one is shown in the library again
 -- run
 -- run

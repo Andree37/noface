@@ -201,10 +201,14 @@ drawn 150
 log screen: PinEntry closed by tap
 still
 
-# Sorting: each of the six orders from the filter's list, back to the first
+# Sorting: each of the six orders from the filter's list, on its Sort by tab, back to
+# the first
 tap library.filter
 drawn 150
 log screen: FilterList opened
+still
+tap library.list.sort
+drawn 150
 still
 tap library.sort.progress
 drawn 150
@@ -214,6 +218,9 @@ tap library.filter
 drawn 150
 log screen: FilterList opened
 still
+tap library.list.sort
+drawn 150
+still
 tap library.sort.title
 drawn 150
 log library sort title
@@ -221,6 +228,9 @@ still
 tap library.filter
 drawn 150
 log screen: FilterList opened
+still
+tap library.list.sort
+drawn 150
 still
 tap library.sort.author
 drawn 150
@@ -230,6 +240,9 @@ tap library.filter
 drawn 150
 log screen: FilterList opened
 still
+tap library.list.sort
+drawn 150
+still
 tap library.sort.added
 drawn 150
 log library sort added
@@ -238,6 +251,9 @@ tap library.filter
 drawn 150
 log screen: FilterList opened
 still
+tap library.list.sort
+drawn 150
+still
 tap library.sort.series
 drawn 150
 log library sort series
@@ -245,6 +261,9 @@ still
 tap library.filter
 drawn 150
 log screen: FilterList opened
+still
+tap library.list.sort
+drawn 150
 still
 tap library.sort.recent
 drawn 150

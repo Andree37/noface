@@ -246,6 +246,9 @@ pub const Filter = enum {
     unread,
     read,
     downloaded,
+    /// The web articles saved, by hand or from a reading list: books in the Articles
+    /// folder (`articles_folder`).
+    articles,
     hidden,
 
     // Assertions: a table, which the switch keeps complete.
@@ -255,6 +258,7 @@ pub const Filter = enum {
             .unread => "Unread",
             .read => "Read",
             .downloaded => "Downloaded",
+            .articles => "Articles",
             .hidden => "Hidden",
         };
         assert(text.len > 0);
@@ -859,6 +863,19 @@ pub fn pick_hero(books: anytype) ?u32 {
     return hero;
 }
 
+/// The folder in the books' folder web articles are saved in, each reading list's in
+/// its own folder in it (article_download.zig).
+pub const articles_folder = "Articles";
+
+/// Whether the book at `path` is a web article: in the Articles folder, or a reading
+/// list's folder in it.
+pub fn is_article(path: []const u8) bool {
+    const inside = "/" ++ articles_folder ++ "/";
+    const at = std.mem.indexOf(u8, path, inside) orelse return false;
+    assert(at + inside.len <= path.len);
+    return true;
+}
+
 /// Whether `filter` and a search for `query` (empty for none) let book `e` through. A
 /// hidden book is let through by the hidden filter alone, and that filter lets nothing
 /// else through: the one rule that keeps hidden books out of every other view.
@@ -871,6 +888,7 @@ pub fn lets_through(e: Entry, filter: Filter, query: []const u8) bool {
         .unread => !e.is_read(),
         .read => e.is_read(),
         .downloaded => e.is_local(),
+        .articles => is_article(e.path),
     };
     const result = in_view and by_filter and (query.len == 0 or matches_query(e, query));
     if (result) assert(e.hidden == (filter == .hidden));

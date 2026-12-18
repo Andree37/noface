@@ -163,7 +163,7 @@ pub const Look = struct {
         look.invariants();
         return switch (look.filter) {
             .hidden => .hidden,
-            .all, .unread, .read, .downloaded => .listed,
+            .all, .unread, .read, .downloaded, .articles => .listed,
         };
     }
 };

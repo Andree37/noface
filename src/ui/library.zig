@@ -114,17 +114,18 @@ const filter_right = filter_left + button_height;
 const filter_cx = filter_left + button_height / 2;
 
 /// The list the filter's button drops: a rounded box from the margin, its gap under the
-/// button, of two parts side by side, what to show and what to sort by, each under its
-/// small heading, inside a pad at its top and foot, a row a fingertip tall for each
-/// choice. The list takes as many rows as fit under the first page's button above the
-/// pager, so it's the same under every page's; a part takes as few columns as those
-/// rows let, its choices shared out evenly between them. Each name stands its pad in
-/// from its column's side, in its part's room, a step of the scale its longest name
-/// fits, bold as the one in use is (drawing checks it, measured), and as much pad
-/// after it.
+/// button, of two parts, what to show and what to sort by, one shown at a time under
+/// their tabs, a row a fingertip tall across its top, the part shown marked as a choice
+/// in use is; inside a pad at its top and foot, a row a fingertip tall for each choice.
+/// The list takes as many rows as fit under the first page's button above the pager, so
+/// it's the same under every page's; a part takes as few columns as those rows let, its
+/// choices shared out evenly between them, and the box is as wide and tall as its larger
+/// part, so it never changes size between them. Each name stands its pad in from its
+/// column's side, in its part's room, a step of the scale its longest name fits, bold as
+/// the one in use is (drawing checks it, measured), and as much pad after it.
 const list_gap = style.space.snug;
 const list_pad = style.space.small;
-const list_heading = style.space.wide + style.space.small; // The headings' band
+const list_tabs = style.fingertip; // The tabs' row
 const list_row = style.fingertip;
 const list_label_pad = style.space.wide;
 /// The line under the choice in use, in the list: down from its name's baseline.
@@ -220,12 +221,13 @@ comptime {
     assert(hero_grid_top - hero_bottom >= style.fingertip);
     assert(plain_grid_top - status_height >= style.fingertip);
     // The list hangs from the margin under the filter's button, each row a fingertip
-    // tall, with room for the parts' headings and three rows at least under the hero's
-    // button above the pager (list_rect checks each family's fits, across too)
+    // tall, with room for the tabs and three rows at least under the hero's button above
+    // the pager (list_rect checks each family's fits, across too)
     assert(filter_left == margin);
     assert(list_row >= style.fingertip);
+    assert(list_tabs >= style.fingertip);
     assert(list_rows >= 3);
-    assert(list_top(true) + 2 * list_pad + list_heading + list_rows * list_row <= footer.top);
+    assert(list_top(true) + 2 * list_pad + list_tabs + list_rows * list_row <= footer.top);
 }
 
 pub fn grid_size(hero: bool) u32 {
@@ -339,7 +341,7 @@ pub const Rect = style.Rect;
 /// those on the device is a store's. Any book is hidden on any device.
 fn filter_needs(f: catalog.Filter) ?Feature {
     return switch (f) {
-        .all, .unread, .read, .hidden => null,
+        .all, .unread, .read, .articles, .hidden => null,
         .downloaded => .store,
     };
 }
@@ -350,6 +352,8 @@ const filters_most: u32 = std.enums.values(catalog.Filter).len;
 /// The filters the list offers, of those the family `offers` has, in their order.
 pub fn filters_offered(comptime offers: Offers) []const catalog.Filter {
     const offered = comptime offered: {
+        // Asked of every place in the list worked out at compile time, each its own turns
+        @setEvalBranchQuota(100_000);
         var list: []const catalog.Filter = &.{};
         for (std.enums.values(catalog.Filter)) |f| {
             const needed = filter_needs(f);
@@ -375,8 +379,8 @@ pub const Choice = union(enum) {
     }
 };
 
-/// The list's parts, left to right: what to show, and what to sort by.
-const Part = enum {
+/// The list's parts, its tabs left to right: what to show, and what to sort by.
+pub const Part = enum {
     show,
     sort,
 
@@ -442,7 +446,7 @@ fn list_top(hero: bool) i32 {
 /// The rows the list takes: as many as fit under the first page's button, its tightest,
 /// above the pager, below the headings, inside the pads.
 const list_rows: u32 = @divTrunc(
-    footer.top - list_top(true) - 2 * list_pad - list_heading,
+    footer.top - list_top(true) - 2 * list_pad - list_tabs,
     list_row,
 );
 
@@ -461,38 +465,51 @@ fn part_rows(count: u32) u32 {
     return result;
 }
 
-/// How far across part `part` starts, its columns after those of the parts before it,
-/// with the choices the family `offers`.
-fn part_left(comptime offers: Offers, comptime part: Part) i32 {
-    const result = comptime left: {
-        var left: i32 = filter_left;
-        for (parts) |p| {
-            if (p == part) break :left left;
-            const count: u32 = @intCast(choices_offered(offers, p).len);
-            left += @as(i32, @intCast(part_columns(count))) * p.column_width();
-        }
-        unreachable; // Every part is among the parts
-    };
-    comptime assert(result >= filter_left);
-    comptime assert(result < screen_width - margin);
-    return result;
+/// How wide part `part`'s columns are with the choices the family `offers`.
+fn part_width(comptime offers: Offers, comptime part: Part) i32 {
+    const count: u32 = @intCast(choices_offered(offers, part).len);
+    const width = @as(i32, @intCast(part_columns(count))) * part.column_width();
+    assert(width >= part.column_width());
+    return width;
 }
 
-/// The list's size with the choices the family `offers`: its parts' columns across, and
-/// its longest column down, under the headings, inside the pads.
+/// The list's size with the choices the family `offers`: its wider part's columns
+/// across, at least its tabs', and its longest column down, under the tabs, inside the
+/// pads.
 fn list_size(comptime offers: Offers) struct { w: u32, h: u32 } {
     var rows: u32 = 0;
+    var width: i32 = 0;
+    var tabs: i32 = 0;
     inline for (parts) |p| {
         rows = @max(rows, part_rows(@intCast(choices_offered(offers, p).len)));
+        width = @max(width, part_width(offers, p));
+        tabs += p.column_width();
     }
-    const last = parts[parts.len - 1];
-    const last_columns: i32 = @intCast(part_columns(@intCast(choices_offered(offers, last).len)));
-    const right = part_left(offers, last) + last_columns * last.column_width();
-    const height = 2 * list_pad + list_heading + @as(i32, @intCast(rows)) * list_row;
+    width = @max(width, tabs);
+    const height = 2 * list_pad + list_tabs + @as(i32, @intCast(rows)) * list_row;
     // Across the screen between the margins, and above the pager under either button
-    assert(right <= screen_width - margin);
+    assert(filter_left + width <= screen_width - margin);
     assert(list_top(true) + height <= footer.top);
-    return .{ .w = @intCast(right - filter_left), .h = @intCast(height) };
+    return .{ .w = @intCast(width), .h = @intCast(height) };
+}
+
+/// Where tab `part` takes taps and is drawn, across the list's top: each its part's
+/// column wide, side by side, under the button of the page with the hero or one without.
+fn tab_cell(comptime offers: Offers, part: Part, hero: bool) Rect {
+    var x: i32 = filter_left;
+    for (parts) |p| {
+        if (p == part) break;
+        x += p.column_width();
+    }
+    const r: Rect = .{
+        .x = @intCast(x),
+        .y = @intCast(list_top(hero) + list_pad),
+        .w = @intCast(part.column_width()),
+        .h = list_tabs,
+    };
+    assert(list_rect(offers, hero).joined(r).w == list_rect(offers, hero).w); // Inside, across
+    assert(r.h >= style.fingertip);
+    return r;
 }
 
 /// The list's box, with the choices the family `offers`, under the button of the page
@@ -513,8 +530,8 @@ fn choice_cell(comptime offers: Offers, comptime part: Part, hero: bool, index: 
     const rows = part_rows(count);
     const column: i32 = @intCast(index / rows);
     const row: i32 = @intCast(index % rows);
-    const x = part_left(offers, part) + column * part.column_width();
-    const y = list_top(hero) + list_pad + list_heading + row * list_row;
+    const x = filter_left + column * part.column_width();
+    const y = list_top(hero) + list_pad + list_tabs + row * list_row;
     const r: Rect = .{
         .x = @intCast(x),
         .y = @intCast(y),
@@ -527,21 +544,40 @@ fn choice_cell(comptime offers: Offers, comptime part: Part, hero: bool, index: 
     return r;
 }
 
-/// Which choice of the list a tap at `x`,`y` lands on, or null for anywhere off its
-/// rows, which closes it.
-pub fn list_hit(comptime offers: Offers, hero: bool, x: i32, y: i32) ?Choice {
+/// What a tap on the list lands on: a tab, or a choice of the part shown.
+pub const ListTap = union(enum) { tab: Part, choice: Choice };
+
+/// What a tap at `x`,`y` lands on in the list, part `shown` under its tabs: null for
+/// anywhere off its tabs and rows, which closes it.
+pub fn list_hit(comptime offers: Offers, hero: bool, shown: Part, x: i32, y: i32) ?ListTap {
     const box = list_rect(offers, hero);
     if (!box.contains(x, y)) return null;
+    for (parts) |p| {
+        if (tab_cell(offers, p, hero).contains(x, y)) return .{ .tab = p };
+    }
     inline for (parts) |p| {
-        for (choices_offered(offers, p), 0..) |c, i| {
-            if (choice_cell(offers, p, hero, @intCast(i)).contains(x, y)) return c;
+        if (p == shown) {
+            for (choices_offered(offers, p), 0..) |c, i| {
+                const row = choice_cell(offers, p, hero, @intCast(i));
+                if (row.contains(x, y)) return .{ .choice = c };
+            }
         }
     }
-    return null; // A heading, a pad, or a column's foot past its last row
+    return null; // A pad, or a column's foot past its last row
 }
 
-/// The middle of choice `choice`'s row in the list under the first page's button, for a
-/// script to tap: null for a filter the family `offers` no row.
+/// The middle of tab `part` in the list under the first page's button, for a script
+/// to tap.
+pub fn tab_place(comptime offers: Offers, part: Part) style.Point {
+    const r = tab_cell(offers, part, true);
+    const point: style.Point = .{ .x = @intCast(r.x + r.w / 2), .y = @intCast(r.y + r.h / 2) };
+    assert(std.meta.eql(list_hit(offers, true, part, point.x, point.y), ListTap{ .tab = part }));
+    return point;
+}
+
+/// The middle of choice `choice`'s row in the list under the first page's button, with
+/// its part's tab shown (`Part.of`), for a script to tap: null for a filter the family
+/// `offers` no row.
 pub fn list_place(comptime offers: Offers, choice: Choice) ?style.Point {
     inline for (parts) |p| {
         for (choices_offered(offers, p), 0..) |c, i| {
@@ -551,7 +587,8 @@ pub fn list_place(comptime offers: Offers, choice: Choice) ?style.Point {
                     .x = @intCast(r.x + r.w / 2),
                     .y = @intCast(r.y + r.h / 2),
                 };
-                assert(std.meta.eql(list_hit(offers, true, point.x, point.y), choice));
+                const tap = list_hit(offers, true, p, point.x, point.y);
+                assert(std.meta.eql(tap, ListTap{ .choice = choice }));
                 return point;
             }
         }
@@ -561,36 +598,60 @@ pub fn list_place(comptime offers: Offers, choice: Choice) ?style.Point {
 }
 
 /// Draws the list the family `offers` over `page`, under the button of the page with
-/// the hero or one without, the filter `shown` and the order `order` marked as in use.
+/// the hero or one without, part `tab` shown under its tabs, the filter `shown` and the
+/// order `order` marked as in use.
 pub fn render_list(
     comptime offers: Offers,
     fonts: Fonts,
     page: Page,
     hero: bool,
+    tab: Part,
     shown: catalog.Filter,
     order: catalog.Order,
 ) !void {
     const box = list_rect(offers, hero);
     assert(box.x == filter_left);
+    page.fill_rect(box.x, box.y, box.w, box.h, style.white); // A tab's choices over the other's
     draw.box(page, box.x, box.y, box.w, box.h);
-    const heading_y = fonts.caption.centred_baseline(list_top(hero) + list_pad, list_heading);
+    for (parts) |p| {
+        const tab_box = tab_cell(offers, p, hero);
+        const baseline = fonts.small.centred_baseline(@intCast(tab_box.y), list_tabs);
+        const underline: u32 = @intCast(baseline + choice_underline_below);
+        const x: f32 = @floatFromInt(tab_box.x + list_label_pad);
+        try draw.choice(fonts, page, x, .left, baseline, p.heading(), p == tab, underline);
+    }
+    // A rule under the tabs, so the part's columns read as its own, never a tab's
+    const rule_y: u32 = @intCast(list_top(hero) + list_pad + list_tabs);
+    const rule_inset = list_label_pad;
+    page.fill_rect(box.x + rule_inset, rule_y, box.w - 2 * rule_inset, style.fine_line, style.rule);
     inline for (parts) |p| {
-        const left = part_left(offers, p) + list_label_pad;
-        try fonts.caption.draw(page, @floatFromInt(left), heading_y, p.heading());
-        fonts.caption.fade(page, @intCast(left), heading_y, @intCast(p.room()), style.quiet);
-        for (choices_offered(offers, p), 0..) |c, i| {
-            const row = choice_cell(offers, p, hero, @intCast(i));
-            const baseline = fonts.small.centred_baseline(@intCast(row.y), list_row);
-            const underline: u32 = @intCast(baseline + choice_underline_below);
-            const label = c.label();
-            assert(try list_label_fits(fonts, label, p.room()));
-            const x: f32 = @floatFromInt(row.x + list_label_pad);
-            const in_use = switch (c) {
-                .filter => |f| f == shown,
-                .order => |o| o == order,
-            };
-            try draw.choice(fonts, page, x, .left, baseline, label, in_use, underline);
-        }
+        if (p == tab) try render_part(offers, fonts, page, hero, p, shown, order);
+    }
+}
+
+/// Part `part`'s choices drawn in the list, the filter `shown` and the order `order`
+/// marked as in use.
+fn render_part(
+    comptime offers: Offers,
+    fonts: Fonts,
+    page: Page,
+    hero: bool,
+    comptime part: Part,
+    shown: catalog.Filter,
+    order: catalog.Order,
+) !void {
+    for (choices_offered(offers, part), 0..) |c, i| {
+        const row = choice_cell(offers, part, hero, @intCast(i));
+        const baseline = fonts.small.centred_baseline(@intCast(row.y), list_row);
+        const underline: u32 = @intCast(baseline + choice_underline_below);
+        const label = c.label();
+        assert(try list_label_fits(fonts, label, part.room()));
+        const x: f32 = @floatFromInt(row.x + list_label_pad);
+        const in_use = switch (c) {
+            .filter => |f| f == shown,
+            .order => |o| o == order,
+        };
+        try draw.choice(fonts, page, x, .left, baseline, label, in_use, underline);
     }
 }
 
@@ -1351,28 +1412,30 @@ test "the list offers the filters the family has and every order, each row a tap
     };
     const all = std.enums.values(catalog.Filter);
     try std.testing.expectEqualSlices(catalog.Filter, all, filters_offered(every));
-    const without_store = [_]catalog.Filter{ .all, .unread, .read, .hidden };
+    const without_store = [_]catalog.Filter{ .all, .unread, .read, .articles, .hidden };
     try std.testing.expectEqualSlices(catalog.Filter, &without_store, filters_offered(plain));
     const unoffered = list_place(plain, .{ .filter = .downloaded });
     try std.testing.expectEqual(@as(?style.Point, null), unoffered);
     for (all) |f| {
         const p = list_place(every, .{ .filter = f }).?;
-        const choice: ?Choice = .{ .filter = f };
-        try std.testing.expectEqual(choice, list_hit(every, true, p.x, p.y));
+        const tap: ?ListTap = .{ .choice = .{ .filter = f } };
+        try std.testing.expectEqual(tap, list_hit(every, true, .show, p.x, p.y));
     }
     for (std.enums.values(catalog.Order)) |o| {
         const p = list_place(plain, .{ .order = o }).?;
-        const choice: ?Choice = .{ .order = o };
-        try std.testing.expectEqual(choice, list_hit(plain, true, p.x, p.y));
+        const tap: ?ListTap = .{ .choice = .{ .order = o } };
+        try std.testing.expectEqual(tap, list_hit(plain, true, .sort, p.x, p.y));
     }
-    // On the headings, and right of the box: nothing, which closes it
+    // The tabs switch the part shown; right of the box is nothing, which closes it
+    for (parts) |part| {
+        const p = tab_place(every, part);
+        const tab: ?ListTap = .{ .tab = part };
+        try std.testing.expectEqual(tab, list_hit(every, true, .show, p.x, p.y));
+    }
     const box = list_rect(every, true);
     const right: i32 = @intCast(box.x + box.w);
     const middle: i32 = @intCast(box.y + box.h / 2);
-    try std.testing.expectEqual(@as(?Choice, null), list_hit(every, true, right, middle));
-    const heading: i32 = @intCast(box.y + list_pad + list_heading / 2);
-    const on_heading = list_hit(every, true, @intCast(box.x + box.w / 2), heading);
-    try std.testing.expectEqual(@as(?Choice, null), on_heading);
+    try std.testing.expectEqual(@as(?ListTap, null), list_hit(every, true, .show, right, middle));
     // Under a later page's button too, which sits higher
     const later = list_rect(every, false);
     try std.testing.expect(later.y < box.y);

@@ -16,13 +16,15 @@ const article_mod = @import("web/article.zig");
 const article_book = @import("web/article_book.zig");
 const url = @import("web/url.zig");
 const formats = @import("formats.zig");
+const catalog = @import("model/catalog.zig");
 const os = @import("sys/os.zig");
 
 /// The folder in the data folder a page and its pictures are fetched into, cleared as
 /// each saving starts and after.
 const working_folder = "article-new";
-/// The folder in the documents folder saved articles are kept in.
-pub const articles_folder = "Articles";
+/// The folder in the documents folder saved articles are kept in: the model's, which
+/// its filter knows them by.
+const articles_folder = catalog.articles_folder;
 /// The most one picture may take, fetched: past a phone camera's photograph.
 const picture_bytes_max = 8 << 20;
 /// The most an article's pictures take together, read into the book: with the page

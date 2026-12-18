@@ -180,6 +180,14 @@ pub const all = places: {
         const point = keyboard.place(.{ .char = char });
         list = list ++ .{Place{ .name = "key.123." ++ .{char}, .point = point }};
     }
+    // The symbols a web address is typed with, on the 123 keys, by name
+    const address_symbols = [_]struct { []const u8, u21 }{
+        .{ "dot", '.' }, .{ "slash", '/' }, .{ "colon", ':' }, .{ "dash", '-' },
+    };
+    for (address_symbols) |symbol| {
+        const point = keyboard.place(.{ .char = symbol[1] });
+        list = list ++ .{Place{ .name = "key.123." ++ symbol[0], .point = point }};
+    }
     list = list ++ .{
         Place{ .name = "key.123", .point = keyboard.place(.{ .layer = .symbols }) },
         Place{ .name = "key.abc", .point = keyboard.place(.{ .layer = .letters }) },

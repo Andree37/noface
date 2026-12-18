@@ -65,11 +65,13 @@ const page_script = "set -e\n" ++ platform.downloads.tools ++
 ;
 
 /// Each address listed fetched in turn as its line's number, one that fails passed
-/// over: an article saves without a picture it couldn't have.
+/// over: an article saves without a picture it couldn't have. An empty list holds one
+/// empty line, which is none to fetch.
 const pictures_script = "set -e\n" ++ platform.downloads.tools ++
     \\cd "$1"
     \\i=0
     \\while IFS= read -r address; do
+    \\  [ -n "$address" ] || continue
     \\  fetch_most "pictures/$i" "$address" "$2" || rm -f "pictures/$i"
     \\  i=$((i+1))
     \\done < pictures.txt

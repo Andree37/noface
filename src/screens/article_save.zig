@@ -239,6 +239,7 @@ pub const Saving = struct {
             alloc,
             a.state_dir,
             a.documents,
+            "", // Saved by itself: in the Articles folder, no list's
             article,
             s.address(),
             now_s,

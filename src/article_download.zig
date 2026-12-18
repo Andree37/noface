@@ -15,6 +15,8 @@ const platform = @import("platform.zig");
 const article_mod = @import("web/article.zig");
 const article_book = @import("web/article_book.zig");
 const url = @import("web/url.zig");
+const formats = @import("formats.zig");
+const os = @import("sys/os.zig");
 
 /// The folder in the data folder a page and its pictures are fetched into, cleared as
 /// each saving starts and after.
@@ -27,7 +29,7 @@ const picture_bytes_max = 8 << 20;
 /// and the book's own copy of them, well within the region saving is done in.
 pub const pictures_bytes_max = 48 << 20;
 /// The longest a saved article's file name, its title's, is kept to.
-const name_bytes_max = 96;
+pub const name_bytes_max = 96;
 
 comptime {
     assert(picture_bytes_max <= pictures_bytes_max);
@@ -89,10 +91,10 @@ fn working(buffer: []u8, data_dir: []const u8) ![:0]const u8 {
 /// when it couldn't start.
 pub fn fetch_page(data_dir: []const u8, address: []const u8) ?Job {
     assert(url.fetchable(address));
-    assert(address.len <= url.typed_bytes_max);
+    assert(address.len <= feed_address_bytes_max); // Typed, or a list's
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = working(&folder_buffer, data_dir) catch return null;
-    var address_buffer: [url.typed_bytes_max + 1]u8 = undefined;
+    var address_buffer: [feed_address_bytes_max + 1]u8 = undefined;
     const address_z = std.fmt.bufPrintSentinel(&address_buffer, "{s}", .{address}, 0) catch
         return null;
     var most_buffer: [number_bytes]u8 = undefined;
@@ -104,10 +106,10 @@ pub fn fetch_page(data_dir: []const u8, address: []const u8) ?Job {
 }
 
 /// The longest count of bytes written out, with its zero.
-const number_bytes = 21;
+pub const number_bytes = 21;
 
 /// `bytes`, written out for a script's argument, ended with a zero.
-fn number_z(buffer: *[number_bytes]u8, bytes: u64) [:0]const u8 {
+pub fn number_z(buffer: *[number_bytes]u8, bytes: u64) [:0]const u8 {
     // Ignored: the buffer holds the largest number
     const written = std.fmt.bufPrintSentinel(buffer, "{d}", .{bytes}, 0) catch unreachable;
     assert(written.len > 0);
@@ -130,7 +132,9 @@ pub fn fetch_pictures(data_dir: []const u8) ?Job {
     return job;
 }
 
-fn started(argv: [*:null]const ?[*:0]const u8) ?Job {
+/// A fetch's shell started with `argv`, its output closed unread: null when it couldn't
+/// start. Every fetch here and a reading list's (reading_lists.zig) starts so.
+pub fn started(argv: [*:null]const ?[*:0]const u8) ?Job {
     assert(argv[0] != null);
     const child = process.spawn(argv) orelse return null;
     // Ignored: it prints nothing worth reading, so its output is closed unread.
@@ -169,12 +173,14 @@ pub fn read_article(
 }
 
 /// `article`, fetched from `address` at `now_s` (seconds since 1970) with the pictures
-/// fetched beside it, written as a book in the Articles folder of `documents`, made in
+/// fetched beside it, written as a book in the Articles folder of `documents`, in the
+/// folder of reading list `list` there when it came from one (`list_folder`), made in
 /// `alloc`: its path, in `out`. Then the working folder of `data_dir` cleared.
 pub fn save(
     alloc: std.mem.Allocator,
     data_dir: []const u8,
     documents: []const u8,
+    list: []const u8,
     article: article_mod.Article,
     address: []const u8,
     now_s: u64,
@@ -187,13 +193,109 @@ pub fn save(
     const modified = iso_date(&date_buffer, now_s);
     const book = try article_book.made(alloc, article, pictures, address, modified);
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = try path_in(&folder_buffer, documents, articles_folder);
-    _ = linux.mkdir(folder, 0o755); // Ignored: there already, or the write below says
-    const path = try free_name(out, folder, article.title);
+    const folder = try made_folder(&folder_buffer, documents, list);
+    const path = try free_name(out, folder, article.title, "epub");
     if (!file.write_small(path, book)) return error.NotSaved;
     clear(data_dir);
     assert(path.len > folder.len);
     return path;
+}
+
+/// The folder a list's books are kept in, by its title: its name as a file's
+/// (`file_name`), in the Articles folder.
+pub fn list_folder(buffer: *[name_bytes_max]u8, title: []const u8) []const u8 {
+    const name = file_name(buffer, title);
+    assert(name.len > 0);
+    assert(std.mem.indexOfScalar(u8, name, '/') == null); // One folder, never a path
+    return name;
+}
+
+/// The folder in `documents` articles are kept in, a list's in it when `list` names
+/// one, made where it isn't there yet, into `buffer`.
+fn made_folder(
+    buffer: *[file.own_path_bytes_max]u8,
+    documents: []const u8,
+    list: []const u8,
+) ![:0]const u8 {
+    assert(documents.len > 0);
+    const articles = try path_in(buffer, documents, articles_folder);
+    _ = linux.mkdir(articles, 0o755); // Ignored: there already, or the write after says
+    if (list.len == 0) return articles;
+    var list_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const inside = try path_in(&list_buffer, articles, list);
+    _ = linux.mkdir(inside, 0o755); // Ignored: there already, or the write after says
+    @memcpy(buffer[0..inside.len], inside);
+    buffer[inside.len] = 0;
+    assert(inside.len > articles.len);
+    return buffer[0..inside.len :0];
+}
+
+/// The most a book a list carries may take, fetched: as large as a book opens.
+const file_bytes_max = 128 << 20;
+
+const file_script = "set -e\n" ++ platform.downloads.tools ++
+    \\rm -rf "$1"
+    \\mkdir -p "$1"
+    \\fetch_most "$1/file" "$2" "$3"
+    \\test -s "$1/file"
+;
+
+/// Starts fetching the file at `address`, a book a reading list carries, into the
+/// working folder of `data_dir`. Null when it couldn't start.
+pub fn fetch_file(data_dir: []const u8, address: []const u8) ?Job {
+    assert(url.fetchable(address));
+    assert(address.len <= feed_address_bytes_max); // A list's address, read bounded
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folder = working(&folder_buffer, data_dir) catch return null;
+    var address_buffer: [feed_address_bytes_max + 1]u8 = undefined;
+    const address_z = std.fmt.bufPrintSentinel(&address_buffer, "{s}", .{address}, 0) catch
+        return null;
+    var most_buffer: [number_bytes]u8 = undefined;
+    const most = number_z(&most_buffer, file_bytes_max);
+    const script = file_script;
+    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script, "file", folder, address_z, most };
+    return started(&argv);
+}
+
+/// The longest address a list's item has that's fetched: past any.
+pub const feed_address_bytes_max = 4 * url.typed_bytes_max;
+
+/// The file fetched (`fetch_file`) kept as a book in the folder of reading list `list`,
+/// named after `title`, when its bytes are a book noface opens (EPUB or PDF): its path
+/// in `out`. Null for anything else (another kind of book, a page, audio), which is
+/// left, never kept. The working folder of `data_dir` cleared either way.
+pub fn keep_file(
+    data_dir: []const u8,
+    documents: []const u8,
+    list: []const u8,
+    title: []const u8,
+    out: *[file.own_path_bytes_max]u8,
+) !?[]const u8 {
+    assert(documents.len > 0);
+    defer clear(data_dir);
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const working_dir = try working(&folder_buffer, data_dir);
+    var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const fetched = try path_in(&fetched_buffer, working_dir, "file");
+    const extension = book_extension(fetched) orelse return null;
+    var books_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folder = try made_folder(&books_buffer, documents, list);
+    const path = try free_name(out, folder, title, extension);
+    if (os.failed(linux.rename(fetched, path))) return error.NotSaved;
+    assert(path.len > folder.len);
+    return path;
+}
+
+/// The extension of the book at `path`, by its bytes: null for none noface opens.
+fn book_extension(path: [:0]const u8) ?[]const u8 {
+    const data = file.map(path) catch return null;
+    defer file.unmap(data);
+    const kind = formats.kind(data) orelse return null;
+    return switch (kind) {
+        .epub => "epub",
+        .pdf => "pdf",
+        .device => null, // A device's own format, which only its store sends
+    };
 }
 
 /// The pictures fetched, `count` of them listed, each read into `alloc` by its number,
@@ -236,6 +338,7 @@ fn free_name(
     out: *[file.own_path_bytes_max]u8,
     folder: []const u8,
     title: []const u8,
+    extension: []const u8,
 ) ![:0]const u8 {
     assert(folder.len > 0);
     var name_buffer: [name_bytes_max]u8 = undefined;
@@ -245,9 +348,9 @@ fn free_name(
     for (1..std.math.maxInt(u16)) |number| {
         var full_buffer: [name_bytes_max + 16]u8 = undefined;
         const full = if (number == 1)
-            try std.fmt.bufPrint(&full_buffer, "{s}.epub", .{name})
+            try std.fmt.bufPrint(&full_buffer, "{s}.{s}", .{ name, extension })
         else
-            try std.fmt.bufPrint(&full_buffer, "{s} {d}.epub", .{ name, number });
+            try std.fmt.bufPrint(&full_buffer, "{s} {d}.{s}", .{ name, number, extension });
         const path = try path_in(out, folder, full);
         if (!file.exists(path)) return path;
     }

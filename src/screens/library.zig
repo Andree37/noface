@@ -26,6 +26,7 @@ const keyboard = @import("../ui/keyboard.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const password_screen = @import("password.zig");
 const pin_screen = @import("pin.zig");
+const reading_lists = @import("../reading_lists.zig");
 const article_save = @import("article_save.zig");
 const url = @import("../web/url.zig");
 const stats_screen = @import("stats.zig");
@@ -40,6 +41,8 @@ const Picked = books.Picked;
 const load_library = books.load_library;
 
 const download_poll_us = 5 * std.time.us_per_s;
+/// How often a running check of the reading lists takes its next step.
+const reading_poll_us = std.time.us_per_s;
 
 /// After leaving a book, how long and how often the status is read again, for Wi-Fi
 /// coming back from airplane mode.
@@ -508,6 +511,11 @@ pub fn run_library(a: *app.App) !void {
         .shown_books = &read[0],
         .near_books = &read[1],
         .next_look_us = now_us() + idle_tick_us,
+        .reading = .{ .budget = .{
+            .name = "reading lists",
+            .region = &a.regions.book,
+            .limit = a.regions.book.bytes.len,
+        } },
     };
     defer b.lib.deinit();
     assert(b.pages.shown_buf().len == a.display.screen.pixels.len);
@@ -551,6 +559,10 @@ const Browser = struct {
     watch_until: ?u64 = null,
     /// When the catalog (or a download watched) is next looked at again.
     next_look_us: u64,
+    /// The reading lists followed checked for new links, a step a look while it runs
+    /// (reading_lists.zig), and when it last finished.
+    reading: reading_lists.Check,
+    reading_checked_us: ?u64 = null,
     /// After a book, Wi-Fi takes a while to come back: the status is read again every
     /// few seconds until then.
     status_until: u64 = 0,
@@ -1481,8 +1493,10 @@ const Browser = struct {
                 var address_buffer: [url.typed_bytes_max]u8 = undefined;
                 const address = url.typed_address(&address_buffer, typed.slice()).?;
                 // A cover made beside let go of first: its regions and the book's, which
-                // the saving reads in, are never in use at once (setup.zig)
+                // the saving reads in, are never in use at once (setup.zig); nor the
+                // reading lists' check, which reads in the book's too
                 b.lib.settle_cover();
+                b.reading.pause();
                 b.over = .{ .saving = .{ .screen = article_save.make(b.a, b.under(), address) } };
                 return .{ .open = b.over.saving.frame() };
             },
@@ -1507,8 +1521,10 @@ const Browser = struct {
         assert(b.lib.local_count() > 0);
         const was_read = entry.is_read();
         // The cover being made finished first: its scratch and the book's regions are
-        // never in use at once (setup.zig)
+        // never in use at once (setup.zig); and the reading lists' check, which reads in
+        // the book's, stopped, to go on after it
         b.lib.settle_cover();
+        b.reading.pause();
         b.over = .{ .book = .{
             .child = .{ .screen = undefined },
             .id = chosen.id,
@@ -1663,6 +1679,7 @@ const Browser = struct {
         b.ahead.begin(b.near_work());
         const every_us: u64 = if (b.watch_until != null) download_poll_us else idle_tick_us;
         b.next_look_us = now + every_us;
+        if (b.read_lists(now)) |saved| return saved;
         // A download being watched: the library again, in case it's finished. When the
         // watch runs out, one last look, for one that finished since the last
         if (b.watch_until) |until| {
@@ -1673,6 +1690,32 @@ const Browser = struct {
         // without anything done here
         if (!b.lib.catalog_changed()) return .nothing;
         return b.reload_if_downloaded();
+    }
+
+    /// The reading lists' check at `now`: its next step while it runs, looked at again
+    /// each second, and started once it's due with Wi-Fi on. What it saved, once it's
+    /// done, read into the library and said; null while it has nothing to show.
+    fn read_lists(b: *Browser, now: u64) ?Next {
+        assert(b.over == .none); // In front: the book's region free
+        const places: reading_lists.Places = .{
+            .data_dir = b.a.state_dir,
+            .documents = b.a.documents,
+            .now_s = os.unix_time(),
+        };
+        if (!b.reading.running()) {
+            if (b.reading_checked_us) |checked| {
+                if (now < checked + reading_lists.check_gap_us) return null;
+            }
+            if (!(platform.status.wifi_connected() orelse false)) return null;
+            b.reading_checked_us = now;
+            if (!b.reading.start(places)) return null; // None followed
+        }
+        b.next_look_us = @min(b.next_look_us, now + reading_poll_us);
+        const saved = b.reading.tick(places) orelse return null;
+        b.reading_checked_us = now;
+        if (saved == 0) return null;
+        b.reload(.as_is);
+        return .{ .page = .{ .notice = "New articles saved from your reading lists." } };
     }
 
     /// The first tick after waking: the catalog written out afresh, for a download that
@@ -1814,6 +1857,7 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
         .shown_books = &read[0],
         .near_books = &read[1],
         .next_look_us = 2 * idle_tick_us,
+        .reading = .{ .budget = .{ .name = "reading lists", .child = alloc, .limit = 0 } },
     };
     // No cover being made: the worker asked, in turn, holds none
     var work: worker.Worker = .{ .runs = .in_turn };

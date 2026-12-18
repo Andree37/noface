@@ -169,6 +169,7 @@ test {
     _ = @import("web/url.zig");
     _ = @import("web/feed.zig");
     _ = @import("article_download.zig");
+    _ = @import("reading_lists.zig");
     _ = @import("base/pgm.zig");
     _ = @import("base/png_filter.zig");
     _ = @import("sys/crash.zig");

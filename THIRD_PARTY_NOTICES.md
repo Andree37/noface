@@ -137,7 +137,9 @@ decompositions). uucode is under the MIT license:
 > OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 The tables it builds come from the Unicode Character Database
-(<https://www.unicode.org/ucd/>), under the Unicode License v3:
+(<https://www.unicode.org/ucd/>), and so does noface's own table of each character's
+line breaking class, `src/text/line_break_classes.bin`, made from its `LineBreak.txt`;
+both are under the Unicode License v3:
 
 > UNICODE LICENSE V3
 >

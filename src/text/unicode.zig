@@ -278,6 +278,49 @@ pub fn is_combining(cp: u21) bool {
     return one_of(Category, uucode.get(.general_category, cp), &combining);
 }
 
+/// Whether `cp` is a mark the line breaking algorithm keeps with the character before
+/// it in a script written without spaces (UAX #14, LB1, class SA): a nonspacing or
+/// spacing combining mark (Mn, Mc).
+pub fn is_spacing_or_nonspacing_mark(cp: u21) bool {
+    assert(cp <= code_point_max);
+    if (cp < ascii_end) return false;
+    const category = uucode.get(.general_category, cp);
+    return category == .mark_nonspacing or category == .mark_spacing_combining;
+}
+
+/// Whether `cp` is an initial quotation mark by its category (Pi): ‘ “ «.
+pub fn is_initial_quote(cp: u21) bool {
+    assert(cp <= code_point_max);
+    if (cp < ascii_end) return false;
+    return uucode.get(.general_category, cp) == .punctuation_initial_quote;
+}
+
+/// Whether `cp` is a final quotation mark by its category (Pf): ’ ” ».
+pub fn is_final_quote(cp: u21) bool {
+    assert(cp <= code_point_max);
+    if (cp < ascii_end) return false;
+    return uucode.get(.general_category, cp) == .punctuation_final_quote;
+}
+
+/// Whether `cp` is set wide or half width in East Asian text (UAX #11: Fullwidth, Wide
+/// or Halfwidth), the set UAX #14 calls $EastAsian.
+pub fn is_east_asian_width(cp: u21) bool {
+    assert(cp <= code_point_max);
+    if (cp < ascii_end) return false;
+    const width = uucode.get(.east_asian_width, cp);
+    return width == .fullwidth or width == .wide or width == .halfwidth;
+}
+
+/// Whether `cp` is an emoji or kept for one not yet assigned (Extended_Pictographic)
+/// and has no character yet (Cn): emoji a later Unicode may add, which UAX #14 keeps
+/// with a modifier after it (LB30b).
+pub fn is_pictographic_unassigned(cp: u21) bool {
+    assert(cp <= code_point_max);
+    if (cp < ascii_end) return false;
+    if (!uucode.get(.is_extended_pictographic, cp)) return false;
+    return uucode.get(.general_category, cp) == .other_not_assigned;
+}
+
 /// Whether `cp` is drawn as nothing at all, taking no room: a variation selector (the
 /// one asking ❤ to show as a picture), a zero-width joiner or space, a word joiner.
 pub fn is_invisible(cp: u21) bool {

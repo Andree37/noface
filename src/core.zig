@@ -37,6 +37,7 @@ pub const device = @import("model/device.zig");
 pub const models = @import("model/models.zig");
 /// What a character is, by Unicode's tables: the only way to uucode.
 pub const unicode = @import("text/unicode.zig");
+pub const line_break = @import("text/line_break.zig");
 pub const settings = @import("model/settings.zig");
 pub const text = @import("layout/text.zig");
 pub const cover = @import("gfx/image.zig");

@@ -32,6 +32,7 @@ const host_tool_names = [_][]const u8{
     "zip_table",
     "strip",
     "cjk_tables",
+    "line_break_table",
 };
 
 comptime {
@@ -270,6 +271,8 @@ const unicode_fields = [_][]const u8{
     "decomposition_type",
     "decomposition_mapping",
     "script",
+    "east_asian_width",
+    "is_extended_pictographic",
 };
 
 /// Gives `module`, rooted in src/, what src/ imports by name: the layout option

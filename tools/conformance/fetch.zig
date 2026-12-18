@@ -7,6 +7,7 @@ const std = @import("std");
 const core = @import("core");
 const common = @import("common.zig");
 const driver = @import("driver.zig");
+const unicode_suite = @import("unicode_suite.zig");
 const assert = std.debug.assert;
 
 const epub_tests_url = "https://codeload.github.com/w3c/epub-tests/tar.gz/refs/heads/main";
@@ -35,6 +36,8 @@ pub fn run(ctx: *const common.Context) !void {
     try archive(ctx, pdfjs_url, "pdfjs.tgz", "pdfjs", &pdfs);
     try linked_pdfs(ctx);
     try archive(ctx, pngsuite_url, "PngSuite.tgz", "pngsuite", &.{});
+    const line_break_test = unicode_suite.line_break_test_name;
+    try single(ctx, unicode_suite.line_break_test_url, "unicode", line_break_test);
     std.debug.print("fetched into {s}\n", .{ctx.cache});
 }
 
@@ -69,6 +72,24 @@ fn archive(
     // Renamed whole once unpacked, so a run cut short unpacks again
     try std.Io.Dir.cwd().rename(unpacking, std.Io.Dir.cwd(), target, ctx.io);
     assert(ctx.exists(target));
+}
+
+/// Downloads `url` as `name` in `folder`, unless it's there already: a file read as it
+/// is, renamed into place once whole.
+fn single(ctx: *const common.Context, url: []const u8, folder: []const u8, name: []const u8) !void {
+    assert(url.len > 0);
+    assert(name.len > 0);
+    try std.Io.Dir.cwd().createDirPath(ctx.io, try ctx.path(&.{folder}));
+    const file = try ctx.path(&.{ folder, name });
+    if (ctx.exists(file)) return;
+    std.debug.print("downloading {s}\n", .{url});
+    const partial = try std.fmt.allocPrint(ctx.gpa, "{s}.part", .{file});
+    try driver.must(ctx, .{
+        .argv = &.{ "curl", "-sSfL", "-o", partial, url },
+        .timeout_ms = linked_timeout_ms,
+    });
+    try std.Io.Dir.cwd().rename(partial, std.Io.Dir.cwd(), file, ctx.io);
+    assert(ctx.exists(file));
 }
 
 /// Each EPUB test's folder zipped into a book as tests/generateEpubs.sh zips it: its

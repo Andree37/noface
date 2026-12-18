@@ -9,6 +9,7 @@ const in_span = @import("../base/geometry.zig").in_span;
 const Paragraph = @import("../model/book.zig").Paragraph;
 const hyphen = @import("hyphen.zig");
 const unicode = @import("../text/unicode.zig");
+const line_break = @import("../text/line_break.zig");
 
 /// Where a note reference landed on a page.
 pub const Hit = struct {
@@ -522,7 +523,7 @@ fn layout_page_lines(lines: *const Lines, top: *i32) !?u32 {
         const baseline = top.* + paragraph_font.ascent;
         if (baseline > lines.bottom) return at; // The page is full
         const gap = line_gap(&line, style.justify, avail, space);
-        const used = line.width() + gap * @as(f32, @floatFromInt(@max(line.count, 1) - 1));
+        const used = line.width() + gap * @as(f32, @floatFromInt(line.gaps()));
         const left = line_left(layout, look.alignment, indent, avail, used);
         if (lines.target) |page| {
             try draw_line(page, layout, lines.paras, lines.para_index, &line, &.{
@@ -551,8 +552,11 @@ const justify_stretch_max = 2.5;
 fn line_gap(line: *const Line, justify: bool, avail: f32, space: f32) f32 {
     assert(line.count > 0);
     assert(avail > 0);
-    if (justify and !line.ends_para and line.count > 1) {
-        const stretched = (avail - line.width()) / @as(f32, @floatFromInt(line.count - 1));
+    // Only the spaces between words stretch: pieces a line broke between with none
+    // (after a hyphen, between ideographs) stay together
+    const gaps = line.gaps();
+    if (justify and !line.ends_para and gaps > 0) {
+        const stretched = (avail - line.width()) / @as(f32, @floatFromInt(gaps));
         return @min(stretched, space * justify_stretch_max);
     }
     return space;
@@ -625,12 +629,17 @@ fn fill_line_to_stop(
     return fill_line(layout, font, para, from, stop.byte, avail, plain, space);
 }
 
-/// The words of one line, as measured, and where the next line starts.
+/// The words of one line, as measured, and where the next line starts. A word here is
+/// what lies between two places a line may break (text/line_break.zig): a whole word,
+/// or a part of one a line may end after (a hyphenated compound's, an ideograph), whose
+/// next part is `spaced` false, set against it with no space between.
 const Line = struct {
     words: [max_words][]const u8 = undefined,
     widths: [max_words]f32 = undefined,
     fonts: [max_words]*Font = undefined,
     starts: [max_words]?BoldStart = undefined, // Per word
+    /// Per word: a space comes before it, after the word before; never the first's.
+    spaced: [max_words]bool = undefined,
     count: u32 = 0,
     next: u32 = 0, // Where the next line starts, in the paragraph's text
     ends_para: bool = false, // Set like a paragraph's last line: not spread
@@ -644,9 +653,12 @@ const Line = struct {
         measured: f32,
         word_font: *Font,
         opening: ?BoldStart,
+        spaced: bool,
     ) void {
         assert(line.count < max_words);
         assert(line.hyphen_at == null); // A broken word ends its line
+        if (line.count == 0) assert(!spaced); // Nothing before the first
+        line.spaced[line.count] = spaced;
         line.words[line.count] = word;
         line.widths[line.count] = measured;
         line.fonts[line.count] = word_font;
@@ -663,6 +675,46 @@ const Line = struct {
         return end;
     }
 
+    /// The line ending at `at` after its last word, `room_left` wide left beside it: a
+    /// word that ends with a soft hyphen, where Unicode lets a line break (UAX #14, 5.3,
+    /// SHY), shows a hyphen there, its width taken from the room; a word whose hyphen
+    /// doesn't fit goes on the next line, the line ending before it. Returns where the
+    /// next line starts.
+    fn end_at_soft_hyphen(line: *Line, text: []const u8, at: u32, room_left: f32) !u32 {
+        assert(line.count > 0);
+        assert(line.hyphen_at == null);
+        const index = line.count - 1;
+        const last = line.words[index];
+        if (!std.mem.endsWith(u8, last, soft_hyphen)) return at;
+        const hyphen_width = try line.fonts[index].measure("-");
+        if (hyphen_width <= room_left or line.count == 1) {
+            line.hyphen_at = line.widths[index];
+            line.widths[index] += hyphen_width;
+            return at;
+        }
+        line.count -= 1;
+        const start = offset_in(text, last);
+        assert(start < at);
+        return start;
+    }
+
+    /// The spaces between its words: those a word comes after with one.
+    fn gaps(line: *const Line) u32 {
+        assert(line.count <= max_words);
+        var count: u32 = 0;
+        for (line.spaced[0..line.count]) |spaced| count += @intFromBool(spaced);
+        assert(count < @max(line.count, 1)); // Never before the first
+        return count;
+    }
+
+    /// The gap after word `index`: `gap` where a space follows it, none where the next
+    /// word is set against it or it's the last.
+    fn gap_after(line: *const Line, index: u32, gap: f32) f32 {
+        assert(index < line.count);
+        if (index + 1 == line.count) return 0;
+        return if (line.spaced[index + 1]) gap else 0;
+    }
+
     fn width(line: *const Line) f32 {
         assert(line.count <= max_words);
         var total: f32 = 0;
@@ -671,9 +723,11 @@ const Line = struct {
     }
 };
 
-/// The words from byte `from` that fit in `avail`. The word that doesn't fit is
-/// hyphenated if part of it fits (in plain text), else left for the next line; a
-/// word wider than a whole line (a URL, unspaced CJK) is cut.
+/// The words from byte `from` that fit in `avail`, each what lies between two places
+/// a line may break (text/line_break.zig, UAX #14): a line ends at the last that fits,
+/// and must at a line break or `limit`. The word that doesn't fit is hyphenated if part
+/// of it fits (in plain text), else left for the next line; a word wider than a whole
+/// line (a long URL) is cut.
 fn fill_line(
     layout: *const Layout,
     font: *Font,
@@ -690,45 +744,45 @@ fn fill_line(
     var line = Line{};
     var used: f32 = 0;
     var at = from;
+    var spaced = false; // The word before ended at a space
+    var breaks: line_break.Breaks = .init(text[from..limit]);
     while (line.count < max_words) {
-        if (at >= limit) {
-            line.ends_para = true; // Ends early at the stop
-            break;
-        }
-        const end = fill_line_word_end(text, at, limit);
-        const word = text[at..end];
+        // `limit` is the last place, so one is left while `at` is before it
+        const place = breaks.next().?;
+        const end = from + place.at;
+        assert(end > at);
+        assert(end <= limit);
+        const word = text[at..drawn_end(text, at, end)];
         const word_font = try word_face(layout, font, para, at);
         const opening = try start_face(layout, font, para, word_font, at);
         const measured = try word_width(word_font, opening, word);
         if (line.count == 0 and measured > avail) {
             const part = word[0..try word_font.fit(word, avail)];
-            line.add(part, try word_font.measure(part), word_font, null);
+            line.add(part, try word_font.measure(part), word_font, null, false);
             at += @intCast(part.len);
             break;
         }
-        const gap: f32 = if (line.count == 0) 0 else space;
+        const gap: f32 = if (spaced) space else 0;
         if (line.count > 0 and used + gap + measured > avail) {
             // Rather than leave a hole, take as much of the word as fits
             const room = avail - used - gap;
             if (plain and room > space) {
                 if (try hyphenated(layout, word_font, opening, word, room)) |broken| {
-                    line.add(word[0..broken.at], broken.width, word_font, opening);
+                    line.add(word[0..broken.at], broken.width, word_font, opening, spaced);
                     at += broken.at;
                     if (broken.hyphen) line.hyphen_at = broken.part_width;
+                    break;
                 }
             }
+            at = try line.end_at_soft_hyphen(text, at, avail - used);
             break;
         }
-        line.add(word, measured, word_font, opening);
+        line.add(word, measured, word_font, opening, spaced);
         used += gap + measured;
+        spaced = end > at + word.len; // Spaces or a line break after it
         at = end;
-        if (at >= text.len or text[at] == '\n') {
-            line.ends_para = true;
-            if (at < text.len) at += 1;
-            break;
-        }
-        while (at < text.len and text[at] == ' ') at += 1;
-        if (at >= text.len) {
+        // A line break, the paragraph's end, or the stop: the line's last
+        if (place.mandatory) {
             line.ends_para = true;
             break;
         }
@@ -736,6 +790,25 @@ fn fill_line(
     line.next = at;
     assert(line.count > 0);
     return line;
+}
+
+/// Where the word of `text` from `start` to the place a line may break at `end` ends:
+/// before the spaces and line break it ends with, which a line never draws.
+fn drawn_end(text: []const u8, start: u32, end: u32) u32 {
+    assert(start < end);
+    assert(end <= text.len);
+    var last = end;
+    while (last > start + 1 and is_trailing(text[last - 1])) last -= 1;
+    assert(last > start); // A word starts with what isn't a space (`layout_page_lines`)
+    return last;
+}
+
+/// U+00AD SOFT HYPHEN, in UTF-8: drawn as a hyphen only where a line breaks at it.
+const soft_hyphen = "\u{00ad}";
+
+/// Whether `byte` is a space or a line break, which a word ends with but never draws.
+fn is_trailing(byte: u8) bool {
+    return byte == ' ' or byte == '\n' or byte == '\r';
 }
 
 /// Where the word from byte `start` ends: at a space, a line break, `limit` or the
@@ -819,7 +892,8 @@ fn draw_line(
             // phrase reads as one line and nothing past its last word is underlined
             const joined = word_index + 1 < line.count and
                 word_marked(layout.marks, para.text, para_index, line.words[word_index + 1]);
-            const mark_width: u32 = @intFromFloat(if (joined) measured + place.gap else measured);
+            const after = line.gap_after(@intCast(word_index), place.gap);
+            const mark_width: u32 = @intFromFloat(if (joined) measured + after else measured);
             // The line sits within its line's height, above the next line's words
             const underline = layout.underline;
             assert(underline.above_foot_px > underline.thick_px);
@@ -857,7 +931,7 @@ fn draw_line(
             assert(at >= x);
             try word_font.draw(page, at, place.baseline, "-");
         }
-        x += measured + place.gap - shrink;
+        x += measured + line.gap_after(@intCast(word_index), place.gap) - shrink;
     }
 }
 
@@ -1250,6 +1324,53 @@ test "every note's mark in a word is drawn small and opens its own note" {
     const second_x = second.x + @divTrunc(second.w, 2);
     try std.testing.expectEqual(@as(u32, 1), out.hits.find(first_x, y, no_reach).?);
     try std.testing.expectEqual(@as(u32, 2), out.hits.find(second_x, y, no_reach).?);
+}
+
+test "a line ends where Unicode's line breaking allows: after a hyphen or a slash, set close" {
+    var regular = try Font.init(@embedFile("../testdata/fonts/Go-Regular.ttf"), 30, 1.2);
+    const OneFace = struct {
+        fn pick(ctx: *anyopaque, _: bool, _: bool, _: u8) anyerror!*Font {
+            return @ptrCast(@alignCast(ctx));
+        }
+    };
+    const layout = Layout{
+        .faces = .{ .ctx = &regular, .pick = OneFace.pick },
+        .margin_x = 40,
+        .margin_top = 30,
+        .margin_bottom = 30,
+        .indent = 0,
+        .underline = test_underline,
+    };
+    const space = try regular.measure(" ");
+    // A compound too long for the line breaks after its hyphen, its parts set close:
+    // once a line broke only at spaces, and a compound was hyphenated or cut
+    const compound = Paragraph{ .text = "so well-known" };
+    const room = try regular.measure("so well-") + space / 2;
+    const line = try fill_line(&layout, &regular, &compound, 0, 13, room, false, space);
+    try std.testing.expectEqual(@as(u32, 2), line.count);
+    try std.testing.expectEqualStrings("well-", line.words[1]);
+    try std.testing.expect(line.spaced[1]);
+    try std.testing.expectEqual(@as(u32, 8), line.next);
+    const rest = try fill_line(&layout, &regular, &compound, 0, 13, 1000, false, space);
+    try std.testing.expectEqual(@as(u32, 3), rest.count); // so, well-, known
+    try std.testing.expect(!rest.spaced[2]); // Against "well-", no space between
+    try std.testing.expectEqual(@as(u32, 1), rest.gaps());
+    // A long address breaks after a slash rather than being cut inside a part
+    const address = Paragraph{ .text = "example.org/some/where" };
+    const to_slash = try regular.measure("example.org/some/") + space / 2;
+    const cut = try fill_line(&layout, &regular, &address, 0, 22, to_slash, false, space);
+    try std.testing.expectEqual(@as(u32, 17), cut.next);
+    // A word broken at its soft hyphen shows a hyphen there, its width counted
+    const soft = Paragraph{ .text = "so lang\u{00ad}uage" };
+    const to_soft = try regular.measure("so lang-") + space / 2;
+    const at_soft = try fill_line(&layout, &regular, &soft, 0, 13, to_soft, false, space);
+    try std.testing.expectEqual(@as(u32, 9), at_soft.next);
+    try std.testing.expect(at_soft.hyphen_at != null);
+    // Too narrow for its hyphen: the word goes on, the line ends before it
+    const no_room = try regular.measure("so lang") + space / 4;
+    const before = try fill_line(&layout, &regular, &soft, 0, 13, no_room, false, space);
+    try std.testing.expectEqual(@as(u32, 3), before.next);
+    try std.testing.expectEqual(@as(?f32, null), before.hyphen_at);
 }
 
 test "a word broken across lines is as bold as it is whole" {

@@ -154,14 +154,15 @@ the Kindle's own refresh as it wakes or sleeps its longest, which noface can't s
 
 ```sh
 zig build conformance -- fetch   # download into ~/.cache/noface-conformance, build the EPUBs
-zig build conformance -- run     # or: run epub, run pdf, run png
+zig build conformance -- run     # or: run epub, run pdf, run png, run unicode
 zig build conformance -Dconformance-optimize=debug -- one pdf <file.pdf> <out dir> \
   ~/.cache/noface-conformance/bin/coregraphics   # one file, every frame of a crash kept
 ```
 
 The W3C's EPUB 3 reading system tests, the pdf.js test corpus and PngSuite, run on a
 Mac against noface's own code, each file in a child process with a time limit, its
-pictures compared with what CoreGraphics draws; the report is `report.txt` in the
+pictures compared with what CoreGraphics draws; and Unicode's own tests of where lines
+may break (LineBreakTest.txt), run in the tool itself. The report is `report.txt` in the
 cache. Its options are at the top of `tools/conformance.zig`. The gates build the tool
 and run its own tests (`zig build conformance-test`), never the suites.
 
@@ -215,6 +216,16 @@ upstream since the pinned commit, then
 `zig fetch --save=uucode git+https://github.com/jacobsandlund/uucode#<commit>`, and
 run the gates and `e2e all` on a Kindle: a new Unicode version can fold a few more
 letters, so a dictionary built before it is rebuilt with `build_dictionary` to match.
+uucode doesn't carry the line breaking classes, so `src/text/line_break_classes.bin`
+is made from the same version's `LineBreak.txt` by `line_break_table`, and the
+conformance suite's test file (`tools/conformance/unicode_suite.zig`) moved to that
+version too:
+
+```
+zig build host-tools
+curl -LO https://www.unicode.org/Public/<version>/ucd/LineBreak.txt
+zig-out/bin/line_break_table LineBreak.txt src/text/line_break_classes.bin
+```
 
 ## Reading a crash
 

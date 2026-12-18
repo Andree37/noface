@@ -23,6 +23,7 @@ const fetch = @import("conformance/fetch.zig");
 const pdf_suite = @import("conformance/pdf_suite.zig");
 const png_suite = @import("conformance/png_suite.zig");
 const report = @import("conformance/report.zig");
+const unicode_suite = @import("conformance/unicode_suite.zig");
 const assert = std.debug.assert;
 
 /// The linked PDFs downloaded unless asked otherwise: a sample of the corpus's ~460.
@@ -31,7 +32,7 @@ const links_default = 60;
 const usage =
     \\usage: conformance --font <ttf> --cjk-face <otf> --symbols-face <ttf> [--cache <dir>]
     \\                   [--jobs <n>] [--links <n>] [--timeout-scale <n>]
-    \\                   fetch | run [epub] [pdf] [png]
+    \\                   fetch | run [epub] [pdf] [png] [unicode]
     \\
 ;
 
@@ -43,6 +44,7 @@ const suites = [_]report.Suite{
         .group_title = "by feature the file uses",
     },
     .{ .name = "png", .title = "PNG (PngSuite)", .group_title = "by kind of file" },
+    .{ .name = "unicode", .title = "Unicode (UAX #14 tests)", .group_title = "by algorithm" },
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -123,6 +125,7 @@ fn run(ctx: *const common.Context, names: []const [:0]const u8) !void {
         if (std.mem.eql(u8, suite.name, "epub")) try run_epub(ctx, &rows);
         if (std.mem.eql(u8, suite.name, "pdf")) try run_pdf(ctx, &rows);
         if (std.mem.eql(u8, suite.name, "png")) try run_png(ctx, &rows);
+        if (std.mem.eql(u8, suite.name, "unicode")) try unicode_suite.run(ctx, &rows);
     }
     if (chosen.items.len == 0) {
         std.debug.print("{s}", .{usage});
@@ -223,4 +226,5 @@ test {
     _ = pdf_suite;
     _ = png_suite;
     _ = report;
+    _ = unicode_suite;
 }

@@ -269,9 +269,9 @@ fn write_later(w: *std.Io.Writer) !void {
     try w.print(
         \\
         \\== Suites not built yet
-        \\  Unicode's UAX #14 (LineBreakTest.txt) and UAX #29 (WordBreakTest.txt,
-        \\  GraphemeBreakTest.txt), JPEG's ISO 10918-2 conformance streams, ITU-T T.4/T.6
-        \\  (CCITT fax) and T.88 (JBIG2) test images.
+        \\  Unicode's UAX #29 (WordBreakTest.txt, GraphemeBreakTest.txt), JPEG's ISO
+        \\  10918-2 conformance streams, ITU-T T.4/T.6 (CCITT fax) and T.88 (JBIG2) test
+        \\  images.
         \\
     , .{});
 }

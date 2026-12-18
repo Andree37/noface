@@ -163,6 +163,7 @@ test {
     _ = @import("input/idle.zig");
     _ = @import("text/unicode.zig");
     _ = @import("text/line.zig");
+    _ = @import("text/line_break.zig");
     _ = @import("base/pgm.zig");
     _ = @import("base/png_filter.zig");
     _ = @import("sys/crash.zig");

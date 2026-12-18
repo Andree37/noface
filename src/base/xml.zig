@@ -188,6 +188,23 @@ pub fn attribute(attributes: []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// `data` past a UTF-8 byte order mark, if it starts with one (XML 1.0, 4.3.3).
+pub fn without_mark(data: []const u8) []const u8 {
+    const mark = "\xef\xbb\xbf";
+    const rest = if (std.mem.startsWith(u8, data, mark)) data[mark.len..] else data;
+    assert(rest.len + mark.len >= data.len);
+    return rest;
+}
+
+/// `text`, an attribute's value say, with its entities decoded (XML 1.0, 3.3.3), into
+/// `alloc`.
+pub fn decoded(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try decode(&out, alloc, text);
+    assert(out.items.len <= text.len); // An entity is never shorter than what it stands for
+    return out.items;
+}
+
 /// Appends text with its entities decoded. Unknown entities are kept as written.
 pub fn decode(out: *std.ArrayList(u8), alloc: std.mem.Allocator, text: []const u8) !void {
     assert(text.len <= data_size_max);

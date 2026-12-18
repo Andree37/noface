@@ -611,8 +611,7 @@ pub fn render_list(
 ) !void {
     const box = list_rect(offers, hero);
     assert(box.x == filter_left);
-    page.fill_rect(box.x, box.y, box.w, box.h, style.white); // A tab's choices over the other's
-    draw.box(page, box.x, box.y, box.w, box.h);
+    draw.box(page, box.x, box.y, box.w, box.h); // Its rounded inside white: over the other tab's
     for (parts) |p| {
         const tab_box = tab_cell(offers, p, hero);
         const baseline = fonts.small.centred_baseline(@intCast(tab_box.y), list_tabs);

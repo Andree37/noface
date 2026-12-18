@@ -1,9 +1,11 @@
 //! A reading list, as a service gives it at a web address: an RSS feed (RSS 2.0), an
 //! Atom feed (RFC 4287), or a plain list of addresses, one a line. Read into its title
-//! and its items, newest first as feeds list them, each an address to fetch, its title
-//! when it says, and the file it carries when it carries one (an RSS enclosure, an Atom
-//! link of `rel="enclosure"`). The list is outside data: what can't be read in it is
-//! passed over, and its items are as many as its bytes allow, never more than `items_max`.
+//! and its items, newest first: a feed's in the order it lists them, as feeds list the
+//! newest first, a plain list's from its last line up, as a list kept by hand grows at
+//! its foot. Each item is an address to fetch, its title when it says, and the book it
+//! carries when it carries one noface opens (`book_enclosure`). The list is outside
+//! data: what can't be read in it is passed over, and its items are as many as its
+//! bytes allow, never more than `items_max`.
 const std = @import("std");
 const assert = std.debug.assert;
 const xml = @import("../base/xml.zig");
@@ -36,21 +38,23 @@ pub const Feed = struct {
 pub fn read(alloc: std.mem.Allocator, data: []const u8, address: []const u8) !?Feed {
     assert(url.fetchable(address));
     if (data.len > list_bytes_max) return null;
-    const kind = kind_of(data) orelse return null;
+    const kind = kind_of(xml.without_mark(data)) orelse return null;
     var feed: Feed = .{ .kind = kind, .title = "", .items = &.{} };
     feed = switch (kind) {
-        .rss, .atom => try read_markup(alloc, data, kind, address),
-        .plain => try read_plain(alloc, data),
+        .rss, .atom => try read_markup(alloc, xml.without_mark(data), kind, address),
+        .plain => try read_plain(alloc, xml.without_mark(data)),
     };
     if (feed.items.len == 0 and kind == .plain) return null; // No address in it at all
     assert(feed.items.len <= items_max);
     return feed;
 }
 
-/// What `data` is, by its first element, or, with no markup, whether its lines are
-/// addresses: null for neither.
+/// What `data`, past any byte order mark, is: by its first element, or, with no markup,
+/// whether its first line that isn't blank or a note (`plain_line`) is an address: null
+/// for neither.
 fn kind_of(data: []const u8) ?Kind {
     assert(data.len <= list_bytes_max);
+    assert(xml.without_mark(data).len == data.len); // Its mark passed over already
     var tokens: xml.Tokenizer = .{ .data = data };
     // The first elements decide: past a declaration, a comment, a stylesheet's link
     for (0..first_elements_read) |_| {
@@ -64,11 +68,11 @@ fn kind_of(data: []const u8) ?Kind {
             },
             .close => return null,
             .text => |text| {
-                const trimmed = std.mem.trim(u8, text, xml.whitespace);
-                if (trimmed.len == 0) continue;
-                const line = first_line(trimmed);
-                assert(line.len <= trimmed.len);
-                return if (url.fetchable(line)) .plain else null;
+                var lines = std.mem.splitScalar(u8, text, '\n');
+                while (lines.next()) |line| {
+                    const given = plain_line(line) orelse continue;
+                    return if (url.fetchable(given)) .plain else null;
+                }
             },
         }
     }
@@ -78,19 +82,26 @@ fn kind_of(data: []const u8) ?Kind {
 /// How many tokens are read for a list's first element.
 const first_elements_read = 8;
 
-fn first_line(text: []const u8) []const u8 {
-    const end = std.mem.indexOfAny(u8, text, "\r\n") orelse text.len;
-    return std.mem.trim(u8, text[0..end], " \t");
+/// What a plain list's `line` gives: its first word, as a line may say more after its
+/// address (a title, pasted beside it); null for a blank line or a note, one starting
+/// with `#`.
+fn plain_line(line: []const u8) ?[]const u8 {
+    var words = std.mem.tokenizeAny(u8, line, xml.whitespace);
+    const first = words.next() orelse return null;
+    if (first[0] == '#') return null;
+    assert(std.mem.indexOfAny(u8, first, xml.whitespace) == null);
+    return first;
 }
 
-/// A plain list's items: each line that is an address noface fetches, in order.
+/// A plain list's items: each line's address noface fetches (`plain_line`), from the
+/// last line up, its newest.
 fn read_plain(alloc: std.mem.Allocator, data: []const u8) !Feed {
     assert(data.len <= list_bytes_max);
     var items: std.ArrayList(Item) = .empty;
-    var lines = std.mem.splitScalar(u8, data, '\n');
+    var lines = std.mem.splitBackwardsScalar(u8, data, '\n');
     while (lines.next()) |line| {
         if (items.items.len == items_max) break;
-        const address = std.mem.trim(u8, line, " \t\r");
+        const address = plain_line(line) orelse continue;
         if (!url.fetchable(address)) continue;
         try items.append(alloc, .{ .address = address, .title = "" });
     }
@@ -101,10 +112,13 @@ fn read_plain(alloc: std.mem.Allocator, data: []const u8) !Feed {
 /// Where an RSS or Atom feed's reading is: the element whose text is being kept.
 const Field = enum { none, list_title, item_title, item_link };
 
-/// An RSS or Atom feed's title and items: RSS's `channel` `title`, its `item`s'
-/// `title`, `link` and `enclosure`; Atom's `feed` `title`, its `entry`s' `title` and
-/// `link`s, the one of `rel="alternate"` (or none) its address, `rel="enclosure"` its
-/// file. Relative addresses are made whole against the list's own.
+/// An RSS or Atom feed's title and items. RSS 2.0's `channel` `title`, its `item`s'
+/// `title`, `link` and `enclosure` (the RSS 2.0 Specification's "Elements of <item>"
+/// and "<enclosure> sub-element of <item>"); RSS 1.0's alike. Atom's `feed` `title`
+/// (RFC 4287, 4.2.14), its `entry`s' (4.1.2) `title` and `link`s (4.2.7), the one of
+/// `rel="alternate"` (or none, 4.2.7.2) its address, `rel="enclosure"` its file.
+/// Attribute values are decoded (XML 1.0, 3.3.3), and relative addresses made whole
+/// against the list's own.
 fn read_markup(
     alloc: std.mem.Allocator,
     data: []const u8,
@@ -130,8 +144,9 @@ fn read_markup(
                 if (item) |*building| try building.link(alloc, kind, tag, address);
                 if (kind == .rss and item != null and !tag.self_closing) field = .item_link;
             } else if (std.ascii.eqlIgnoreCase(name, "enclosure")) {
-                const given = xml.attribute(tag.attributes, "url") orelse continue;
-                if (item) |*building| building.file = try url.resolve(alloc, address, given);
+                if (item) |*building| {
+                    try building.carried(alloc, tag.attributes, "url", address);
+                }
             }
         },
         .close => |name| {
@@ -173,13 +188,31 @@ const Building = struct {
     ) !void {
         assert(url.fetchable(base));
         if (kind != .atom) return;
-        const href = xml.attribute(tag.attributes, "href") orelse return;
         const rel = xml.attribute(tag.attributes, "rel") orelse "alternate";
         if (std.mem.eql(u8, rel, "alternate") and b.alternate == null) {
-            b.alternate = try url.resolve(alloc, base, href);
-        } else if (std.mem.eql(u8, rel, "enclosure") and b.file == null) {
-            b.file = try url.resolve(alloc, base, href);
+            const href = xml.attribute(tag.attributes, "href") orelse return;
+            b.alternate = try url.resolve(alloc, base, try xml.decoded(alloc, href));
+        } else if (std.mem.eql(u8, rel, "enclosure")) {
+            try b.carried(alloc, tag.attributes, "href", base);
         }
+        if (b.alternate) |alternate| assert(url.fetchable(alternate));
+    }
+
+    /// An enclosure, its address in attribute `name`: the item's file when it's the
+    /// first that's a book noface opens (`book_enclosure`), anything else passed over.
+    fn carried(
+        b: *Building,
+        alloc: std.mem.Allocator,
+        attributes: []const u8,
+        name: []const u8,
+        base: []const u8,
+    ) !void {
+        assert(url.fetchable(base));
+        if (b.file != null) return; // The first book kept
+        const given = xml.attribute(attributes, name) orelse return;
+        const address = try url.resolve(alloc, base, try xml.decoded(alloc, given)) orelse
+            return;
+        if (book_enclosure(xml.attribute(attributes, "type"), address)) b.file = address;
         if (b.file) |file| assert(url.fetchable(file));
     }
 
@@ -197,6 +230,29 @@ const Building = struct {
         return .{ .address = where, .title = title, .file = b.file };
     }
 };
+
+/// Whether an enclosure of media type `given` (its `type`, when it says) at `address` is
+/// a book noface opens: an EPUB or a PDF, by its type, or by its name's extension when
+/// it gives none. A podcast's audio, a post's picture, are never fetched.
+fn book_enclosure(given: ?[]const u8, address: []const u8) bool {
+    assert(url.fetchable(address));
+    const books = [_][2][]const u8{
+        .{ "application/epub+zip", ".epub" },
+        .{ "application/pdf", ".pdf" },
+    };
+    const path_end = std.mem.indexOfAny(u8, address, "?#") orelse address.len;
+    const path = address[0..path_end];
+    assert(path.len <= address.len);
+    for (books) |book| {
+        if (given) |media_type| {
+            const bare = std.mem.trim(u8, media_type, xml.whitespace);
+            if (std.ascii.eqlIgnoreCase(bare, book[0])) return true;
+        } else if (std.ascii.endsWithIgnoreCase(path, book[1])) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /// `text` with its entities decoded (CDATA kept as written), its white space each run one
 /// space, trimmed.
@@ -265,4 +321,45 @@ test "a plain list's addresses are its items; a page is no list" {
     const page = "<html><body>A page</body></html>";
     try std.testing.expectEqual(null, try read(alloc, page, "https://a.org/"));
     try std.testing.expectEqual(null, try read(alloc, "just words", "https://a.org/"));
+}
+
+test "a mark, notes and words after an address are passed over; a plain list's foot is newest" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const marked = "\xef\xbb\xbf<?xml version=\"1.0\"?><rss><channel><title>T</title>" ++
+        "<item><link>https://a.org/1</link></item></channel></rss>";
+    try std.testing.expectEqual(Kind.rss, (try read(alloc, marked, "https://a.org/f")).?.kind);
+    const plain = "# My links\nhttps://a.org/1\tFirst\nhttps://a.org/2 Second\n";
+    const feed = (try read(alloc, plain, "https://a.org/list.txt")).?;
+    try std.testing.expectEqual(@as(usize, 2), feed.items.len);
+    try std.testing.expectEqualStrings("https://a.org/2", feed.items[0].address);
+    try std.testing.expectEqualStrings("https://a.org/1", feed.items[1].address);
+}
+
+test "a feed's addresses are decoded, made whole or passed over; only books are carried" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const atom =
+        \\<feed><title>B</title>
+        \\<entry><title>Hostless</title><link href="///post"/></entry>
+        \\<entry><title>Query</title><link href="https://a.org/p?a=1&amp;b=2"/>
+        \\<link rel="enclosure" type="audio/mpeg" href="https://a.org/p.mp3"/>
+        \\<link rel="enclosure" type="application/pdf" href="https://a.org/p?x=1&amp;y=2"/>
+        \\</entry></feed>
+    ;
+    const feed = (try read(arena.allocator(), atom, "https://a.org/feed")).?;
+    try std.testing.expectEqual(@as(usize, 1), feed.items.len);
+    try std.testing.expectEqualStrings("https://a.org/p?a=1&b=2", feed.items[0].address);
+    try std.testing.expectEqualStrings("https://a.org/p?x=1&y=2", feed.items[0].file.?);
+    const rss =
+        \\<rss><channel><title>R</title><item><link>https://a.org/1</link>
+        \\<enclosure url="https://a.org/cover.jpg" type="image/jpeg"/></item>
+        \\<item><link>https://a.org/2</link><enclosure url="///b.epub"/></item>
+        \\</channel></rss>
+    ;
+    const pictures = (try read(arena.allocator(), rss, "https://a.org/rss")).?;
+    try std.testing.expectEqual(@as(usize, 2), pictures.items.len);
+    try std.testing.expectEqual(null, pictures.items[0].file); // A picture: its page saved
+    try std.testing.expectEqual(null, pictures.items[1].file); // No host: none
 }

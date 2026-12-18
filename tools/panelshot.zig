@@ -257,7 +257,9 @@ fn render_library(shot: *const Shot) !void {
     const visible = try shot.allocator.alloc(u32, entries.len);
     const filter: catalog.Filter = if (shot.argv.len > 3) .read else .all;
     const lead = catalog.pick_hero(catalog.InList{ .entries = entries });
-    const count = catalog.select(entries, filter, lead, "", visible);
+    const documents = core.storage.documents;
+    const view: catalog.Through = .{ .filter = filter, .words = "", .documents = documents };
+    const count = catalog.select(entries, view, lead, visible);
     assert(count <= entries.len);
     for (visible[0..count]) |entry_index| assert(entry_index < entries.len);
     if (lead) |lead_index| assert(lead_index < entries.len);
@@ -283,7 +285,9 @@ fn render_library_search(shot: *const Shot) !void {
     catalog.sort(entries, .recent);
     const visible = try shot.allocator.alloc(u32, entries.len);
     const query = if (shot.argv.len > 2) std.mem.sliceTo(shot.argv[2], 0) else "the";
-    const count = catalog.select(entries, .all, null, query, visible);
+    const documents = core.storage.documents;
+    const view: catalog.Through = .{ .filter = .all, .words = query, .documents = documents };
+    const count = catalog.select(entries, view, null, visible);
     assert(count <= entries.len);
     for (visible[0..count]) |entry_index| assert(entry_index < entries.len);
     // The search's heading in the hero's place: every match listed, the hero too
@@ -337,7 +341,9 @@ fn render_sheet(shot: *const Shot) !void {
     catalog.sort(entries, .recent);
     const lead = catalog.pick_hero(catalog.InList{ .entries = entries });
     const visible = try shot.allocator.alloc(u32, entries.len);
-    const count = catalog.select(entries, .all, lead, "", visible);
+    const documents = core.storage.documents;
+    const view: catalog.Through = .{ .filter = .all, .words = "", .documents = documents };
+    const count = catalog.select(entries, view, lead, visible);
     if (count == 0) return error.EmptyLibrary;
     assert(count <= entries.len);
     assert(visible[0] < entries.len);

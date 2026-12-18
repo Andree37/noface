@@ -530,6 +530,8 @@ pub fn run_library(a: *app.App) !void {
         } },
     };
     defer b.lib.deinit();
+    // A check's fetch stopped as the library ends, never left running after noface
+    defer _ = b.reading.pause();
     assert(b.pages.shown_buf().len == a.display.screen.pixels.len);
     // Started while the device is locked: the "going to lock" event has passed, so
     // show the lock screen now, as if it had just arrived. Otherwise the library
@@ -1523,7 +1525,7 @@ const Browser = struct {
                 // The book's region free for the card: no cover made beside, and the
                 // reading lists' check, which fetches into the same folder, stopped
                 b.lib.settle_cover();
-                b.reading.pause();
+                b.pause_reading();
                 const following = list_follow.make(b.a, b.under(), address);
                 b.over = .{ .following = .{ .screen = following } };
                 return .{ .open = b.over.following.frame() };
@@ -1536,10 +1538,10 @@ const Browser = struct {
                 var address_buffer: [url.typed_bytes_max]u8 = undefined;
                 const address = url.typed_address(&address_buffer, typed.slice()).?;
                 // A cover made beside let go of first: its regions and the book's, which
-                // the saving reads in, are never in use at once (setup.zig); nor the
-                // reading lists' check, which reads in the book's too
+                // the saving reads in, are never in use at once (setup.zig); and the
+                // reading lists' check, which saves through the same folder, stopped
                 b.lib.settle_cover();
-                b.reading.pause();
+                b.pause_reading();
                 b.over = .{ .saving = .{ .screen = article_save.make(b.a, b.under(), address) } };
                 return .{ .open = b.over.saving.frame() };
             },
@@ -1564,10 +1566,10 @@ const Browser = struct {
         assert(b.lib.local_count() > 0);
         const was_read = entry.is_read();
         // The cover being made finished first: its scratch and the book's regions are
-        // never in use at once (setup.zig); and the reading lists' check, which reads in
-        // the book's, stopped, to go on after it
+        // never in use at once (setup.zig); and the reading lists' check stopped, to go
+        // on after the book
         b.lib.settle_cover();
-        b.reading.pause();
+        b.pause_reading();
         b.over = .{ .book = .{
             .child = .{ .screen = undefined },
             .id = chosen.id,
@@ -1736,29 +1738,51 @@ const Browser = struct {
     }
 
     /// The reading lists' check at `now`: its next step while it runs, looked at again
-    /// each second, and started once it's due with Wi-Fi on. What it saved, once it's
-    /// done, read into the library and said; null while it has nothing to show.
+    /// each second, and started once it's due with Wi-Fi on (as the status strip last
+    /// read it). What it saved, once it's done, read into the library and said; null
+    /// while it has nothing to show.
     fn read_lists(b: *Browser, now: u64) ?Next {
         assert(b.over == .none); // In front: the book's region free
         const places: reading_lists.Places = .{
             .data_dir = b.a.state_dir,
             .documents = b.a.documents,
+            .now_us = now,
             .now_s = os.unix_time(),
         };
         if (!b.reading.running()) {
             if (b.reading_checked_us) |checked| {
                 if (now < checked + reading_lists.check_gap_us) return null;
             }
-            if (!(platform.status.wifi_connected() orelse false)) return null;
+            if (!b.a.quick.wifi_on) return null;
             b.reading_checked_us = now;
+            // As before each step below: the lists are read in the book's region
+            b.lib.settle_cover();
             if (!b.reading.start(places)) return null; // None followed
+            assert(b.a.regions.book.empty());
         }
         b.next_look_us = @min(b.next_look_us, now + reading_poll_us);
-        const saved = b.reading.tick(places) orelse return null;
+        if (b.reading.waiting(now)) return null; // Nothing fetched to read yet
+        // A cover made beside let go of first: its regions and the book's, which the
+        // step reads in, are never in use at once (setup.zig); the step gives it back
+        b.lib.settle_cover();
+        assert(b.a.regions.book.empty());
+        const ticked = b.reading.tick(places);
+        assert(b.a.regions.book.empty());
+        const saved = ticked orelse return null;
         b.reading_checked_us = now;
         if (saved == 0) return null;
         b.reload(.as_is);
         return .{ .page = .{ .notice = "New articles saved from your reading lists." } };
+    }
+
+    /// The reading lists' check stopped, for a book or a card: what it saved read into
+    /// the library, and, as it was cut short, started again at the next look.
+    fn pause_reading(b: *Browser) void {
+        if (!b.reading.running()) return;
+        const saved = b.reading.pause();
+        if (saved > 0) b.reload(.as_is);
+        b.reading_checked_us = null;
+        assert(!b.reading.running());
     }
 
     /// The first tick after waking: the catalog written out afresh, for a download that

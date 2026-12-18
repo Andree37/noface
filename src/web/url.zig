@@ -83,7 +83,8 @@ pub fn typed_address(buffer: *[typed_bytes_max]u8, typed: []const u8) ?[]const u
 
 /// `reference`, as the page at `base` gives it, made a whole address into `alloc` (RFC
 /// 3986, 5.2, without dot segments removed, which servers read alike): null for one
-/// that isn't to fetch (another scheme, or none to make).
+/// that isn't to fetch (another scheme, no host, or none to make). Whatever it gives is
+/// `fetchable`.
 pub fn resolve(alloc: std.mem.Allocator, base: []const u8, reference: []const u8) !?[]const u8 {
     assert(fetchable(base));
     // Its tabs and line breaks dropped wherever they are, as a browser drops them (the
@@ -107,7 +108,9 @@ pub fn resolve(alloc: std.mem.Allocator, base: []const u8, reference: []const u8
     const rest = base[scheme_end..];
     const authority_end = scheme_end + (std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len);
     if (std.mem.startsWith(u8, trimmed, "//")) {
-        return try std.mem.concat(alloc, u8, &.{ base[0 .. scheme_end - 2], trimmed });
+        // Its own host after the base's scheme: none ("//", "///a") is no address
+        const whole = try std.mem.concat(alloc, u8, &.{ base[0 .. scheme_end - 2], trimmed });
+        return if (fetchable(whole)) whole else null;
     }
     if (trimmed[0] == '/') {
         return try std.mem.concat(alloc, u8, &.{ base[0..authority_end], trimmed });
@@ -151,6 +154,9 @@ test "an address a page gives is made whole against the page's" {
     try std.testing.expectEqual(null, try resolve(alloc, base, "data:image/png;base64,AA"));
     try std.testing.expectEqual(null, try resolve(alloc, base, "mailto:a@b.c"));
     try std.testing.expectEqual(null, try resolve(alloc, base, "  "));
+    // A host of its own that's empty: no address
+    try std.testing.expectEqual(null, try resolve(alloc, base, "//"));
+    try std.testing.expectEqual(null, try resolve(alloc, base, "///post"));
     // A line break inside one, as a page may write it, is no part of it
     const broken = (try resolve(alloc, base, "/img/\n  a.jpg")).?;
     try std.testing.expectEqualStrings("https://site.org/img/  a.jpg", broken);

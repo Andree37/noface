@@ -867,19 +867,31 @@ pub fn pick_hero(books: anytype) ?u32 {
 /// its own folder in it (article_download.zig).
 pub const articles_folder = "Articles";
 
-/// Whether the book at `path` is a web article: in the Articles folder, or a reading
-/// list's folder in it.
-pub fn is_article(path: []const u8) bool {
+/// Whether the book at `path` is a web article: in the Articles folder of the
+/// `documents` folder, or a reading list's folder in it.
+pub fn is_article(path: []const u8, documents: []const u8) bool {
+    assert(documents.len > 0);
+    if (!std.mem.startsWith(u8, path, documents)) return false;
     const inside = "/" ++ articles_folder ++ "/";
-    const at = std.mem.indexOf(u8, path, inside) orelse return false;
-    assert(at + inside.len <= path.len);
-    return true;
+    const result = std.mem.startsWith(u8, path[documents.len..], inside);
+    if (result) assert(path.len > documents.len + inside.len - 1);
+    return result;
 }
 
-/// Whether `filter` and a search for `query` (empty for none) let book `e` through. A
-/// hidden book is let through by the hidden filter alone, and that filter lets nothing
-/// else through: the one rule that keeps hidden books out of every other view.
-pub fn lets_through(e: Entry, filter: Filter, query: []const u8) bool {
+/// What a view of the library lets through: its filter, the words searched for (empty
+/// for none), and the documents folder, its articles' (`is_article`).
+pub const Through = struct {
+    filter: Filter,
+    words: []const u8,
+    documents: []const u8,
+};
+
+/// Whether view `through` lets book `e` through. A hidden book is let through by the
+/// hidden filter alone, and that filter lets nothing else through: the one rule that
+/// keeps hidden books out of every other view.
+pub fn lets_through(e: Entry, through: Through) bool {
+    const filter = through.filter;
+    const query = through.words;
     assert(query.len <= search.query_bytes_max); // A search's words, as typed
     const in_view = e.hidden == (filter == .hidden);
     // Every filter decided here, by name: a new one won't build until it says its rule
@@ -888,21 +900,19 @@ pub fn lets_through(e: Entry, filter: Filter, query: []const u8) bool {
         .unread => !e.is_read(),
         .read => e.is_read(),
         .downloaded => e.is_local(),
-        .articles => is_article(e.path),
+        .articles => is_article(e.path, through.documents),
     };
     const result = in_view and by_filter and (query.len == 0 or matches_query(e, query));
     if (result) assert(e.hidden == (filter == .hidden));
     return result;
 }
 
-/// Fills `out` with indexes of matching entries, leaving out the hero, and returns how
-/// many, stopping when `out` is full. A non-empty `query` keeps only books whose title,
-/// author or series has it in.
+/// Fills `out` with indexes of the entries view `through` lets through, leaving out the
+/// hero, and returns how many, stopping when `out` is full.
 pub fn select(
     entries: []const Entry,
-    filter: Filter,
+    through: Through,
     hero: ?u32,
-    query: []const u8,
     out: []u32,
 ) u32 {
     if (hero) |h| assert(h < entries.len);
@@ -912,7 +922,7 @@ pub fn select(
         if (hero) |h| {
             if (i == h) continue;
         }
-        if (lets_through(e, filter, query)) {
+        if (lets_through(e, through)) {
             if (n == out.len) break;
             out[n] = @intCast(i);
             n += 1;
@@ -1144,11 +1154,24 @@ test "hero is the latest book in progress, and leaves the grid" {
     const hero = pick_hero(InList{ .entries = &rows });
     try std.testing.expectEqual(@as(u32, 2), hero.?);
     var out: [3]u32 = undefined;
-    try std.testing.expectEqual(@as(u32, 2), select(&rows, .all, hero, "", &out));
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, .unread, hero, "", &out));
+    try std.testing.expectEqual(@as(u32, 2), select(&rows, look(.all, ""), hero, &out));
+    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.unread, ""), hero, &out));
     try std.testing.expectEqual(@as(u32, 1), out[0]);
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, .read, hero, "", &out));
+    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.read, ""), hero, &out));
     try std.testing.expectEqual(@as(u32, 0), out[0]);
+}
+
+/// A view of the tests' books, in documents folder `/d`.
+fn look(filter: Filter, words: []const u8) Through {
+    return .{ .filter = filter, .words = words, .documents = "/d" };
+}
+
+test "an article is a book in the documents' Articles folder, or a list's in it" {
+    try std.testing.expect(is_article("/d/Articles/A post.epub", "/d"));
+    try std.testing.expect(is_article("/d/Articles/My List/A post.epub", "/d"));
+    try std.testing.expect(!is_article("/d/Notes/Articles/A post.epub", "/d"));
+    try std.testing.expect(!is_article("/d/Articles.epub", "/d"));
+    try std.testing.expect(!is_article("/elsewhere/Articles/x.epub", "/d"));
 }
 
 test "a hidden book shows under the hidden filter alone, and a downloaded one is here" {
@@ -1158,14 +1181,14 @@ test "a hidden book shows under the hidden filter alone, and a downloaded one is
     var hidden = away;
     hidden.hidden = true;
     for (std.enums.values(Filter)) |f| {
-        try std.testing.expectEqual(f == .hidden, lets_through(hidden, f, ""));
-        if (f == .hidden) try std.testing.expect(!lets_through(away, f, ""));
+        try std.testing.expectEqual(f == .hidden, lets_through(hidden, look(f, "")));
+        if (f == .hidden) try std.testing.expect(!lets_through(away, look(f, "")));
     }
-    try std.testing.expect(lets_through(here, .downloaded, ""));
-    try std.testing.expect(!lets_through(away, .downloaded, ""));
-    try std.testing.expect(lets_through(away, .all, ""));
+    try std.testing.expect(lets_through(here, look(.downloaded, "")));
+    try std.testing.expect(!lets_through(away, look(.downloaded, "")));
+    try std.testing.expect(lets_through(away, look(.all, "")));
     here.availability = .downloading;
-    try std.testing.expect(!lets_through(here, .downloaded, ""));
+    try std.testing.expect(!lets_through(here, look(.downloaded, "")));
 }
 
 test "search keeps books whose title or author match" {
@@ -1187,13 +1210,13 @@ test "search keeps books whose title or author match" {
         },
     };
     var out: [3]u32 = undefined;
-    try std.testing.expectEqual(@as(u32, 2), select(&rows, .all, null, "weir", &out));
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, .all, null, "SKELETON", &out));
+    try std.testing.expectEqual(@as(u32, 2), select(&rows, look(.all, "weir"), null, &out));
+    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.all, "SKELETON"), null, &out));
     try std.testing.expectEqual(@as(u32, 1), out[0]);
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, .read, null, "weir", &out));
-    try std.testing.expectEqual(@as(u32, 0), select(&rows, .all, null, "tolkien", &out));
+    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.read, "weir"), null, &out));
+    try std.testing.expectEqual(@as(u32, 0), select(&rows, look(.all, "tolkien"), null, &out));
     var one: [1]u32 = undefined;
-    try std.testing.expectEqual(@as(u32, 1), select(&rows, .all, null, "weir", &one));
+    try std.testing.expectEqual(@as(u32, 1), select(&rows, look(.all, "weir"), null, &one));
 }
 
 test "with nothing in progress the hero is the latest opened, never one just downloaded" {

@@ -34,12 +34,6 @@ pub const Shared = struct {
     }
 };
 
-/// What a filter and a search let through.
-pub const Look = struct {
-    filter: catalog.Filter,
-    words: []const u8, // Empty: no search
-};
-
 /// The books of `ix` in `part` (listed, or hidden) in `items`, sorted by `order`: as
 /// many of them as there are.
 pub fn sort(
@@ -127,19 +121,19 @@ const Books = struct {
     }
 };
 
-/// Sets each item's key to how many of the books up to it `look` lets through, but
+/// Sets each item's key to how many of the books up to it `view` lets through, but
 /// `leave_out`: how many in all. `sorted` is a part's books, as `sort` gave them.
 pub fn count_through(
     ix: *const index.Index,
     sorted: []Item,
-    look: Look,
+    view: catalog.Through,
     leave_out: ?u32,
 ) u32 {
     assert(sorted.len <= ix.header.records());
     var through: u32 = 0;
     for (sorted) |*item| {
         const e = ix.entry(item.id);
-        if (item.id != leave_out and catalog.lets_through(e, look.filter, look.words)) {
+        if (item.id != leave_out and catalog.lets_through(e, view)) {
             through += 1;
         }
         item.key = through;

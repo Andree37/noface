@@ -20,13 +20,13 @@ const url = @import("../web/url.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
 
-/// The longest a list's fetch may take, from asking for Wi-Fi.
+/// The longest a list's fetch may take, once Wi-Fi is on.
 const follow_us_max = @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
 
 comptime {
     // The card shows the wait at least once before giving up
     assert(Following.tick_us < online.connect_us_max);
-    assert(online.connect_us_max < follow_us_max);
+    assert(Following.tick_us < follow_us_max);
 }
 
 /// How following ended.
@@ -36,7 +36,8 @@ pub const Followed = enum {
     /// The reader's own airplane mode is on: theirs to turn off.
     airplane,
     no_wifi,
-    cant_start,
+    /// The list's fetch couldn't start, or failed.
+    not_fetched,
     no_list,
     not_saved,
     too_long,
@@ -49,7 +50,7 @@ pub const Followed = enum {
             .cancelled => "Not followed.",
             .airplane => "Airplane mode is on. Turn it off in the light panel, then try again.",
             .no_wifi => "No Wi-Fi. Connect to a network, then try again.",
-            .cant_start => "The list couldn't be fetched.",
+            .not_fetched => "The list couldn't be fetched.",
             .no_list => "That address isn't a reading list noface reads.",
             .not_saved => "The list couldn't be followed.",
             .too_long => "The list took too long to fetch.",
@@ -92,11 +93,11 @@ pub const Following = struct {
     address_buffer: [url.typed_bytes_max]u8 = undefined,
     address_len: u32 = 0,
     budget: memory.Budget,
-    step: enum { starting, connecting, fetching } = .starting,
-    connect_until: u64 = 0,
-    deadline_us: u64 = 0,
+    step: enum { connecting, fetching } = .connecting,
+    going: online.Going = .{},
+    /// The list's fetch, while it runs, and when it's given up on.
     job: ?article_download.Job = null,
-    online: ?online.Held = null,
+    deadline_us: u64 = 0,
 
     fn address(f: *const Following) []const u8 {
         assert(f.address_len > 0);
@@ -107,10 +108,12 @@ pub const Following = struct {
         const a = f.a;
         assert(f.background.holds(&a.display));
         var subtitle_buffer: [url.typed_bytes_max + 32]u8 = undefined;
-        const subtitle = if (f.step == .fetching)
-            line_of(&subtitle_buffer, "Fetching the list from {s}", .{url.host(f.address())})
-        else
-            "Connecting to Wi-Fi\u{2026}";
+        const subtitle = switch (f.step) {
+            .connecting => "Connecting to Wi-Fi\u{2026}",
+            .fetching => line_of(&subtitle_buffer, "Fetching the list from {s}", .{
+                url.host(f.address()),
+            }),
+        };
         assert(subtitle.len > 0);
         const page = a.display.compose(f.background);
         try card.render_with(a.ui, page, "Following reading list", subtitle, &cancel_rows, null);
@@ -125,34 +128,29 @@ pub const Following = struct {
         return .{ .done = f.ended(.cancelled) };
     }
 
-    /// Every second: the next step once the one running is over, or the end.
+    /// Every second: Wi-Fi waited for, then the list's fetch, or the end.
     pub fn on_tick(f: *Following) !screen.Step(Followed) {
         assert(f.address_len > 0);
         const now = os.now_us();
         switch (f.step) {
-            .starting => {
-                f.online = online.take(f.a) orelse return .{ .done = f.ended(.airplane) };
-                f.step = .connecting;
-                f.connect_until = now + online.connect_us_max;
-                f.deadline_us = now + follow_us_max;
-                return .{ .redraw = .all };
-            },
-            .connecting => {
-                if (!online.connected()) {
-                    if (now >= f.connect_until) return .{ .done = f.ended(.no_wifi) };
-                    return .stay;
-                }
-                f.job = reading_lists.fetch_list(f.a.state_dir, f.address()) orelse
-                    return .{ .done = f.ended(.cant_start) };
-                f.step = .fetching;
-                return .{ .redraw = .all };
+            .connecting => switch (f.going.poll(f.a, now)) {
+                .airplane => return .{ .done = f.ended(.airplane) },
+                .no_wifi => return .{ .done = f.ended(.no_wifi) },
+                .waiting => return .stay,
+                .connected => {
+                    f.job = reading_lists.fetch_list(f.a.state_dir, f.address()) orelse
+                        return .{ .done = f.ended(.not_fetched) };
+                    f.deadline_us = now + follow_us_max;
+                    f.step = .fetching;
+                    return .{ .redraw = .all };
+                },
             },
             .fetching => {},
         }
         if (now >= f.deadline_us) return .{ .done = f.ended(.too_long) };
         const ok = f.job.?.done() orelse return .stay;
         f.job = null;
-        if (!ok) return .{ .done = f.ended(.no_list) };
+        if (!ok) return .{ .done = f.ended(.not_fetched) };
         return .{ .done = f.ended(f.read_list()) };
     }
 
@@ -161,9 +159,9 @@ pub const Following = struct {
         assert(f.step == .fetching);
         assert(f.job == null);
         const alloc = f.budget.allocator();
-        const title = reading_lists.fetched_title(alloc, f.a.state_dir, f.address()) catch
+        const list = reading_lists.fetched_list(alloc, f.a.state_dir, f.address()) catch
             return .not_saved;
-        if (title == null) return .no_list;
+        if (list == null) return .no_list;
         const added = reading_lists.follow(alloc, f.a.state_dir, f.address()) catch false;
         log.info("list followed: {}", .{added});
         return if (added) .followed else .not_saved;
@@ -173,11 +171,10 @@ pub const Following = struct {
     /// device as they were.
     fn ended(f: *Following, how: Followed) Followed {
         assert(f.address_len > 0);
-        if (f.job) |job| job.cancel();
+        if (f.job) |*job| job.cancel();
         f.job = null;
         f.budget.reset(.give_back);
-        if (f.online) |held| online.give(f.a, held);
-        f.online = null;
+        f.going.give_back(f.a);
         assert(f.a.regions.book.empty());
         log.info("follow: {s}", .{@tagName(how)});
         return how;

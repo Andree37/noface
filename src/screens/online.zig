@@ -1,7 +1,7 @@
 //! Going online for a fetch a card waits on (screens/article_save.zig, list_follow.zig):
 //! the reader's own airplane mode left to them; noface's own Wi-Fi pause lifted, to be
 //! paused again after; and the device held awake, as a fetch can outlast the wait
-//! before it locks, and a lock would end it. Each `take` is given back once (`give`).
+//! before it locks, and a lock would end it (`Going`), all given back as the card ends.
 const std = @import("std");
 const assert = std.debug.assert;
 const app = @import("../app.zig");
@@ -20,14 +20,16 @@ pub const Held = struct {
 };
 
 /// Online asked for: null when the reader's airplane mode is on, theirs to turn off.
-pub fn take(a: *app.App) ?Held {
+/// Noface's own pause is lifted where it's marked; the radio may be slow to say so, and
+/// waiting for Wi-Fi after covers that.
+fn take(a: *app.App) ?Held {
+    assert(a.wifi_note.len > 0);
     switch (wifi_saver.airplane(&a.wifi_note)) {
         .reader => return null,
         .noface, .off, .unknown => {},
     }
     const lifted = wifi_saver.marked(&a.wifi_note);
     if (lifted) wifi_saver.restore(&a.wifi_note);
-    assert(!lifted or !wifi_saver.marked(&a.wifi_note)); // Lifted: its mark gone
     platform.power.hold_awake(true);
     const held: Held = .{ .wifi_lifted = lifted };
     assert(held.wifi_lifted == lifted);
@@ -35,13 +37,39 @@ pub fn take(a: *app.App) ?Held {
 }
 
 /// What `take` took given back: the device free to sleep, noface's pause made again.
-pub fn give(a: *app.App, held: Held) void {
+fn give(a: *app.App, held: Held) void {
     platform.power.hold_awake(false);
     if (held.wifi_lifted) a.wifi_pause.resume_soon(os.now_us());
 }
 
-/// Whether Wi-Fi is connected now: no answer taken as not yet.
-pub fn connected() bool {
-    const answer = platform.status.wifi_connected() orelse false;
-    return answer;
-}
+/// Going online for a card, a tick at a time: Wi-Fi asked for at the first, then
+/// waited for, `connect_us_max` at most; given back once, as the card ends.
+pub const Going = struct {
+    held: ?Held = null,
+    connect_until: u64 = 0,
+
+    pub const State = enum { airplane, waiting, connected, no_wifi };
+
+    /// Where going online is at `now`.
+    pub fn poll(g: *Going, a: *app.App, now: u64) State {
+        assert(now > 0);
+        if (g.held == null) {
+            assert(g.connect_until == 0); // Taken once
+            g.held = take(a) orelse return .airplane;
+            g.connect_until = now + connect_us_max;
+        }
+        assert(g.held != null); // Taken, and kept till it's given back
+        // No answer taken as not yet
+        if (platform.status.wifi_connected() orelse false) return .connected;
+        if (now >= g.connect_until) return .no_wifi;
+        return .waiting;
+    }
+
+    /// What going online took given back, once: the second time there's nothing.
+    pub fn give_back(g: *Going, a: *app.App) void {
+        const held = g.held orelse return;
+        assert(g.connect_until > 0); // Taken at a poll
+        g.held = null;
+        give(a, held);
+    }
+};

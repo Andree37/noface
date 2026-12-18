@@ -70,14 +70,14 @@ pub const Root = struct {
 /// Whether `data` is an SVG: its first element `svg`, after anything the XML
 /// declaration, a doctype, comments, processing instructions and white space make.
 pub fn is_svg(data: []const u8) bool {
-    var t: xml.Tokenizer = .{ .data = without_mark(data) };
+    var t: xml.Tokenizer = .{ .data = xml.without_mark(data) };
     return first_svg(&t) != null;
 }
 
 /// The root element's viewport: null when `data` isn't an SVG, or its root's tag
 /// doesn't end within it.
 pub fn root(data: []const u8) ?Root {
-    var t: xml.Tokenizer = .{ .data = without_mark(data) };
+    var t: xml.Tokenizer = .{ .data = xml.without_mark(data) };
     const tag = first_svg(&t) orelse return null;
     return root_of(tag.attributes);
 }
@@ -237,13 +237,6 @@ fn aligned_move(side: Align, whole: f32, used: f32) f32 {
 fn length_attribute(attributes: []const u8, name: []const u8) ?Length {
     const text = xml.attribute(attributes, name) orelse return null;
     return numbers.length_of(text);
-}
-
-/// `data` past a UTF-8 byte order mark, if it starts with one.
-fn without_mark(data: []const u8) []const u8 {
-    const mark = "\xef\xbb\xbf";
-    if (std.mem.startsWith(u8, data, mark)) return data[mark.len..];
-    return data;
 }
 
 /// The first element's tag when it's an `svg`: null when another comes first, text

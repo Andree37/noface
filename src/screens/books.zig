@@ -309,10 +309,12 @@ const State = struct {
         return null;
     }
 
-    /// What the look lets through, as `view.count_through` tests each book.
-    fn through(s: *const State) view.Look {
+    /// What the look lets through, with the articles in `documents`, as
+    /// `view.count_through` tests each book.
+    fn through(s: *const State, documents: []const u8) catalog.Through {
         s.look.invariants();
-        return .{ .filter = s.look.filter, .words = s.look.words.words() };
+        assert(documents.len > 0);
+        return .{ .filter = s.look.filter, .words = s.look.words.words(), .documents = documents };
     }
 };
 
@@ -457,7 +459,7 @@ pub const Library = struct {
         if (hero_id) |h| ix.read(h, &s.hero_slot);
         // While searching, every match is listed, the hero too
         const leave_out = if (s.look.words.len == 0) hero_id else null;
-        s.count = view.count_through(ix, in_order, s.through(), leave_out);
+        s.count = view.count_through(ix, in_order, s.through(l.sources.documents), leave_out);
         s.sorted = true;
         assert(s.count <= in_order.len);
         // The hero leads, ahead of the list, unless a search lists every match

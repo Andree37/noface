@@ -1,10 +1,12 @@
-//! Saving a web page's article as a book: the page fetched in the background into a
-//! folder of its own in the data folder (`fetch_page`), its article read
-//! (web/article.zig) and its pictures fetched beside it (`fetch_pictures`), then the
-//! book (web/article_book.zig) written into the documents' Articles folder, where the
-//! library's walk finds it, written beside and renamed over, so a book cut short never
-//! lies there (`save`). How the device fetches is its family's (`platform.downloads`);
-//! every fetch is cut at its most, so no page fills the drive.
+//! Saving a web link: fetched in the background into a folder of its own in the data
+//! folder (`fetch`), then, by its bytes, kept as it is when it's a book noface opens
+//! (EPUB or PDF), or else read as a page: its article read (web/article.zig), its
+//! pictures fetched beside it (`fetch_pictures`), and the book (web/article_book.zig)
+//! written into the folder asked for in the documents' Articles folder, where the
+//! library's walk finds it (`Link`). How the device fetches is its family's
+//! (`platform.downloads`); every fetch is cut at its most, so no link fills the drive.
+//! What a link reads it reads in the allocator each step is given, and holds nothing
+//! between steps.
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("base/path.zig").path_in;
@@ -19,8 +21,8 @@ const formats = @import("formats.zig");
 const catalog = @import("model/catalog.zig");
 const os = @import("sys/os.zig");
 
-/// The folder in the data folder a page and its pictures are fetched into, cleared as
-/// each saving starts and after.
+/// The folder in the data folder a link and its pictures are fetched into, emptied as
+/// each fetch starts and cleared as its saving ends.
 const working_folder = "article-new";
 /// The folder in the documents folder saved articles are kept in: the model's, which
 /// its filter knows them by.
@@ -29,44 +31,60 @@ const articles_folder = catalog.articles_folder;
 const picture_bytes_max = 8 << 20;
 /// The most an article's pictures take together, read into the book: with the page
 /// and the book's own copy of them, well within the region saving is done in.
-pub const pictures_bytes_max = 48 << 20;
-/// The longest a saved article's file name, its title's, is kept to.
-pub const name_bytes_max = 96;
+const pictures_bytes_max = 48 << 20;
+/// The most a link may take, fetched: a book as large as a book opens, or a page.
+const link_bytes_max = 128 << 20;
+/// The longest a saved book's file name, its title's, is kept to.
+const name_bytes_max = 96;
+/// The longest title a link's book is named by, as its list gives it.
+const title_bytes_max = 256;
+/// The longest address fetched: past any a list's item has, or one typed.
+pub const address_bytes_max = 4 * url.typed_bytes_max;
 
 comptime {
     assert(picture_bytes_max <= pictures_bytes_max);
     assert(name_bytes_max < file.own_path_bytes_max);
+    assert(article_mod.page_bytes_max < link_bytes_max);
 }
 
-/// The longest one fetch may take, connecting included: the family's. The page and the
-/// pictures each take one, the pictures one each in turn.
+/// The longest one fetch may take, connecting included: the family's.
 pub const fetch_s_max = platform.downloads.fetch_s_max;
+/// The longest a link's saving may take: its fetch, then its pictures', each a fetch's
+/// most. Past it, a page's article is saved with the pictures fetched by then.
+pub const save_us_max = 2 * @as(u64, fetch_s_max) * std.time.us_per_s;
 
-/// A fetch running in the background: the page, or the pictures.
+/// A fetch running in the background: what it came to read once, and kept.
 pub const Job = struct {
     pid: i32,
+    ended: ?bool = null,
 
     /// Null while it runs, then whether it ended well.
-    pub fn done(j: *const Job) ?bool {
+    pub fn done(j: *Job) ?bool {
         assert(j.pid > 0);
-        return process.exited(j.pid);
+        if (j.ended == null) j.ended = process.exited(j.pid);
+        return j.ended;
     }
 
-    pub fn cancel(j: *const Job) void {
+    /// Stopped, if it still runs: one that ended is never signalled, its number free.
+    pub fn cancel(j: *Job) void {
         assert(j.pid > 0);
-        process.stop(j.pid);
+        if (j.ended == null) process.stop(j.pid);
+        j.ended = false;
     }
 };
 
 /// The steps, each stopping the script if it fails, after the family's tools. The
 /// folder, the address and the most come as the shell's own arguments ($1 to $3), so
 /// nothing in them, a quote say, is ever read as part of the script.
-const page_script = "set -e\n" ++ platform.downloads.tools ++
+const fetch_script = "set -e\n" ++ platform.downloads.tools ++
     \\rm -rf "$1"
     \\mkdir -p "$1/pictures"
-    \\fetch_most "$1/page.html" "$2" "$3"
-    \\test -s "$1/page.html"
+    \\fetch_most "$1/fetched" "$2" "$3"
+    \\test -s "$1/fetched"
 ;
+
+/// What a fetch is written as in its folder.
+pub const fetched_name = "fetched";
 
 /// Each address listed fetched in turn as its line's number, one that fails passed
 /// over: an article saves without a picture it couldn't have. An empty list holds one
@@ -89,29 +107,28 @@ fn working(buffer: []u8, data_dir: []const u8) ![:0]const u8 {
     return folder;
 }
 
-/// Starts fetching the page at `address` into the working folder of `data_dir`. Null
-/// when it couldn't start.
-pub fn fetch_page(data_dir: []const u8, address: []const u8) ?Job {
+/// Starts fetching `address` into `folder`, emptied first, as its `fetched_name`, cut at
+/// `bytes_max`: a link (`Link`), or a reading list. Null when it couldn't start.
+pub fn fetch(folder: [:0]const u8, address: []const u8, bytes_max: u64) ?Job {
     assert(url.fetchable(address));
-    assert(address.len <= feed_address_bytes_max); // Typed, or a list's
-    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = working(&folder_buffer, data_dir) catch return null;
-    var address_buffer: [feed_address_bytes_max + 1]u8 = undefined;
+    assert(folder.len > 0);
+    var address_buffer: [address_bytes_max + 1]u8 = undefined;
     const address_z = std.fmt.bufPrintSentinel(&address_buffer, "{s}", .{address}, 0) catch
-        return null;
+        return null; // Past any fetched
     var most_buffer: [number_bytes]u8 = undefined;
-    const most = number_z(&most_buffer, article_mod.page_bytes_max);
-    // `sh -c script name $1 $2 $3`: the name is the script's $0
-    const script = page_script;
-    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script, "page", folder, address_z, most };
+    const most = number_z(&most_buffer, bytes_max);
+    // `sh -c script name $1 $2 $3`
+    const script = fetch_script;
+    const name = "fetch"; // The script's $0
+    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script, name, folder, address_z, most };
     return started(&argv);
 }
 
 /// The longest count of bytes written out, with its zero.
-pub const number_bytes = 21;
+const number_bytes = 21;
 
 /// `bytes`, written out for a script's argument, ended with a zero.
-pub fn number_z(buffer: *[number_bytes]u8, bytes: u64) [:0]const u8 {
+fn number_z(buffer: *[number_bytes]u8, bytes: u64) [:0]const u8 {
     // Ignored: the buffer holds the largest number
     const written = std.fmt.bufPrintSentinel(buffer, "{d}", .{bytes}, 0) catch unreachable;
     assert(written.len > 0);
@@ -119,9 +136,9 @@ pub fn number_z(buffer: *[number_bytes]u8, bytes: u64) [:0]const u8 {
     return written;
 }
 
-/// Starts fetching the pictures `read_article` listed, in the working folder of
+/// Starts fetching the pictures listed (`list_pictures`), in the working folder of
 /// `data_dir`. Null when it couldn't start.
-pub fn fetch_pictures(data_dir: []const u8) ?Job {
+fn fetch_pictures(data_dir: []const u8) ?Job {
     assert(data_dir.len > 0);
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = working(&folder_buffer, data_dir) catch return null;
@@ -135,8 +152,8 @@ pub fn fetch_pictures(data_dir: []const u8) ?Job {
 }
 
 /// A fetch's shell started with `argv`, its output closed unread: null when it couldn't
-/// start. Every fetch here and a reading list's (reading_lists.zig) starts so.
-pub fn started(argv: [*:null]const ?[*:0]const u8) ?Job {
+/// start.
+fn started(argv: [*:null]const ?[*:0]const u8) ?Job {
     assert(argv[0] != null);
     const child = process.spawn(argv) orelse return null;
     // Ignored: it prints nothing worth reading, so its output is closed unread.
@@ -145,159 +162,304 @@ pub fn started(argv: [*:null]const ?[*:0]const u8) ?Job {
     return .{ .pid = child.pid };
 }
 
-/// The article of the page fetched, read into `alloc`, its pictures' addresses listed
-/// for `fetch_pictures`: null for a page with no article, or none fetched.
-pub fn read_article(
+/// How a link's saving ended.
+pub const Outcome = enum {
+    /// Its page's article saved as a book.
+    article,
+    /// A book noface opens, kept as it is.
+    book,
+    /// It couldn't be fetched.
+    no_page,
+    /// A page with no article in it, or too large to read.
+    no_article,
+    /// Its fetch ran past `save_us_max`.
+    too_long,
+    /// It couldn't be written, or a fetch couldn't start.
+    not_saved,
+};
+
+/// A link being saved, a step at a time (`tick`), from its fetch to its book: one at a
+/// time, as they share the working folder.
+pub const Link = struct {
+    data_dir: []const u8 = "",
+    /// Where its book is saved: the Articles folder, or a reading list's in it.
+    folder_buffer: [file.own_path_bytes_max]u8 = undefined,
+    folder_len: u32 = 0,
+    address_buffer: [address_bytes_max]u8 = undefined,
+    address_len: u32 = 0,
+    /// What a book it is is named after: its list's title for it, or its site.
+    title_buffer: [title_bytes_max]u8 = undefined,
+    title_len: u32 = 0,
+    step: enum { fetching, pictures } = .fetching,
+    job: ?Job = null,
+    deadline_us: u64 = 0,
+
+    /// Starts saving the link at `address` into folder `saved_in` (`articles_path`,
+    /// `list_path`), a book it is named after `title`, or its site for none: false when
+    /// its fetch couldn't start.
+    pub fn start(
+        l: *Link,
+        data_dir: []const u8,
+        saved_in: []const u8,
+        target: []const u8,
+        named_by: []const u8,
+        now_us: u64,
+    ) bool {
+        assert(l.job == null);
+        assert(url.fetchable(target));
+        assert(target.len <= address_bytes_max);
+        assert(saved_in.len <= l.folder_buffer.len);
+        l.data_dir = data_dir;
+        @memcpy(l.folder_buffer[0..saved_in.len], saved_in);
+        l.folder_len = @intCast(saved_in.len);
+        @memcpy(l.address_buffer[0..target.len], target);
+        l.address_len = @intCast(target.len);
+        const named = if (named_by.len > 0) named_by else url.host(target);
+        const kept = @min(named.len, l.title_buffer.len);
+        @memcpy(l.title_buffer[0..kept], named[0..kept]);
+        l.title_len = @intCast(kept);
+        var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const working_dir = working(&folder_buffer, data_dir) catch return false;
+        l.job = fetch(working_dir, target, link_bytes_max) orelse return false;
+        l.step = .fetching;
+        l.deadline_us = now_us + save_us_max;
+        return true;
+    }
+
+    pub fn address(l: *const Link) []const u8 {
+        assert(l.address_len > 0);
+        return l.address_buffer[0..l.address_len];
+    }
+
+    fn folder(l: *const Link) []const u8 {
+        assert(l.folder_len > 0);
+        return l.folder_buffer[0..l.folder_len];
+    }
+
+    fn title(l: *const Link) []const u8 {
+        return l.title_buffer[0..l.title_len];
+    }
+
+    /// Whether its fetch still runs at `now_us`, within its time: nothing for a step to
+    /// read yet.
+    pub fn waiting(l: *Link, now_us: u64) bool {
+        assert(l.job != null);
+        if (now_us >= l.deadline_us) return false;
+        return l.job.?.done() == null;
+    }
+
+    /// The next step at `now_us`, once its fetch is over or out of time, read in
+    /// `alloc`, which the caller empties after: null while it goes on, else how it
+    /// ended, dated `now_s` (seconds since 1970), its working folder cleared.
+    pub fn tick(l: *Link, alloc: std.mem.Allocator, now_us: u64, now_s: u64) ?Outcome {
+        assert(l.job != null);
+        assert(l.address_len > 0);
+        if (now_us >= l.deadline_us) {
+            l.job.?.cancel();
+            l.job = null;
+            if (l.step == .fetching) return l.ended(.too_long);
+            // Out of time for the pictures: the article saved with those fetched
+            return l.ended(l.saved(alloc, now_s));
+        }
+        const ok = l.job.?.done() orelse return null;
+        l.job = null;
+        switch (l.step) {
+            .fetching => {
+                if (!ok) return l.ended(.no_page);
+                return l.fetched(alloc);
+            },
+            .pictures => return l.ended(l.saved(alloc, now_s)),
+        }
+    }
+
+    /// Stopped where it is, its working folder cleared.
+    pub fn cancel(l: *Link) void {
+        _ = l.ended(.not_saved);
+        assert(l.job == null);
+    }
+
+    /// The link fetched: kept as it is when it's a book noface opens, else its page's
+    /// article read and its pictures' fetch started.
+    fn fetched(l: *Link, alloc: std.mem.Allocator) ?Outcome {
+        assert(l.step == .fetching);
+        assert(l.job == null);
+        const kept = l.kept_book() catch return l.ended(.not_saved);
+        if (kept) return l.ended(.book);
+        const article = article_of(alloc, l.data_dir, l.address()) catch
+            return l.ended(.not_saved);
+        list_pictures(alloc, l.data_dir, article orelse return l.ended(.no_article)) catch
+            return l.ended(.not_saved);
+        l.job = fetch_pictures(l.data_dir) orelse return l.ended(.not_saved);
+        l.step = .pictures;
+        return null;
+    }
+
+    /// The link fetched kept as a book in its folder when its bytes are one noface
+    /// opens (EPUB or PDF): whether it was one.
+    fn kept_book(l: *Link) !bool {
+        assert(l.step == .fetching);
+        assert(l.job == null);
+        var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const working_dir = try working(&folder_buffer, l.data_dir);
+        var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const fetched_path = try path_in(&fetched_buffer, working_dir, fetched_name);
+        const extension = book_extension(fetched_path) orelse return false;
+        var made_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const folder_z = try made(&made_buffer, l.folder());
+        var out: [file.own_path_bytes_max]u8 = undefined;
+        const path = try free_name(&out, folder_z, l.title(), extension);
+        if (os.failed(linux.rename(fetched_path, path))) return error.NotSaved;
+        assert(path.len > l.folder_len);
+        return true;
+    }
+
+    /// The pictures fetched, or as many as could be: the page's article read again and
+    /// written as a book in its folder.
+    fn saved(l: *Link, alloc: std.mem.Allocator, now_s: u64) Outcome {
+        assert(l.step == .pictures);
+        assert(l.job == null);
+        const read = article_of(alloc, l.data_dir, l.address()) catch return .not_saved;
+        const article = read orelse return .no_article;
+        const book = book_of(alloc, l.data_dir, article, l.address(), now_s) catch |err| {
+            log.info("article not made: {s}", .{@errorName(err)});
+            return .not_saved;
+        };
+        var made_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const folder_z = made(&made_buffer, l.folder()) catch return .not_saved;
+        var out: [file.own_path_bytes_max]u8 = undefined;
+        const path = free_name(&out, folder_z, article.title, "epub") catch return .not_saved;
+        if (!file.write_small(path, book)) return .not_saved;
+        log.info("article saved: {d} bytes, {d} pictures", .{ book.len, article.pictures.len });
+        return .article;
+    }
+
+    /// The end, however it came: the fetch running stopped, the working folder cleared.
+    fn ended(l: *Link, how: Outcome) Outcome {
+        if (l.job) |*job| job.cancel();
+        l.job = null;
+        clear(l.data_dir);
+        log.info("link: {s}", .{@tagName(how)});
+        return how;
+    }
+};
+
+const log = std.log.scoped(.article_download);
+
+/// The article of the page fetched into the working folder of `data_dir` from
+/// `address`, read into `alloc`: null for a page with no article, or past the most a
+/// page is read to.
+fn article_of(
     alloc: std.mem.Allocator,
     data_dir: []const u8,
     address: []const u8,
 ) !?article_mod.Article {
     assert(url.fetchable(address));
+    assert(data_dir.len > 0);
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = try working(&folder_buffer, data_dir);
     var page_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const page_path = try path_in(&page_buffer, folder, "page.html");
+    const page_path = try path_in(&page_buffer, folder, fetched_name);
+    if (file.size_of(page_path) > article_mod.page_bytes_max) return null;
     const html = file.read_whole(alloc, page_path) catch return null;
-    if (html.len > article_mod.page_bytes_max) return null; // Past what was asked for
-    const article = try article_mod.read(alloc, html, address) orelse return null;
+    if (html.len > article_mod.page_bytes_max) return null; // Grown since
+    return try article_mod.read(alloc, html, address);
+}
+
+/// The pictures of `article` listed for `fetch_pictures`, in the working folder of
+/// `data_dir`.
+fn list_pictures(
+    alloc: std.mem.Allocator,
+    data_dir: []const u8,
+    article: article_mod.Article,
+) !void {
+    assert(article.pictures.len <= article_mod.pictures_max);
     var list: std.ArrayList(u8) = .empty;
     for (article.pictures) |picture| {
         try list.appendSlice(alloc, picture);
         try list.append(alloc, '\n');
     }
-    var list_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const list_path = try path_in(&list_buffer, folder, "pictures.txt");
     // None to fetch: an empty list, read as none
     if (list.items.len == 0) try list.append(alloc, '\n');
-    if (!file.write_small(list_path, list.items)) return error.NotSaved;
-    assert(article.pictures.len <= article_mod.pictures_max);
-    return article;
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const folder = try working(&folder_buffer, data_dir);
+    var list_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const pictures_path = try path_in(&list_buffer, folder, "pictures.txt");
+    if (!file.write_small(pictures_path, list.items)) return error.NotSaved;
+    assert(list.items.len > 0);
 }
 
 /// `article`, fetched from `address` at `now_s` (seconds since 1970) with the pictures
-/// fetched beside it, written as a book in the Articles folder of `documents`, in the
-/// folder of reading list `list` there when it came from one (`list_folder`), made in
-/// `alloc`: its path, in `out`. Then the working folder of `data_dir` cleared.
-pub fn save(
+/// fetched beside it in the working folder of `data_dir`, made a book in `alloc`.
+fn book_of(
     alloc: std.mem.Allocator,
     data_dir: []const u8,
-    documents: []const u8,
-    list: []const u8,
     article: article_mod.Article,
     address: []const u8,
     now_s: u64,
-    out: *[file.own_path_bytes_max]u8,
 ) ![]const u8 {
     assert(url.fetchable(address));
-    assert(documents.len > 0);
     const pictures = try fetched_pictures(alloc, data_dir, @intCast(article.pictures.len));
     var date_buffer: [iso_bytes]u8 = undefined;
     const modified = iso_date(&date_buffer, now_s);
     const book = try article_book.made(alloc, article, pictures, address, modified);
-    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = try made_folder(&folder_buffer, documents, list);
-    const path = try free_name(out, folder, article.title, "epub");
-    if (!file.write_small(path, book)) return error.NotSaved;
-    clear(data_dir);
-    assert(path.len > folder.len);
+    assert(book.len > 0);
+    return book;
+}
+
+/// The folder in `documents` articles saved by themselves are kept in, into `buffer`.
+pub fn articles_path(buffer: *[file.own_path_bytes_max]u8, documents: []const u8) ![]const u8 {
+    assert(documents.len > 0);
+    const path = try path_in(buffer, documents, articles_folder);
+    assert(path.len > documents.len);
     return path;
 }
 
-/// The folder a list's books are kept in, by its title: its name as a file's
-/// (`file_name`), in the Articles folder.
-pub fn list_folder(buffer: *[name_bytes_max]u8, title: []const u8) []const u8 {
-    const name = file_name(buffer, title);
-    assert(name.len > 0);
-    assert(std.mem.indexOfScalar(u8, name, '/') == null); // One folder, never a path
-    return name;
-}
-
-/// The folder in `documents` articles are kept in, a list's in it when `list` names
-/// one, made where it isn't there yet, into `buffer`.
-fn made_folder(
+/// The folder in `documents` reading list `title`'s books are kept in, into `buffer`:
+/// named as a file is (`file_name`), in the Articles folder.
+pub fn list_path(
     buffer: *[file.own_path_bytes_max]u8,
     documents: []const u8,
-    list: []const u8,
-) ![:0]const u8 {
-    assert(documents.len > 0);
-    const articles = try path_in(buffer, documents, articles_folder);
-    _ = linux.mkdir(articles, 0o755); // Ignored: there already, or the write after says
-    if (list.len == 0) return articles;
-    var list_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const inside = try path_in(&list_buffer, articles, list);
-    _ = linux.mkdir(inside, 0o755); // Ignored: there already, or the write after says
-    @memcpy(buffer[0..inside.len], inside);
-    buffer[inside.len] = 0;
-    assert(inside.len > articles.len);
-    return buffer[0..inside.len :0];
-}
-
-/// The most a book a list carries may take, fetched: as large as a book opens.
-const file_bytes_max = 128 << 20;
-
-const file_script = "set -e\n" ++ platform.downloads.tools ++
-    \\rm -rf "$1"
-    \\mkdir -p "$1"
-    \\fetch_most "$1/file" "$2" "$3"
-    \\test -s "$1/file"
-;
-
-/// Starts fetching the file at `address`, a book a reading list carries, into the
-/// working folder of `data_dir`. Null when it couldn't start.
-pub fn fetch_file(data_dir: []const u8, address: []const u8) ?Job {
-    assert(url.fetchable(address));
-    assert(address.len <= feed_address_bytes_max); // A list's address, read bounded
-    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = working(&folder_buffer, data_dir) catch return null;
-    var address_buffer: [feed_address_bytes_max + 1]u8 = undefined;
-    const address_z = std.fmt.bufPrintSentinel(&address_buffer, "{s}", .{address}, 0) catch
-        return null;
-    var most_buffer: [number_bytes]u8 = undefined;
-    const most = number_z(&most_buffer, file_bytes_max);
-    const script = file_script;
-    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script, "file", folder, address_z, most };
-    return started(&argv);
-}
-
-/// The longest address a list's item has that's fetched: past any.
-pub const feed_address_bytes_max = 4 * url.typed_bytes_max;
-
-/// The file fetched (`fetch_file`) kept as a book in the folder of reading list `list`,
-/// named after `title`, when its bytes are a book noface opens (EPUB or PDF): its path
-/// in `out`. Null for anything else (another kind of book, a page, audio), which is
-/// left, never kept. The working folder of `data_dir` cleared either way.
-pub fn keep_file(
-    data_dir: []const u8,
-    documents: []const u8,
-    list: []const u8,
     title: []const u8,
-    out: *[file.own_path_bytes_max]u8,
-) !?[]const u8 {
-    assert(documents.len > 0);
-    defer clear(data_dir);
-    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const working_dir = try working(&folder_buffer, data_dir);
-    var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const fetched = try path_in(&fetched_buffer, working_dir, "file");
-    const extension = book_extension(fetched) orelse return null;
-    var books_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const folder = try made_folder(&books_buffer, documents, list);
-    const path = try free_name(out, folder, title, extension);
-    if (os.failed(linux.rename(fetched, path))) return error.NotSaved;
-    assert(path.len > folder.len);
+) ![]const u8 {
+    var articles_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const articles = try articles_path(&articles_buffer, documents);
+    var name_buffer: [name_bytes_max]u8 = undefined;
+    const name = file_name(&name_buffer, title);
+    assert(std.mem.indexOfScalar(u8, name, '/') == null); // One folder, never a path
+    const path = try path_in(buffer, articles, name);
+    assert(path.len > articles.len);
     return path;
+}
+
+/// `folder`, and the folder it's in (the Articles folder, for a list's), each made where
+/// it isn't there yet: its path ended with a zero, in `buffer`.
+fn made(buffer: *[file.own_path_bytes_max]u8, folder: []const u8) ![:0]const u8 {
+    assert(folder.len > 0);
+    if (folder.len >= buffer.len) return error.NameTooLong;
+    const slash = std.mem.lastIndexOfScalar(u8, folder, '/') orelse return error.NotSaved;
+    @memcpy(buffer[0..folder.len], folder);
+    buffer[slash] = 0;
+    _ = linux.mkdir(buffer[0..slash :0], 0o755); // Ignored: there already, or the write says
+    buffer[slash] = '/';
+    buffer[folder.len] = 0;
+    _ = linux.mkdir(buffer[0..folder.len :0], 0o755); // Ignored: as above
+    assert(buffer[folder.len] == 0);
+    return buffer[0..folder.len :0];
 }
 
 /// The extension of the book at `path`, by its bytes: null for none noface opens.
 fn book_extension(path: [:0]const u8) ?[]const u8 {
+    assert(path.len > 0);
     const data = file.map(path) catch return null;
     defer file.unmap(data);
     const kind = formats.kind(data) orelse return null;
-    return switch (kind) {
+    const extension: ?[]const u8 = switch (kind) {
         .epub => "epub",
         .pdf => "pdf",
         .device => null, // A device's own format, which only its store sends
     };
+    if (extension) |given| assert(given.len > 0);
+    return extension;
 }
 
 /// The pictures fetched, `count` of them listed, each read into `alloc` by its number,
@@ -324,14 +486,17 @@ fn fetched_pictures(alloc: std.mem.Allocator, data_dir: []const u8, count: u32) 
     return pictures;
 }
 
-/// The working folder of `data_dir` removed, in the background: whether it goes is no
-/// matter, as the next saving clears it first.
-pub fn clear(data_dir: []const u8) void {
+/// The working folder of `data_dir` removed, waited for, so the next fetch into it
+/// never races it: whether it goes is no matter, as each fetch empties it first.
+fn clear(data_dir: []const u8) void {
+    assert(data_dir.len > 0);
     var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = working(&folder_buffer, data_dir) catch return;
     const argv = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", folder };
-    const job = started(&argv) orelse return;
-    assert(job.pid > 0);
+    var printed: [1]u8 = undefined;
+    // Ignored: what's left is emptied by the next fetch
+    _ = process.run(&argv, &printed);
+    assert(folder.len > data_dir.len);
 }
 
 /// A book's path in `folder` named after `title`, not yet taken: the title made a file's
@@ -361,7 +526,8 @@ fn free_name(
 
 /// `title` as a file's name, into `buffer`: what a file system's name can't hold, or a
 /// reader wouldn't want in one, made spaces, runs of them one, cut on a character to
-/// fit; "Article" for a title with nothing left.
+/// fit, never starting with a dot (a hidden file's, which the library's walk passes
+/// over); "Article" for a title with nothing left.
 fn file_name(buffer: *[name_bytes_max]u8, title: []const u8) []const u8 {
     assert(buffer.len > "Article".len);
     var length: u32 = 0;
@@ -371,6 +537,7 @@ fn file_name(buffer: *[name_bytes_max]u8, title: []const u8) []const u8 {
             std.mem.indexOfScalar(u8, " -_,.'()&!", byte) != null;
         const c: u8 = if (kept and byte != ' ') byte else ' ';
         if (c == ' ' and space) continue;
+        if (c == '.' and length == 0) continue; // A hidden file's start: the walk skips it
         if (length == buffer.len) break;
         buffer[length] = c;
         length += 1;
@@ -411,6 +578,7 @@ test "an article's title is made a file's name a file system holds" {
     try std.testing.expectEqualStrings("Why async Rust", file_name(&buffer, "Why async Rust?"));
     try std.testing.expectEqualStrings("a b c", file_name(&buffer, "a/b:c"));
     try std.testing.expectEqualStrings("Article", file_name(&buffer, "...///"));
+    try std.testing.expectEqualStrings("NET Blog", file_name(&buffer, ".NET Blog"));
     try std.testing.expectEqualStrings("Caf\u{e9}", file_name(&buffer, "Caf\u{e9}"));
     var many: [name_bytes_max + 20]u8 = undefined;
     @memset(&many, 'y');

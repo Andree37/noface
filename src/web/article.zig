@@ -591,12 +591,12 @@ const Out = struct {
         assert(out.in_text());
     }
 
-    /// A picture, by the page's `img` attributes: its address taken whole, and written
-    /// under its name in the book; one with no address to fetch, or past the most kept,
-    /// left out.
+    /// A picture, by the page's `img` attributes: its address decoded and taken whole,
+    /// and written under its name in the book; one with no address to fetch, or past
+    /// the most kept, left out.
     fn picture(out: *Out, attributes: []const u8) !void {
         assert(out.pictures.items.len <= pictures_max);
-        const source = picture_source(attributes) orelse return;
+        const source = try xml.decoded(out.alloc, picture_source(attributes) orelse return);
         const address = try url.resolve(out.alloc, out.page_url, source) orelse return;
         const index = for (out.pictures.items, 0..) |kept, at| {
             if (std.mem.eql(u8, kept, address)) break at;

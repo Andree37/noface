@@ -160,7 +160,6 @@
 -- run
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
-/bin/rm -rf $RUN/article-new
 /opt/pretend/bin/pretend-ctl awake 0
 ## the library's search takes a capital with shift and an accent held on its letter, and finds the book written without them
 -- run

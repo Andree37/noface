@@ -1,9 +1,9 @@
-//! Saving a web page's article as a book (article_download.zig), from an address typed
-//! in the library's search: a card over the library saying how far it's got, with
-//! Cancel. It waits for Wi-Fi, fetches the page, reads its article, fetches its
-//! pictures, and writes the book where the library's walk finds it. What it reads and
-//! makes is held in the book's region, free while the library is in front and no book
-//! is open, which the card keeps so: nothing opens under it. Ends with how it went.
+//! Saving a web link, from an address typed in the library's search: a card over the
+//! library saying how far it's got, with Cancel. It waits for Wi-Fi, then saves the
+//! link in the Articles folder (article_download.zig `Link`), its page's article as a
+//! book, or a book it is kept as it is. What a step reads is read in the book's region,
+//! free while the library is in front and no book is open, and given back after each.
+//! Ends with how it went.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -17,24 +17,20 @@ const memory = @import("../base/memory.zig");
 const file = @import("../sys/file.zig");
 const os = @import("../sys/os.zig");
 const article_download = @import("../article_download.zig");
-const article_mod = @import("../web/article.zig");
 const url = @import("../web/url.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
 
-/// The longest a whole saving may take: the page's fetch, then the pictures', each a
-/// fetch's most, and a little to read and write them.
-const save_us_max = 2 * @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
-
 comptime {
     // The card shows the wait at least once before giving up
     assert(Saving.tick_us < online.connect_us_max);
-    assert(online.connect_us_max < save_us_max);
 }
 
 /// How saving ended.
 pub const Saved = enum {
     saved,
+    /// A book noface opens, kept as it is.
+    book,
     cancelled,
     /// The reader's own airplane mode is on: theirs to turn off.
     airplane,
@@ -51,6 +47,7 @@ pub const Saved = enum {
     pub fn notice(s: Saved) []const u8 {
         return switch (s) {
             .saved => "Article saved.",
+            .book => "Book saved.",
             .cancelled => "Not saved.",
             .airplane => "Airplane mode is on. Turn it off in the light panel, then try again.",
             .no_wifi => "No Wi-Fi. Connect to a network, then try again.",
@@ -102,16 +99,9 @@ pub const Saving = struct {
     address_buffer: [url.typed_bytes_max]u8 = undefined,
     address_len: u32 = 0,
     budget: memory.Budget,
-    step: Step = .starting,
-    /// When waiting for Wi-Fi gives up, and when the whole saving does.
-    connect_until: u64 = 0,
-    deadline_us: u64 = 0,
-    job: ?article_download.Job = null,
-    article: ?article_mod.Article = null,
-    /// What going online took, given back as it ends.
-    online: ?online.Held = null,
-
-    const Step = enum { starting, connecting, page, pictures };
+    step: enum { connecting, saving } = .connecting,
+    going: online.Going = .{},
+    link: article_download.Link = .{},
 
     fn address(s: *const Saving) []const u8 {
         assert(s.address_len > 0);
@@ -123,15 +113,13 @@ pub const Saving = struct {
         assert(s.background.holds(&a.display));
         var subtitle_buffer: [url.typed_bytes_max + 32]u8 = undefined;
         const site = url.host(s.address());
-        const doing = switch (s.step) {
-            .starting, .connecting => "Connecting to Wi-Fi\u{2026}",
-            .page => "Fetching the page from",
-            .pictures => "Fetching its pictures from",
+        const subtitle = switch (s.step) {
+            .connecting => "Connecting to Wi-Fi\u{2026}",
+            .saving => switch (s.link.step) {
+                .fetching => line_of(&subtitle_buffer, "Fetching the page from {s}", .{site}),
+                .pictures => line_of(&subtitle_buffer, "Fetching its pictures from {s}", .{site}),
+            },
         };
-        const subtitle = if (s.step == .page or s.step == .pictures)
-            line_of(&subtitle_buffer, "{s} {s}", .{ doing, site })
-        else
-            doing;
         assert(subtitle.len > 0);
         const page = a.display.compose(s.background);
         try card.render_with(a.ui, page, "Saving article", subtitle, &cancel_rows, null);
@@ -146,115 +134,64 @@ pub const Saving = struct {
         return .{ .done = s.ended(.cancelled) };
     }
 
-    /// Every second: the next step once the one running is over, or the end.
+    /// Every second: Wi-Fi waited for, then the link's next step once its fetch is over,
+    /// or the end.
     pub fn on_tick(s: *Saving) !screen.Step(Saved) {
         assert(s.address_len > 0);
         const now = os.now_us();
         assert(s.background.holds(&s.a.display)); // What its card is drawn over
         switch (s.step) {
-            .starting => return s.start(now),
-            .connecting => {
-                if (online.connected()) return s.fetch_page(now);
-                if (now >= s.connect_until) return .{ .done = s.ended(.no_wifi) };
-                return .stay;
+            .connecting => switch (s.going.poll(s.a, now)) {
+                .airplane => return .{ .done = s.ended(.airplane) },
+                .no_wifi => return .{ .done = s.ended(.no_wifi) },
+                .waiting => return .stay,
+                .connected => return s.start(now),
             },
-            .page, .pictures => {},
+            .saving => {},
         }
-        const job = s.job.?;
-        if (now >= s.deadline_us) {
-            if (s.step == .page) return .{ .done = s.ended(.too_long) };
-            // Out of time for the pictures: the article saved with those fetched
-            job.cancel();
-            s.job = null;
-            return .{ .done = s.ended(s.saved_book(now)) };
-        }
-        const ok = job.done() orelse return .stay;
-        s.job = null;
-        if (s.step == .page) {
-            if (!ok) return .{ .done = s.ended(.no_page) };
-            return s.read_page();
-        }
-        return .{ .done = s.ended(s.saved_book(now)) };
+        if (s.link.waiting(now)) return .stay;
+        const outcome = s.link.tick(s.budget.allocator(), now, os.unix_time());
+        s.budget.reset(.give_back);
+        const how = outcome orelse return .{ .redraw = .all }; // On to its pictures
+        return .{ .done = s.ended(saved_of(how)) };
     }
 
-    /// Wi-Fi asked for: the reader's airplane mode left to them, noface's pause lifted.
+    /// Wi-Fi connected: the link's saving started, into the Articles folder.
     fn start(s: *Saving, now: u64) screen.Step(Saved) {
-        assert(s.step == .starting);
-        assert(s.job == null);
-        s.online = online.take(s.a) orelse return .{ .done = s.ended(.airplane) };
-        s.step = .connecting;
-        s.connect_until = now + online.connect_us_max;
-        s.deadline_us = now + save_us_max;
-        return .{ .redraw = .all };
-    }
-
-    fn fetch_page(s: *Saving, now: u64) screen.Step(Saved) {
         assert(s.step == .connecting);
-        assert(now < s.deadline_us);
-        s.job = article_download.fetch_page(s.a.state_dir, s.address()) orelse
-            return .{ .done = s.ended(.cant_start) };
-        s.step = .page;
-        return .{ .redraw = .all };
-    }
-
-    /// The page fetched: its article read into the book's region, kept there till the
-    /// book's written, and its pictures' fetch started.
-    fn read_page(s: *Saving) screen.Step(Saved) {
-        assert(s.step == .page);
-        assert(s.article == null);
-        const alloc = s.budget.allocator();
-        const read = article_download.read_article(alloc, s.a.state_dir, s.address()) catch |err| {
-            log.info("article not read: {s}", .{@errorName(err)});
-            return .{ .done = s.ended(.not_saved) };
-        };
-        s.article = read orelse return .{ .done = s.ended(.no_article) };
-        s.job = article_download.fetch_pictures(s.a.state_dir) orelse
-            return .{ .done = s.ended(.cant_start) };
-        s.step = .pictures;
-        return .{ .redraw = .all };
-    }
-
-    /// The pictures fetched, or as many as could be: the book written.
-    fn saved_book(s: *Saving, now_us: u64) Saved {
-        assert(s.step == .pictures);
-        const article = s.article.?;
         const a = s.a;
-        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-        const now_s = now_us / std.time.us_per_s;
-        const alloc = s.budget.allocator();
-        const path = article_download.save(
-            alloc,
-            a.state_dir,
-            a.documents,
-            "", // Saved by itself: in the Articles folder, no list's
-            article,
-            s.address(),
-            now_s,
-            &path_buffer,
-        ) catch |err| {
-            log.info("article not saved: {s}", .{@errorName(err)});
-            return .not_saved;
-        };
-        const pictures = article.pictures.len;
-        log.info("article saved: {d} bytes, {d} pictures", .{ article.body.len, pictures });
-        assert(path.len > 0);
-        return .saved;
+        var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const folder = article_download.articles_path(&folder_buffer, a.documents) catch
+            return .{ .done = s.ended(.cant_start) };
+        if (!s.link.start(a.state_dir, folder, s.address(), "", now)) {
+            return .{ .done = s.ended(.cant_start) };
+        }
+        s.step = .saving;
+        return .{ .redraw = .all };
     }
 
-    /// The end, however it came: the fetch running stopped, its folder cleared, the
-    /// book's region given back, Wi-Fi and the device as they were.
+    /// The end, however it came: the link's saving stopped, the book's region given
+    /// back, Wi-Fi and the device as they were.
     fn ended(s: *Saving, how: Saved) Saved {
         assert(s.address_len > 0);
-        if (how == .saved) assert(s.step == .pictures); // Saved only at the last step
-        if (s.job) |job| job.cancel();
-        s.job = null;
-        if (how != .saved) article_download.clear(s.a.state_dir);
-        s.article = null;
+        if (s.link.job != null) s.link.cancel();
         s.budget.reset(.give_back);
         assert(s.a.regions.book.empty());
-        if (s.online) |held| online.give(s.a, held);
-        s.online = null;
+        s.going.give_back(s.a);
         log.info("article: {s}", .{@tagName(how)});
         return how;
     }
 };
+
+/// What the card says of how a link's saving ended.
+// Assertions: a table, every outcome of which is a saving's ending.
+fn saved_of(outcome: article_download.Outcome) Saved {
+    return switch (outcome) {
+        .article => .saved,
+        .book => .book,
+        .no_page => .no_page,
+        .no_article => .no_article,
+        .too_long => .too_long,
+        .not_saved => .not_saved,
+    };
+}

@@ -26,6 +26,8 @@ const keyboard = @import("../ui/keyboard.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const password_screen = @import("password.zig");
 const pin_screen = @import("pin.zig");
+const article_save = @import("article_save.zig");
+const url = @import("../web/url.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
 const books = @import("books.zig");
@@ -68,9 +70,9 @@ fn log_page(shown: []const catalog.Entry, page_index: u32) void {
     for (shown, 0..) |e, i| log.info("cell {d} {d} {s}", .{ page_index, i, e.title });
 }
 
-/// How the search sheet ended: cancelled, searching for what was typed, or a book
-/// opened from its list.
-const SearchEnd = union(enum) { cancel, search, open: u32 }; // A match, by its row
+/// How the search sheet ended: cancelled, searching for what was typed, a book opened
+/// from its list, or the article at the address typed saved.
+const SearchEnd = union(enum) { cancel, search, open: u32, save }; // A match, by its row
 
 /// The search sheet, its matches listed as they're typed. Ends by cancelling (what was
 /// searched before stays), searching for what's typed (nothing clears the search), or
@@ -84,6 +86,16 @@ const LibrarySearch = struct {
     typed: search.Query, // From the library's search as the sheet opened
     typist: typing.Typist = .{},
     matches: []catalog.Entry = &.{}, // Those listed, read back by the library
+    /// What's typed, as a web address, while it is one: its article offered first.
+    address_buffer: [url.typed_bytes_max]u8 = undefined,
+    address: ?[]const u8 = null,
+
+    /// The row the matches start at: after the article's, when one is offered.
+    fn first_match_row(ls: *const LibrarySearch) u32 {
+        const first: u32 = if (ls.address != null) 1 else 0;
+        assert(first + ls.matches.len <= search_sheet.max_rows);
+        return first;
+    }
 
     /// The rows listed, each the match of its place.
     const rows: [search_sheet.max_rows]u32 = std.simd.iota(u32, search_sheet.max_rows);
@@ -92,21 +104,28 @@ const LibrarySearch = struct {
         const a = ls.a;
         assert(ls.typed.len <= ls.typed.buf.len);
         const words = ls.typed.words();
+        ls.address = url.typed_address(&ls.address_buffer, ls.typed.slice());
         var more = false;
         ls.matches = &.{};
         if (words.len > 0) {
             const found = ls.lib.matches(words);
             ls.matches = found.entries;
             more = found.more;
+            // A row for the article, the last match left out to make room for it
+            if (ls.address != null and ls.matches.len == search_sheet.max_rows) {
+                ls.matches = ls.matches[0 .. ls.matches.len - 1];
+                more = true;
+            }
         }
-        assert(ls.matches.len <= search_sheet.max_rows);
+        assert(ls.matches.len + ls.first_match_row() <= search_sheet.max_rows);
         const page = a.display.on_screen();
         const listed = rows[0..ls.matches.len];
+        const save_from: ?[]const u8 = if (ls.address) |address| url.host(address) else null;
         // What's typed in the field, a space at its end too, so the key shows
         const keys_due = ls.typist.redraw_keys(part == .all);
         const keys: ?keyboard.State = if (keys_due) ls.typist.keys else null;
         const typed = ls.typed.slice();
-        try search_sheet.render(a.ui, page, typed, ls.matches, listed, more, keys);
+        try search_sheet.render(a.ui, page, typed, ls.matches, listed, more, keys, save_from);
         // The keyboard only when its keys changed: otherwise the part above it
         const bottom: u32 = if (keys_due) a.display.screen.height else keyboard.top;
         try a.display.show_band(search_sheet.top, bottom - search_sheet.top);
@@ -116,11 +135,14 @@ const LibrarySearch = struct {
         assert(ls.matches.len <= search_sheet.max_rows);
         // Cancel and the books listed act at once, a letter's accents showing or not
         if (t.y < keyboard.top) {
-            const listed: u32 = @intCast(ls.matches.len);
+            const first = ls.first_match_row();
+            const listed: u32 = first + @as(u32, @intCast(ls.matches.len));
             switch (search_sheet.hit(search_sheet.top, t.x, t.y, listed)) {
                 .cancel => return .close,
-                .row => |i| {
+                .row => |row| {
+                    if (row < first) return .{ .done = .save };
                     // A row tapped is one of those listed
+                    const i = row - first;
                     assert(i < ls.matches.len);
                     if (!ls.matches[i].is_local()) return .{ .done = .search };
                     return .{ .done = .{ .open = i } };
@@ -573,6 +595,8 @@ const Browser = struct {
         filters: screen.Child(FilterList),
         /// The hidden books' PIN asked for, or chosen: they show once it's right.
         pin: screen.Child(pin_screen.PinEntry),
+        /// A web page's article being saved, from an address typed in the search.
+        saving: screen.Child(article_save.Saving),
     };
 
     /// A book open, its record, and whether it was read before it was opened.
@@ -849,7 +873,24 @@ const Browser = struct {
                 b.over = .none;
                 return b.pin_ended(c.ended(), now);
             },
+            .saving => |*c| {
+                const saved: article_save.Saved = switch (c.ended()) {
+                    .done => |saved| saved,
+                    .closed, .interrupted => article_save.interrupted(&c.screen),
+                };
+                b.over = .none;
+                return b.step(b.saving_ended(saved), now);
+            },
         }
+    }
+
+    /// Saving an article ended: saved, the library read again, which its walk of the
+    /// documents finds it in; and what came of it said.
+    fn saving_ended(b: *Browser, saved: article_save.Saved) Next {
+        assert(b.over == .none);
+        assert(b.a.regions.book.empty()); // The saving gave back what it made the book in
+        if (saved == .saved) b.reload(.as_is);
+        return .{ .page = .{ .notice = saved.notice() } };
     }
 
     /// The list of what to show and how to sort, dropped under the button of the page
@@ -1431,6 +1472,16 @@ const Browser = struct {
                 look.words = typed;
                 b.arrange(look);
                 return .{ .page = .{} };
+            },
+            .save => {
+                // The page shown before the sheet, under the card saving the article
+                b.lib.arrange(kept.look);
+                b.pages.page = kept.page;
+                b.invariants();
+                var address_buffer: [url.typed_bytes_max]u8 = undefined;
+                const address = url.typed_address(&address_buffer, typed.slice()).?;
+                b.over = .{ .saving = .{ .screen = article_save.make(b.a, b.under(), address) } };
+                return .{ .open = b.over.saving.frame() };
             },
             .open => |row| {
                 // Picked before the search is cleared, which reads the matches no more

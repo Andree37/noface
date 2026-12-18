@@ -3,6 +3,7 @@
 //! http and https are fetched; anything else is no address to fetch.
 const std = @import("std");
 const assert = std.debug.assert;
+const search = @import("../model/search.zig");
 
 /// Whether `address` is one noface fetches: http or https, with a host.
 pub fn fetchable(address: []const u8) bool {
@@ -46,6 +47,38 @@ pub fn host(address: []const u8) []const u8 {
         whole;
     assert(site.len <= whole.len);
     return site;
+}
+
+/// The longest address typed (`typed_address`): what's typed, with a scheme added.
+pub const typed_bytes_max = typed_most + "https://".len;
+/// The most bytes typed into the library's search.
+pub const typed_most = search.query_bytes_max;
+
+/// What's `typed` into the library's search as a web address to fetch, into `buffer`:
+/// one word, an address with its scheme, or a site's name and path without one (a dot
+/// in the name, and no character a name doesn't have), which is taken as https. Null
+/// for anything else, as it's a search's words.
+pub fn typed_address(buffer: *[typed_bytes_max]u8, typed: []const u8) ?[]const u8 {
+    assert(typed.len <= typed_most);
+    const word = std.mem.trim(u8, typed, " ");
+    if (word.len == 0 or std.mem.indexOfScalar(u8, word, ' ') != null) return null;
+    if (after_scheme(word) != null) {
+        if (!fetchable(word)) return null;
+        @memcpy(buffer[0..word.len], word);
+        return buffer[0..word.len];
+    }
+    const name = host_of(word);
+    if (std.mem.indexOfScalar(u8, name, '.') == null) return null; // A word, or a name alone
+    if (name[0] == '.' or name[name.len - 1] == '.') return null; // "e.g." and the like
+    for (name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '-') return null;
+    }
+    const scheme = "https://";
+    @memcpy(buffer[0..scheme.len], scheme);
+    @memcpy(buffer[scheme.len..][0..word.len], word);
+    const address = buffer[0 .. scheme.len + word.len];
+    assert(fetchable(address));
+    return address;
 }
 
 /// `reference`, as the page at `base` gives it, made a whole address into `alloc` (RFC
@@ -112,4 +145,16 @@ test "an address a page gives is made whole against the page's" {
     try std.testing.expectEqual(null, try resolve(alloc, base, "data:image/png;base64,AA"));
     try std.testing.expectEqual(null, try resolve(alloc, base, "mailto:a@b.c"));
     try std.testing.expectEqual(null, try resolve(alloc, base, "  "));
+}
+
+test "an address is told from a search's words as it's typed" {
+    var buffer: [typed_bytes_max]u8 = undefined;
+    const given = "https://without.boats/blog/why-async-rust/";
+    try std.testing.expectEqualStrings(given, typed_address(&buffer, given).?);
+    const bare = "without.boats/blog/why-async-rust/";
+    try std.testing.expectEqualStrings(given, typed_address(&buffer, bare).?);
+    const words_typed = [_][]const u8{ "war and peace", "tolstoy", "e.g.", "a..", "dr. no", "" };
+    for (words_typed ++ [_][]const u8{"ftp://x.org"}) |words| {
+        try std.testing.expectEqual(null, typed_address(&buffer, words));
+    }
 }

@@ -477,6 +477,31 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "an address typed in the library's search offers to save its article, which " ++
+            "fetches the page there, no book opened",
+        .run = struct {
+            fn run() !void {
+                const search_books = tap_on(library_ui.place(.search));
+                const symbols = tap_on(keyboard.place(.{ .layer = .symbols }));
+                const letters = tap_on(keyboard.place(.{ .layer = .letters }));
+                const dot = tap_on(keyboard.place(.{ .char = '.' }));
+                const address = typed("example") ++ .{ symbols, dot, letters } ++ typed("org");
+                const offered = try play_on(.{ .library = true }, &(.{search_books} ++
+                    address ++ .{settle}));
+                const words = try play_on(.{ .library = true }, &(.{search_books} ++
+                    typed("example") ++ .{settle}));
+                try expect(offered.screen_hash != words.screen_hash, "no article offered");
+                // Its row tapped: the page's fetch started (in the calls recorded), and
+                // the library back, saying how it went, no book opened
+                const save = tap_on(search_sheet.place_row(0));
+                const saving = try play_on(.{ .library = true }, &(.{search_books} ++
+                    address ++ .{ save, settle }));
+                try expect(!saving.opened[0], "a book opened for the article");
+                try expect(saving.screen_hash != offered.screen_hash, "the search stayed");
+            }
+        }.run,
+    },
+    .{
         .name = "the library's search takes a capital with shift and an accent held on its " ++
             "letter, and finds the book written without them",
         .run = struct {

@@ -154,6 +154,13 @@
 ## the library's search finds a book by its title as it's typed, and opens it
 -- run
 -- run
+## an address typed in the library's search offers to save its article, which fetches the page there, no book opened
+-- run
+-- run
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/rm -rf $RUN/article-new
+/opt/pretend/bin/pretend-ctl awake 0
 ## the library's search takes a capital with shift and an accent held on its letter, and finds the book written without them
 -- run
 ## after a book's series list is left, the library's next tap opens a book

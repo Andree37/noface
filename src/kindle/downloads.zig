@@ -8,10 +8,19 @@ const std = @import("std");
 /// bounds the whole.
 pub const fetch_s_max: u32 = 12 * 60;
 
-/// `fetch <file> <address>` by curl, failing on an HTTP error, trying twice more; and
-/// `unpack <zip> <folder>` by unzip, writing over what's there.
+/// `fetch <file> <address>` by curl, failing on an HTTP error, trying twice more;
+/// `fetch_most <file> <address> <bytes>` the same, failing for a file past `bytes`;
+/// and `unpack <zip> <folder>` by unzip, writing over what's there.
 pub const tools: []const u8 = std.fmt.comptimePrint(
-    \\fetch() {{ curl -fsSL --retry 2 --connect-timeout 20 --max-time {d} -o "$1" "$2"; }}
+    \\fetch() {{ {s} -o "$1" "$2"; }}
+    \\fetch_most() {{ {s} --max-filesize "$3" -o "$1" "$2"; }}
     \\unpack() {{ unzip -o -q "$1" -d "$2"; }}
     \\
-, .{fetch_s_max});
+, .{ curl, curl });
+
+/// How every fetch runs curl: quiet but for errors, failing on an HTTP error, trying
+/// twice more, within the most a fetch may take.
+const curl = std.fmt.comptimePrint(
+    "curl -fsSL --retry 2 --connect-timeout 20 --max-time {d}",
+    .{fetch_s_max},
+);

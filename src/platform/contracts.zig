@@ -279,10 +279,11 @@ pub fn Downloads(comptime M: type) type {
     };
 }
 
-/// Both functions defined, each on lines of its own, and a fetch given time.
+/// The three functions defined, each on lines of its own, and a fetch given time.
 pub fn downloads_invariants(comptime M: type) void {
     comptime {
         assert(std.mem.startsWith(u8, M.tools, "fetch() {"));
+        assert(std.mem.indexOf(u8, M.tools, "\nfetch_most() {") != null);
         assert(std.mem.indexOf(u8, M.tools, "\nunpack() {") != null);
         assert(std.mem.endsWith(u8, M.tools, "\n"));
         assert(M.fetch_s_max > 0);

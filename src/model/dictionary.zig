@@ -139,7 +139,9 @@ pub const Dictionary = struct {
     }
 };
 
-pub const max_key = search.query_bytes_max; // A word looked up is a query's
+/// The longest key a dictionary keeps, folded: the dictionaries were built with it, so a
+/// longer word, never one of theirs, is looked up as none.
+pub const max_key = 64;
 
 comptime {
     assert(max_key >= 4); // A key holds a code point at least

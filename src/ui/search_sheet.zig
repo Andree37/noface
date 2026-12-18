@@ -194,7 +194,9 @@ fn draw_row(fonts: Fonts, page: Page, y: u32, title: []const u8, under: []const 
 
 /// The sheet over the status strip's screen, with `typed` in its field as typed, spaces
 /// and all, so every key shows. `matches` are indexes into `entries`, at most
-/// `max_rows` of them; `more` says whether others matched too.
+/// `max_rows` of them; `more` says whether others matched too. When what's typed is a
+/// web address (`save_from` the site it's on), the first row saves its article, the
+/// matches after it.
 pub fn render(
     fonts: Fonts,
     page: Page,
@@ -203,15 +205,19 @@ pub fn render(
     matches: []const u32,
     more: bool,
     keys: ?keyboard.State,
+    save_from: ?[]const u8,
 ) !void {
-    assert(matches.len <= max_rows);
+    const first: u32 = if (save_from != null) 1 else 0; // The row the matches start at
+    assert(matches.len + first <= max_rows);
     assert(page.height > rows_bottom);
     // Down to the keyboard, or past it when its keys are drawn again too
     const cleared_bottom: u32 = if (keys == null) keyboard.top else page.height;
     page.fill_rect(0, top, page.width, cleared_bottom - top, style.white);
     try render_bar(fonts, page, top, typed, "Title or author", .search);
     const width = page.width - 2 * style.margin;
-    if (search.words_of(typed).len == 0) {
+    if (save_from) |site| {
+        try draw_row(fonts, page, rows_top, "Save article", site);
+    } else if (search.words_of(typed).len == 0) {
         const hint = "Find a book by its title or its author.";
         const hint_y = note_baseline(fonts.small, 0);
         try fonts.small.draw(page, style.margin, hint_y, hint);
@@ -222,7 +228,7 @@ pub fn render(
     }
     for (matches, 0..) |match, index| {
         assert(match < entries.len); // An index into `entries`
-        const y = rows_top + @as(u32, @intCast(index)) * row_height;
+        const y = rows_top + (first + @as(u32, @intCast(index))) * row_height;
         try draw_row(fonts, page, y, entries[match].title, entries[match].author);
     }
     if (more) {

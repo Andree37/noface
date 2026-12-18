@@ -7,9 +7,10 @@ const unicode = @import("../text/unicode.zig");
 
 pub const Match = struct { para: u32, byte: u32 };
 
-/// The most bytes typed into a search: as many as a word's dictionary key holds, and
-/// each a character at most, so `contains` holds any query typed.
-pub const query_bytes_max = 64;
+/// The most bytes typed into a search: a web address's worth, which the library's
+/// search takes too (web/url.zig `typed_address`), each a character at most, so
+/// `contains` holds any query typed.
+pub const query_bytes_max = 256;
 
 /// What's typed into a search box.
 pub const Query = struct {

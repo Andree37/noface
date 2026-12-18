@@ -33,6 +33,7 @@ const host_tool_names = [_][]const u8{
     "strip",
     "cjk_tables",
     "line_break_table",
+    "web_article",
 };
 
 comptime {

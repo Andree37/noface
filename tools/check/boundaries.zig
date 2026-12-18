@@ -113,6 +113,7 @@ const fixed_rules = [_]Rule{
     .{ .folder = "epd", .allowed = &.{ "epd", "sys", "model" } },
     .{ .folder = "panels", .allowed = &.{ "panels", "epd", "sys", "model" } },
     .{ .folder = "epub", .allowed = &.{ "epub", "model" } },
+    .{ .folder = "web", .allowed = &.{ "web", "epub", "model" } },
     .{ .folder = "pdf", .allowed = &.{ "pdf", "model" } },
     .{ .folder = "render", .allowed = &.{ "render", "pdf", "gfx", "model" } },
     .{ .folder = "library", .allowed = &.{ "library", "sys", "model", "epub", "pdf", "render" } },
@@ -160,6 +161,7 @@ const app_parts = .{
     "render",
     "library",
     "launcher",
+    "web",
 };
 
 /// The files at the top of src/ that put a program together: a program's start, the

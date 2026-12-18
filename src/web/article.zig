@@ -1,0 +1,758 @@
+//! The article a web page holds, read from its HTML: the part of the page a reader came
+//! for, as a browser's reader view finds it, written again as XHTML an EPUB's chapter
+//! holds (web/article_book.zig), with the pictures it shows. Menus, sidebars, comments,
+//! forms, scripts and the page's own styling are left behind.
+//!
+//! The page is walked twice by one walk (`Walk`), which numbers its elements the same
+//! way both times. The first counts each element's text, its links' text and its
+//! commas, and scores the paragraphs' containers (`score`), as reader views score them;
+//! the second writes the best container's content, and that of the siblings scoring
+//! near it, as XHTML (`write`). The page is outside data: broken markup is read as well
+//! as it goes, and every count is bounded by its bytes.
+const std = @import("std");
+const assert = std.debug.assert;
+const xml = @import("../base/xml.zig");
+const url = @import("url.zig");
+
+/// The largest page read: past any article's HTML, scripts and all.
+pub const page_bytes_max = 8 << 20;
+/// The deepest elements are nested, as a browser nests them at most (Blink's own limit):
+/// past it, an element's content counts toward the element at this depth.
+const depth_max = 512;
+/// The most pictures an article keeps: past any article's own.
+pub const pictures_max = 256;
+/// The fewest characters a paragraph has to count toward its container's score, as
+/// reader views count them: shorter ones are captions, buttons and bylines.
+const paragraph_chars_least = 25;
+/// A paragraph's score for its length: a point a hundred characters, three at most.
+const chars_per_point = 100;
+const length_points_max = 3;
+/// A sibling of the best container is taken with it when it scores this share of it.
+const sibling_share = 0.2;
+
+/// What reading a page gives: its title, its author when it says, its site, its
+/// language when it says, the article as XHTML (the content of a `body`), and the
+/// pictures that XHTML shows, each by its address, kept under `picture_name`.
+pub const Article = struct {
+    title: []const u8,
+    author: []const u8,
+    site: []const u8,
+    language: []const u8,
+    body: []const u8,
+    pictures: []const []const u8,
+};
+
+/// The longest picture name (`picture_name`).
+pub const picture_name_bytes_max = "pictures/".len + 10;
+
+/// The name picture `index` of an article is kept under in its book, its kind told by
+/// its bytes as the book is made.
+pub fn picture_name(buffer: *[picture_name_bytes_max]u8, index: u32) []const u8 {
+    assert(index < pictures_max);
+    // Ignored: the buffer holds the longest index
+    return std.fmt.bufPrint(buffer, "pictures/{d}", .{index}) catch unreachable;
+}
+
+/// The article in `html`, the page at `page_url`, read into `alloc`: null for a page
+/// whose content has no text at all.
+pub fn read(alloc: std.mem.Allocator, html: []const u8, page_url: []const u8) !?Article {
+    assert(url.fetchable(page_url));
+    if (html.len > page_bytes_max) return error.TooLarge;
+    const scores = try score(alloc, html);
+    const best = chosen(scores) orelse return null;
+    var out: Out = .{ .alloc = alloc, .page_url = page_url };
+    try write(&out, html, scores, best);
+    if (out.text_chars == 0) return null;
+    const head = try head_of(alloc, html);
+    const site = url.host(page_url);
+    assert(out.pictures.items.len <= pictures_max);
+    return .{
+        .title = if (head.title.len > 0) head.title else site,
+        .author = head.author,
+        .site = site,
+        .language = head.language,
+        .body = out.xhtml.items,
+        .pictures = out.pictures.items,
+    };
+}
+
+/// What an element is, as the walk reads it.
+const Kind = enum {
+    /// Its content never read: scripts, styling, forms, and the page's own furniture.
+    skipped,
+    /// Takes no content and no closing tag (`<br>`, `<img>`).
+    empty,
+    /// Holds a paragraph's text, scored for its container (`p`, `pre`, `td`).
+    paragraph,
+    /// Holds blocks and text: whatever else.
+    container,
+};
+
+const skipped_tags = [_][]const u8{
+    "script",   "style",  "noscript", "template", "iframe", "object", "embed",
+    "nav",      "header", "footer",   "aside",    "form",   "button", "select",
+    "textarea", "input",  "label",    "menu",     "dialog", "canvas", "video",
+    "audio",    "svg",    "math",     "head",     "title",
+};
+const empty_tags = [_][]const u8{
+    "area", "base", "br", "col", "hr", "img", "link", "meta", "param", "source", "track", "wbr",
+};
+const paragraph_tags = [_][]const u8{ "p", "pre", "td", "blockquote" };
+
+fn one_of(name: []const u8, comptime list: []const []const u8) bool {
+    inline for (list) |item| if (std.ascii.eqlIgnoreCase(name, item)) return true;
+    return false;
+}
+
+fn kind_of(name: []const u8) Kind {
+    if (one_of(name, &skipped_tags)) return .skipped;
+    if (one_of(name, &empty_tags)) return .empty;
+    if (one_of(name, &paragraph_tags)) return .paragraph;
+    return .container;
+}
+
+/// The words of a class or id that say an element is no part of an article, and those
+/// that say it is: matched against each word of its `class` and `id`.
+const unlikely_words = [_][]const u8{
+    "comment",  "comments", "sidebar",    "share",       "sharing", "social",
+    "related",  "promo",    "newsletter", "subscribe",   "footer",  "nav",
+    "navbar",   "menu",     "breadcrumb", "breadcrumbs", "cookie",  "banner",
+    "advert",   "ad",       "ads",        "sponsor",     "popup",   "modal",
+    "masthead", "toolbar",  "pagination", "widget",
+};
+const likely_words = [_][]const u8{
+    "article", "content", "post", "entry", "main", "body", "text", "story", "prose",
+};
+
+/// How a word of an element's class or id weighs on its score: down for a word unlikely
+/// in an article, up for a likely one. An element weighed down by it is dropped.
+const class_weight = 25;
+
+fn weight_of(attributes: []const u8) i32 {
+    assert(attributes.len <= page_bytes_max);
+    var weight: i32 = 0;
+    for ([_][]const u8{ "class", "id" }) |name| {
+        const value = xml.attribute(attributes, name) orelse continue;
+        var words = std.mem.tokenizeAny(u8, value, " \t\r\n-_");
+        while (words.next()) |word| {
+            if (one_of(word, &unlikely_words)) weight -= class_weight;
+            if (one_of(word, &likely_words)) weight += class_weight;
+        }
+    }
+    assert(@rem(weight, class_weight) == 0); // Whole words' weights
+    return weight;
+}
+
+/// The weight a container starts with by its tag, as reader views weigh them: blocks
+/// that hold prose up, lists and headings down.
+fn start_score(name: []const u8) i32 {
+    if (one_of(name, &.{ "div", "article", "main", "section" })) return 5;
+    if (one_of(name, &.{ "pre", "td", "blockquote" })) return 3;
+    if (one_of(name, &.{ "address", "ol", "ul", "dl", "dd", "dt", "li" })) return -3;
+    if (one_of(name, &.{ "h1", "h2", "h3", "h4", "h5", "h6", "th" })) return -5;
+    return 0;
+}
+
+/// One element as the first walk counts it.
+const Element = struct {
+    parent: ?u32,
+    kind: Kind,
+    link: bool,
+    /// Its tag's start weight (`start_score`) and its class's (`weight_of`).
+    base: i32,
+    chars: u32 = 0,
+    link_chars: u32 = 0,
+    commas: u32 = 0,
+    /// What its paragraphs gave it: all of a child's points, half of a grandchild's.
+    points: f32 = 0,
+    /// Left out with all inside it: skipped, or weighed down by its class, or inside one.
+    dropped: bool,
+
+    /// Its score as a container: what its paragraphs gave it with its own weight, less
+    /// the share of its text in links, as a list of links is no article.
+    fn score(e: Element) f32 {
+        assert(e.link_chars <= e.chars);
+        const density: f32 = if (e.chars == 0)
+            0
+        else
+            @as(f32, @floatFromInt(e.link_chars)) / @as(f32, @floatFromInt(e.chars));
+        assert(density <= 1);
+        return (e.points + @as(f32, @floatFromInt(e.base))) * (1 - density);
+    }
+};
+
+/// What the walk tells its reader, in the page's order.
+const Event = union(enum) {
+    open: struct { index: u32, name: []const u8, attributes: []const u8, kind: Kind },
+    close: u32,
+    text: []const u8,
+};
+
+/// Numbered never: an element inside a skipped one, whose content is never read.
+const unnumbered = std.math.maxInt(u32);
+
+/// A walk of a page's elements, nested as a browser nests them: an element closed by a
+/// tag that closes one around it is closed with it; a closing tag with no element of
+/// its name open is passed over. Each element is numbered in the order it opens, the
+/// same on every walk of the same page.
+const Walk = struct {
+    tokens: xml.Tokenizer,
+    stack: [depth_max]struct { index: u32, name: []const u8 } = undefined,
+    depth: u32 = 0,
+    count: u32 = 0,
+    /// The elements still to close, from the top of the stack, before the next token.
+    closing: u32 = 0,
+    /// Inside a skipped element: the depth it's at in the stack.
+    skipping: ?u32 = null,
+
+    fn init(html: []const u8) Walk {
+        assert(html.len <= page_bytes_max);
+        return .{ .tokens = .{ .data = html } };
+    }
+
+    /// The next event, or null at the page's end, every element closed.
+    fn next(w: *Walk) ?Event {
+        assert(w.depth <= depth_max);
+        assert(w.closing <= w.depth);
+        // A token read each turn, or an element closed
+        for (0..w.tokens.data.len + depth_max + 1) |_| {
+            if (w.closing > 0) {
+                w.closing -= 1;
+                return w.pop();
+            }
+            const token = w.tokens.next() orelse {
+                if (w.depth == 0) return null;
+                return w.pop();
+            };
+            switch (token) {
+                .open => |tag| if (w.opened(tag)) |event| return event,
+                .close => |name| w.close_to(name),
+                .text => |text| if (w.skipping == null) return .{ .text = text },
+            }
+        } else unreachable;
+    }
+
+    fn pop(w: *Walk) Event {
+        assert(w.depth > 0);
+        w.depth -= 1;
+        if (w.skipping) |at| {
+            assert(at <= w.depth); // Its content closes before it
+            if (w.depth == at) w.skipping = null;
+        }
+        const index = w.stack[w.depth].index;
+        assert(index < w.count or index == unnumbered);
+        return .{ .close = index };
+    }
+
+    /// An opening tag's event: none inside a skipped element. One with no content, or
+    /// one nested past the deepest, closes at once.
+    fn opened(w: *Walk, tag: xml.Tag) ?Event {
+        assert(w.closing == 0); // Every element due to close closed first
+        const kind = kind_of(tag.name);
+        const closes_at_once = kind == .empty or tag.self_closing or w.depth == depth_max;
+        if (w.skipping != null) {
+            if (!closes_at_once) w.push(unnumbered, tag.name);
+            return null;
+        }
+        const index = w.count;
+        w.count += 1;
+        w.push(index, tag.name);
+        assert(w.count == index + 1);
+        if (closes_at_once) {
+            w.closing += 1; // Its closing, the next event
+        } else if (kind == .skipped) {
+            w.skipping = w.depth - 1;
+        }
+        return .{ .open = .{
+            .index = index,
+            .name = tag.name,
+            .attributes = tag.attributes,
+            .kind = kind,
+        } };
+    }
+
+    fn push(w: *Walk, index: u32, name: []const u8) void {
+        assert(w.depth < depth_max);
+        w.stack[w.depth] = .{ .index = index, .name = name };
+        w.depth += 1;
+    }
+
+    /// A closing tag: the elements open down to the one it closes, if one does.
+    fn close_to(w: *Walk, name: []const u8) void {
+        assert(w.closing == 0);
+        assert(w.depth <= depth_max);
+        var at = w.depth;
+        while (at > 0) {
+            at -= 1;
+            if (std.ascii.eqlIgnoreCase(w.stack[at].name, name)) {
+                w.closing = w.depth - at;
+                return;
+            }
+        }
+    }
+};
+
+/// Every element's counts and score, by its number (`Walk`).
+const Scores = []const Element;
+
+fn score(alloc: std.mem.Allocator, html: []const u8) !Scores {
+    var elements: std.ArrayList(Element) = .empty;
+    var open: std.ArrayList(u32) = .empty; // The elements open, innermost last
+    var links: u32 = 0; // Links open round the text
+    var walk: Walk = .init(html);
+    while (walk.next()) |event| switch (event) {
+        .open => |o| {
+            assert(o.index == elements.items.len);
+            const weight = weight_of(o.attributes);
+            const parent: ?u32 = if (open.items.len > 0) open.items[open.items.len - 1] else null;
+            const inside_dropped = if (parent) |p| elements.items[p].dropped else false;
+            const link = std.ascii.eqlIgnoreCase(o.name, "a");
+            try elements.append(alloc, .{
+                .parent = parent,
+                .kind = o.kind,
+                .link = link,
+                .base = start_score(o.name) + weight,
+                .dropped = inside_dropped or o.kind == .skipped or weight <= -class_weight,
+            });
+            try open.append(alloc, o.index);
+            if (link) links += 1;
+        },
+        .close => |index| {
+            if (index == unnumbered) continue;
+            assert(open.items.len > 0);
+            assert(open.items[open.items.len - 1] == index);
+            _ = open.pop();
+            const e = elements.items[index];
+            if (e.link) links -= 1;
+            if (e.kind == .paragraph and !e.dropped) credit(elements.items, index);
+            const parent = e.parent orelse continue;
+            const p = &elements.items[parent];
+            p.chars += e.chars;
+            p.link_chars += e.link_chars;
+            p.commas += e.commas;
+        },
+        .text => |text| {
+            if (open.items.len == 0) continue;
+            const e = &elements.items[open.items[open.items.len - 1]];
+            const chars = visible_chars(text);
+            e.chars += chars;
+            if (links > 0) e.link_chars += chars;
+            e.commas += @intCast(std.mem.count(u8, text, ","));
+        },
+    };
+    assert(open.items.len == 0); // The walk closes every element
+    return elements.items;
+}
+
+/// A paragraph's points, given to its container and half to the one round that.
+fn credit(elements: []Element, index: u32) void {
+    const e = elements[index];
+    assert(e.kind == .paragraph);
+    if (e.chars < paragraph_chars_least) return;
+    const length = @min(e.chars / chars_per_point, length_points_max);
+    const points: f32 = @floatFromInt(1 + e.commas + length);
+    assert(points >= 1);
+    const parent = e.parent orelse return;
+    elements[parent].points += points;
+    const grandparent = elements[parent].parent orelse return;
+    elements[grandparent].points += points / 2;
+}
+
+/// The characters of `text` a reader sees: its bytes, each run of white space one.
+fn visible_chars(text: []const u8) u32 {
+    assert(text.len <= page_bytes_max);
+    var count: u32 = 0;
+    var in_space = true; // A space at the start counts for none
+    for (text) |byte| {
+        const space = xml.is_space(byte);
+        if (!space or !in_space) count += 1;
+        in_space = space;
+    }
+    assert(count <= text.len);
+    return count;
+}
+
+/// The container that scores best, not dropped: null when no paragraph gave any points.
+fn chosen(scores: Scores) ?u32 {
+    assert(scores.len <= page_bytes_max); // An element a byte at least
+    var best: ?u32 = null;
+    var best_score: f32 = 0;
+    for (scores, 0..) |e, index| {
+        if (e.dropped or e.points == 0) continue;
+        const s = e.score();
+        if (best == null or s > best_score) {
+            best = @intCast(index);
+            best_score = s;
+        }
+    }
+    if (best) |index| assert(!scores[index].dropped);
+    return best;
+}
+
+/// Whether each element is taken whole into the article: the best container, and its
+/// siblings scoring near it or holding a paragraph's worth of prose.
+fn taken_of(alloc: std.mem.Allocator, scores: Scores, best: u32) ![]bool {
+    assert(best < scores.len);
+    assert(!scores[best].dropped);
+    const taken = try alloc.alloc(bool, scores.len);
+    @memset(taken, false);
+    taken[best] = true;
+    const parent = scores[best].parent orelse return taken;
+    const threshold = @max(class_weight / 2, scores[best].score() * sibling_share);
+    for (scores, 0..) |e, index| {
+        if (e.parent != parent or e.dropped or index == best) continue;
+        const prose = e.kind == .paragraph and e.chars >= paragraph_chars_least * 3 and
+            e.link_chars * 4 < e.chars;
+        if (prose or (e.points > 0 and e.score() >= threshold)) taken[index] = true;
+    }
+    assert(taken[best]);
+    return taken;
+}
+
+/// The tags an article is written with, by what they hold.
+/// Text and inline tags: a paragraph, a heading, a list item.
+const text_blocks = [_][]const u8{
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "li", "figcaption", "dt", "dd", "td", "th",
+};
+/// Other blocks.
+const holders = [_][]const u8{
+    "blockquote", "ul", "ol", "dl", "figure", "table", "thead", "tbody", "tr",
+};
+/// Inline tags, kept inside text.
+const inlines = [_][]const u8{ "em", "i", "strong", "b", "code", "sub", "sup" };
+
+/// What the second walk writes: the article's XHTML, its pictures' addresses, and how
+/// much text it took.
+const Out = struct {
+    alloc: std.mem.Allocator,
+    page_url: []const u8,
+    xhtml: std.ArrayList(u8) = .empty,
+    pictures: std.ArrayList([]const u8) = .empty,
+    text_chars: u32 = 0,
+    /// The tags written and not yet closed, innermost last.
+    open: std.ArrayList([]const u8) = .empty,
+    /// Where in `open` a paragraph opened round loose text sits, while it's open.
+    loose: ?u32 = null,
+
+    /// The tags open, as many as the page's elements nest at most and one.
+    fn depth(out: *const Out) u32 {
+        const count: u32 = @intCast(out.open.items.len);
+        assert(count <= depth_max + 1);
+        return count;
+    }
+
+    /// Whether text may be written here: inside a text block, or a paragraph opened
+    /// round loose text.
+    fn in_text(out: *const Out) bool {
+        for (out.open.items) |name| {
+            if (one_of(name, &text_blocks) or one_of(name, &inlines)) return true;
+        }
+        return false;
+    }
+
+    fn in_pre(out: *const Out) bool {
+        for (out.open.items) |name| if (std.mem.eql(u8, name, "pre")) return true;
+        return false;
+    }
+
+    fn open_tag(out: *Out, name: []const u8) !void {
+        assert(name.len > 0);
+        try out.xhtml.print(out.alloc, "<{s}>", .{name});
+        try out.open.append(out.alloc, name);
+    }
+
+    /// The tags written closed down to `depth` of them, innermost first.
+    fn close_to(out: *Out, to: u32) !void {
+        assert(to <= depth_max + 1);
+        while (out.depth() > to) {
+            const name = out.open.pop().?;
+            try out.xhtml.print(out.alloc, "</{s}>", .{name});
+        }
+        if (out.loose) |at| {
+            if (at >= out.depth()) out.loose = null;
+        }
+        assert(out.depth() <= to);
+    }
+
+    /// Text or an inline tag about to be written outside a text block: a paragraph
+    /// opened round it.
+    fn text_here(out: *Out) !void {
+        if (out.in_text()) return;
+        out.loose = out.depth();
+        try out.open_tag("p");
+        assert(out.in_text());
+    }
+
+    /// A block about to be written: a paragraph round loose text before it closed.
+    fn block_here(out: *Out) !void {
+        const at = out.loose orelse return;
+        try out.close_to(at);
+        assert(out.loose == null);
+    }
+
+    fn text(out: *Out, raw: []const u8) !void {
+        assert(raw.len <= page_bytes_max);
+        const chars = visible_chars(raw);
+        if (chars == 0 and !out.in_text()) return; // White space between blocks
+        try out.text_here();
+        var decoded: std.ArrayList(u8) = .empty;
+        try xml.decode(&decoded, out.alloc, raw);
+        try escaped(&out.xhtml, out.alloc, decoded.items);
+        out.text_chars += chars;
+        assert(out.in_text());
+    }
+
+    /// A picture, by the page's `img` attributes: its address taken whole, and written
+    /// under its name in the book; one with no address to fetch, or past the most kept,
+    /// left out.
+    fn picture(out: *Out, attributes: []const u8) !void {
+        assert(out.pictures.items.len <= pictures_max);
+        const source = picture_source(attributes) orelse return;
+        const address = try url.resolve(out.alloc, out.page_url, source) orelse return;
+        const index = for (out.pictures.items, 0..) |kept, at| {
+            if (std.mem.eql(u8, kept, address)) break at;
+        } else index: {
+            if (out.pictures.items.len == pictures_max) return;
+            try out.pictures.append(out.alloc, address);
+            break :index out.pictures.items.len - 1;
+        };
+        var name_buffer: [picture_name_bytes_max]u8 = undefined;
+        const name = picture_name(&name_buffer, @intCast(index));
+        try out.xhtml.print(out.alloc, "<img src=\"{s}\" alt=\"", .{name});
+        var alt: std.ArrayList(u8) = .empty;
+        try xml.decode(&alt, out.alloc, xml.attribute(attributes, "alt") orelse "");
+        try escaped(&out.xhtml, out.alloc, alt.items);
+        try out.xhtml.appendSlice(out.alloc, "\"/>");
+        assert(index < out.pictures.items.len);
+    }
+};
+
+/// A picture's address as its `img` gives it: its `src`, unless that's a placeholder a
+/// script swaps for `data-src` (lazy loading), or the first of its `srcset`.
+// Assertions: it reads a page's own attributes, any value of which is valid.
+fn picture_source(attributes: []const u8) ?[]const u8 {
+    const src = xml.attribute(attributes, "src");
+    const lazy = xml.attribute(attributes, "data-src") orelse
+        xml.attribute(attributes, "data-original");
+    if (src) |given| {
+        if (!std.mem.startsWith(u8, given, "data:")) return given;
+    }
+    if (lazy) |given| return given;
+    const set = xml.attribute(attributes, "srcset") orelse return src;
+    var candidates = std.mem.tokenizeAny(u8, set, " \t\r\n,");
+    return candidates.next() orelse src;
+}
+
+/// `text` written as XHTML text or an attribute's value: its markup characters escaped.
+fn escaped(out: *std.ArrayList(u8), alloc: std.mem.Allocator, text: []const u8) !void {
+    const before = out.items.len;
+    for (text) |byte| switch (byte) {
+        '&' => try out.appendSlice(alloc, "&amp;"),
+        '<' => try out.appendSlice(alloc, "&lt;"),
+        '>' => try out.appendSlice(alloc, "&gt;"),
+        '"' => try out.appendSlice(alloc, "&quot;"),
+        else => try out.append(alloc, byte),
+    };
+    assert(out.items.len - before >= text.len); // Each byte kept or written longer
+}
+
+/// The tag an element is written with in the article, null for one written as its
+/// content alone: a heading a level down (the book's title is its first), `i` and `b`
+/// as `em` and `strong`, and the rest as they are.
+// Assertions: a table of tags, every name of which has an answer.
+fn written_tag(name: []const u8) ?[]const u8 {
+    const headings = [_][2][]const u8{
+        .{ "h1", "h2" }, .{ "h2", "h3" }, .{ "h3", "h4" }, .{ "h4", "h5" }, .{ "h5", "h6" },
+        .{ "h6", "h6" },
+    };
+    for (headings) |heading| if (std.ascii.eqlIgnoreCase(name, heading[0])) return heading[1];
+    if (std.ascii.eqlIgnoreCase(name, "i")) return "em";
+    if (std.ascii.eqlIgnoreCase(name, "b")) return "strong";
+    inline for (text_blocks ++ holders ++ inlines) |tag| {
+        if (std.ascii.eqlIgnoreCase(name, tag)) return tag;
+    }
+    return null;
+}
+
+fn write(out: *Out, html: []const u8, scores: Scores, best: u32) !void {
+    const taken = try taken_of(out.alloc, scores, best);
+    // For each element the walk has open: how many tags were written when it opened
+    var depths: std.ArrayList(u32) = .empty;
+    var inside: ?u32 = null; // The taken element the walk is in
+    var dropping: ?u32 = null; // A dropped element inside it the walk is in
+    var walk: Walk = .init(html);
+    while (walk.next()) |event| switch (event) {
+        .open => |o| {
+            try depths.append(out.alloc, out.depth());
+            if (inside == null and taken[o.index]) inside = o.index;
+            if (inside == null or dropping != null) continue;
+            if (scores[o.index].dropped) {
+                dropping = o.index;
+                continue;
+            }
+            try written(out, o.name, o.attributes);
+        },
+        .close => |index| {
+            if (index == unnumbered) continue;
+            const depth = depths.pop().?;
+            if (dropping == index) dropping = null;
+            if (inside != null and dropping == null) try out.close_to(depth);
+            if (inside == index) inside = null;
+        },
+        .text => |text| if (inside != null and dropping == null) try out.text(text),
+    };
+    try out.close_to(0);
+    assert(depths.items.len == 0);
+    assert(out.open.items.len == 0);
+}
+
+/// What an element of the article is written as as it opens: its tag, a picture, a
+/// line break or rule, or nothing (its content alone).
+fn written(out: *Out, name: []const u8, attributes: []const u8) !void {
+    assert(name.len > 0);
+    const depth_before = out.depth();
+    defer assert(out.depth() <= depth_before + 2); // A paragraph round it and its tag
+    if (std.ascii.eqlIgnoreCase(name, "img")) {
+        return out.picture(attributes);
+    }
+    if (std.ascii.eqlIgnoreCase(name, "br")) {
+        if (out.in_text()) try out.xhtml.appendSlice(out.alloc, "<br/>");
+        return;
+    }
+    if (std.ascii.eqlIgnoreCase(name, "hr")) {
+        if (out.in_text()) return;
+        try out.block_here();
+        return out.xhtml.appendSlice(out.alloc, "<hr/>");
+    }
+    const tag = written_tag(name) orelse return;
+    if (one_of(tag, &inlines)) {
+        try out.text_here();
+        return out.open_tag(tag);
+    }
+    // A block inside text, as markup a browser forgives: its content goes on the text
+    if (out.in_text()) return;
+    try out.block_here();
+    try out.open_tag(tag);
+}
+
+/// What a page's head says of it.
+const Head = struct { title: []const u8, author: []const u8, language: []const u8 };
+
+/// The page's title (its Open Graph title, else its `title`), its author and its
+/// language, as its head and its `html` say: each empty where none is said.
+fn head_of(alloc: std.mem.Allocator, html: []const u8) !Head {
+    assert(html.len <= page_bytes_max);
+    var head: Head = .{ .title = "", .author = "", .language = "" };
+    var graph_title: []const u8 = "";
+    var title: std.ArrayList(u8) = .empty;
+    var in_title = false;
+    var tokens: xml.Tokenizer = .{ .data = html };
+    // Read up to the body: a token a turn
+    while (tokens.next()) |token| switch (token) {
+        .open => |tag| {
+            if (std.ascii.eqlIgnoreCase(tag.name, "body")) break;
+            if (std.ascii.eqlIgnoreCase(tag.name, "html")) {
+                head.language = xml.attribute(tag.attributes, "lang") orelse head.language;
+            }
+            if (std.ascii.eqlIgnoreCase(tag.name, "title")) in_title = !tag.self_closing;
+            if (std.ascii.eqlIgnoreCase(tag.name, "meta")) {
+                const name = xml.attribute(tag.attributes, "property") orelse
+                    xml.attribute(tag.attributes, "name") orelse continue;
+                const content = xml.attribute(tag.attributes, "content") orelse continue;
+                if (std.ascii.eqlIgnoreCase(name, "og:title")) graph_title = content;
+                const is_author = std.ascii.eqlIgnoreCase(name, "author") or
+                    std.ascii.eqlIgnoreCase(name, "article:author");
+                if (is_author and !url.fetchable(content)) head.author = content;
+            }
+        },
+        .close => |name| if (std.ascii.eqlIgnoreCase(name, "title")) {
+            in_title = false;
+        },
+        .text => |text| if (in_title) try title.appendSlice(alloc, text),
+    };
+    const given = if (graph_title.len > 0) graph_title else title.items;
+    head.title = try decoded_line(alloc, given);
+    head.author = try decoded_line(alloc, head.author);
+    assert(head.title.len <= html.len * 4); // An entity decodes to 4 bytes at most
+    return head;
+}
+
+/// `text` with its entities decoded and its white space each run one space, trimmed.
+fn decoded_line(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
+    assert(text.len <= page_bytes_max);
+    var decoded: std.ArrayList(u8) = .empty;
+    try xml.decode(&decoded, alloc, text);
+    var line: std.ArrayList(u8) = .empty;
+    var words = std.mem.tokenizeAny(u8, decoded.items, xml.whitespace);
+    while (words.next()) |word| {
+        if (line.items.len > 0) try line.append(alloc, ' ');
+        try line.appendSlice(alloc, word);
+    }
+    assert(line.items.len <= decoded.items.len);
+    return line.items;
+}
+
+test "a page's article is its prose, without its menus, sidebars, scripts or comments" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page =
+        \\<!DOCTYPE html><html lang="en"><head><title>Why it works &amp; how</title>
+        \\<meta name="author" content="A Writer"><script>if (a < b) { x(); }</script></head>
+        \\<body><nav><a href="/">Home</a> <a href="/blog">Blog</a></nav>
+        \\<div class="sidebar"><p>Subscribe to the newsletter, it is very good, really.</p></div>
+        \\<article><h1>Why it works</h1>
+        \\<p>The first paragraph says what the article is about, at some length, with commas.</p>
+        \\<p>The second goes on, with <em>emphasis</em> and a <a href="x">link</a>, as
+        \\prose does.</p>
+        \\<img src="/pics/one.png" alt="A &quot;picture&quot;">
+        \\<pre><code>fn main() {}</code></pre>
+        \\Loose text the article holds outside a paragraph, which is kept in one.
+        \\</article>
+        \\<div class="comments"><p>A comment, long enough to count as a paragraph here.</p></div>
+        \\<footer>Copyright</footer></body></html>
+    ;
+    const article = (try read(alloc, page, "https://www.site.org/blog/why")).?;
+    try std.testing.expectEqualStrings("Why it works & how", article.title);
+    try std.testing.expectEqualStrings("A Writer", article.author);
+    try std.testing.expectEqualStrings("site.org", article.site);
+    try std.testing.expectEqualStrings("en", article.language);
+    const kept = [_][]const u8{
+        "<h2>Why it works</h2>",
+        "<em>emphasis</em>",
+        "<pre><code>fn main() {}</code></pre>",
+        "<p>\nLoose text",
+        "img src=\"pictures/0\" alt=\"A &quot;picture&quot;\"",
+    };
+    for (kept) |part| try std.testing.expect(std.mem.indexOf(u8, article.body, part) != null);
+    for ([_][]const u8{ "Subscribe", "comment", "Home", "Copyright", "x();" }) |left_out| {
+        try std.testing.expect(std.mem.indexOf(u8, article.body, left_out) == null);
+    }
+    try std.testing.expectEqual(@as(usize, 1), article.pictures.len);
+    try std.testing.expectEqualStrings("https://www.site.org/pics/one.png", article.pictures[0]);
+}
+
+test "broken markup is read as well as it goes, every tag written closed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page = "<div><p>An unclosed paragraph, long enough to score, with a comma." ++
+        "<p>Another, with <b>bold <i>both</b> and on</i>, still a paragraph's worth." ++
+        "</span></div></div><ul><li>a<li>b</ul>";
+    const article = (try read(alloc, page, "https://s.org/")).?;
+    var tokens: xml.Tokenizer = .{ .data = article.body };
+    var depth: i32 = 0;
+    while (tokens.next()) |token| switch (token) {
+        .open => |tag| if (!tag.self_closing) {
+            depth += 1;
+        },
+        .close => depth -= 1,
+        .text => {},
+    };
+    try std.testing.expectEqual(@as(i32, 0), depth);
+    const nested = "<strong>bold <em>both</em></strong>";
+    try std.testing.expect(std.mem.indexOf(u8, article.body, nested) != null);
+    // A page with no text has no article
+    const pictures_alone = "<html><body><img src=a.png></body>";
+    try std.testing.expectEqual(null, try read(alloc, pictures_alone, "https://s.org/"));
+}

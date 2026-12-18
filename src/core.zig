@@ -38,6 +38,9 @@ pub const models = @import("model/models.zig");
 /// What a character is, by Unicode's tables: the only way to uucode.
 pub const unicode = @import("text/unicode.zig");
 pub const line_break = @import("text/line_break.zig");
+pub const web_article = @import("web/article.zig");
+pub const web_article_book = @import("web/article_book.zig");
+pub const web_url = @import("web/url.zig");
 pub const settings = @import("model/settings.zig");
 pub const text = @import("layout/text.zig");
 pub const cover = @import("gfx/image.zig");

@@ -22,4 +22,5 @@ test {
     _ = @import("catalog_export.zig");
     _ = @import("home.zig");
     _ = @import("kept_copy.zig");
+    _ = @import("downloads.zig");
 }

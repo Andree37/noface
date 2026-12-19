@@ -231,6 +231,68 @@ const Building = struct {
     }
 };
 
+/// The feed a page at `base` names in its head (the RSS Autodiscovery spec; HTML, the
+/// `link` element, `rel` a set of tokens holding "alternate"): the first `link` there of
+/// RSS's, Atom's or RDF's media type, made whole against `base`. Null for none, the
+/// page's `body` or the end of its `head` ending the looking.
+pub fn linked(alloc: std.mem.Allocator, html: []const u8, base: []const u8) !?[]const u8 {
+    assert(url.fetchable(base));
+    assert(html.len <= list_bytes_max);
+    var tokens: xml.Tokenizer = .{ .data = xml.without_mark(html) };
+    // Bounded: each token moves on through the page
+    while (tokens.next()) |token| switch (token) {
+        .open => |tag| {
+            if (std.ascii.eqlIgnoreCase(tag.name, "body")) return null;
+            if (!std.ascii.eqlIgnoreCase(tag.name, "link")) continue;
+            const rel = xml.attribute(tag.attributes, "rel") orelse continue;
+            if (!holds_token(rel, "alternate")) continue;
+            const given = xml.attribute(tag.attributes, "type") orelse continue;
+            if (!feed_type(given)) continue;
+            const href = xml.attribute(tag.attributes, "href") orelse continue;
+            return try url.resolve(alloc, base, try xml.decoded(alloc, href)) orelse continue;
+        },
+        .close => |name| if (std.ascii.eqlIgnoreCase(name, "head")) return null,
+        .text => {},
+    };
+    return null;
+}
+
+/// Where sites usually keep their feed, tried in turn on a site whose page names none:
+/// by habit, not by any spec, so each is kept only when what it gives reads as a list.
+/// WordPress, Ghost and Substack's `/feed` and `/rss`, Jekyll's `/feed.xml`, Hugo's
+/// `/index.xml`, and `/atom.xml` of others.
+pub const usual_paths = [_][]const u8{ "/feed", "/rss", "/feed.xml", "/index.xml", "/atom.xml" };
+
+/// Whether `rel`, a set of tokens split by white space, holds `wanted`, in any case.
+fn holds_token(rel: []const u8, wanted: []const u8) bool {
+    assert(wanted.len > 0);
+    assert(std.mem.indexOfAny(u8, wanted, xml.whitespace) == null); // One token
+    var tokens = std.mem.tokenizeAny(u8, rel, xml.whitespace);
+    while (tokens.next()) |token| {
+        if (std.ascii.eqlIgnoreCase(token, wanted)) return true;
+    }
+    return false;
+}
+
+/// The media types of RSS 2.0, Atom (RFC 4287, 7) and RSS 1.0, as pages name feeds.
+const feed_types = [_][]const u8{
+    "application/rss+xml",
+    "application/atom+xml",
+    "application/rdf+xml",
+};
+
+/// Whether media type `given` (its parameters aside) is a feed's.
+fn feed_type(given: []const u8) bool {
+    assert(feed_types.len > 0);
+    const end = std.mem.indexOfScalar(u8, given, ';') orelse given.len;
+    const bare = std.mem.trim(u8, given[0..end], xml.whitespace);
+    assert(bare.len <= given.len);
+    for (feed_types) |feed_media_type| {
+        if (std.ascii.eqlIgnoreCase(bare, feed_media_type)) return true;
+    }
+    return false;
+}
+
 /// Whether an enclosure of media type `given` (its `type`, when it says) at `address` is
 /// a book noface opens: an EPUB or a PDF, by its type, or by its name's extension when
 /// it gives none. A podcast's audio, a post's picture, are never fetched.
@@ -362,4 +424,22 @@ test "a feed's addresses are decoded, made whole or passed over; only books are 
     try std.testing.expectEqual(@as(usize, 2), pictures.items.len);
     try std.testing.expectEqual(null, pictures.items[0].file); // A picture: its page saved
     try std.testing.expectEqual(null, pictures.items[1].file); // No host: none
+}
+
+test "a page's own feed is found in its head, its address made whole" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const page =
+        \\<!DOCTYPE html><html><head><title>A blog</title>
+        \\<link rel="stylesheet" href="/s.css">
+        \\<LINK rel="Alternate home" type="application/RSS+xml; charset=utf-8"
+        \\ href="/feed?a=1&amp;b=2">
+        \\</head><body><link rel="alternate" type="application/atom+xml" href="/no"></body>
+    ;
+    const found = (try linked(alloc, page, "https://blog.org/post/")).?;
+    try std.testing.expectEqualStrings("https://blog.org/feed?a=1&b=2", found);
+    const none = "<html><head><title>T</title></head><body>" ++
+        "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/late\"></body>";
+    try std.testing.expectEqual(null, try linked(alloc, none, "https://blog.org/"));
 }

@@ -1,6 +1,7 @@
 //! How the pretend reader fetches a file and unpacks a zip: with busybox's wget and
 //! unzip, as a plain Linux device would. Conforms to platform/contracts.zig
 //! `Downloads`.
+const Failure = @import("../model/fetched.zig").Failure;
 
 /// The longest one fetch may take: as long as a Kindle's.
 pub const fetch_s_max: u32 = 12 * 60;
@@ -14,3 +15,10 @@ pub const tools: []const u8 =
     \\unpack() { unzip -o -q "$1" -d "$2"; }
     \\
 ;
+
+/// What a fetch that ended with exit code `code` came to: wget's failure is hidden by
+/// the pipe into head, so a fetch that failed leaves nothing, which a script's
+/// `test -s` gives as 1.
+pub fn failure_of(code: u32) Failure {
+    return if (code == 1) .empty else .other;
+}

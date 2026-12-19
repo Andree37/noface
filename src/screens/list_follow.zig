@@ -1,8 +1,11 @@
 //! Following a reading list (reading_lists.zig) from an address typed in the library's
-//! search: a card over the library while the address is fetched, to see that it's a
-//! list noface reads (an RSS or Atom feed, or a plain list of addresses), with Cancel.
-//! A list is added to the lists followed; anything else is said not to be one. What
-//! it reads is held in the book's region, free while the library is in front.
+//! search: a card over the library while noface looks for a list at it, with Cancel.
+//! The address itself is fetched first: a list noface reads (an RSS or Atom feed, or a
+//! plain list of addresses) is shown; a page has the feed it names looked at
+//! (`feed.linked`), or else the site's usual places for one (`feed.usual_paths`). A
+//! list found is shown, its title and newest items, and followed only when the reader
+//! taps Follow. What each step reads is read in the book's region, free while the
+//! library is in front, and given back after it.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -17,6 +20,9 @@ const os = @import("../sys/os.zig");
 const reading_lists = @import("../reading_lists.zig");
 const article_download = @import("../article_download.zig");
 const url = @import("../web/url.zig");
+const feed = @import("../web/feed.zig");
+const fetched = @import("../model/fetched.zig");
+const platform = @import("../platform.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
 
@@ -30,17 +36,17 @@ comptime {
 }
 
 /// How following ended.
-pub const Followed = enum {
+pub const Followed = union(enum) {
     followed,
     cancelled,
     /// The reader's own airplane mode is on: theirs to turn off.
     airplane,
     no_wifi,
-    /// The list's fetch couldn't start, or failed.
-    not_fetched,
+    /// The address couldn't be fetched, and why.
+    not_fetched: fetched.Failure,
+    /// Nothing at the address, or the site's usual places, is a list noface reads.
     no_list,
     not_saved,
-    too_long,
 
     /// What the library says of it, once it's back.
     // Assertions: a table of what's said, every ending of which has a line.
@@ -50,13 +56,21 @@ pub const Followed = enum {
             .cancelled => "Not followed.",
             .airplane => "Airplane mode is on. Turn it off in the light panel, then try again.",
             .no_wifi => "No Wi-Fi. Connect to a network, then try again.",
-            .not_fetched => "The list couldn't be fetched.",
-            .no_list => "That address isn't a reading list noface reads.",
+            .not_fetched => |failure| failure.said(),
+            .no_list => "No feed found there. If the site has one, type its full address.",
             .not_saved => "The list couldn't be followed.",
-            .too_long => "The list took too long to fetch.",
         };
     }
 };
+
+/// Where the address looked at came from: the one typed, the feed its page named, or
+/// the `index`th of the site's usual places.
+const Attempt = union(enum) { typed, linked, usual: u32 };
+
+/// The newest items of a list found shown, each a quiet row above Follow and Cancel.
+const shown_items_max = card.rows_longest - 2;
+/// The most of a list's title, and of each item's, kept to show: past a card's line.
+const shown_bytes_max = 160;
 
 const cancel_rows = [_]card.Row{.{ .label = "Cancel" }};
 
@@ -90,47 +104,97 @@ pub const Following = struct {
     pub const tick_us = std.time.us_per_s;
     a: *app.App,
     background: display.Backdrop,
+    /// The address typed.
     address_buffer: [url.typed_bytes_max]u8 = undefined,
     address_len: u32 = 0,
     budget: memory.Budget,
-    step: enum { connecting, fetching } = .connecting,
+    step: enum { connecting, looking, found } = .connecting,
     going: online.Going = .{},
-    /// The list's fetch, while it runs, and when it's given up on.
+    /// The address being looked at, and where it came from.
+    attempt: Attempt = .typed,
+    looked_buffer: [article_download.address_bytes_max]u8 = undefined,
+    looked_len: u32 = 0,
+    /// Its fetch, while it runs, and when it's given up on.
     job: ?article_download.Job = null,
     deadline_us: u64 = 0,
+    /// The list found: its title, how many items it has, and its newest items' titles.
+    title_buffer: [shown_bytes_max]u8 = undefined,
+    title_len: u32 = 0,
+    items_count: u32 = 0,
+    shown_buffers: [shown_items_max][shown_bytes_max]u8 = undefined,
+    shown_lens: [shown_items_max]u32 = @splat(0),
+    shown_count: u32 = 0,
 
     fn address(f: *const Following) []const u8 {
         assert(f.address_len > 0);
         return f.address_buffer[0..f.address_len];
     }
 
+    fn looked(f: *const Following) []const u8 {
+        assert(f.looked_len > 0);
+        return f.looked_buffer[0..f.looked_len];
+    }
+
+    /// The card's rows: Cancel while looking; once a list is found, its newest items,
+    /// quiet, then Follow and Cancel.
+    fn rows(f: *const Following, out: *[card.rows_longest]card.Row) []const card.Row {
+        assert(f.shown_count <= shown_items_max);
+        if (f.step != .found) {
+            out[0] = .{ .label = "Cancel" };
+            return out[0..1];
+        }
+        for (0..f.shown_count) |index| {
+            const label = f.shown_buffers[index][0..f.shown_lens[index]];
+            out[index] = .{ .label = label, .quiet = true };
+        }
+        out[f.shown_count] = .{ .label = "Follow" };
+        out[f.shown_count + 1] = .{ .label = "Cancel" };
+        assert(f.shown_count + 2 <= card.rows_longest);
+        return out[0 .. f.shown_count + 2];
+    }
+
     pub fn draw(f: *Following, _: screen.Part) !void {
         const a = f.a;
         assert(f.background.holds(&a.display));
-        var subtitle_buffer: [url.typed_bytes_max + 32]u8 = undefined;
+        var subtitle_buffer: [url.typed_bytes_max + 64]u8 = undefined;
         const subtitle = switch (f.step) {
             .connecting => "Connecting to Wi-Fi\u{2026}",
-            .fetching => line_of(&subtitle_buffer, "Fetching the list from {s}", .{
+            .looking => line_of(&subtitle_buffer, "Looking for a feed at {s}", .{
                 url.host(f.address()),
             }),
+            .found => line_of(&subtitle_buffer, "{d} posts at {s}", .{
+                f.items_count,
+                url.host(f.looked()),
+            }),
         };
+        const heading = "Following reading list";
+        const title = if (f.step == .found) f.title_buffer[0..f.title_len] else heading;
         assert(subtitle.len > 0);
+        var rows_buffer: [card.rows_longest]card.Row = undefined;
+        const shown = f.rows(&rows_buffer);
         const page = a.display.compose(f.background);
-        try card.render_with(a.ui, page, "Following reading list", subtitle, &cancel_rows, null);
+        try card.render_with(a.ui, page, title, subtitle, shown, null);
         a.display.put_composed();
         try a.display.show_band(0, a.display.screen.height);
     }
 
     pub fn on_tap(f: *Following, t: screen.Tap) !screen.Step(Followed) {
-        assert(cancel_rows.len == 1);
         assert(f.address_len > 0);
-        if (card.hit_with(t.y, cancel_rows.len, null) != 0) return .stay;
-        return .{ .done = f.ended(.cancelled) };
+        var rows_buffer: [card.rows_longest]card.Row = undefined;
+        const shown = f.rows(&rows_buffer);
+        const row = card.hit_with(t.y, @intCast(shown.len), null) orelse
+            return .{ .done = f.ended(.cancelled) }; // Above the card
+        if (row >= shown.len) return .stay; // Its title
+        if (std.mem.eql(u8, shown[row].label, "Cancel")) return .{ .done = f.ended(.cancelled) };
+        if (shown[row].quiet) return .stay; // An item, shown
+        assert(f.step == .found); // Follow is offered once a list is
+        return .{ .done = f.ended(f.follow()) };
     }
 
-    /// Every second: Wi-Fi waited for, then the list's fetch, or the end.
+    /// Every second: Wi-Fi waited for, then each look's fetch, until a list is found.
     pub fn on_tick(f: *Following) !screen.Step(Followed) {
         assert(f.address_len > 0);
+        assert(f.a.regions.book.empty()); // Given back after each step
         const now = os.now_us();
         switch (f.step) {
             .connecting => switch (f.going.poll(f.a, now)) {
@@ -138,31 +202,111 @@ pub const Following = struct {
                 .no_wifi => return .{ .done = f.ended(.no_wifi) },
                 .waiting => return .stay,
                 .connected => {
-                    f.job = reading_lists.fetch_list(f.a.state_dir, f.address()) orelse
-                        return .{ .done = f.ended(.not_fetched) };
-                    f.deadline_us = now + follow_us_max;
-                    f.step = .fetching;
-                    return .{ .redraw = .all };
+                    f.step = .looking;
+                    return f.look(now, f.address(), .typed);
                 },
             },
-            .fetching => {},
+            .looking => {},
+            .found => return .stay,
         }
-        if (now >= f.deadline_us) return .{ .done = f.ended(.too_long) };
-        const ok = f.job.?.done() orelse return .stay;
+        if (now >= f.deadline_us) {
+            f.job.?.cancel();
+            f.job = null;
+            return f.not_found(now, .too_slow);
+        }
+        const code = f.job.?.done() orelse return .stay;
         f.job = null;
-        if (!ok) return .{ .done = f.ended(.not_fetched) };
-        return .{ .done = f.ended(f.read_list()) };
+        if (code != 0) return f.not_found(now, platform.downloads.failure_of(code));
+        defer f.budget.reset(.give_back);
+        return f.read_looked(now);
     }
 
-    /// The list fetched read: followed when it's one.
-    fn read_list(f: *Following) Followed {
-        assert(f.step == .fetching);
+    /// The list at `at`, which came from `attempt`, fetched.
+    fn look(f: *Following, now: u64, at: []const u8, attempt: Attempt) screen.Step(Followed) {
+        assert(f.step == .looking);
+        assert(f.job == null);
+        if (at.len > f.looked_buffer.len) return f.not_found(now, .other);
+        @memcpy(f.looked_buffer[0..at.len], at); // `at` may be in the budget, reset after
+        f.looked_len = @intCast(at.len);
+        f.attempt = attempt;
+        f.job = reading_lists.fetch_list(f.a.state_dir, f.looked()) orelse
+            return .{ .done = f.ended(.{ .not_fetched = .other }) };
+        f.deadline_us = now + follow_us_max;
+        return .{ .redraw = .all };
+    }
+
+    /// What was fetched read: a list shown; a page's named feed, or else the site's
+    /// usual places, looked at next.
+    fn read_looked(f: *Following, now: u64) screen.Step(Followed) {
+        assert(f.job == null);
+        assert(f.step == .looking);
+        const alloc = f.budget.allocator();
+        const data = reading_lists.fetched_bytes(alloc, f.a.state_dir) catch null;
+        const bytes = data orelse return f.next_usual(now);
+        const list = feed.read(alloc, bytes, f.looked()) catch null;
+        if (list) |found| return f.show(found);
+        if (f.attempt == .typed) {
+            const named = feed.linked(alloc, bytes, f.looked()) catch null;
+            if (named) |at| return f.look(now, at, .linked);
+        }
+        return f.next_usual(now);
+    }
+
+    /// The look under way failed with `failure`: the address typed failing ends it, as
+    /// the site is no better at another path; any later look goes on to the next.
+    fn not_found(f: *Following, now: u64, failure: fetched.Failure) screen.Step(Followed) {
+        assert(f.job == null);
+        if (f.attempt == .typed) return .{ .done = f.ended(.{ .not_fetched = failure }) };
+        return f.next_usual(now);
+    }
+
+    /// The site's next usual place for a feed looked at, or, past the last, none found.
+    fn next_usual(f: *Following, now: u64) screen.Step(Followed) {
+        assert(f.job == null);
+        assert(f.step == .looking);
+        const next: u32 = switch (f.attempt) {
+            .typed, .linked => 0,
+            .usual => |index| index + 1,
+        };
+        if (next == feed.usual_paths.len) return .{ .done = f.ended(.no_list) };
+        var buffer: [article_download.address_bytes_max]u8 = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+        const at = url.resolve(fixed.allocator(), f.address(), feed.usual_paths[next]) catch
+            null;
+        return f.look(now, at orelse return f.next_usual_after(now, next), .{ .usual = next });
+    }
+
+    /// Usual place `index` past, as it made no address: the one after it.
+    fn next_usual_after(f: *Following, now: u64, index: u32) screen.Step(Followed) {
+        assert(index < feed.usual_paths.len);
+        f.attempt = .{ .usual = index };
+        return f.next_usual(now);
+    }
+
+    /// The list found kept to show: its title (its site's for none), how many items it
+    /// has, and its newest items' titles (their addresses for none), cut to fit.
+    fn show(f: *Following, found: feed.Feed) screen.Step(Followed) {
+        assert(f.job == null);
+        const title = if (found.title.len > 0) found.title else url.host(f.looked());
+        f.title_len = kept(&f.title_buffer, title);
+        f.items_count = @intCast(found.items.len);
+        f.shown_count = @intCast(@min(found.items.len, shown_items_max));
+        for (found.items[0..f.shown_count], 0..) |item, index| {
+            const label = if (item.title.len > 0) item.title else item.address;
+            f.shown_lens[index] = kept(&f.shown_buffers[index], label);
+        }
+        f.step = .found;
+        assert(f.shown_count <= shown_items_max);
+        return .{ .redraw = .all };
+    }
+
+    /// The list found followed: its own address, the one that was looked at.
+    fn follow(f: *Following) Followed {
+        assert(f.step == .found);
         assert(f.job == null);
         const alloc = f.budget.allocator();
-        const list = reading_lists.fetched_list(alloc, f.a.state_dir, f.address()) catch
-            return .not_saved;
-        if (list == null) return .no_list;
-        const added = reading_lists.follow(alloc, f.a.state_dir, f.address()) catch false;
+        defer f.budget.reset(.give_back);
+        const added = reading_lists.follow(alloc, f.a.state_dir, f.looked()) catch false;
         log.info("list followed: {}", .{added});
         return if (added) .followed else .not_saved;
     }
@@ -180,3 +324,14 @@ pub const Following = struct {
         return how;
     }
 };
+
+/// `text` copied into `buffer`, cut on a character to fit: how many bytes were kept.
+fn kept(buffer: *[shown_bytes_max]u8, text: []const u8) u32 {
+    assert(text.len <= std.math.maxInt(u32));
+    var length: u32 = @intCast(@min(text.len, buffer.len));
+    // Never half a character: back to the start of the one cut
+    while (length < text.len and length > 0 and (text[length] & 0xc0) == 0x80) length -= 1;
+    @memcpy(buffer[0..length], text[0..length]);
+    assert(length <= buffer.len);
+    return length;
+}

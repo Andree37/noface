@@ -53,23 +53,24 @@ pub const fetch_s_max = platform.downloads.fetch_s_max;
 /// most. Past it, a page's article is saved with the pictures fetched by then.
 pub const save_us_max = 2 * @as(u64, fetch_s_max) * std.time.us_per_s;
 
-/// A fetch running in the background: what it came to read once, and kept.
+/// A fetch running in the background: how it ended, read once, and kept.
 pub const Job = struct {
     pid: i32,
-    ended: ?bool = null,
+    code: ?u32 = null,
 
-    /// Null while it runs, then whether it ended well.
-    pub fn done(j: *Job) ?bool {
+    /// Null while it runs, then its exit code: 0 when it ended well, else what the
+    /// family's `failure_of` reads.
+    pub fn done(j: *Job) ?u32 {
         assert(j.pid > 0);
-        if (j.ended == null) j.ended = process.exited(j.pid);
-        return j.ended;
+        if (j.code == null) j.code = process.exited(j.pid);
+        return j.code;
     }
 
     /// Stopped, if it still runs: one that ended is never signalled, its number free.
     pub fn cancel(j: *Job) void {
         assert(j.pid > 0);
-        if (j.ended == null) process.stop(j.pid);
-        j.ended = false;
+        if (j.code == null) process.stop(j.pid);
+        j.code = process.lost_code;
     }
 };
 
@@ -261,7 +262,7 @@ pub const Link = struct {
             // Out of time for the pictures: the article saved with those fetched
             return l.ended(l.saved(alloc, now_s));
         }
-        const ok = l.job.?.done() orelse return null;
+        const ok = (l.job.?.done() orelse return null) == 0;
         l.job = null;
         switch (l.step) {
             .fetching => {

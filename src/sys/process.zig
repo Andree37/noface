@@ -281,17 +281,23 @@ pub fn exit_code(status: u32) u32 {
     return code;
 }
 
-/// A spawned child's state, without waiting: null while it runs, then whether it
-/// exited cleanly (status 0). Reaps it once it's done.
-pub fn exited(pid: i32) ?bool {
+/// The code given for a child that can't be asked about (not ours, or reaped already),
+/// past any a shell's `$?` gives.
+pub const lost_code: u32 = 256;
+
+/// A spawned child's state, without waiting: null while it runs, then its exit code as
+/// a shell's `$?` gives it (`exit_code`), 0 for a clean exit, or `lost_code`. Reaps it
+/// once it's done.
+pub fn exited(pid: i32) ?u32 {
     assert(pid > 0);
     var status: i32 = 0;
     const rc = linux.waitpid(pid, &status, linux.W.NOHANG);
     if (rc == 0) return null;
-    if (failed(rc)) return false;
+    if (failed(rc)) return lost_code;
     assert(rc == @as(u32, @intCast(pid))); // The child asked about
-    const status_bits: u32 = @bitCast(status);
-    return linux.W.IFEXITED(status_bits) and linux.W.EXITSTATUS(status_bits) == 0;
+    const code = exit_code(@bitCast(status));
+    assert(code < lost_code);
+    return code;
 }
 
 /// Stops a spawned child and everything it started, and reaps it.
@@ -341,7 +347,7 @@ fn survives_within(
     assert(pid <= std.math.maxInt(i32)); // A process id
     const deadline = os.now_us() + @as(u64, timeout_ms) * 1000;
     while (os.now_us() < deadline) {
-        if (exited(@intCast(pid))) |ok| return ok;
+        if (exited(@intCast(pid))) |code| return code == 0;
         os.sleep_ms(reap_poll_ms);
     }
     stop(@intCast(pid));
@@ -404,15 +410,15 @@ test "a child started is reaped once it's done, or stopped, and none is left beh
     defer _ = linux.close(done.out); // Ignored: our end of its pipe, never read
     // Looked at until it's ended, as the input loop looks at the last nudge
     for (0..command_timeout_ms / reap_poll_ms) |_| {
-        if (exited(done.pid)) |clean| {
-            try std.testing.expect(clean);
+        if (exited(done.pid)) |code| {
+            try std.testing.expectEqual(@as(u32, 0), code);
             break;
         }
         os.sleep_ms(reap_poll_ms);
     } else return error.NeverEnded;
     const stuck = start(&.{ "/bin/sleep", "10" }) orelse return error.NotStarted;
     defer _ = linux.close(stuck.out); // Ignored: as above
-    try std.testing.expectEqual(@as(?bool, null), exited(stuck.pid));
+    try std.testing.expectEqual(@as(?u32, null), exited(stuck.pid));
     stop(stuck.pid);
     // Every child reaped: nothing left to wait for
     var status: i32 = 0;

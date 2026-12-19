@@ -25,6 +25,7 @@ const power = @import("../model/power.zig");
 const wifi_pause = @import("../model/wifi_pause.zig");
 const NotePath = @import("../sys/wifi_note.zig").NotePath;
 const report = @import("../sys/report.zig");
+const fetched = @import("../model/fetched.zig");
 
 /// What a device family provides, as its src/<family>/family.zig declares it: every
 /// part a module, each conforming to its contract below. No field has a default, so a
@@ -270,12 +271,15 @@ pub fn launch_invariants(comptime M: type) void {
 /// runs in the background (src/dict_download.zig): `tools`, shell text defining two
 /// functions its script calls, `fetch <file> <address>`, which writes what's at the
 /// address into the file and fails on any error, and `unpack <zip> <folder>`, which
-/// unpacks the zip into the folder; `fetch_s_max` the longest one fetch may take.
+/// unpacks the zip into the folder; `fetch_s_max` the longest one fetch may take; and
+/// `failure_of`, what a script that fetched and failed with an exit code came to, read
+/// from its tool's own codes (a script's last `test -s`, on nothing fetched, gives 1).
 pub fn Downloads(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const tools = []const u8;
         pub const fetch_s_max = u32;
+        pub const failure_of = fn (u32) fetched.Failure;
     };
 }
 

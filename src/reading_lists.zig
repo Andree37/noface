@@ -280,7 +280,7 @@ pub const Check = struct {
             log.info("list not read: too long", .{});
             return c.next_list(places);
         }
-        const ok = c.job.?.done() orelse return; // Still fetching
+        const ok = (c.job.?.done() orelse return) == 0; // Null: still fetching
         c.job = null;
         const queued = if (ok) c.queued_items(places) catch |err| failed: {
             log.info("list not read: {s}", .{@errorName(err)});
@@ -411,14 +411,9 @@ fn queue_path(buffer: *[file.own_path_bytes_max]u8, data_dir: []const u8) ![:0]c
     return path;
 }
 
-/// The list fetched (`fetch_list`) from `address`, read in `alloc`: null when it's no
-/// list noface reads.
-pub fn fetched_list(
-    alloc: std.mem.Allocator,
-    data_dir: []const u8,
-    address: []const u8,
-) !?feed_mod.Feed {
-    assert(url.fetchable(address));
+/// What the last fetch of a list (`fetch_list`) brought, read into `alloc`: null for
+/// nothing, or more than a list's most.
+pub fn fetched_bytes(alloc: std.mem.Allocator, data_dir: []const u8) !?[]const u8 {
     assert(data_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = try data_path(&path_buffer, data_dir, working_folder);
@@ -426,6 +421,19 @@ pub fn fetched_list(
     const list_path = try path_in(&list_buffer, folder, article_download.fetched_name);
     if (file.size_of(list_path) > feed_mod.list_bytes_max) return null;
     const data = file.read_whole(alloc, list_path) catch return null;
+    assert(data.len <= feed_mod.list_bytes_max);
+    return data;
+}
+
+/// The list fetched from `address`, read in `alloc`: null when it's no list noface
+/// reads.
+fn fetched_list(
+    alloc: std.mem.Allocator,
+    data_dir: []const u8,
+    address: []const u8,
+) !?feed_mod.Feed {
+    assert(url.fetchable(address));
+    const data = try fetched_bytes(alloc, data_dir) orelse return null;
     return try feed_mod.read(alloc, data, address);
 }
 

@@ -66,7 +66,8 @@ pub const Download = struct {
     pub fn done(d: *const Download) ?bool {
         assert(d.pid > 0);
         assert(d.part_size > 0);
-        return process.exited(d.pid);
+        const code = process.exited(d.pid) orelse return null;
+        return code == 0;
     }
 
     pub fn cancel(d: *const Download) void {

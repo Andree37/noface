@@ -890,8 +890,12 @@ const Browser = struct {
             },
             .panel => |c| {
                 b.over = .none;
-                // A sync asked for may bring books: watched for, as a download is
-                if (c.screen.asked_sync) b.watch(now_us());
+                // A sync asked for may bring books: watched for, as a download is; and
+                // the reading lists checked with it, as asked for, which says what it found
+                if (c.screen.asked_sync) {
+                    b.watch(now_us());
+                    b.ask_check(now_us());
+                }
                 const leave = try panel.ended(b.a, b.under(), c.ended());
                 return b.step(if (leave) .leave else .nothing, now);
             },
@@ -1913,12 +1917,22 @@ const Browser = struct {
         }
         b.next_look_us = now;
         if (b.lists_waiting == 0) {
-            b.reading_asked = true;
-            b.reading_checked_us = null; // Due now
+            b.ask_check(now);
             return .nothing;
         }
         if (!b.start_getting(now)) b.lists_waiting = 0; // Done with since it was counted
         return .{ .page = .{} }; // Its button says it's getting them, or checks
+    }
+
+    /// The reading lists checked at the next look, `now`, as the reader asked for, which
+    /// says what it found even when that's nothing; one under way, or a getting, is left.
+    fn ask_check(b: *Browser, now: u64) void {
+        if (b.getting.running()) return;
+        b.reading_asked = true;
+        if (b.reading.running()) return;
+        b.reading_checked_us = null; // Due now
+        b.next_look_us = @min(b.next_look_us, now);
+        assert(b.reading_asked);
     }
 
     /// A getting started at `now`, the device held awake for it, as a lock would stall

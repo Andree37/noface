@@ -6,6 +6,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 const process = @import("../../sys/process.zig");
 const world = @import("../world.zig");
+/// What a pretend fetch's script gives when nothing was fetched: its `test -s` failing.
+const nothing_fetched: u32 = 1;
 const control = @import("../../pretend/control.zig");
 
 pub const FakePretend = struct {
@@ -14,6 +16,8 @@ pub const FakePretend = struct {
     transcript: std.ArrayList(u8) = .empty,
     /// The scenario's folder, as it appears in arguments: written `$RUN` in `transcript`.
     run_dir: []const u8 = "",
+    /// The web its fetches reach.
+    web: world.Web = .{},
     /// More was asked than `calls_bytes_max` holds: the scenario fails, rather than
     /// compare a transcript cut short.
     calls_overflow: bool = false,
@@ -54,12 +58,14 @@ pub const FakePretend = struct {
     pub fn start(
         p: *FakePretend,
         device: *const world.Device,
+        web: world.Web,
         run_dir: []const u8,
     ) world.StartError!void {
         assert(p.transcript.items.len == 0); // Nothing asked of it yet
         assert(run_dir.len > 0);
         _ = device;
         p.run_dir = run_dir;
+        p.web = web;
     }
 
     /// Every command asked of it, or null once more was asked than a transcript holds.
@@ -165,11 +171,14 @@ pub const FakePretend = struct {
         return &.{};
     }
 
-    /// A program `spawn` would have started: recorded, and none starts.
-    fn spawned(ctx: *anyopaque, argv: []const []const u8) void {
+    /// A program `spawn` would have started: recorded, and none starts; a fetch ends at
+    /// once from the scenario's web, an address with no page as nothing fetched (1,
+    /// pretend/downloads.zig `failure_of`).
+    fn spawned(ctx: *anyopaque, argv: []const []const u8) ?u32 {
         const p: *FakePretend = @ptrCast(@alignCast(ctx));
         assert(argv.len > 0);
         p.record(argv);
+        return p.web.ran(argv, nothing_fetched);
     }
 };
 
@@ -182,7 +191,7 @@ test "the pretend reader answers nothing and records every command" {
     var out: [8]u8 = undefined;
     const fake = process.fake.?;
     try std.testing.expectEqual(@as(?u32, null), fake.answer(fake.ctx, &.{ "ctl", "on" }, &out));
-    fake.spawned(fake.ctx, &.{"watch"});
+    try std.testing.expectEqual(@as(?u32, null), fake.spawned(fake.ctx, &.{"watch"}));
     try std.testing.expectEqualStrings("ctl on\nwatch\n", p.transcript.items);
     try std.testing.expect(!p.held_awake());
 }

@@ -518,6 +518,37 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "a site's name typed in the library's search finds the feed its page names, " ++
+            "shown with its newest posts before Follow, which follows it",
+        .run = struct {
+            fn run() !void {
+                const search_books = tap_on(library_ui.place(.search));
+                const symbols = tap_on(keyboard.place(.{ .layer = .symbols }));
+                const letters = tap_on(keyboard.place(.{ .layer = .letters }));
+                const dot = tap_on(keyboard.place(.{ .char = '.' }));
+                const site = typed("blog") ++ .{ symbols, dot, letters } ++ typed("example");
+                // Its row tapped: Wi-Fi, the page, then the feed it names, a second each
+                const follow_row = tap_on(search_sheet.place_row(1));
+                const looking = .{search_books} ++ site ++ .{ follow_row, settle };
+                const found_steps = looking ++ .{ taps.wait(feed_found_ms), settle };
+                const world: World = .{
+                    .library = true,
+                    .device = .{ .radio = .{ .online = true } },
+                    .web = .{ .pages = &blog_web },
+                    .snapshot = .follow,
+                };
+                const found = try play_on(world, &found_steps);
+                try expect(found.looks_right, "the feed found looks different");
+                // Follow, under its two posts: the library back, saying it's followed
+                var plain = world;
+                plain.snapshot = null;
+                const followed = try play_on(plain, &(found_steps ++ .{ card_row(4, 2), settle }));
+                try expect(followed.screen_hash != found.screen_hash, "Follow did nothing");
+                try expect(!followed.opened[0], "a book opened for the feed");
+            }
+        }.run,
+    },
+    .{
         .name = "the library's search takes a capital with shift and an accent held on its " ++
             "letter, and finds the book written without them",
         .run = struct {
@@ -911,3 +942,23 @@ pub const all = [_]Scenario{
         }.run,
     },
 };
+
+/// A blog whose page names its feed in its head, and the feed, two posts in it.
+const blog_web = [_]harness.World.Web.Page{
+    .{
+        .address = "https://blog.example",
+        .body = "<html><head><title>A blog</title><link rel=\"alternate\" " ++
+            "type=\"application/rss+xml\" href=\"/feed.xml\"></head><body>Hi</body></html>",
+    },
+    .{
+        .address = "https://blog.example/feed.xml",
+        .body = "<rss><channel><title>A Blog About Things</title>" ++
+            "<item><title>The newest post</title><link>https://blog.example/2</link></item>" ++
+            "<item><title>An older post</title><link>https://blog.example/1</link></item>" ++
+            "</channel></rss>",
+    },
+};
+
+/// Time for the Follow card to find a feed named by a page: Wi-Fi, the page, the feed,
+/// each a tick of its second, and one to spare.
+const feed_found_ms = 4 * std.time.ms_per_s;

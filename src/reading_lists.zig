@@ -40,8 +40,8 @@ pub const check_gap_us = 30 * std.time.us_per_min;
 /// What the file says to a reader who opens it, ahead of the addresses noface adds.
 const header =
     \\# The reading lists noface follows: one web address a line (an RSS or Atom feed,
-    \\# or a plain list of addresses). Each new link in them is saved as an article,
-    \\# into Articles on the drive, while Wi-Fi is on. A line starting with # is a note.
+    \\# or a plain list of addresses). Their new links wait under Articles in the
+    \\# library until you get them. A line starting with # is a note.
     \\
 ;
 

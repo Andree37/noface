@@ -189,12 +189,16 @@ pub const shelf_books = 6;
 
 /// Where a scenario begins: the app's folder and books, and how the fake device starts.
 pub const World = struct {
+    /// The web a scenario's fetches reach.
+    pub const Web = world_model.Web;
     /// How the device's own software starts, by feature (testing/world.zig).
     pub const Device = world_model.Device;
     /// What it saw noface do, by feature.
     pub const Seen = world_model.Seen;
 
     device: Device = .{},
+    /// The web its fetches reach (testing/world.zig `Web`): none by default.
+    web: world_model.Web = .{},
     dictionary: bool = false,
     /// The books in the documents folder, all the scenario book under these names. A
     /// scenario that starts in a book opens the first.
@@ -445,6 +449,7 @@ pub const Snapshot = enum {
     @"hidden-books",
     downloading,
     articles,
+    follow,
 };
 
 /// What a family must offer for screen `which` to be taken, as the scenarios taking it
@@ -478,6 +483,7 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .pin,
         .@"hidden-books",
         .articles,
+        .follow,
         => .empty,
     };
 }
@@ -644,7 +650,7 @@ pub fn play_on(world: World, steps: []const Step) !Outcome {
     // Nothing reaches the real device: its own software is answered by a fake, and
     // the Wi-Fi saver's note goes in this folder
     var fake = try Fake.init(harness);
-    try fake.start(&world.device, dir);
+    try fake.start(&world.device, world.web, dir);
     fake.install();
     defer fake.release();
     defer calls_keep(&fake);

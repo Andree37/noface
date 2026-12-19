@@ -19,10 +19,39 @@ pub const Fake = struct {
     read: *const fn (ctx: *anyopaque, path: []const u8, out: []u8) ?u32,
     /// The names in a device folder (sysfs.zig): none there gives none.
     list: *const fn (ctx: *anyopaque, dir: []const u8) []const []const u8,
-    /// A program `spawn` would have started (a watcher, a helper): none starts.
-    spawned: *const fn (ctx: *anyopaque, argv: []const []const u8) void,
+    /// A program `spawn` would have started (a watcher, a helper): none starts. The
+    /// exit code it came to at once, as a fetch from the scenario's web does; null for
+    /// one that would have kept running, which `spawn` gives as not started.
+    spawned: *const fn (ctx: *anyopaque, argv: []const []const u8) ?u32,
 };
 pub var fake: ?Fake = null;
+
+/// The children the fake ran to their end at once, each its exit code till `exited`
+/// reads it, by its number less `fake_pid_first`: as many as are looked at in turn.
+var fake_exits: [fake_children_max]?u32 = @splat(null);
+var fake_next: u32 = 0;
+const fake_children_max = 8;
+/// The first number a fake child is given, past any real process's.
+const fake_pid_first: i32 = 1 << 30;
+
+/// A child the fake ran to its end with exit `code`: a number of its own, its output
+/// none, read by `exited` and `stop` as a real one's would be.
+fn fake_child(code: u32) Child {
+    const index = fake_next % fake_children_max;
+    fake_next += 1;
+    fake_exits[index] = code;
+    const child: Child = .{ .pid = fake_pid_first + @as(i32, @intCast(index)), .out = -1 };
+    assert(child.pid >= fake_pid_first);
+    return child;
+}
+
+/// The fake child `pid`'s slot.
+fn fake_index(pid: i32) u32 {
+    assert(pid >= fake_pid_first);
+    const index: u32 = @intCast(pid - fake_pid_first);
+    assert(index < fake_children_max);
+    return index;
+}
 
 /// The most arguments a fake is shown; a command with more is cut short.
 const fake_arguments_max = 12;
@@ -86,8 +115,8 @@ pub fn spawn(argv: [*:null]const ?[*:0]const u8) ?Child {
     if (fake) |f| {
         // Watchers and helpers don't start under test: the fake is told what would have
         var arguments: [fake_arguments_max][]const u8 = undefined;
-        f.spawned(f.ctx, fake_arguments(argv, &arguments));
-        return null;
+        const code = f.spawned(f.ctx, fake_arguments(argv, &arguments)) orelse return null;
+        return fake_child(code);
     }
     var fds: [2]i32 = undefined;
     // Close-on-exec, so later children don't inherit this pipe. dup2 below clears it on
@@ -290,6 +319,12 @@ pub const lost_code: u32 = 256;
 /// once it's done.
 pub fn exited(pid: i32) ?u32 {
     assert(pid > 0);
+    if (fake != null and pid >= fake_pid_first) {
+        const index = fake_index(pid);
+        const code = fake_exits[index] orelse return lost_code;
+        fake_exits[index] = null; // Reaped
+        return code;
+    }
     var status: i32 = 0;
     const rc = linux.waitpid(pid, &status, linux.W.NOHANG);
     if (rc == 0) return null;
@@ -303,6 +338,10 @@ pub fn exited(pid: i32) ?u32 {
 /// Stops a spawned child and everything it started, and reaps it.
 pub fn stop(pid: i32) void {
     assert(pid > 0); // So -pid is its group, not every process
+    if (fake != null and pid >= fake_pid_first) {
+        fake_exits[fake_index(pid)] = null; // Ended already, as the fake ran it
+        return;
+    }
     _ = linux.kill(-pid, linux.SIG.KILL); // Ignored: already gone: then there's nothing to stop
     // And the child itself, in case it hadn't made its group yet: the wait below must
     // never be for a child still running

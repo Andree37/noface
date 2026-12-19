@@ -175,7 +175,20 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
 spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/article-new https://example.org 134217728
+/bin/rm -rf $RUN/article-new
 /usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+## a site's name typed in the library's search finds the feed its page names, shown with its newest posts before Follow, which follows it
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
 ## the library's search takes a capital with shift and an accent held on its letter, and finds the book written without them
 -- run
 ## after a book's series list is left, the library's next tap opens a book

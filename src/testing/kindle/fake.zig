@@ -23,9 +23,13 @@ const radio_key = "com.lab126.cmd wirelessEnable";
 /// Wi-Fi's connection, and what wifid says of it with the radio off.
 const wifi_state_key = "com.lab126.wifid cmState";
 const wifi_state_radio_off = "NA";
+const wifi_state_connected = "CONNECTED";
 const bluetooth_key = "com.lab126.btfd BTstate";
 const awake_key = "com.lab126.powerd preventScreenSaver";
 const sync_call = "com.lab126.quickactions syncAndCheck 1";
+/// The code curl gives for an HTTP error, as for an address with no page (curl's manual,
+/// "EXIT CODES").
+const curl_http_error: u32 = 22;
 const lights_service = "com.lab126.powerd";
 const download_action = "com.lab126.readnow kppDownloadAction";
 
@@ -67,6 +71,8 @@ pub const FakeKindle = struct {
     transcript: std.ArrayList(u8) = .empty,
     /// The scenario's folder, as it appears in arguments: written `$RUN` in `calls`.
     run_dir: []const u8 = "",
+    /// The web its fetches reach.
+    web: world.Web = .{},
     /// More was asked than `calls_bytes_max` holds: the scenario fails, rather than
     /// compare a transcript cut short.
     calls_overflow: bool = false,
@@ -177,6 +183,7 @@ pub const FakeKindle = struct {
     pub fn start(
         k: *FakeKindle,
         device: *const world.Device,
+        web: world.Web,
         run_dir: []const u8,
     ) world.StartError!void {
         assert(k.sets.items.len == 0); // Nothing asked of it yet
@@ -184,6 +191,7 @@ pub const FakeKindle = struct {
         if (device.radio.off) try k.start_in_airplane_mode();
         if (device.bluetooth.on) try k.start_with_bluetooth();
         if (device.radio.slow) k.radio_slow();
+        if (device.radio.online) try k.put(wifi_state_key, wifi_state_connected);
         k.places = device.reading_place.places;
         k.archive_stopped = device.cloud_sync.stopped;
         k.highlights = device.notes.highlights;
@@ -191,6 +199,7 @@ pub const FakeKindle = struct {
         k.notes_unreadable = device.notes.unreadable;
         k.notes_absent = device.notes.absent;
         k.run_dir = run_dir;
+        k.web = web;
         try k.write_list(device.catalog.books, run_dir);
     }
 
@@ -494,13 +503,15 @@ pub const FakeKindle = struct {
         return true;
     }
 
-    /// A program noface would have started and left running: kept in the transcript,
-    /// as noface's asking for it is.
-    fn spawned(ctx: *anyopaque, argv: []const []const u8) void {
+    /// A program noface would have started: kept in the transcript, as noface's asking
+    /// for it is; a fetch ends at once from the scenario's web, an address with no page
+    /// as curl's HTTP error (22, kindle/downloads.zig `failure_of`).
+    fn spawned(ctx: *anyopaque, argv: []const []const u8) ?u32 {
         const k: *FakeKindle = @ptrCast(@alignCast(ctx));
         assert(argv.len > 0);
         k.record_bytes("spawn ");
         k.record(argv);
+        return k.web.ran(argv, curl_http_error);
     }
 
     /// A command that writes to the annotation database, from the SQL file.

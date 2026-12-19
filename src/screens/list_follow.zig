@@ -52,7 +52,7 @@ pub const Followed = union(enum) {
     // Assertions: a table of what's said, every ending of which has a line.
     pub fn notice(f: Followed) []const u8 {
         return switch (f) {
-            .followed => "Reading list followed. Its new links are saved while Wi-Fi is on.",
+            .followed => "Reading list followed. Its new links wait under Articles.",
             .cancelled => "Not followed.",
             .airplane => "Airplane mode is on. Turn it off in the light panel, then try again.",
             .no_wifi => "No Wi-Fi. Connect to a network, then try again.",

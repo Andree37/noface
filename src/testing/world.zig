@@ -10,6 +10,9 @@ const std = @import("std");
 const assert = std.debug.assert;
 const catalog = @import("../model/catalog.zig");
 const offers = @import("../model/offers.zig");
+const file = @import("../sys/file.zig");
+const linux = @import("../sys/calls.zig");
+const path_in = @import("../base/path.zig").path_in;
 
 /// Why a fake couldn't start as the world says: no memory for it, or a file of the
 /// device's own it writes into the scenario's folder not written.
@@ -32,9 +35,9 @@ pub const Device = struct {
     notes: NotesStart = .{},
 };
 
-/// Its radio: off, as in airplane mode, and whether it goes unanswered for a while
-/// once switched, as a radio going down can.
-pub const RadioStart = struct { off: bool = false, slow: bool = false };
+/// Its radio: off, as in airplane mode, whether it goes unanswered for a while once
+/// switched, as a radio going down can, and whether Wi-Fi is connected.
+pub const RadioStart = struct { off: bool = false, slow: bool = false, online: bool = false };
 
 /// Bluetooth on.
 pub const BluetoothStart = struct { on: bool = false };
@@ -86,3 +89,49 @@ pub const CloudSyncSeen = struct { restarted: bool = false };
 
 /// Books asked of the store to download.
 pub const StoreSeen = struct { downloads_asked: u32 = 0 };
+
+/// The web a scenario's fetches reach, whichever the family: each address's page, its
+/// body as a server sends it. An address not here is a site with no such page.
+pub const Web = struct {
+    pages: []const Page = &.{},
+
+    pub const Page = struct { address: []const u8, body: []const u8 };
+
+    /// What a script started under the fake comes to at once, as `spawn` is shown its
+    /// arguments: a fetch (article_download.zig `fetch`, its script's name "fetch",
+    /// then its folder and address) writes the page into the folder and ends well, or
+    /// ends with `missing`, the family's code for an address with no page; a pictures'
+    /// fetch ends well with none fetched. Null for any other, which keeps running.
+    pub fn ran(web: Web, argv: []const []const u8, missing: u32) ?u32 {
+        assert(argv.len > 0);
+        assert(missing > 0);
+        if (argv.len < 4) return null;
+        if (std.mem.eql(u8, argv[3], "pictures")) return 0;
+        if (!std.mem.eql(u8, argv[3], "fetch")) return null;
+        assert(argv.len >= 6); // Its folder and address, then its most
+        const found = web.page_at(argv[5]) orelse return missing;
+        return if (fetched_into(argv[4], found.body)) 0 else missing;
+    }
+
+    fn page_at(web: Web, address: []const u8) ?Page {
+        assert(address.len > 0);
+        for (web.pages) |p| {
+            if (std.mem.eql(u8, p.address, address)) return p;
+        }
+        return null;
+    }
+};
+
+/// `body` written as what a fetch into `folder` brought, the folder made first: false
+/// when it couldn't be.
+fn fetched_into(folder: []const u8, body: []const u8) bool {
+    assert(folder.len > 0);
+    var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+    if (folder.len >= folder_buffer.len) return false;
+    @memcpy(folder_buffer[0..folder.len], folder);
+    folder_buffer[folder.len] = 0;
+    _ = linux.mkdir(folder_buffer[0..folder.len :0], 0o755); // Ignored: the write says
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = path_in(&path_buffer, folder, "fetched") catch return false;
+    return file.write_small(path, body);
+}

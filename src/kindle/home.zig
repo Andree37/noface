@@ -174,8 +174,9 @@ const Counted = struct {
     fn list(_: *anyopaque, _: []const u8) []const []const u8 {
         return &.{};
     }
-    fn spawned(_: *anyopaque, _: []const []const u8) void {
+    fn spawned(_: *anyopaque, _: []const []const u8) ?u32 {
         commands += 1;
+        return null; // Would keep running
     }
     fn flash() void {
         flashes += 1;

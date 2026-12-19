@@ -59,8 +59,9 @@ pub const Going = struct {
             g.connect_until = now + connect_us_max;
         }
         assert(g.held != null); // Taken, and kept till it's given back
-        // No answer taken as not yet
-        if (platform.status.wifi_connected() orelse false) return .connected;
+        // No answer, on a device that can't be asked or a moment it doesn't say, taken
+        // as connected: the fetch says plainly if it can't reach the site
+        if (platform.status.wifi_connected() orelse true) return .connected;
         if (now >= g.connect_until) return .no_wifi;
         return .waiting;
     }

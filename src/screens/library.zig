@@ -28,6 +28,7 @@ const password_screen = @import("password.zig");
 const pin_screen = @import("pin.zig");
 const reading_lists = @import("../reading_lists.zig");
 const article_save = @import("article_save.zig");
+const online = @import("online.zig");
 const list_follow = @import("list_follow.zig");
 const url = @import("../web/url.zig");
 const stats_screen = @import("stats.zig");
@@ -1780,7 +1781,7 @@ const Browser = struct {
             if (b.reading_checked_us) |checked| {
                 if (now < checked + reading_lists.check_gap_us) return null;
             }
-            if (!b.a.quick.wifi_on) return b.lists_offline();
+            if (!online.likely_on(b.a)) return b.lists_offline();
             b.reading_checked_us = now;
             // As before each step below: the lists are read in the book's region
             b.lib.settle_cover();
@@ -1870,7 +1871,7 @@ const Browser = struct {
     fn ask_lists(b: *Browser, now: u64) Next {
         assert(b.over == .none);
         if (b.getting.running() or b.reading.running()) return .nothing;
-        if (!b.a.quick.wifi_on) {
+        if (!online.likely_on(b.a)) {
             return .{ .page = .{ .notice = "Connect to Wi-Fi to get your articles." } };
         }
         b.next_look_us = now;

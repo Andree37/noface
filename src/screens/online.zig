@@ -42,6 +42,16 @@ fn give(a: *app.App, held: Held) void {
     if (held.wifi_lifted) a.wifi_pause.resume_soon(os.now_us());
 }
 
+/// Whether Wi-Fi is on, as the status strip last read it, for a fetch noface starts by
+/// itself: a family whose radio noface can't read (none offered, model/offers.zig) is
+/// taken as on, the fetch saying plainly if it can't reach.
+pub fn likely_on(a: *const app.App) bool {
+    const readable = platform.offers.has.contains(.radio);
+    // Read only on a family that reads it: elsewhere it stays as it started
+    if (!readable) assert(!a.quick.wifi_on);
+    return a.quick.wifi_on or !readable;
+}
+
 /// Going online for a card, a tick at a time: Wi-Fi asked for at the first, then
 /// waited for, `connect_us_max` at most; given back once, as the card ends.
 pub const Going = struct {

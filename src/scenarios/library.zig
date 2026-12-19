@@ -522,29 +522,48 @@ pub const all = [_]Scenario{
             "shown with its newest posts before Follow, which follows it",
         .run = struct {
             fn run() !void {
-                const search_books = tap_on(library_ui.place(.search));
-                const symbols = tap_on(keyboard.place(.{ .layer = .symbols }));
-                const letters = tap_on(keyboard.place(.{ .layer = .letters }));
-                const dot = tap_on(keyboard.place(.{ .char = '.' }));
-                const site = typed("blog") ++ .{ symbols, dot, letters } ++ typed("example");
-                // Its row tapped: Wi-Fi, the page, then the feed it names, a second each
-                const follow_row = tap_on(search_sheet.place_row(1));
-                const looking = .{search_books} ++ site ++ .{ follow_row, settle };
-                const found_steps = looking ++ .{ taps.wait(feed_found_ms), settle };
                 const world: World = .{
                     .library = true,
                     .device = .{ .radio = .{ .online = true } },
                     .web = .{ .pages = &blog_web },
                     .snapshot = .follow,
                 };
-                const found = try play_on(world, &found_steps);
+                const found = try play_on(world, &blog_found);
                 try expect(found.looks_right, "the feed found looks different");
                 // Follow, under its two posts: the library back, saying it's followed
                 var plain = world;
                 plain.snapshot = null;
-                const followed = try play_on(plain, &(found_steps ++ .{ card_row(4, 2), settle }));
+                const followed = try play_on(plain, &follow_blog);
                 try expect(followed.screen_hash != found.screen_hash, "Follow did nothing");
                 try expect(!followed.opened[0], "a book opened for the feed");
+            }
+        }.run,
+    },
+    .{
+        .name = "a list followed is checked at once, its new posts waiting under Articles " ++
+            "till its button gets them, each saved as a book there",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{
+                    .library = true,
+                    .device = .{ .radio = .{ .online = true } },
+                    .web = .{ .pages = &blog_web },
+                };
+                // Followed, then the check's look: the feed fetched, its posts noted
+                const followed = follow_blog ++ .{ taps.wait(check_ms), settle };
+                const to_articles = .{ filter_button, settle, filter_row(.articles), settle };
+                var waiting_world = world;
+                waiting_world.snapshot = .@"articles-waiting";
+                const waiting = try play_on(waiting_world, &(followed ++ to_articles));
+                try expect(waiting.looks_right, "the posts waiting look different");
+                // Its button: each post fetched and saved, the library read again
+                const get = tap_on(library_ui.place(.heading_button));
+                const got_steps = followed ++ to_articles ++ .{ get, taps.wait(get_ms), settle };
+                var got_world = world;
+                got_world.snapshot = .@"articles-got";
+                const got = try play_on(got_world, &got_steps);
+                try expect(got.looks_right, "the posts got look different");
+                try expect(!got.opened[0], "a book opened for a post");
             }
         }.run,
     },
@@ -957,8 +976,46 @@ const blog_web = [_]harness.World.Web.Page{
             "<item><title>An older post</title><link>https://blog.example/1</link></item>" ++
             "</channel></rss>",
     },
+    .{ .address = "https://blog.example/2", .body = blog_post("The newest post") },
+    .{ .address = "https://blog.example/1", .body = blog_post("An older post") },
 };
+
+/// A post's page on the blog, titled `title`: a few paragraphs, as an article is.
+fn blog_post(comptime title: []const u8) []const u8 {
+    const paragraph = "<p>A paragraph of the post, long enough to read as its text, " ++
+        "with a sentence after the first, and a third to make it plainly prose.</p>";
+    return "<html><head><title>" ++ title ++ "</title></head><body><article><h1>" ++
+        title ++ "</h1>" ++ paragraph ++ paragraph ++ paragraph ++ "</article></body></html>";
+}
 
 /// Time for the Follow card to find a feed named by a page: Wi-Fi, the page, the feed,
 /// each a tick of its second, and one to spare.
 const feed_found_ms = 4 * std.time.ms_per_s;
+/// Time for a check, started at the next look after following: the list's fetch and
+/// its reading, a tick of a second each, and room to spare.
+const check_ms = 5 * std.time.ms_per_s;
+/// Time for getting the posts waiting: each post's page and its pictures, a tick of a
+/// second each, two posts, and room to spare.
+const get_ms = 8 * std.time.ms_per_s;
+
+/// The blog's site typed into the library's search, and Follow as reading list tapped:
+/// the card finds the feed its page names, Wi-Fi, the page and the feed a second each.
+const blog_found = steps: {
+    // Each key's place is worked out here, a search of the keyboard's every key
+    @setEvalBranchQuota(100_000);
+    break :steps [_]Step{
+        tap_on(library_ui.place(.search)),
+    } ++ typed("blog") ++ [_]Step{
+        tap_on(keyboard.place(.{ .layer = .symbols })),
+        tap_on(keyboard.place(.{ .char = '.' })),
+        tap_on(keyboard.place(.{ .layer = .letters })),
+    } ++ typed("example") ++ [_]Step{
+        tap_on(search_sheet.place_row(1)),
+        settle,
+        wait(feed_found_ms),
+        settle,
+    };
+};
+
+/// The blog found, then Follow, under its two posts.
+const follow_blog = blog_found ++ [_]Step{ card_row(4, 2), settle };

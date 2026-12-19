@@ -108,7 +108,7 @@ const stroke = struct {
     const regular = 4;
     /// The magnifier's handle and the chapter skip's bar, which want more weight.
     const heavy = 5;
-    /// The smile, Wi-Fi's arcs: lines with room to be bold.
+    /// Wi-Fi's arcs: lines with room to be bold.
     const bold = 6;
 };
 
@@ -183,43 +183,60 @@ pub fn wifi(page: Page, cx: f32, cy: f32, scale: f32, bars: ?u32) void {
     }
 }
 
+/// Two arcs chasing each other round a circle, each ending in a solid arrowhead: the
+/// one shape, turned half a circle, so the two sit evenly.
 pub fn sync(page: Page, cx: f32, cy: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    p.arc(0, 0, 28, 200, 330, stroke.regular);
-    p.arc(0, 0, 28, 20, 150, stroke.regular);
-    arrow_head(p, 28, 330);
-    arrow_head(p, 28, 150);
-}
-
-/// Barbs at the end of a clockwise arc, pointing along it.
-fn arrow_head(p: Pen, radius: f32, degrees: f32) void {
-    assert(radius > 0);
-    assert(degrees >= 0);
-    assert(degrees < 360);
-    const a = std.math.degreesToRadians(degrees);
-    const tip_x = @cos(a) * radius;
-    const tip_y = @sin(a) * radius;
-    const behind = a - pi / 2;
-    for ([_]f32{ -0.6, 0.6 }) |spread| {
-        const b = behind + spread;
-        p.line(tip_x, tip_y, tip_x + @cos(b) * 14, tip_y + @sin(b) * 14, stroke.regular);
+    for ([_]f32{ 0, 180 }) |turn| {
+        p.arc(0, 0, sync_radius, sync_from + turn, sync_to + turn, stroke.regular);
+        arrow_head(p, sync_radius, sync_to + turn);
     }
 }
 
-/// A smile arrow, for going back to the device's own home screen.
-pub fn smile(page: Page, cx: f32, cy: f32) void {
+/// The sync icon's circle, and where each arc starts and ends (degrees, clockwise),
+/// the gap after each end left for its arrowhead.
+const sync_radius = 26;
+const sync_from = 210;
+const sync_to = 330;
+
+/// A solid arrowhead at the end of a clockwise arc of `radius`, at `degrees`: its tip
+/// ahead along the arc, its base across the line, as wide as it's long.
+fn arrow_head(p: Pen, radius: f32, degrees: f32) void {
+    assert(radius > 0);
+    assert(degrees >= 0);
+    const a = std.math.degreesToRadians(degrees);
+    const end = [2]f32{ @cos(a) * radius, @sin(a) * radius };
+    const ahead = [2]f32{ -@sin(a), @cos(a) }; // Clockwise, on a screen whose y runs down
+    const out = [2]f32{ @cos(a), @sin(a) };
+    const length = 13;
+    const half_base = 8;
+    p.poly(3, .{
+        .{ end[0] + ahead[0] * length, end[1] + ahead[1] * length },
+        .{ end[0] + out[0] * half_base, end[1] + out[1] * half_base },
+        .{ end[0] - out[0] * half_base, end[1] - out[1] * half_base },
+    });
+}
+
+/// A house, for going back to the device's own home screen: a roof over walls, and a
+/// door.
+pub fn house(page: Page, cx: f32, cy: f32) void {
     assert(inside(cx, page.width));
     assert(inside(cy, page.height));
     const p = Pen{ .page = page, .cx = cx, .cy = cy };
-    // The smile: the lower part of a circle, a little flatter than a half.
-    p.arc(0, -26, 36, 25, 155, stroke.bold);
-    // The arrowhead at its right end, pointing up and out along the curve.
-    const tip_x = @cos(std.math.degreesToRadians(25.0)) * 36 + 4;
-    const tip_y = -26 + @sin(std.math.degreesToRadians(25.0)) * 36 - 4;
-    p.line(tip_x, tip_y, tip_x - 15, tip_y - 1, stroke.bold);
-    p.line(tip_x, tip_y, tip_x - 3, tip_y + 14, stroke.bold);
+    const w = stroke.regular;
+    // The roof, its eaves past the walls
+    p.line(-30, -2, 0, -28, w);
+    p.line(0, -28, 30, -2, w);
+    // The walls and the floor
+    p.line(-21, -10, -21, 26, w);
+    p.line(21, -10, 21, 26, w);
+    p.line(-21, 26, 21, 26, w);
+    // The door
+    p.line(-7, 26, -7, 10, w);
+    p.line(-7, 10, 7, 10, w);
+    p.line(7, 10, 7, 26, w);
 }
 
 /// Width of the charge bar. Kept in u32: @min with a literal narrows the type.

@@ -120,7 +120,7 @@ const Offers = offers_model.Offers;
 const Feature = offers_model.Feature;
 
 /// The icon on a tile.
-const Glyph = enum { airplane, wifi, bluetooth, sync, smile };
+const Glyph = enum { airplane, wifi, bluetooth, sync, house };
 
 /// A field of Quick, by name: each a tile reads is a bool (checked below).
 const QuickBool = std.meta.FieldEnum(Quick);
@@ -204,7 +204,7 @@ const every_tile = [_]Tile{
     // Back to the device's own screens, by the name the family gives them
     .{
         .hit = .home,
-        .glyph = .smile,
+        .glyph = .house,
         .needs = .home,
         .label_on = "{home}",
         .label_off = "{home}",
@@ -355,7 +355,7 @@ fn draw_glyph(page: Page, quick: *const Quick, glyph: Glyph, x: f32, y: f32) voi
         .wifi => icons.wifi(page, x, y - wifi_rise, wifi_scale, quick.wifi_shown()),
         .bluetooth => icons.bluetooth(page, x, y),
         .sync => icons.sync(page, x, y),
-        .smile => icons.smile(page, x, y),
+        .house => icons.house(page, x, y),
     }
 }
 

@@ -86,7 +86,7 @@ const fetch_script = "set -e\n" ++ platform.downloads.tools ++
 ;
 
 /// What a fetch is written as in its folder.
-pub const fetched_name = "fetched";
+const fetched_name = fetched_model.fetched_name;
 
 /// Each address listed fetched in turn as its line's number, one that fails passed
 /// over: an article saves without a picture it couldn't have. An empty list holds one

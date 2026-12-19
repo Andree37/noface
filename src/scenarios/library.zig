@@ -564,6 +564,20 @@ pub const all = [_]Scenario{
                 const got = try play_on(got_world, &got_steps);
                 try expect(got.looks_right, "the posts got look different");
                 try expect(!got.opened[0], "a book opened for a post");
+                // One held: Delete article asks first, then deletes it
+                const ask_delete = got_steps ++ .{
+                    hold_in(library_ui.book_rect(0, 0)),
+                    lift,
+                    settle,
+                    card_row(3, 2), // Delete article
+                    settle,
+                };
+                var asking_world = world;
+                asking_world.snapshot = .delete;
+                const asking = try play_on(asking_world, &ask_delete);
+                try expect(asking.looks_right, "the question to delete looks different");
+                const deleted = try play_on(world, &(ask_delete ++ .{ card_row(2, 0), settle }));
+                try expect(deleted.screen_hash != got.screen_hash, "the article wasn't deleted");
             }
         }.run,
     },

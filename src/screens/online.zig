@@ -46,11 +46,13 @@ fn give(a: *app.App, held: Held) void {
 /// itself: a family whose radio noface can't read (none offered, model/offers.zig) is
 /// taken as on, the fetch saying plainly if it can't reach.
 pub fn likely_on(a: *const app.App) bool {
-    const readable = platform.offers.has.contains(.radio);
-    // Read only on a family that reads it: elsewhere it stays as it started
-    if (!readable) assert(!a.quick.wifi_on);
-    return a.quick.wifi_on or !readable;
+    assert(a.state_dir.len > 0);
+    return a.quick.wifi_on or !radio_read;
 }
+
+/// Whether noface reads its family's radio, so Wi-Fi's state is known: a family offering
+/// one (model/offers.zig). The one rule for a fetch noface starts and a card's.
+const radio_read = platform.offers.has.contains(.radio);
 
 /// Going online for a card, a tick at a time: Wi-Fi asked for at the first, then
 /// waited for, `connect_us_max` at most; given back once, as the card ends.
@@ -72,8 +74,7 @@ pub const Going = struct {
         // No answer: on a family whose radio noface can't read, taken as connected, the
         // fetch saying plainly if it can't reach the site; elsewhere as not yet, a
         // moment it didn't answer in
-        const readable = platform.offers.has.contains(.radio);
-        if (platform.status.wifi_connected() orelse !readable) return .connected;
+        if (platform.status.wifi_connected() orelse !radio_read) return .connected;
         if (now >= g.connect_until) return .no_wifi;
         return .waiting;
     }

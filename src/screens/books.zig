@@ -458,7 +458,9 @@ pub const Library = struct {
         };
         if (hero_id) |h| ix.read(h, &s.hero_slot);
         // While searching, every match is listed, the hero too
-        const leave_out = if (s.look.words.len == 0) hero_id else null;
+        // A heading in the hero's place lists every book, the hero's too
+        const headed = library_ui.heads(s.look.filter, s.look.words.words());
+        const leave_out = if (headed) null else hero_id;
         s.count = view.count_through(ix, in_order, s.through(l.sources.documents), leave_out);
         s.sorted = true;
         assert(s.count <= in_order.len);

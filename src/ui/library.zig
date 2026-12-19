@@ -1216,14 +1216,16 @@ pub const View = struct {
     /// results, or the hidden books; null for the hero, when there is one. The one place
     /// this is decided, for drawing, for taps, and for which books a page reads.
     pub fn heading(v: View) ?Heading {
-        const hidden = v.filter == .hidden;
+        if (!heads(v.filter, v.query)) return null;
         if (v.query.len > 0) {
-            assert(!hidden); // One or the other, as a search looks through every book
+            assert(v.filter != .hidden); // One or the other, as a search looks through every book
             return .{ .search = v.query };
         }
-        if (hidden) return .hidden;
-        if (v.filter == .articles) return .{ .articles = v.lists };
-        return null;
+        return switch (v.filter) {
+            .hidden => .hidden,
+            .articles => .{ .articles = v.lists },
+            .all, .unread, .read, .downloaded => unreachable, // `heads` takes none of them
+        };
     }
 
     /// Whether this page draws the hero: the first, without a heading in its place.
@@ -1231,6 +1233,17 @@ pub const View = struct {
         return v.index == 0 and v.heading() == null;
     }
 };
+
+/// Whether the first page of the library shown with `filter`, searched for `query`
+/// (empty for none), has a heading in the hero's place: a search's, the hidden books',
+/// or the articles'. The one rule, for drawing, taps, and which books a page lists.
+pub fn heads(filter: catalog.Filter, query: []const u8) bool {
+    const by_filter = switch (filter) {
+        .hidden, .articles => true,
+        .all, .unread, .read, .downloaded => false,
+    };
+    return query.len > 0 or by_filter;
+}
 
 /// A heading in the hero's place: a search's results, by its words, the hidden books,
 /// or the articles saved from the web, with what waits in the reading lists.
@@ -1387,7 +1400,10 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     digest.add(&h, view.filter);
     digest.add(&h, view.query);
     digest.add(&h, view.notice);
-    digest.add(&h, view.lists);
+    // Only the Articles' heading says what waits in the reading lists
+    if (view.heading()) |heading| {
+        if (heading == .articles) digest.add(&h, view.lists);
+    }
     // Only the hero says when: every other page, and the first without a book to lead
     // it, is the same past midnight
     if (books.hero != null) digest.add(&h, view.today);

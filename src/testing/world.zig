@@ -13,6 +13,7 @@ const offers = @import("../model/offers.zig");
 const file = @import("../sys/file.zig");
 const linux = @import("../sys/calls.zig");
 const path_in = @import("../base/path.zig").path_in;
+const fetched_model = @import("../model/fetched.zig");
 
 /// Why a fake couldn't start as the world says: no memory for it, or a file of the
 /// device's own it writes into the scenario's folder not written.
@@ -132,6 +133,6 @@ fn fetched_into(folder: []const u8, body: []const u8) bool {
     folder_buffer[folder.len] = 0;
     _ = linux.mkdir(folder_buffer[0..folder.len :0], 0o755); // Ignored: the write says
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const path = path_in(&path_buffer, folder, "fetched") catch return false;
+    const path = path_in(&path_buffer, folder, fetched_model.fetched_name) catch return false;
     return file.write_small(path, body);
 }

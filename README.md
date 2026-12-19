@@ -40,7 +40,7 @@ is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-w
   service's or a blog's, or a plain list of addresses. Type a site's name or a feed's
   address into the library's search, and noface finds the feed and shows it before you
   follow it; or put the address on a line of `reading-lists.txt` in noface's data
-  folder. New links wait under the Articles filter until you get them; each is saved
+  folder. New links wait in the library until you get them; each is saved
   as an article, or kept as it is when it's an EPUB or PDF. An article can be deleted
   from its actions.
 - Any book can be hidden. Hidden books stay out of the library and its search, and

@@ -154,6 +154,24 @@ fn hide(a: *const app.App, e: *const catalog.Entry) bool {
     return file.append_line(path, book);
 }
 
+/// Article `e` deleted: its file, then every file noface keeps of it beside its state
+/// (its place, notes, cover and pages, `state.Kind`), and its line among the hidden
+/// books, so an article saved later under its name starts afresh. Whether its file
+/// went: what's kept of it is let go of only once it has.
+fn delete_article(a: *const app.App, e: *const catalog.Entry) bool {
+    assert(a.state_dir.len > 0);
+    if (e.hidden and !unhide(a, e)) return false;
+    if (os.failed(calls.unlink(e.path.ptr))) return false;
+    const key = state.key_for(e.path);
+    for (std.enums.values(state.Kind)) |kind| {
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const path = state.file_path(&path_buffer, a.state_dir, kind, key) catch continue;
+        _ = calls.unlink(path); // Ignored: not there, a kind it never had
+    }
+    assert(key == state.key_for(e.path));
+    return true;
+}
+
 /// The longest name a book's line holds: a path as long as the library reads.
 const name_bytes_max = hidden.name_bytes_max(files.path_bytes_max);
 
@@ -333,7 +351,9 @@ pub const Sheet = struct {
             .confirm_delete => {
                 assert(s.asking == .delete);
                 assert(catalog.is_article(e.path, a.documents)); // Offered articles alone
-                if (os.failed(calls.unlink(e.path.ptr))) return .{ .done = .not_deleted };
+                // A cover being made of it finished first, never reading a file gone
+                s.lib.settle_cover();
+                if (!delete_article(a, e)) return .{ .done = .not_deleted };
                 log.info("deleted: {s}", .{e.title});
                 return .{ .done = .reload };
             },

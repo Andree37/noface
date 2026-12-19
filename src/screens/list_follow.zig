@@ -23,6 +23,7 @@ const url = @import("../web/url.zig");
 const feed = @import("../web/feed.zig");
 const fetched = @import("../model/fetched.zig");
 const platform = @import("../platform.zig");
+const unicode = @import("../text/unicode.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
 
@@ -71,8 +72,6 @@ const Attempt = union(enum) { typed, linked, usual: u32 };
 const shown_items_max = card.rows_longest - 2;
 /// The most of a list's title, and of each item's, kept to show: past a card's line.
 const shown_bytes_max = 160;
-
-const cancel_rows = [_]card.Row{.{ .label = "Cancel" }};
 
 /// Following the list at `address`, to open over `background` (`screen.open`).
 pub fn make(a: *app.App, background: display.Backdrop, address: []const u8) Following {
@@ -156,14 +155,16 @@ pub const Following = struct {
     pub fn draw(f: *Following, _: screen.Part) !void {
         const a = f.a;
         assert(f.background.holds(&a.display));
-        var subtitle_buffer: [url.typed_bytes_max + 64]u8 = undefined;
+        // Room for the longest host a feed's address holds, and the words about it
+        var subtitle_buffer: [article_download.address_bytes_max + 64]u8 = undefined;
         const subtitle = switch (f.step) {
             .connecting => "Connecting to Wi-Fi\u{2026}",
             .looking => line_of(&subtitle_buffer, "Looking for a feed at {s}", .{
                 url.host(f.address()),
             }),
-            .found => line_of(&subtitle_buffer, "{d} posts at {s}", .{
+            .found => line_of(&subtitle_buffer, "{d} post{s} at {s}", .{
                 f.items_count,
+                if (f.items_count == 1) "" else "s",
                 url.host(f.looked()),
             }),
         };
@@ -182,11 +183,11 @@ pub const Following = struct {
         assert(f.address_len > 0);
         var rows_buffer: [card.rows_longest]card.Row = undefined;
         const shown = f.rows(&rows_buffer);
-        const row = card.hit_with(t.y, @intCast(shown.len), null) orelse
-            return .{ .done = f.ended(.cancelled) }; // Above the card
-        if (row >= shown.len) return .stay; // Its title
-        if (std.mem.eql(u8, shown[row].label, "Cancel")) return .{ .done = f.ended(.cancelled) };
-        if (shown[row].quiet) return .stay; // An item, shown
+        // Above the card, its title, or an item shown: nothing
+        const row = card.hit_with(t.y, @intCast(shown.len), null) orelse return .stay;
+        if (row >= shown.len) return .stay;
+        if (row == shown.len - 1) return .{ .done = f.ended(.cancelled) }; // Its last row
+        if (shown[row].quiet) return .stay;
         assert(f.step == .found); // Follow is offered once a list is
         return .{ .done = f.ended(f.follow()) };
     }
@@ -253,11 +254,16 @@ pub const Following = struct {
         return f.next_usual(now);
     }
 
-    /// The look under way failed with `failure`: the address typed failing ends it, as
-    /// the site is no better at another path; any later look goes on to the next.
+    /// The look under way failed with `failure`: one that says the site can't be
+    /// reached ends it, as no other path of it would be either; the site's own answer
+    /// (no such page, too large, nothing) goes on to its next usual place.
     fn not_found(f: *Following, now: u64, failure: fetched.Failure) screen.Step(Followed) {
         assert(f.job == null);
-        if (f.attempt == .typed) return .{ .done = f.ended(.{ .not_fetched = failure }) };
+        const unreachable_site = switch (failure) {
+            .no_host, .no_connection, .insecure, .too_slow => true,
+            .refused, .too_large, .empty, .other => false,
+        };
+        if (unreachable_site) return .{ .done = f.ended(.{ .not_fetched = failure }) };
         return f.next_usual(now);
     }
 
@@ -297,6 +303,9 @@ pub const Following = struct {
             f.shown_lens[index] = kept(&f.shown_buffers[index], label);
         }
         f.step = .found;
+        // Nothing more is fetched: the device free to sleep, and noface's Wi-Fi pause
+        // made again, while the reader decides
+        f.going.give_back(f.a);
         assert(f.shown_count <= shown_items_max);
         return .{ .redraw = .all };
     }
@@ -329,9 +338,8 @@ pub const Following = struct {
 /// `text` copied into `buffer`, cut on a character to fit: how many bytes were kept.
 fn kept(buffer: *[shown_bytes_max]u8, text: []const u8) u32 {
     assert(text.len <= std.math.maxInt(u32));
-    var length: u32 = @intCast(@min(text.len, buffer.len));
-    // Never half a character: back to the start of the one cut
-    while (length < text.len and length > 0 and (text[length] & 0xc0) == 0x80) length -= 1;
+    const fits: u32 = @intCast(@min(text.len, buffer.len));
+    const length = unicode.start_at_or_before(text, fits); // Never half a character
     @memcpy(buffer[0..length], text[0..length]);
     assert(length <= buffer.len);
     return length;

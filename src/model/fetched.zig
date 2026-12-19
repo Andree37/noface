@@ -2,6 +2,9 @@
 //! family reads its own fetching tool's exit codes into one of these
 //! (platform/contracts.zig `Downloads`), so a card can say what to do about it.
 
+/// What a fetch is written as in its folder: a link's, a list's, or a test's.
+pub const fetched_name = "fetched";
+
 /// Why a fetch failed.
 pub const Failure = enum {
     /// The site's name was found nowhere: misspelt, or no such site.
@@ -21,12 +24,14 @@ pub const Failure = enum {
     /// Any other way.
     other,
 
-    /// Whether trying again later would come to the same: the site's own answer, as
-    /// against a connection that may come back or a site slow for now.
+    /// Whether trying again later would come to the same: only something larger than
+    /// a fetch takes. A refusal may be a site busy for now (HTTP 429 and 503 come to a
+    /// refusal too), and an empty answer a connection cut short, so those are tried
+    /// again, a few times at most (reading_lists.zig `tries_max`).
     pub fn lasting(f: Failure) bool {
         return switch (f) {
-            .refused, .too_large, .empty => true,
-            .no_host, .no_connection, .insecure, .too_slow, .other => false,
+            .too_large => true,
+            .refused, .empty, .no_host, .no_connection, .insecure, .too_slow, .other => false,
         };
     }
 

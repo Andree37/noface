@@ -452,6 +452,7 @@ pub const Snapshot = enum {
     follow,
     @"articles-waiting",
     @"articles-got",
+    delete,
 };
 
 /// What a family must offer for screen `which` to be taken, as the scenarios taking it
@@ -488,6 +489,7 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .follow,
         .@"articles-waiting",
         .@"articles-got",
+        .delete,
         => .empty,
     };
 }

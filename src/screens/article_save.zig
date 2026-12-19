@@ -37,7 +37,6 @@ pub const Saved = union(enum) {
     airplane,
     no_wifi,
     cant_start,
-    /// The page couldn't be fetched, or had no article in it.
     /// The page couldn't be fetched, and why.
     not_fetched: fetched.Failure,
     no_article,

@@ -17,8 +17,10 @@ const path_in = @import("base/path.zig").path_in;
 const memory = @import("base/memory.zig");
 const file = @import("sys/file.zig");
 const linux = @import("sys/calls.zig");
+const os = @import("sys/os.zig");
 const article_download = @import("article_download.zig");
 const feed_mod = @import("web/feed.zig");
+const fetched_model = @import("model/fetched.zig");
 const url = @import("web/url.zig");
 const test_paths = @import("sys/test_paths.zig");
 
@@ -75,13 +77,21 @@ pub fn followed(alloc: std.mem.Allocator, data_dir: []const u8) ![]const []const
     var addresses: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
-        const address = std.mem.trim(u8, line, " \t\r");
-        if (address.len == 0 or address[0] == '#') continue;
-        if (!url.fetchable(address)) continue;
-        try addresses.append(alloc, address);
+        try addresses.append(alloc, followed_address(line) orelse continue);
     }
     assert(addresses.items.len <= data.len);
     return addresses.items;
+}
+
+/// The address a line of the lists' file follows: its first word, when that's one
+/// noface fetches; null for a blank line, a note (`#`), or anything else.
+fn followed_address(line: []const u8) ?[]const u8 {
+    var words = std.mem.tokenizeAny(u8, line, " \t\r");
+    const address = words.next() orelse return null;
+    if (address[0] == '#') return null;
+    if (!url.fetchable(address)) return null;
+    assert(address.len <= line.len);
+    return address;
 }
 
 /// `address` followed: added to the file, which is made with its note if it isn't
@@ -153,29 +163,80 @@ const address_bytes_max = article_download.address_bytes_max;
 /// The longest a list's fetch may take.
 const list_us_max = @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
 
-/// The items found new and waiting for the reader to get them (`Get`), one a line:
-/// what's fetched for it (its book file, else its link), its title, and its list's
-/// title, by tabs. One that's been tried since is no longer waiting.
+/// The items found new and waiting for the reader to get them (`Get`), one a line, by
+/// tabs: how many times its fetch failed in a way that may pass (a digit, `tries_max`
+/// at most), what's fetched for it (its book file, else its link), its title, its
+/// list's title, and its list's key (`key_of`, as hex). An item done with, saved or
+/// given up on, has its line's first byte written over with `done_mark` where it lies;
+/// a line whose list is followed no more waits no more either. Pruned now and then
+/// (`prune_waiting`).
 const waiting_name = "reading-lists-waiting";
 
-/// A waiting item, as its line gives it.
-const Waiting = struct { target: []const u8, title: []const u8, list: []const u8 };
+/// What marks a waiting line done with, written over its tries' digit.
+const done_mark = '#';
+/// How many times a waiting item's fetch may fail in a way that may pass before it's
+/// given up on: a connection that comes back within a few gettings, never a site gone
+/// for good holding the list forever.
+const tries_max = 3;
 
-/// The waiting item line `line` gives: null for one that isn't (a damaged line).
+comptime {
+    assert(tries_max < 10); // One digit
+    assert(done_mark < '0' or done_mark > '9');
+}
+
+/// A waiting item, as its line gives it, and where its line starts in the file.
+const Waiting = struct {
+    tries: u32,
+    target: []const u8,
+    title: []const u8,
+    list: []const u8,
+    list_key: u64,
+};
+
+/// The waiting item line `line` gives: null for one done with, or that isn't one (a
+/// damaged line).
 fn waiting_of(line: []const u8) ?Waiting {
     assert(std.mem.indexOfScalar(u8, line, '\n') == null); // One line
     var fields = std.mem.splitScalar(u8, line, '\t');
+    const tries_text = fields.next() orelse return null;
+    if (tries_text.len != 1 or !std.ascii.isDigit(tries_text[0])) return null; // Done
     const target = fields.next() orelse return null;
     if (!url.fetchable(target)) return null;
     if (target.len > address_bytes_max) return null; // Past what's fetched
     const title = fields.next() orelse return null;
     const list = fields.next() orelse return null;
     if (list.len == 0) return null;
-    assert(target.len + title.len + list.len < line.len); // Its fields and two tabs
-    return .{ .target = target, .title = title, .list = list };
+    const list_hex = fields.next() orelse return null;
+    const list_key = std.fmt.parseInt(u64, list_hex, 16) catch return null;
+    assert(target.len + title.len + list.len < line.len); // Its fields and their tabs
+    return .{
+        .tries = tries_text[0] - '0',
+        .target = target,
+        .title = title,
+        .list = list,
+        .list_key = list_key,
+    };
 }
 
-/// How many items wait to be got in `data_dir`, read through a line at a time.
+/// Whether the list of key `list_key` is followed in `data_dir`: the lists' file read
+/// through, a line at a time.
+fn is_followed(data_dir: []const u8, list_key: u64) bool {
+    assert(data_dir.len > 0);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = data_path(&path_buffer, data_dir, file_name) catch return false;
+    if (file.size_of(path) > lists_bytes_max) return false;
+    const data = file.map(path) catch return false;
+    defer file.unmap(data);
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        const address = followed_address(line) orelse continue;
+        if (key_of(.list, address) == list_key) return true;
+    }
+    return false;
+}
+
+/// How many items wait to be got in `data_dir`, read through a line at a time: those
+/// not done with, of lists still followed.
 pub fn waiting_count(data_dir: []const u8) u32 {
     assert(data_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
@@ -186,13 +247,13 @@ pub fn waiting_count(data_dir: []const u8) u32 {
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         const item = waiting_of(line) orelse continue;
-        if (!was_tried(data_dir, key_of(.link, item.target))) count += 1;
+        if (is_followed(data_dir, item.list_key)) count += 1;
     }
     assert(count <= data.len);
     return count;
 }
 
-/// Whether `target` is waiting in `data_dir` already.
+/// Whether `target` is in the waiting file of `data_dir`, waiting or done with.
 fn is_waiting(data_dir: []const u8, target: []const u8) bool {
     assert(url.fetchable(target));
     assert(data_dir.len > 0);
@@ -202,32 +263,60 @@ fn is_waiting(data_dir: []const u8, target: []const u8) bool {
     defer file.unmap(data);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
-        const item = waiting_of(line) orelse continue;
-        if (std.mem.eql(u8, item.target, target)) return true;
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        _ = fields.next(); // Its tries, or its done mark
+        const named = fields.next() orelse continue;
+        if (std.mem.eql(u8, named, target)) return true;
     }
     return false;
 }
 
+/// Waiting line at byte `offset` of the waiting file of `data_dir` written over where
+/// it lies: its tries' digit made `byte` (another try, or `done_mark`).
+fn mark_waiting(data_dir: []const u8, offset: u32, byte: u8) void {
+    assert(byte == done_mark or std.ascii.isDigit(byte));
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = data_path(&path_buffer, data_dir, waiting_name) catch return;
+    const rc = linux.open(path, .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0);
+    if (os.failed(rc)) return; // Left as it was: tried again at the next getting
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd); // Ignored: nothing buffered to lose
+    const one = [1]u8{byte};
+    // Ignored: unwritten, the item is tried again, and noted tried after its try
+    _ = linux.pwrite(fd, &one, 1, @intCast(offset));
+    assert(fd >= 0);
+}
+
 /// The waiting file of `data_dir` written again with the items still waiting: those
-/// tried since left out, so it never grows past what's waiting. Read and written in
-/// `scratch`.
-fn prune_waiting(scratch: std.mem.Allocator, data_dir: []const u8) void {
+/// done with, and those of lists followed no more, left out, a line at a time through
+/// a small buffer, beside it and renamed over it, or removed once none is left.
+fn prune_waiting(data_dir: []const u8) void {
     assert(data_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = data_path(&path_buffer, data_dir, waiting_name) catch return;
-    const data = file.read_whole(scratch, path) catch return;
-    var kept: std.ArrayList(u8) = .empty;
+    const data = file.map(path) catch return;
+    defer file.unmap(data);
+    var write_buffer: [prune_buffer_bytes]u8 = undefined;
+    var out: file.Beside = undefined;
+    out.create(path, &write_buffer) catch return;
+    defer out.abandon(); // Left beside, unless put in place
+    var kept: u32 = 0;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         const item = waiting_of(line) orelse continue;
-        if (was_tried(data_dir, key_of(.link, item.target))) continue;
-        kept.appendSlice(scratch, line) catch return;
-        kept.append(scratch, '\n') catch return;
+        if (!is_followed(data_dir, item.list_key)) continue;
+        out.writer.write(line);
+        out.writer.write("\n");
+        kept += 1;
     }
-    assert(kept.items.len <= data.len + 1);
-    // Ignored: unwritten, the tried lines are passed over all the same
-    if (kept.items.len == 0) _ = linux.unlink(path) else _ = file.write_small(path, kept.items);
+    _ = out.finish() catch return;
+    // Ignored: unwritten, done lines are passed over all the same
+    if (kept == 0) _ = linux.unlink(path) else out.replace() catch return;
+    assert(kept <= data.len);
 }
+
+/// What a pruning writes through.
+const prune_buffer_bytes = 4096;
 
 /// A check of every list followed, a step at a time, each on a tick of the library's
 /// (`tick`): each list fetched in turn, and its items not seen before written down as
@@ -242,8 +331,9 @@ pub const Check = struct {
     /// The list's fetch, while it runs, and when it's given up on.
     job: ?article_download.Job = null,
     deadline_us: u64 = 0,
-    /// How many items it found new, in every list.
+    /// How many items it found new, in every list, and how many lists couldn't be read.
     found: u32 = 0,
+    unread: u32 = 0,
     /// The address of the list being checked.
     address_buffer: [address_bytes_max]u8 = undefined,
     address_len: u32 = 0,
@@ -268,6 +358,7 @@ pub const Check = struct {
         assert(c.job == null);
         c.list = 0;
         c.found = 0;
+        c.unread = 0;
         c.begin_list(places);
         c.budget.reset(.give_back);
         return c.running();
@@ -311,9 +402,10 @@ pub const Check = struct {
         if (places.now_us >= c.deadline_us) {
             c.job.?.cancel();
             log.info("list not read: too long", .{});
+            c.unread += 1;
         } else {
             const code = c.job.?.done() orelse return null; // Still fetching
-            if (code == 0) c.note_new(places);
+            if (code == 0) c.note_new(places) else c.unread += 1;
         }
         c.job = null;
         c.list += 1;
@@ -328,6 +420,7 @@ pub const Check = struct {
         assert(c.step == .list);
         const found = c.waiting_items(places) catch |err| {
             log.info("list not read: {s}", .{@errorName(err)});
+            c.unread += 1;
             return;
         };
         log.info("list: {d} new", .{found});
@@ -367,10 +460,11 @@ pub const Check = struct {
                 note_tried(data_dir, key); // Past the newest: never fetched
                 continue;
             }
-            const line = try std.fmt.allocPrint(alloc, "{s}\t{s}\t{s}", .{
+            const line = try std.fmt.allocPrint(alloc, "0\t{s}\t{s}\t{s}\t{x:0>16}", .{
                 target,
                 item.title,
                 list_title,
+                list_key,
             });
             try lines.append(alloc, line);
         }
@@ -387,15 +481,20 @@ pub const Check = struct {
 
 /// Getting the items waiting (`waiting_count`), the reader having asked: each saved in
 /// turn into its list's folder in the Articles folder (`article_download.Link`), a step
-/// at a time on the library's ticks, and noted as tried once its try is over, but for
-/// a fetch that failed in a way that may pass (`Failure.lasting`), left waiting. What a
+/// at a time on the library's ticks. Once its try is over an item is done with, noted
+/// as tried and marked so in the waiting file; but one whose fetch failed in a way that
+/// may pass (`Failure.lasting`) waits on, its tries counted, till `tries_max`. What a
 /// step reads it reads in the book's region, its `budget`, given back before the tick
 /// ends; the library ticks it as it does a check, never beside one.
 pub const Get = struct {
     budget: memory.Budget,
     step: enum { idle, between, link } = .idle,
-    /// The waiting file's line being got, and how many were got so far, of `total`.
-    line: u32 = 0,
+    /// Where in the waiting file the next line to look at starts, and the line of the
+    /// item being got, with its tries so far.
+    next_offset: u32 = 0,
+    line_offset: u32 = 0,
+    line_tries: u32 = 0,
+    /// How many were got so far, of `total`, and how many saved.
     done: u32 = 0,
     total: u32 = 0,
     saved: u32 = 0,
@@ -416,11 +515,10 @@ pub const Get = struct {
     /// Starts getting what's waiting in `places`: false when nothing is.
     pub fn start(g: *Get, places: Places) bool {
         assert(g.step == .idle);
-        prune_waiting(g.budget.allocator(), places.data_dir); // What a pause left tried
-        g.budget.reset(.give_back);
+        prune_waiting(places.data_dir); // What earlier gettings were done with
         g.total = waiting_count(places.data_dir);
         if (g.total == 0) return false;
-        g.line = 0;
+        g.next_offset = 0;
         g.done = 0;
         g.saved = 0;
         g.step = .between;
@@ -429,12 +527,13 @@ pub const Get = struct {
     }
 
     /// The getting stopped where it is: the item under way left waiting. How many it
-    /// had saved, which the library reads in.
+    /// had saved, which the library reads in once it's in front again.
     pub fn pause(g: *Get, data_dir: []const u8) u32 {
         assert(data_dir.len > 0);
         if (g.step == .link) g.link.cancel();
         g.step = .idle;
-        g.budget.reset(.give_back); // Nothing read: the waiting file is pruned as one starts
+        g.budget.reset(.give_back);
+        prune_waiting(data_dir); // Through a buffer of its own: nothing in the region
         const saved = g.saved;
         g.saved = 0;
         assert(!g.running());
@@ -453,13 +552,14 @@ pub const Get = struct {
             .link => g.link_ticked(places),
         }
         if (g.running()) return null;
-        prune_waiting(g.budget.allocator(), places.data_dir);
+        prune_waiting(places.data_dir);
         const saved = g.saved;
         g.saved = 0;
         return saved;
     }
 
-    /// The next waiting item started, or, with none left, the getting over.
+    /// The next waiting item, of a list still followed, started, or, with none left,
+    /// the getting over.
     fn next_item(g: *Get, places: Places) void {
         assert(g.step == .between);
         g.step = .idle; // Unless an item starts
@@ -467,13 +567,14 @@ pub const Get = struct {
         const path = data_path(&path_buffer, places.data_dir, waiting_name) catch return;
         const data = file.map(path) catch return;
         defer file.unmap(data);
-        var lines = std.mem.splitScalar(u8, data, '\n');
-        var at: u32 = 0;
-        while (lines.next()) |line| : (at += 1) {
-            if (at < g.line) continue;
-            g.line = at + 1;
-            const item = waiting_of(line) orelse continue;
-            if (was_tried(places.data_dir, key_of(.link, item.target))) continue;
+        if (data.len > std.math.maxInt(u32)) return; // Past any a drive's file mapped holds
+        // Bounded: each line moves the offset on through the file
+        while (g.next_offset < data.len) {
+            const line_start = g.next_offset;
+            const end = std.mem.indexOfScalarPos(u8, data, line_start, '\n') orelse data.len;
+            g.next_offset = @intCast(end + 1);
+            const item = waiting_of(data[line_start..end]) orelse continue;
+            if (!is_followed(places.data_dir, item.list_key)) continue;
             var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
             const docs = places.documents;
             const folder = article_download.list_path(&folder_buffer, docs, item.list) catch
@@ -481,30 +582,37 @@ pub const Get = struct {
             const data_dir = places.data_dir;
             const now_us = places.now_us;
             if (!g.link.start(data_dir, folder, item.target, item.title, now_us)) continue;
+            g.line_offset = line_start;
+            g.line_tries = item.tries;
             g.step = .link;
             return;
         }
         assert(!g.running());
     }
 
-    /// The item being got a step on: once it's over, noted as tried, whatever came of
-    /// it, and the next one started.
+    /// The item being got a step on: once it's over, done with, or, for a failure that
+    /// may pass, its try counted, and the next one started.
     fn link_ticked(g: *Get, places: Places) void {
         assert(g.step == .link);
         const alloc = g.budget.allocator();
         const outcome = g.link.tick(alloc, places.now_us, places.now_s) orelse return;
-        // Tried for good unless its fetch failed in a way that may pass: no connection,
-        // or a site slow for now, which leaves it waiting for the next getting
-        const tried = switch (outcome) {
-            .article, .book, .no_article, .not_saved => true,
-            .not_fetched => |failure| failure.lasting(),
-            .too_long => false,
+        const passing = switch (outcome) {
+            .article, .book, .no_article => false,
+            .not_fetched => |failure| !failure.lasting(),
+            .too_long, .not_saved => true, // A site slow for now, or a drive full for now
         };
         switch (outcome) {
             .article, .book => g.saved += 1,
             .not_fetched, .no_article, .too_long, .not_saved => {},
         }
-        if (tried) note_tried(places.data_dir, key_of(.link, g.link.address()));
+        const tries = g.line_tries + 1;
+        const data_dir = places.data_dir;
+        if (passing and tries < tries_max) {
+            mark_waiting(data_dir, g.line_offset, @intCast('0' + tries)); // Waits on
+        } else {
+            note_tried(data_dir, key_of(.link, g.link.address()));
+            mark_waiting(data_dir, g.line_offset, done_mark);
+        }
         g.done += 1;
         g.step = .between;
         assert(g.running());
@@ -518,7 +626,7 @@ pub fn fetched_bytes(alloc: std.mem.Allocator, data_dir: []const u8) !?[]const u
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const folder = try data_path(&path_buffer, data_dir, working_folder);
     var list_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const list_path = try path_in(&list_buffer, folder, article_download.fetched_name);
+    const list_path = try path_in(&list_buffer, folder, fetched_model.fetched_name);
     if (file.size_of(list_path) > feed_mod.list_bytes_max) return null;
     const data = file.read_whole(alloc, list_path) catch return null;
     assert(data.len <= feed_mod.list_bytes_max);
@@ -611,10 +719,11 @@ test "a list's new items wait once each, its first check its newest alone" {
     const folder = try data_path(&folder_buffer, dir, working_folder);
     _ = linux.mkdir(folder, 0o755);
     var list_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const fetched = try path_in(&list_buffer, folder, article_download.fetched_name);
+    const fetched = try path_in(&list_buffer, folder, fetched_model.fetched_name);
     try std.testing.expect(file.write_small(fetched, list.items));
     var check: Check = .{ .budget = .{ .name = "test", .child = alloc, .limit = 16 << 20 } };
     const address = "https://a.org/feed";
+    try std.testing.expect(try follow(alloc, dir, address));
     @memcpy(check.address_buffer[0..address.len], address);
     check.address_len = address.len;
     check.step = .list;
@@ -625,18 +734,24 @@ test "a list's new items wait once each, its first check its newest alone" {
     var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
     const waiting_path = try data_path(&waiting_buffer, dir, waiting_name);
     const waiting = try file.read_whole(alloc, waiting_path);
-    const book_line = "https://a.org/0.epub\tA book\tMy List\n";
+    const book_line = "0\thttps://a.org/0.epub\tA book\tMy List\t";
     try std.testing.expect(std.mem.startsWith(u8, waiting, book_line));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, waiting, "https://a.org/1\t"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, waiting, "\thttps://a.org/1\t"));
     // The two past the newest noted as tried, and the list as checked once
     try std.testing.expect(was_tried(dir, key_of(.link, "https://a.org/11")));
     try std.testing.expect(was_tried(dir, key_of(.list, address)));
     // Checked again: nothing new, as the newest wait already
     try std.testing.expectEqual(@as(u32, 0), try check.waiting_items(places));
-    // One tried since: no longer waiting, and pruned from the file
-    note_tried(dir, key_of(.link, "https://a.org/0.epub"));
+    // One tried once, waiting on; one done with: no longer waiting, and pruned
+    mark_waiting(dir, 0, '1');
+    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir));
+    mark_waiting(dir, 0, done_mark);
     try std.testing.expectEqual(@as(u32, first_items - 1), waiting_count(dir));
-    prune_waiting(alloc, dir);
+    prune_waiting(dir);
     const pruned = try file.read_whole(alloc, waiting_path);
     try std.testing.expect(std.mem.indexOf(u8, pruned, "0.epub") == null);
+    // Its list followed no more: nothing of it waits
+    var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
+    try std.testing.expect(file.write_small(try data_path(&lists_buffer, dir, file_name), "\n"));
+    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir));
 }

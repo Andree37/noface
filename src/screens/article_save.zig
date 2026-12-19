@@ -18,6 +18,7 @@ const file = @import("../sys/file.zig");
 const os = @import("../sys/os.zig");
 const article_download = @import("../article_download.zig");
 const url = @import("../web/url.zig");
+const fetched = @import("../model/fetched.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
 
@@ -27,7 +28,7 @@ comptime {
 }
 
 /// How saving ended.
-pub const Saved = enum {
+pub const Saved = union(enum) {
     saved,
     /// A book noface opens, kept as it is.
     book,
@@ -37,7 +38,8 @@ pub const Saved = enum {
     no_wifi,
     cant_start,
     /// The page couldn't be fetched, or had no article in it.
-    no_page,
+    /// The page couldn't be fetched, and why.
+    not_fetched: fetched.Failure,
     no_article,
     too_long,
     not_saved,
@@ -52,7 +54,7 @@ pub const Saved = enum {
             .airplane => "Airplane mode is on. Turn it off in the light panel, then try again.",
             .no_wifi => "No Wi-Fi. Connect to a network, then try again.",
             .cant_start => "The article couldn't be fetched.",
-            .no_page => "The page couldn't be fetched.",
+            .not_fetched => |failure| failure.said(),
             .no_article => "No article found on that page.",
             .too_long => "The page took too long to fetch.",
             .not_saved => "The article couldn't be saved.",
@@ -189,7 +191,7 @@ fn saved_of(outcome: article_download.Outcome) Saved {
     return switch (outcome) {
         .article => .saved,
         .book => .book,
-        .no_page => .no_page,
+        .not_fetched => |failure| .{ .not_fetched = failure },
         .no_article => .no_article,
         .too_long => .too_long,
         .not_saved => .not_saved,

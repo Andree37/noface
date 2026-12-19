@@ -352,15 +352,18 @@ pub const Check = struct {
         const list_title = title_of(feed, c.address());
         const list_key = key_of(.list, c.address());
         const first = !was_tried(data_dir, list_key);
-        var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
-        const path = try data_path(&waiting_buffer, data_dir, waiting_name);
-        var found: u32 = 0;
+        // The new items chosen first, and those past a first check's newest noted as
+        // tried with the list itself, so a write cut short below leaves only the chosen
+        // to be written down at the next check, never an older one in their place
+        var lines: std.ArrayList([]const u8) = .empty;
+        var queued_keys: std.AutoHashMapUnmanaged(u64, void) = .empty;
         for (feed.items) |item| {
             const target = item.file orelse item.address;
             if (target.len > address_bytes_max) continue; // Past what's fetched
             const key = key_of(.link, target);
             if (was_tried(data_dir, key) or is_waiting(data_dir, target)) continue;
-            if (first and found == first_items) {
+            if ((try queued_keys.getOrPut(alloc, key)).found_existing) continue; // Twice
+            if (first and lines.items.len == first_items) {
                 note_tried(data_dir, key); // Past the newest: never fetched
                 continue;
             }
@@ -369,18 +372,23 @@ pub const Check = struct {
                 item.title,
                 list_title,
             });
-            if (!file.append_line(path, line)) return error.NotSaved;
-            found += 1;
+            try lines.append(alloc, line);
         }
         if (first) note_tried(data_dir, list_key);
-        assert(found <= feed.items.len);
-        return found;
+        var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const path = try data_path(&waiting_buffer, data_dir, waiting_name);
+        for (lines.items) |line| {
+            if (!file.append_line(path, line)) return error.NotSaved;
+        }
+        assert(lines.items.len <= feed.items.len);
+        return @intCast(lines.items.len);
     }
 };
 
 /// Getting the items waiting (`waiting_count`), the reader having asked: each saved in
 /// turn into its list's folder in the Articles folder (`article_download.Link`), a step
-/// at a time on the library's ticks, and noted as tried once its try is over. What a
+/// at a time on the library's ticks, and noted as tried once its try is over, but for
+/// a fetch that failed in a way that may pass (`Failure.lasting`), left waiting. What a
 /// step reads it reads in the book's region, its `budget`, given back before the tick
 /// ends; the library ticks it as it does a check, never beside one.
 pub const Get = struct {
@@ -408,6 +416,8 @@ pub const Get = struct {
     /// Starts getting what's waiting in `places`: false when nothing is.
     pub fn start(g: *Get, places: Places) bool {
         assert(g.step == .idle);
+        prune_waiting(g.budget.allocator(), places.data_dir); // What a pause left tried
+        g.budget.reset(.give_back);
         g.total = waiting_count(places.data_dir);
         if (g.total == 0) return false;
         g.line = 0;
@@ -424,8 +434,7 @@ pub const Get = struct {
         assert(data_dir.len > 0);
         if (g.step == .link) g.link.cancel();
         g.step = .idle;
-        prune_waiting(g.budget.allocator(), data_dir);
-        g.budget.reset(.give_back);
+        g.budget.reset(.give_back); // Nothing read: the waiting file is pruned as one starts
         const saved = g.saved;
         g.saved = 0;
         assert(!g.running());
@@ -484,11 +493,18 @@ pub const Get = struct {
         assert(g.step == .link);
         const alloc = g.budget.allocator();
         const outcome = g.link.tick(alloc, places.now_us, places.now_s) orelse return;
+        // Tried for good unless its fetch failed in a way that may pass: no connection,
+        // or a site slow for now, which leaves it waiting for the next getting
+        const tried = switch (outcome) {
+            .article, .book, .no_article, .not_saved => true,
+            .not_fetched => |failure| failure.lasting(),
+            .too_long => false,
+        };
         switch (outcome) {
             .article, .book => g.saved += 1,
-            .no_page, .no_article, .too_long, .not_saved => {},
+            .not_fetched, .no_article, .too_long, .not_saved => {},
         }
-        note_tried(places.data_dir, key_of(.link, g.link.address()));
+        if (tried) note_tried(places.data_dir, key_of(.link, g.link.address()));
         g.done += 1;
         g.step = .between;
         assert(g.running());

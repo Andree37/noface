@@ -19,6 +19,7 @@ const article_book = @import("web/article_book.zig");
 const url = @import("web/url.zig");
 const formats = @import("formats.zig");
 const catalog = @import("model/catalog.zig");
+const fetched_model = @import("model/fetched.zig");
 const os = @import("sys/os.zig");
 
 /// The folder in the data folder a link and its pictures are fetched into, emptied as
@@ -164,13 +165,13 @@ fn started(argv: [*:null]const ?[*:0]const u8) ?Job {
 }
 
 /// How a link's saving ended.
-pub const Outcome = enum {
+pub const Outcome = union(enum) {
     /// Its page's article saved as a book.
     article,
     /// A book noface opens, kept as it is.
     book,
-    /// It couldn't be fetched.
-    no_page,
+    /// It couldn't be fetched, and why.
+    not_fetched: fetched_model.Failure,
     /// A page with no article in it, or too large to read.
     no_article,
     /// Its fetch ran past `save_us_max`.
@@ -262,11 +263,13 @@ pub const Link = struct {
             // Out of time for the pictures: the article saved with those fetched
             return l.ended(l.saved(alloc, now_s));
         }
-        const ok = (l.job.?.done() orelse return null) == 0;
+        const code = l.job.?.done() orelse return null;
         l.job = null;
         switch (l.step) {
             .fetching => {
-                if (!ok) return l.ended(.no_page);
+                if (code != 0) {
+                    return l.ended(.{ .not_fetched = platform.downloads.failure_of(code) });
+                }
                 return l.fetched(alloc);
             },
             .pictures => return l.ended(l.saved(alloc, now_s)),

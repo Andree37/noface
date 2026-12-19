@@ -21,6 +21,15 @@ pub const Failure = enum {
     /// Any other way.
     other,
 
+    /// Whether trying again later would come to the same: the site's own answer, as
+    /// against a connection that may come back or a site slow for now.
+    pub fn lasting(f: Failure) bool {
+        return switch (f) {
+            .refused, .too_large, .empty => true,
+            .no_host, .no_connection, .insecure, .too_slow, .other => false,
+        };
+    }
+
     /// What the reader is told, and what to do about it.
     // Assertions: a table, every failure of which has a line.
     pub fn said(f: Failure) []const u8 {

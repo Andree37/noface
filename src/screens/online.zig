@@ -69,9 +69,11 @@ pub const Going = struct {
             g.connect_until = now + connect_us_max;
         }
         assert(g.held != null); // Taken, and kept till it's given back
-        // No answer, on a device that can't be asked or a moment it doesn't say, taken
-        // as connected: the fetch says plainly if it can't reach the site
-        if (platform.status.wifi_connected() orelse true) return .connected;
+        // No answer: on a family whose radio noface can't read, taken as connected, the
+        // fetch saying plainly if it can't reach the site; elsewhere as not yet, a
+        // moment it didn't answer in
+        const readable = platform.offers.has.contains(.radio);
+        if (platform.status.wifi_connected() orelse !readable) return .connected;
         if (now >= g.connect_until) return .no_wifi;
         return .waiting;
     }

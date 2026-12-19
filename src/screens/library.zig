@@ -541,8 +541,12 @@ pub fn run_library(a: *app.App) !void {
         .lists_waiting = reading_lists.waiting_count(a.state_dir),
     };
     defer b.lib.deinit();
-    // A check's or a getting's fetch stopped as the library ends, never left running
-    defer b.pause_reading();
+    // A check's or a getting's fetch stopped as the library ends, never left running:
+    // a cover made beside let go of first, as a pause may read the library again
+    defer {
+        b.lib.settle_cover();
+        b.pause_reading();
+    }
     assert(b.pages.shown_buf().len == a.display.screen.pixels.len);
     // Started while the device is locked: the "going to lock" event has passed, so
     // show the lock screen now, as if it had just arrived. Otherwise the library
@@ -1787,6 +1791,7 @@ const Browser = struct {
             b.lib.settle_cover();
             if (!b.reading.start(places)) return b.lists_checked(0); // None followed
             assert(b.a.regions.book.empty());
+            b.next_look_us = @min(b.next_look_us, now + reading_poll_us);
             if (b.reading_asked) return .{ .page = .{} }; // Its button says it's checking
         }
         b.next_look_us = @min(b.next_look_us, now + reading_poll_us);
@@ -1855,14 +1860,14 @@ const Browser = struct {
         };
         b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
         b.reload(.as_is);
-        return .{ .page = .{ .notice = got_notice(saved, b.lists_waiting) } };
+        return .{ .page = .{ .notice = got_notice(saved, b.getting.done) } };
     }
 
-    /// What a getting that saved `saved` items says, `left` still waiting after it.
-    fn got_notice(saved: u32, left: u32) []const u8 {
+    /// What a getting that saved `saved` of the `tried` items it tried says.
+    fn got_notice(saved: u32, tried: u32) []const u8 {
+        assert(saved <= tried);
         if (saved == 0) return "The articles couldn't be saved.";
-        assert(saved > 0);
-        if (left > 0) return "Some articles couldn't be saved.";
+        if (saved < tried) return "Some articles couldn't be saved.";
         return "New articles saved.";
     }
 
@@ -1870,7 +1875,13 @@ const Browser = struct {
     /// waiting, the lists checked now; nothing while either runs.
     fn ask_lists(b: *Browser, now: u64) Next {
         assert(b.over == .none);
-        if (b.getting.running() or b.reading.running()) return .nothing;
+        if (b.getting.running()) return .nothing; // Its button says how far it's got
+        if (b.reading.running()) {
+            // A check under way by itself: said as asked for, its end said too
+            if (b.reading_asked) return .nothing;
+            b.reading_asked = true;
+            return .{ .page = .{} };
+        }
         if (!online.likely_on(b.a)) {
             return .{ .page = .{ .notice = "Connect to Wi-Fi to get your articles." } };
         }

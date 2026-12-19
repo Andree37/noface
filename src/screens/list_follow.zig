@@ -225,6 +225,7 @@ pub const Following = struct {
     fn look(f: *Following, now: u64, at: []const u8, attempt: Attempt) screen.Step(Followed) {
         assert(f.step == .looking);
         assert(f.job == null);
+        f.attempt = attempt; // So a look that can't be made goes on as one that failed
         if (at.len > f.looked_buffer.len) return f.not_found(now, .other);
         @memcpy(f.looked_buffer[0..at.len], at); // `at` may be in the budget, reset after
         f.looked_len = @intCast(at.len);

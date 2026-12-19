@@ -321,7 +321,7 @@ log screen: LibrarySearch done by tap
 still
 tap library.heading_button
 drawn 150
-log library tap clear_heading at
+log library tap heading_button at
 still
 
 # Searching again, with a slip taken back and a space: "ox", backspace, a space, "b",

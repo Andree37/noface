@@ -10,6 +10,8 @@ pub const storage = platform.storage;
 pub const system_fonts = platform.system_fonts;
 /// What the status bar shows, as the device says it.
 pub const status = platform.status;
+/// How the device fetches from the web, and the longest one fetch may take.
+pub const downloads = platform.downloads;
 /// Whether the device is awake, and keeping it so.
 pub const power = platform.power;
 /// What the device family offers the screens: the quick panel's tiles among it.

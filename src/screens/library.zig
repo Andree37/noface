@@ -1882,6 +1882,7 @@ const Browser = struct {
             return .{ .page = .{} }; // One more done: its count said
         };
         platform.power.hold_awake(false);
+        log.info("lists got {d} of {d}", .{ saved, b.getting.done });
         b.reload(.as_is);
         return .{ .page = .{ .notice = got_notice(saved, b.getting.done) } };
     }

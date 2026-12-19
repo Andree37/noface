@@ -114,8 +114,13 @@ a test never touches the reader's own books, places or settings.
 soon it draws. Each script in `tools/e2e/` covers one part of noface, with time budgets
 for each step: `reader.e2e` every gesture the reader has, `library.e2e` every control
 the library has, `running.e2e` running mode, `sheets.e2e` what opens over a book and
-the library, `goto.e2e` paging Go To's list, and `notes.e2e` a footnote's panel and a
-picture shown whole. Every control is tapped by its name (`screens/places.zig`); what
+the library, `goto.e2e` paging Go To's list, `notes.e2e` a footnote's panel and a
+picture shown whole, and `web.e2e` the web: a blog followed from its site's name, its
+posts waiting under Articles till they're got, one deleted, the lists checked again,
+and an article saved from its address. `web.e2e` needs Wi-Fi and the blog it follows
+up: its `online` step passes over the rest of the script, the script passing, when the
+Kindle isn't connected, and its `log_within` steps wait longer than `log` does, as long
+as a fetch may take. Every control is tapped by its name (`screens/places.zig`); what
 moves with the text, a footnote's mark, a picture, a highlight's Delete bubble, is
 tapped where noface's log says it drew it (`tap placed note`, `screens/placed.zig`);
 only words on a page are tapped where they are. So the scripts follow the layout.

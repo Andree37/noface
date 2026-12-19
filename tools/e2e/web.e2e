@@ -1,0 +1,190 @@
+# The web, on a Kindle on Wi-Fi: a blog followed from its site's name, the feed its
+# page names found and shown before Follow; its newest posts noted at the check the
+# follow makes due, waiting under Articles till its button gets them; one deleted
+# from its actions after its question; the lists checked again from the button;
+# and an article saved from its address. Fetches take their time: `log_within`. Needs
+# Wi-Fi and the site up: without Wi-Fi the script passes over the rest
+online
+still
+
+# Followed from the search: the card finds the feed and shows it
+tap library.search
+log screen: LibrarySearch opened
+still
+tap key.w
+still
+tap key.i
+still
+tap key.t
+still
+tap key.h
+still
+tap key.o
+still
+tap key.u
+still
+tap key.t
+still
+tap key.123
+still
+tap key.123.dot
+still
+tap key.abc
+still
+tap key.b
+still
+tap key.o
+still
+tap key.a
+still
+tap key.t
+still
+tap key.s
+still
+tap library.found.1
+log screen: Following opened
+log_within 60000 follow found
+still
+shot web-follow-found
+tap card.6.4 # Follow, under the newest four posts
+log follow: followed
+still
+
+# The check the follow makes due: the newest posts noted, none fetched
+log_within 60000 list: 10 new
+still
+
+# Under Articles, its button gets them
+tap library.filter
+drawn 150
+log screen: FilterList opened
+still
+tap library.filter.articles
+drawn 150
+still
+shot web-articles-waiting
+tap library.heading_button
+log library tap heading_button
+log_within 600000 lists got
+still
+shot web-articles-got
+
+# One held: Delete article asks first, then deletes it and what's kept of it
+hold library.book.first 1000
+log sheet:
+still
+tap card.3.2 # Delete article
+drawn 150
+still
+shot web-delete
+tap card.2.0 # Delete it
+log deleted:
+still
+
+# Check for new, with nothing waiting: the lists checked again, nothing new in them
+# now (the panel's Sync asks the same, played by the scenarios: here it would sync the
+# reader's own account)
+tap library.heading_button
+log library tap heading_button
+log_within 60000 Nothing new in your reading lists
+still
+
+# An article saved from its address: Save article
+tap library.search
+log screen: LibrarySearch opened
+still
+tap key.w
+still
+tap key.i
+still
+tap key.t
+still
+tap key.h
+still
+tap key.o
+still
+tap key.u
+still
+tap key.t
+still
+tap key.123
+still
+tap key.123.dot
+still
+tap key.abc
+still
+tap key.b
+still
+tap key.o
+still
+tap key.a
+still
+tap key.t
+still
+tap key.s
+still
+tap key.123
+still
+tap key.123.slash
+still
+tap key.abc
+still
+tap key.b
+still
+tap key.l
+still
+tap key.o
+still
+tap key.g
+still
+tap key.123
+still
+tap key.123.slash
+still
+tap key.abc
+still
+tap key.w
+still
+tap key.h
+still
+tap key.y
+still
+tap key.123
+still
+tap key.123.dash
+still
+tap key.abc
+still
+tap key.a
+still
+tap key.s
+still
+tap key.y
+still
+tap key.n
+still
+tap key.c
+still
+tap key.123
+still
+tap key.123.dash
+still
+tap key.abc
+still
+tap key.r
+still
+tap key.u
+still
+tap key.s
+still
+tap key.t
+still
+tap key.123
+still
+tap key.123.slash
+still
+tap library.found.0
+log screen: Saving opened
+log_within 120000 article: saved
+still
+shot web-article-saved

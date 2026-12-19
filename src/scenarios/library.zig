@@ -29,6 +29,7 @@ const Step = taps.Step;
 const typed = taps.typed;
 const hold = taps.hold;
 const keyboard = @import("../ui/keyboard.zig");
+const menu = @import("../ui/menu.zig");
 const wait = taps.wait;
 const library_screen = @import("../screens/library.zig");
 const catalog = @import("../model/catalog.zig");
@@ -578,6 +579,32 @@ pub const all = [_]Scenario{
                 try expect(asking.looks_right, "the question to delete looks different");
                 const deleted = try play_on(world, &(ask_delete ++ .{ card_row(2, 0), settle }));
                 try expect(deleted.screen_hash != got.screen_hash, "the article wasn't deleted");
+            }
+        }.run,
+    },
+    .{
+        .name = "Sync in the library's panel checks the reading lists too, and says what it " ++
+            "found, which opening and closing the panel doesn't",
+        .needs = .initOne(.cloud_sync),
+        .run = struct {
+            fn run() !void {
+                const world: World = .{
+                    .library = true,
+                    .device = .{ .radio = .{ .online = true } },
+                    .web = .{ .pages = &blog_web },
+                };
+                const open_panel = tap_on(library_ui.place(.menu));
+                const sync = tap_on(menu.place(platform.offers, .sync).?);
+                const close_panel = tap_on(menu.place(platform.offers, .close).?);
+                const checked = follow_blog ++ .{ taps.wait(check_ms), settle };
+                const synced = try play_on(world, &(checked ++ .{
+                    open_panel,          settle, sync, settle, close_panel, settle,
+                    taps.wait(check_ms), settle,
+                }));
+                const closed = try play_on(world, &(checked ++ .{
+                    open_panel, settle, close_panel, settle, taps.wait(check_ms), settle,
+                }));
+                try expect(synced.screen_hash != closed.screen_hash, "Sync didn't check");
             }
         }.run,
     },

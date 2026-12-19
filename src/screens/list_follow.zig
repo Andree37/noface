@@ -303,6 +303,7 @@ pub const Following = struct {
             f.shown_lens[index] = kept(&f.shown_buffers[index], label);
         }
         f.step = .found;
+        log.info("follow found: {d} posts", .{f.items_count});
         // Nothing more is fetched: the device free to sleep, and noface's Wi-Fi pause
         // made again, while the reader decides
         f.going.give_back(f.a);

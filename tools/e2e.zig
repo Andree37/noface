@@ -62,6 +62,9 @@ const poll_ms = 5;
 const still_ms = 400;
 /// Longest wait for a log line, or for the screen to settle.
 const wait_ms_max = 10_000;
+/// The longest a script waits for what a fetch from the web brings (`log_within`): a
+/// family's fetch's most, as a slow site may take it.
+const web_wait_ms_max = core.downloads.fetch_s_max * 1000;
 /// The log written since a touch that's searched, at most: far more than one step logs.
 const log_read_max = 256 << 10;
 /// A drag's moves come this often, as a touch panel reports a moving finger, about: so
@@ -300,6 +303,7 @@ const suite = [_]Script{
     .{ .name = "notes", .text = @embedFile("e2e/notes.e2e"), .shelf = .notes },
     .{ .name = "pdf", .text = @embedFile("e2e/pdf.e2e"), .shelf = .pdf },
     .{ .name = "locked", .text = @embedFile("e2e/locked.e2e"), .shelf = .locked },
+    .{ .name = "web", .text = @embedFile("e2e/web.e2e"), .shelf = .books },
 };
 const Script = struct { name: []const u8, text: []const u8, shelf: Shelf };
 
@@ -514,6 +518,15 @@ fn play(script: []const u8, folder: Folder) bool {
         if (line.len == 0) continue;
         // Read before any touch already (`script_reads`): it reads the same now
         const parsed = parse_step(line) catch |err| return step_failed(line_number, line, err);
+        if (parsed == .online) {
+            // Asked of the device itself, as noface's status strip asks it
+            if (!(core.status.wifi_connected() orelse false)) {
+                std.debug.print("skip {d}: no Wi-Fi, the rest passed over\n", .{line_number});
+                return true;
+            }
+            std.debug.print("ok   {d}: {s}\n", .{ line_number, line });
+            continue;
+        }
         const took_ms = step(&run, parsed) catch |err| return step_failed(line_number, line, err);
         passed += 1;
         if (took_ms) |ms| {
@@ -700,6 +713,10 @@ fn script_reads(script: []const u8) bool {
 const Step = union(enum) {
     drawn: u32, // The budget, in ms, for the screen to change after the last touch
     log: []const u8, // Text to wait for in noface's log
+    /// Text to wait for in noface's log longer than `log` does: a fetch from the web.
+    log_within: struct { ms: u32, wanted: []const u8 },
+    /// The rest of the script needs Wi-Fi: passed over, the script passing, without it.
+    online,
     still,
     shot: []const u8, // The shot's name
     wait: u32, // In ms
@@ -721,6 +738,14 @@ fn parse_step(line: []const u8) Failure!Step {
         if (wanted.len == 0) return error.Usage;
         return .{ .log = wanted };
     }
+    if (std.mem.eql(u8, verb, "log_within")) {
+        const ms = try number(&words);
+        if (ms <= wait_ms_max or ms > web_wait_ms_max) return error.Usage; // Else `log`
+        const wanted = std.mem.trim(u8, words.rest(), " \t");
+        if (wanted.len == 0) return error.Usage;
+        return .{ .log_within = .{ .ms = ms, .wanted = wanted } };
+    }
+    if (std.mem.eql(u8, verb, "online")) return .online;
     if (std.mem.eql(u8, verb, "still")) return .still;
     if (std.mem.eql(u8, verb, "shot")) return .{ .shot = words.next() orelse return error.Usage };
     if (std.mem.eql(u8, verb, "wait")) return .{ .wait = try number(&words) };
@@ -733,7 +758,9 @@ fn step(run: *Run, parsed: Step) Failure!?u32 {
     assert(!run.panel.finger_down);
     switch (parsed) {
         .drawn => |budget_ms| return try drawn(run, budget_ms),
-        .log => |wanted| try wait_for_log(run, wanted),
+        .log => |wanted| try wait_for_log(run, wanted, wait_ms_max),
+        .log_within => |w| try wait_for_log(run, w.wanted, w.ms),
+        .online => unreachable, // Played by `play`, which may end the script there
         .still => try settled(run),
         .shot => |name| try shot(run, name),
         .wait => |ms| sleep_ms(ms),
@@ -916,9 +943,10 @@ fn shot(run: *const Run, name: []const u8) Failure!void {
 
 /// Waits for a line with `wanted` in what the log gained since the last touch, and
 /// notes where it ends (`Run.answered_mark`).
-fn wait_for_log(run: *Run, wanted: []const u8) Failure!void {
+fn wait_for_log(run: *Run, wanted: []const u8, ms: u32) Failure!void {
     assert(wanted.len > 0);
-    const deadline = now_us() + wait_ms_max * 1000;
+    assert(ms <= web_wait_ms_max);
+    const deadline = now_us() + @as(u64, ms) * 1000;
     // Bounded by the deadline
     while (now_us() < deadline) {
         if (try log_find(run.log_path, run.log_mark, wanted)) |end| {

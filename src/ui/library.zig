@@ -1094,8 +1094,11 @@ pub fn draw_status(fonts: Fonts, page: Page, quick: *const quick_model.Quick) !v
 }
 
 /// How a heading says how many books there are, and the most that takes.
-const heading_count_format = "{d} book{s}";
-const heading_count_bytes_max = std.fmt.count(heading_count_format, .{ std.math.maxInt(u32), "s" });
+const heading_count_format = "{d} {s}{s}";
+const heading_count_bytes_max = std.fmt.count(
+    heading_count_format,
+    .{ std.math.maxInt(u32), "article", "s" },
+);
 
 /// A search's words as a heading says them, in quotation marks, and the most that takes:
 /// the longest search typed, whole.
@@ -1108,6 +1111,7 @@ const HeadingText = struct {
     headline: []const u8,
     quoted: bool, // The headline in quotation marks: a search's words
     count: u32, // Books shown
+    noun: []const u8 = "book", // What each is called, one of them
     button: []const u8, // What its button says: back to all books, or the lists' action
 };
 
@@ -1130,7 +1134,8 @@ fn draw_heading(fonts: Fonts, page: Page, heading: HeadingText) !void {
     try draw.clipped(fonts.hero, page, left, headline_y, headline, avail);
     var count: [heading_count_bytes_max]u8 = undefined;
     const plural = if (heading.count == 1) "" else "s";
-    const books = line_of(&count, heading_count_format, .{ heading.count, plural });
+    assert(heading.noun.len <= "article".len); // Within the count's room
+    const books = line_of(&count, heading_count_format, .{ heading.count, heading.noun, plural });
     try fonts.small.draw(page, left, hero_top + search_head.count_drop, books);
     const label = heading.button;
     const w = try fonts.small.measure(label);
@@ -1323,6 +1328,7 @@ fn heading_text(
             .headline = "Articles",
             .quoted = false,
             .count = books.count,
+            .noun = "article",
             .button = lists_button(lists, button_buffer),
         },
     };

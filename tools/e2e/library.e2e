@@ -319,7 +319,7 @@ tap key.search
 drawn 150
 log screen: LibrarySearch done by tap
 still
-tap library.clear_heading
+tap library.heading_button
 drawn 150
 log library tap clear_heading at
 still

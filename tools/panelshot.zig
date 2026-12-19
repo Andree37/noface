@@ -358,7 +358,7 @@ fn render_sheet(shot: *const Shot) !void {
     var list: [4]sheet.Option = undefined;
     const asking: ?sheet.Question = if (shot.argv.len > 2) .remove else null;
     const entry = &entries[visible[0]];
-    const options = sheet.options(entry, asking, core.offers, &list);
+    const options = sheet.options(entry, asking, core.offers, core.storage.documents, &list);
     var row_buffer: [3]core.card.Row = undefined;
     var subtitle_buffer: [320]u8 = undefined;
     const subtitle = sheet.subtitle(&subtitle_buffer, entry, asking, core.offers);

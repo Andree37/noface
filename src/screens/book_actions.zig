@@ -120,6 +120,7 @@ pub const Change = enum {
     not_marked,
     not_hidden,
     not_unhidden,
+    not_deleted,
 };
 
 /// Asks the store for book `e`, in the cloud: what its Download, or a tap on it, does.
@@ -136,6 +137,8 @@ pub fn download(e: *const catalog.Entry) Change {
 pub const not_hidden_notice = "This book couldn't be hidden.";
 /// Said when a hidden book couldn't be shown again: likewise.
 pub const not_unhidden_notice = "This book couldn't be shown again.";
+/// Said when an article couldn't be deleted: likewise.
+pub const not_deleted_notice = "This article couldn't be deleted.";
 
 /// Hides book `e`, wherever it is, from the library: its name added to the hidden
 /// books' file (model/hidden.zig), which the next library build reads. Whether it
@@ -251,7 +254,8 @@ pub const Sheet = struct {
         assert(s.round < sheet_rounds_max);
         assert((s.round == 1) == (s.asking != null)); // Asked on the second round only
         const e = s.e;
-        s.list = book_actions.options(e, s.asking, platform.offers, &s.list_buffer);
+        const documents = s.a.documents;
+        s.list = book_actions.options(e, s.asking, platform.offers, documents, &s.list_buffer);
         assert(s.list.len <= s.list_buffer.len);
         // A book being downloaded has nothing to pick: its card says so, and a tap
         // above it closes it
@@ -308,17 +312,30 @@ pub const Sheet = struct {
         return listed;
     }
 
+    /// Question `question` asked on the next round, in place of the book's actions.
+    fn ask(s: *Sheet, question: book_actions.Question) screen.Step(Change) {
+        assert(s.asking == null);
+        assert(s.round == 0);
+        s.asking = question;
+        s.round += 1;
+        return s.show_round();
+    }
+
     /// What the action picked on the card does.
     fn act(s: *Sheet, option: book_actions.Option) screen.Step(Change) {
         const a = s.a;
         const e = s.e;
         switch (option) {
             .cancel => return .{ .done = .none },
-            .remove, .hide => |asked| {
-                assert(s.asking == null);
-                s.asking = if (asked == .remove) .remove else .hide;
-                s.round += 1;
-                return s.show_round();
+            .remove => return s.ask(.remove),
+            .hide => return s.ask(.hide),
+            .delete => return s.ask(.delete),
+            .confirm_delete => {
+                assert(s.asking == .delete);
+                assert(catalog.is_article(e.path, a.documents)); // Offered articles alone
+                if (os.failed(calls.unlink(e.path.ptr))) return .{ .done = .not_deleted };
+                log.info("deleted: {s}", .{e.title});
+                return .{ .done = .reload };
             },
             .series => {
                 const listed = s.local_books() orelse return .{ .done = .redraw };

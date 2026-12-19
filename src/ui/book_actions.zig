@@ -1,6 +1,8 @@
 //! Actions for one book, opened by holding it in the library, or from the dots beside
 //! the book to continue. Shown as a card. Only what the device family offers is
-//! listed (model/offers.zig): a store's actions only where there's a store.
+//! listed (model/offers.zig): a store's actions only where there's a store. An article
+//! saved from the web, noface's own file, can be deleted; the reader's own books never
+//! are.
 const std = @import("std");
 const assert = std.debug.assert;
 const stats = @import("../model/stats.zig");
@@ -19,8 +21,10 @@ pub const Option = enum {
     mark_read,
     mark_unread,
     series,
+    delete,
     confirm_remove,
     confirm_hide,
+    confirm_delete,
     cancel,
 };
 
@@ -28,12 +32,14 @@ pub const Option = enum {
 pub const Question = enum {
     remove,
     hide,
+    delete,
 
     /// The question's answer, then Cancel.
     fn answer(q: Question) Option {
         return switch (q) {
             .remove => .confirm_remove,
             .hide => .confirm_hide,
+            .delete => .confirm_delete,
         };
     }
 };
@@ -44,6 +50,7 @@ fn needs(o: Option) ?Feature {
     return switch (o) {
         .download, .remove, .confirm_remove => .store,
         .hide, .unhide, .confirm_hide, .mark_read, .mark_unread, .series, .cancel => null,
+        .delete, .confirm_delete => null,
     };
 }
 
@@ -72,11 +79,21 @@ comptime {
 pub fn rows(list: []const Option, comptime offers: Offers, out: []card.Row) []card.Row {
     assert(out.len >= list.len);
     for (list, out[0..list.len]) |o, *r| {
-        r.* = .{ .label = label(o, offers), .danger = o == .remove or o == .confirm_remove };
+        r.* = .{ .label = label(o, offers), .danger = danger(o) };
     }
     const result = out[0..list.len];
     assert(result.len == list.len);
     return result;
+}
+
+/// Whether option `o` takes a book off the device, set bold so it isn't mistaken for
+/// the others.
+fn danger(o: Option) bool {
+    return switch (o) {
+        .remove, .confirm_remove, .delete, .confirm_delete => true,
+        .download, .hide, .unhide, .mark_read, .mark_unread, .series => false,
+        .confirm_hide, .cancel => false,
+    };
 }
 
 /// What a book being downloaded says in place of its actions, which it has none of.
@@ -96,6 +113,7 @@ pub fn subtitle(
         return switch (q) {
             .remove => std.fmt.comptimePrint("It stays in your {s}.", .{offers.store_library}),
             .hide => hide_note(e, offers),
+            .delete => delete_note(offers),
         };
     }
     if (e.availability == .downloading) return downloading_note;
@@ -118,15 +136,28 @@ pub fn subtitle(
     return w.buffered();
 }
 
-/// What a book offers, of what the family `offers`. `asking` swaps the list for that
-/// question.
+/// What deleting an article says it does: gone from the device, and never saved again
+/// from its reading list, which noted it as tried.
+fn delete_note(comptime offers: Offers) []const u8 {
+    const note = std.fmt.comptimePrint(
+        "It's deleted from this {s}, and not saved from its list again.",
+        .{offers.device_word},
+    );
+    assert(note.len > 0);
+    return note;
+}
+
+/// What a book offers, of what the family `offers`, with the articles in `documents`
+/// (`catalog.is_article`). `asking` swaps the list for that question.
 pub fn options(
     e: *const catalog.Entry,
     asking: ?Question,
     comptime offers: Offers,
+    documents: []const u8,
     out: *[4]Option,
 ) []Option {
-    const all = every_option(e, asking, out);
+    assert(documents.len > 0);
+    const all = every_option(e, asking, documents, out);
     var kept: u32 = 0;
     for (all) |o| {
         const feature = needs(o) orelse {
@@ -144,7 +175,12 @@ pub fn options(
 
 /// What a book offers on a device that offers everything.
 // Assertions: a table by where the book is, which the switch keeps complete.
-fn every_option(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []Option {
+fn every_option(
+    e: *const catalog.Entry,
+    asking: ?Question,
+    documents: []const u8,
+    out: *[4]Option,
+) []Option {
     if (asking) |q| {
         out[0] = q.answer();
         out[1] = .cancel;
@@ -164,6 +200,11 @@ fn every_option(e: *const catalog.Entry, asking: ?Question, out: *[4]Option) []O
         // A series can be set for books on the device, which have a file to key it by;
         // a download is removed only by the store, which knows only its own books
         .local => {
+            // An article, noface's own file, is deleted here; it's in no series
+            if (catalog.is_article(e.path, documents)) {
+                out[0..3].* = .{ mark, curtain, .delete };
+                return out[0..3];
+            }
             if (!e.in_store()) {
                 out[0..3].* = .{ mark, .series, curtain };
                 return out[0..3];
@@ -184,8 +225,10 @@ pub fn label(o: Option, comptime offers: Offers) []const u8 {
         .mark_read => "Mark as read",
         .mark_unread => "Mark as unread",
         .series => "Series\u{2026}",
+        .delete => "Delete article",
         .confirm_remove => "Remove from this " ++ offers.device_word,
         .confirm_hide => "Hide it",
+        .confirm_delete => "Delete it",
         .cancel => "Cancel",
     };
 }
@@ -216,33 +259,33 @@ fn entry(availability: catalog.Availability, percent: u32) catalog.Entry {
 test "options follow where the book is" {
     var out: [4]Option = undefined;
     const local = entry(.local, 0);
-    const local_options = options(&local, null, every, &out);
+    const local_options = options(&local, null, every, "/d", &out);
     const local_want = [_]Option{ .remove, .mark_read, .series, .hide };
     try std.testing.expectEqualSlices(Option, &local_want, local_options);
     const cloud = entry(.cloud, 0);
-    const cloud_options = options(&cloud, null, every, &out);
+    const cloud_options = options(&cloud, null, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .download, .mark_read, .hide }, cloud_options);
     const read = entry(.local, 100);
-    const read_options = options(&read, null, every, &out);
+    const read_options = options(&read, null, every, "/d", &out);
     const read_want = [_]Option{ .remove, .mark_unread, .series, .hide };
     try std.testing.expectEqualSlices(Option, &read_want, read_options);
     const busy = entry(.downloading, 0);
-    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, every, &out));
+    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, every, "/d", &out));
     // An EPUB copied over the cable: no store to remove it, so it's never offered
     var copied = entry(.local, 0);
     copied.key = "";
     copied.kind = "";
     copied.origin = .{ .walked = .epub };
-    const copied_options = options(&copied, null, every, &out);
+    const copied_options = options(&copied, null, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .hide }, copied_options);
     // Hidden, in the cloud or on the device: shown again from the same place
     var hidden = entry(.cloud, 0);
     hidden.hidden = true;
-    const hidden_options = options(&hidden, null, every, &out);
+    const hidden_options = options(&hidden, null, every, "/d", &out);
     const hidden_want = [_]Option{ .download, .mark_read, .unhide };
     try std.testing.expectEqualSlices(Option, &hidden_want, hidden_options);
     copied.hidden = true;
-    const copied_hidden = options(&copied, null, every, &out);
+    const copied_hidden = options(&copied, null, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .mark_read, .series, .unhide }, copied_hidden);
 }
 
@@ -250,7 +293,7 @@ test "a book being downloaded shows a card that says so, with nothing to pick" {
     var out: [4]Option = undefined;
     var subtitle_buffer: [320]u8 = undefined;
     const busy = entry(.downloading, 0);
-    const busy_options = options(&busy, null, every, &out);
+    const busy_options = options(&busy, null, every, "/d", &out);
     try std.testing.expectEqual(@as(usize, 0), busy_options.len);
     const busy_subtitle = subtitle(&subtitle_buffer, &busy, null, every);
     try std.testing.expectEqualStrings(downloading_note, busy_subtitle);
@@ -265,14 +308,14 @@ test "a book being downloaded shows a card that says so, with nothing to pick" {
 test "removal asks first" {
     var out: [4]Option = undefined;
     const local = entry(.local, 0);
-    const asked = options(&local, .remove, every, &out);
+    const asked = options(&local, .remove, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .confirm_remove, .cancel }, asked);
 }
 
 test "hiding asks first, and says deleting a store's book is the device's own screens'" {
     var out: [4]Option = undefined;
     const cloud = entry(.cloud, 0);
-    const asked = options(&cloud, .hide, every, &out);
+    const asked = options(&cloud, .hide, every, "/d", &out);
     try std.testing.expectEqualSlices(Option, &.{ .confirm_hide, .cancel }, asked);
     var subtitle_buffer: [320]u8 = undefined;
     const note = subtitle(&subtitle_buffer, &cloud, .hide, every);
@@ -297,13 +340,14 @@ test "without a store, a book offers only what noface does itself" {
         &local,
         null,
         none,
+        "/d",
         &out,
     ));
     var subtitle_buffer: [320]u8 = undefined;
     const note = subtitle(&subtitle_buffer, &local, .hide, none);
     try std.testing.expectEqualStrings(hide_note(&local, none), note);
     const busy = entry(.downloading, 0);
-    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, none, &out));
+    try std.testing.expectEqualSlices(Option, &.{}, options(&busy, null, none, "/d", &out));
 }
 
 test "the store's words are the family's" {
@@ -312,4 +356,20 @@ test "the store's words are the family's" {
         hide_note(&entry(.cloud, 0), every),
     );
     try std.testing.expectEqualStrings("Remove from this Kindle", label(.confirm_remove, every));
+}
+
+test "an article saved from the web is deleted, after a question; a book of the reader's never" {
+    var out: [4]Option = undefined;
+    var article = entry(.local, 0);
+    article.path = "/d/Articles/A list/A post.epub";
+    article.key = "";
+    const offered = options(&article, null, every, "/d", &out);
+    try std.testing.expect(std.mem.indexOfScalar(Option, offered, .delete) != null);
+    try std.testing.expect(std.mem.indexOfScalar(Option, offered, .series) == null);
+    const asked = options(&article, .delete, every, "/d", &out);
+    try std.testing.expectEqualSlices(Option, &.{ .confirm_delete, .cancel }, asked);
+    var own = entry(.local, 0);
+    own.key = "";
+    const kept = options(&own, null, every, "/d", &out);
+    try std.testing.expect(std.mem.indexOfScalar(Option, kept, .delete) == null);
 }

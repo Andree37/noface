@@ -301,6 +301,14 @@ pub const all = [_]Scenario{
                 try expect(sorted.screen_hash != plain.screen_hash, "Author wasn't said");
                 const again = try play_on(.{ .library = true }, &(by_author ++ orders));
                 try expect(again.screen_hash != sorts.screen_hash, "Author wasn't marked");
+                // Articles: the books saved from the web, under a heading whose button
+                // checks the reading lists
+                const articles_world: World = .{ .library = true, .snapshot = .articles };
+                const articles = try play_on(articles_world, &(open_list ++ [_]Step{
+                    filter_row(.articles),
+                    settle,
+                }));
+                try expect(articles.looks_right, "the Articles' heading looks different");
             }
         }.run,
     },

@@ -44,6 +44,10 @@ const load_library = books.load_library;
 const download_poll_us = 5 * std.time.us_per_s;
 /// How often a running check of the reading lists takes its next step.
 const reading_poll_us = std.time.us_per_s;
+/// How long after the last check of the reading lists coming back to the library, from
+/// a book or waking, checks them again: a glance into a book and out again fetches
+/// nothing; a while away finds what was saved meanwhile.
+const return_gap_us = 5 * std.time.us_per_min;
 
 /// After leaving a book, how long and how often the status is read again, for Wi-Fi
 /// coming back from airplane mode.
@@ -528,10 +532,16 @@ pub fn run_library(a: *app.App) !void {
             .region = &a.regions.book,
             .limit = a.regions.book.bytes.len,
         } },
+        .getting = .{ .budget = .{
+            .name = "reading lists' items",
+            .region = &a.regions.book,
+            .limit = a.regions.book.bytes.len,
+        } },
+        .lists_waiting = reading_lists.waiting_count(a.state_dir),
     };
     defer b.lib.deinit();
-    // A check's fetch stopped as the library ends, never left running after noface
-    defer _ = b.reading.pause();
+    // A check's or a getting's fetch stopped as the library ends, never left running
+    defer b.pause_reading();
     assert(b.pages.shown_buf().len == a.display.screen.pixels.len);
     // Started while the device is locked: the "going to lock" event has passed, so
     // show the lock screen now, as if it had just arrived. Otherwise the library
@@ -574,9 +584,16 @@ const Browser = struct {
     /// When the catalog (or a download watched) is next looked at again.
     next_look_us: u64,
     /// The reading lists followed checked for new links, a step a look while it runs
-    /// (reading_lists.zig), and when it last finished.
+    /// (reading_lists.zig), and when it last finished; whether the reader asked for it,
+    /// so it says what it found even when that's nothing.
     reading: reading_lists.Check,
     reading_checked_us: ?u64 = null,
+    reading_asked: bool = false,
+    /// The items waiting got, as the reader asked, a step a look while it runs; never
+    /// beside a check, as both read in the book's region.
+    getting: reading_lists.Get,
+    /// How many items wait to be got, as last counted: what the Articles' heading says.
+    lists_waiting: u32 = 0,
     /// After a book, Wi-Fi takes a while to come back: the status is read again every
     /// few seconds until then.
     status_until: u64 = 0,
@@ -1132,7 +1149,16 @@ const Browser = struct {
 
     /// What's set over library page `page_index` as it's drawn at `now`, saying `notice`.
     fn view_of(b: *const Browser, page_index: u32, notice: []const u8, now: Now) library.View {
-        const result = b.lib.view_of(page_index, notice, today(b.a, now.unix_s));
+        var result = b.lib.view_of(page_index, notice, today(b.a, now.unix_s));
+        result.lists = .{
+            .waiting = b.lists_waiting,
+            // Under way while one is left: past the last, it's ending
+            .getting = if (b.getting.running() and b.getting.done < b.getting.total)
+                .{ .done = b.getting.done, .total = b.getting.total }
+            else
+                null,
+            .checking = b.reading_asked and b.reading.running(),
+        };
         assert(result.index == page_index);
         return result;
     }
@@ -1367,7 +1393,9 @@ const Browser = struct {
             .next => return b.turn(1, t.touch()),
             .prev => return b.turn(-1, t.touch()),
             .search => return b.open_search(),
-            .clear_heading => {
+            .heading_button => {
+                // The Articles' button: the reading lists' items got, or checked for
+                if (look.filter == .articles and look.words.len == 0) return b.ask_lists(now_us());
                 // Back to every book: a search let go of, or the hidden books behind
                 // their PIN again
                 look.words = .{};
@@ -1449,7 +1477,7 @@ const Browser = struct {
             .battery,
             .search,
             .stats,
-            .clear_heading,
+            .heading_button,
             .filter,
             => .nothing,
         };
@@ -1652,6 +1680,7 @@ const Browser = struct {
             return .leave;
         }
         b.status_until = now_us() + status_watch_us; // Wi-Fi coming back, and the like
+        b.back_in_library(now_us()); // What was saved to the lists meanwhile
         const whole: Whole = .{ .notice = said, .leaving = closed.leaving };
         if (closed.was_read or !closed.progress.is_read()) return .{ .everything = whole };
         const next = b.lib.next_in_series(entry) orelse return .{ .everything = whole };
@@ -1702,6 +1731,7 @@ const Browser = struct {
             .not_marked => return .{ .everything = .{ .notice = actions.not_marked_notice } },
             .not_hidden => return .{ .everything = .{ .notice = actions.not_hidden_notice } },
             .not_unhidden => return .{ .everything = .{ .notice = actions.not_unhidden_notice } },
+            .not_deleted => return .{ .everything = .{ .notice = actions.not_deleted_notice } },
             .downloading => {
                 // Only a download finishes later, so only it is watched
                 b.watch(now_us());
@@ -1737,28 +1767,26 @@ const Browser = struct {
         return b.reload_if_downloaded();
     }
 
-    /// The reading lists' check at `now`: its next step while it runs, looked at again
-    /// each second, and started once it's due with Wi-Fi on (as the status strip last
-    /// read it). What it saved, once it's done, read into the library and said; null
-    /// while it has nothing to show.
+    /// The reading lists at `now`: a getting's next step while it runs, else a check's,
+    /// each looked at again each second; a check started once it's due with Wi-Fi on (as
+    /// the status strip last read it). What it came to said, once it's done; null while
+    /// it has nothing to show.
     fn read_lists(b: *Browser, now: u64) ?Next {
         assert(b.over == .none); // In front: the book's region free
-        const places: reading_lists.Places = .{
-            .data_dir = b.a.state_dir,
-            .documents = b.a.documents,
-            .now_us = now,
-            .now_s = os.unix_time(),
-        };
+        assert(!(b.getting.running() and b.reading.running())); // One at a time
+        const places = b.list_places(now);
+        if (b.getting.running()) return b.get_step(places);
         if (!b.reading.running()) {
             if (b.reading_checked_us) |checked| {
                 if (now < checked + reading_lists.check_gap_us) return null;
             }
-            if (!b.a.quick.wifi_on) return null;
+            if (!b.a.quick.wifi_on) return b.lists_offline();
             b.reading_checked_us = now;
             // As before each step below: the lists are read in the book's region
             b.lib.settle_cover();
-            if (!b.reading.start(places)) return null; // None followed
+            if (!b.reading.start(places)) return b.lists_checked(0); // None followed
             assert(b.a.regions.book.empty());
+            if (b.reading_asked) return .{ .page = .{} }; // Its button says it's checking
         }
         b.next_look_us = @min(b.next_look_us, now + reading_poll_us);
         if (b.reading.waiting(now)) return null; // Nothing fetched to read yet
@@ -1768,21 +1796,122 @@ const Browser = struct {
         assert(b.a.regions.book.empty());
         const ticked = b.reading.tick(places);
         assert(b.a.regions.book.empty());
-        const saved = ticked orelse return null;
+        const found = ticked orelse return null;
         b.reading_checked_us = now;
-        if (saved == 0) return null;
-        b.reload(.as_is);
-        return .{ .page = .{ .notice = "New articles saved from your reading lists." } };
+        return b.lists_checked(found);
     }
 
-    /// The reading lists' check stopped, for a book or a card: what it saved read into
-    /// the library, and, as it was cut short, started again at the next look.
-    fn pause_reading(b: *Browser) void {
-        if (!b.reading.running()) return;
-        const saved = b.reading.pause();
-        if (saved > 0) b.reload(.as_is);
-        b.reading_checked_us = null;
+    /// What a check or a getting reads and writes, at `now`.
+    fn list_places(b: *const Browser, now: u64) reading_lists.Places {
+        const places: reading_lists.Places = .{
+            .data_dir = b.a.state_dir,
+            .documents = b.a.documents,
+            .now_us = now,
+            .now_s = os.unix_time(),
+        };
+        assert(places.data_dir.len > 0);
+        return places;
+    }
+
+    /// A check done, having found `found` items new: the waiting counted again, and
+    /// said when there's something new, or when the reader asked.
+    fn lists_checked(b: *Browser, found: u32) ?Next {
         assert(!b.reading.running());
+        const asked = b.reading_asked;
+        b.reading_asked = false;
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
+        if (found > 0) {
+            const notice = "New articles in your reading lists. Get them under Articles.";
+            return .{ .page = .{ .notice = notice } };
+        }
+        if (asked) return .{ .page = .{ .notice = "Nothing new in your reading lists." } };
+        return null;
+    }
+
+    /// A check due, or asked for, with Wi-Fi off: said when the reader asked, else
+    /// left till Wi-Fi is on.
+    fn lists_offline(b: *Browser) ?Next {
+        assert(!b.reading.running());
+        if (!b.reading_asked) return null;
+        b.reading_asked = false;
+        return .{ .page = .{ .notice = "Connect to Wi-Fi to check your reading lists." } };
+    }
+
+    /// A getting's next step: the heading's count moved on as each item ends, and what
+    /// came of it said, the library read again, once the last has.
+    fn get_step(b: *Browser, places: reading_lists.Places) ?Next {
+        assert(b.getting.running());
+        b.next_look_us = @min(b.next_look_us, places.now_us + reading_poll_us);
+        if (b.getting.waiting(places.now_us)) return null; // Nothing fetched to read yet
+        b.lib.settle_cover(); // As for a check's step
+        assert(b.a.regions.book.empty());
+        const done_before = b.getting.done;
+        const ticked = b.getting.tick(places);
+        assert(b.a.regions.book.empty());
+        const saved = ticked orelse {
+            if (b.getting.done == done_before) return null;
+            return .{ .page = .{} }; // One more done: its count said
+        };
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
+        b.reload(.as_is);
+        return .{ .page = .{ .notice = got_notice(saved, b.lists_waiting) } };
+    }
+
+    /// What a getting that saved `saved` items says, `left` still waiting after it.
+    fn got_notice(saved: u32, left: u32) []const u8 {
+        if (saved == 0) return "The articles couldn't be saved.";
+        assert(saved > 0);
+        if (left > 0) return "Some articles couldn't be saved.";
+        return "New articles saved.";
+    }
+
+    /// The Articles' button tapped at `now`: what's waiting got, or, with nothing
+    /// waiting, the lists checked now; nothing while either runs.
+    fn ask_lists(b: *Browser, now: u64) Next {
+        assert(b.over == .none);
+        if (b.getting.running() or b.reading.running()) return .nothing;
+        if (!b.a.quick.wifi_on) {
+            return .{ .page = .{ .notice = "Connect to Wi-Fi to get your articles." } };
+        }
+        b.next_look_us = now;
+        if (b.lists_waiting == 0) {
+            b.reading_asked = true;
+            b.reading_checked_us = null; // Due now
+            return .nothing;
+        }
+        if (!b.getting.start(b.list_places(now))) {
+            b.lists_waiting = 0; // Tried since it was counted
+            return .{ .page = .{} };
+        }
+        return .{ .page = .{} }; // Its button says it's getting them
+    }
+
+    /// The reading lists' check or getting stopped, for a book, a card, or the library
+    /// ending: what a getting saved read into the library, and a check cut short started
+    /// again at the next look. A getting goes on only when asked again.
+    fn pause_reading(b: *Browser) void {
+        if (b.reading.running()) {
+            b.reading.pause();
+            b.reading_checked_us = null;
+            b.reading_asked = false;
+        }
+        if (b.getting.running()) {
+            const saved = b.getting.pause(b.a.state_dir);
+            b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
+            if (saved > 0) b.reload(.as_is);
+        }
+        assert(!b.reading.running());
+        assert(!b.getting.running());
+    }
+
+    /// Back in the library at `now`, from a book or waking: the lists checked again at
+    /// the next look when the last check was `return_gap_us` ago or more.
+    fn back_in_library(b: *Browser, now: u64) void {
+        const checked = b.reading_checked_us orelse return;
+        if (now < checked + return_gap_us) return;
+        b.reading_checked_us = null;
+        b.next_look_us = @min(b.next_look_us, now);
+        assert(b.reading_checked_us == null);
     }
 
     /// The first tick after waking: the catalog written out afresh, for a download that
@@ -1792,6 +1921,7 @@ const Browser = struct {
     fn on_woken_read(b: *Browser) !Next {
         assert(b.list_stale);
         b.list_stale = false;
+        b.back_in_library(now_us()); // What was saved to the lists while it slept
         const a = b.a;
         const listed = file.facts_of(a.library_path);
         const before = books.CatalogFacts.read(); // As `reload` reads it, before the export
@@ -1879,7 +2009,7 @@ const Turns = struct {
             .tap => |tap| switch (b.hit_at(tap.x, tap.y, .read())) {
                 .next => 1,
                 .prev => -1,
-                .none, .menu, .battery, .hero, .hero_dots, .clear_heading => null,
+                .none, .menu, .battery, .hero, .hero_dots, .heading_button => null,
                 .filter, .search, .stats, .book => null,
             },
             .swipe => |swipe| swipe.direction,
@@ -1925,6 +2055,7 @@ test "the ticks' chore and the wait for the next are decided by the clocks a dec
         .near_books = &read[1],
         .next_look_us = 2 * idle_tick_us,
         .reading = .{ .budget = .{ .name = "reading lists", .child = alloc, .limit = 0 } },
+        .getting = .{ .budget = .{ .name = "reading lists", .child = alloc, .limit = 0 } },
     };
     // No cover being made: the worker asked, in turn, holds none
     var work: worker.Worker = .{ .runs = .in_turn };

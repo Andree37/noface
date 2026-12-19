@@ -171,7 +171,7 @@ pub const Hit = union(enum) {
     battery,
     search,
     stats,
-    clear_heading,
+    heading_button,
     filter,
 };
 
@@ -298,7 +298,7 @@ pub fn hit(x: i32, y: i32, page: u32, books: u32, headed: bool) Hit {
     }
     // The hero's place takes taps from the status strip down
     if (hero and y < hero_bottom) {
-        if (headed) return .clear_heading;
+        if (headed) return .heading_button;
         if (x >= hero_dots_left and y < hero_dots_bottom) return .hero_dots;
         return .hero;
     }
@@ -664,7 +664,7 @@ pub fn place(h: Hit) style.Point {
     const point: style.Point = switch (h) {
         .menu => .{ .x = menu_right / 2, .y = status_middle },
         .battery => .{ .x = screen_width - battery_reach / 2, .y = status_middle },
-        .hero, .clear_heading => .{ .x = (margin + hero_dots_left) / 2, .y = hero_middle },
+        .hero, .heading_button => .{ .x = (margin + hero_dots_left) / 2, .y = hero_middle },
         .hero_dots => .{
             .x = (hero_dots_left + screen_width) / 2,
             .y = (status_height + hero_dots_bottom) / 2,
@@ -1108,7 +1108,7 @@ const HeadingText = struct {
     headline: []const u8,
     quoted: bool, // The headline in quotation marks: a search's words
     count: u32, // Books shown
-    button: []const u8, // What its button says, which goes back to all books
+    button: []const u8, // What its button says: back to all books, or the lists' action
 };
 
 /// In the hero's place while a search or the hidden books show: what they are, how
@@ -1203,6 +1203,9 @@ pub const View = struct {
     query: []const u8 = "", // The search's words: a search's results show when set
     notice: []const u8 = "", // A line said at the foot, if there's one
     today: Day,
+    /// The reading lists' items waiting, and how getting or checking them goes: what
+    /// the Articles' heading says.
+    lists: Lists = .{},
 
     /// What the first page has in the hero's place instead of the hero: a search's
     /// results, or the hidden books; null for the hero, when there is one. The one place
@@ -1214,6 +1217,7 @@ pub const View = struct {
             return .{ .search = v.query };
         }
         if (hidden) return .hidden;
+        if (v.filter == .articles) return .{ .articles = v.lists };
         return null;
     }
 
@@ -1223,8 +1227,17 @@ pub const View = struct {
     }
 };
 
-/// A heading in the hero's place: a search's results, by its words, or the hidden books.
-pub const Heading = union(enum) { search: []const u8, hidden };
+/// A heading in the hero's place: a search's results, by its words, the hidden books,
+/// or the articles saved from the web, with what waits in the reading lists.
+pub const Heading = union(enum) { search: []const u8, hidden, articles: Lists };
+
+/// What the Articles' heading says of the reading lists: how many items wait to be got,
+/// and whether they're being got (how far) or the lists checked, as the reader asked.
+pub const Lists = struct {
+    waiting: u32 = 0,
+    getting: ?struct { done: u32, total: u32 } = null,
+    checking: bool = false,
+};
 
 /// Draws library page `view` of `books` whole into `page`, but for its status strip, left
 /// white: that's drawn as the page is shown (`draw_status`), from the status read then.
@@ -1237,7 +1250,10 @@ pub fn render(pool: *covers.Pool, fonts: Fonts, page: Page, books: Books, view: 
     if (!view.draws_hero()) assert(books.hero == null);
     @memset(page.buf, style.white);
     if (with_hero) {
-        if (view.heading()) |heading| try draw_heading(fonts, page, heading_text(heading, books));
+        if (view.heading()) |heading| {
+            var button_buffer: [lists_button_bytes_max]u8 = undefined;
+            try draw_heading(fonts, page, heading_text(heading, books, &button_buffer));
+        }
     }
     if (books.hero) |h| try draw_hero(pool, fonts, page, h, books.hero_time_left, view.today);
     const searching = if (view.heading()) |heading| heading == .search else false;
@@ -1265,11 +1281,23 @@ fn empty_text(heading: ?Heading) []const u8 {
     return switch (shown) {
         .search => "No books match.",
         .hidden => "No hidden books.",
+        .articles => "No articles yet.",
     };
 }
 
-/// What `heading` says over `books`: what's shown, how many, and the way back.
-fn heading_text(heading: Heading, books: Books) HeadingText {
+/// What the Articles' button says, and the most that takes.
+const lists_button_bytes_max = std.fmt.count(
+    "Getting {d} of {d}\u{2026}",
+    .{ std.math.maxInt(u32), std.math.maxInt(u32) },
+);
+
+/// What `heading` says over `books`: what's shown, how many, and its button: the way
+/// back to every book, or the Articles' to the reading lists, said in `button_buffer`.
+fn heading_text(
+    heading: Heading,
+    books: Books,
+    button_buffer: *[lists_button_bytes_max]u8,
+) HeadingText {
     assert(books.hero == null); // A heading takes the hero's place
     return switch (heading) {
         .search => |query| search: {
@@ -1290,7 +1318,27 @@ fn heading_text(heading: Heading, books: Books) HeadingText {
             .count = books.count,
             .button = "Show all books",
         },
+        .articles => |lists| .{
+            .kicker = "Saved from the web",
+            .headline = "Articles",
+            .quoted = false,
+            .count = books.count,
+            .button = lists_button(lists, button_buffer),
+        },
     };
+}
+
+/// What the Articles' button says of `lists`, in `buffer`: what a tap on it does, or
+/// what it's doing.
+fn lists_button(lists: Lists, buffer: *[lists_button_bytes_max]u8) []const u8 {
+    if (lists.getting) |getting| {
+        assert(getting.done < getting.total); // One is under way
+        return line_of(buffer, "Getting {d} of {d}\u{2026}", .{ getting.done + 1, getting.total });
+    }
+    assert(lists.getting == null);
+    if (lists.checking) return "Checking\u{2026}";
+    if (lists.waiting > 0) return line_of(buffer, "Get {d} new", .{lists.waiting});
+    return "Check for new";
 }
 
 /// Makes the hero's cover of `books`, if this page draws one, ready in `pool` for
@@ -1327,12 +1375,13 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     if (!view.draws_hero()) assert(books.hero == null);
     // Each of the books' and the view's fields is added below: one more must be too
     comptime assert(@typeInfo(Books).@"struct".field_names.len == 4);
-    comptime assert(@typeInfo(View).@"struct".field_names.len == 5);
+    comptime assert(@typeInfo(View).@"struct".field_names.len == 6);
     var h = digest.Hasher.init(0);
     digest.add(&h, view.index);
     digest.add(&h, view.filter);
     digest.add(&h, view.query);
     digest.add(&h, view.notice);
+    digest.add(&h, view.lists);
     // Only the hero says when: every other page, and the first without a book to lead
     // it, is the same past midnight
     if (books.hero != null) digest.add(&h, view.today);
@@ -1386,12 +1435,12 @@ test "every control's place is a tap on it" {
     const books = grid_size(true) + grid_size(false); // A second page, for the pager
     const last_on_page = grid_size(true) - 1;
     const controls = [_]Hit{
-        .hero,   .hero_dots, .prev,          .next,   .menu,          .battery,
-        .search, .stats,     .{ .book = 0 }, .filter, .clear_heading, .{ .book = last_on_page },
+        .hero,   .hero_dots, .prev,          .next,   .menu,           .battery,
+        .search, .stats,     .{ .book = 0 }, .filter, .heading_button, .{ .book = last_on_page },
     };
     for (controls) |h| {
         const p = place(h);
-        const searching = h == .clear_heading;
+        const searching = h == .heading_button;
         try std.testing.expectEqual(h, hit(p.x, p.y, 0, books, searching));
     }
 }
@@ -1494,7 +1543,7 @@ test "search button sits beside the filter, and the search takes the hero's plac
     try std.testing.expectEqual(Hit.search, hit(search_cx, later_y, 1, test_books, false));
     try std.testing.expect(2 * button_reach >= style.fingertip);
     const cleared = hit(test_hero_x, test_hero_y, 0, test_books, true);
-    try std.testing.expectEqual(Hit.clear_heading, cleared);
+    try std.testing.expectEqual(Hit.heading_button, cleared);
 }
 
 test "a book's title is part of the book, and the hero keeps its dots" {

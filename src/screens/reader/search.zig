@@ -108,7 +108,8 @@ pub const Search = struct {
         const baseline = a.ui.caption.centred_baseline(search_sheet.content_top, count_height);
         try a.ui.caption.draw(page, style.margin, baseline, count);
         const empty = "No matches in this book.";
-        try goto.render_list(a.ui, page, rows, null, pages.page, empty);
+        const shown = goto.on_page(rows, pages.page);
+        try goto.render_list(a.ui, page, shown, @intCast(rows.len), null, pages.page, empty);
     }
 
     pub fn on_tap(se: *Search, t: screen.Tap) !screen.Step(u32) {

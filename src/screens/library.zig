@@ -71,7 +71,7 @@ comptime {
 /// The library takes every touch, even along the bottom edge where the reader ignores
 /// a resting thumb (the pager and keyboard are there), and taps act on lift so pressing
 /// and holding a book can bring up its actions.
-const touches = input_modes.Modes{ .grips = false, .deferred = true, .edge_zones = true };
+const touches = input_modes.Modes.held;
 
 fn log_page(shown: []const catalog.Entry, page_index: u32) void {
     assert(shown.len <= library.page_books_max);

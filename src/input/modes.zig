@@ -17,10 +17,14 @@ pub const Modes = struct {
     /// bottom edge where its buttons sit, and taps act as they land (nothing on it
     /// becomes a hold, and a tap kept for the lift could reach whatever replaces it).
     pub const sheet = Modes{ .grips = false, .deferred = false, .edge_zones = true };
+    /// A screen whose rows are held as well as tapped, as the library's books are: a
+    /// touch is known for which only once it lifts or has been held long enough.
+    pub const held = Modes{ .grips = false, .deferred = true, .edge_zones = true };
 
     comptime {
         assert(!sheet.grips);
         assert(!sheet.deferred);
+        assert(held.deferred); // A hold is told from a tap only by waiting
     }
 };
 

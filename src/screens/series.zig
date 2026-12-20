@@ -10,8 +10,6 @@ const search = @import("../model/search.zig");
 const goto_ui = @import("../ui/goto.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
-const draw_ui = @import("../ui/draw.zig");
-const Font = @import("../gfx/font.zig").Font;
 const style = @import("../ui/style.zig");
 const file = @import("../sys/file.zig");
 const test_paths = @import("../sys/test_paths.zig");
@@ -42,29 +40,6 @@ comptime {
     assert(keyboard.top < style.screen_height);
 }
 
-/// The choices' header, the screen having no status strip: the heading standing on the
-/// band where the Go To sheet's tabs would be, the book it's for centred in that band,
-/// faded, and the back link centred between the screen's top and the heading's
-/// capitals.
-const header = struct {
-    fn heading_y(heading: *const Font) i32 {
-        const baseline = goto_ui.top - heading.descent; // Its lowest letters on the band
-        assert(baseline > heading.cap_height);
-        return baseline;
-    }
-
-    fn about_y(about: *const Font) i32 {
-        // As Go To centres its tabs in the band
-        return about.centred_baseline(goto_ui.top, goto_ui.list_top - goto_ui.top);
-    }
-
-    fn back_y(heading: *const Font) u32 {
-        const capitals_top = heading_y(heading) - heading.cap_height;
-        assert(capitals_top > 0);
-        return @intCast(@divTrunc(capitals_top, 2));
-    }
-};
-
 const Choices = struct {
     pub const Result = u32;
     /// A row takes its tap as it lands, however long it's held, as on any sheet: not
@@ -81,18 +56,12 @@ const Choices = struct {
         assert(c.rows.len > 0);
         const a = c.a;
         const page = a.display.on_screen();
-        page.fill_rect(0, 0, page.width, page.height, style.white);
         // Back to the library along the top, as the stats screen has it, then what's
         // being chosen and the book it's for, over the list
-        try draw_ui.draw_back_link(a.ui.small, page, header.back_y(a.ui.hero), "Library");
-        const width_available: f32 = @floatFromInt(page.width - 2 * style.margin);
-        const heading_y = header.heading_y(a.ui.hero);
-        try draw_ui.clipped(a.ui.hero, page, style.margin, heading_y, c.heading, width_available);
-        const about_y = header.about_y(a.ui.caption);
-        try draw_ui.clipped(a.ui.caption, page, style.margin, about_y, c.about, width_available);
-        const tint_width = page.width - 2 * style.margin;
-        a.ui.caption.fade(page, style.margin, about_y, tint_width, style.faded);
-        try goto_ui.render_list(a.ui, page, c.rows, null, c.pages.page, "");
+        try goto_ui.render_header(a.ui, page, c.heading, c.about);
+        const count: u32 = @intCast(c.rows.len);
+        const shown = goto_ui.on_page(c.rows, c.pages.page);
+        try goto_ui.render_list(a.ui, page, shown, count, null, c.pages.page, "");
         try a.display.show_band(0, a.display.screen.height);
     }
 

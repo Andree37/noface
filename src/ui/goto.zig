@@ -11,6 +11,7 @@ const icons = @import("icons.zig");
 const style = @import("style.zig");
 const toolbar = @import("toolbar.zig");
 const Fonts = @import("fonts.zig").Fonts;
+const Font = @import("../gfx/font.zig").Font;
 
 pub const top = toolbar.top_height; // Under the toolbar, which stays visible above
 /// The tabs' band over the list, or the query field's in search, its labels centred in
@@ -66,11 +67,22 @@ pub const Row = struct {
     note: ?[]const u8 = null,
 };
 
-fn page_count(count: u32) u32 {
+pub fn page_count(count: u32) u32 {
     const result: u32 = @max(1, div_ceil(u32, count, rows));
     assert(result >= 1);
     assert(result * rows >= count);
     return result;
+}
+
+/// The rows of `list`, held whole, on page `list_page`: what `render_list` draws of it.
+pub fn on_page(list: []const Row, list_page: u32) []const Row {
+    const count: u32 = @intCast(list.len);
+    assert(list_page < page_count(count));
+    const first = @min(list_page * rows, count);
+    const end = @min(first + rows, count);
+    const shown = list[first..end];
+    assert(shown.len <= rows);
+    return shown;
 }
 
 /// The list page holding a row, so the sheet opens where the reader is.
@@ -228,14 +240,19 @@ pub fn render(
     try draw.choice(fonts, page, left_centre, .center, baseline, "Contents", contents, underline_y);
     try draw.choice(fonts, page, right_centre, .center, baseline, "Notes", !contents, underline_y);
     const empty = if (contents) empty_contents else empty_notes;
-    try render_list(fonts, page, list, reading, list_page, empty);
+    const count: u32 = @intCast(list.len);
+    try render_list(fonts, page, on_page(list, list_page), count, reading, list_page, empty);
 }
 
-/// The rows under the header, with the pager below. `empty` shows when there are none.
+/// The rows of page `list_page` of a list of `count`, `shown`, under the header, with
+/// the pager below: a list streamed from disk hands only the page it read. `empty`
+/// shows when there are none, and `reading`, an index in the whole list, marks the row
+/// the reader is in.
 pub fn render_list(
     fonts: Fonts,
     page: Page,
-    list: []const Row,
+    shown: []const Row,
+    count: u32,
     reading: ?u32,
     list_page: u32,
     empty: []const u8,
@@ -243,18 +260,18 @@ pub fn render_list(
     const rule_y = list_top - list_rule_rise;
     page.fill_rect(0, rule_y, page.width, page.height - rule_y, style.white);
     draw.rule(page, rule_y);
-    if (list.len == 0) {
+    if (count == 0) {
+        assert(shown.len == 0);
         const middle: f32 = @floatFromInt(page.width / 2);
         try draw.centered(fonts.small, page, middle, list_top + empty_drop, empty);
         return;
     }
     const first = list_page * rows;
-    // A page past the end would have nothing on it
-    assert(first < list.len);
-    const end = @min(first + rows, list.len);
-    assert(end - first <= rows);
+    // A page past the end would have nothing on it, and the page holds all it can
+    assert(first < count);
+    assert(shown.len == @min(rows, count - first));
     const right: f32 = @floatFromInt(page.width - style.margin);
-    for (list[first..end], first..) |r, i| {
+    for (shown, first..) |r, i| {
         const y: u32 = list_top + @as(u32, @intCast(i - first)) * row_height;
         // The label and its page number on one line, centred in the row
         const baseline = fonts.small.centred_baseline(@intCast(y), row_height);
@@ -277,8 +294,46 @@ pub fn render_list(
         const number = r.note orelse line_of(&label, "{d}", .{r.page + 1});
         try fonts.caption.draw(page, right - try fonts.caption.measure(number), baseline, number);
     }
-    try pager.render(fonts, page, list_page, page_count(@intCast(list.len)));
+    try pager.render(fonts, page, list_page, page_count(count));
 }
+
+/// The header of a list page of its own, over the library rather than under a book's
+/// toolbar, the screen having no status strip: the page made white, the back link to
+/// the library along the top, the heading standing on the band where Go To's tabs
+/// would be, and `about` under it in that band, faded.
+pub fn render_header(fonts: Fonts, page: Page, heading: []const u8, about: []const u8) !void {
+    assert(heading.len > 0);
+    page.fill_rect(0, 0, page.width, page.height, style.white);
+    try draw.draw_back_link(fonts.small, page, header.back_y(fonts.hero), "Library");
+    const width_available: f32 = @floatFromInt(page.width - 2 * style.margin);
+    const heading_y = header.heading_y(fonts.hero);
+    try draw.clipped(fonts.hero, page, style.margin, heading_y, heading, width_available);
+    const about_y = header.about_y(fonts.caption);
+    try draw.clipped(fonts.caption, page, style.margin, about_y, about, width_available);
+    const tint_width = page.width - 2 * style.margin;
+    fonts.caption.fade(page, style.margin, about_y, tint_width, style.faded);
+}
+
+/// Where `render_header` puts its lines: the heading's lowest letters on the band's
+/// top, the line under it centred in the band as Go To's tabs are, and the back link
+/// centred between the screen's top and the heading's capitals.
+const header = struct {
+    fn heading_y(heading: *const Font) i32 {
+        const baseline = top - heading.descent;
+        assert(baseline > heading.cap_height);
+        return baseline;
+    }
+
+    fn about_y(about: *const Font) i32 {
+        return about.centred_baseline(top, list_top - top);
+    }
+
+    fn back_y(heading: *const Font) u32 {
+        const capitals_top = heading_y(heading) - heading.cap_height;
+        assert(capitals_top > 0);
+        return @intCast(@divTrunc(capitals_top, 2));
+    }
+};
 
 test "the current chapter is the last one started" {
     const chapters = [_]book_model.Chapter{

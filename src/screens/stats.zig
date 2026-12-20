@@ -1,12 +1,18 @@
-//! Reading stats, opened from the library. Any tap goes back.
+//! Reading stats, opened from the library, in two tabs: This book, the book being read,
+//! open first when there is one, and Reading. "Library" along the top goes back.
 const std = @import("std");
 const assert = std.debug.assert;
 const style = @import("../ui/style.zig");
 const screen = @import("screen.zig");
 const stats_ui = @import("../ui/stats.zig");
+const stats_model = @import("../model/stats.zig");
 const books = @import("books.zig");
+const catalog = @import("../model/catalog.zig");
 const journal = @import("../model/journal.zig");
+const days_per_week = @import("../base/calendar.zig").days_per_week;
+const unicode = @import("../text/unicode.zig");
 const app = @import("../app.zig");
+const os = @import("../sys/os.zig");
 const input_modes = @import("../input/modes.zig");
 
 const stats_ui_top = style.status_height; // Under the status strip, which stays
@@ -20,16 +26,22 @@ comptime {
 fn summarize(a: *const app.App, library: *books.Library) stats_ui.Summary {
     const j = &a.user.journal;
     const today = a.today();
+    // The calendar's weeks, Monday first, the last holding today
+    const first_day = today - @as(i32, @intCast(journal.weekday(today))) -
+        (stats_ui.calendar_weeks - 1) * days_per_week;
     var s = stats_ui.Summary{
         .today = j.get(today).seconds,
-        .week = j.seconds_over(today, 7),
+        .week = j.seconds_over(today, days_per_week),
         .streak = j.streak(today),
-        .first_weekday = journal.weekday(today - 6),
+        .first_day = first_day,
+        .today_day = today,
     };
     // The week holds today, so it can't be less
     assert(s.week >= s.today);
-    assert(s.first_weekday < 7);
-    for (&s.last7, 0..) |*d, i| d.* = j.get(today - 6 + @as(i32, @intCast(i))).seconds;
+    assert(today - first_day < stats_ui.calendar_days);
+    for (0..@intCast(today - first_day + 1)) |i| {
+        s.days[i] = j.get(first_day + @as(i32, @intCast(i))).seconds;
+    }
     const year_start = journal.year_start(today);
     assert(year_start <= today);
     const year = j.since(year_start, today);
@@ -48,12 +60,42 @@ fn summarize(a: *const app.App, library: *books.Library) stats_ui.Summary {
     // A book is read, in progress, or neither, never both
     assert(s.finished + s.in_progress <= s.books);
     assert(totals.finished_this_year <= s.finished);
+    if (library.hero()) |hero| s.book = book_of(hero, a.quick.utc_offset_s);
     return s;
 }
 
-/// The stats, to show over the library until a tap.
+/// The book being read, `e`, as This book shows it, its words copied in.
+fn book_of(e: *const catalog.Entry, utc_offset: i64) stats_ui.Book {
+    var b: stats_ui.Book = .{
+        .percent = @min(e.percent, 100),
+        .seconds_read = e.seconds_read,
+        .wpm = e.wpm,
+    };
+    b.title_len = copied(&b.title_buffer, e.title);
+    b.author_len = copied(&b.author_buffer, e.author);
+    if (e.words_left) |words| b.minutes_left = stats_model.minutes_left(e.wpm, words);
+    const now = os.unix_time();
+    if (stats_model.ago(&b.last_buffer, e.last, now, utc_offset)) |last| {
+        b.last_len = @intCast(last.len);
+    }
+    assert(b.title_len > 0); // Every book has a title, its file's name at least
+    return b;
+}
+
+/// `text` copied into `buffer`, cut on a character to fit: how many bytes were kept.
+fn copied(buffer: *[stats_ui.text_bytes_max]u8, text: []const u8) u32 {
+    const fits: u32 = @intCast(@min(text.len, buffer.len));
+    const length = unicode.start_at_or_before(text, fits); // Never half a character
+    @memcpy(buffer[0..length], text[0..length]);
+    assert(length <= buffer.len);
+    return length;
+}
+
+/// The stats, over the library, This book open first when there's a book to show.
 pub fn make(a: *app.App, library: *books.Library) Stats {
-    const stats = Stats{ .a = a, .summary = summarize(a, library) };
+    const summary = summarize(a, library);
+    const tab: stats_ui.Tab = if (summary.book != null) .book else .reading;
+    const stats = Stats{ .a = a, .summary = summary, .tab = tab };
     assert(stats.summary.books >= stats.summary.finished);
     assert(stats.summary.week >= stats.summary.today);
     return stats;
@@ -61,20 +103,30 @@ pub fn make(a: *app.App, library: *books.Library) Stats {
 
 pub const Stats = struct {
     pub const Result = void;
-    /// A tap closes it as it lands: held a little long, it would be a hold, which it
-    /// would keep waiting through.
+    /// A tap acts as it lands: held a little long, it would be a hold, which it would
+    /// keep waiting through.
     pub const touches = input_modes.Modes.sheet;
     a: *app.App,
     summary: stats_ui.Summary,
+    tab: stats_ui.Tab,
 
     pub fn draw(s: *Stats, _: screen.Part) !void {
         assert(s.summary.finished + s.summary.in_progress <= s.summary.books);
         assert(s.a.display.screen.height > stats_ui_top);
-        try stats_ui.render(s.a.ui, s.a.display.on_screen(), s.summary);
+        try stats_ui.render(s.a.ui, s.a.display.on_screen(), &s.summary, s.tab);
         try s.a.display.show_band(stats_ui_top, s.a.display.screen.height - stats_ui_top);
     }
 
-    pub fn on_tap(_: *Stats, _: screen.Tap) !screen.Step(void) {
-        return .close; // Any tap closes it
+    pub fn on_tap(s: *Stats, t: screen.Tap) !screen.Step(void) {
+        assert(t.y >= 0);
+        return switch (stats_ui.hit(t.x, t.y)) {
+            .back => .close,
+            .none => .stay,
+            .tab => |tab| tab: {
+                if (tab == s.tab) break :tab .stay;
+                s.tab = tab;
+                break :tab .{ .redraw = .all };
+            },
+        };
     }
 };

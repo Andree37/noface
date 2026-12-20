@@ -270,12 +270,17 @@ drawn 150
 log library sort recent
 still
 
-# Reading stats, closed by any tap
+# Reading stats: This book first, then Reading, then back to the library
 tap library.stats
 drawn 150
 log screen: Stats opened
 still
-tap screen.middle
+shot stats-book
+tap stats.tab.reading
+drawn 150
+still
+shot stats-reading
+tap stats.back
 drawn 150
 log screen: Stats closed by tap
 still

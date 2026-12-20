@@ -31,6 +31,7 @@ const hold = taps.hold;
 const keyboard = @import("../ui/keyboard.zig");
 const menu = @import("../ui/menu.zig");
 const goto_ui = @import("../ui/goto.zig");
+const stats_ui = @import("../ui/stats.zig");
 const wait = taps.wait;
 const library_screen = @import("../screens/library.zig");
 const catalog = @import("../model/catalog.zig");
@@ -765,7 +766,42 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "a tap made while the stats were up closes them and never reaches the library",
+        .name = "the stats open on the book being read, how far and how long, and their " ++
+            "Reading tab shows the days read as a calendar",
+        .run = struct {
+            fn run() !void {
+                // Read most days of the last few months, more lately, a few days missed
+                const read_days = comptime days: {
+                    var days: [120]harness.ReadDay = undefined;
+                    for (&days, 0..) |*d, ago| {
+                        const missed = ago % 7 == 3 or ago % 11 == 5;
+                        const minutes = if (missed) 0 else 5 + (ago * 37) % 70;
+                        d.* = .{ .days_ago = ago, .minutes = minutes };
+                    }
+                    break :days days;
+                };
+                const world: World = .{
+                    .library = true,
+                    .read_before = .{ .words_left = 42_000, .speed = .of(40, 12_000, 30 * 60_000) },
+                    .read_days = &read_days,
+                    .speed = .{ .words = 12_000, .seconds = 30 * 60, .pages = 40 },
+                };
+                const open = .{ tap_on(library_ui.place(.stats)), settle };
+                var book_world = world;
+                book_world.snapshot = .@"stats-book";
+                const book = try play_on(book_world, &open);
+                try expect(book.looks_right, "This book looks different");
+                var reading_world = world;
+                reading_world.snapshot = .@"stats-reading";
+                const reading_tab = tap_on(stats_ui.place(.{ .tab = .reading }));
+                const reading = try play_on(reading_world, &(open ++ .{ reading_tab, settle }));
+                try expect(reading.looks_right, "Reading looks different");
+            }
+        }.run,
+    },
+    .{
+        .name = "a tap made while the stats were up, on their way back, closes them and " ++
+            "never reaches the library",
         .run = struct {
             fn run() !void {
                 const stats_button = tap_on(library_ui.place(.stats));
@@ -773,13 +809,14 @@ pub const all = [_]Scenario{
                 const world: World = .{ .library = true, .read_before = .{} };
                 // The second tap touched as the first closed them, before the library
                 // was back: meant for the stats, it opens nothing
+                const back = tap_on(stats_ui.place(.back));
                 const twice = try play_on(world, &.{
-                    stats_button, page_middle, .{ .act_queued = hero.act }, settle,
+                    stats_button, back, .{ .act_queued = hero.act }, settle,
                 });
                 try expect(!twice.opened[0], "a tap meant for the stats opened the book");
                 // Once the library is back, the same tap opens the book
                 const after = try play_on(world, &.{
-                    stats_button, page_middle, hero, settle,
+                    stats_button, back, hero, settle,
                 });
                 try expect(after.opened[0], "the book didn't open from the library");
             }

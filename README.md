@@ -33,6 +33,8 @@ is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-w
 - Definitions, highlights, bookmarks, footnotes, contents and search.
 - Your own typefaces, with the size, spacing, margins and hyphenation you choose.
 - How long a book has left, learned from your own reading speed in it.
+- Reading stats: the book being read, how far and how long, and a calendar of the
+  days you read, each shaded by how long.
 - Books in a series grouped by their file names, with the next one offered.
 - Web articles kept as books: type a page's address into the library's search and its
   article, without the page's menus, ads or comments, is saved to read offline.

@@ -11,6 +11,7 @@ const card = @import("../ui/card.zig");
 const definition = @import("../ui/definition.zig");
 const goto = @import("../ui/goto.zig");
 const sources_ui = @import("../ui/sources.zig");
+const stats_ui = @import("../ui/stats.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const library = @import("../ui/library.zig");
 const menu = @import("../ui/menu.zig");
@@ -61,7 +62,7 @@ pub const all = places: {
         .{ .name = "page.back", .point = page.back },
         .{ .name = "page.top", .point = page.top },
         .{ .name = "page.middle", .point = page.middle },
-        // A tap anywhere, as on the stats, which any tap closes
+        // A tap anywhere, as on the battery's bubble, which any tap closes
         .{ .name = "screen.middle", .point = .{ .x = width / 2, .y = height / 2 } },
         .{ .name = "running.top", .point = running_mode.top },
         .{ .name = "running.back", .point = running_mode.back },
@@ -159,6 +160,11 @@ pub const all = places: {
         if (menu.place(over_book, h)) |point| {
             list = list ++ .{Place{ .name = "panel.book." ++ @tagName(h), .point = point }};
         }
+    }
+    list = list ++ .{Place{ .name = "stats.back", .point = stats_ui.place(.back) }};
+    for (std.enums.values(stats_ui.Tab)) |t| {
+        const name = "stats.tab." ++ @tagName(t);
+        list = list ++ .{Place{ .name = name, .point = stats_ui.place(.{ .tab = t }) }};
     }
     for (std.enums.values(sources_ui.Button)) |b| {
         const name = "sources." ++ @tagName(b);

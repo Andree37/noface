@@ -24,6 +24,7 @@ const memory = @import("../base/memory.zig");
 const catalog = @import("../model/catalog.zig");
 const settings_model = @import("../model/settings.zig");
 const stats = @import("../model/stats.zig");
+const journal_model = @import("../model/journal.zig");
 const state = @import("../sys/state.zig");
 const user_data = @import("../user_data.zig");
 const page_store = @import("../screens/reader/page_store.zig");
@@ -248,6 +249,8 @@ pub const World = struct {
     snapshot: ?Snapshot = null,
     /// The reader's speed, as learned before the run: a new reader's by default.
     speed: stats.Speed = .{},
+    /// Days read before the run, in the reading journal: none by default.
+    read_days: []const ReadDay = &.{},
     /// "Show time left" (Aa, More), on as shipped.
     time_left: bool = true,
     /// Each refresh takes the panel's quickest time on the test clock
@@ -258,6 +261,9 @@ pub const World = struct {
 
 /// How long a refresh takes in a world whose panel takes time (`World.panel_takes_time`).
 const panel_refresh_us = device.refreshes(device.target).quickest_ms * std.time.us_per_ms;
+
+/// A day read before the run: how many days before today, and for how long.
+pub const ReadDay = struct { days_ago: u32, minutes: u32 };
 
 /// Which book was read before, and its place, as its state file keeps it.
 pub const ReadBefore = struct {
@@ -457,6 +463,8 @@ pub const Snapshot = enum {
     sources,
     @"articles-list",
     @"sources-remove",
+    @"stats-book",
+    @"stats-reading",
 };
 
 /// What a family must offer for screen `which` to be taken, as the scenarios taking it
@@ -498,6 +506,8 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .sources,
         .@"articles-list",
         .@"sources-remove",
+        .@"stats-book",
+        .@"stats-reading",
         => .empty,
     };
 }
@@ -984,6 +994,22 @@ fn saved_speed_pages(a: *const app.App) u32 {
     return user_data.load_speed(&kept).speed.pages;
 }
 
+/// The reading journal with the days of `read_days` read, counted back from `today`.
+fn journal_of(today: i32, read_days: []const ReadDay) journal_model.Journal {
+    var j: journal_model.Journal = .{};
+    // Oldest first, as the journal keeps them
+    var day_index = read_days.len;
+    while (day_index > 0) {
+        day_index -= 1;
+        const read = read_days[day_index];
+        assert(read.days_ago <= today);
+        const day = today - @as(i32, @intCast(read.days_ago));
+        j.add(day, read.minutes * std.time.s_per_min, read.minutes);
+    }
+    assert(j.len <= read_days.len);
+    return j;
+}
+
 /// Sets the App up as a new reader's, in the scenario's folder.
 pub fn play_on_start(
     a: *app.App,
@@ -1008,7 +1034,7 @@ pub fn play_on_start(
     };
     a.user.running_pace = null;
     a.user.speed = world.speed;
-    a.user.journal = .{};
+    a.user.journal = journal_of(a.today(), world.read_days);
     // Every typeface the settings could pick is the test font: no device fonts needed.
     // A real book is set in the device's own, found by the app as it always does.
     if (world.real_book == null) {

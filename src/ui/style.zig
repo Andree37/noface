@@ -133,7 +133,9 @@ pub const note_rule = 0xa0; // The line under a footnote's header
 pub const panel_rule = 0x80; // The line across the quick panel
 pub const type_paper = 0xf0; // A typed cover's paper: a shade off white, read as one
 pub const track = 0xb8; // A progress bar's track, under its black fill
-pub const past_days = 0x90; // The reading chart's days before today
+/// The reading calendar's days, by how long was read in them, lightest for none: one
+/// gray going darker, in even steps of the panel's sixteen.
+pub const reading_ramp = [_]u8{ 0xee, 0xbb, 0x88, 0x55, 0x00 };
 pub const placeholder = 0x90; // Tint over a search field's hint
 // The keyboard: a light tray, keys white on it with a soft shadow, and the keys that
 // aren't letters (delete, shift, the layers) a step darker

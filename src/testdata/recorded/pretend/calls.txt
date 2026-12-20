@@ -746,7 +746,10 @@ test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2
 -- run
 -- run
 -- run
-## a tap made while the stats were up closes them and never reaches the library
+## the stats open on the book being read, how far and how long, and their Reading tab shows the days read as a calendar
+-- run
+-- run
+## a tap made while the stats were up, on their way back, closes them and never reaches the library
 -- run
 -- run
 ## the one book on the Unread tab's last page marked read leaves a page there is, never one past the last

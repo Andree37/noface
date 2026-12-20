@@ -403,7 +403,32 @@ fn play_shelved(root: []const u8, script: Script) !bool {
     assert(shelf_root.len > root.len);
     try shelve(shelf_root, script.shelf);
     var buffers: Folder.Buffers = undefined;
-    return play_on(script.text, try Folder.in(&buffers, shelf_root));
+    const folder = try Folder.in(&buffers, shelf_root);
+    const passed = try play_on(script.text, folder);
+    if (!passed) keep_log(root, script.name, folder);
+    return passed;
+}
+
+/// Keeps the noface log of `name`'s failed run beside the shelves in `root`, as
+/// <name>-failed.log: the next script on its shelf makes its data folder anew, log and all.
+fn keep_log(root: []const u8, name: []const u8, folder: Folder) void {
+    assert(root.len > 0);
+    assert(std.mem.startsWith(u8, folder.log, folder.data));
+    var name_buffer: [core.file.own_path_bytes_max]u8 = undefined;
+    var path_buffer: [core.file.own_path_bytes_max]u8 = undefined;
+    const kept_name = std.fmt.bufPrint(&name_buffer, "{s}-failed.log", .{name}) catch {
+        std.debug.print("log not kept: its name doesn't fit\n", .{});
+        return;
+    };
+    const kept = core.path.path_in(&path_buffer, root, kept_name) catch {
+        std.debug.print("log not kept: its path doesn't fit\n", .{});
+        return;
+    };
+    if (core.file.copy_file(folder.log, kept)) {
+        std.debug.print("log kept: {s}\n", .{kept});
+    } else {
+        std.debug.print("log not kept: it couldn't be copied\n", .{});
+    }
 }
 
 /// Makes the test folder `shelf_root` for `shelf`, its documents/ holding its books.

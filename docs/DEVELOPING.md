@@ -117,7 +117,8 @@ the library has, `running.e2e` running mode, `sheets.e2e` what opens over a book
 the library, `goto.e2e` paging Go To's list, `notes.e2e` a footnote's panel and a
 picture shown whole, and `web.e2e` the web: a blog followed from its site's name, its
 posts waiting under Articles till they're got, one deleted, the lists checked again,
-and an article saved from its address. `web.e2e` needs Wi-Fi and the blog it follows
+the list on the Sources page, shown alone and no longer followed, and an article saved
+from its address. `web.e2e` needs Wi-Fi and the blog it follows
 up: its `online` step waits as long as noface gives Wi-Fi to connect (a script before
 may have had it off for reading), then passes over the rest of the script, the script
 passing, when the Kindle still isn't connected, and its `log_within` steps wait longer than `log` does, as long

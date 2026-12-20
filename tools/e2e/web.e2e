@@ -1,8 +1,9 @@
 # The web, on a Kindle on Wi-Fi: a blog followed from its site's name, the feed its
 # page names found and shown before Follow; its newest posts noted at the check the
 # follow makes due, waiting under Articles till its button gets them; one deleted
-# from its actions after its question; the lists checked again from the button;
-# and an article saved from its address. Fetches take their time: `log_within`. Needs
+# from its actions after its question; the lists checked again from the button; the
+# list on the Sources page, checked, shown alone and no longer followed; and an
+# article saved from its address. Fetches take their time: `log_within`. Needs
 # Wi-Fi and the site up: without Wi-Fi the script passes over the rest
 online
 still
@@ -89,8 +90,46 @@ log library tap heading_button
 log_within 60000 Nothing new in your reading lists
 still
 
-# An article saved from its address: Save article
-tap library.search
+# Sources, from the library's panel: the list followed, checked from there, its
+# articles shown alone, then held, and no longer followed
+tap library.menu
+log screen: Panel opened
+still
+tap panel.sources
+log screen: Sources opened
+still
+shot web-sources
+tap sources.check
+log screen: Sources done
+log_within 60000 Nothing new in your reading lists
+still
+tap library.menu
+log screen: Panel opened
+still
+tap panel.sources
+log screen: Sources opened
+still
+tap goto.row.0
+log screen: Sources done
+still
+shot web-articles-list
+tap library.menu
+log screen: Panel opened
+still
+tap panel.sources
+log screen: Sources opened
+still
+hold goto.row.0 1000
+log screen: Card opened
+still
+shot web-sources-remove
+tap card.2.0 # Stop following
+log list unfollowed: true
+still
+shot web-sources-none
+
+# An article saved from its address: Save article, from Sources' Add
+tap sources.add
 log screen: LibrarySearch opened
 still
 tap key.w

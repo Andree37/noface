@@ -75,7 +75,10 @@ fn book_of(e: *const catalog.Entry, utc_offset: i64) stats_ui.Book {
     b.author_len = copied(&b.author_buffer, e.author);
     if (e.words_left) |words| b.minutes_left = stats_model.minutes_left(e.wpm, words);
     const now = os.unix_time();
-    if (stats_model.ago(&b.last_buffer, e.last, now, utc_offset)) |last| {
+    var ago_buffer: [stats_model.ago_bytes_max]u8 = undefined;
+    // In its buffer, or one of its own words ("today")
+    if (stats_model.ago(&ago_buffer, e.last, now, utc_offset)) |last| {
+        @memcpy(b.last_buffer[0..last.len], last);
         b.last_len = @intCast(last.len);
     }
     assert(b.title_len > 0); // Every book has a title, its file's name at least
@@ -130,3 +133,17 @@ pub const Stats = struct {
         };
     }
 };
+
+test "a book read today says so, its words copied in" {
+    const now = os.unix_time();
+    const e: catalog.Entry = .{
+        .path = "/b",
+        .title = "A",
+        .author = "",
+        .percent = 5,
+        .last = now,
+    };
+    const b = book_of(&e, 0);
+    try std.testing.expectEqualStrings("today", b.last());
+    try std.testing.expectEqualStrings("A", b.title());
+}

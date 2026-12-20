@@ -100,7 +100,10 @@ fn followed_line(line: []const u8) ?Line {
     assert(address_end <= line.len);
     const rest = line[address_end..];
     const tabbed = std.mem.startsWith(u8, rest, "\t");
-    const title = if (tabbed) std.mem.trim(u8, rest[1..], " \r") else "";
+    // To the next tab, if there's one: the title is a field of the waiting lines too
+    const after = if (tabbed) rest[1..] else "";
+    const field = after[0 .. std.mem.indexOfScalar(u8, after, '\t') orelse after.len];
+    const title = std.mem.trim(u8, field, " \r");
     assert(title.len < line.len);
     return .{ .address = address, .title = title };
 }
@@ -412,6 +415,32 @@ fn rewrite_lists(data_dir: []const u8, list_key: u64, with: []const u8) bool {
     return true;
 }
 
+/// The line of the list of `list_key` in `data_dir` given `title` after its address,
+/// where it has none: the title its articles' folder is named by, written as a check
+/// notes its items or a getting saves one, so Sources finds them by it. Left as it is,
+/// to be named the next time, if it can't be written.
+fn name_list(data_dir: []const u8, list_key: u64, title: []const u8) void {
+    assert(title.len > 0);
+    assert(title.len <= title_bytes_max);
+    var line_buffer: [address_bytes_max + "\t".len + title_bytes_max]u8 = undefined;
+    const line = untitled: {
+        const data = lists_mapped(data_dir) orelse return;
+        defer file.unmap(data);
+        var lines = std.mem.splitScalar(u8, data, '\n');
+        while (lines.next()) |text| {
+            const list = followed_line(text) orelse continue;
+            if (key_of(.list, list.address) != list_key) continue;
+            if (list.title.len > 0) return; // Named already
+            if (list.address.len > address_bytes_max) return; // Past any fetched
+            const parts = .{ list.address, title };
+            const written = std.fmt.bufPrint(&line_buffer, "{s}\t{s}", parts);
+            break :untitled written catch return; // Ignored: sized for the longest of each
+        }
+        return; // Followed no more
+    };
+    if (!rewrite_lists(data_dir, list_key, line)) log.info("list not named", .{});
+}
+
 /// The list of `list_key` followed no more in `data_dir`: its line taken out of the
 /// lists' file, and its items waiting with it; what was got of it stays. Whether it was.
 pub fn unfollow(data_dir: []const u8, list_key: u64) bool {
@@ -641,9 +670,7 @@ pub const Check = struct {
         // shows; a line without one named now by the list, for the next check too
         const list_title = if (c.title_len > 0) c.title_buffer[0..c.title_len] else named: {
             const title = title_kept(title_of(feed, c.address()));
-            const line = try std.fmt.allocPrint(alloc, "{s}\t{s}", .{ c.address(), title });
-            // Unwritten, it's named again at the next check
-            if (!rewrite_lists(data_dir, list_key, line)) log.info("list not named", .{});
+            name_list(data_dir, list_key, title);
             break :named title;
         };
         const first = !was_tried(data_dir, list_key);
@@ -782,6 +809,8 @@ pub const Get = struct {
             const folder = article_download.list_path(&folder_buffer, docs, item.list) catch
                 continue;
             const data_dir = places.data_dir;
+            // Named, if it isn't, as its folder is: Sources then finds its articles by it
+            name_list(data_dir, item.list_key, title_kept(item.list));
             const now_us = places.now_us;
             if (!g.link.start(data_dir, folder, item.target, item.title, now_us)) continue;
             g.line_offset = line_start;
@@ -1036,4 +1065,23 @@ test "Sources reads a page of the lists followed, each named and counted, and on
     try std.testing.expectEqualStrings(kept, left);
     try std.testing.expectEqual(@as(u32, 0), waiting_count(dir));
     try std.testing.expectEqual(@as(u32, 2), sources(dir, 0, &out).count);
+}
+
+test "a list's title ends at the next tab, and an untitled line is named once" {
+    const hand = followed_line("https://a.org/feed\tMy\tList").?;
+    try std.testing.expectEqualStrings("My", hand.title);
+    try std.testing.expectEqualStrings("", followed_line("https://a.org/feed").?.title);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "reading-named");
+    defer test_paths.remove_folder(dir);
+    var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const lists_path = try data_path(&lists_buffer, dir, file_name);
+    try std.testing.expect(file.write_small(lists_path, "https://a.org/feed\n"));
+    const key = key_of(.list, "https://a.org/feed");
+    name_list(dir, key, "X Weekly");
+    name_list(dir, key, "Renamed"); // Named already: kept
+    const named = try file.read_whole(arena.allocator(), lists_path);
+    try std.testing.expectEqualStrings("https://a.org/feed\tX Weekly\n", named);
 }

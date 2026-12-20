@@ -247,6 +247,8 @@ fn render_calendar(fonts: Fonts, page: Page, s: *const Summary) !void {
         const x: u32 = cells_left + @as(u32, @intCast(week)) * cell_step;
         const monday = s.first_day + @as(i32, @intCast(week * days_per_week));
         if (monday > s.today_day) break; // Weeks to come
+        // A clock set back to 1970: the days before it aren't calendar days
+        if (monday < 0) continue;
         const month = month_of(monday);
         // Named over its first week, and over the calendar's first column only when two
         // weeks of it show there, so its name never runs into the next month's

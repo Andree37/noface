@@ -192,8 +192,11 @@ pub const OneList = struct {
         const length = unicode.start_at_or_before(list_name, fits); // Never half a character
         @memcpy(one.name_buffer[0..length], list_name[0..length]);
         one.name_len = length;
-        const folder_name = article_download.file_name(&one.folder_buffer, one.name());
-        assert(folder_name.ptr == &one.folder_buffer); // Named in place
+        var name_buffer: [article_download.name_bytes_max]u8 = undefined;
+        // Named in its buffer, or one of its own for a name of nothing a file keeps
+        const folder_name = article_download.file_name(&name_buffer, one.name());
+        assert(folder_name.len > 0);
+        @memcpy(one.folder_buffer[0..folder_name.len], folder_name);
         one.folder_len = @intCast(folder_name.len);
         return one;
     }
@@ -2699,4 +2702,11 @@ test "a large library takes the same memory as a small one, and is looked throug
         }
     }
     try std.testing.expectEqual(sizes[0], sizes[1]);
+}
+
+test "a reading list named by nothing a file keeps has the folder its articles go to" {
+    const one = OneList.of("???");
+    try std.testing.expectEqualStrings("???", one.name());
+    var buffer: [article_download.name_bytes_max]u8 = undefined;
+    try std.testing.expectEqualStrings(article_download.file_name(&buffer, "???"), one.folder());
 }

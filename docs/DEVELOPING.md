@@ -131,8 +131,7 @@ only words on a page are tapped where they are. So the scripts follow the layout
 needs, which it makes in `<folder>` with the test books built in too
 (`src/testdata/books.zig`): `books/`, holding `Scenario Book.epub` and numbered copies
 from `Scenario Book 02.epub`, one more book than a later library page holds, so the
-library has two pages (copies past those, left by an older build, are removed, and so is
-what a script saved from the web, under `Articles/`), and
+library has two pages (copies past those, left by an older build, are removed), and
 `notes/`, holding `Notes and Pictures.epub`. Copy the tool to `/mnt/us` (a file made
 executable in `/tmp` can't be run) and play them all, with the reader's own noface
 stopped first and started again after:
@@ -148,7 +147,7 @@ folder whose `documents/` already hold its books, such as one `all` made
 (`/mnt/us/noface-e2e/books`).
 
 For each script the tool wakes the Kindle and holds it awake, makes the folder's
-`data` fresh, starts noface on its books, waits for it to say it's idle on its
+`data` fresh, takes out what a run before saved from the web, starts noface on its books, waits for it to say it's idle on its
 library, plays the script, and stops noface, also when a step fails; one script
 failing doesn't stop the rest; a failed one's noface log is kept as
 `<name>-failed.log` in the folder given, as the next script on its shelf starts its data

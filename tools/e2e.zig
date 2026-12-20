@@ -13,7 +13,8 @@
 //! Pictures.epub". It plays them all, says how each went, and exits 1 if any failed.
 //! Given a script instead, it plays that one on a test folder whose documents/ already
 //! hold its books, such as one `all` made. Each run makes data/ (noface's) and out/
-//! (the shots) in its test folder anew.
+//! (the shots) in its test folder anew, and takes out what a run before saved from the
+//! web into its documents/Articles.
 //!
 //! Each line of the script is a step; `#` starts a comment.
 //!   tap <target>                    A finger down and up.
@@ -444,16 +445,6 @@ fn shelve(shelf_root: [:0]const u8, shelf: Shelf) !void {
         const rc = core.calls.mkdir(folder, 0o755);
         if (core.os.failed(rc) and !core.file.exists(folder)) return error.CantShelve;
     }
-    // What a script before saved from the web goes: on another script's library it would
-    // come first, where its built-in books are counted on
-    var articles_buffer: [core.file.own_path_bytes_max]u8 = undefined;
-    const folder_name = core.catalog.articles_folder;
-    const articles = try core.path.path_in(&articles_buffer, documents, folder_name);
-    var out: [64]u8 = undefined;
-    const remove = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", articles };
-    _ = core.process.run(&remove, &out) orelse return error.CantShelve;
-    // Its output says nothing of how it went: the folder gone does
-    if (core.file.presence(articles) != .absent) return error.CantShelve;
     for (0..shelf.copies()) |i| {
         const book = try book_path(&path_buffer, shelf_root, shelf, @intCast(i));
         if (holds(book, shelf.book())) continue;
@@ -603,13 +594,19 @@ fn wifi_connects() bool {
 /// run makes in it, noface's data, made fresh for each run so noface starts on its
 /// library with nothing read, and the shots. The reader's own books, places and
 /// settings are elsewhere, never touched.
+/// The Articles folder in a test folder's documents.
+const articles_in_documents = "documents/" ++ core.catalog.articles_folder;
+
 const Folder = struct {
     root: [:0]const u8,
     data: [:0]const u8,
     log: [:0]const u8,
     out: [:0]const u8,
+    /// What a script before saved from the web, in its documents: on another script's
+    /// library it would come first, where its own books are counted on.
+    articles: [:0]const u8,
 
-    const Buffers = [4][core.file.own_path_bytes_max]u8;
+    const Buffers = [5][core.file.own_path_bytes_max]u8;
 
     fn in(buffers: *Buffers, root: []const u8) !Folder {
         assert(root.len > 0);
@@ -619,10 +616,12 @@ const Folder = struct {
             .data = data,
             .log = try core.path.path_in(&buffers[2], data, core.own_paths.data.log),
             .out = try core.path.path_in(&buffers[3], root, "out"),
+            .articles = try core.path.path_in(&buffers[4], root, articles_in_documents),
         };
         // What's removed for a fresh run is inside the test folder, never above it
         assert(std.mem.startsWith(u8, f.data, root));
         assert(std.mem.startsWith(u8, f.out, root));
+        assert(std.mem.startsWith(u8, f.articles, root));
         return f;
     }
 };
@@ -651,10 +650,13 @@ fn start_noface(folder: Folder) !void {
     core.power.hold_awake(true);
     errdefer core.power.hold_awake(false);
     var out: [64]u8 = undefined;
-    const remove = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", folder.data, folder.out };
+    const remove = [_:null]?[*:0]const u8{
+        "/bin/rm", "-rf", folder.data, folder.out, folder.articles,
+    };
     _ = core.process.run(&remove, &out) orelse return error.CantClear;
-    // Its output says nothing of how it went: the data folder gone does
+    // Its output says nothing of how it went: the folders gone do
     if (core.file.presence(folder.data) != .absent) return error.CantClear;
+    if (core.file.presence(folder.articles) != .absent) return error.CantClear;
     if (core.os.failed(core.calls.mkdir(folder.out, 0o755))) return error.CantClear;
     const launch = [_:null]?[*:0]const u8{ core.storage.launcher, "e2e", folder.root };
     _ = core.process.run(&launch, &out) orelse return error.CantStart;

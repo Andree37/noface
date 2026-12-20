@@ -211,8 +211,8 @@ pub const Touch = struct {
     /// Set in a test run on the device: noface says in its log each time it goes back
     /// to waiting with all it read handled (input/idle.zig), for the device tests.
     says_idle: bool = false,
-    /// An action was handed out, or a finger lifted, since noface last said it was
-    /// idle: at first, the screen noface starts on, drawn before the first wait.
+    /// An action was handed out, a finger lifted, or a tick drew, since noface last said
+    /// it was idle: at first, the screen noface starts on, drawn before the first wait.
     busy: bool = true,
     /// When the last finger read lifted, by the panel's clock: 0 before any has.
     lifted_us: u64 = 0,
@@ -439,6 +439,13 @@ pub const Touch = struct {
         in.invariants();
     }
 
+    /// A tick drew on its own, no touch asking (a fetch's card showing what it found): a
+    /// test waits for that refresh as for a touch's, so idle is said again after it.
+    pub fn tick_drew(in: *Touch) void {
+        in.busy = true;
+        in.invariants();
+    }
+
     /// In a test run, says once noface is waiting with everything it read handled.
     pub fn say_idle(in: *Touch) void {
         if (!in.says_idle) return;
@@ -563,11 +570,9 @@ pub fn Input(comptime E: type) type {
         pub const lock_repaints: LockRepaints = E.lock_repaints;
 
         /// The next action, if one comes: a touch, the device locking or waking, a
-        /// computer, a tick of the timer, or a request to stop. Waits once, until
-        /// something happens or the next tick is due, and returns null when that was
+        /// computer, a tick, or a stop. Waits once, till something happens, the next
+        /// tick is due or one of `wakes` has something to read, and returns null for
         /// nothing to act on: one turn of noface's event loop (screens/screen.zig).
-        /// Each of `wakes` there is ends the wait too once it has something to read
-        /// (`Wakes`).
         pub fn poll(in: *I, wakes: Wakes) ?Action {
             const action = next_action(E, I, in, wakes) orelse return null;
             in.panel.handed(action);
@@ -580,6 +585,10 @@ pub fn Input(comptime E: type) type {
 
         pub fn modes(in: *const I) Touch.Modes {
             return in.panel.modes();
+        }
+
+        pub fn tick_drew(in: *I) void {
+            in.panel.tick_drew();
         }
 
         pub fn hold_back(in: *I, action: Action) void {
@@ -640,7 +649,6 @@ fn next_action(comptime E: type, comptime I: type, in: *I, wakes: Wakes) ?Action
     if (in.panel.tick_due() and !E.news_waiting(&in.sources)) return in.panel.take_tick();
     // Idle only once the panel's refresh and the work beside are done too: while
     // either runs, its wake ends the wait as it finishes, and the next turn says it
-    // wait as it finishes, and the next turn says it
     if (wakes.screen == null and wakes.work == null) in.panel.say_idle();
     // The launcher's watchdog hears noface is alive before the wait, however long
     heartbeat.beat_when_due(heartbeat.path, &in.heartbeat_us);

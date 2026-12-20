@@ -607,6 +607,8 @@ const Stack = struct {
         // Drawn whole on a tick, no touch asking (a list read again, say): a tap touched
         // before was meant for the screen as it was, whose places may have moved
         const redrawn_unasked = action == .tick and turn == .redraw and turn.redraw == .all;
+        // Anything a tick drew is a refresh a test run waits on, as on a touch's
+        if (action == .tick and turn != .stay) stack.input.tick_drew();
         try stack.settle(turn);
         if (redrawn_unasked) try stack.mark_shown();
     }

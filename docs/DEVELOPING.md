@@ -148,8 +148,11 @@ folder whose `documents/` already hold its books, such as one `all` made
 For each script the tool wakes the Kindle and holds it awake, makes the folder's
 `data` fresh, starts noface on its books, waits for it to say it's idle on its
 library, plays the script, and stops noface, also when a step fails; one script
-failing doesn't stop the rest. In a test run noface logs `idle: lifted at <time>` each
-time it goes back to waiting with everything it read handled (`src/input/idle.zig`);
+failing doesn't stop the rest; a failed one's noface log is kept as
+`<name>-failed.log` in the folder given, as the next script on its shelf starts its data
+anew. In a test run noface logs `idle: lifted at <time>` each time it goes back to
+waiting with everything it read handled, and after a tick that drew on its own, a
+fetch's card showing what it found (`src/input/idle.zig`);
 `still` and `shot` wait for that line, from after the last touch's lift, so the next
 touch is never made before its screen is shown; after the power button they also give
 the Kindle's own refresh as it wakes or sleeps its longest, which noface can't see. Each step prints `ok` or `FAIL`;

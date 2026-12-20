@@ -239,6 +239,7 @@ pub fn Screen(comptime P: type) type {
         pub const show_soon = refreshing.show_soon;
         pub const catch_up = refreshing.catch_up;
         pub const wake_fd = refreshing.wake_fd;
+        pub const sent = refreshing.sent;
         pub const settle = refreshing.settle;
         pub const settle_driver = refreshing.settle_driver;
         pub const show_ahead = refreshing.show_ahead;
@@ -295,6 +296,13 @@ fn Refreshing(comptime P: type, comptime S: type) type {
             if (s.waiter.thread == null) return null; // In memory: done as time passes
             if (s.pending == null and in_flight_done(S, s)) return null;
             return s.waiter.wake.read_end();
+        }
+
+        /// How many updates have been sent so far, counting up: two reads say whether
+        /// any was sent between them.
+        pub fn sent(s: *const S) u32 {
+            assert(s.next_marker - P.marker_first == s.updates); // One marker each
+            return s.updates;
         }
 
         /// Waits for the update in flight, if any, and then sends whatever was kept to

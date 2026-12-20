@@ -603,13 +603,15 @@ const Stack = struct {
             => {},
         }
         // Exactly one screen gets it: the one in front, and only once
+        const sent_before = stack.eink.sent();
         const turn = try f.kind.call(f.screen, f.ending, .{ .act = action });
         // Drawn whole on a tick, no touch asking (a list read again, say): a tap touched
         // before was meant for the screen as it was, whose places may have moved
         const redrawn_unasked = action == .tick and turn == .redraw and turn.redraw == .all;
-        // Anything a tick drew is a refresh a test run waits on, as on a touch's
-        if (action == .tick and turn != .stay) stack.input.tick_drew();
         try stack.settle(turn);
+        // Whatever a tick showed, by the screen itself or by the stack, is a refresh a
+        // test run waits on as on a touch's
+        if (action == .tick and stack.eink.sent() != sent_before) stack.input.tick_drew();
         if (redrawn_unasked) try stack.mark_shown();
     }
 

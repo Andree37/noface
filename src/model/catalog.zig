@@ -878,12 +878,26 @@ pub fn is_article(path: []const u8, documents: []const u8) bool {
     return result;
 }
 
+/// Whether the book at `path` is an article of the reading list whose folder in the
+/// Articles folder is named `folder`: any article for an empty one.
+pub fn is_article_in(path: []const u8, documents: []const u8, folder: []const u8) bool {
+    if (!is_article(path, documents)) return false;
+    if (folder.len == 0) return true;
+    const inside = path[documents.len + "/".len + articles_folder.len + "/".len ..];
+    const result = std.mem.startsWith(u8, inside, folder) and
+        inside.len > folder.len and inside[folder.len] == '/';
+    if (result) assert(path.len > folder.len);
+    return result;
+}
+
 /// What a view of the library lets through: its filter, the words searched for (empty
-/// for none), and the documents folder, its articles' (`is_article`).
+/// for none), the documents folder, its articles' (`is_article`), and for the articles,
+/// the folder of the one reading list shown (`is_article_in`), empty for them all.
 pub const Through = struct {
     filter: Filter,
     words: []const u8,
     documents: []const u8,
+    list: []const u8 = "",
 };
 
 /// Whether view `through` lets book `e` through. A hidden book is let through by the
@@ -900,7 +914,7 @@ pub fn lets_through(e: Entry, through: Through) bool {
         .unread => !e.is_read(),
         .read => e.is_read(),
         .downloaded => e.is_local(),
-        .articles => is_article(e.path, through.documents),
+        .articles => is_article_in(e.path, through.documents, through.list),
     };
     const result = in_view and by_filter and (query.len == 0 or matches_query(e, query));
     if (result) assert(e.hidden == (filter == .hidden));
@@ -1172,6 +1186,17 @@ test "an article is a book in the documents' Articles folder, or a list's in it"
     try std.testing.expect(!is_article("/d/Notes/Articles/A post.epub", "/d"));
     try std.testing.expect(!is_article("/d/Articles.epub", "/d"));
     try std.testing.expect(!is_article("/elsewhere/Articles/x.epub", "/d"));
+}
+
+test "a reading list's articles are those in its own folder, and every article with none" {
+    const own = "/d/Articles/My List/A post.epub";
+    try std.testing.expect(is_article_in(own, "/d", "My List"));
+    try std.testing.expect(is_article_in(own, "/d", "")); // Every article
+    try std.testing.expect(!is_article_in("/d/Articles/My Lists/x.epub", "/d", "My List"));
+    try std.testing.expect(!is_article_in("/d/Articles/Other/x.epub", "/d", "My List"));
+    // Saved alone, not from the list
+    try std.testing.expect(!is_article_in("/d/Articles/A post.epub", "/d", "My List"));
+    try std.testing.expect(!is_article_in("/d/Articles/My List", "/d", "My List")); // Its folder
 }
 
 test "a hidden book shows under the hidden filter alone, and a downloaded one is here" {

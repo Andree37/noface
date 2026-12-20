@@ -30,6 +30,7 @@ const typed = taps.typed;
 const hold = taps.hold;
 const keyboard = @import("../ui/keyboard.zig");
 const menu = @import("../ui/menu.zig");
+const goto_ui = @import("../ui/goto.zig");
 const wait = taps.wait;
 const library_screen = @import("../screens/library.zig");
 const catalog = @import("../model/catalog.zig");
@@ -594,8 +595,9 @@ pub const all = [_]Scenario{
                     .web = .{ .pages = &blog_web },
                 };
                 const open_panel = tap_on(library_ui.place(.menu));
-                const sync = tap_on(menu.place(platform.offers, .sync).?);
-                const close_panel = tap_on(menu.place(platform.offers, .close).?);
+                const over_library: menu.Set = .{ .offers = platform.offers, .over = .library };
+                const sync = tap_on(menu.place(over_library, .sync).?);
+                const close_panel = tap_on(menu.place(over_library, .close).?);
                 const checked = follow_blog ++ .{ taps.wait(check_ms), settle };
                 const synced = try play_on(world, &(checked ++ .{
                     open_panel,          settle, sync, settle, close_panel, settle,
@@ -605,6 +607,73 @@ pub const all = [_]Scenario{
                     open_panel, settle, close_panel, settle, taps.wait(check_ms), settle,
                 }));
                 try expect(synced.screen_hash != closed.screen_hash, "Sync didn't check");
+            }
+        }.run,
+    },
+    .{
+        .name = "Sources, from the library's panel alone, lists the reading lists followed " ++
+            "with their posts waiting, and one tapped shows its articles alone, named",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{
+                    .library = true,
+                    .device = .{ .radio = .{ .online = true } },
+                    .web = .{ .pages = &blog_web },
+                };
+                const checked = follow_blog ++ .{ taps.wait(check_ms), settle };
+                var panel_world = world;
+                panel_world.snapshot = .@"panel-library";
+                const open_panel = .{ tap_on(library_ui.place(.menu)), settle };
+                const panel_shown = try play_on(panel_world, &(checked ++ open_panel));
+                try expect(panel_shown.looks_right, "the library's panel looks different");
+                var sources_world = world;
+                sources_world.snapshot = .sources;
+                const listed = try play_on(sources_world, &(checked ++ taps.open_sources));
+                try expect(listed.looks_right, "the lists followed look different");
+                // Its row tapped: the library, its articles alone under their list's name
+                var list_world = world;
+                list_world.snapshot = .@"articles-list";
+                const one = .{ taps.sources_first, settle };
+                const shown = try play_on(list_world, &(checked ++ taps.open_sources ++ one));
+                try expect(shown.looks_right, "a list's articles look different");
+                try expect(!shown.opened[0], "a book opened for the list");
+            }
+        }.run,
+    },
+    .{
+        .name = "a list held on Sources asks first, then stops being followed, its posts " ++
+            "waiting gone with it; Check now checks, and Add opens the search",
+        .run = struct {
+            fn run() !void {
+                const world: World = .{
+                    .library = true,
+                    .device = .{ .radio = .{ .online = true } },
+                    .web = .{ .pages = &blog_web },
+                };
+                const listed = follow_blog ++ .{ taps.wait(check_ms), settle } ++ taps.open_sources;
+                const row = goto_ui.place(.{ .row = 0 });
+                const held = .{ hold(row.x, row.y), lift, settle };
+                var asking_world = world;
+                asking_world.snapshot = .@"sources-remove";
+                const asking = try play_on(asking_world, &(listed ++ held));
+                try expect(asking.looks_right, "the question to stop following looks different");
+                const kept = try play_on(world, &listed);
+                const stop = .{ card_row(2, 0), settle };
+                const removed = try play_on(world, &(listed ++ held ++ stop));
+                try expect(removed.screen_hash != kept.screen_hash, "the list stayed followed");
+                const cancel = .{ card_row(2, 1), settle };
+                const cancelled = try play_on(world, &(listed ++ held ++ cancel));
+                try expect(cancelled.screen_hash == kept.screen_hash, "Cancel changed the lists");
+                // Check now: the library back, saying there's nothing new, as closing doesn't
+                const after = .{ settle, taps.wait(check_ms), settle };
+                const check = taps.sources_button(.check);
+                const checked = try play_on(world, &(listed ++ .{check} ++ after));
+                const back = taps.list_back_to_library;
+                const closed = try play_on(world, &(listed ++ .{back} ++ after));
+                try expect(checked.screen_hash != closed.screen_hash, "Check now didn't check");
+                const add = taps.sources_button(.add);
+                const added = try play_on(world, &(listed ++ .{ add, settle }));
+                try expect(added.screen_hash != closed.screen_hash, "Add opened no search");
             }
         }.run,
     },

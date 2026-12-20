@@ -16,6 +16,7 @@ const display = @import("../display.zig");
 const epd = @import("../epd/screen.zig");
 const battery_screen = @import("battery.zig");
 const panel = @import("panel.zig");
+const sources_screen = @import("sources.zig");
 const lock = @import("lock.zig");
 const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
@@ -634,6 +635,8 @@ const Browser = struct {
         battery: screen.Child(battery_screen.Bubble),
         lock: screen.Child(lock.Lock),
         panel: screen.Child(panel.Panel),
+        /// The reading lists followed, from the panel.
+        sources: screen.Child(sources_screen.Sources),
         /// The search sheet, and what was shown before it, put back if it's cancelled.
         search: struct { child: screen.Child(LibrarySearch), kept: SearchKept },
         sheet: screen.Child(actions.Sheet),
@@ -890,14 +893,14 @@ const Browser = struct {
             },
             .panel => |c| {
                 b.over = .none;
-                // A sync asked for may bring books: watched for, as a download is; and
-                // the reading lists checked with it, as asked for, which says what it found
-                if (c.screen.asked_sync) {
-                    b.watch(now_us());
-                    b.ask_check(now_us());
-                }
-                const leave = try panel.ended(b.a, b.under(), c.ended());
-                return b.step(if (leave) .leave else .nothing, now);
+                return b.step(try b.panel_ended(c.screen.asked_sync, c.ended()), now);
+            },
+            .sources => |*c| {
+                const ending = c.ended();
+                // Its list kept before the page is let go of: the look holds its own copy
+                const chosen = chosen_list(&c.screen, ending);
+                b.over = .none;
+                return b.step(try b.sources_ended(ending, chosen), now);
             },
             .search => |*c| {
                 const typed = c.child.screen.typed;
@@ -1011,8 +1014,10 @@ const Browser = struct {
             b.over = .{ .pin = .{ .screen = pin_screen.make(b.a) } };
             return .{ .open = b.over.pin.frame() };
         }
-        // Any other filter puts the hidden books behind their PIN again
+        // Any other filter puts the hidden books behind their PIN again, and shows every
+        // article, of whichever list
         look.filter = picked;
+        look.list = null;
         b.arrange(look);
         return .{ .page = .{} };
     }
@@ -1034,6 +1039,7 @@ const Browser = struct {
         var look = b.lib.look().*;
         assert(look.filter != .hidden); // Asked for only while they don't show
         look.filter = .hidden;
+        look.list = null;
         look.words = .{}; // A search looks through the books listed alone
         b.lib.unlock_hidden(look);
         b.unlocked_at_lock = b.a.lock_kept.locks;
@@ -1103,8 +1109,90 @@ const Browser = struct {
     fn open_panel(b: *Browser) Next {
         assert(b.over == .none);
         b.pages.invariants();
-        b.over = .{ .panel = .{ .screen = panel.open(b.a, b.under()) } };
+        b.over = .{ .panel = .{ .screen = panel.open(.library, b.a, b.under()) } };
         return .{ .open = b.over.panel.frame() };
+    }
+
+    /// The panel ended as `ending` says, Sync tapped on it if `asked_sync`: a sync asked
+    /// for may bring books, watched for as a download is, and the reading lists are
+    /// checked with it, saying what it found; then the library back, the device's own
+    /// screens, or the reading lists followed.
+    fn panel_ended(b: *Browser, asked_sync: bool, ending: screen.Ending(panel.Left)) !Next {
+        assert(b.over == .none);
+        if (asked_sync) {
+            b.watch(now_us());
+            b.ask_check(now_us());
+        }
+        const left = try panel.ended(b.a, b.under(), ending) orelse return .nothing;
+        return switch (left) {
+            .home => .leave,
+            .sources => b.open_sources(),
+        };
+    }
+
+    /// The reading lists followed shown, from the panel: a check or a getting under way
+    /// stopped first, as the page may stop following a list whose items they read.
+    fn open_sources(b: *Browser) Next {
+        assert(b.over == .none);
+        b.pause_reading();
+        b.over = .{ .sources = .{ .screen = sources_screen.make(b.a) } };
+        return .{ .open = b.over.sources.frame() };
+    }
+
+    /// The list the Sources page `s` ended with, tapped, as the library's look keeps it;
+    /// null for none.
+    fn chosen_list(
+        s: *const sources_screen.Sources,
+        ending: screen.Ending(sources_screen.Chosen),
+    ) ?books.OneList {
+        const done = switch (ending) {
+            .done => |done| done,
+            .closed, .interrupted => return null,
+        };
+        const row = switch (done) {
+            .list => |row| row,
+            .check, .add => return null,
+        };
+        assert(row < s.filled); // A row tapped has a list on it
+        return books.OneList.of(s.shown[row].name());
+    }
+
+    /// The Sources page ended as `ending` says, `chosen` the list tapped, if one was:
+    /// that list's articles shown alone; the lists checked, as the button asked; the
+    /// search sheet opened, to type a site's name in; or the library as it was. The
+    /// page covered the screen whole, so each draws the library whole again.
+    fn sources_ended(
+        b: *Browser,
+        ending: screen.Ending(sources_screen.Chosen),
+        chosen: ?books.OneList,
+    ) !Next {
+        assert(b.over == .none);
+        // A list may have been followed no more
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
+        const done = switch (ending) {
+            .done => |done| done,
+            .closed, .interrupted => return .{ .page = .{} },
+        };
+        switch (done) {
+            .list => {
+                var look = b.lib.look().*;
+                look.filter = .articles;
+                look.words = .{};
+                look.list = chosen.?; // Kept as the page ended
+                b.arrange(look);
+                return .{ .page = .{} };
+            },
+            .check => {
+                b.ask_check(now_us());
+                return .{ .page = .{} };
+            },
+            .add => {
+                // The library under the sheet, the page having covered it
+                b.a.display.put_back(b.under());
+                try b.a.display.show_band(0, search_sheet.top);
+                return b.open_search();
+            },
+        }
     }
 
     /// A download started, or a sync asked for at `now`: the library is looked at again

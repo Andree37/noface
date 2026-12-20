@@ -41,8 +41,9 @@ is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-w
   address into the library's search, and noface finds the feed and shows it before you
   follow it; or put the address on a line of `reading-lists.txt` in noface's data
   folder. New links wait in the library until you get them; each is saved
-  as an article, or kept as it is when it's an EPUB or PDF. An article can be deleted
-  from its actions.
+  as an article, or kept as it is when it's an EPUB or PDF. The lists followed have a
+  page of their own, where one can be shown alone, checked, or no longer followed. An
+  article can be deleted from its actions.
 - Any book can be hidden. Hidden books stay out of the library and its search, and
   show only behind a PIN you choose. The stats still count them and the time spent
   reading them, without naming them. The PIN is a privacy curtain, not encryption:

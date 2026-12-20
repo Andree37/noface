@@ -239,6 +239,19 @@ pub fn house(page: Page, cx: f32, cy: f32) void {
     p.line(7, 10, 7, 26, w);
 }
 
+/// The reading lists followed: the usual sign for a feed, a dot in a corner with two
+/// quarter circles round it, widening out.
+pub fn feed(page: Page, cx: f32, cy: f32) void {
+    assert(inside(cx, page.width));
+    assert(inside(cy, page.height));
+    const p = Pen{ .page = page, .cx = cx, .cy = cy };
+    // The arcs' centre, at the bottom left, and the dot on it, in from the corner
+    const corner = [2]f32{ -22, 22 };
+    p.disc(corner[0] + 5, corner[1] - 5, 6, style.black);
+    // From straight up round to the right, clockwise on a screen whose y runs down
+    for ([_]f32{ 22, 42 }) |radius| p.arc(corner[0], corner[1], radius, 270, 360, stroke.regular);
+}
+
 /// Width of the charge bar. Kept in u32: @min with a literal narrows the type.
 /// A whole battery, in percent: what the device reports (outside data) is held to it.
 const battery_full = quick_model.battery_full;

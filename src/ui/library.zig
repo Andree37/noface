@@ -1211,6 +1211,8 @@ pub const View = struct {
     /// The reading lists' items waiting, and how getting or checking them goes: what
     /// the Articles' heading says.
     lists: Lists = .{},
+    /// The one reading list whose articles alone show, by name; empty for every article.
+    list: []const u8 = "",
 
     /// What the first page has in the hero's place instead of the hero: a search's
     /// results, or the hidden books; null for the hero, when there is one. The one place
@@ -1223,7 +1225,7 @@ pub const View = struct {
         }
         return switch (v.filter) {
             .hidden => .hidden,
-            .articles => .{ .articles = v.lists },
+            .articles => .{ .articles = .{ .lists = v.lists, .list = v.list } },
             .all, .unread, .read, .downloaded => unreachable, // `heads` takes none of them
         };
     }
@@ -1247,7 +1249,11 @@ pub fn heads(filter: catalog.Filter, query: []const u8) bool {
 
 /// A heading in the hero's place: a search's results, by its words, the hidden books,
 /// or the articles saved from the web, with what waits in the reading lists.
-pub const Heading = union(enum) { search: []const u8, hidden, articles: Lists };
+pub const Heading = union(enum) { search: []const u8, hidden, articles: Articles };
+
+/// What the Articles' heading says: of the reading lists, and of which one alone, by
+/// name, its articles shown; empty for every article.
+pub const Articles = struct { lists: Lists, list: []const u8 };
 
 /// What the Articles' heading says of the reading lists: how many items wait to be got,
 /// and whether they're being got (how far) or the lists checked, as the reader asked.
@@ -1336,13 +1342,13 @@ fn heading_text(
             .count = books.count,
             .button = "Show all books",
         },
-        .articles => |lists| .{
-            .kicker = "Saved from the web",
-            .headline = "Articles",
+        .articles => |articles| .{
+            .kicker = if (articles.list.len > 0) "Reading list" else "Saved from the web",
+            .headline = if (articles.list.len > 0) articles.list else "Articles",
             .quoted = false,
             .count = books.count,
             .noun = "article",
-            .button = lists_button(lists, button_buffer),
+            .button = lists_button(articles.lists, button_buffer),
         },
     };
 }
@@ -1394,7 +1400,7 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     if (!view.draws_hero()) assert(books.hero == null);
     // Each of the books' and the view's fields is added below: one more must be too
     comptime assert(@typeInfo(Books).@"struct".field_names.len == 4);
-    comptime assert(@typeInfo(View).@"struct".field_names.len == 6);
+    comptime assert(@typeInfo(View).@"struct".field_names.len == 7);
     var h = digest.Hasher.init(0);
     digest.add(&h, view.index);
     digest.add(&h, view.filter);
@@ -1402,7 +1408,10 @@ pub fn drawn_as(books: Books, view: View) Drawn {
     digest.add(&h, view.notice);
     // Only the Articles' heading says what waits in the reading lists
     if (view.heading()) |heading| {
-        if (heading == .articles) digest.add(&h, view.lists);
+        if (heading == .articles) {
+            digest.add(&h, view.lists);
+            digest.add(&h, view.list);
+        }
     }
     // Only the hero says when: every other page, and the first without a book to lead
     // it, is the same past midnight

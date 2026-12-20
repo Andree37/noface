@@ -36,6 +36,9 @@ const Fonts = @import("../ui/fonts.zig").Fonts;
 const style = @import("../ui/style.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const Page = @import("../gfx/page.zig").Page;
+const article_download = @import("../article_download.zig");
+const reading_lists = @import("../reading_lists.zig");
+const unicode = @import("../text/unicode.zig");
 const png_write = @import("../gfx/png_write.zig");
 const pdf_cover = @import("../render/cover.zig");
 const zip_write = @import("../epub/zip_write.zig");
@@ -150,11 +153,15 @@ pub const Look = struct {
     order: catalog.Order = .recent,
     filter: catalog.Filter = .all,
     words: search.Query = .{},
+    /// The one reading list the articles shown are of; null for every article.
+    list: ?OneList = null,
 
-    /// What holds of a look: a search looks through the books listed, never the hidden.
+    /// What holds of a look: a search looks through the books listed, never the hidden,
+    /// and one reading list is shown of the articles alone.
     fn invariants(look: *const Look) void {
         assert(look.words.len <= look.words.buf.len);
         if (look.filter == .hidden) assert(look.words.len == 0);
+        if (look.list != null) assert(look.filter == .articles);
     }
 
     /// The index's run of ids the look's books are among: the hidden filter's, the
@@ -165,6 +172,40 @@ pub const Look = struct {
             .hidden => .hidden,
             .all, .unread, .read, .downloaded, .articles => .listed,
         };
+    }
+};
+
+/// One reading list the Articles view shows alone: its name, as the heading says it, and
+/// its folder in the Articles folder, named from it as a getting names it
+/// (article_download.zig `list_path`).
+pub const OneList = struct {
+    name_buffer: [reading_lists.title_bytes_max]u8 = undefined,
+    name_len: u32 = 0,
+    folder_buffer: [article_download.name_bytes_max]u8 = undefined,
+    folder_len: u32 = 0,
+
+    /// The list named `list_name`, cut on a character to what a list's line keeps.
+    pub fn of(list_name: []const u8) OneList {
+        assert(list_name.len > 0);
+        var one: OneList = .{};
+        const fits: u32 = @intCast(@min(list_name.len, one.name_buffer.len));
+        const length = unicode.start_at_or_before(list_name, fits); // Never half a character
+        @memcpy(one.name_buffer[0..length], list_name[0..length]);
+        one.name_len = length;
+        const folder_name = article_download.file_name(&one.folder_buffer, one.name());
+        assert(folder_name.ptr == &one.folder_buffer); // Named in place
+        one.folder_len = @intCast(folder_name.len);
+        return one;
+    }
+
+    pub fn name(one: *const OneList) []const u8 {
+        assert(one.name_len > 0);
+        return one.name_buffer[0..one.name_len];
+    }
+
+    pub fn folder(one: *const OneList) []const u8 {
+        assert(one.folder_len > 0);
+        return one.folder_buffer[0..one.folder_len];
     }
 };
 
@@ -314,7 +355,13 @@ const State = struct {
     fn through(s: *const State, documents: []const u8) catalog.Through {
         s.look.invariants();
         assert(documents.len > 0);
-        return .{ .filter = s.look.filter, .words = s.look.words.words(), .documents = documents };
+        const list = if (s.look.list) |*one| one.folder() else "";
+        return .{
+            .filter = s.look.filter,
+            .words = s.look.words.words(),
+            .documents = documents,
+            .list = list,
+        };
     }
 };
 
@@ -525,6 +572,7 @@ pub const Library = struct {
             .query = look_now.words.words(),
             .notice = notice,
             .today = today,
+            .list = if (look_now.list) |*one| one.name() else "",
         };
     }
 

@@ -453,6 +453,286 @@ while IFS= read -r address; do
 done < pictures.txt pictures $RUN/article-new 8388608
 /bin/rm -rf $RUN/article-new
 /opt/pretend/bin/pretend-ctl awake 0
+## Sources, from the library's panel alone, lists the reading lists followed with their posts waiting, and one tapped shows its articles alone, named
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+## a list held on Sources asks first, then stops being followed, its posts waiting gone with it; Check now checks, and Add opens the search
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2097152
 ## the library's search takes a capital with shift and an accent held on its letter, and finds the book written without them
 -- run
 ## after a book's series list is left, the library's next tap opens a book

@@ -489,7 +489,10 @@ pub const Reader = struct {
             .define => |c| try r.defined(c.ended()),
             .panel => |c| {
                 // Leaving noface from it: the book closes as every other way out does
-                if (try panel.ended(r.a, c.screen.background, c.ended())) return r.finish(.quit);
+                if (try panel.ended(r.a, c.screen.background, c.ended())) |left| switch (left) {
+                    .home => return r.finish(.quit),
+                    .sources => unreachable, // Offered over the library alone
+                };
                 try r.a.update_clock();
             },
             .selecting => try r.held_ended(),
@@ -940,7 +943,7 @@ pub const Reader = struct {
             .page_key => |key| try r.turn_by(key.direction, key.touch()),
             .pull => {
                 const page = try r.s.lend_current();
-                r.open_child(.{ .panel = .{ .screen = panel.open(r.a, page) } });
+                r.open_child(.{ .panel = .{ .screen = panel.open(.book, r.a, page) } });
             },
             .drag, .drag_end, .tick, .charger, .lock, .unlock, .computer, .stop => {
                 unreachable; // `on_touch` brings touches alone

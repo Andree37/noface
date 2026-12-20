@@ -13,6 +13,7 @@ const toolbar = @import("../ui/toolbar.zig");
 const aa = @import("../ui/aa.zig");
 const book_model = @import("../model/book.zig");
 const goto_ui = @import("../ui/goto.zig");
+const sources_ui = @import("../ui/sources.zig");
 const run_mode = @import("../screens/reader/run.zig");
 const places = @import("../screens/places.zig");
 const run_view = @import("../screens/reader/run_view.zig");
@@ -131,7 +132,24 @@ pub const wake: Step = .{ .act = .unlock };
 /// The quick panel pulled down from the top, and its way out to the device's own
 /// screens, which leaves noface: only where the family offers one (`.home`).
 pub const pull_down: Step = .{ .act = .pull };
-pub const panel_home: ?Step = if (menu_ui.place(offers, .home)) |p| tap_on(p) else null;
+pub const panel_home: ?Step = if (menu_ui.place(over_book, .home)) |p| tap_on(p) else null;
+/// The panel's tiles over a book, where scenarios pull it down.
+const over_book: menu_ui.Set = .{ .offers = offers, .over = .book };
+/// The panel's tiles over the library, opened from its menu's corner.
+const over_library: menu_ui.Set = .{ .offers = offers, .over = .library };
+/// The Sources page, from the library's panel: the menu's corner, then its tile, each
+/// seen first.
+pub const open_sources = [_]Step{
+    tap_on(library_ui.place(.menu)),
+    settle,
+    tap_on(menu_ui.place(over_library, .sources).?),
+    settle,
+};
+/// A tap on the Sources page's button `b`, and its first list's row.
+pub fn sources_button(b: sources_ui.Button) Step {
+    return tap_on(sources_ui.place(b));
+}
+pub const sources_first = tap_on(goto_ui.place(.{ .row = 0 }));
 /// Series… on a book's card, held in the library: the row over its last, Hide, after
 /// Mark as read (and Remove, for a store's book, above it). Then the series lists'
 /// second row, "Not in a series", and "Library" along their top.
@@ -202,7 +220,7 @@ comptime {
     // A tap above a card of up to two rows closes it
     assert(above_sheet.act.tap.y < card.top(2));
     // The panel's way out, where there is one, is where the scenarios tap it
-    if (panel_home) |home| assert(menu_ui.hit(offers, home.act.tap.x, home.act.tap.y) == .home);
+    if (panel_home) |home| assert(menu_ui.hit(over_book, home.act.tap.x, home.act.tap.y) == .home);
     // The series lists' rows and their way back are where the scenarios tap them
     const none = not_in_a_series.act.tap;
     assert(goto_ui.hit(none.x, none.y, 0, 2).row == 1);

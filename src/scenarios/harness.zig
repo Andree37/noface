@@ -453,6 +453,10 @@ pub const Snapshot = enum {
     @"articles-waiting",
     @"articles-got",
     delete,
+    @"panel-library",
+    sources,
+    @"articles-list",
+    @"sources-remove",
 };
 
 /// What a family must offer for screen `which` to be taken, as the scenarios taking it
@@ -490,6 +494,10 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .@"articles-waiting",
         .@"articles-got",
         .delete,
+        .@"panel-library",
+        .sources,
+        .@"articles-list",
+        .@"sources-remove",
         => .empty,
     };
 }

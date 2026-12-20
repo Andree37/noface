@@ -36,7 +36,7 @@ const pictures_bytes_max = 48 << 20;
 /// The most a link may take, fetched: a book as large as a book opens, or a page.
 const link_bytes_max = 128 << 20;
 /// The longest a saved book's file name, its title's, is kept to.
-const name_bytes_max = 96;
+pub const name_bytes_max = 96;
 /// The longest title a link's book is named by, as its list gives it.
 const title_bytes_max = 256;
 /// The longest address fetched: past any a list's item has, or one typed.
@@ -532,7 +532,7 @@ fn free_name(
 /// reader wouldn't want in one, made spaces, runs of them one, cut on a character to
 /// fit, never starting with a dot (a hidden file's, which the library's walk passes
 /// over); "Article" for a title with nothing left.
-fn file_name(buffer: *[name_bytes_max]u8, title: []const u8) []const u8 {
+pub fn file_name(buffer: *[name_bytes_max]u8, title: []const u8) []const u8 {
     assert(buffer.len > "Article".len);
     var length: u32 = 0;
     var space = true; // None at the start

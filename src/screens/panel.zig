@@ -16,6 +16,11 @@ const screen = @import("screen.zig");
 const input_modes = @import("../input/modes.zig");
 
 const offers = platform.offers;
+
+/// The tiles of the panel open over `over`, on this device family.
+fn set(comptime over: menu.Over) menu.Set {
+    return .{ .offers = offers, .over = over };
+}
 const wifi_saver = platform.wifi_saver;
 
 /// How often the panel looks whether a sync it shows as under way is over, and how many
@@ -36,7 +41,7 @@ comptime {
 
 /// Reads the status again (the device's own calls, which may take a quarter second),
 /// and redraws the panel only if something changed.
-fn refresh_status(a: *app.App, background: display.Backdrop) !void {
+fn refresh_status(over: menu.Over, a: *app.App, background: display.Backdrop) !void {
     var fresh = platform.status.read(a.quick);
     fresh.wifi_paused = paused_by_noface(fresh.airplane, &a.wifi_note);
     // Asked only while connected: off, or with the device's Wi-Fi service not
@@ -48,16 +53,24 @@ fn refresh_status(a: *app.App, background: display.Backdrop) !void {
     if (fresh.wifi_paused) assert(fresh.airplane); // A pause is airplane mode, noface's
     if (fresh.same(&a.quick)) return;
     a.quick = fresh;
-    try draw_menu(a, background, null);
+    try draw_menu(over, a, background, null);
     assert(fresh.same(&a.quick));
 }
 
 /// Draws the quick panel over `background` and shows it, `notice` in its header if
 /// there's one.
-fn draw_menu(a: *app.App, background: display.Backdrop, notice: ?[]const u8) !void {
+fn draw_menu(
+    over: menu.Over,
+    a: *app.App,
+    background: display.Backdrop,
+    notice: ?[]const u8,
+) !void {
     assert(background.holds(&a.display));
     assert(menu.height <= a.display.screen.height);
-    try menu.render(offers, a.ui, a.display.compose(background), &a.quick, notice);
+    const page = a.display.compose(background);
+    try (switch (over) {
+        inline else => |o| menu.render(set(o), a.ui, page, &a.quick, notice),
+    });
     a.display.put_composed();
     try a.display.show_band(0, menu.height);
 }
@@ -182,6 +195,7 @@ const Control = union(enum) { not_one, ran, drag: screen.Frame };
 /// telling the device, so the tap answers at once. A slider follows the finger in
 /// `slider`, opened over the panel.
 fn panel_control(
+    over: menu.Over,
     a: *app.App,
     background: display.Backdrop,
     choice: menu.Hit,
@@ -200,15 +214,15 @@ fn panel_control(
             try show_row(a, row, level);
             set_row_value(a, row, level);
         },
-        .airplane, .wifi, .bluetooth, .sync => try panel_control_shortcut(a, choice),
+        .airplane, .wifi, .bluetooth, .sync => try panel_control_shortcut(over, a, choice),
         .schedule => {
             a.quick.schedule = !a.quick.schedule;
-            try draw_menu(a, background, null);
+            try draw_menu(over, a, background, null);
             platform.warmth_schedule.set(a.quick.schedule);
         },
         // Not a control: closing and leaving are the caller's. Every Hit is named, so
         // a new tile doesn't compile until it's handled here or there
-        .none, .close, .home => return .not_one,
+        .none, .close, .home, .sources => return .not_one,
     }
     return .ran;
 }
@@ -216,12 +230,19 @@ fn panel_control(
 /// A round shortcut at the top of the panel: airplane mode, Wi-Fi (airplane mode's
 /// other side), Bluetooth or sync. Its tile is redrawn first, and the device told
 /// while the screen shows it.
-fn panel_control_shortcut(a: *app.App, choice: menu.Hit) !void {
-    assert(menu.tile_of(offers, choice) != null); // One of the round tiles
-    a.quick = tapped(a.quick, choice);
-    const box = menu.shortcut_box(offers, choice).?;
+fn panel_control_shortcut(over: menu.Over, a: *app.App, choice: menu.Hit) !void {
+    assert((switch (over) {
+        inline else => |o| menu.tile_of(set(o), choice),
+    }) != null); // One of the round tiles
+    a.quick = tapped(over, a.quick, choice);
+    const box = (switch (over) {
+        inline else => |o| menu.shortcut_box(set(o), choice),
+    }).?;
     assert(box.y + box.h <= menu.height);
-    try menu.draw_shortcut(offers, a.ui, a.display.on_screen(), choice, &a.quick);
+    const on_screen = a.display.on_screen();
+    try (switch (over) {
+        inline else => |o| menu.draw_shortcut(set(o), a.ui, on_screen, choice, &a.quick),
+    });
     // The device told while the tile's refresh runs, which then is waited for
     try a.display.screen.show_region(box.x, box.y, box.w, box.h, .page);
     switch (choice) {
@@ -248,26 +269,27 @@ fn panel_control_shortcut(a: *app.App, choice: menu.Hit) !void {
         .warmth,
         .schedule,
         .home,
+        .sources,
         => unreachable, // Not a shortcut: `panel_control` runs those
     }
     try a.display.screen.settle();
     // Airplane mode and Wi-Fi are one switch shown on two tiles: the other follows
-    if (choice == .airplane) try redraw_tile(a, .wifi);
-    if (choice == .wifi) try redraw_tile(a, .airplane);
-    if (is_radio(choice) and platform.radio.cuts_bluetooth) {
+    if (choice == .airplane) try redraw_tile(over, a, .wifi);
+    if (choice == .wifi) try redraw_tile(over, a, .airplane);
+    if (is_radio(over, choice) and platform.radio.cuts_bluetooth) {
         // Airplane mode takes Bluetooth with it: shown as the device has it now
         const bluetooth = platform.bluetooth.on() orelse a.quick.bluetooth;
         if (bluetooth != a.quick.bluetooth) {
             a.quick.bluetooth = bluetooth;
-            try redraw_tile(a, .bluetooth);
+            try redraw_tile(over, a, .bluetooth);
         }
     }
     if (choice == .sync and a.quick.airplane and wifi_saver.airplane(&a.wifi_note) == .off) {
         // The tiles said airplane mode on, or Wi-Fi paused: show it on now
         a.quick.airplane = false;
         a.quick.wifi_paused = false;
-        try redraw_tile(a, .airplane);
-        try redraw_tile(a, .wifi);
+        try redraw_tile(over, a, .airplane);
+        try redraw_tile(over, a, .wifi);
     }
 }
 
@@ -283,16 +305,16 @@ const bluetooth_warning = "Bluetooth goes off too. Tap again to confirm.";
 
 /// Whether tapping `choice` would turn the radio off (Wi-Fi off, airplane mode on)
 /// while Bluetooth is on, where airplane mode cuts it too: warned of first.
-fn warns_first(quick: *const quick_model.Quick, choice: menu.Hit) bool {
+fn warns_first(over: menu.Over, quick: *const quick_model.Quick, choice: menu.Hit) bool {
     if (!platform.radio.cuts_bluetooth) return false;
-    if (!is_radio(choice)) return false;
+    if (!is_radio(over, choice)) return false;
     if (!quick.bluetooth) return false;
-    const after = tapped(quick.*, choice);
+    const after = tapped(over, quick.*, choice);
     return after.airplane and !quick.airplane;
 }
 
 /// What the panel shows once shortcut `choice` is tapped, from `quick` before it.
-fn tapped(quick: quick_model.Quick, choice: menu.Hit) quick_model.Quick {
+fn tapped(over: menu.Over, quick: quick_model.Quick, choice: menu.Hit) quick_model.Quick {
     var next = quick;
     switch (choice) {
         // Paused by noface, airplane mode showed off: on now, as the reader's own
@@ -317,35 +339,44 @@ fn tapped(quick: quick_model.Quick, choice: menu.Hit) quick_model.Quick {
         .warmth,
         .schedule,
         .home,
+        .sources,
         => unreachable, // Not a shortcut: `panel_control` runs those
     }
     // The radio switched: connected to nothing yet, whatever was read before
-    if (is_radio(choice)) {
+    if (is_radio(over, choice)) {
         next.wifi_on = false;
         next.network_len = 0;
     }
     // Airplane mode is noface's pause only until the reader touches either tile
-    if (is_radio(choice)) assert(!next.wifi_paused);
+    if (is_radio(over, choice)) assert(!next.wifi_paused);
     if (next.wifi_paused) assert(quick.wifi_paused); // A tap never starts a pause
     return next;
 }
 
 /// Draws a shortcut's tile again as `a.quick` has it now, and shows it: nothing for a
 /// tile the family doesn't show.
-fn redraw_tile(a: *app.App, tile: menu.Hit) !void {
+fn redraw_tile(over: menu.Over, a: *app.App, tile: menu.Hit) !void {
     assert(tile != .none);
-    const box = menu.shortcut_box(offers, tile) orelse return;
+    const box = (switch (over) {
+        inline else => |o| menu.shortcut_box(set(o), tile),
+    }) orelse return;
     assert(box.y + box.h <= menu.height);
-    try menu.draw_shortcut(offers, a.ui, a.display.on_screen(), tile, &a.quick);
+    try (switch (over) {
+        inline else => |o| menu.draw_shortcut(set(o), a.ui, a.display.on_screen(), tile, &a.quick),
+    });
     try a.display.show_rect(box.x, box.y, box.w, box.h);
 }
 
-/// The quick panel, to open over the library or a book drawn in `background`.
-pub fn open(a: *app.App, background: display.Backdrop) Panel {
+/// The quick panel, to open over the library or a book (`over`) drawn in `background`.
+pub fn open(over: menu.Over, a: *app.App, background: display.Backdrop) Panel {
     assert(background.holds(&a.display));
     a.quick.wifi_paused = paused_by_noface(a.quick.airplane, &a.wifi_note);
-    return .{ .a = a, .background = background };
+    return .{ .over = over, .a = a, .background = background };
 }
+
+/// Where a tap took the reader out of the panel: to the device's own screens, or to
+/// the reading lists followed (over the library alone).
+pub const Left = enum { home, sources };
 
 /// Whether airplane mode, `on` as last read, is noface's own pause while reading: its
 /// note says so (src/wifi_saver.zig).
@@ -355,21 +386,24 @@ fn paused_by_noface(on: bool, note: *const NotePath) bool {
 
 /// Whether `choice` is one of the radio's two tiles: Wi-Fi, or airplane mode, its other
 /// side, both showing airplane mode's state, as the tiles' table says.
-fn is_radio(choice: menu.Hit) bool {
-    const tile = menu.tile_of(offers, choice) orelse return false;
+fn is_radio(over: menu.Over, choice: menu.Hit) bool {
+    const tile = (switch (over) {
+        inline else => |o| menu.tile_of(set(o), choice),
+    }) orelse return false;
     return tile.state == .airplane;
 }
 
-/// Once the panel has ended: true to go to the device's own screens.
+/// Once the panel has ended: where a tap took the reader out of it, if one did, what
+/// was under it not put back; null when it closed, what was under it back.
 pub fn ended(
     a: *app.App,
     background: display.Backdrop,
-    ending: screen.Ending(void),
-) !bool {
+    ending: screen.Ending(Left),
+) !?Left {
     // "Syncing" shows only while this panel watches it: the next offers Sync again
     a.quick.syncing = false;
     switch (ending) {
-        .done => return true,
+        .done => |left| return left,
         // Closed, or the device locking: what was under it comes back
         .closed => try close_menu(a, background),
         .interrupted => |action| {
@@ -378,14 +412,15 @@ pub fn ended(
         },
     }
     assert(ending != .done);
-    return false;
+    return null;
 }
 
-/// Touches as they land, as in the reader: a slider follows the finger from there, and
-/// a tap that only arrived on the lift would leave it waiting for a drag. Done when
-/// noface should go to the device's own screens.
+/// The panel open over `over`. Touches as they land, as in the reader: a slider follows
+/// the finger from there, and a tap that only arrived on the lift would leave it
+/// waiting for a drag. Done when a tap takes the reader out of it (`Left`).
 pub const Panel = struct {
-    pub const Result = void;
+    pub const Result = Left;
+    over: menu.Over,
     a: *app.App,
     background: display.Backdrop,
     slider: SliderDrag = .{}, // A slider followed, over it
@@ -415,13 +450,13 @@ pub const Panel = struct {
 
     pub fn draw(p: *Panel, _: screen.Part) !void {
         const notice: ?[]const u8 = if (p.confirming != null) bluetooth_warning else null;
-        try draw_menu(p.a, p.background, notice);
+        try draw_menu(p.over, p.a, p.background, notice);
     }
 
-    pub fn on_tick(p: *Panel) !screen.Step(void) {
+    pub fn on_tick(p: *Panel) !screen.Step(Left) {
         if (!p.status_read) {
             p.status_read = true;
-            try refresh_status(p.a, p.background);
+            try refresh_status(p.over, p.a, p.background);
             return .stay;
         }
         assert(p.a.quick.syncing); // The only tick asked for after the first
@@ -430,37 +465,40 @@ pub const Panel = struct {
         // Over once the device says so after saying it began. Not saying (an answer
         // that can't be read), or not done after as long as its own button takes, it's
         // left to show Sync again, never watched without end
-        const over = if (platform.cloud_sync.syncing()) |under_way| over: {
+        const sync_over = if (platform.cloud_sync.syncing()) |under_way| ended: {
             if (under_way) p.sync_seen = true;
-            break :over (!under_way and p.sync_seen) or p.sync_checks == sync_checks_max;
+            break :ended (!under_way and p.sync_seen) or p.sync_checks == sync_checks_max;
         } else true;
-        if (!over) return .stay;
+        if (!sync_over) return .stay;
         p.a.quick.syncing = false;
-        try redraw_tile(p.a, .sync);
+        try redraw_tile(p.over, p.a, .sync);
         assert(!p.a.quick.syncing);
         return .stay;
     }
 
-    pub fn on_tap(p: *Panel, t: screen.Tap) !screen.Step(void) {
+    pub fn on_tap(p: *Panel, t: screen.Tap) !screen.Step(Left) {
         assert(p.background.holds(&p.a.display)); // What the panel is drawn over
-        const choice = menu.hit(offers, t.x, t.y);
+        const choice = (switch (p.over) {
+            inline else => |o| menu.hit(set(o), t.x, t.y),
+        });
         // The radio off cuts Bluetooth too: said first, done on a second tap
         const warned = p.confirming;
         p.confirming = null;
-        if (warned != choice and warns_first(&p.a.quick, choice)) {
+        if (warned != choice and warns_first(p.over, &p.a.quick, choice)) {
             p.confirming = choice;
-            try draw_menu(p.a, p.background, bluetooth_warning);
+            try draw_menu(p.over, p.a, p.background, bluetooth_warning);
             return .stay;
         }
         // Any tap puts the warning away: only the header drawn again, as the control
         // draws its own part, and a tap that closes the panel needs neither
-        if (warned != null and choice != .close and choice != .home) try put_warning_away(p.a);
+        const leaves = choice == .close or choice == .home or choice == .sources;
+        if (warned != null and !leaves) try put_warning_away(p.a);
         if (choice == .sync) {
             p.asked_sync = true;
             p.sync_seen = false; // Looked at afresh for this tap
             p.sync_checks = 0;
         }
-        switch (try panel_control(p.a, p.background, choice, t.x, &p.slider)) {
+        switch (try panel_control(p.over, p.a, p.background, choice, t.x, &p.slider)) {
             .not_one => {},
             .ran => return .stay, // Drew itself
             .drag => |f| return .{ .push = f },
@@ -469,7 +507,8 @@ pub const Panel = struct {
         return switch (choice) {
             // The one way out of noface from the panel, said on its tile: the device's
             // own screens come back by the launcher
-            .home => .{ .done = {} },
+            .home => .{ .done = .home },
+            .sources => .{ .done = .sources },
             .close => .close,
             .none => .stay,
             // Each ran above, as a control that draws itself
@@ -489,7 +528,7 @@ pub const Panel = struct {
     }
 
     /// The slider's drag ended.
-    pub fn on_resume(p: *Panel) !screen.Step(void) {
+    pub fn on_resume(p: *Panel) !screen.Step(Left) {
         assert(p.slider.ending != null);
         try slider_ended(p.a, &p.slider);
         return .stay;
@@ -498,26 +537,27 @@ pub const Panel = struct {
 
 test "a tap on either radio tile ends noface's pause, and only Wi-Fi's turns the radio on" {
     const paused = quick_model.Quick{ .airplane = true, .wifi_paused = true };
-    const wifi = tapped(paused, .wifi);
+    const wifi = tapped(.library, paused, .wifi);
     try std.testing.expect(!wifi.airplane);
     try std.testing.expect(!wifi.wifi_paused);
-    const plane = tapped(paused, .airplane);
+    const plane = tapped(.library, paused, .airplane);
     try std.testing.expect(plane.airplane); // Kept off, now the reader's airplane mode
     try std.testing.expect(!plane.wifi_paused);
     // Not paused: each is the switch it shows
     const on = quick_model.Quick{};
-    try std.testing.expect(tapped(on, .airplane).airplane);
-    try std.testing.expect(tapped(on, .wifi).airplane);
-    try std.testing.expect(!tapped(tapped(on, .wifi), .wifi).airplane);
+    try std.testing.expect(tapped(.library, on, .airplane).airplane);
+    try std.testing.expect(tapped(.library, on, .wifi).airplane);
+    try std.testing.expect(!tapped(.library, tapped(.library, on, .wifi), .wifi).airplane);
 }
 
 test "the radio off with Bluetooth on warns first where it cuts it; on, or without it, not" {
     const listening = quick_model.Quick{ .bluetooth = true };
     const cuts = platform.radio.cuts_bluetooth;
-    try std.testing.expectEqual(cuts, warns_first(&listening, .wifi)); // Wi-Fi off
-    try std.testing.expectEqual(cuts, warns_first(&listening, .airplane)); // Airplane mode on
+    try std.testing.expectEqual(cuts, warns_first(.library, &listening, .wifi)); // Wi-Fi off
+    // Airplane mode on
+    try std.testing.expectEqual(cuts, warns_first(.library, &listening, .airplane));
     const flying = quick_model.Quick{ .bluetooth = true, .airplane = true };
-    try std.testing.expect(!warns_first(&flying, .wifi)); // Wi-Fi back on
-    try std.testing.expect(!warns_first(&quick_model.Quick{}, .wifi)); // No Bluetooth
-    try std.testing.expect(!warns_first(&listening, .bluetooth));
+    try std.testing.expect(!warns_first(.library, &flying, .wifi)); // Wi-Fi back on
+    try std.testing.expect(!warns_first(.library, &quick_model.Quick{}, .wifi)); // No Bluetooth
+    try std.testing.expect(!warns_first(.library, &listening, .bluetooth));
 }

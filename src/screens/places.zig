@@ -10,6 +10,7 @@ const aa = @import("../ui/aa.zig");
 const card = @import("../ui/card.zig");
 const definition = @import("../ui/definition.zig");
 const goto = @import("../ui/goto.zig");
+const sources_ui = @import("../ui/sources.zig");
 const keyboard = @import("../ui/keyboard.zig");
 const library = @import("../ui/library.zig");
 const menu = @import("../ui/menu.zig");
@@ -146,10 +147,22 @@ pub const all = places: {
         if (o == .unread) continue; // Where Finished is, for a finished book
         list = list ++ .{Place{ .name = "more." ++ @tagName(o), .point = more.place(o) }};
     }
-    // Every control the panel has, as its `place` says, for what the family offers
+    // Every control the panel has, as its `place` says, for what the family offers:
+    // over the library by its name alone, over a book with "book." before it, as the
+    // tiles sit apart where Sources is offered and where it isn't
+    const over_library: menu.Set = .{ .offers = platform.offers, .over = .library };
+    const over_book: menu.Set = .{ .offers = platform.offers, .over = .book };
     for (std.enums.values(menu.Hit)) |h| {
-        const point = menu.place(platform.offers, h) orelse continue;
-        list = list ++ .{Place{ .name = "panel." ++ @tagName(h), .point = point }};
+        if (menu.place(over_library, h)) |point| {
+            list = list ++ .{Place{ .name = "panel." ++ @tagName(h), .point = point }};
+        }
+        if (menu.place(over_book, h)) |point| {
+            list = list ++ .{Place{ .name = "panel.book." ++ @tagName(h), .point = point }};
+        }
+    }
+    for (std.enums.values(sources_ui.Button)) |b| {
+        const name = "sources." ++ @tagName(b);
+        list = list ++ .{Place{ .name = name, .point = sources_ui.place(b) }};
     }
     for (std.enums.values(goto.Tab)) |t| {
         const point = goto.place(.{ .tab = t });

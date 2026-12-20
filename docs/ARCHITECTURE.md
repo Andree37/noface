@@ -377,7 +377,7 @@ it. The build or a test fails if a second place is needed and missed.
 | To add | Change | What follows by itself |
 |---|---|---|
 | A switch in Aa | a field in `Settings` (`model/settings.zig`), a line in `saved` there, a line in `switches` (`ui/aa.zig`) | its place on the tab, drawing, taps, saving; the page-break key counts it unless it's in `not_layout` |
-| A tile in the quick panel | a `Hit`, a line in `tiles` (`ui/menu.zig`), its action in `panel_control` (`screens/panel.zig`) | its place, icon, on/off look and label; the compiler wants the action |
+| A tile in the quick panel | a `Hit`, a line in `every_tile` (`ui/menu.zig`, with the feature it `needs` and, if it's offered over the library or a book alone, `only_over`), its action in `panel_control` (`screens/panel.zig`) | its place, icon, on/off look and label; the compiler wants the action |
 | A value from the device in the status bar or panel | a field in `Quick` (`model/quick.zig`), a line in `readings` (`kindle/status.zig`) | reading it with the others, the redraw when it changes, the fake device's answer |
 | A value kept per book | a field in `State` (`sys/state.zig`) | saving and reading it by name; older files read it as its default |
 | A file noface keeps | `sys/paths.zig` | the app and the launcher both use it |

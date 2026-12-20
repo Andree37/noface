@@ -55,7 +55,7 @@ log screen: Panel opened
 shot panel
 
 # A tap on the page below it closes it
-tap panel.close
+tap panel.book.close
 drawn 200
 log screen: Panel closed
 still

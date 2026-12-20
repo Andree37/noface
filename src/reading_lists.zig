@@ -225,8 +225,9 @@ comptime {
     assert(done_mark < '0' or done_mark > '9');
 }
 
-/// A waiting item, as its line gives it, and where its line starts in the file.
+/// A waiting item, as its line gives it: done with, or how many times tried.
 const Waiting = struct {
+    done: bool,
     tries: u32,
     target: []const u8,
     title: []const u8,
@@ -237,10 +238,21 @@ const Waiting = struct {
 /// The waiting item line `line` gives: null for one done with, or that isn't one (a
 /// damaged line).
 fn waiting_of(line: []const u8) ?Waiting {
+    const item = fields_of(line) orelse return null;
+    if (item.done) return null;
+    assert(item.tries <= 9); // Its one digit
+    return item;
+}
+
+/// The item line `line` gives, done with or not: null for a line that isn't one (a
+/// damaged line).
+fn fields_of(line: []const u8) ?Waiting {
     assert(std.mem.indexOfScalar(u8, line, '\n') == null); // One line
     var fields = std.mem.splitScalar(u8, line, '\t');
     const tries_text = fields.next() orelse return null;
-    if (tries_text.len != 1 or !std.ascii.isDigit(tries_text[0])) return null; // Done
+    if (tries_text.len != 1) return null;
+    const done = tries_text[0] == done_mark;
+    if (!done and !std.ascii.isDigit(tries_text[0])) return null;
     const target = fields.next() orelse return null;
     if (!url.fetchable(target)) return null;
     if (target.len > address_bytes_max) return null; // Past what's fetched
@@ -251,7 +263,8 @@ fn waiting_of(line: []const u8) ?Waiting {
     const list_key = std.fmt.parseInt(u64, list_hex, 16) catch return null;
     assert(target.len + title.len + list.len < line.len); // Its fields and their tabs
     return .{
-        .tries = tries_text[0] - '0',
+        .done = done,
+        .tries = if (done) 0 else tries_text[0] - '0',
         .target = target,
         .title = title,
         .list = list,
@@ -259,14 +272,23 @@ fn waiting_of(line: []const u8) ?Waiting {
     };
 }
 
+/// The lists' file of `data_dir`, mapped, for the caller to unmap: null for none, or one
+/// past `lists_bytes_max`, which noface reads as following nothing.
+fn lists_mapped(data_dir: []const u8) ?[]const u8 {
+    assert(data_dir.len > 0);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = data_path(&path_buffer, data_dir, file_name) catch return null;
+    if (file.size_of(path) > lists_bytes_max) return null;
+    const data = file.map(path) catch return null;
+    assert(data.len <= lists_bytes_max);
+    return data;
+}
+
 /// Whether the list of key `list_key` is followed in `data_dir`: the lists' file read
 /// through, a line at a time.
 fn is_followed(data_dir: []const u8, list_key: u64) bool {
     assert(data_dir.len > 0);
-    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const path = data_path(&path_buffer, data_dir, file_name) catch return false;
-    if (file.size_of(path) > lists_bytes_max) return false;
-    const data = file.map(path) catch return false;
+    const data = lists_mapped(data_dir) orelse return false;
     defer file.unmap(data);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
@@ -363,17 +385,17 @@ const prune_buffer_bytes = 4096;
 /// `list_key` written as `with` instead, none when it's empty: every other line, a
 /// reader's notes and the file's own among them, kept byte for byte. A line at a time
 /// through a small buffer, beside it and renamed over it; left as it was if that fails.
-fn rewrite_lists(data_dir: []const u8, list_key: u64, with: []const u8) void {
+/// Whether it was written.
+fn rewrite_lists(data_dir: []const u8, list_key: u64, with: []const u8) bool {
     assert(data_dir.len > 0);
     assert(std.mem.indexOfScalar(u8, with, '\n') == null); // One line, or none
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const path = data_path(&path_buffer, data_dir, file_name) catch return;
-    if (file.size_of(path) > lists_bytes_max) return; // Never read whole: left alone
-    const data = file.map(path) catch return;
+    const path = data_path(&path_buffer, data_dir, file_name) catch return false;
+    const data = lists_mapped(data_dir) orelse return false;
     defer file.unmap(data);
     var write_buffer: [prune_buffer_bytes]u8 = undefined;
     var out: file.Beside = undefined;
-    out.create(path, &write_buffer) catch return;
+    out.create(path, &write_buffer) catch return false;
     defer out.abandon(); // Left beside, unless put in place
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
@@ -385,8 +407,104 @@ fn rewrite_lists(data_dir: []const u8, list_key: u64, with: []const u8) void {
         out.writer.write(if (its) with else line);
         out.writer.write("\n");
     }
-    _ = out.finish() catch return;
-    out.replace() catch return;
+    _ = out.finish() catch return false;
+    out.replace() catch return false;
+    return true;
+}
+
+/// The list of `list_key` followed no more in `data_dir`: its line taken out of the
+/// lists' file, and its items waiting with it; what was got of it stays. Whether it was.
+pub fn unfollow(data_dir: []const u8, list_key: u64) bool {
+    assert(data_dir.len > 0);
+    const done = rewrite_lists(data_dir, list_key, "");
+    if (done) assert(!is_followed(data_dir, list_key));
+    // Those of a list followed no more are left out, as every other done with
+    prune_waiting(data_dir);
+    log.info("list unfollowed: {}", .{done});
+    return done;
+}
+
+/// A list followed as the Sources page shows it: its key, its name, by what named it
+/// (the title on its line, else the list its waiting items name, else its site), and
+/// how many of its items wait to be got.
+pub const Source = struct {
+    key: u64,
+    name_buffer: [title_bytes_max]u8 = undefined,
+    name_len: u32 = 0,
+    named_by: enum { line, list, site } = .site,
+    waiting: u32 = 0,
+
+    pub fn name(s: *const Source) []const u8 {
+        assert(s.name_len > 0);
+        assert(s.name_len <= s.name_buffer.len);
+        return s.name_buffer[0..s.name_len];
+    }
+
+    fn named(s: *Source, text: []const u8) void {
+        const kept = title_kept(text);
+        assert(kept.len > 0);
+        @memcpy(s.name_buffer[0..kept.len], kept);
+        s.name_len = @intCast(kept.len);
+    }
+};
+
+/// A page of the lists followed: how many it holds, of how many followed in all.
+pub const Shown = struct { filled: u32, count: u32 };
+
+/// The lists followed in `data_dir` from the `first`th on, as many as `out` holds, each
+/// with how many of its items wait, and how many lists are followed in all: read from
+/// disk a line at a time, so only what's shown is kept, however many are followed.
+pub fn sources(data_dir: []const u8, first: u32, out: []Source) Shown {
+    assert(data_dir.len > 0);
+    const shown = sources_listed(data_dir, first, out);
+    sources_counted(data_dir, out[0..shown.filled]);
+    assert(shown.filled <= out.len);
+    return shown;
+}
+
+/// The lists from the `first`th on, into `out`, named by their lines, and the count.
+fn sources_listed(data_dir: []const u8, first: u32, out: []Source) Shown {
+    const data = lists_mapped(data_dir) orelse return .{ .filled = 0, .count = 0 };
+    defer file.unmap(data);
+    var count: u32 = 0;
+    var filled: u32 = 0;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        const list = followed_line(line) orelse continue;
+        defer count += 1;
+        if (count < first or filled == out.len) continue;
+        const source = &out[filled];
+        source.* = .{ .key = key_of(.list, list.address) };
+        const by_line = list.title.len > 0;
+        source.named(if (by_line) list.title else url.host(list.address));
+        if (by_line) source.named_by = .line;
+        filled += 1;
+    }
+    assert(filled <= count -| first);
+    return .{ .filled = filled, .count = count };
+}
+
+/// Each of `shown` given how many of its items wait, and, named by its site alone, the
+/// name its items give their list: the waiting file read through a line at a time.
+fn sources_counted(data_dir: []const u8, shown: []Source) void {
+    assert(data_dir.len > 0);
+    if (shown.len == 0) return;
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const path = data_path(&path_buffer, data_dir, waiting_name) catch return;
+    const data = file.map(path) catch return;
+    defer file.unmap(data);
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        const item = fields_of(line) orelse continue;
+        for (shown) |*source| {
+            if (source.key != item.list_key) continue;
+            if (!item.done) source.waiting += 1;
+            if (source.named_by == .site) {
+                source.named(item.list);
+                source.named_by = .list;
+            }
+        }
+    }
 }
 
 /// A check of every list followed, a step at a time, each on a tick of the library's
@@ -524,7 +642,8 @@ pub const Check = struct {
         const list_title = if (c.title_len > 0) c.title_buffer[0..c.title_len] else named: {
             const title = title_kept(title_of(feed, c.address()));
             const line = try std.fmt.allocPrint(alloc, "{s}\t{s}", .{ c.address(), title });
-            rewrite_lists(data_dir, list_key, line);
+            // Unwritten, it's named again at the next check
+            if (!rewrite_lists(data_dir, list_key, line)) log.info("list not named", .{});
             break :named title;
         };
         const first = !was_tried(data_dir, list_key);
@@ -878,4 +997,43 @@ test "a list checked names its items by the title it was followed as" {
     const waiting = try file.read_whole(alloc, try data_path(&waiting_buffer, dir, waiting_name));
     try std.testing.expect(std.mem.indexOf(u8, waiting, "\tAs followed\t") != null);
     try std.testing.expect(std.mem.indexOf(u8, waiting, "Renamed") == null);
+}
+
+test "Sources reads a page of the lists followed, each named and counted, and one stops" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "reading-sources");
+    defer test_paths.remove_folder(dir);
+    var lists_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const lists_path = try data_path(&lists_buffer, dir, file_name);
+    // Titled; untitled with an item waiting named by its list; untitled alone
+    const lists = "# Mine\nhttps://a.org/feed\tA's\nhttps://b.org/rss\nhttps://c.org/atom\n";
+    try std.testing.expect(file.write_small(lists_path, lists));
+    var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const waiting_path = try data_path(&waiting_buffer, dir, waiting_name);
+    var waiting: std.ArrayList(u8) = .empty;
+    for ([_][]const u8{ "0", "1", "#" }, 0..) |mark, i| {
+        try waiting.print(alloc, "{s}\thttps://b.org/{d}\tPost\tB news\t{x:0>16}\n", .{
+            mark, i, key_of(.list, "https://b.org/rss"),
+        });
+    }
+    try std.testing.expect(file.write_small(waiting_path, waiting.items));
+    var out: [2]Source = undefined;
+    const first = sources(dir, 0, &out);
+    try std.testing.expectEqual(Shown{ .filled = 2, .count = 3 }, first);
+    try std.testing.expectEqualStrings("A's", out[0].name());
+    try std.testing.expectEqualStrings("B news", out[1].name());
+    try std.testing.expectEqual(@as(u32, 2), out[1].waiting); // Not the one done with
+    const second = sources(dir, 2, &out);
+    try std.testing.expectEqual(Shown{ .filled = 1, .count = 3 }, second);
+    try std.testing.expectEqualStrings("c.org", out[0].name());
+    // B followed no more: its line and its items go, the note and the rest stay
+    try std.testing.expect(unfollow(dir, key_of(.list, "https://b.org/rss")));
+    const left = try file.read_whole(alloc, lists_path);
+    const kept = "# Mine\nhttps://a.org/feed\tA's\nhttps://c.org/atom\n";
+    try std.testing.expectEqualStrings(kept, left);
+    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir));
+    try std.testing.expectEqual(@as(u32, 2), sources(dir, 0, &out).count);
 }

@@ -25,9 +25,10 @@ const quick_look = taps.quick_look;
 
 const offers = platform.offers;
 
-/// A tap on the panel's control `h`, one the scenario's family offers (its `needs`).
-fn on_panel(h: menu_ui.Hit) Step {
-    return tap_on(menu_ui.place(offers, h).?);
+/// A tap on the panel's control `h`, open over `over`, one the scenario's family offers
+/// (its `needs`).
+fn on_panel(comptime over: menu_ui.Over, h: menu_ui.Hit) Step {
+    return tap_on(menu_ui.place(.{ .offers = offers, .over = over }, h).?);
 }
 
 /// What a scenario needs of the family: `features`, each offered.
@@ -51,7 +52,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
-                const sync = [_]Step{ pull_down, settle, on_panel(.sync) };
+                const sync = [_]Step{ pull_down, settle, on_panel(.book, .sync) };
                 const alloc = arena.allocator();
                 const stopped: World = .{ .device = sync_stopped, .sets_into = alloc };
                 const restarted = try play_on(stopped, &sync);
@@ -128,7 +129,7 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const r = try play_on(.{ .sets_into = arena.allocator() }, &(.{pull_down} ++
                     along(menu_ui.brightness_row) ++ along(menu_ui.warmth_row.?) ++
-                    .{on_panel(.close)}));
+                    .{on_panel(.book, .close)}));
                 const rows = [_]struct { []const u8, menu_ui.Row }{
                     .{ "flIntensity", menu_ui.brightness_row },
                     .{ "currentAmberLevel", menu_ui.warmth_row.? },
@@ -142,9 +143,10 @@ pub const all = [_]Scenario{
 
             /// A finger down at a slider's start, moved along to its end, and lifted.
             fn along(row: menu_ui.Row) [3]Step {
-                const end = menu_ui.level_place(offers, row, row.max);
+                const over_book: menu_ui.Set = .{ .offers = offers, .over = .book };
+                const end = menu_ui.level_place(over_book, row, row.max);
                 const to: input_mod.Point = .{ .x = end.x, .y = end.y };
-                const start = tap_on(menu_ui.level_place(offers, row, 0));
+                const start = tap_on(menu_ui.level_place(over_book, row, 0));
                 return .{ start, .{ .act = .{ .drag = to } }, lift };
             }
         }.run,
@@ -161,8 +163,8 @@ pub const all = [_]Scenario{
                 const r = try play_on(kindle, &.{
                     pull_down,
                     settle, // Seen, and its status read, before a finger reaches it
-                    on_panel(.wifi),
-                    on_panel(.close),
+                    on_panel(.book, .wifi),
+                    on_panel(.book, .close),
                     past_wifi_pause, // Past when noface would turn Wi-Fi off while reading
                     forward,
                 });
@@ -186,14 +188,14 @@ pub const all = [_]Scenario{
             fn run() !void {
                 // A couple of minutes into the book: noface has paused Wi-Fi
                 const paused = [_]Step{ past_wifi_pause, forward, pull_down, settle };
-                const later = [_]Step{ on_panel(.close), past_wifi_pause, forward };
-                const back_on = try play(&(paused ++ .{on_panel(.wifi)} ++ later));
+                const later = [_]Step{ on_panel(.book, .close), past_wifi_pause, forward };
+                const back_on = try play(&(paused ++ .{on_panel(.book, .wifi)} ++ later));
                 try expect(back_on.seen.radio.asked_off, "noface didn't pause Wi-Fi to begin with");
                 const off = back_on.seen.radio.off_at_end;
                 try expect(!off, "Wi-Fi didn't come back on, or didn't stay");
                 try expect(!back_on.wifi_note_left, "noface still counts it as its own pause");
                 // Airplane mode, shown off while paused: tapped, it's on, and the reader's
-                const plane_tapped = paused ++ .{on_panel(.airplane)} ++ later;
+                const plane_tapped = paused ++ .{on_panel(.book, .airplane)} ++ later;
                 const kept_off = try play(&plane_tapped);
                 try expect(kept_off.seen.radio.off_at_end, "the airplane tile turned the radio on");
                 try expect(!kept_off.wifi_note_left, "noface would turn the reader's airplane " ++
@@ -212,10 +214,10 @@ pub const all = [_]Scenario{
                 // all along, with no Wi-Fi shown
                 // Past the status's minute, and settled once it's drawn
                 const minute_on = [_]Step{ taps.a_minute, settle };
-                const close = on_panel(.close);
+                const close = on_panel(.library, .close);
                 const library: World = .{ .library = true };
                 const turned = try play_on(library, &([_]Step{
-                    pull_down, settle, on_panel(.airplane), close,
+                    pull_down, settle, on_panel(.library, .airplane), close,
                 } ++ minute_on));
                 var off_world = library;
                 off_world.device = radio_off;
@@ -234,7 +236,7 @@ pub const all = [_]Scenario{
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 const kindle: World = .{ .device = bluetooth_on, .sets_into = arena.allocator() };
-                const wifi = on_panel(.wifi);
+                const wifi = on_panel(.book, .wifi);
                 const once = try play_on(kindle, &.{ pull_down, settle, wifi });
                 try expect(!once.seen.radio.asked_off, "the radio went off without a warning");
                 const twice = try play_on(kindle, &.{ pull_down, settle, wifi, wifi });
@@ -253,7 +255,7 @@ pub const all = [_]Scenario{
                 defer arena.deinit();
                 const panel = struct {
                     fn tap_panel(h: menu_ui.Hit) Step {
-                        return on_panel(h);
+                        return on_panel(.book, h);
                     }
                 }.tap_panel;
                 const r = try play_on(.{ .sets_into = arena.allocator() }, &.{
@@ -267,7 +269,7 @@ pub const all = [_]Scenario{
                     panel(.airplane),
                     panel(.bluetooth),
                     panel(.sync),
-                    on_panel(.close),
+                    on_panel(.book, .close),
                 });
                 // Brightness and warmth a step up, then back down, each
                 for ([_][]const u8{ "flIntensity", "currentAmberLevel" }) |level| {

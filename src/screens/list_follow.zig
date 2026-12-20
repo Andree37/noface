@@ -71,8 +71,9 @@ const Attempt = union(enum) { typed, linked, usual: u32 };
 
 /// The newest items of a list found shown, each a quiet row above Follow and Cancel.
 const shown_items_max = card.rows_longest - 2;
-/// The most of a list's title, and of each item's, kept to show: past a card's line.
-const shown_bytes_max = 160;
+/// The most of a list's title, and of each item's, kept to show: past a card's line, and
+/// as much as the list's line keeps.
+const shown_bytes_max = reading_lists.title_bytes_max;
 
 /// Following the list at `address`, to open over `background` (`screen.open`).
 pub fn make(a: *app.App, background: display.Backdrop, address: []const u8) Following {
@@ -295,8 +296,7 @@ pub const Following = struct {
     /// has, and its newest items' titles (their addresses for none), cut to fit.
     fn show(f: *Following, found: feed.Feed) screen.Step(Followed) {
         assert(f.job == null);
-        const title = if (found.title.len > 0) found.title else url.host(f.looked());
-        f.title_len = kept(&f.title_buffer, title);
+        f.title_len = kept(&f.title_buffer, reading_lists.title_of(found, f.looked()));
         f.items_count = @intCast(found.items.len);
         f.shown_count = @intCast(@min(found.items.len, shown_items_max));
         for (found.items[0..f.shown_count], 0..) |item, index| {
@@ -318,7 +318,8 @@ pub const Following = struct {
         assert(f.job == null);
         const alloc = f.budget.allocator();
         defer f.budget.reset(.give_back);
-        const added = reading_lists.follow(alloc, f.a.state_dir, f.looked()) catch false;
+        const title = f.title_buffer[0..f.title_len];
+        const added = reading_lists.follow(alloc, f.a.state_dir, f.looked(), title) catch false;
         log.info("list followed: {}", .{added});
         return if (added) .followed else .not_saved;
     }

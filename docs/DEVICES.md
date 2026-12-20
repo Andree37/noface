@@ -47,8 +47,9 @@ replaces. Your settings, places, notes, stats, dictionaries and `noface.log` are
 `noface-data`, which updates never touch. Books are read from `documents`, the
 Kindle's own books folder, where EPUBs and PDFs copied over USB go too. Articles saved
 from the web go in `documents/Articles`, those from a reading list in a folder of its
-own there, and the reading lists followed are in `noface-data/reading-lists.txt`, one
-address a line, which can be edited over USB. Typefaces you add go in `fonts`.
+own there, named after the list, and the reading lists followed are in
+`noface-data/reading-lists.txt`, one address a line with the list's name after a tab
+(added at its first check where it's missing), which can be edited over USB. Typefaces you add go in `fonts`.
 
 **Remove:** turn off opening noface when the Kindle starts, then delete the `noface`
 folder, `documents/noface.sh` and `kmc/kpm/packages/noface` (noface puts the last two

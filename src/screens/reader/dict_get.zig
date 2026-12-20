@@ -16,18 +16,16 @@ const hyphen = @import("../../layout/hyphen.zig");
 const platform = @import("../../platform.zig");
 const dict_download = @import("../../dict_download.zig");
 const os = @import("../../sys/os.zig");
+const wifi_pause = @import("../../model/wifi_pause.zig");
 const screen = @import("../screen.zig");
 
 const wifi_saver = platform.wifi_saver;
-
-/// How long to wait for Wi-Fi to connect before giving up.
-const connect_us_max = 30 * std.time.us_per_s;
 
 comptime {
     // The card shows how far it's got every second, many times before the deadline
     assert(Progress.tick_us == std.time.us_per_s);
     // The card shows the wait at least once before giving up
-    assert(Progress.tick_us < connect_us_max);
+    assert(Progress.tick_us < wifi_pause.connect_us_max);
 }
 
 /// The download for a book's language.
@@ -162,7 +160,7 @@ pub const Getting = struct {
             .l = g.l,
             .title_buffer = title_buffer,
             .title_size = @intCast(title.len),
-            .connect_until = os.now_us() + connect_us_max,
+            .connect_until = os.now_us() + wifi_pause.connect_us_max,
         };
         // No answer: not yet, and the card asks again each second
         if (platform.status.wifi_connected() orelse false) {

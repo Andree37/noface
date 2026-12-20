@@ -7,11 +7,9 @@ const assert = std.debug.assert;
 const app = @import("../app.zig");
 const platform = @import("../platform.zig");
 const os = @import("../sys/os.zig");
+const wifi_pause = @import("../model/wifi_pause.zig");
 
 const wifi_saver = platform.wifi_saver;
-
-/// How long a card waits for Wi-Fi to connect before giving up.
-pub const connect_us_max = 30 * std.time.us_per_s;
 
 /// What going online took, to give back.
 pub const Held = struct {
@@ -55,7 +53,7 @@ pub fn likely_on(a: *const app.App) bool {
 const radio_read = platform.offers.has.contains(.radio);
 
 /// Going online for a card, a tick at a time: Wi-Fi asked for at the first, then
-/// waited for, `connect_us_max` at most; given back once, as the card ends.
+/// waited for, `wifi_pause.connect_us_max` at most; given back once, as the card ends.
 pub const Going = struct {
     held: ?Held = null,
     connect_until: u64 = 0,
@@ -68,7 +66,7 @@ pub const Going = struct {
         if (g.held == null) {
             assert(g.connect_until == 0); // Taken once
             g.held = take(a) orelse return .airplane;
-            g.connect_until = now + connect_us_max;
+            g.connect_until = now + wifi_pause.connect_us_max;
         }
         assert(g.held != null); // Taken, and kept till it's given back
         // No answer: on a family whose radio noface can't read, taken as connected, the

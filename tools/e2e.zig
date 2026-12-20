@@ -65,6 +65,9 @@ const wait_ms_max = 10_000;
 /// The longest a script waits for what a fetch from the web brings (`log_within`): a
 /// family's fetch's most, as a slow site may take it.
 const web_wait_ms_max = core.downloads.fetch_s_max * 1000;
+/// How often Wi-Fi is asked while it's waited for: once a second, as noface's cards
+/// waiting on it ask.
+const wifi_ask_ms = std.time.ms_per_s;
 /// The log written since a touch that's searched, at most: far more than one step logs.
 const log_read_max = 256 << 10;
 /// A drag's moves come this often, as a touch panel reports a moving finger, about: so
@@ -519,8 +522,7 @@ fn play(script: []const u8, folder: Folder) bool {
         // Read before any touch already (`script_reads`): it reads the same now
         const parsed = parse_step(line) catch |err| return step_failed(line_number, line, err);
         if (parsed == .online) {
-            // Asked of the device itself, as noface's status strip asks it
-            if (!(core.status.wifi_connected() orelse false)) {
+            if (!wifi_connects()) {
                 std.debug.print("skip {d}: no Wi-Fi, the rest passed over\n", .{line_number});
                 return true;
             }
@@ -545,6 +547,20 @@ fn step_failed(line_number: u32, line: []const u8, err: Failure) bool {
     assert(line_number > 0);
     assert(line.len > 0);
     std.debug.print("FAIL {d}: {s}: {s}\n", .{ line_number, line, @errorName(err) });
+    return false;
+}
+
+/// Whether Wi-Fi connects within as long as noface gives it (`wifi_pause.connect_us_max`),
+/// asked of the device itself as noface's status strip asks it: the script before may
+/// have had it off for reading, and the launcher only just asked it back on.
+fn wifi_connects() bool {
+    const until_us = now_us() + core.wifi_pause.connect_us_max;
+    var asks: u32 = 0;
+    while (now_us() < until_us) : (asks += 1) {
+        if (core.status.wifi_connected() orelse false) return true;
+        sleep_ms(wifi_ask_ms);
+    }
+    assert(asks > 0);
     return false;
 }
 
@@ -715,7 +731,8 @@ const Step = union(enum) {
     log: []const u8, // Text to wait for in noface's log
     /// Text to wait for in noface's log longer than `log` does: a fetch from the web.
     log_within: struct { ms: u32, wanted: []const u8 },
-    /// The rest of the script needs Wi-Fi: passed over, the script passing, without it.
+    /// The rest of the script needs Wi-Fi: waited for, then passed over, the script
+    /// passing, without it.
     online,
     still,
     shot: []const u8, // The shot's name

@@ -44,6 +44,8 @@ pub const web_article = @import("web/article.zig");
 pub const web_article_book = @import("web/article_book.zig");
 pub const web_url = @import("web/url.zig");
 pub const settings = @import("model/settings.zig");
+/// When noface turns Wi-Fi off for reading, and how long Wi-Fi is given to connect.
+pub const wifi_pause = @import("model/wifi_pause.zig");
 pub const text = @import("layout/text.zig");
 pub const cover = @import("gfx/image.zig");
 pub const font = @import("gfx/font.zig");

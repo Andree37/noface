@@ -12,6 +12,10 @@ comptime {
     assert(after_us >= 60 * 1000 * 1000);
 }
 
+/// How long Wi-Fi is given to connect once it's asked for (noface's pause lifted, or the
+/// radio coming back from it) before a wait for it gives up.
+pub const connect_us_max: u64 = 30 * std.time.us_per_s;
+
 /// Whose airplane mode is on, if it is: noface's own pause (its note is there), which
 /// noface undoes, or the reader's, which is theirs. Unknown when the device didn't say.
 pub const Airplane = enum { off, noface, reader, unknown };

@@ -21,10 +21,11 @@ const url = @import("../web/url.zig");
 const fetched = @import("../model/fetched.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
+const wifi_pause = @import("../model/wifi_pause.zig");
 
 comptime {
     // The card shows the wait at least once before giving up
-    assert(Saving.tick_us < online.connect_us_max);
+    assert(Saving.tick_us < wifi_pause.connect_us_max);
 }
 
 /// How saving ended.

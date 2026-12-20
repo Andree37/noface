@@ -118,8 +118,9 @@ the library, `goto.e2e` paging Go To's list, `notes.e2e` a footnote's panel and 
 picture shown whole, and `web.e2e` the web: a blog followed from its site's name, its
 posts waiting under Articles till they're got, one deleted, the lists checked again,
 and an article saved from its address. `web.e2e` needs Wi-Fi and the blog it follows
-up: its `online` step passes over the rest of the script, the script passing, when the
-Kindle isn't connected, and its `log_within` steps wait longer than `log` does, as long
+up: its `online` step waits as long as noface gives Wi-Fi to connect (a script before
+may have had it off for reading), then passes over the rest of the script, the script
+passing, when the Kindle still isn't connected, and its `log_within` steps wait longer than `log` does, as long
 as a fetch may take. Every control is tapped by its name (`screens/places.zig`); what
 moves with the text, a footnote's mark, a picture, a highlight's Delete bubble, is
 tapped where noface's log says it drew it (`tap placed note`, `screens/placed.zig`);

@@ -26,13 +26,14 @@ const platform = @import("../platform.zig");
 const unicode = @import("../text/unicode.zig");
 const screen = @import("screen.zig");
 const online = @import("online.zig");
+const wifi_pause = @import("../model/wifi_pause.zig");
 
 /// The longest a list's fetch may take, once Wi-Fi is on.
 const follow_us_max = @as(u64, article_download.fetch_s_max) * std.time.us_per_s;
 
 comptime {
     // The card shows the wait at least once before giving up
-    assert(Following.tick_us < online.connect_us_max);
+    assert(Following.tick_us < wifi_pause.connect_us_max);
     assert(Following.tick_us < follow_us_max);
 }
 

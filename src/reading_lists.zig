@@ -301,9 +301,22 @@ fn is_followed(data_dir: []const u8, list_key: u64) bool {
     return false;
 }
 
-/// How many items wait to be got in `data_dir`, read through a line at a time: those
-/// not done with, of lists still followed.
-pub fn waiting_count(data_dir: []const u8) u32 {
+/// Which lists' items a count or a getting takes: every list's, or one's, by its key.
+pub const Of = union(enum) {
+    every,
+    one: u64,
+
+    fn takes(of: Of, list_key: u64) bool {
+        return switch (of) {
+            .every => true,
+            .one => |key| key == list_key,
+        };
+    }
+};
+
+/// How many items wait to be got in `data_dir` of the lists `of` takes, read through a
+/// line at a time: those not done with, of lists still followed.
+pub fn waiting_count(data_dir: []const u8, of: Of) u32 {
     assert(data_dir.len > 0);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = data_path(&path_buffer, data_dir, waiting_name) catch return 0;
@@ -313,6 +326,7 @@ pub fn waiting_count(data_dir: []const u8) u32 {
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         const item = waiting_of(line) orelse continue;
+        if (!of.takes(item.list_key)) continue;
         if (is_followed(data_dir, item.list_key)) count += 1;
     }
     assert(count <= data.len);
@@ -726,6 +740,8 @@ pub const Get = struct {
     /// How many were got so far, of `total`, and how many saved.
     done: u32 = 0,
     total: u32 = 0,
+    /// Which lists' items it gets.
+    of: Of = .every,
     saved: u32 = 0,
     link: article_download.Link = .{},
 
@@ -742,10 +758,11 @@ pub const Get = struct {
     }
 
     /// Starts getting what's waiting in `places`: false when nothing is.
-    pub fn start(g: *Get, places: Places) bool {
+    pub fn start(g: *Get, places: Places, of: Of) bool {
         assert(g.step == .idle);
         prune_waiting(places.data_dir); // What earlier gettings were done with
-        g.total = waiting_count(places.data_dir);
+        g.of = of;
+        g.total = waiting_count(places.data_dir, of);
         if (g.total == 0) return false;
         g.next_offset = 0;
         g.done = 0;
@@ -803,6 +820,7 @@ pub const Get = struct {
             const end = std.mem.indexOfScalarPos(u8, data, line_start, '\n') orelse data.len;
             g.next_offset = @intCast(end + 1);
             const item = waiting_of(data[line_start..end]) orelse continue;
+            if (!g.of.takes(item.list_key)) continue;
             if (!is_followed(places.data_dir, item.list_key)) continue;
             var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
             const docs = places.documents;
@@ -968,7 +986,7 @@ test "a list's new items wait once each, its first check its newest alone" {
     // Named now by the list, the note kept
     const named = try file.read_whole(alloc, lists_path);
     try std.testing.expectEqualStrings("# Mine\nhttps://a.org/feed\tMy List\n", named);
-    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir));
+    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir, .every));
     // The book file in its item's place, with its list; the link listed twice once
     var waiting_buffer: [file.own_path_bytes_max]u8 = undefined;
     const waiting_path = try data_path(&waiting_buffer, dir, waiting_name);
@@ -983,15 +1001,15 @@ test "a list's new items wait once each, its first check its newest alone" {
     try std.testing.expectEqual(@as(u32, 0), try check.waiting_items(places));
     // One tried once, waiting on; one done with: no longer waiting, and pruned
     mark_waiting(dir, 0, '1');
-    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir));
+    try std.testing.expectEqual(@as(u32, first_items), waiting_count(dir, .every));
     mark_waiting(dir, 0, done_mark);
-    try std.testing.expectEqual(@as(u32, first_items - 1), waiting_count(dir));
+    try std.testing.expectEqual(@as(u32, first_items - 1), waiting_count(dir, .every));
     prune_waiting(dir);
     const pruned = try file.read_whole(alloc, waiting_path);
     try std.testing.expect(std.mem.indexOf(u8, pruned, "0.epub") == null);
     // Its list followed no more: nothing of it waits
     try std.testing.expect(file.write_small(lists_path, "\n"));
-    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir));
+    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, .every));
 }
 
 test "a list checked names its items by the title it was followed as" {
@@ -1055,6 +1073,12 @@ test "Sources reads a page of the lists followed, each named and counted, and on
     try std.testing.expectEqualStrings("A's", out[0].name());
     try std.testing.expectEqualStrings("B news", out[1].name());
     try std.testing.expectEqual(@as(u32, 2), out[1].waiting); // Not the one done with
+    // Counted for one list alone, or every list
+    const b_key = key_of(.list, "https://b.org/rss");
+    try std.testing.expectEqual(@as(u32, 2), waiting_count(dir, .{ .one = b_key }));
+    const a_key = key_of(.list, "https://a.org/feed");
+    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, .{ .one = a_key }));
+    try std.testing.expectEqual(@as(u32, 2), waiting_count(dir, .every));
     const second = sources(dir, 2, &out);
     try std.testing.expectEqual(Shown{ .filled = 1, .count = 3 }, second);
     try std.testing.expectEqualStrings("c.org", out[0].name());
@@ -1063,7 +1087,7 @@ test "Sources reads a page of the lists followed, each named and counted, and on
     const left = try file.read_whole(alloc, lists_path);
     const kept = "# Mine\nhttps://a.org/feed\tA's\nhttps://c.org/atom\n";
     try std.testing.expectEqualStrings(kept, left);
-    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir));
+    try std.testing.expectEqual(@as(u32, 0), waiting_count(dir, .every));
     try std.testing.expectEqual(@as(u32, 2), sources(dir, 0, &out).count);
 }
 

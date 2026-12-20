@@ -539,7 +539,7 @@ pub fn run_library(a: *app.App) !void {
             .region = &a.regions.book,
             .limit = a.regions.book.bytes.len,
         } },
-        .lists_waiting = reading_lists.waiting_count(a.state_dir),
+        .lists_waiting = reading_lists.waiting_count(a.state_dir, .every), // All shown first
     };
     defer b.lib.deinit();
     // A check's or a getting's fetch stopped as the library ends, never left running:
@@ -1019,6 +1019,7 @@ const Browser = struct {
         look.filter = picked;
         look.list = null;
         b.arrange(look);
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
         return .{ .page = .{} };
     }
 
@@ -1154,7 +1155,7 @@ const Browser = struct {
             .check, .add => return null,
         };
         assert(row < s.filled); // A row tapped has a list on it
-        return books.OneList.of(s.shown[row].name());
+        return books.OneList.of(s.shown[row].key, s.shown[row].name());
     }
 
     /// The Sources page ended as `ending` says, `chosen` the list tapped, if one was:
@@ -1168,7 +1169,7 @@ const Browser = struct {
     ) !Next {
         assert(b.over == .none);
         // A list may have been followed no more
-        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
         const done = switch (ending) {
             .done => |done| done,
             .closed, .interrupted => return .{ .page = .{} },
@@ -1180,6 +1181,7 @@ const Browser = struct {
                 look.words = .{};
                 look.list = chosen.?; // Kept as the page ended
                 b.arrange(look);
+                b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
                 return .{ .page = .{} };
             },
             .check => {
@@ -1907,6 +1909,15 @@ const Browser = struct {
         return b.lists_checked(found, b.reading.unread);
     }
 
+    /// The lists whose items the Articles' button counts and gets: the one list shown
+    /// alone, or every list.
+    fn lists_of(b: *const Browser) reading_lists.Of {
+        const look = b.lib.look();
+        const one = if (look.list) |*list| list else return .every;
+        assert(look.filter == .articles); // One list is shown of the articles alone
+        return .{ .one = one.key };
+    }
+
     /// What a check or a getting reads and writes, at `now`.
     fn list_places(b: *const Browser, now: u64) reading_lists.Places {
         const places: reading_lists.Places = .{
@@ -1926,7 +1937,7 @@ const Browser = struct {
         assert(!b.reading.running());
         const asked = b.reading_asked;
         b.reading_asked = false;
-        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
         if (b.get_asked) {
             b.get_asked = false;
             if (b.start_getting(now_us())) return .{ .page = .{} };
@@ -1962,7 +1973,7 @@ const Browser = struct {
         const ticked = b.getting.tick(places);
         assert(b.a.regions.book.empty());
         if (b.getting.done != done_before) {
-            b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
+            b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
         }
         const saved = ticked orelse {
             if (b.getting.done == done_before) return null;
@@ -2030,7 +2041,7 @@ const Browser = struct {
         assert(!b.reading.running());
         assert(!b.getting.running());
         b.lib.settle_cover(); // A getting starts by reading the waiting file
-        if (!b.getting.start(b.list_places(now))) return false;
+        if (!b.getting.start(b.list_places(now), b.lists_of())) return false;
         platform.power.hold_awake(true);
         b.next_look_us = @min(b.next_look_us, now);
         return true;
@@ -2052,7 +2063,7 @@ const Browser = struct {
             platform.power.hold_awake(false);
             if (saved > 0) b.reload_due = true;
         }
-        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir);
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
         assert(!b.reading.running());
         assert(!b.getting.running());
     }

@@ -179,15 +179,18 @@ pub const Look = struct {
 /// its folder in the Articles folder, named from it as a getting names it
 /// (article_download.zig `list_path`).
 pub const OneList = struct {
+    /// Its key, by which its items wait to be got (reading_lists.zig `Of`).
+    key: u64 = 0,
     name_buffer: [reading_lists.title_bytes_max]u8 = undefined,
     name_len: u32 = 0,
     folder_buffer: [article_download.name_bytes_max]u8 = undefined,
     folder_len: u32 = 0,
 
-    /// The list named `list_name`, cut on a character to what a list's line keeps.
-    pub fn of(list_name: []const u8) OneList {
+    /// The list of key `key` named `list_name`, cut on a character to what a list's
+    /// line keeps.
+    pub fn of(key: u64, list_name: []const u8) OneList {
         assert(list_name.len > 0);
-        var one: OneList = .{};
+        var one: OneList = .{ .key = key };
         const fits: u32 = @intCast(@min(list_name.len, one.name_buffer.len));
         const length = unicode.start_at_or_before(list_name, fits); // Never half a character
         @memcpy(one.name_buffer[0..length], list_name[0..length]);
@@ -2705,7 +2708,7 @@ test "a large library takes the same memory as a small one, and is looked throug
 }
 
 test "a reading list named by nothing a file keeps has the folder its articles go to" {
-    const one = OneList.of("???");
+    const one = OneList.of(1, "???");
     try std.testing.expectEqualStrings("???", one.name());
     var buffer: [article_download.name_bytes_max]u8 = undefined;
     try std.testing.expectEqualStrings(article_download.file_name(&buffer, "???"), one.folder());

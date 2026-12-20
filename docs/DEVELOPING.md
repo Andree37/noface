@@ -130,7 +130,8 @@ only words on a page are tapped where they are. So the scripts follow the layout
 needs, which it makes in `<folder>` with the test books built in too
 (`src/testdata/books.zig`): `books/`, holding `Scenario Book.epub` and numbered copies
 from `Scenario Book 02.epub`, one more book than a later library page holds, so the
-library has two pages (copies past those, left by an older build, are removed), and
+library has two pages (copies past those, left by an older build, are removed, and so is
+what a script saved from the web, under `Articles/`), and
 `notes/`, holding `Notes and Pictures.epub`. Copy the tool to `/mnt/us` (a file made
 executable in `/tmp` can't be run) and play them all, with the reader's own noface
 stopped first and started again after:

@@ -444,6 +444,16 @@ fn shelve(shelf_root: [:0]const u8, shelf: Shelf) !void {
         const rc = core.calls.mkdir(folder, 0o755);
         if (core.os.failed(rc) and !core.file.exists(folder)) return error.CantShelve;
     }
+    // What a script before saved from the web goes: on another script's library it would
+    // come first, where its built-in books are counted on
+    var articles_buffer: [core.file.own_path_bytes_max]u8 = undefined;
+    const folder_name = core.catalog.articles_folder;
+    const articles = try core.path.path_in(&articles_buffer, documents, folder_name);
+    var out: [64]u8 = undefined;
+    const remove = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", articles };
+    _ = core.process.run(&remove, &out) orelse return error.CantShelve;
+    // Its output says nothing of how it went: the folder gone does
+    if (core.file.presence(articles) != .absent) return error.CantShelve;
     for (0..shelf.copies()) |i| {
         const book = try book_path(&path_buffer, shelf_root, shelf, @intCast(i));
         if (holds(book, shelf.book())) continue;

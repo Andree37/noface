@@ -44,6 +44,8 @@ pub const web_article = @import("web/article.zig");
 pub const web_article_book = @import("web/article_book.zig");
 pub const web_url = @import("web/url.zig");
 pub const settings = @import("model/settings.zig");
+/// The book catalogs followed, and the folder in documents their books are saved in.
+pub const opds_catalogs = @import("opds_catalogs.zig");
 /// When noface turns Wi-Fi off for reading, and how long Wi-Fi is given to connect.
 pub const wifi_pause = @import("model/wifi_pause.zig");
 pub const text = @import("layout/text.zig");

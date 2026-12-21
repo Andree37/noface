@@ -1,0 +1,54 @@
+# A book catalog on a Kindle on Wi-Fi (tools/e2e.zig plays it): Project Gutenberg, the
+# catalog offered from the start, opened from Sources; a section opened, a book's own
+# page, its edition's card, and Download saving it in Catalogs; then back out to the
+# library, which shows it. Gutenberg's lists change daily, so each step taps a row by
+# its place, never a book by its name. Needs Wi-Fi and gutenberg.org up: without
+# Wi-Fi the script passes over the rest
+online
+still
+
+# Sources, from the library's panel: the catalog below the reading lists, none here
+tap library.menu
+log screen: Panel opened
+still
+tap panel.sources
+log screen: Sources opened
+still
+
+# The catalog's sections
+tap goto.row.0
+log screen: Browsing opened
+log_within 60000 catalog page:
+still
+shot catalog-root
+
+# Its first section, then that section's first book, its own page of editions
+tap goto.row.0
+log_within 60000 catalog page:
+still
+tap goto.row.0
+log_within 60000 catalog page:
+still
+shot catalog-editions
+
+# Its first edition's card, then Download, the card's fifth row
+tap goto.row.0
+log screen: Card opened
+still
+shot catalog-card
+tap card.6.4
+log_within 120000 catalog book: book
+still
+
+# Back out, a level at a time, to the library, which shows the book saved
+tap goto.close
+log_within 60000 catalog page:
+still
+tap goto.close
+log_within 60000 catalog page:
+still
+tap goto.close
+log screen: Browsing done
+log library notice: Books saved in Catalogs.
+still
+shot catalog-library

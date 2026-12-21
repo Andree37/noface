@@ -58,7 +58,7 @@ const Choices = struct {
         const page = a.display.on_screen();
         // Back to the library along the top, as the stats screen has it, then what's
         // being chosen and the book it's for, over the list
-        try goto_ui.render_header(a.ui, page, c.heading, c.about);
+        try goto_ui.render_header(a.ui, page, "Library", c.heading, c.about);
         const count: u32 = @intCast(c.rows.len);
         const shown = goto_ui.on_page(c.rows, c.pages.page);
         try goto_ui.render_list(a.ui, page, shown, count, null, c.pages.page, "");

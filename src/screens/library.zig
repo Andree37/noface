@@ -32,6 +32,8 @@ const reading_lists = @import("../reading_lists.zig");
 const article_save = @import("article_save.zig");
 const online = @import("online.zig");
 const list_follow = @import("list_follow.zig");
+const opds_browse = @import("opds_browse.zig");
+const opds_catalogs = @import("../opds_catalogs.zig");
 const url = @import("../web/url.zig");
 const stats_screen = @import("stats.zig");
 const search = @import("../model/search.zig");
@@ -673,6 +675,8 @@ const Browser = struct {
         saving: screen.Child(article_save.Saving),
         /// A reading list being followed, from an address typed in the search.
         following: screen.Child(list_follow.Following),
+        /// A catalog browsed, from the Sources page.
+        catalog: screen.Child(opds_browse.Browsing),
     };
 
     /// A book open, its record, and whether it was read before it was opened.
@@ -921,10 +925,12 @@ const Browser = struct {
             },
             .sources => |*c| {
                 const ending = c.ended();
-                // Its list kept before the page is let go of: the look holds its own copy
+                // Its list or catalog kept before the page is let go of: the look, and
+                // the catalog's browsing, hold their own copies
                 const chosen = chosen_list(&c.screen, ending);
+                const catalog_chosen = chosen_catalog(&c.screen, ending);
                 b.over = .none;
-                return b.step(try b.sources_ended(ending, chosen), now);
+                return b.step(try b.sources_ended(ending, chosen, catalog_chosen), now);
             },
             .search => |*c| {
                 const typed = c.child.screen.typed;
@@ -960,7 +966,23 @@ const Browser = struct {
             },
             .saving => |*c| return b.step(b.saving_ended(c), now),
             .following => |*c| return b.step(b.following_ended(c, now.mono_us), now),
+            .catalog => |*c| return b.step(b.catalog_ended(c), now),
         }
+    }
+
+    /// Browsing a catalog ended: the library read again when a book was saved, which
+    /// its walk of the documents finds in the Catalogs folder, saying so.
+    fn catalog_ended(b: *Browser, c: *screen.Child(opds_browse.Browsing)) Next {
+        const saved: u32 = switch (c.ended()) {
+            .done => |saved| saved,
+            .closed, .interrupted => opds_browse.interrupted(&c.screen),
+        };
+        b.over = .none;
+        assert(b.a.regions.book.empty()); // The browsing gave back what it read pages in
+        b.reload_due = b.reload_due or saved > 0;
+        b.reload_if_due();
+        if (saved == 0) return .{ .page = .{} };
+        return .{ .page = .{ .notice = "Books saved in Catalogs." } };
     }
 
     /// Following a reading list ended: followed, it's checked at the next look, its
@@ -1181,14 +1203,47 @@ const Browser = struct {
         return books.OneList.of(s.lists[row].key, s.lists[row].name());
     }
 
-    /// The Sources page ended as `ending` says, `chosen` the list tapped, if one was:
-    /// that list's articles shown alone; the lists checked, as the button asked; the
-    /// search sheet opened, to type a site's name in; or the library as it was. The
-    /// page covered the screen whole, so each draws the library whole again.
+    /// The catalog the Sources page `s` ended with, tapped, copied; null for none.
+    fn chosen_catalog(
+        s: *const sources_screen.Sources,
+        ending: screen.Ending(sources_screen.Chosen),
+    ) ?opds_catalogs.Catalog {
+        const done = switch (ending) {
+            .done => |done| done,
+            .closed, .interrupted => return null,
+        };
+        const row = switch (done) {
+            .catalog => |row| row,
+            .list, .check, .add => return null,
+        };
+        assert(row < s.catalogs_filled); // A row tapped has a catalog on it
+        return s.catalogs[row];
+    }
+
+    /// The catalog `chosen` browsed, from its first page: the book's region free for it,
+    /// no cover made beside, the reading lists stopped as Sources opened.
+    fn open_catalog(b: *Browser, chosen: *const opds_catalogs.Catalog) Next {
+        assert(b.over == .none);
+        assert(!b.reading.running()); // Paused as Sources opened (`open_sources`)
+        assert(!b.getting.running());
+        var address_buffer: [url.address_bytes_max]u8 = undefined;
+        const address = opds_catalogs.address_of(b.a.state_dir, chosen.key, &address_buffer) orelse
+            return .{ .page = .{ .notice = "That catalog isn't listed any more." } };
+        b.lib.settle_cover();
+        b.over = .{ .catalog = .{ .screen = opds_browse.make(b.a, address, chosen.name()) } };
+        return .{ .open = b.over.catalog.frame() };
+    }
+
+    /// The Sources page ended as `ending` says, `chosen` the list tapped, if one was, and
+    /// `catalog_chosen` the catalog: that list's articles shown alone; that catalog
+    /// browsed; the lists checked, as the button asked; the search sheet opened, to type
+    /// a site's name in; or the library as it was. The page covered the screen whole, so
+    /// each draws the library whole again.
     fn sources_ended(
         b: *Browser,
         ending: screen.Ending(sources_screen.Chosen),
         chosen: ?books.OneList,
+        catalog_chosen: ?opds_catalogs.Catalog,
     ) !Next {
         assert(b.over == .none);
         // A list may have been followed no more: counted again here, or as a list
@@ -1207,7 +1262,7 @@ const Browser = struct {
                 b.arrange(look);
                 return .{ .page = .{} };
             },
-            .catalog => return .{ .page = .{} }, // Browsed once there's a screen for it
+            .catalog => return b.open_catalog(&catalog_chosen.?), // Kept as the page ended
             .check => {
                 b.ask_check(now_us());
                 return .{ .page = .{} };

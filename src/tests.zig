@@ -180,6 +180,7 @@ test {
     _ = @import("screens/panel.zig");
     _ = @import("screens/typing.zig");
     _ = @import("screens/books.zig");
+    _ = @import("screens/opds_browse.zig");
     _ = @import("screens/library.zig");
     _ = @import("screens/book_actions.zig");
     _ = @import("model/stats.zig");

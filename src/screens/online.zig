@@ -77,11 +77,13 @@ pub const Going = struct {
         return .waiting;
     }
 
-    /// What going online took given back, once: the second time there's nothing.
+    /// What going online took given back, once: the second time there's nothing. The
+    /// going made new, so a screen fetching again goes online again with it.
     pub fn give_back(g: *Going, a: *app.App) void {
         const held = g.held orelse return;
         assert(g.connect_until > 0); // Taken at a poll
-        g.held = null;
+        g.* = .{};
         give(a, held);
+        assert(g.held == null);
     }
 };

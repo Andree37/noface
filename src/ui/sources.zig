@@ -79,7 +79,7 @@ pub fn render(
 ) !void {
     assert(about.len > 0);
     assert(shown.len <= goto.rows);
-    try goto.render_header(fonts, page, heading, about);
+    try goto.render_header(fonts, page, "Library", heading, about);
     // The heading, short, ends well before the buttons on its line
     assert(style.margin + try fonts.hero.measure(heading) < check_left);
     const baseline = fonts.small.centred_baseline(buttons_top, button_height);

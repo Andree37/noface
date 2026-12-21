@@ -298,13 +298,21 @@ pub fn render_list(
 }
 
 /// The header of a list page of its own, over the library rather than under a book's
-/// toolbar, the screen having no status strip: the page made white, the back link to
-/// the library along the top, the heading standing on the band where Go To's tabs
-/// would be, and `about` under it in that band, faded.
-pub fn render_header(fonts: Fonts, page: Page, heading: []const u8, about: []const u8) !void {
+/// toolbar, the screen having no status strip: the page made white, the back link
+/// along the top, named `back_label` (the library, or the page before), the heading
+/// standing on the band where Go To's tabs would be, and `about` under it in that band,
+/// faded.
+pub fn render_header(
+    fonts: Fonts,
+    page: Page,
+    back_label: []const u8,
+    heading: []const u8,
+    about: []const u8,
+) !void {
     assert(heading.len > 0);
+    assert(back_label.len > 0);
     page.fill_rect(0, 0, page.width, page.height, style.white);
-    try draw.draw_back_link(fonts.small, page, header.back_y(fonts.hero), "Library");
+    try draw.draw_back_link(fonts.small, page, header.back_y(fonts.hero), back_label);
     const width_available: f32 = @floatFromInt(page.width - 2 * style.margin);
     const heading_y = header.heading_y(fonts.hero);
     try draw.clipped(fonts.hero, page, style.margin, heading_y, heading, width_available);

@@ -51,6 +51,11 @@ const back = [_]Step{ taps.list_back_to_library, settle, wait(page_ms), settle }
 const root = taps.open_sources ++ opened(0);
 /// The Popular section, its first page: two books, then its next page.
 const popular = root ++ opened(1);
+/// The rows of Popular's first page, under the Search row its line's search gives every
+/// page: a book, one only sold, then Next page; and of its next page, under Search and
+/// Previous page, a book offered only as a PDF.
+const popular_rows = .{ .novel = 1, .sold = 2, .next = 3 };
+const next_rows = .{ .pdf = 2 };
 
 /// The world the catalog is reached in.
 const online: World = .{
@@ -99,9 +104,9 @@ pub const all = [_]Scenario{
                 books_world.snapshot = .@"catalog-books";
                 const books = try play_on(books_world, &popular);
                 try expect(books.looks_right, "a section's books look different");
-                const next = try play_on(online, &(popular ++ opened(2)));
+                const next = try play_on(online, &(popular ++ opened(popular_rows.next)));
                 try expect(next.screen_hash != books.screen_hash, "Next page showed no other");
-                const up = try play_on(online, &(popular ++ opened(2) ++ back));
+                const up = try play_on(online, &(popular ++ opened(popular_rows.next) ++ back));
                 try expect(up.screen_hash == sections.screen_hash, "Back didn't go up");
             }
         }.run,
@@ -133,12 +138,12 @@ pub const all = [_]Scenario{
             fn run() !void {
                 var card_world = online;
                 card_world.snapshot = .@"catalog-book";
-                const novel = try play_on(card_world, &(popular ++ card_of(0)));
+                const novel = try play_on(card_world, &(popular ++ card_of(popular_rows.novel)));
                 try expect(novel.looks_right, "a book's card looks different");
-                const sold = try play_on(online, &(popular ++ card_of(1)));
+                const sold = try play_on(online, &(popular ++ card_of(popular_rows.sold)));
                 try expect(sold.screen_hash != novel.screen_hash, "Only Sold offers Download");
                 // Its row in Download's place says why, and closes the card, nothing got
-                const sold_tapped = popular ++ card_of(1) ++ .{ download, settle };
+                const sold_tapped = popular ++ card_of(popular_rows.sold) ++ .{ download, settle };
                 const tapped = try play_on(online, &sold_tapped);
                 const page = try play_on(online, &popular);
                 try expect(tapped.screen_hash == page.screen_hash, "a book only sold came");
@@ -151,7 +156,8 @@ pub const all = [_]Scenario{
         .run = struct {
             fn run() !void {
                 const leave = back ++ .{ taps.list_back_to_library, settle };
-                const got = popular ++ card_of(0) ++ .{ download, settle, wait(page_ms), settle };
+                const got = popular ++ card_of(popular_rows.novel) ++
+                    .{ download, settle, wait(page_ms), settle };
                 var saved_world = online;
                 saved_world.snapshot = .@"catalog-saved";
                 const saved = try play_on(saved_world, &(got ++ leave));
@@ -159,7 +165,7 @@ pub const all = [_]Scenario{
                 const none = try play_on(online, &(popular ++ leave));
                 try expect(saved.screen_hash != none.screen_hash, "no book was saved");
                 // The next page's book, a PDF alone, after Previous page's row
-                const pdf = popular ++ opened(2) ++ card_of(1) ++
+                const pdf = popular ++ opened(popular_rows.next) ++ card_of(next_rows.pdf) ++
                     .{ download, settle, wait(page_ms), settle };
                 const pdf_saved = try play_on(online, &(pdf ++ leave));
                 try expect(pdf_saved.screen_hash != none.screen_hash, "no PDF was saved");
@@ -169,7 +175,7 @@ pub const all = [_]Scenario{
     },
     .{
         .name = "Search on a catalog's page takes the words typed, and its results are found " ++
-            "where its OpenSearch description says, a book among them",
+            "where the template its line gives says, a book among them",
         .run = struct {
             fn run() !void {
                 const typing = root ++ .{ tap_on(goto_ui.place(.{ .row = 0 })), settle } ++
@@ -178,8 +184,8 @@ pub const all = [_]Scenario{
                 typing_world.snapshot = .@"catalog-search";
                 const typed = try play_on(typing_world, &typing);
                 try expect(typed.looks_right, "the search's words look different");
-                // Its description, then its results, a page each
-                const found = typing ++ .{ taps.enter, settle, wait(2 * page_ms), settle };
+                // Its results, a page, never the description its pages name
+                const found = typing ++ .{ taps.enter, settle, wait(page_ms), settle };
                 var results_world = online;
                 results_world.snapshot = .@"catalog-results";
                 const results = try play_on(results_world, &found);
@@ -192,21 +198,25 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "a catalog whose search description can't be read says so, the page kept",
+        .name = "a catalog whose line gives no search is searched where its OpenSearch " ++
+            "description says, and one that can't be read says so, the page kept",
         .run = struct {
             fn run() !void {
-                // Its root, and a page where its description should be
-                const broken = catalog_web[0..1].* ++ [_]World.Web.Page{.{
-                    .address = "https://www.gutenberg.org/osd.xml",
+                const searched = other_root ++ .{ tap_on(goto_ui.place(.{ .row = 0 })), settle } ++
+                    taps.typed("novel") ++ .{ taps.enter, settle, wait(2 * page_ms), settle };
+                const results = try play_on(online, &searched);
+                const page = try play_on(online, &other_root);
+                try expect(results.screen_hash != page.screen_hash, "no results came");
+                // A page where its description should be, the web's last
+                const broken = catalog_web[0 .. catalog_web.len - 1].* ++ [_]World.Web.Page{.{
+                    .address = other_description,
                     .body = "<html><body>Moved</body></html>",
                 }};
                 var world = online;
                 world.web = .{ .pages = &broken };
-                const steps = root ++ .{ tap_on(goto_ui.place(.{ .row = 0 })), settle } ++
-                    taps.typed("novel") ++ .{ taps.enter, settle, wait(2 * page_ms), settle };
-                const unread = try play_on(world, &steps);
-                const sections = try play_on(world, &root);
-                try expect(unread.screen_hash != sections.screen_hash, "it said nothing");
+                const unread = try play_on(world, &searched);
+                try expect(unread.screen_hash != page.screen_hash, "it said nothing");
+                try expect(unread.screen_hash != results.screen_hash, "it found something");
             }
         }.run,
     },
@@ -271,15 +281,9 @@ const catalog_web = [_]World.Web.Page{
     \\<link rel="http://opds-spec.org/acquisition/open-access" type="application/pdf"
     \\ href="/files/pages.pdf"/></entry></feed>
     },
-    .{ .address = "https://www.gutenberg.org/osd.xml", .body =
-    \\<?xml version="1.0" encoding="UTF-8"?>
-    \\<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
-    \\<ShortName>Scenario Library</ShortName>
-    \\<Url type="application/atom+xml;profile=opds-catalog"
-    \\ template="https://www.gutenberg.org/search?q={searchTerms}&amp;p={startPage?}"/>
-    \\</OpenSearchDescription>
-    },
-    .{ .address = "https://www.gutenberg.org/search?q=novel&p=1", .body =
+    // Its results at the template its line gives (opds_catalogs.zig), never the
+    // description its pages name
+    .{ .address = "https://www.gutenberg.org/ebooks/search.opds/?query=novel", .body =
     \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Found: novel</title>
     \\<entry><title>A Short Novel</title><author><name>Ann Writer</name></author>
     \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
@@ -287,13 +291,38 @@ const catalog_web = [_]World.Web.Page{
     },
     .{ .address = "https://www.gutenberg.org/files/novel.epub", .body = test_books.scenario },
     .{ .address = "https://www.gutenberg.org/files/pages.pdf", .body = test_books.pages },
-    // Another catalog, found from its address typed in the library's search
+    // Another catalog, found from its address typed in the library's search, searched
+    // where its description says
     .{ .address = "https://books.example/opds", .body =
     \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Books Example</title>
+    \\<link rel="search" type="application/opensearchdescription+xml" href="/osd.xml"/>
     \\<entry><title>New</title><link rel="subsection"
     \\ type="application/atom+xml;profile=opds-catalog" href="/opds/new"/></entry></feed>
     },
+    .{ .address = "https://books.example/search?q=novel&p=1", .body =
+    \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Found: novel</title>
+    \\<entry><title>An Example Novel</title><author><name>Ex Ample</name></author>
+    \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+    \\ href="/files/novel.epub"/></entry></feed>
+    },
+    // Last, as a scenario puts a broken one in its place
+    .{ .address = other_description, .body =
+    \\<?xml version="1.0" encoding="UTF-8"?>
+    \\<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+    \\<ShortName>Books Example</ShortName>
+    \\<Url type="application/atom+xml;profile=opds-catalog"
+    \\ template="https://books.example/search?q={searchTerms}&amp;p={startPage?}"/>
+    \\</OpenSearchDescription>
+    },
 };
+
+/// Where the other catalog's search description is.
+const other_description = "https://books.example/osd.xml";
+
+/// The other catalog added from the library's search (`catalog_found`), then browsed
+/// from Sources, its row after the first catalog's.
+const other_root = catalog_found ++ .{ card_row(3, 1), settle } ++ taps.open_sources ++
+    opened(1);
 
 /// The other catalog's address typed into the library's search, and its row to follow
 /// a list tapped: the card finds a catalog's page there, Wi-Fi and the page a second

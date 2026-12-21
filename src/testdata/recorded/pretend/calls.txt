@@ -1309,7 +1309,7 @@ mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
 test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
 /opt/pretend/bin/pretend-ctl awake 0
-## Search on a catalog's page takes the words typed, and its results are found where its OpenSearch description says, a book among them
+## Search on a catalog's page takes the words typed, and its results are found where the template its line gives says, a book among them
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /bin/sh -c set -e
@@ -1340,15 +1340,7 @@ unpack() { unzip -o -q "$1" -d "$2"; }
 rm -rf "$1"
 mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
-test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/osd.xml 2097152
-/bin/sh -c set -e
-fetch() { wget -q -O "$1" "$2"; }
-fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
-unpack() { unzip -o -q "$1" -d "$2"; }
-rm -rf "$1"
-mkdir -p "$1/pictures"
-fetch_most "$1/fetched" "$2" "$3"
-test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/search?q=novel&p=1 2097152
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/search.opds/?query=novel 2097152
 /opt/pretend/bin/pretend-ctl awake 0
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
@@ -1380,15 +1372,7 @@ unpack() { unzip -o -q "$1" -d "$2"; }
 rm -rf "$1"
 mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
-test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/osd.xml 2097152
-/bin/sh -c set -e
-fetch() { wget -q -O "$1" "$2"; }
-fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
-unpack() { unzip -o -q "$1" -d "$2"; }
-rm -rf "$1"
-mkdir -p "$1/pictures"
-fetch_most "$1/fetched" "$2" "$3"
-test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/search?q=novel&p=1 2097152
+test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/search.opds/?query=novel 2097152
 /opt/pretend/bin/pretend-ctl awake 0
 /opt/pretend/bin/pretend-ctl awake 1
 /bin/sh -c set -e
@@ -1400,7 +1384,7 @@ mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
 test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
 /opt/pretend/bin/pretend-ctl awake 0
-## a catalog whose search description can't be read says so, the page kept
+## a catalog whose line gives no search is searched where its OpenSearch description says, and one that can't be read says so, the page kept
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
 /bin/sh -c set -e
@@ -1410,7 +1394,7 @@ unpack() { unzip -o -q "$1" -d "$2"; }
 rm -rf "$1"
 mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
-test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+test -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
 /opt/pretend/bin/pretend-ctl awake 0
 /opt/pretend/bin/pretend-ctl awake 1
 /bin/sh -c set -e
@@ -1420,7 +1404,25 @@ unpack() { unzip -o -q "$1" -d "$2"; }
 rm -rf "$1"
 mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
-test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/osd.xml 2097152
+test -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://books.example/osd.xml 2097152
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://books.example/search?q=novel&p=1 2097152
 /opt/pretend/bin/pretend-ctl awake 0
 -- run
 /opt/pretend/bin/pretend-ctl awake 1
@@ -1431,7 +1433,48 @@ unpack() { unzip -o -q "$1" -d "$2"; }
 rm -rf "$1"
 mkdir -p "$1/pictures"
 fetch_most "$1/fetched" "$2" "$3"
-test -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+test -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+-- run
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/reading-list-new https://books.example/opds 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://books.example/opds 2097152
+/opt/pretend/bin/pretend-ctl awake 0
+/opt/pretend/bin/pretend-ctl awake 1
+/bin/sh -c set -e
+fetch() { wget -q -O "$1" "$2"; }
+fetch_most() { wget -q -O - "$2" | head -c "$3" > "$1"; }
+unpack() { unzip -o -q "$1" -d "$2"; }
+rm -rf "$1"
+mkdir -p "$1/pictures"
+fetch_most "$1/fetched" "$2" "$3"
+test -s "$1/fetched" fetch $RUN/opds-new https://books.example/osd.xml 2097152
 /opt/pretend/bin/pretend-ctl awake 0
 ## a catalog's address typed in the library's search is found as a catalog, and Add catalog lists it on Sources
 -- run

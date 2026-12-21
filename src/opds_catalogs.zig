@@ -1,14 +1,16 @@
 //! The OPDS catalogs noface browses from the Sources page (screens/opds_browse.zig):
 //! the web address of each catalog's first page, one a line in `catalogs.txt` in the
-//! data folder, with its name after a tab (source_lines.zig). Project Gutenberg's is
-//! listed until the reader writes the file otherwise: taken out, it stays out. Books got
-//! from a catalog are saved in the documents' Catalogs folder, in a folder named after
-//! it. "Catalog" is the screens' word; the code says `opds_`, as the device's own list of
-//! its books is its catalog (model/catalog.zig).
+//! data folder, with its name after a tab (source_lines.zig), and, after another, the
+//! template its search is made from, where the line gives one (`Listed`). Project
+//! Gutenberg's is listed until the reader writes the file otherwise: taken out, it
+//! stays out. Books got from a catalog are saved in the documents' Catalogs folder, in a
+//! folder named after it. "Catalog" is the screens' word; the code says `opds_`, as the
+//! device's own list of its books is its catalog (model/catalog.zig).
 const std = @import("std");
 const assert = std.debug.assert;
 const file = @import("sys/file.zig");
 const url = @import("web/url.zig");
+const opensearch = @import("web/opensearch.zig");
 const source_lines = @import("source_lines.zig");
 const test_paths = @import("sys/test_paths.zig");
 
@@ -27,15 +29,19 @@ pub const store: source_lines.Store = .{
 /// its version follows it (source_lines.zig `version`).
 const header =
     \\# The catalogs noface browses from Sources: one OPDS catalog's web address a line,
-    \\# its name after a tab. Books got from one are saved in documents/Catalogs, in a
-    \\# folder named after it. A line starting with # is a note; the version line says
-    \\# how noface reads the file.
+    \\# its name after a tab, and after another tab, if you like, the address its search
+    \\# results are at, {searchTerms} where the words searched for go, used in place of
+    \\# the search its pages name. Books got from one are saved in documents/Catalogs,
+    \\# in a folder named after it. A line starting with # is a note; the version line
+    \\# says how noface reads the file.
     \\
 ;
 
 /// Project Gutenberg's catalog of its free books (its OPDS 1.2 feed), listed until the
-/// reader writes the file otherwise.
-const gutenberg_line = "https://www.gutenberg.org/ebooks.opds/\tProject Gutenberg\n";
+/// reader writes the file otherwise, with the address its search results are at: the
+/// search description its pages name isn't there to be read.
+const gutenberg_line = "https://www.gutenberg.org/ebooks.opds/\tProject Gutenberg\t" ++
+    "https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}\n";
 
 /// The folder in the documents the books got from catalogs are saved in, a folder of
 /// each catalog's in it (article_download.zig `titled_folder`).
@@ -53,33 +59,83 @@ pub fn remove(data_dir: []const u8, key: u64) bool {
     return done;
 }
 
-/// The address of the catalog of key `key` in `data_dir`, copied into `buffer`: null
-/// for one listed no more, or past what the buffer holds.
-pub fn address_of(data_dir: []const u8, key: u64, buffer: []u8) ?[]const u8 {
+/// A catalog's line as browsing it takes it: its first page's address, and the template
+/// of its search's results' address (OpenSearch 1.1, "OpenSearch URL template syntax"),
+/// empty where the line gives none, or one past what's fetched.
+pub const Listed = struct { address: []const u8, search: []const u8 };
+
+/// The catalog of key `key` in `data_dir`, its address and search copied into
+/// `address_buffer` and `search_buffer`: null for one listed no more, or an address past
+/// what the buffer holds.
+pub fn listed(
+    data_dir: []const u8,
+    key: u64,
+    address_buffer: *[url.address_bytes_max]u8,
+    search_buffer: *[url.address_bytes_max]u8,
+) ?Listed {
     assert(data_dir.len > 0);
-    assert(buffer.len > 0);
     const m = store.mapped(data_dir) orelse return null;
     defer m.done();
     var lines = std.mem.splitScalar(u8, m.data, '\n');
     while (lines.next()) |text| {
         const line = source_lines.line_in(text) orelse continue;
         if (source_lines.key(line.address) != key) continue;
-        if (line.address.len > buffer.len) return null; // Past any fetched
-        @memcpy(buffer[0..line.address.len], line.address);
-        const address = buffer[0..line.address.len];
-        assert(url.fetchable(address));
-        return address;
+        if (line.address.len > address_buffer.len) return null; // Past any fetched
+        @memcpy(address_buffer[0..line.address.len], line.address);
+        // Its first field after the title, to the next tab
+        const given = line.rest[0 .. std.mem.indexOfScalar(u8, line.rest, '\t') orelse
+            line.rest.len];
+        const kept = if (given.len <= search_buffer.len) given else "";
+        @memcpy(search_buffer[0..kept.len], kept);
+        const found: Listed = .{
+            .address = address_buffer[0..line.address.len],
+            .search = search_buffer[0..kept.len],
+        };
+        assert(url.fetchable(found.address));
+        return found;
     }
     return null;
 }
 
-comptime {
-    // Gutenberg's line is one the file reads: an address, its name after a tab
-    assert(std.mem.startsWith(u8, gutenberg_line, "https://"));
-    assert(std.mem.endsWith(u8, gutenberg_line, "\n"));
+/// The catalog of key `key` in `data_dir` searched by `template` from now on: its line
+/// written again with it after its name (`opensearch.typed_template` says what one is).
+/// Whether it was: never for a catalog listed no more.
+pub fn set_search(data_dir: []const u8, key: u64, template: []const u8) bool {
+    assert(template.len <= url.address_bytes_max);
+    assert(std.mem.indexOf(u8, template, opensearch.terms_parameter) != null);
+    assert(std.mem.indexOfAny(u8, template, "\t\n") == null); // One field
+    var line_buffer: [line_bytes_max]u8 = undefined;
+    const searched = found: {
+        const m = store.mapped(data_dir) orelse return false;
+        defer m.done();
+        var lines = std.mem.splitScalar(u8, m.data, '\n');
+        while (lines.next()) |text| {
+            const line = source_lines.line_in(text) orelse continue;
+            if (source_lines.key(line.address) != key) continue;
+            if (line.address.len > url.address_bytes_max) return false; // Past any fetched
+            const parts = .{ line.address, source_lines.title_kept(line.title), template };
+            const written = std.fmt.bufPrint(&line_buffer, "{s}\t{s}\t{s}", parts);
+            break :found written catch return false; // Ignored: sized for the longest
+        }
+        return false; // Listed no more
+    };
+    const done = store.rewrite(data_dir, key, searched);
+    log.info("catalog search set: {}", .{done});
+    return done;
 }
 
-test "with no file, Gutenberg is listed and nothing is written" {
+/// The longest line `set_search` writes: an address, a name and a template, tabs apart.
+const line_bytes_max = 2 * url.address_bytes_max + source_lines.title_bytes_max + 2;
+
+comptime {
+    // Gutenberg's line is one the file reads: an address, its name and its search,
+    // tabs apart
+    assert(std.mem.startsWith(u8, gutenberg_line, "https://"));
+    assert(std.mem.endsWith(u8, gutenberg_line, "\n"));
+    assert(std.mem.count(u8, gutenberg_line, "\t") == 2);
+}
+
+test "with no file, Gutenberg is listed with its search, and nothing is written" {
     var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
     const dir = try test_paths.folder_path(&dir_buffer, "opds-catalogs");
     defer test_paths.remove_folder(dir);
@@ -87,9 +143,12 @@ test "with no file, Gutenberg is listed and nothing is written" {
     const shown = store.page(dir, 0, &out);
     try std.testing.expectEqual(source_lines.Shown{ .filled = 1, .count = 1 }, shown);
     try std.testing.expectEqualStrings("Project Gutenberg", out[0].name());
-    var buffer: [url.address_bytes_max]u8 = undefined;
-    const address = address_of(dir, out[0].key, &buffer).?;
-    try std.testing.expectEqualStrings("https://www.gutenberg.org/ebooks.opds/", address);
+    var address_buffer: [url.address_bytes_max]u8 = undefined;
+    var search_buffer: [url.address_bytes_max]u8 = undefined;
+    const line = listed(dir, out[0].key, &address_buffer, &search_buffer).?;
+    try std.testing.expectEqualStrings("https://www.gutenberg.org/ebooks.opds/", line.address);
+    const search = "https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}";
+    try std.testing.expectEqualStrings(search, line.search);
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/{s}", .{ dir, store.name }, 0);
     try std.testing.expect(!file.exists(path));
@@ -116,7 +175,33 @@ test "Gutenberg removed stays gone, its note and version written; one added twic
     const one: source_lines.Shown = .{ .filled = 1, .count = 1 };
     try std.testing.expectEqual(one, store.page(dir, 0, &out));
     try std.testing.expectEqualStrings("Books", out[0].name());
-    var buffer: [url.address_bytes_max]u8 = undefined;
+    var address_buffer: [url.address_bytes_max]u8 = undefined;
+    var search_buffer: [url.address_bytes_max]u8 = undefined;
+    // A line without a search gives none
+    const books = listed(dir, out[0].key, &address_buffer, &search_buffer).?;
+    try std.testing.expectEqualStrings("", books.search);
     const gone = source_lines.key("https://gone.example/");
-    try std.testing.expectEqual(null, address_of(dir, gone, &buffer));
+    try std.testing.expectEqual(null, listed(dir, gone, &address_buffer, &search_buffer));
+}
+
+test "a catalog's search set keeps its name, and is set again over the last" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "opds-search-set");
+    defer test_paths.remove_folder(dir);
+    try std.testing.expect(try store.add(alloc, dir, "https://books.example/opds", "Books"));
+    const key = source_lines.key("https://books.example/opds");
+    try std.testing.expect(set_search(dir, key, "https://books.example/s?q={searchTerms}"));
+    try std.testing.expect(set_search(dir, key, "https://books.example/f?w={searchTerms}"));
+    var address_buffer: [url.address_bytes_max]u8 = undefined;
+    var search_buffer: [url.address_bytes_max]u8 = undefined;
+    const line = listed(dir, key, &address_buffer, &search_buffer).?;
+    try std.testing.expectEqualStrings("https://books.example/f?w={searchTerms}", line.search);
+    var out: [2]Catalog = undefined;
+    _ = store.page(dir, 0, &out);
+    try std.testing.expectEqualStrings("Books", out[1].name());
+    const gone = source_lines.key("https://gone.example/");
+    try std.testing.expect(!set_search(dir, gone, "https://gone.example/?q={searchTerms}"));
 }

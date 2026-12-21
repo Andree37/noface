@@ -1228,10 +1228,13 @@ const Browser = struct {
         assert(!b.reading.running()); // Paused as Sources opened (`open_sources`)
         assert(!b.getting.running());
         var address_buffer: [url.address_bytes_max]u8 = undefined;
-        const address = opds_catalogs.address_of(b.a.state_dir, chosen.key, &address_buffer) orelse
+        var search_buffer: [url.address_bytes_max]u8 = undefined;
+        const dir = b.a.state_dir;
+        const found = opds_catalogs.listed(dir, chosen.key, &address_buffer, &search_buffer);
+        const listed = found orelse
             return .{ .page = .{ .notice = "That catalog isn't listed any more." } };
         b.lib.settle_cover();
-        b.over = .{ .catalog = .{ .screen = opds_browse.make(b.a, address, chosen.name()) } };
+        b.over = .{ .catalog = .{ .screen = opds_browse.make(b.a, listed, chosen.name()) } };
         return .{ .open = b.over.catalog.frame() };
     }
 

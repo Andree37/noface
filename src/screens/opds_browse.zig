@@ -8,10 +8,12 @@
 //! leaves the page shown as it was, saying why on the line under the heading. Any other
 //! entry opens its card, its author and what it's about, with Download when it offers
 //! a book freely: got into the catalog's folder in the Catalogs folder of the documents
-//! (article_download.zig `Book`). A page saying how the catalog is searched has a Search
-//! row first: the words typed (screens/opds_search.zig) go into its template, or into
-//! the one its OpenSearch description gives (web/opensearch.zig), and the results open
-//! as a page. Ends with how many books were saved from it.
+//! (article_download.zig `Book`). A page of a catalog whose line gives its search
+//! (opds_catalogs.zig `Listed`), or saying itself how the catalog is searched, has a
+//! Search row first: the words typed (screens/opds_search.zig) go into the line's
+//! template, else the page's, or into the one its OpenSearch description gives
+//! (web/opensearch.zig), and the results open as a page. Ends with how many books were
+//! saved from it.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -64,10 +66,11 @@ comptime {
     assert(trail_max >= 2); // The root, and a page under it
 }
 
-/// Browsing the catalog at `address`, named `title`, from its first page.
-pub fn make(a: *app.App, address: []const u8, title: []const u8) Browsing {
-    assert(url.fetchable(address));
-    assert(address.len <= url.address_bytes_max);
+/// Browsing the catalog `listed`, named `title`, from its first page.
+pub fn make(a: *app.App, listed: opds_catalogs.Listed, title: []const u8) Browsing {
+    assert(url.fetchable(listed.address));
+    assert(listed.address.len <= url.address_bytes_max);
+    assert(listed.search.len <= url.address_bytes_max);
     assert(a.regions.book.empty()); // No book open beside the library
     var b: Browsing = .{
         .a = a,
@@ -78,7 +81,9 @@ pub fn make(a: *app.App, address: []const u8, title: []const u8) Browsing {
         },
     };
     b.title_len = @intCast(unicode.copy_cut(&b.title_buffer, title).len);
-    b.aim(address, .open);
+    @memcpy(b.line_search_buffer[0..listed.search.len], listed.search);
+    b.line_search_len = @intCast(listed.search.len);
+    b.aim(listed.address, .open);
     return b;
 }
 
@@ -239,6 +244,10 @@ pub const Browsing = struct {
     /// The catalog's name, as Sources lists it.
     title_buffer: [source_lines.title_bytes_max]u8 = undefined,
     title_len: u32 = 0,
+    /// The template its line gives its search (opds_catalogs.zig `Listed`), empty for
+    /// none: its pages' own searches then.
+    line_search_buffer: [url.address_bytes_max]u8 = undefined,
+    line_search_len: u32 = 0,
     /// How many books were saved from it.
     saved: u32 = 0,
     /// The entry whose card is open, or whose book is being got, by its index on the
@@ -263,13 +272,23 @@ pub const Browsing = struct {
         return b.target_buffer[0..b.target_len];
     }
 
+    /// How the page shown is searched: by the template the catalog's line gives, on
+    /// every page, else as the page itself says, if it does.
+    fn search_of(b: *const Browsing) ?feed.Search {
+        assert(b.page != null); // A page's search
+        assert(b.line_search_len <= b.line_search_buffer.len);
+        const line_search = b.line_search_buffer[0..b.line_search_len];
+        if (line_search.len > 0) return .{ .template = line_search };
+        return b.page.?.search;
+    }
+
     /// The rows of the page shown: none before one is.
     fn shape(b: *const Browsing) Shape {
         const none: Shape = .{ .search = false, .previous = false, .entries = 0, .next = false };
         const page = b.page orelse return none;
         assert(page.items.len <= feed.items_max);
         const s: Shape = .{
-            .search = page.search != null,
+            .search = b.search_of() != null,
             .previous = page.previous != null,
             .entries = @intCast(page.items.len),
             .next = page.next != null,
@@ -471,13 +490,13 @@ pub const Browsing = struct {
     /// from its template, or once its description says where (`described`).
     fn search_ended(b: *Browsing) screen.Step(u32) {
         assert(b.search_ending != null);
-        assert(b.page.?.search != null); // Offered only for a page with a search
+        const search = b.search_of().?; // Offered only for a page with a search
         const query = switch (b.search_ending.?) {
             .done => |query| query,
             .closed, .interrupted => return .{ .redraw = .all },
         };
         b.terms = query;
-        switch (b.page.?.search.?) {
+        switch (search) {
             .description => |address| return b.ask(address, .describe),
             .template => |address| {
                 var buffer: [4 * url.address_bytes_max]u8 = undefined;

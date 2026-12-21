@@ -1,5 +1,6 @@
 //! A file of web addresses noface keeps in its data folder, one a line with its title
-//! after a tab (`Store`): the reading lists followed (reading_lists.zig), and the
+//! after a tab, and any fields of the store's own after another (`Line`), in a `Store`:
+//! the reading lists followed (reading_lists.zig), and the
 //! catalogs browsed (opds_catalogs.zig). A reader may write one over USB too: a line
 //! starting with # is a note, kept as it is whenever noface writes the file again. A
 //! store may name lines it holds before its file is ever written (`defaults`): read as
@@ -50,9 +51,11 @@ fn version_of(data: []const u8) u32 {
     return 1;
 }
 
-/// A line, as the file gives it: its address, and its title, empty on a line written
-/// before titles were kept or by hand without one.
-pub const Line = struct { address: []const u8, title: []const u8 };
+/// A line, as the file gives it: its address; its title, empty on a line written
+/// before titles were kept or by hand without one; and what follows the title's tab,
+/// a store's own fields (a catalog's search, opds_catalogs.zig), empty for none, which
+/// a store without any passes over.
+pub const Line = struct { address: []const u8, title: []const u8, rest: []const u8 };
 
 /// A line's key, by which others name it: its address's hash.
 pub fn key(address: []const u8) u64 {
@@ -81,8 +84,9 @@ fn address_in(text: []const u8) ?[]const u8 {
     return address;
 }
 
-/// The line `text` gives: its address (`address_in`), and the title after the tab that
-/// follows it, trimmed, or empty for none; null for none.
+/// The line `text` gives: its address (`address_in`), the title after the tab that
+/// follows it, trimmed, or empty for none, and the rest after the title's own tab,
+/// trimmed; null for none.
 pub fn line_in(text: []const u8) ?Line {
     const address = address_in(text) orelse return null;
     // The address is a slice of the text: what follows it is the rest
@@ -92,10 +96,13 @@ pub fn line_in(text: []const u8) ?Line {
     const tabbed = std.mem.startsWith(u8, rest, "\t");
     // To the next tab, if there's one: a title may be a field among others
     const after = if (tabbed) rest[1..] else "";
-    const field = after[0 .. std.mem.indexOfScalar(u8, after, '\t') orelse after.len];
+    const title_end = std.mem.indexOfScalar(u8, after, '\t');
+    const field = after[0 .. title_end orelse after.len];
     const title = std.mem.trim(u8, field, " \r");
+    const others = if (title_end) |end| std.mem.trim(u8, after[end + 1 ..], " \r") else "";
     assert(title.len < text.len);
-    return .{ .address = address, .title = title };
+    assert(others.len < text.len);
+    return .{ .address = address, .title = title, .rest = others };
 }
 
 /// A line as a page shows it: its key, and its name, by what named it: a title (its
@@ -388,10 +395,14 @@ test "a page of lines is named by title or site, and counts them all" {
     try std.testing.expect(!out[0].titled);
 }
 
-test "a line's title ends at the next tab" {
-    const hand = line_in("https://a.org/feed\tMy\tList").?;
+test "a line's title ends at the next tab, the rest after it a store's own" {
+    const hand = line_in("https://a.org/feed\tMy\tList\r").?;
     try std.testing.expectEqualStrings("My", hand.title);
-    try std.testing.expectEqualStrings("", line_in("https://a.org/feed").?.title);
+    try std.testing.expectEqualStrings("List", hand.rest);
+    const bare = line_in("https://a.org/feed").?;
+    try std.testing.expectEqualStrings("", bare.title);
+    try std.testing.expectEqualStrings("", bare.rest);
+    try std.testing.expectEqualStrings("", line_in("https://a.org/feed\tTitled").?.rest);
     try std.testing.expectEqual(null, line_in("# https://a.org/feed"));
 }
 

@@ -19,6 +19,26 @@ pub const Template = struct {
     page_offset: u32 = 1,
 };
 
+/// The parameter a template's words go in (OpenSearch 1.1, "The "searchTerms"
+/// parameter"): a template without it is no search noface makes.
+pub const terms_parameter = "{searchTerms}";
+
+/// What's `typed` as a catalog's search template, into `buffer`: a web address as the
+/// library's search takes one (url.zig `typed_address`), holding the words' parameter,
+/// that, filled, is an address noface fetches (`filled`). Null for anything else.
+pub fn typed_template(buffer: *[url.typed_bytes_max]u8, typed: []const u8) ?[]const u8 {
+    assert(typed.len <= url.typed_most);
+    const address = url.typed_address(buffer, typed) orelse return null;
+    if (std.mem.indexOf(u8, address, terms_parameter) == null) return null;
+    var room: [4 * url.address_bytes_max]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&room);
+    const words = "words"; // Any word filled in, to see it makes an address
+    const made = filled(fixed.allocator(), .{ .address = address }, words) catch null;
+    if (made == null) return null;
+    assert(url.fetchable(address));
+    return address;
+}
+
 /// The template of the description in `data`, fetched from `base`, read into `alloc`:
 /// its first `Url` of the results (its `rel` holding "results", the default) as an Atom
 /// feed (the media type, its parameters aside), with the words' parameter in it. Null
@@ -54,7 +74,7 @@ fn results_template(
     const given = xml.attribute(attributes, "template") orelse return null;
     const address = try url.resolve(alloc, base, try xml.decoded(alloc, given)) orelse
         return null;
-    if (std.mem.indexOf(u8, address, "{searchTerms}") == null) return null;
+    if (std.mem.indexOf(u8, address, terms_parameter) == null) return null;
     const found: Template = .{
         .address = address,
         .index_offset = offset_of(attributes, "indexOffset"),
@@ -194,4 +214,14 @@ test "a template filled past the longest address fetched gives none" {
     const xs: [url.address_bytes_max]u8 = @splat('x');
     const long = "https://lib.example/" ++ xs ++ "?q={searchTerms}";
     try std.testing.expectEqual(null, try filled(alloc, .{ .address = long }, "words"));
+}
+
+test "a template typed is an address with the words' parameter, its scheme added" {
+    var buffer: [url.typed_bytes_max]u8 = undefined;
+    const typed = "lib.example/opds/search?q={searchTerms}";
+    const t = typed_template(&buffer, typed).?;
+    try std.testing.expectEqualStrings("https://lib.example/opds/search?q={searchTerms}", t);
+    try std.testing.expectEqual(null, typed_template(&buffer, "https://lib.example/opds"));
+    try std.testing.expectEqual(null, typed_template(&buffer, "{searchTerms}"));
+    try std.testing.expectEqual(null, typed_template(&buffer, "ftp://lib.example/{searchTerms}"));
 }

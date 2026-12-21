@@ -11,6 +11,17 @@
 ## a tap waiting behind a page turn, aimed at the page turned from, is dropped, never played on the page turned to
 -- run
 -- run
+## turns made while the panel refreshes the page before are summed, and only the page they lead to is shown, once the panel is free
+-- run
+-- run
+-- run
+-- run
+-- run
+## a tap touched while a turn waits for the panel, aimed at the page shown, is dropped, never played on the page turned to
+-- run
+-- run
+-- run
+-- run
 ## a tap waiting behind a page turn that moves nothing, at the first page, is played on the page it was aimed at
 -- run
 -- run

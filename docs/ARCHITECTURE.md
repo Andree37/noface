@@ -369,6 +369,12 @@ last refresh still runs, it's kept, joined with anything else drawn meanwhile, a
 sent as one refresh once the panel is free (`epd/screen.zig` `show_soon`), never two
 at once. Any other refresh, and a new screen put up, waits for what's kept first.
 
+A book's page turn isn't waited for either, so the next touch is read while its refresh
+runs. Turns made then are summed into one, its page drawn meanwhile, and shown once the
+panel is free (`screens/reader/session.zig` `turn_to`), so a burst of turns shows only
+the page it leads to. Anything else waits for that turn to show first, and a touch made
+meanwhile, aimed at the page before it, is dropped.
+
 ## Where common changes go
 
 Most changes are one entry in one table; the code around it places, draws and saves

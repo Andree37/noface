@@ -51,30 +51,26 @@ pub const Touch = struct {
     touched_us: u64,
     held_us: ?u64 = null,
 
-    /// What a turn this touch asked for took, its refresh queued at `queued_us` and
-    /// done at `done_us`: the same numbers in every screen's log line, so turns read
-    /// alike wherever they're made.
-    pub fn took(t: Touch, queued_us: u64, done_us: u64) Took {
-        assert(done_us >= queued_us); // Both on noface's own clock
+    /// What a turn this touch asked for took, its refresh queued at `queued_us`: the
+    /// same numbers in every screen's log line, so turns read alike wherever they're
+    /// made. The refresh isn't waited for, so a turn made while it runs is read at once.
+    pub fn took(t: Touch, queued_us: u64) Took {
         const how: Took.How = if (t.held_us) |held| .{ .lifted = .{
             .held_ms = held / std.time.us_per_ms,
             .lift_to_queued_us = queued_us -| (t.touched_us + held),
         } } else .landed;
-        const result: Took = .{
-            .to_queued_us = queued_us -| t.touched_us,
-            .to_done_ms = (done_us -| t.touched_us) / std.time.us_per_ms,
-            .how = how,
-        };
-        assert(result.to_done_ms * std.time.us_per_ms <= done_us -| t.touched_us);
+        const result: Took = .{ .to_queued_us = queued_us -| t.touched_us, .how = how };
+        assert(result.to_queued_us <= queued_us); // Both on noface's own clock
+        // The part after the lift is the touch's part less its rest on the glass
+        if (result.how == .lifted) assert(how.lifted.lift_to_queued_us <= result.to_queued_us);
         return result;
     }
 };
 
-/// A turn's time from its touch: to its refresh queued and done, and how the touch was
-/// taken (`How`).
+/// A turn's time from its touch to its refresh queued, and how the touch was taken
+/// (`How`).
 pub const Took = struct {
     to_queued_us: u64,
-    to_done_ms: u64,
     how: How,
 
     /// Taken as the finger landed, or as it lifted: then how long it rested, and
@@ -85,12 +81,9 @@ pub const Took = struct {
     };
 
     /// Its numbers as every screen's turn line says them, alike wherever it's made.
+    // Assertions: it only says them; they're checked as they're worked out (`Touch.took`)
     pub fn format(took: Took, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        // Queued before it was done, both from the same touch
-        assert(took.to_queued_us / std.time.us_per_ms <= took.to_done_ms);
-        if (took.how == .lifted) assert(took.how.lifted.lift_to_queued_us <= took.to_queued_us);
-        const to = "touch to queued {d} us, touch to done {d} ms";
-        try w.print(to, .{ took.to_queued_us, took.to_done_ms });
+        try w.print("touch to queued {d} us", .{took.to_queued_us});
         switch (took.how) {
             .landed => {},
             .lifted => |lifted| {
@@ -156,21 +149,19 @@ pub const Point = geometry.Point;
 
 test "a turn's time splits into the finger's part and noface's once it lifted" {
     const lifted: Touch = .{ .touched_us = 1_000_000, .held_us = 60_000 };
-    const took = lifted.took(1_080_000, 1_500_000);
+    const took = lifted.took(1_080_000);
     try std.testing.expectEqual(@as(u64, 80_000), took.to_queued_us);
-    try std.testing.expectEqual(@as(u64, 500), took.to_done_ms);
     try std.testing.expectEqual(@as(u64, 60), took.how.lifted.held_ms);
     try std.testing.expectEqual(@as(u64, 20_000), took.how.lifted.lift_to_queued_us);
     var line: [128]u8 = undefined;
     const said = try std.fmt.bufPrint(&line, "{f}", .{took});
-    const lifted_line = "touch to queued 80000 us, touch to done 500 ms, held 60 ms, " ++
-        "lift to queued 20000 us";
+    const lifted_line = "touch to queued 80000 us, held 60 ms, lift to queued 20000 us";
     try std.testing.expectEqualStrings(lifted_line, said);
     // Taken as it landed: no hold, and no part after a lift
     const landed: Touch = .{ .touched_us = 1_000_000 };
-    const at_once = landed.took(1_080_000, 1_500_000);
+    const at_once = landed.took(1_080_000);
     try std.testing.expect(at_once.how == .landed);
     const landed_said = try std.fmt.bufPrint(&line, "{f}", .{at_once});
-    const landed_line = "touch to queued 80000 us, touch to done 500 ms";
+    const landed_line = "touch to queued 80000 us";
     try std.testing.expectEqualStrings(landed_line, landed_said);
 }

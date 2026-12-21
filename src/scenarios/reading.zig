@@ -157,6 +157,48 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "turns made while the panel refreshes the page before are summed, and only " ++
+            "the page they lead to is shown, once the panel is free",
+        .run = struct {
+            fn run() !void {
+                const slow: World = .{ .panel_takes_time = true };
+                const start = try play_on(slow, &.{settle});
+                // One at a time, each once the page before is shown
+                const apart = try play_on(slow, &.{ forward, settle, forward, settle, forward });
+                // The second and third touched as the first's refresh runs, read at once
+                const burst = try play_on(slow, &.{ forward, forward, forward, settle });
+                try expect(apart.updates == start.updates + 3, "a turn wasn't shown");
+                try expect(burst.updates == start.updates + 2, "the burst showed each turn");
+                try expect(same_place(apart.saved, burst.saved), "the burst ended elsewhere");
+                try expect(burst.screen_hash == apart.screen_hash, "the burst shows elsewhere");
+                // On and back again while the first refreshes: nothing more to show
+                const there_and_back = try play_on(slow, &.{ forward, forward, back, settle });
+                const one_on = try play_on(slow, &.{ forward, settle });
+                try expect(there_and_back.updates == one_on.updates, "a turn back was shown");
+                try expect(same_place(there_and_back.saved, one_on.saved), "it moved on");
+            }
+        }.run,
+    },
+    .{
+        .name = "a tap touched while a turn waits for the panel, aimed at the page shown, " ++
+            "is dropped, never played on the page turned to",
+        .run = struct {
+            fn run() !void {
+                const slow: World = .{ .panel_takes_time = true };
+                const two_on = try play_on(slow, &.{ forward, settle, forward, settle });
+                // The toolbar's edge touched as the second turn waits: dropped, as the
+                // page it was aimed at moves
+                const burst = try play_on(slow, &.{ forward, forward, top, settle });
+                try expect(burst.screen_hash == two_on.screen_hash, "the tap was played");
+                // Touched as a turn's refresh runs, none waiting: played on the page shown
+                const shown = try play_on(slow, &.{ forward, settle, top, settle });
+                const at_once = try play_on(slow, &.{ forward, top, settle });
+                try expect(at_once.screen_hash == shown.screen_hash, "the tap was dropped");
+                try expect(shown.screen_hash != two_on.screen_hash, "the toolbar didn't open");
+            }
+        }.run,
+    },
+    .{
         .name = "a tap waiting behind a page turn that moves nothing, at the first page, is " ++
             "played on the page it was aimed at",
         .run = struct {

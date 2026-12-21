@@ -8,7 +8,7 @@
 //! Each is waited for before the next is sent, as two at once can collide in the driver
 //! and wedge it until the device restarts. One thread, started with the screen, waits
 //! for each (`Waiter`), so whoever sent it can do other work meanwhile and look whether
-//! it has finished (`show_ahead`).
+//! it has finished (`send_ahead`, `busy`).
 //!
 //! A refresh asked while one is in flight need not wait for it (`show_soon`): what was
 //! drawn is in the framebuffer at once, and the part it covers is kept, joined with any
@@ -72,7 +72,7 @@ const soon_refresh: Refresh = .page;
 
 /// Work done ahead of the reader while a refresh is in flight, such as the pages either
 /// side of the one shown: as many steps as fit before the refresh finishes
-/// (`Screen.show_ahead`), so they never hold it up by more than the one step running as
+/// (`Screen.send_ahead`), so they never hold it up by more than the one step running as
 /// it ends, and the rest one a tick, by the screen whose work it is (`step`), until the
 /// work says it's done or its steps run out. Owned by that screen.
 pub const Ahead = struct {
@@ -126,9 +126,9 @@ pub const Ahead = struct {
     }
 };
 
-/// When each part of a refresh shown with work ahead ended (`Screen.show_ahead`): its
-/// update queued, the work done meanwhile, and the refresh finished.
-pub const Shown = struct { queued_us: u64, ahead_us: u64, done_us: u64 };
+/// When each part of a refresh sent with work ahead ended (`Screen.send_ahead`): its
+/// update queued, and the work done meanwhile, the refresh perhaps still running.
+pub const Sent = struct { queued_us: u64, ahead_us: u64 };
 
 /// The one thread that waits for the panel's refreshes, so the screen can tell whether
 /// the one in flight has finished without waiting for it (`in_flight_done`): the driver
@@ -234,6 +234,11 @@ pub fn Screen(comptime P: type) type {
             return start_screen_waiter(P, S, s);
         }
 
+        /// Whether the update sent last is still refreshing the panel: never waits.
+        pub fn busy(s: *const S) bool {
+            return !in_flight_done(S, s);
+        }
+
         pub const show = refreshing.show;
         pub const show_region = refreshing.show_region;
         pub const show_soon = refreshing.show_soon;
@@ -242,7 +247,7 @@ pub fn Screen(comptime P: type) type {
         pub const sent = refreshing.sent;
         pub const settle = refreshing.settle;
         pub const settle_driver = refreshing.settle_driver;
-        pub const show_ahead = refreshing.show_ahead;
+        pub const send_ahead = refreshing.send_ahead;
 
         /// The whole screen flashed, from none held: for the launcher handing it back.
         pub fn flash_whole() void {
@@ -317,9 +322,9 @@ fn Refreshing(comptime P: type, comptime S: type) type {
             wait_driver_idle(P, S, s);
         }
 
-        /// A whole-screen refresh, `work` done a step at a time while it runs (`Ahead`).
-        pub fn show_ahead(s: *S, r: Refresh, ahead: *Ahead, work: Ahead.Work) ShowError!Shown {
-            return show_with_ahead(S, s, r, ahead, work);
+        /// A whole-screen refresh, `work` done a step at a time while it runs: not waited for.
+        pub fn send_ahead(s: *S, r: Refresh, ahead: *Ahead, work: Ahead.Work) ShowError!Sent {
+            return send_with_ahead(S, s, r, ahead, work);
         }
     };
 }
@@ -597,13 +602,13 @@ fn in_flight_done(comptime S: type, s: *const S) bool {
     return s.waiter.has_finished(marker);
 }
 
-fn show_with_ahead(
+fn send_with_ahead(
     comptime S: type,
     s: *S,
     r: Refresh,
     ahead: *Ahead,
     work: Ahead.Work,
-) ShowError!Shown {
+) ShowError!Sent {
     assert(work.steps_max > 0);
     try s.show(r);
     const queued_us = os.now_us();
@@ -618,12 +623,10 @@ fn show_with_ahead(
             .waits, .none_left => break,
         }
     }
-    const ahead_us = os.now_us();
-    try s.settle();
-    const shown: Shown = .{ .queued_us = queued_us, .ahead_us = ahead_us, .done_us = os.now_us() };
-    assert(shown.queued_us <= shown.ahead_us); // The monotonic clock, read in turn
-    assert(shown.ahead_us <= shown.done_us);
-    return shown;
+    const sent: Sent = .{ .queued_us = queued_us, .ahead_us = os.now_us() };
+    assert(sent.queued_us <= sent.ahead_us); // The monotonic clock, read in turn
+    assert(s.in_flight != null); // Never waited for here: `settle` lets go of it
+    return sent;
 }
 
 /// Each failure is said, not returned: on the way out there's nothing to do but go on.
@@ -887,8 +890,10 @@ test "work ahead runs while the refresh does, the rest a step at a time after" {
     var ahead: Ahead = .{};
     const as_work: Ahead.Work = .{ .context = &work, .step = TestWork.step, .steps_max = 5 };
     // A screen in memory is done at once: every step is left for after
-    const shown = try screen.show_ahead(.page, &ahead, as_work);
-    try std.testing.expect(shown.queued_us <= shown.done_us);
+    const sent = try screen.send_ahead(.page, &ahead, as_work);
+    try std.testing.expect(sent.queued_us <= sent.ahead_us);
+    try std.testing.expect(!screen.busy()); // Done as it was sent
+    try screen.settle();
     try std.testing.expectEqual(@as(u32, 0), work.done);
     try std.testing.expect(ahead.pending());
     try std.testing.expectEqual(Ahead.Did.piece, ahead.step(as_work));

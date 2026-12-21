@@ -1,6 +1,10 @@
 //! Browsing an OPDS catalog (OPDS 1.2), opened from the Sources page: one of the
 //! catalog's pages at a time, fetched (article_download.zig `fetch`) and read
-//! (web/feed.zig), its entries a list of rows Go To lays out (ui/goto.zig). An entry
+//! (web/feed.zig), its entries a list of rows of two lines (ui/goto.zig `two_lines`),
+//! each its title and who wrote it, with Download at its end where it gives something
+//! to download (feed.zig `Feed.offered`): its file got at once, or the page of its
+//! editions it leads to fetched beside the page shown and its first given freely got,
+//! as Project Gutenberg lists its books. An entry
 //! leading to another page of the catalog opens it; the pages the server splits a list
 //! into are rows of their own, Previous page and Next page; the back link goes back up
 //! the pages opened, each fetched again, so only the page shown is ever in memory, in
@@ -236,7 +240,7 @@ pub const Browsing = struct {
     trail: Trail = .{},
     /// The page shown, read into `budget`: null till the first is.
     page: ?feed.Feed = null,
-    rows: goto.Pages(goto.lines) = .{},
+    rows: goto.Pages(goto.two_lines) = .{},
     /// What the line under the heading says of the last thing done, when it says more
     /// than how many entries there are.
     about_buffer: [about_bytes_max]u8 = undefined,
@@ -254,6 +258,11 @@ pub const Browsing = struct {
     /// page shown, and its getting.
     entry: u32 = 0,
     book: article_download.Book = .{},
+    /// What a Download gets, at the address kept: a file, or the page of a book's
+    /// editions first, its first file then (`feed.Feed.offered`).
+    getting: enum { file, editions } = .file,
+    getting_buffer: [url.address_bytes_max]u8 = undefined,
+    getting_len: u32 = 0,
     /// The page as it was drawn under the card, and the card, its rows' text the page's.
     under: display.Backdrop = undefined,
     card: card_screen.Card = undefined,
@@ -310,16 +319,38 @@ pub const Browsing = struct {
         try goto.render_header(a.ui, page, back_label, heading, b.about(&about_buffer));
         const s = b.shape();
         const count = row_count(s);
-        const first = @min(b.rows.page * goto.lines.rows, count);
-        const end = @min(first + goto.lines.rows, count);
-        assert(end - first <= goto.lines.rows); // Only the page of rows shown is made
-        var rows: [goto.lines.rows]goto.Row = undefined;
+        const first = @min(b.rows.page * goto.two_lines.rows, count);
+        const end = @min(first + goto.two_lines.rows, count);
+        assert(end - first <= goto.two_lines.rows); // Only the page of rows shown is made
+        var rows: [goto.two_lines.rows]goto.Entry = undefined;
         for (first..end, rows[0 .. end - first]) |index, *row| {
-            row.* = .{ .label = b.label_of(row_at(s, @intCast(index))), .page = 0, .note = "" };
+            row.* = b.entry_of(row_at(s, @intCast(index)));
         }
         const empty = "Nothing to show here.";
-        try goto.render_list(a.ui, page, rows[0 .. end - first], count, null, b.rows.page, empty);
+        try goto.render_entries(a.ui, page, rows[0 .. end - first], count, b.rows.page, empty);
         try a.display.show_band(0, a.display.screen.height);
+    }
+
+    /// Row `row` as it's drawn: its label, and for an entry, who wrote it, else what's
+    /// said of it (as Project Gutenberg's lists give a book's author), and Download, when
+    /// it gives something to download (`feed.Feed.offered`).
+    fn entry_of(b: *const Browsing, row: RowIs) goto.Entry {
+        assert(b.page != null); // Rows are a page's
+        const label = b.label_of(row);
+        const index = switch (row) {
+            .search, .previous, .next => return .{ .label = label },
+            .entry => |index| index,
+        };
+        const item = b.page.?.items[index];
+        const offered = b.page.?.offered(index) != .none;
+        const about_text = if (item.author.len > 0) item.author else item.summary;
+        const entry: goto.Entry = .{
+            .label = label,
+            .about = about_text,
+            .button = if (offered) "Download" else null,
+        };
+        assert(entry.label.len > 0);
+        return entry;
     }
 
     /// A book being got: a card over the page it was chosen on, saying which, with
@@ -379,17 +410,33 @@ pub const Browsing = struct {
             // Its card's Cancel; anything else on it, or above it, does nothing
             if (card.hit_with(t.y, cancel_rows.len, null) != 0) return .stay;
             if (b.book.job != null) b.book.cancel();
+            if (b.job) |*job| job.cancel(); // The page of its editions
+            b.job = null;
             return b.said("Not saved.");
         }
         const s = b.shape();
-        assert(b.rows.page < goto.lines.page_count(row_count(s))); // A page of rows there is
+        assert(b.rows.page < goto.two_lines.page_count(row_count(s))); // A page of rows there is
         return switch (b.rows.tap(t.x, t.y, row_count(s))) {
             .none, .tab => .stay,
             .close => b.back(),
             .turned => .{ .redraw = .all },
             // While another page comes, the one shown is only to look at
-            .row => |index| if (b.step == .shown) b.chose(row_at(s, index)) else .stay,
+            .row => |index| if (b.step == .shown) b.tapped(row_at(s, index), t.x) else .stay,
         };
+    }
+
+    /// Row `row` tapped at `x`: its Download, on an entry offering one, got at once,
+    /// without its card; else the row chosen.
+    fn tapped(b: *Browsing, row: RowIs, x: i32) screen.Step(u32) {
+        assert(b.page != null); // Rows are a page's
+        assert(b.step == .shown);
+        switch (row) {
+            .search, .previous, .next => {},
+            .entry => |index| if (goto.row_button.hit(x)) {
+                if (b.page.?.offered(index) != .none) return b.download(index);
+            },
+        }
+        return b.chose(row);
     }
 
     /// A row held is taken as tapped: nothing is held for.
@@ -517,20 +564,43 @@ pub const Browsing = struct {
         const picked = card_screen.picked(Option, b.card_ending.?, &b.card_options) orelse .none;
         switch (picked) {
             .none => return .{ .redraw = .all },
-            .download => {
-                b.step = .downloading;
-                b.about_len = 0;
-                return b.download_ticked(os.now_us());
-            },
+            .download => return b.download(b.entry),
         }
     }
 
-    /// The book being got a step on: Wi-Fi asked for, then its fetch started, then, once
-    /// it's over, what came of it said.
+    /// What entry `index` of the page shown gives to download got (`feed.Feed.offered`),
+    /// under a card saying so over the page.
+    fn download(b: *Browsing, index: u32) screen.Step(u32) {
+        assert(b.step == .shown);
+        assert(b.book.job == null);
+        const address = switch (b.page.?.offered(index)) {
+            .none => unreachable, // Download is offered only for an entry giving one
+            .file => |address| set: {
+                b.getting = .file;
+                break :set address;
+            },
+            .page => |address| set: {
+                b.getting = .editions;
+                break :set address;
+            },
+        };
+        if (address.len > b.getting_buffer.len) return b.not_opened(.other); // Past any fetched
+        @memcpy(b.getting_buffer[0..address.len], address);
+        b.getting_len = @intCast(address.len);
+        b.entry = index;
+        b.under = b.a.display.keep_screen();
+        b.step = .downloading;
+        b.about_len = 0;
+        return b.download_ticked(os.now_us());
+    }
+
+    /// The book being got a step on: Wi-Fi asked for, then the page of its editions
+    /// fetched, where that's what's got, then its fetch started, then, once it's over,
+    /// what came of it said.
     fn download_ticked(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.step == .downloading);
         assert(b.page != null);
-        if (b.book.job == null) {
+        if (b.book.job == null and b.job == null) {
             switch (b.going.poll(b.a, now)) {
                 .airplane => return b.said(airplane_said),
                 .no_wifi => return b.said(no_wifi_said),
@@ -538,6 +608,7 @@ pub const Browsing = struct {
                 .connected => return b.download_started(now),
             }
         }
+        if (b.job != null) return b.editions_ticked(now);
         if (b.book.waiting(now)) return .stay;
         const outcome = b.book.tick(now) orelse return .stay;
         log.info("catalog book: {s}", .{@tagName(outcome)});
@@ -554,14 +625,26 @@ pub const Browsing = struct {
         }
     }
 
-    /// Wi-Fi on: the entry's book fetched into the catalog's folder of the Catalogs
-    /// folder, named after the entry.
+    /// Wi-Fi on: the page of the entry's editions fetched, as a page's fetch is; or the
+    /// book got fetched into the catalog's folder of the Catalogs folder, named after
+    /// the entry.
     fn download_started(b: *Browsing, now: u64) screen.Step(u32) {
         assert(b.step == .downloading);
         assert(b.book.job == null);
         const a = b.a;
-        const item = b.page.?.items[b.entry];
-        const file_address = item.file.?; // Download is offered only with one
+        const getting = b.getting_buffer[0..b.getting_len];
+        switch (b.getting) {
+            .editions => {
+                var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+                const folder = path_in(&folder_buffer, a.state_dir, fetch_folder) catch
+                    return b.not_opened(.other);
+                b.job = article_download.fetch(folder, getting, feed.list_bytes_max) orelse
+                    return b.not_opened(.other);
+                b.deadline_us = now + page_us_max;
+                return .{ .redraw = .all };
+            },
+            .file => {},
+        }
         const name = b.title_buffer[0..b.title_len];
         var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
         const folder = article_download.titled_folder(
@@ -571,10 +654,51 @@ pub const Browsing = struct {
             name,
         ) catch return b.said("The book couldn't be saved.");
         const title = b.entry_title(b.entry);
-        if (!b.book.start(a.state_dir, folder, file_address, title, now)) {
+        if (!b.book.start(a.state_dir, folder, getting, title, now)) {
             return b.said("The book couldn't be saved.");
         }
         return .{ .redraw = .all };
+    }
+
+    /// The page of the entry's editions a tick on: once it's fetched, its first edition
+    /// given freely got, as its own Download would (`feed.Feed.offered`), or why none is.
+    fn editions_ticked(b: *Browsing, now: u64) screen.Step(u32) {
+        assert(b.getting == .editions);
+        assert(b.job != null);
+        if (now >= b.deadline_us) {
+            b.job.?.cancel();
+            b.job = null;
+            return b.not_opened(.too_slow);
+        }
+        const code = b.job.?.done() orelse return .stay;
+        b.job = null;
+        if (code != 0) return b.not_opened(platform.downloads.failure_of(code));
+        if (!b.first_edition()) return b.said("The catalog doesn't give this book freely.");
+        b.getting = .file;
+        return b.download_started(now);
+    }
+
+    /// The first file an entry of the page of editions fetched carries made what's got:
+    /// read over the page shown and let go of after, so only it stays. Whether there's
+    /// one.
+    fn first_edition(b: *Browsing) bool {
+        assert(b.getting == .editions);
+        assert(b.job == null);
+        var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
+        var shown_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const paths = b.page_paths(&fetched_buffer, &shown_buffer) catch return false;
+        const mark = b.budget.mark();
+        defer b.budget.rewind(mark);
+        const editions = b.read_page(paths.fetched, b.getting_buffer[0..b.getting_len]) orelse
+            return false;
+        for (editions.items) |item| {
+            const given = item.file orelse continue;
+            if (given.len > b.getting_buffer.len) continue; // Past any fetched
+            @memcpy(b.getting_buffer[0..given.len], given);
+            b.getting_len = @intCast(given.len);
+            return true;
+        }
+        return false;
     }
 
     /// The page at `address` fetched, for `wanted`, as soon as Wi-Fi is on.
@@ -600,7 +724,8 @@ pub const Browsing = struct {
     /// Every second: Wi-Fi waited for, then the page's fetch.
     pub fn on_tick(b: *Browsing) !screen.Step(u32) {
         assert(b.title_len > 0);
-        if (b.step != .fetching) assert(b.job == null); // A page's fetch runs only then
+        // A page's fetch runs while one's fetched, or a book's editions' while it's got
+        if (b.step == .shown or b.step == .connecting) assert(b.job == null);
         const now = os.now_us();
         return switch (b.step) {
             .shown => .stay,
@@ -710,10 +835,10 @@ pub const Browsing = struct {
             },
             .back => {
                 const left_on = b.trail.pop();
-                b.rows.page = @min(left_on, goto.lines.page_count(row_count(b.shape())) - 1);
+                b.rows.page = @min(left_on, goto.two_lines.page_count(row_count(b.shape())) - 1);
             },
         }
-        assert(b.rows.page < goto.lines.page_count(row_count(b.shape())));
+        assert(b.rows.page < goto.two_lines.page_count(row_count(b.shape())));
     }
 
     /// The paths of a page fetched, and of the page shown.

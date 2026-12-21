@@ -1,9 +1,10 @@
 # A book catalog on a Kindle on Wi-Fi (tools/e2e.zig plays it): Project Gutenberg, the
-# catalog offered from the start, opened from Sources; a section opened, a book's own
-# page, its edition's card, and Download saving it in Catalogs; then back out to the
-# library, which shows it. Gutenberg's lists change daily, so each step taps a row by
-# its place, never a book by its name. Needs Wi-Fi and gutenberg.org up: without
-# Wi-Fi the script passes over the rest
+# catalog offered from the start, opened from Sources; searched for a word, the search
+# its line gives; a section opened, a book saved from its row's Download, its editions'
+# page fetched for it; another book's own page, its edition's card, and Download saving
+# it in Catalogs; then back out to the library, which shows them. Gutenberg's lists
+# change daily, so each step taps a row by its place, never a book by its name. Needs
+# Wi-Fi and gutenberg.org up: without Wi-Fi the script passes over the rest
 online
 still
 
@@ -15,25 +16,56 @@ tap panel.sources
 log screen: Sources opened
 still
 
-# The catalog, the only row on Sources, and its sections
+# The catalog, the only row on Sources, and its sections, each a row of two lines
 tap goto.row.0
 log screen: Browsing opened
 log_within 60000 catalog page:
 still
 shot catalog-root
 
-# Its first section, then that section's first book, its own page of editions: each
-# below its page's Search row, as Gutenberg's pages each offer search
-tap goto.row.1
+# Its search, the first row of every Gutenberg page, for a word typed
+tap catalog.row.0
+log screen: Entry opened
+still
+tap key.a
+still
+tap key.u
+still
+tap key.s
+still
+tap key.t
+still
+tap key.e
+still
+tap key.n
+still
+tap key.search
 log_within 60000 catalog page:
 still
-tap goto.row.1
+shot catalog-results
+
+# Back to its sections, then its first section's books, the first saved from its
+# row's Download: the page of its editions fetched, and its first given freely got
+tap goto.close
+log_within 60000 catalog page:
+still
+tap catalog.row.1
+log_within 60000 catalog page:
+still
+shot catalog-books
+tap catalog.download.1
+log_within 120000 catalog book: book
+still
+shot catalog-row-saved
+
+# The section's second book, its own page of editions under its Search row
+tap catalog.row.2
 log_within 60000 catalog page:
 still
 shot catalog-editions
 
 # Its first edition's card, then Download, the card's fifth row
-tap goto.row.1
+tap catalog.row.1
 log screen: Card opened
 still
 shot catalog-card
@@ -41,7 +73,7 @@ tap card.6.4
 log_within 120000 catalog book: book
 still
 
-# Back out, a level at a time, to the library, which shows the book saved
+# Back out, a level at a time, to the library, which shows the books saved
 tap goto.close
 log_within 60000 catalog page:
 still

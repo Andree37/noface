@@ -178,6 +178,13 @@ pub const all = places: {
         const name = std.fmt.comptimePrint("goto.row.{d}", .{r});
         list = list ++ .{Place{ .name = name, .point = goto.lines.place(.{ .row = r }) }};
     }
+    // A catalog's page's rows of two lines, and their Download buttons
+    for (0..goto.two_lines.rows) |r| {
+        const name = std.fmt.comptimePrint("catalog.row.{d}", .{r});
+        list = list ++ .{Place{ .name = name, .point = goto.two_lines.place(.{ .row = r }) }};
+        const button = std.fmt.comptimePrint("catalog.download.{d}", .{r});
+        list = list ++ .{Place{ .name = button, .point = goto.row_button.place(r) }};
+    }
     const cancel_point = search_sheet.place_cancel();
     list = list ++ .{Place{ .name = "library.search.cancel", .point = cancel_point }};
     // The books the library's search lists as it's typed into

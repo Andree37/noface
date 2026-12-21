@@ -212,6 +212,18 @@ pub fn Pages(comptime list: List) type {
     };
 }
 
+test "a two-line row's place is a tap on it, its button's on its button, the label not" {
+    const count = 2 * two_lines.rows;
+    for ([_]u32{ 0, two_lines.rows - 1 }) |row| {
+        const p = two_lines.place(.{ .row = row });
+        try std.testing.expectEqual(Hit{ .row = row }, two_lines.hit(p.x, p.y, 0, count));
+        try std.testing.expect(!row_button.hit(style.margin));
+        const b = row_button.place(row);
+        try std.testing.expectEqual(Hit{ .row = row }, two_lines.hit(b.x, b.y, 0, count));
+    }
+    try std.testing.expect(two_lines.rows < lines.rows); // Taller rows, fewer a page
+}
+
 test "every control's place is a tap on it" {
     const count = 2 * lines.rows; // Two pages of rows
     const last: Hit = .{ .row = lines.rows - 1 };
@@ -277,19 +289,8 @@ pub fn render_list(
     list_page: u32,
     empty: []const u8,
 ) !void {
-    const rule_y = list_top - list_rule_rise;
-    page.fill_rect(0, rule_y, page.width, page.height - rule_y, style.white);
-    draw.rule(page, rule_y);
-    if (count == 0) {
-        assert(shown.len == 0);
-        const middle: f32 = @floatFromInt(page.width / 2);
-        try draw.centered(fonts.small, page, middle, list_top + empty_drop, empty);
-        return;
-    }
+    if (!try ground(fonts, page, lines, shown.len, count, list_page, empty)) return;
     const first = list_page * lines.rows;
-    // A page past the end would have nothing on it, and the page holds all it can
-    assert(first < count);
-    assert(shown.len == @min(lines.rows, count - first));
     const right: f32 = @floatFromInt(page.width - style.margin);
     for (shown, first..) |r, i| {
         const y: u32 = list_top + @as(u32, @intCast(i - first)) * row_height;
@@ -315,6 +316,112 @@ pub fn render_list(
         try fonts.caption.draw(page, right - try fonts.caption.measure(number), baseline, number);
     }
     try pager.render(fonts, page, list_page, lines.page_count(count));
+}
+
+/// The ground of page `list_page` of `list`, `count` rows, `shown_len` of them on it:
+/// made white under the rule over it, and, with no rows, `empty` said there. Whether it
+/// has rows to draw.
+fn ground(
+    fonts: Fonts,
+    page: Page,
+    list: List,
+    shown_len: u64,
+    count: u32,
+    list_page: u32,
+    empty: []const u8,
+) !bool {
+    const rule_y = list_top - list_rule_rise;
+    page.fill_rect(0, rule_y, page.width, page.height - rule_y, style.white);
+    draw.rule(page, rule_y);
+    if (count == 0) {
+        assert(shown_len == 0);
+        const middle: f32 = @floatFromInt(page.width / 2);
+        try draw.centered(fonts.small, page, middle, list_top + empty_drop, empty);
+        return false;
+    }
+    const first = list_page * list.rows;
+    // A page past the end would have nothing on it, and the page holds all it can
+    assert(first < count);
+    assert(shown_len == @min(list.rows, count - first));
+    return true;
+}
+
+/// The list of rows of two lines each, a catalog's: its entries' titles, what's said of
+/// each under it, and a button at its right end.
+pub const two_lines = List.of(style.fingertip + style.space.wide);
+
+/// A row of two lines: its label, under it, quieter, what's said of it (empty for none,
+/// the label alone then, centred down the row), and a button at its right end, named
+/// `button`, if it has one (`row_button`).
+pub const Entry = struct { label: []const u8, about: []const u8 = "", button: ?[]const u8 = null };
+
+/// A two-line row's button: a word's width, a fingertip tall, at the row's right end,
+/// centred down it. It takes the row's taps from its left edge to the screen's.
+pub const row_button = struct {
+    pub const width = style.button_width;
+    pub const height = style.fingertip;
+    pub const left = style.screen_width - style.margin - width;
+    /// Between a row's label and its button.
+    const gap = style.space.wide;
+
+    comptime {
+        assert(height < two_lines.row_height); // Inside its row
+        assert(left > style.margin + width); // The label's room before it
+    }
+
+    /// Whether a tap at `x` on a row with a button is on it.
+    pub fn hit(x: i32) bool {
+        assert(left > 0);
+        return x >= left;
+    }
+
+    /// The middle of the button of row `row` of a page.
+    pub fn place(row: u32) style.Point {
+        const point: style.Point = .{
+            .x = left + width / 2,
+            .y = two_lines.place(.{ .row = row }).y,
+        };
+        assert(hit(point.x));
+        return point;
+    }
+};
+
+/// The rows of page `list_page` of a list of two-line rows, `count` of them, `shown`,
+/// under the header, with the pager below, as `render_list` draws one-line rows.
+pub fn render_entries(
+    fonts: Fonts,
+    page: Page,
+    shown: []const Entry,
+    count: u32,
+    list_page: u32,
+    empty: []const u8,
+) !void {
+    if (!try ground(fonts, page, two_lines, shown.len, count, list_page, empty)) return;
+    const height = two_lines.row_height;
+    // A label's line, then the one under it, the pair centred down the row
+    const step = style.line_step(style.text.small);
+    for (shown, 0..) |e, i| {
+        const y: u32 = list_top + @as(u32, @intCast(i)) * height;
+        const middle = fonts.small.centred_baseline(@intCast(y), height);
+        const edge = page.width - style.margin;
+        const text_right = if (e.button != null) row_button.left - row_button.gap else edge;
+        const avail: f32 = @floatFromInt(text_right - style.margin);
+        const label_y = if (e.about.len > 0) middle - step / 2 else middle;
+        try draw.clipped(fonts.small, page, style.margin, label_y, e.label, avail);
+        if (e.about.len > 0) {
+            const about_y = label_y + step;
+            try draw.clipped(fonts.caption, page, style.margin, about_y, e.about, avail);
+            fonts.caption.fade(page, style.margin, about_y, @intFromFloat(avail), style.quiet);
+        }
+        if (e.button) |name| {
+            const top_y = y + (height - row_button.height) / 2;
+            draw.box(page, row_button.left, top_y, row_button.width, row_button.height);
+            const centre: f32 = @floatFromInt(row_button.left + row_button.width / 2);
+            const baseline = fonts.small.centred_baseline(@intCast(top_y), row_button.height);
+            try draw.centered(fonts.small, page, centre, baseline, name);
+        }
+    }
+    try pager.render(fonts, page, list_page, two_lines.page_count(count));
 }
 
 /// The header of a list page of its own, over the library rather than under a book's

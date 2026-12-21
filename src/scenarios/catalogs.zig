@@ -1,5 +1,7 @@
 //! The catalogs on the Sources page: listed below the reading lists, one removed, and
-//! one browsed, its sections, its pages of books, a book saved and its search; and one
+//! one browsed, its sections, its pages of books, a book saved from its card or its
+//! row, the page of its editions fetched for it where it leads to one, and its search;
+//! and one
 //! found from its address typed in the library's search. The web they reach is the
 //! scenario's own, written here: a catalog served at Project Gutenberg's address, which
 //! Sources lists until it's removed, with books and words of its own,
@@ -29,14 +31,25 @@ const test_books = @import("../testdata/books.zig");
 /// next, a second each, and room to spare.
 const page_ms = 4 * std.time.ms_per_s;
 
-/// Row `index` of the page shown tapped, and its page waited for.
+/// Row `index` of the catalog's page shown tapped, and its page waited for.
 fn opened(index: u32) [4]Step {
+    return .{ tap_on(goto_ui.two_lines.place(.{ .row = index })), settle, wait(page_ms), settle };
+}
+
+/// The catalog on row `index` of Sources tapped, and its first page waited for.
+fn browsed(index: u32) [4]Step {
     return .{ tap_on(goto_ui.lines.place(.{ .row = index })), settle, wait(page_ms), settle };
+}
+
+/// Entry row `index` of the catalog's page shown, its Download tapped, and its book
+/// waited for: a page of its editions first, where that's what it leads to.
+fn downloaded(index: u32) [4]Step {
+    return .{ tap_on(goto_ui.row_button.place(index)), settle, wait(2 * page_ms), settle };
 }
 
 /// Entry row `index` of the page shown tapped: its card.
 fn card_of(index: u32) [2]Step {
-    return .{ tap_on(goto_ui.lines.place(.{ .row = index })), settle };
+    return .{ tap_on(goto_ui.two_lines.place(.{ .row = index })), settle };
 }
 
 /// A book's card's Download, under the rows of what it's about: always the row before
@@ -48,14 +61,17 @@ const back = [_]Step{ taps.list_back_to_library, settle, wait(page_ms), settle }
 
 /// Sources opened and its first row, the catalog listed, browsed: following nothing, the
 /// catalog is that row. Its root's rows: its search, then Popular and Poetry.
-const root = taps.open_sources ++ opened(0);
-/// The Popular section, its first page: two books, then its next page.
+const root = taps.open_sources ++ browsed(0);
+/// The Popular section, its first page: three books, then its next page.
+/// The Search row, the first of a page of the catalog whose line gives its search.
+const search_row = tap_on(goto_ui.two_lines.place(.{ .row = 0 }));
 const popular = root ++ opened(1);
 /// The rows of Popular's first page, under the Search row its line's search gives every
-/// page: a book, one only sold, then Next page; and of its next page, under Search and
-/// Previous page, a book offered only as a PDF.
-const popular_rows = .{ .novel = 1, .sold = 2, .next = 3 };
-const next_rows = .{ .pdf = 2 };
+/// page: a book, one only sold, one leading to the page of its editions, as Project
+/// Gutenberg lists its books, then Next page; and of its next page, under Search and
+/// Previous page, a book offered only as a PDF, and one whose editions give none freely.
+const popular_rows = .{ .novel = 1, .sold = 2, .editions = 3, .next = 4 };
+const next_rows = .{ .pdf = 2, .unfree = 3 };
 
 /// The world the catalog is reached in.
 const online: World = .{
@@ -174,11 +190,43 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
+        .name = "Download on a book's row saves it without its card; on one leading to its " ++
+            "editions, the first given freely; and one whose editions give none says so",
+        .run = struct {
+            fn run() !void {
+                const leave = back ++ .{ taps.list_back_to_library, settle };
+                const carded = popular ++ card_of(popular_rows.novel) ++
+                    .{ download, settle, wait(page_ms), settle } ++ leave;
+                const by_card = try play_on(online, &carded);
+                const by_row = popular ++ downloaded(popular_rows.novel) ++ leave;
+                const row_saved = try play_on(online, &by_row);
+                try expect(row_saved.screen_hash == by_card.screen_hash, "the row saved another");
+                const editions = popular ++ downloaded(popular_rows.editions);
+                var editions_world = online;
+                editions_world.snapshot = .@"catalog-row-saved";
+                const said = try play_on(editions_world, &editions);
+                try expect(said.looks_right, "a row's book saved looks different");
+                try expect(!said.opened[0], "a book opened for the catalog");
+                const none = try play_on(online, &(popular ++ leave));
+                const edition_saved = try play_on(online, &(editions ++ leave));
+                try expect(edition_saved.screen_hash != none.screen_hash, "no edition was saved");
+                try expect(edition_saved.screen_hash != by_card.screen_hash, "it saved the novel");
+                const next_page = popular ++ opened(popular_rows.next);
+                const unfree = try play_on(online, &(next_page ++ downloaded(next_rows.unfree)));
+                const page = try play_on(online, &next_page);
+                try expect(unfree.screen_hash != page.screen_hash, "it said nothing");
+                const left = next_page ++ downloaded(next_rows.unfree) ++ leave;
+                const nothing = try play_on(online, &left);
+                try expect(nothing.screen_hash == none.screen_hash, "a book was saved");
+            }
+        }.run,
+    },
+    .{
         .name = "Search on a catalog's page takes the words typed, and its results are found " ++
             "where the template its line gives says, a book among them",
         .run = struct {
             fn run() !void {
-                const typing = root ++ .{ tap_on(goto_ui.lines.place(.{ .row = 0 })), settle } ++
+                const typing = root ++ .{ search_row, settle } ++
                     taps.typed("novel");
                 var typing_world = online;
                 typing_world.snapshot = .@"catalog-search";
@@ -202,7 +250,6 @@ pub const all = [_]Scenario{
             "description says, and one that can't be read says so, the page kept",
         .run = struct {
             fn run() !void {
-                const search_row = tap_on(goto_ui.lines.place(.{ .row = 0 }));
                 const searched = other_root ++ .{ search_row, settle } ++
                     taps.typed("novel") ++ .{ taps.enter, settle, wait(2 * page_ms), settle };
                 const results = try play_on(online, &searched);
@@ -251,7 +298,7 @@ const catalog_web = [_]World.Web.Page{
     \\<?xml version="1.0" encoding="utf-8"?>
     \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Scenario Library</title>
     \\<link rel="self" type="application/atom+xml;profile=opds-catalog;kind=navigation"
-    \\ href="/ebooks.opds/"/>
+    \\ href="/ebooks.opds/"/><link rel="start" href="/ebooks.opds/"/>
     \\<link rel="search" type="application/opensearchdescription+xml" href="/osd.xml"/>
     \\<entry><title>Popular</title><link rel="subsection"
     \\ type="application/atom+xml;profile=opds-catalog;kind=acquisition" href="popular"/>
@@ -273,14 +320,38 @@ const catalog_web = [_]World.Web.Page{
     \\<entry><title>Only Sold</title><author><name>Bea Seller</name></author>
     \\<link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip"
     \\ href="/buy/sold.epub"/><link rel="alternate" type="text/html" href="/sold"/></entry>
+    \\<entry><title>Notes and Pictures</title><content type="text">Di Editor</content>
+    \\<link type="application/atom+xml;profile=opds-catalog" rel="subsection"
+    \\ href="/ebooks/notes.opds"/></entry>
     \\</feed>
+    },
+    // A book's page of its editions, as Gutenberg's are: one only sold, then its EPUB
+    .{ .address = "https://www.gutenberg.org/ebooks/notes.opds", .body =
+    \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Notes and Pictures</title>
+    \\<entry><title>Notes and Pictures</title>
+    \\<link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip"
+    \\ href="/buy/notes.epub"/></entry>
+    \\<entry><title>Notes and Pictures</title>
+    \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+    \\ href="/files/notes.epub"/></entry></feed>
+    },
+    .{ .address = "https://www.gutenberg.org/files/notes.epub", .body = test_books.notes },
+    // A book's page of editions none of which is given freely
+    .{ .address = "https://www.gutenberg.org/ebooks/unfree.opds", .body =
+    \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Kept Back</title>
+    \\<entry><title>Kept Back</title>
+    \\<link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip"
+    \\ href="/buy/kept.epub"/></entry></feed>
     },
     .{ .address = root_address ++ "popular?page=2", .body =
     \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Popular</title>
     \\<link rel="prev" href="/ebooks.opds/popular"/>
     \\<entry><title>Three Pages</title><author><name>Cy Printer</name></author>
     \\<link rel="http://opds-spec.org/acquisition/open-access" type="application/pdf"
-    \\ href="/files/pages.pdf"/></entry></feed>
+    \\ href="/files/pages.pdf"/></entry>
+    \\<entry><title>Kept Back</title><content type="text">Kay Keeper</content>
+    \\<link type="application/atom+xml;profile=opds-catalog" rel="subsection"
+    \\ href="/ebooks/unfree.opds"/></entry></feed>
     },
     // Its results at the template its line gives (opds_catalogs.zig), never the
     // description its pages name
@@ -323,7 +394,7 @@ const other_description = "https://books.example/osd.xml";
 /// The other catalog added from the library's search (`catalog_found`), then browsed
 /// from Sources, its row after the first catalog's.
 const other_root = catalog_found ++ .{ card_row(3, 1), settle } ++ taps.open_sources ++
-    opened(1);
+    browsed(1);
 
 /// The other catalog's address typed into the library's search, and its row to follow
 /// a list tapped: the card finds a catalog's page there, Wi-Fi and the page a second

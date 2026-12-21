@@ -1459,8 +1459,10 @@ const Browser = struct {
         @memcpy(a.display.screen.pixels[0..band], buf[0..band]);
         const eink = a.display.screen;
         const strip = library.status_height;
+        // Not waited for: whatever's shown next waits for it first (`show_region`), and
+        // meanwhile a touch is read and the ticks go on
         try eink.show_region(0, 0, eink.width, strip, .clock);
-        try eink.settle();
+        assert(eink.in_flight != null);
     }
 
     /// The library read again from the device's catalog (after `export`, which has the

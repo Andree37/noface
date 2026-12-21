@@ -31,6 +31,7 @@ const hold = taps.hold;
 const keyboard = @import("../ui/keyboard.zig");
 const menu = @import("../ui/menu.zig");
 const goto_ui = @import("../ui/goto.zig");
+const sources_ui = @import("../ui/sources.zig");
 const stats_ui = @import("../ui/stats.zig");
 const wait = taps.wait;
 const library_screen = @import("../screens/library.zig");
@@ -667,12 +668,12 @@ pub const all = [_]Scenario{
                 try expect(cancelled.screen_hash == kept.screen_hash, "Cancel changed the lists");
                 // Check now: the library back, saying there's nothing new, as closing doesn't
                 const after = .{ settle, taps.wait(check_ms), settle };
-                const check = taps.sources_button(.check);
+                const check = tap_on(sources_ui.place(.check));
                 const checked = try play_on(world, &(listed ++ .{check} ++ after));
                 const back = taps.list_back_to_library;
                 const closed = try play_on(world, &(listed ++ .{back} ++ after));
                 try expect(checked.screen_hash != closed.screen_hash, "Check now didn't check");
-                const add = taps.sources_button(.add);
+                const add = tap_on(sources_ui.place(.add));
                 const added = try play_on(world, &(listed ++ .{ add, settle }));
                 try expect(added.screen_hash != closed.screen_hash, "Add opened no search");
             }
@@ -790,7 +791,7 @@ pub const all = [_]Scenario{
                 var book_world = world;
                 book_world.snapshot = .@"stats-book";
                 const book = try play_on(book_world, &open);
-                try expect(book.looks_right, "This book looks different");
+                try expect(book.looks_right, "Current book looks different");
                 var reading_world = world;
                 reading_world.snapshot = .@"stats-reading";
                 const reading_tab = tap_on(stats_ui.place(.{ .tab = .reading }));

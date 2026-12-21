@@ -106,6 +106,22 @@ pub fn start_at_or_before(text: []const u8, at: u32) u32 {
     return start;
 }
 
+/// `text` copied into `out`, as much as fits, cut where a character starts, never
+/// inside one: the copy, a slice of `out`.
+pub fn copy_cut(out: []u8, text: []const u8) []u8 {
+    const fits: u32 = @intCast(@min(text.len, out.len));
+    const length = start_at_or_before(text, fits);
+    @memcpy(out[0..length], text[0..length]);
+    assert(length <= out.len);
+    return out[0..length];
+}
+
+test "a copy is cut on a character, never inside one" {
+    var out: [4]u8 = undefined;
+    try std.testing.expectEqualStrings("Caf", copy_cut(&out, "Caf\u{e9}s"));
+    try std.testing.expectEqualStrings("ab", copy_cut(&out, "ab"));
+}
+
 /// The nearest place at or after `at` that's no character's inside: `at` itself, or
 /// the start of the next character. `text.len` is such a place.
 pub fn start_at_or_after(text: []const u8, at: u32) u32 {

@@ -13,7 +13,6 @@ const toolbar = @import("../ui/toolbar.zig");
 const aa = @import("../ui/aa.zig");
 const book_model = @import("../model/book.zig");
 const goto_ui = @import("../ui/goto.zig");
-const sources_ui = @import("../ui/sources.zig");
 const run_mode = @import("../screens/reader/run.zig");
 const places = @import("../screens/places.zig");
 const run_view = @import("../screens/reader/run_view.zig");
@@ -145,10 +144,7 @@ pub const open_sources = [_]Step{
     tap_on(menu_ui.place(over_library, .sources).?),
     settle,
 };
-/// A tap on the Sources page's button `b`, and its first list's row.
-pub fn sources_button(b: sources_ui.Button) Step {
-    return tap_on(sources_ui.place(b));
-}
+/// The Sources page's first list's row.
 pub const sources_first = tap_on(goto_ui.place(.{ .row = 0 }));
 /// Series… on a book's card, held in the library: the row over its last, Hide, after
 /// Mark as read (and Remove, for a store's book, above it). Then the series lists'

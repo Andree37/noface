@@ -12,7 +12,8 @@ const draw = @import("draw.zig");
 const style = @import("style.zig");
 const stats_model = @import("../model/stats.zig");
 const journal = @import("../model/journal.zig");
-const days_per_week = @import("../base/calendar.zig").days_per_week;
+const calendar = @import("../base/calendar.zig");
+const days_per_week = calendar.days_per_week;
 const Fonts = @import("fonts.zig").Fonts;
 
 pub const Tab = enum { book, reading };
@@ -54,11 +55,10 @@ pub const Summary = struct {
     today: u64, // Seconds
     week: u64, // Seconds, the last seven days
     streak: u32, // Days
-    /// Seconds read each day of the calendar, oldest first, from a Monday on: its days
-    /// after today are never drawn.
+    /// Seconds read each day of the calendar, oldest first, from its first day
+    /// (`calendar_first`) on: its days after today are never drawn.
     days: [calendar_days]u32 = @splat(0),
-    first_day: i32 = 0, // The calendar's first day, a Monday, counted from 1970
-    today_day: i32 = 0,
+    today_day: i32 = 0, // Counted from 1970
     year: i32 = 0,
     year_finished: u32 = 0,
     year_seconds: u64 = 0,
@@ -115,6 +115,15 @@ const cells_right: f32 = @floatFromInt(cells_left + calendar_weeks * cell_step -
 const legend_y = cells_bottom + legend_drop;
 /// Each shade's least minutes: none, then up to a quarter hour, half, one, and more.
 const ramp_minutes = [_]u32{ 0, 1, 15, 30, 60 };
+/// What the legend says the shades step at, from the ramp: "1, 15, 30 and 60 minutes".
+const legend_scale = scale: {
+    var text: []const u8 = "";
+    for (ramp_minutes[1..], 1..) |least, i| {
+        const before = if (i == 1) "" else if (i + 1 == ramp_minutes.len) " and " else ", ";
+        text = text ++ before ++ std.fmt.comptimePrint("{d}", .{least});
+    }
+    break :scale text ++ " minutes";
+};
 
 // The rows at the screen's foot, the note under them
 const row_height = style.space.band;
@@ -147,6 +156,16 @@ comptime {
     // A shade for each step of minutes, and the three tiles side by side
     assert(ramp_minutes.len == style.reading_ramp.len);
     assert(tiles * tile_label_width <= style.screen_width - 2 * style.margin);
+}
+
+/// The calendar's first day, a Monday, for `today`, counted from 1970: its weeks the last
+/// holding today.
+pub fn calendar_first(today: i32) i32 {
+    const monday_index = (calendar.weekday_of(today) + days_per_week - 1) % days_per_week;
+    const first = today - @as(i32, @intCast(monday_index)) - (calendar_weeks - 1) * days_per_week;
+    assert(today - first < calendar_days);
+    assert(today >= first);
+    return first;
 }
 
 /// What a tap at `x`, `y` does: back to the library, along the top; a tab; or nothing.
@@ -235,25 +254,25 @@ fn render_tiles(fonts: Fonts, page: Page, top: u32, shown: [tiles][2][]const u8)
 /// The calendar: a square a day, shaded by its minutes, today ringed, each month's
 /// name over its first week and Monday, Wednesday and Friday named on the left.
 fn render_calendar(fonts: Fonts, page: Page, s: *const Summary) !void {
-    assert(journal.weekday(s.first_day) == 0); // It starts on a Monday
-    assert(s.today_day >= s.first_day);
+    const first_day = calendar_first(s.today_day);
+    assert(s.today_day >= first_day);
     for ([_]u32{ 0, 2, 4 }, [_][]const u8{ "M", "W", "F" }) |weekday_row, letter| {
         const middle = cells_top + weekday_row * cell_step + cell / 2;
         const y = fonts.caption.centred_baseline(@intCast(middle - label_band / 2), label_band);
         try fonts.caption.draw(page, style.margin, y, letter);
     }
     var month_shown: ?u4 = null;
+    comptime assert(calendar.month_names.len == calendar.months_per_year);
     for (0..calendar_weeks) |week| {
         const x: u32 = cells_left + @as(u32, @intCast(week)) * cell_step;
-        const monday = s.first_day + @as(i32, @intCast(week * days_per_week));
+        const monday = first_day + @as(i32, @intCast(week * days_per_week));
         if (monday > s.today_day) break; // Weeks to come
-        // A clock set back to 1970: the days before it aren't calendar days
-        if (monday < 0) continue;
-        const month = month_of(monday);
+        const date = calendar.date_of(monday);
+        const month = date.month;
         // Named over its first week, and over the calendar's first column only when two
         // weeks of it show there, so its name never runs into the next month's
-        const named = if (week == 0) day_of_month(monday) <= month_named_days else true;
-        const name = month_names[month - 1];
+        const named = if (week == 0) date.day <= month_named_days else true;
+        const name = calendar.month_names[month - 1];
         const fits = @as(f32, @floatFromInt(x)) + try fonts.caption.measure(name) <= cells_right;
         if (month_shown != month and named and fits) {
             try fonts.caption.draw(page, @floatFromInt(x), months_y, name);
@@ -263,7 +282,7 @@ fn render_calendar(fonts: Fonts, page: Page, s: *const Summary) !void {
             const day = monday + @as(i32, @intCast(weekday));
             if (day > s.today_day) break;
             const y: u32 = cells_top + @as(u32, @intCast(weekday)) * cell_step;
-            const seconds = s.days[@intCast(day - s.first_day)];
+            const seconds = s.days[@intCast(day - first_day)];
             const shade = shade_of(seconds);
             if (day == s.today_day) {
                 // Ringed in black, its shade inside, a white line between
@@ -298,33 +317,13 @@ comptime {
     assert(cell > 4 * today_ring); // Today's shade shows inside its ring
 }
 
-/// The month, 1 to 12, of `day`, counted from 1970.
-fn month_of(day: i32) u4 {
-    assert(day >= 0);
-    const epoch_day: std.time.epoch.EpochDay = .{ .day = @intCast(day) };
-    const month = epoch_day.calculateYearDay().calculateMonthDay().month;
-    return month.numeric();
-}
-
-/// The day of its month, 1 to 31, of `day`, counted from 1970.
-fn day_of_month(day: i32) u32 {
-    assert(day >= 0);
-    const epoch_day: std.time.epoch.EpochDay = .{ .day = @intCast(day) };
-    const day_index = epoch_day.calculateYearDay().calculateMonthDay().day_index;
-    return @as(u32, day_index) + 1;
-}
-
 /// The most days into its month a month can be at the calendar's first column and
 /// still be named there: two weeks of it show, room for its name.
 const month_named_days = 15;
 
-const month_names = [_][]const u8{
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-};
-
 /// The shade of a day read for `seconds`: the ramp's step its minutes reach.
 pub fn shade_of(seconds: u32) u8 {
-    const minutes = (seconds + std.time.s_per_min / 2) / std.time.s_per_min;
+    const minutes = nearest_minute(seconds);
     var step: u32 = 0;
     for (ramp_minutes, 0..) |least, i| {
         if (minutes >= least) step = @intCast(i);
@@ -351,7 +350,7 @@ fn render_legend(fonts: Fonts, page: Page) !void {
     }
     const more_x: f32 = @floatFromInt(right - more_width);
     try fonts.caption.draw(page, more_x, baseline, "More");
-    const scale = "0, 15, 30 and 60 minutes";
+    const scale = legend_scale;
     try fonts.caption.draw(page, style.margin, baseline, scale);
     fonts.caption.fade(page, style.margin, baseline, shades_left - style.margin, style.faded);
 }
@@ -363,7 +362,7 @@ fn render_reading_rows(fonts: Fonts, page: Page, s: *const Summary) !void {
     assert(s.in_progress <= s.books);
     var year_buffer: [48]u8 = undefined;
     var finished_buffer: [48]u8 = undefined;
-    var speed_buffer: [48]u8 = undefined;
+    var speed_buffer: [speed_bytes_max]u8 = undefined;
     var library_buffer: [64]u8 = undefined;
     var minutes_buffer: stats_model.Minutes = undefined;
     const year_label = line_of(&year_buffer, "Finished in {d}", .{s.year});
@@ -415,24 +414,20 @@ fn render_book(fonts: Fonts, page: Page, s: *const Summary) !void {
         .{ "Time left", left },
     });
     const bar_width = page.width - 2 * style.margin;
-    const radius: f32 = @floatFromInt(bar_height / 2);
-    const left_x: f32 = style.margin;
-    const cy: f32 = @floatFromInt(bar_top + bar_height / 2);
-    const full: f32 = @floatFromInt(bar_width);
-    page.pill(left_x + radius, left_x + full - radius, cy, radius, style.track);
-    const filled = full * @as(f32, @floatFromInt(b.percent)) / 100;
-    if (filled >= 2 * radius) {
-        page.pill(left_x + radius, left_x + filled - radius, cy, radius, style.black);
-    }
-    var its_buffer: [48]u8 = undefined;
-    var yours_buffer: [48]u8 = undefined;
+    const thick: f32 = @floatFromInt(bar_height);
+    draw.progress_bar(page, style.margin, bar_top + bar_height / 2, bar_width, b.percent, thick);
+    var its_buffer: [speed_bytes_max]u8 = undefined;
+    var yours_buffer: [speed_bytes_max]u8 = undefined;
     try row(fonts, page, book_rows_top, 0, "Its reading speed", speed_text(&its_buffer, b.wpm));
     try row(fonts, page, book_rows_top, 1, "Yours, across books", speed_text(&yours_buffer, s.wpm));
     const last = if (b.last().len > 0) b.last() else "Not known";
     try row(fonts, page, book_rows_top, 2, "Last read", last);
 }
 
-fn speed_text(buffer: *[48]u8, wpm: ?u32) []const u8 {
+/// The most a speed's words take.
+const speed_bytes_max = std.fmt.count("{d} words a minute", .{std.math.maxInt(u32)});
+
+fn speed_text(buffer: *[speed_bytes_max]u8, wpm: ?u32) []const u8 {
     const w = wpm orelse return "Still learning";
     assert(w > 0);
     return line_of(buffer, "{d} words a minute", .{w});

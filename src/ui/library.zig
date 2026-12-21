@@ -719,21 +719,6 @@ pub fn book_rect(index: u32, page: u32) Rect {
     return r;
 }
 
-/// A thin gray track with a thick rounded black fill. Any progress at all shows as
-/// at least a dot.
-fn progress_bar(page: Page, x: u32, y: u32, w: u32, percent: u32, thick: f32) void {
-    assert(thick > 0);
-    assert(@as(f32, @floatFromInt(w)) > thick);
-    const left: f32 = @floatFromInt(x);
-    const cy: f32 = @floatFromInt(y);
-    const r = thick / 2;
-    page.pill(left + r, left + @as(f32, @floatFromInt(w)) - r, cy, r / 2, style.track);
-    if (percent == 0) return;
-    const read: f32 = @floatFromInt(@min(percent, whole_percent));
-    const filled = @as(f32, @floatFromInt(w)) * read / whole_percent;
-    page.pill(left + r, left + @max(filled - r, r), cy, r, style.black);
-}
-
 /// "32%" in a small white pill in the foot of the cover whose bottom is at `y`, at its
 /// left corner.
 fn percent_badge(font: *Font, page: Page, x: u32, y: u32, percent: u32) !void {
@@ -919,7 +904,7 @@ fn draw_hero(
         }
     }
 
-    progress_bar(page, left_px, bar_y, @intFromFloat(avail), e.percent, hero_text.bar_thick);
+    draw.progress_bar(page, left_px, bar_y, @intFromFloat(avail), e.percent, hero_text.bar_thick);
     var label: [progress_label_bytes_max]u8 = undefined;
     const pct = progress_label(&label, e.percent, time_left);
     const pct_y: i32 = @intCast(bar_y + hero_text.percent_drop);
@@ -1042,7 +1027,7 @@ fn draw_cell(
         .local => {
             if (e.in_progress()) {
                 const bar_top = bar_y + cell.bar_drop;
-                progress_bar(page, x, bar_top, style.cover.width, e.percent, cell.bar_thick);
+                draw.progress_bar(page, x, bar_top, style.cover.width, e.percent, cell.bar_thick);
                 try percent_badge(fonts.caption, page, x, foot_y, e.percent);
             }
             if (e.is_read()) tick_badge(page, x, y);

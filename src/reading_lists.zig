@@ -291,13 +291,20 @@ fn lists_mapped(data_dir: []const u8) ?[]const u8 {
 /// through, a line at a time.
 fn is_followed(data_dir: []const u8, list_key: u64) bool {
     assert(data_dir.len > 0);
-    const data = lists_mapped(data_dir) orelse return false;
-    defer file.unmap(data);
-    var lines = std.mem.splitScalar(u8, data, '\n');
+    const lists = lists_mapped(data_dir) orelse return false;
+    defer file.unmap(lists);
+    return followed_in(lists, list_key);
+}
+
+/// Whether the lists' file `lists`, mapped, follows the list of key `list_key`: for a
+/// pass over the waiting items, which maps the lists' file once for all of them.
+fn followed_in(lists: []const u8, list_key: u64) bool {
+    var lines = std.mem.splitScalar(u8, lists, '\n');
     while (lines.next()) |line| {
         const address = followed_address(line) orelse continue;
         if (key_of(.list, address) == list_key) return true;
     }
+    assert(lists.len <= lists_bytes_max);
     return false;
 }
 
@@ -322,12 +329,16 @@ pub fn waiting_count(data_dir: []const u8, of: Of) u32 {
     const path = data_path(&path_buffer, data_dir, waiting_name) catch return 0;
     const data = file.map(path) catch return 0;
     defer file.unmap(data);
+    const lists = lists_mapped(data_dir) orelse return 0; // Following none
+    defer file.unmap(lists);
+    // One list followed no more has nothing waiting, whatever its lines say
+    if (of == .one and !followed_in(lists, of.one)) return 0;
     var count: u32 = 0;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         const item = waiting_of(line) orelse continue;
         if (!of.takes(item.list_key)) continue;
-        if (is_followed(data_dir, item.list_key)) count += 1;
+        if (of == .one or followed_in(lists, item.list_key)) count += 1;
     }
     assert(count <= data.len);
     return count;
@@ -380,11 +391,14 @@ fn prune_waiting(data_dir: []const u8) void {
     var out: file.Beside = undefined;
     out.create(path, &write_buffer) catch return;
     defer out.abandon(); // Left beside, unless put in place
+    // Following none, every item is of a list followed no more
+    const lists = lists_mapped(data_dir) orelse "";
+    defer if (lists.len > 0) file.unmap(lists);
     var kept: u32 = 0;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |line| {
         const item = waiting_of(line) orelse continue;
-        if (!is_followed(data_dir, item.list_key)) continue;
+        if (!followed_in(lists, item.list_key)) continue;
         out.writer.write(line);
         out.writer.write("\n");
         kept += 1;
@@ -399,13 +413,13 @@ fn prune_waiting(data_dir: []const u8) void {
 const prune_buffer_bytes = 4096;
 
 /// The lists' file of `data_dir` written again with each line following the list of
-/// `list_key` written as `with` instead, none when it's empty: every other line, a
+/// `list_key` written as `with` instead, or left out for none: every other line, a
 /// reader's notes and the file's own among them, kept byte for byte. A line at a time
 /// through a small buffer, beside it and renamed over it; left as it was if that fails.
 /// Whether it was written.
-fn rewrite_lists(data_dir: []const u8, list_key: u64, with: []const u8) bool {
+fn rewrite_lists(data_dir: []const u8, list_key: u64, with: ?[]const u8) bool {
     assert(data_dir.len > 0);
-    assert(std.mem.indexOfScalar(u8, with, '\n') == null); // One line, or none
+    if (with) |line| assert(std.mem.indexOfScalar(u8, line, '\n') == null); // One line
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const path = data_path(&path_buffer, data_dir, file_name) catch return false;
     const data = lists_mapped(data_dir) orelse return false;
@@ -420,8 +434,8 @@ fn rewrite_lists(data_dir: []const u8, list_key: u64, with: []const u8) bool {
         if (lines.peek() == null and line.len == 0) break;
         const list = followed_line(line);
         const its = if (list) |l| key_of(.list, l.address) == list_key else false;
-        if (its and with.len == 0) continue;
-        out.writer.write(if (its) with else line);
+        const written = if (its) with orelse continue else line;
+        out.writer.write(written);
         out.writer.write("\n");
     }
     _ = out.finish() catch return false;
@@ -459,8 +473,7 @@ fn name_list(data_dir: []const u8, list_key: u64, title: []const u8) void {
 /// lists' file, and its items waiting with it; what was got of it stays. Whether it was.
 pub fn unfollow(data_dir: []const u8, list_key: u64) bool {
     assert(data_dir.len > 0);
-    const done = rewrite_lists(data_dir, list_key, "");
-    if (done) assert(!is_followed(data_dir, list_key));
+    const done = rewrite_lists(data_dir, list_key, null);
     // Those of a list followed no more are left out, as every other done with
     prune_waiting(data_dir);
     log.info("list unfollowed: {}", .{done});
@@ -484,10 +497,9 @@ pub const Source = struct {
     }
 
     fn named(s: *Source, text: []const u8) void {
-        const kept = title_kept(text);
-        assert(kept.len > 0);
-        @memcpy(s.name_buffer[0..kept.len], kept);
-        s.name_len = @intCast(kept.len);
+        assert(text.len > 0);
+        s.name_len = @intCast(unicode.copy_cut(&s.name_buffer, text).len);
+        assert(s.name_len > 0); // A first character fits
     }
 };
 
@@ -609,9 +621,8 @@ pub const Check = struct {
             if (list_address.len > c.address_buffer.len) continue; // Past any to fetch
             @memcpy(c.address_buffer[0..list_address.len], list_address);
             c.address_len = @intCast(list_address.len);
-            const title = title_kept(lists[c.list].title); // Cut, if written by hand
-            @memcpy(c.title_buffer[0..title.len], title);
-            c.title_len = @intCast(title.len);
+            // Cut, if written by hand
+            c.title_len = @intCast(unicode.copy_cut(&c.title_buffer, lists[c.list].title).len);
             c.job = fetch_list(places.data_dir, list_address) orelse continue;
             c.deadline_us = places.now_us + list_us_max;
             c.step = .list;
@@ -742,6 +753,9 @@ pub const Get = struct {
     total: u32 = 0,
     /// Which lists' items it gets.
     of: Of = .every,
+    /// The list whose line was last named as its items are got (`name_list`): items of
+    /// one list run in a row, so its line is looked at once for them all.
+    named_key: ?u64 = null,
     saved: u32 = 0,
     link: article_download.Link = .{},
 
@@ -762,6 +776,7 @@ pub const Get = struct {
         assert(g.step == .idle);
         prune_waiting(places.data_dir); // What earlier gettings were done with
         g.of = of;
+        g.named_key = null;
         g.total = waiting_count(places.data_dir, of);
         if (g.total == 0) return false;
         g.next_offset = 0;
@@ -828,7 +843,9 @@ pub const Get = struct {
                 continue;
             const data_dir = places.data_dir;
             // Named, if it isn't, as its folder is: Sources then finds its articles by it
-            name_list(data_dir, item.list_key, title_kept(item.list));
+            const list_title = title_kept(item.list);
+            if (g.named_key != item.list_key) name_list(data_dir, item.list_key, list_title);
+            g.named_key = item.list_key;
             const now_us = places.now_us;
             if (!g.link.start(data_dir, folder, item.target, item.title, now_us)) continue;
             g.line_offset = line_start;

@@ -296,12 +296,13 @@ pub const Following = struct {
     /// has, and its newest items' titles (their addresses for none), cut to fit.
     fn show(f: *Following, found: feed.Feed) screen.Step(Followed) {
         assert(f.job == null);
-        f.title_len = kept(&f.title_buffer, reading_lists.title_of(found, f.looked()));
+        const title = reading_lists.title_of(found, f.looked());
+        f.title_len = @intCast(unicode.copy_cut(&f.title_buffer, title).len);
         f.items_count = @intCast(found.items.len);
         f.shown_count = @intCast(@min(found.items.len, shown_items_max));
         for (found.items[0..f.shown_count], 0..) |item, index| {
             const label = if (item.title.len > 0) item.title else item.address;
-            f.shown_lens[index] = kept(&f.shown_buffers[index], label);
+            f.shown_lens[index] = @intCast(unicode.copy_cut(&f.shown_buffers[index], label).len);
         }
         f.step = .found;
         log.info("follow found: {d} posts", .{f.items_count});
@@ -337,13 +338,3 @@ pub const Following = struct {
         return how;
     }
 };
-
-/// `text` copied into `buffer`, cut on a character to fit: how many bytes were kept.
-fn kept(buffer: *[shown_bytes_max]u8, text: []const u8) u32 {
-    assert(text.len <= std.math.maxInt(u32));
-    const fits: u32 = @intCast(@min(text.len, buffer.len));
-    const length = unicode.start_at_or_before(text, fits); // Never half a character
-    @memcpy(buffer[0..length], text[0..length]);
-    assert(length <= buffer.len);
-    return length;
-}

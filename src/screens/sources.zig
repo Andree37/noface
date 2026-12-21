@@ -60,14 +60,18 @@ pub const Sources = struct {
     /// fewer than it now.
     fn read(s: *Sources) void {
         assert(s.a.state_dir.len > 0);
-        const total = reading_lists.sources(s.a.state_dir, 0, s.shown[0..0]).count;
-        s.pages.page = @min(s.pages.page, goto.page_count(total) - 1);
-        const first = s.pages.page * goto.rows;
-        const read_now = reading_lists.sources(s.a.state_dir, first, &s.shown);
+        var read_now = reading_lists.sources(s.a.state_dir, s.pages.page * goto.rows, &s.shown);
+        // The page past the last now, a list on it no longer followed: the last read
+        // instead, once the count says which that is
+        const last = goto.page_count(read_now.count) - 1;
+        if (s.pages.page > last) {
+            s.pages.page = last;
+            read_now = reading_lists.sources(s.a.state_dir, last * goto.rows, &s.shown);
+        }
         s.filled = read_now.filled;
         s.count = read_now.count;
         // Every page but the last is full
-        assert(s.filled == @min(goto.rows, s.count -| first));
+        assert(s.filled == @min(goto.rows, s.count -| s.pages.page * goto.rows));
     }
 
     /// The list on row `row` of the page shown.

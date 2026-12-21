@@ -13,6 +13,23 @@ const icons = @import("icons.zig");
 /// A back arrow at the left margin with where it goes back to beside it: Home on the
 /// toolbar, Library on the screens over the library. Its arrow's middle and its label's
 /// left in from the margin; the label is centred on the arrow's middle.
+/// A thin gray track with a thick rounded black fill, `thick` across, `w` long from `x`
+/// on the line `y`: how far into a book, out of a whole of 100. Any progress at all
+/// shows as at least a dot.
+pub fn progress_bar(page: Page, x: u32, y: u32, w: u32, percent: u32, thick: f32) void {
+    assert(thick > 0);
+    assert(@as(f32, @floatFromInt(w)) > thick);
+    const whole_percent = 100; // A book read through
+    const left: f32 = @floatFromInt(x);
+    const cy: f32 = @floatFromInt(y);
+    const r = thick / 2;
+    page.pill(left + r, left + @as(f32, @floatFromInt(w)) - r, cy, r / 2, style.track);
+    if (percent == 0) return;
+    const read: f32 = @floatFromInt(@min(percent, whole_percent));
+    const filled = @as(f32, @floatFromInt(w)) * read / whole_percent;
+    page.pill(left + r, left + @max(filled - r, r), cy, r, style.black);
+}
+
 pub const back_link = struct {
     pub const arrow_inset = style.space.snug;
     pub const label_inset = style.space.wide;

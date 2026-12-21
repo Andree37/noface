@@ -555,7 +555,12 @@ pub fn file_name(buffer: *[name_bytes_max]u8, title: []const u8) []const u8 {
         if (length - (lead - 1) < wanted) length = lead - 1;
     }
     while (length > 0 and (buffer[length - 1] == ' ' or buffer[length - 1] == '.')) length -= 1;
-    if (length == 0) return "Article";
+    // Nothing a file name keeps: the name any article has, in `buffer` as every name is
+    if (length == 0) {
+        const fallback = "Article";
+        @memcpy(buffer[0..fallback.len], fallback); // Fits, as asserted at the start
+        return buffer[0..fallback.len];
+    }
     assert(length <= buffer.len);
     return buffer[0..length];
 }

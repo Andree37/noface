@@ -16,6 +16,7 @@ const display = @import("../display.zig");
 const epd = @import("../epd/screen.zig");
 const battery_screen = @import("battery.zig");
 const panel = @import("panel.zig");
+const device = @import("../model/device.zig");
 const sources_screen = @import("sources.zig");
 const lock = @import("lock.zig");
 const input_mod = @import("../input/action.zig");
@@ -491,6 +492,21 @@ const Drawing = struct { notice: []const u8 = "", touch: ?input_mod.Touch = null
 /// the library is shown (`reader.Leaving`): the library never waits for it.
 const Whole = struct { notice: []const u8 = "", leaving: reader.Leaving = .{} };
 
+/// A chore on a tick longer than this keeps a touch made meanwhile waiting longer than
+/// the panel's quickest refresh takes: worth saying in the log, with which it was.
+const slow_chore_us: u64 = @as(u64, quickest_refresh_ms) * std.time.us_per_ms;
+const quickest_refresh_ms = device.refreshes(device.target).quickest_ms;
+
+/// How long since `started_us`, in ms, when that's longer than `slow_chore_us`; null
+/// for a chore that kept no touch waiting long.
+fn chore_took_long(started_us: u64) ?u64 {
+    const now = now_us();
+    assert(now >= started_us); // The monotonic clock
+    const took_us = now - started_us;
+    if (took_us <= slow_chore_us) return null;
+    return took_us / std.time.us_per_ms;
+}
+
 /// What the library does after an action: nothing, draw the page again (a new filter,
 /// a page turn, a notice), draw everything again with a flash (back from a book, a
 /// reloaded library), leave noface, or open a screen over it.
@@ -793,8 +809,8 @@ const Browser = struct {
         assert(b.over == .none); // In front, ticking
         const now: Now = .read();
         const chore = b.due(now);
-        // The chore named in the log when it keeps a touch waiting (screen.zig `took_long`)
-        defer if (screen.took_long(now.mono_us)) |ms| {
+        // The chore named in the log when it keeps a touch waiting (`chore_took_long`)
+        defer if (chore_took_long(now.mono_us)) |ms| {
             log.info("slow chore: {s}, {d} ms", .{ @tagName(chore), ms });
         };
         const next: Next = switch (chore) {
@@ -1024,7 +1040,6 @@ const Browser = struct {
         look.filter = picked;
         look.list = null;
         b.arrange(look);
-        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
         return .{ .page = .{} };
     }
 
@@ -1173,8 +1188,9 @@ const Browser = struct {
         chosen: ?books.OneList,
     ) !Next {
         assert(b.over == .none);
-        // A list may have been followed no more
-        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
+        // A list may have been followed no more: counted again here, or as a list
+        // chosen is arranged to show alone
+        if (chosen == null) b.count_waiting();
         const done = switch (ending) {
             .done => |done| done,
             .closed, .interrupted => return .{ .page = .{} },
@@ -1186,7 +1202,6 @@ const Browser = struct {
                 look.words = .{};
                 look.list = chosen.?; // Kept as the page ended
                 b.arrange(look);
-                b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
                 return .{ .page = .{} };
             },
             .check => {
@@ -1218,6 +1233,14 @@ const Browser = struct {
     fn arrange(b: *Browser, look: books.Look) void {
         b.lib.arrange(look);
         b.looked_anew();
+        b.count_waiting(); // Of the list shown alone, or every list: as the look says
+    }
+
+    /// The reading lists' items waiting counted again, for the Articles' button, of the
+    /// lists it gets (`lists_of`).
+    fn count_waiting(b: *Browser) void {
+        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
+        assert(b.lists_waiting <= std.math.maxInt(u32));
     }
 
     /// The books just arranged anew: shown from their first page, and those read for the
@@ -1947,7 +1970,7 @@ const Browser = struct {
         assert(!b.reading.running());
         const asked = b.reading_asked;
         b.reading_asked = false;
-        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
+        b.count_waiting();
         if (b.get_asked) {
             b.get_asked = false;
             if (b.start_getting(now_us())) return .{ .page = .{} };
@@ -1983,7 +2006,7 @@ const Browser = struct {
         const ticked = b.getting.tick(places);
         assert(b.a.regions.book.empty());
         if (b.getting.done != done_before) {
-            b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
+            b.count_waiting();
         }
         const saved = ticked orelse {
             if (b.getting.done == done_before) return null;
@@ -2073,7 +2096,7 @@ const Browser = struct {
             platform.power.hold_awake(false);
             if (saved > 0) b.reload_due = true;
         }
-        b.lists_waiting = reading_lists.waiting_count(b.a.state_dir, b.lists_of());
+        b.count_waiting();
         assert(!b.reading.running());
         assert(!b.getting.running());
     }

@@ -551,8 +551,9 @@ pub fn ago(buf: []u8, then: u64, now: u64, utc_offset: i64) ?[]const u8 {
     // At most a day ahead, so at most a calendar day ahead.
     assert(day_then <= day_now + 1);
     const days = @max(day_now - day_then, 0);
-    if (days == 0) return "today";
-    if (days == 1) return "yesterday";
+    // Into `buf` too, as every answer is: a caller keeps what's in its buffer
+    if (days == 0) return std.fmt.bufPrint(buf, "today", .{}) catch null;
+    if (days == 1) return std.fmt.bufPrint(buf, "yesterday", .{}) catch null;
     assert(days >= 2);
     for (units) |u| {
         if (days >= 2 * u.days) {

@@ -288,13 +288,10 @@ fn print_launch_time(unix_seconds: u64) void {
     const month_day = year_day.calculateMonthDay();
     const time = epoch.getDaySeconds();
     const weekdays = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-    const months = [_][]const u8{
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    };
     assert(month_day.month.numeric() >= 1);
     log.info("launch {s} {s} {d:>2} {d:0>2}:{d:0>2}:{d:0>2} UTC {d}", .{
         weekdays[calendar.weekday_of(day.day)],
-        months[month_day.month.numeric() - 1],
+        calendar.month_names[month_day.month.numeric() - 1],
         month_day.day_index + 1,
         time.getHoursIntoDay(),
         time.getMinutesIntoHour(),

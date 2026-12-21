@@ -191,15 +191,9 @@ pub const OneList = struct {
     pub fn of(key: u64, list_name: []const u8) OneList {
         assert(list_name.len > 0);
         var one: OneList = .{ .key = key };
-        const fits: u32 = @intCast(@min(list_name.len, one.name_buffer.len));
-        const length = unicode.start_at_or_before(list_name, fits); // Never half a character
-        @memcpy(one.name_buffer[0..length], list_name[0..length]);
-        one.name_len = length;
-        var name_buffer: [article_download.name_bytes_max]u8 = undefined;
-        // Named in its buffer, or one of its own for a name of nothing a file keeps
-        const folder_name = article_download.file_name(&name_buffer, one.name());
-        assert(folder_name.len > 0);
-        @memcpy(one.folder_buffer[0..folder_name.len], folder_name);
+        one.name_len = @intCast(unicode.copy_cut(&one.name_buffer, list_name).len);
+        const folder_name = article_download.file_name(&one.folder_buffer, one.name());
+        assert(folder_name.ptr == &one.folder_buffer); // Named in place
         one.folder_len = @intCast(folder_name.len);
         return one;
     }

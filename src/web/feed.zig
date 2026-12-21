@@ -137,13 +137,29 @@ const Field = enum {
     item_author,
     item_summary,
     item_content,
+
+    /// The element whose end ends the field's text: elements inside it, an XHTML
+    /// text's paragraphs, don't.
+    fn element(field: Field) []const u8 {
+        assert(field != .none);
+        const name: []const u8 = switch (field) {
+            .none => unreachable, // Asserted above: a field being kept
+            .list_title, .item_title => "title",
+            .item_link => "link",
+            .item_author => "name",
+            .item_summary => "summary",
+            .item_content => "content",
+        };
+        assert(name.len > 0);
+        return name;
+    }
 };
 
 /// An RSS or Atom feed's title and items. RSS 2.0's `channel` `title`, its `item`s'
 /// `title`, `link` and `enclosure` (the RSS 2.0 Specification's "Elements of <item>"
 /// and "<enclosure> sub-element of <item>"); RSS 1.0's alike. Atom's `feed` `title`
 /// (RFC 4287, 4.2.14), its `entry`s' (4.1.2) `title`, `author`'s `name` (4.2.1),
-/// `summary` (4.2.13), else `content` (4.1.3), each only as text (4.1.3.1), and `link`s
+/// `summary` (4.2.13), else `content` (4.1.3), each as text (4.1.3.1, 3.1.1), and `link`s
 /// (4.2.7, `Building.link`); the feed's own links (`Reading.feed_link`). An Atom feed
 /// with a link of a catalog's type or an acquisition's relation is an OPDS catalog's.
 /// Attribute values are decoded (XML 1.0, 3.3.3), and relative addresses made whole
@@ -224,6 +240,8 @@ const Reading = struct {
         } else if (r.item != null and r.form == .atom and !tag.self_closing) {
             r.field = atom_field(tag, r.in_author) orelse r.field;
             if (std.mem.eql(u8, name, "author")) r.in_author = true;
+        } else if (r.field != .none) {
+            try r.text(" "); // An XHTML text's element, its words apart from those before
         }
         assert(r.items.items.len <= items_max);
     }
@@ -269,12 +287,13 @@ const Reading = struct {
         }
     }
 
-    /// An element closed: an item ended, made and kept, and the text being kept ended;
-    /// an item's end outside one passed over. Whether reading goes on: not once the
-    /// items are as many as are read.
+    /// An element closed: an item ended, made and kept, and the text being kept ended
+    /// by its own element's end; an item's end outside one passed over. Whether reading
+    /// goes on: not once the items are as many as are read.
     fn close(r: *Reading, name: []const u8) !bool {
         assert(r.items.items.len <= items_max);
         if (std.ascii.eqlIgnoreCase(name, r.item_tag())) {
+            r.field = .none; // An item's text ends with it, its own end missing or not
             const done = r.item orelse return true;
             r.item = null;
             if (r.items.items.len == items_max) return false;
@@ -282,7 +301,11 @@ const Reading = struct {
         } else if (std.mem.eql(u8, name, "author")) {
             r.in_author = false;
         }
-        r.field = .none;
+        if (r.field != .none and std.ascii.eqlIgnoreCase(name, r.field.element())) {
+            r.field = .none;
+        } else if (r.field != .none) {
+            try r.text(" "); // An XHTML text's element ended, its words apart from the next
+        }
         assert(r.items.items.len <= items_max);
         return true;
     }
@@ -306,13 +329,15 @@ const Reading = struct {
 
 /// The text an Atom entry's element `tag` holds that's kept, inside its author or not:
 /// the author's `name`, and a `summary` or `content` written as text, its type absent
-/// or "text" (RFC 4287, 4.1.3.1), never markup shown as its letters. Null for any other.
+/// or "text" (RFC 4287, 4.1.3.1, 3.1.1.1), or as XHTML, whose text is its div's words
+/// (3.1.1.3); never "html", escaped markup, shown as its letters. Null for any other.
 fn atom_field(tag: xml.Tag, in_author: bool) ?Field {
     assert(!tag.self_closing); // Text is kept inside an element
     assert(tag.name.len > 0);
     if (in_author) return if (std.mem.eql(u8, tag.name, "name")) .item_author else null;
     const given_type = xml.attribute(tag.attributes, "type") orelse "text";
-    if (!std.mem.eql(u8, given_type, "text")) return null;
+    const words = std.mem.eql(u8, given_type, "text") or std.mem.eql(u8, given_type, "xhtml");
+    if (!words) return null;
     if (std.mem.eql(u8, tag.name, "summary")) return .item_summary;
     if (std.mem.eql(u8, tag.name, "content")) return .item_content;
     return null;
@@ -717,7 +742,7 @@ test "a catalog's books are read with their author, summary, and an EPUB given f
         \\<link rel="http://opds-spec.org/acquisition/open-access"
         \\ type="application/epub+zip" href="/b.epub"/>
         \\</entry>
-        \\<entry><title>Only Sold</title><content type="xhtml"><div>Markup</div></content>
+        \\<entry><title>Only Sold</title><content type="html">&lt;p&gt;Markup</content>
         \\<link rel="http://opds-spec.org/acquisition/borrow" type="application/epub+zip"
         \\ href="/borrow.epub"/>
         \\<link rel="http://opds-spec.org/acquisition/sample" type="application/epub+zip"
@@ -737,8 +762,27 @@ test "a catalog's books are read with their author, summary, and an EPUB given f
     const sold = feed.items[1];
     try std.testing.expectEqual(null, sold.file);
     try std.testing.expectEqual(null, sold.catalog);
-    try std.testing.expectEqualStrings("", sold.summary); // Markup, never shown as text
+    try std.testing.expectEqualStrings("", sold.summary); // Escaped markup, never shown
     try std.testing.expectEqualStrings("https://lib.example/sold", sold.address);
+}
+
+test "an entry's XHTML content is read as its words, its paragraphs apart" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const books =
+        \\<feed xmlns="http://www.w3.org/2005/Atom"><title>A book</title>
+        \\<entry><title>An Edition</title><content type="xhtml">
+        \\<div xmlns="http://www.w3.org/1999/xhtml"><p>Without its pictures.</p><p>Note:
+        \\ <a href="/elsewhere">another</a> edition.</p></div></content>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/e.epub"/></entry>
+        \\</feed>
+    ;
+    const feed = (try read(arena.allocator(), books, "https://lib.example/opds/1")).?;
+    const edition = feed.items[0];
+    const words = "Without its pictures. Note: another edition.";
+    try std.testing.expectEqualStrings(words, edition.summary);
+    try std.testing.expectEqualStrings("An Edition", edition.title);
 }
 
 test "a blog's Atom feed linking itself is no catalog, and a list's book is its EPUB" {

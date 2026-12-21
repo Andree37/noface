@@ -15,24 +15,25 @@ tap panel.sources
 log screen: Sources opened
 still
 
-# The catalog's sections
+# The catalog, the only row on Sources, and its sections
 tap goto.row.0
 log screen: Browsing opened
 log_within 60000 catalog page:
 still
 shot catalog-root
 
-# Its first section, then that section's first book, its own page of editions
-tap goto.row.0
+# Its first section, then that section's first book, its own page of editions: each
+# below its page's Search row, as Gutenberg's pages each offer search
+tap goto.row.1
 log_within 60000 catalog page:
 still
-tap goto.row.0
+tap goto.row.1
 log_within 60000 catalog page:
 still
 shot catalog-editions
 
 # Its first edition's card, then Download, the card's fifth row
-tap goto.row.0
+tap goto.row.1
 log screen: Card opened
 still
 shot catalog-card

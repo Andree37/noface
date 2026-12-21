@@ -49,7 +49,7 @@ const Choices = struct {
     heading: []const u8,
     about: []const u8, // The book it's for, under the heading
     rows: []const goto_ui.Row,
-    pages: goto_ui.Pages = .{},
+    pages: goto_ui.Pages(goto_ui.lines) = .{},
 
     pub fn draw(c: *Choices, _: screen.Part) !void {
         assert(c.heading.len > 0);
@@ -60,7 +60,7 @@ const Choices = struct {
         // being chosen and the book it's for, over the list
         try goto_ui.render_header(a.ui, page, "Library", c.heading, c.about);
         const count: u32 = @intCast(c.rows.len);
-        const shown = goto_ui.on_page(c.rows, c.pages.page);
+        const shown = goto_ui.lines.on_page(c.rows, c.pages.page);
         try goto_ui.render_list(a.ui, page, shown, count, null, c.pages.page, "");
         try a.display.show_band(0, a.display.screen.height);
     }

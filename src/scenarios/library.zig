@@ -653,7 +653,7 @@ pub const all = [_]Scenario{
                     .web = .{ .pages = &blog_web },
                 };
                 const listed = follow_blog ++ .{ taps.wait(check_ms), settle } ++ taps.open_sources;
-                const row = goto_ui.place(.{ .row = 0 });
+                const row = goto_ui.lines.place(.{ .row = 0 });
                 const held = .{ hold(row.x, row.y), lift, settle };
                 var asking_world = world;
                 asking_world.snapshot = .@"sources-remove";

@@ -32,7 +32,7 @@ pub fn make(
         .contents = try contents_rows(alloc, s, chapters),
         .notes = try notes_rows(alloc, s),
         .reading = reading,
-        .pages = .{ .page = if (reading) |r| goto.list_page_of(r) else 0 },
+        .pages = .{ .page = if (reading) |r| goto.lines.list_page_of(r) else 0 },
     };
 }
 
@@ -46,7 +46,7 @@ pub const GoTo = struct {
     notes: []const goto.Row,
     reading: ?u32, // The chapter being read, in the contents
     tab: goto.Tab = .contents,
-    pages: goto.Pages,
+    pages: goto.Pages(goto.lines),
 
     fn list(go: *const GoTo) []const goto.Row {
         if (go.reading) |r| assert(r < go.contents.len);
@@ -78,7 +78,7 @@ pub const GoTo = struct {
         const rows = go.list();
         // Pages turn only within the list, and open on one of its rows
         const count: u32 = @intCast(rows.len);
-        assert(go.pages.page <= goto.list_page_of(count));
+        assert(go.pages.page <= goto.lines.list_page_of(count));
         switch (go.pages.tap(t.x, t.y, count)) {
             .none => return .stay,
             .close => return .close,
@@ -95,7 +95,7 @@ pub const GoTo = struct {
             .tab => |tab| {
                 if (tab == go.tab) return .stay;
                 go.tab = tab;
-                const reading_page = if (go.reading) |r| goto.list_page_of(r) else 0;
+                const reading_page = if (go.reading) |r| goto.lines.list_page_of(r) else 0;
                 go.pages.page = if (tab == .contents) reading_page else 0;
                 return .{ .redraw = .all };
             },

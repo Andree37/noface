@@ -252,7 +252,8 @@ pub const all = [_]Scenario{
                     top, tool(.text), tap_on(toolbar.close_under_sheet()),
                 };
                 // Contents, closed above it
-                const went = set ++ [_]Step{ top, tool(.goto), tap_on(goto_ui.place(.close)) };
+                const close = tap_on(goto_ui.lines.place(.close));
+                const went = set ++ [_]Step{ top, tool(.goto), close };
                 // The menu, closed above the card
                 const busy_steps = went ++ [_]Step{
                     top, tool(.more), tap_on(card.place_above()),
@@ -283,7 +284,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const read_on = try play(&.{ forward, forward, forward });
                 const contents = tool(.goto);
-                const first_chapter = tap_on(goto_ui.place(.{ .row = 0 }));
+                const first_chapter = tap_on(goto_ui.lines.place(.{ .row = 0 }));
                 const back_button = tap_on(back_button_ui.place(height));
                 // Back sits in the toolbar's lower part, under the scrubber
                 assert(back_button.act.tap.y >= toolbar.scrub_top);

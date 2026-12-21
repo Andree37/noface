@@ -21,9 +21,10 @@ const tabs_underline_drop = style.space.small;
 pub const list_top = top + header_band;
 /// The rule over the list, this far over its first row.
 const list_rule_rise = style.space.small;
-const row_height = style.fingertip;
-/// As many rows as fit between the header and the pager.
-pub const rows = (pager.top - list_top) / row_height;
+/// The list of rows of one line each, a fingertip tall: Go To's, and every list page's
+/// but a catalog's.
+pub const lines = List.of(style.fingertip);
+const row_height = lines.row_height;
 /// "No bookmarks or highlights yet.", down from the list's top.
 const empty_drop = 2 * style.space.band;
 /// A bookmark's or highlight's sign: its middle in from where the row's text would start.
@@ -41,8 +42,6 @@ const page_label_width = style.space.tall;
 const pager = draw.bottom_pager;
 
 comptime {
-    if (list_top + rows * row_height > pager.top) @compileError("the list runs into the pager");
-    assert(rows > 0);
     assert(pager.bottom <= style.screen_height);
     // The deepest row, marked, still leaves room for its text before the page number
     const text_left = style.margin + depth_shown_max * indent + mark_width;
@@ -67,32 +66,6 @@ pub const Row = struct {
     note: ?[]const u8 = null,
 };
 
-pub fn page_count(count: u32) u32 {
-    const result: u32 = @max(1, div_ceil(u32, count, rows));
-    assert(result >= 1);
-    assert(result * rows >= count);
-    return result;
-}
-
-/// The rows of `list`, held whole, on page `list_page`: what `render_list` draws of it.
-pub fn on_page(list: []const Row, list_page: u32) []const Row {
-    const count: u32 = @intCast(list.len);
-    assert(list_page < page_count(count));
-    const first = @min(list_page * rows, count);
-    const end = @min(first + rows, count);
-    const shown = list[first..end];
-    assert(shown.len <= rows);
-    return shown;
-}
-
-/// The list page holding a row, so the sheet opens where the reader is.
-pub fn list_page_of(row: u32) u32 {
-    const list_page = row / rows;
-    assert(list_page * rows <= row);
-    assert(row < (list_page + 1) * rows);
-    return list_page;
-}
-
 /// The chapter being read: the last one starting at or before `para`.
 pub fn current(chapters: []const book_model.Chapter, para: u32) ?u32 {
     assert(chapters.len <= std.math.maxInt(u32));
@@ -113,96 +86,143 @@ pub fn current(chapters: []const book_model.Chapter, para: u32) ?u32 {
 
 pub const Hit = union(enum) { none, close, tab: Tab, row: u32, prev, next };
 
-/// The middle of a control's taps: a tab's, a row's of the list's page, the pager's
-/// arrows', and closing's, on the toolbar above.
-pub fn place(h: Hit) style.Point {
-    const point: style.Point = switch (h) {
-        .close => .{ .x = style.screen_width / 2, .y = top / 2 },
-        .tab => |t| .{
-            // Each tab centred in its share of the width
-            .x = tab_width * @as(i32, @intCast(@backingInt(t))) + tab_width / 2,
-            .y = (top + list_top) / 2,
-        },
-        .row => |r| .{
-            .x = style.screen_width / 2,
-            .y = @intCast(list_top + r % rows * row_height + row_height / 2),
-        },
-        .prev => pager.place(.prev),
-        .next => pager.place(.next),
-        .none => unreachable, // Not a control
-    };
-    assert(point.y < style.screen_height);
-    return point;
-}
+/// A list under the header, over the pager, its rows each `row_height` tall: as many
+/// to a page as fit between the two (`rows`), and where they're tapped (`hit`,
+/// `place`). Its pages are turned by `Pages`.
+pub const List = struct {
+    row_height: u32,
+    rows: u32,
 
-test "every control's place is a tap on it" {
-    const count = 2 * rows; // Two pages of rows
-    const controls = [_]Hit{
-        .close, .{ .tab = .contents }, .{ .tab = .notes }, .{ .row = 0 }, .{ .row = rows - 1 },
-        .prev,  .next,
-    };
-    for (controls) |h| {
-        const p = place(h);
-        try std.testing.expectEqual(h, hit(p.x, p.y, 0, count));
+    /// The list of rows `height` tall.
+    pub fn of(comptime height: u32) List {
+        const list: List = .{ .row_height = height, .rows = (pager.top - list_top) / height };
+        comptime assert(list.row_height >= style.fingertip); // A fingertip's taps a row
+        comptime assert(list.rows > 0);
+        comptime assert(list_top + list.rows * list.row_height <= pager.top); // Over it
+        return list;
     }
-}
 
-pub fn hit(x: i32, y: i32, list_page: u32, count: u32) Hit {
-    if (y < top) return .close;
-    if (y < list_top) {
-        const at = std.math.clamp(@divTrunc(x, tab_width), 0, tab_count - 1);
-        return .{ .tab = @fromBackingInt(@intCast(at)) };
-    }
-    if (pager.hit(x, y)) |h| return if (h == .prev) .prev else .next;
-    assert(y >= list_top);
-    const row: u32 = @intCast(@divTrunc(y - list_top, row_height));
-    if (row >= rows) return .none;
-    const index = list_page * rows + row;
-    assert(index / rows == list_page);
-    return if (index < count) .{ .row = index } else .none;
-}
-
-/// A list shown a page of rows at a time: which page is up, and what a tap on it
-/// means. Turning the page happens here, so a screen with a list only says what a
-/// tapped row does.
-pub const Pages = struct {
-    page: u32 = 0,
-
-    pub const Tap = union(enum) {
-        none, // Nothing: an empty row, or the page already first or last
-        close, // Above the list
-        tab: Tab,
-        row: u32, // The index of the row tapped, in the whole list
-        turned, // The page turned: draw it again
-    };
-
-    pub fn tap(p: *Pages, x: i32, y: i32, count: u32) Tap {
-        assert(p.page < page_count(count));
-        const result: Tap = switch (hit(x, y, p.page, count)) {
-            .prev => if (p.turn(-1, count)) .turned else .none,
-            .next => if (p.turn(1, count)) .turned else .none,
-            .none => .none,
-            .close => .close,
-            .tab => |t| .{ .tab = t },
-            .row => |i| row: {
-                assert(i < count);
-                break :row .{ .row = i };
-            },
-        };
-        assert(p.page < page_count(count)); // Turned or not, still a page of the list
+    pub fn page_count(l: List, count: u32) u32 {
+        const result: u32 = @max(1, div_ceil(u32, count, l.rows));
+        assert(result >= 1);
+        assert(result * l.rows >= count);
         return result;
     }
 
-    fn turn(p: *Pages, by: i2, count: u32) bool {
-        assert(by == -1 or by == 1);
-        const last = page_count(count) - 1;
-        const to = if (by < 0) p.page -| 1 else @min(p.page + 1, last);
-        if (to == p.page) return false;
-        p.page = to;
-        assert(p.page <= last);
-        return true;
+    /// The rows of `list`, held whole, on page `list_page`: what `render_list` draws.
+    pub fn on_page(l: List, list: []const Row, list_page: u32) []const Row {
+        const count: u32 = @intCast(list.len);
+        assert(list_page < l.page_count(count));
+        const first = @min(list_page * l.rows, count);
+        const end = @min(first + l.rows, count);
+        const shown = list[first..end];
+        assert(shown.len <= l.rows);
+        return shown;
+    }
+
+    /// The list page holding a row, so the sheet opens where the reader is.
+    pub fn list_page_of(l: List, row: u32) u32 {
+        const list_page = row / l.rows;
+        assert(list_page * l.rows <= row);
+        assert(row < (list_page + 1) * l.rows);
+        return list_page;
+    }
+
+    /// The middle of a control's taps: a tab's, a row's of the list's page, the pager's
+    /// arrows', and closing's, on the toolbar above.
+    pub fn place(l: List, h: Hit) style.Point {
+        const point: style.Point = switch (h) {
+            .close => .{ .x = style.screen_width / 2, .y = top / 2 },
+            .tab => |t| .{
+                // Each tab centred in its share of the width
+                .x = tab_width * @as(i32, @intCast(@backingInt(t))) + tab_width / 2,
+                .y = (top + list_top) / 2,
+            },
+            .row => |r| .{
+                .x = style.screen_width / 2,
+                .y = @intCast(list_top + r % l.rows * l.row_height + l.row_height / 2),
+            },
+            .prev => pager.place(.prev),
+            .next => pager.place(.next),
+            .none => unreachable, // Not a control
+        };
+        assert(point.y < style.screen_height);
+        return point;
+    }
+
+    pub fn hit(l: List, x: i32, y: i32, list_page: u32, count: u32) Hit {
+        if (y < top) return .close;
+        if (y < list_top) {
+            const at = std.math.clamp(@divTrunc(x, tab_width), 0, tab_count - 1);
+            return .{ .tab = @fromBackingInt(@intCast(at)) };
+        }
+        if (pager.hit(x, y)) |h| return if (h == .prev) .prev else .next;
+        assert(y >= list_top);
+        const row: u32 = @intCast(@divTrunc(y - list_top, @as(i32, @intCast(l.row_height))));
+        if (row >= l.rows) return .none;
+        const index = list_page * l.rows + row;
+        assert(index / l.rows == list_page);
+        return if (index < count) .{ .row = index } else .none;
     }
 };
+
+/// A list of `list`'s rows shown a page at a time: which page is up, and what a tap on
+/// it means. Turning the page happens here, so a screen with a list only says what a
+/// tapped row does.
+pub fn Pages(comptime list: List) type {
+    return struct {
+        page: u32 = 0,
+
+        const P = @This();
+
+        pub const Tap = union(enum) {
+            none, // Nothing: an empty row, or the page already first or last
+            close, // Above the list
+            tab: Tab,
+            row: u32, // The index of the row tapped, in the whole list
+            turned, // The page turned: draw it again
+        };
+
+        pub fn tap(p: *P, x: i32, y: i32, count: u32) Tap {
+            assert(p.page < list.page_count(count));
+            const result: Tap = switch (list.hit(x, y, p.page, count)) {
+                .prev => if (p.turn(-1, count)) .turned else .none,
+                .next => if (p.turn(1, count)) .turned else .none,
+                .none => .none,
+                .close => .close,
+                .tab => |t| .{ .tab = t },
+                .row => |i| row: {
+                    assert(i < count);
+                    break :row .{ .row = i };
+                },
+            };
+            assert(p.page < list.page_count(count)); // Turned or not, still a page of it
+            return result;
+        }
+
+        fn turn(p: *P, by: i2, count: u32) bool {
+            assert(by == -1 or by == 1);
+            const last = list.page_count(count) - 1;
+            const to = if (by < 0) p.page -| 1 else @min(p.page + 1, last);
+            if (to == p.page) return false;
+            p.page = to;
+            assert(p.page <= last);
+            return true;
+        }
+    };
+}
+
+test "every control's place is a tap on it" {
+    const count = 2 * lines.rows; // Two pages of rows
+    const last: Hit = .{ .row = lines.rows - 1 };
+    const controls = [_]Hit{
+        .close, .{ .tab = .contents }, .{ .tab = .notes }, .{ .row = 0 }, last, .prev, .next,
+    };
+    for (controls) |h| {
+        const p = lines.place(h);
+        try std.testing.expectEqual(h, lines.hit(p.x, p.y, 0, count));
+    }
+}
 
 fn draw_mark(page: Page, mark: Mark, x: f32, y: u32) void {
     assert(mark != .none);
@@ -241,7 +261,7 @@ pub fn render(
     try draw.choice(fonts, page, right_centre, .center, baseline, "Notes", !contents, underline_y);
     const empty = if (contents) empty_contents else empty_notes;
     const count: u32 = @intCast(list.len);
-    try render_list(fonts, page, on_page(list, list_page), count, reading, list_page, empty);
+    try render_list(fonts, page, lines.on_page(list, list_page), count, reading, list_page, empty);
 }
 
 /// The rows of page `list_page` of a list of `count`, `shown`, under the header, with
@@ -266,10 +286,10 @@ pub fn render_list(
         try draw.centered(fonts.small, page, middle, list_top + empty_drop, empty);
         return;
     }
-    const first = list_page * rows;
+    const first = list_page * lines.rows;
     // A page past the end would have nothing on it, and the page holds all it can
     assert(first < count);
-    assert(shown.len == @min(rows, count - first));
+    assert(shown.len == @min(lines.rows, count - first));
     const right: f32 = @floatFromInt(page.width - style.margin);
     for (shown, first..) |r, i| {
         const y: u32 = list_top + @as(u32, @intCast(i - first)) * row_height;
@@ -294,7 +314,7 @@ pub fn render_list(
         const number = r.note orelse line_of(&label, "{d}", .{r.page + 1});
         try fonts.caption.draw(page, right - try fonts.caption.measure(number), baseline, number);
     }
-    try pager.render(fonts, page, list_page, page_count(count));
+    try pager.render(fonts, page, list_page, lines.page_count(count));
 }
 
 /// The header of a list page of its own, over the library rather than under a book's
@@ -359,37 +379,37 @@ test "the current chapter is the last one started" {
 
 test "taps pick a tab, a row on the shown page, or close" {
     const x = style.screen_width / 2;
-    const count = 2 * rows + rows / 2; // Two pages and a half
-    try std.testing.expectEqual(Hit.close, hit(x, top - 1, 0, count));
+    const count = 2 * lines.rows + lines.rows / 2; // Two pages and a half
+    try std.testing.expectEqual(Hit.close, lines.hit(x, top - 1, 0, count));
     const tabs_y = (top + list_top) / 2;
     const contents_x = style.screen_width / 4;
     const notes_x = 3 * style.screen_width / 4;
-    try std.testing.expectEqual(Hit{ .tab = .contents }, hit(contents_x, tabs_y, 0, count));
-    try std.testing.expectEqual(Hit{ .tab = .notes }, hit(notes_x, tabs_y, 0, count));
+    try std.testing.expectEqual(Hit{ .tab = .contents }, lines.hit(contents_x, tabs_y, 0, count));
+    try std.testing.expectEqual(Hit{ .tab = .notes }, lines.hit(notes_x, tabs_y, 0, count));
     const first_row = list_top + row_height / 2;
-    try std.testing.expectEqual(Hit{ .row = 0 }, hit(x, first_row, 0, count));
+    try std.testing.expectEqual(Hit{ .row = 0 }, lines.hit(x, first_row, 0, count));
     const third_row = first_row + 2 * row_height;
-    try std.testing.expectEqual(Hit{ .row = rows + 2 }, hit(x, third_row, 1, count));
+    try std.testing.expectEqual(Hit{ .row = lines.rows + 2 }, lines.hit(x, third_row, 1, count));
     // Past the last, on the last page
-    const past_last = first_row + (rows / 2) * row_height;
-    try std.testing.expectEqual(Hit.none, hit(x, past_last, 2, count));
-    try std.testing.expectEqual(@as(u32, 3), page_count(count));
-    try std.testing.expectEqual(@as(u32, 1), page_count(0));
+    const past_last = first_row + (lines.rows / 2) * row_height;
+    try std.testing.expectEqual(Hit.none, lines.hit(x, past_last, 2, count));
+    try std.testing.expectEqual(@as(u32, 3), lines.page_count(count));
+    try std.testing.expectEqual(@as(u32, 1), lines.page_count(0));
 }
 
 test "a list turns a page at a time, and not past either end" {
-    var p = Pages{};
+    var p = Pages(lines){};
     const y = (pager.top + pager.bottom) / 2;
     const prev_x = draw.Pager.prev_left + 1;
     const next_x = draw.Pager.next_left + 1;
-    try std.testing.expect(p.tap(prev_x, y, 3 * rows) == .none); // Already first
-    try std.testing.expect(p.tap(next_x, y, 3 * rows) == .turned);
-    try std.testing.expect(p.tap(next_x, y, 3 * rows) == .turned);
-    try std.testing.expect(p.tap(next_x, y, 3 * rows) == .none); // Already last
+    try std.testing.expect(p.tap(prev_x, y, 3 * lines.rows) == .none); // Already first
+    try std.testing.expect(p.tap(next_x, y, 3 * lines.rows) == .turned);
+    try std.testing.expect(p.tap(next_x, y, 3 * lines.rows) == .turned);
+    try std.testing.expect(p.tap(next_x, y, 3 * lines.rows) == .none); // Already last
     try std.testing.expectEqual(@as(u32, 2), p.page);
     const first_row = list_top + row_height / 2;
-    const first_tap = p.tap(style.margin, first_row, 3 * rows);
-    try std.testing.expectEqual(Pages.Tap{ .row = 2 * rows }, first_tap);
+    const first_tap = p.tap(style.margin, first_row, 3 * lines.rows);
+    try std.testing.expectEqual(Pages(lines).Tap{ .row = 2 * lines.rows }, first_tap);
 }
 
 test "the list fits on screen" {

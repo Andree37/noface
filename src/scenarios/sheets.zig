@@ -41,7 +41,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const search = tool(.search);
                 const enter = tap_on(keyboard.place(.enter));
-                const first_result = tap_on(goto_ui.place(.{ .row = 0 }));
+                const first_result = tap_on(goto_ui.lines.place(.{ .row = 0 }));
                 // The reader's sheet starts at its status row, above the bar's own layout
                 const over_field = tap(width / 4, (toolbar.status_row + search_sheet.top) / 2);
                 assert(over_field.act.tap.y >= toolbar.status_row);
@@ -76,7 +76,7 @@ pub const all = [_]Scenario{
         .name = "with more bookmarks than Go To's list has rows, its next page lists the " ++
             "rest and its first row jumps to the next bookmark, and back again to the first",
         .run = struct {
-            const marked = goto_ui.rows + 1; // One more than a page of the list holds
+            const marked = goto_ui.lines.rows + 1; // One more than a page of the list holds
             /// Each of the first `marked` pages bookmarked, ending on the page after.
             const marking = steps: {
                 var steps: [marked * 4]Step = undefined;
@@ -91,11 +91,11 @@ pub const all = [_]Scenario{
                 const all_marked = try play_on(largest, &marking);
                 try expect(all_marked.bookmarks == marked, "not every page was bookmarked");
                 const notes = [_]Step{
-                    top, tool(.goto), tap_on(goto_ui.place(.{ .tab = .notes })),
+                    top, tool(.goto), tap_on(goto_ui.lines.place(.{ .tab = .notes })),
                 };
-                const first_row = tap_on(goto_ui.place(.{ .row = 0 }));
-                const next_page = tap_on(goto_ui.place(.next));
-                const prev_page = tap_on(goto_ui.place(.prev));
+                const first_row = tap_on(goto_ui.lines.place(.{ .row = 0 }));
+                const next_page = tap_on(goto_ui.lines.place(.next));
+                const prev_page = tap_on(goto_ui.lines.place(.prev));
                 // The last bookmark is on the page `marked - 1` turns on
                 const turns: [marked - 1]Step = @splat(forward);
                 const last_page = try play_on(largest, &turns);

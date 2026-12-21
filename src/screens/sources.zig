@@ -62,15 +62,15 @@ pub const Sources = struct {
     /// A row is held as well as tapped, as a book in the library is.
     pub const touches = input_modes.Modes.held;
     a: *app.App,
-    pages: goto.Pages = .{},
+    pages: goto.Pages(goto.lines) = .{},
     /// The lists of the page shown, read from disk, with their posts waiting, and how
     /// many are followed in all; then the catalogs on the rows left, and how many there
     /// are in all.
-    lists: [goto.rows]source_lines.Named = undefined,
-    lists_waiting: [goto.rows]u32 = @splat(0),
+    lists: [goto.lines.rows]source_lines.Named = undefined,
+    lists_waiting: [goto.lines.rows]u32 = @splat(0),
     lists_filled: u32 = 0,
     lists_count: u32 = 0,
-    catalogs: [goto.rows]opds_catalogs.Catalog = undefined,
+    catalogs: [goto.lines.rows]opds_catalogs.Catalog = undefined,
     catalogs_filled: u32 = 0,
     catalogs_count: u32 = 0,
     /// The row held, on the page shown, while its card asks what to do with it.
@@ -91,32 +91,32 @@ pub const Sources = struct {
         s.read_page();
         // The page past the last now, a row on it gone: the last read instead, once the
         // count says which that is
-        const last = goto.page_count(s.count()) - 1;
+        const last = goto.lines.page_count(s.count()) - 1;
         if (s.pages.page > last) {
             s.pages.page = last;
             s.read_page();
         }
         // Every page but the last is full
         const filled = s.lists_filled + s.catalogs_filled;
-        assert(filled == @min(goto.rows, s.count() -| s.pages.page * goto.rows));
+        assert(filled == @min(goto.lines.rows, s.count() -| s.pages.page * goto.lines.rows));
     }
 
     /// The page `pages.page` says read: the lists from its first row on, then the
     /// catalogs from where they start among its rows, on the rows the lists leave.
     fn read_page(s: *Sources) void {
         const dir = s.a.state_dir;
-        const first = s.pages.page * goto.rows;
+        const first = s.pages.page * goto.lines.rows;
         const lists = reading_lists.sources(dir, first, &s.lists, &s.lists_waiting);
         s.lists_filled = lists.filled;
         s.lists_count = lists.count;
-        const left = goto.rows - lists.filled;
+        const left = goto.lines.rows - lists.filled;
         const catalogs_first = first -| lists.count; // Among the catalogs
         const catalogs = opds_catalogs.store.page(dir, catalogs_first, s.catalogs[0..left]);
         s.catalogs_filled = catalogs.filled;
         s.catalogs_count = catalogs.count;
         // The catalogs follow the lists: none on a page before the last list's
         if (s.catalogs_filled > 0) assert(first + s.lists_filled >= s.lists_count);
-        assert(s.lists_filled + s.catalogs_filled <= goto.rows);
+        assert(s.lists_filled + s.catalogs_filled <= goto.lines.rows);
     }
 
     /// What row `row` of the page shown holds.
@@ -139,9 +139,9 @@ pub const Sources = struct {
     }
 
     pub fn draw(s: *Sources, _: screen.Part) !void {
-        assert(s.lists_filled + s.catalogs_filled <= goto.rows);
-        var rows: [goto.rows]goto.Row = undefined;
-        var notes: [goto.rows][note_bytes_max]u8 = undefined;
+        assert(s.lists_filled + s.catalogs_filled <= goto.lines.rows);
+        var rows: [goto.lines.rows]goto.Row = undefined;
+        var notes: [goto.lines.rows][note_bytes_max]u8 = undefined;
         const filled = s.lists_filled + s.catalogs_filled;
         for (0..filled) |i| {
             rows[i] = switch (s.row_of(@intCast(i))) {
@@ -184,7 +184,7 @@ pub const Sources = struct {
 
     pub fn on_tap(s: *Sources, t: screen.Tap) !screen.Step(Chosen) {
         assert(s.lists_filled + s.catalogs_filled <= s.count());
-        assert(s.pages.page < goto.page_count(s.count())); // A page there is
+        assert(s.pages.page < goto.lines.page_count(s.count())); // A page there is
         if (sources_ui.hit(t.x, t.y)) |button| return .{ .done = switch (button) {
             .check => .check,
             .add => .add,
@@ -209,7 +209,7 @@ pub const Sources = struct {
         if (action != .hold) return .stay; // A finger followed after a hold does nothing
         const h = action.hold;
         const as_tap: screen.Tap = .{ .x = h.x, .y = h.y, .us = 0 };
-        const index = switch (goto.hit(h.x, h.y, s.pages.page, s.count())) {
+        const index = switch (goto.lines.hit(h.x, h.y, s.pages.page, s.count())) {
             .row => |index| index,
             .none, .close, .tab, .prev, .next => return s.on_tap(as_tap),
         };
@@ -253,7 +253,7 @@ pub const Sources = struct {
 
     /// Row `index` of the whole page's rows, as its row on the page shown.
     fn on_page(s: *const Sources, index: u32) u32 {
-        const first = s.pages.page * goto.rows;
+        const first = s.pages.page * goto.lines.rows;
         assert(index >= first);
         assert(index - first < s.lists_filled + s.catalogs_filled); // A row tapped is one
         return index - first;

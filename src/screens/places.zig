@@ -77,9 +77,9 @@ pub const all = places: {
         .{ .name = "define.close", .point = definition.place(.close) },
         .{ .name = "aa.running", .point = aa.place(platform.offers, .themes, .running) },
         .{ .name = "aa.close", .point = toolbar.close_under_sheet() },
-        .{ .name = "goto.close", .point = goto.place(.close) },
-        .{ .name = "goto.prev", .point = goto.place(.prev) },
-        .{ .name = "goto.next", .point = goto.place(.next) },
+        .{ .name = "goto.close", .point = goto.lines.place(.close) },
+        .{ .name = "goto.prev", .point = goto.lines.place(.prev) },
+        .{ .name = "goto.next", .point = goto.lines.place(.next) },
         .{ .name = "scrub.start", .point = toolbar.scrub_place(0, 1) },
         .{ .name = "scrub.end", .point = toolbar.scrub_place(1, 1) },
         .{ .name = "key.backspace", .point = keyboard.place(.backspace) },
@@ -171,12 +171,12 @@ pub const all = places: {
         list = list ++ .{Place{ .name = name, .point = sources_ui.place(b) }};
     }
     for (std.enums.values(goto.Tab)) |t| {
-        const point = goto.place(.{ .tab = t });
+        const point = goto.lines.place(.{ .tab = t });
         list = list ++ .{Place{ .name = "goto.tab." ++ @tagName(t), .point = point }};
     }
-    for (0..goto.rows) |r| {
+    for (0..goto.lines.rows) |r| {
         const name = std.fmt.comptimePrint("goto.row.{d}", .{r});
-        list = list ++ .{Place{ .name = name, .point = goto.place(.{ .row = r }) }};
+        list = list ++ .{Place{ .name = name, .point = goto.lines.place(.{ .row = r }) }};
     }
     const cancel_point = search_sheet.place_cancel();
     list = list ++ .{Place{ .name = "library.search.cancel", .point = cancel_point }};

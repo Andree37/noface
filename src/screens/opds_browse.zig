@@ -236,7 +236,7 @@ pub const Browsing = struct {
     trail: Trail = .{},
     /// The page shown, read into `budget`: null till the first is.
     page: ?feed.Feed = null,
-    rows: goto.Pages = .{},
+    rows: goto.Pages(goto.lines) = .{},
     /// What the line under the heading says of the last thing done, when it says more
     /// than how many entries there are.
     about_buffer: [about_bytes_max]u8 = undefined,
@@ -310,10 +310,10 @@ pub const Browsing = struct {
         try goto.render_header(a.ui, page, back_label, heading, b.about(&about_buffer));
         const s = b.shape();
         const count = row_count(s);
-        const first = @min(b.rows.page * goto.rows, count);
-        const end = @min(first + goto.rows, count);
-        assert(end - first <= goto.rows); // Only the page of rows shown is made
-        var rows: [goto.rows]goto.Row = undefined;
+        const first = @min(b.rows.page * goto.lines.rows, count);
+        const end = @min(first + goto.lines.rows, count);
+        assert(end - first <= goto.lines.rows); // Only the page of rows shown is made
+        var rows: [goto.lines.rows]goto.Row = undefined;
         for (first..end, rows[0 .. end - first]) |index, *row| {
             row.* = .{ .label = b.label_of(row_at(s, @intCast(index))), .page = 0, .note = "" };
         }
@@ -382,7 +382,7 @@ pub const Browsing = struct {
             return b.said("Not saved.");
         }
         const s = b.shape();
-        assert(b.rows.page < goto.page_count(row_count(s))); // A page of rows there is
+        assert(b.rows.page < goto.lines.page_count(row_count(s))); // A page of rows there is
         return switch (b.rows.tap(t.x, t.y, row_count(s))) {
             .none, .tab => .stay,
             .close => b.back(),
@@ -710,10 +710,10 @@ pub const Browsing = struct {
             },
             .back => {
                 const left_on = b.trail.pop();
-                b.rows.page = @min(left_on, goto.page_count(row_count(b.shape())) - 1);
+                b.rows.page = @min(left_on, goto.lines.page_count(row_count(b.shape())) - 1);
             },
         }
-        assert(b.rows.page < goto.page_count(row_count(b.shape())));
+        assert(b.rows.page < goto.lines.page_count(row_count(b.shape())));
     }
 
     /// The paths of a page fetched, and of the page shown.

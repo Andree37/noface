@@ -145,13 +145,13 @@ pub const open_sources = [_]Step{
     settle,
 };
 /// The Sources page's first list's row.
-pub const sources_first = tap_on(goto_ui.place(.{ .row = 0 }));
+pub const sources_first = tap_on(goto_ui.lines.place(.{ .row = 0 }));
 /// Series… on a book's card, held in the library: the row over its last, Hide, after
 /// Mark as read (and Remove, for a store's book, above it). Then the series lists'
 /// second row, "Not in a series", and "Library" along their top.
 pub const book_series = card_row(3, 1);
-pub const not_in_a_series = tap_on(goto_ui.place(.{ .row = 1 }));
-pub const list_back_to_library = tap_on(goto_ui.place(.close));
+pub const not_in_a_series = tap_on(goto_ui.lines.place(.{ .row = 1 }));
+pub const list_back_to_library = tap_on(goto_ui.lines.place(.close));
 pub const forward = tap_on(places.page.forward);
 pub const back = tap_on(places.page.back);
 pub const top = tap_on(places.page.top);
@@ -219,9 +219,9 @@ comptime {
     if (panel_home) |home| assert(menu_ui.hit(over_book, home.act.tap.x, home.act.tap.y) == .home);
     // The series lists' rows and their way back are where the scenarios tap them
     const none = not_in_a_series.act.tap;
-    assert(goto_ui.hit(none.x, none.y, 0, 2).row == 1);
+    assert(goto_ui.lines.hit(none.x, none.y, 0, 2).row == 1);
     const back_to_library = list_back_to_library.act.tap;
-    assert(goto_ui.hit(back_to_library.x, back_to_library.y, 0, 2) == .close);
+    assert(goto_ui.lines.hit(back_to_library.x, back_to_library.y, 0, 2) == .close);
     // Aa's Themes tab, and the Running button on it
     const text = text_settings_button.act.tap;
     assert(toolbar.hit(text.x, text.y, null) == .text);

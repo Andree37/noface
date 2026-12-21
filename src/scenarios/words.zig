@@ -140,8 +140,8 @@ pub const all = [_]Scenario{
                 const held_at = a_word.act.hold;
                 const highlight_it = [_]Step{ a_word, lift, highlight_button, away_from_word };
                 const highlighted = [_]Step{forward} ++ highlight_it;
-                const notes_tab = tap_on(goto_ui.place(.{ .tab = .notes }));
-                const first_note = tap_on(goto_ui.place(.{ .row = 0 }));
+                const notes_tab = tap_on(goto_ui.lines.place(.{ .tab = .notes }));
+                const first_note = tap_on(goto_ui.lines.place(.{ .row = 0 }));
                 const found = highlighted ++ .{ forward, top, tool(.goto), notes_tab, first_note };
                 const on_its_page = try play_on(.{ .dictionary = true }, &highlighted);
                 const returned = try play_on(.{ .dictionary = true }, &found);

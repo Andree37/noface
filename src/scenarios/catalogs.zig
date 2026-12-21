@@ -31,12 +31,12 @@ const page_ms = 4 * std.time.ms_per_s;
 
 /// Row `index` of the page shown tapped, and its page waited for.
 fn opened(index: u32) [4]Step {
-    return .{ tap_on(goto_ui.place(.{ .row = index })), settle, wait(page_ms), settle };
+    return .{ tap_on(goto_ui.lines.place(.{ .row = index })), settle, wait(page_ms), settle };
 }
 
 /// Entry row `index` of the page shown tapped: its card.
 fn card_of(index: u32) [2]Step {
-    return .{ tap_on(goto_ui.place(.{ .row = index })), settle };
+    return .{ tap_on(goto_ui.lines.place(.{ .row = index })), settle };
 }
 
 /// A book's card's Download, under the rows of what it's about: always the row before
@@ -71,7 +71,7 @@ pub const all = [_]Scenario{
             fn run() !void {
                 const world: World = .{ .library = true };
                 // Following nothing, the catalog listed until it's removed is the first row
-                const row = goto_ui.place(.{ .row = 0 });
+                const row = goto_ui.lines.place(.{ .row = 0 });
                 const held = taps.open_sources ++ .{ hold(row.x, row.y), lift, settle };
                 var asking_world = world;
                 asking_world.snapshot = .@"catalog-remove";
@@ -178,7 +178,7 @@ pub const all = [_]Scenario{
             "where the template its line gives says, a book among them",
         .run = struct {
             fn run() !void {
-                const typing = root ++ .{ tap_on(goto_ui.place(.{ .row = 0 })), settle } ++
+                const typing = root ++ .{ tap_on(goto_ui.lines.place(.{ .row = 0 })), settle } ++
                     taps.typed("novel");
                 var typing_world = online;
                 typing_world.snapshot = .@"catalog-search";
@@ -202,7 +202,8 @@ pub const all = [_]Scenario{
             "description says, and one that can't be read says so, the page kept",
         .run = struct {
             fn run() !void {
-                const searched = other_root ++ .{ tap_on(goto_ui.place(.{ .row = 0 })), settle } ++
+                const search_row = tap_on(goto_ui.lines.place(.{ .row = 0 }));
+                const searched = other_root ++ .{ search_row, settle } ++
                     taps.typed("novel") ++ .{ taps.enter, settle, wait(2 * page_ms), settle };
                 const results = try play_on(online, &searched);
                 const page = try play_on(online, &other_root);

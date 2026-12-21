@@ -78,7 +78,7 @@ pub fn render(
     list_page: u32,
 ) !void {
     assert(about.len > 0);
-    assert(shown.len <= goto.rows);
+    assert(shown.len <= goto.lines.rows);
     try goto.render_header(fonts, page, "Library", heading, about);
     // The heading, short, ends well before the buttons on its line
     assert(style.margin + try fonts.hero.measure(heading) < check_left);
@@ -97,10 +97,10 @@ test "each button's place is a tap on it, and the list's rows and back link are 
     for (std.enums.values(Button)) |b| {
         const p = place(b);
         try std.testing.expectEqual(b, hit(p.x, p.y).?);
-        try std.testing.expect(goto.hit(p.x, p.y, 0, 1) == .close); // Over the list
+        try std.testing.expect(goto.lines.hit(p.x, p.y, 0, 1) == .close); // Over the list
     }
-    const row = goto.place(.{ .row = 0 });
+    const row = goto.lines.place(.{ .row = 0 });
     try std.testing.expect(hit(row.x, row.y) == null);
-    const back = goto.place(.close);
+    const back = goto.lines.place(.close);
     try std.testing.expect(hit(style.margin, back.y) == null);
 }

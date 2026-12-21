@@ -66,7 +66,7 @@ pub const Search = struct {
     /// Under the bar: the keyboard, or a search's results, a page of them at a time.
     const Shown = union(enum) {
         keyboard,
-        results: struct { rows: []const goto.Row, pages: goto.Pages = .{} },
+        results: struct { rows: []const goto.Row, pages: goto.Pages(goto.lines) = .{} },
     };
 
     /// The bar always; under it the keyboard or the results when all is drawn.
@@ -92,7 +92,12 @@ pub const Search = struct {
         try a.display.show_band(top, bottom - top);
     }
 
-    fn draw_results(se: *Search, page: Page, rows: []const goto.Row, pages: goto.Pages) !void {
+    fn draw_results(
+        se: *Search,
+        page: Page,
+        rows: []const goto.Row,
+        pages: goto.Pages(goto.lines),
+    ) !void {
         assert(rows.len <= results_max);
         const a = se.a;
         const count_height = goto.list_top - search_sheet.content_top;
@@ -108,7 +113,7 @@ pub const Search = struct {
         const baseline = a.ui.caption.centred_baseline(search_sheet.content_top, count_height);
         try a.ui.caption.draw(page, style.margin, baseline, count);
         const empty = "No matches in this book.";
-        const shown = goto.on_page(rows, pages.page);
+        const shown = goto.lines.on_page(rows, pages.page);
         try goto.render_list(a.ui, page, shown, @intCast(rows.len), null, pages.page, empty);
     }
 
@@ -164,7 +169,7 @@ pub const Search = struct {
         se: *const Search,
         t: screen.Tap,
         rows: []const goto.Row,
-        pages: *goto.Pages,
+        pages: *goto.Pages(goto.lines),
     ) screen.Step(u32) {
         assert(rows.len <= results_max);
         assert(se.s.paging.pages.len > 0);

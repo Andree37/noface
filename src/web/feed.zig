@@ -126,48 +126,85 @@ fn read_markup(
     address: []const u8,
 ) !Feed {
     assert(kind == .rss or kind == .atom);
-    var items: std.ArrayList(Item) = .empty;
-    var title: std.ArrayList(u8) = .empty;
-    var item: ?Building = null;
-    var field: Field = .none;
+    var reading: Reading = .{ .alloc = alloc, .kind = kind, .base = address };
     var tokens: xml.Tokenizer = .{ .data = data };
-    const item_tag: []const u8 = if (kind == .rss) "item" else "entry";
+    // Bounded: each token moves on through the feed
     while (tokens.next()) |token| switch (token) {
-        .open => |tag| {
-            const name = tag.name;
-            if (std.ascii.eqlIgnoreCase(name, item_tag) and !tag.self_closing) {
-                item = .{};
-            } else if (std.ascii.eqlIgnoreCase(name, "title") and !tag.self_closing) {
-                const list_title: Field = if (title.items.len == 0) .list_title else .none;
-                field = if (item != null) .item_title else list_title;
-            } else if (std.ascii.eqlIgnoreCase(name, "link")) {
-                if (item) |*building| try building.link(alloc, kind, tag, address);
-                if (kind == .rss and item != null and !tag.self_closing) field = .item_link;
-            } else if (std.ascii.eqlIgnoreCase(name, "enclosure")) {
-                if (item) |*building| {
-                    try building.carried(alloc, tag.attributes, "url", address);
-                }
-            }
-        },
-        .close => |name| {
-            if (std.ascii.eqlIgnoreCase(name, item_tag)) {
-                const done = item orelse continue;
-                item = null;
-                if (items.items.len == items_max) break;
-                if (try done.made(alloc)) |made| try items.append(alloc, made);
-            }
-            field = .none;
-        },
-        .text => |text| switch (field) {
-            .none => {},
-            .list_title => try title.appendSlice(alloc, text),
-            .item_title => try item.?.title.appendSlice(alloc, text),
-            .item_link => try item.?.link_text.appendSlice(alloc, text),
-        },
+        .open => |tag| try reading.open(tag),
+        .close => |name| if (!try reading.close(name)) break,
+        .text => |text| try reading.text(text),
     };
-    assert(items.items.len <= items_max);
-    return .{ .kind = kind, .title = try one_line(alloc, title.items), .items = items.items };
+    const items = reading.items.items;
+    assert(items.len <= items_max);
+    return .{ .kind = kind, .title = try one_line(alloc, reading.title.items), .items = items };
 }
+
+/// An RSS or Atom feed as its tokens are read: what's kept so far, and where it is.
+const Reading = struct {
+    alloc: std.mem.Allocator,
+    kind: Kind,
+    /// The feed's own address, which relative ones are made whole against.
+    base: []const u8,
+    items: std.ArrayList(Item) = .empty,
+    title: std.ArrayList(u8) = .empty,
+    /// The item whose elements are being read, inside it.
+    item: ?Building = null,
+    field: Field = .none,
+
+    fn item_tag(r: *const Reading) []const u8 {
+        assert(r.kind == .rss or r.kind == .atom);
+        return if (r.kind == .rss) "item" else "entry";
+    }
+
+    /// An element opened: an item begun, a title's or a link's text to keep, or a link
+    /// or an enclosure of the item read.
+    fn open(r: *Reading, tag: xml.Tag) !void {
+        assert(url.fetchable(r.base));
+        const name = tag.name;
+        if (std.ascii.eqlIgnoreCase(name, r.item_tag()) and !tag.self_closing) {
+            r.item = .{};
+        } else if (std.ascii.eqlIgnoreCase(name, "title") and !tag.self_closing) {
+            const list_title: Field = if (r.title.items.len == 0) .list_title else .none;
+            r.field = if (r.item != null) .item_title else list_title;
+        } else if (std.ascii.eqlIgnoreCase(name, "link")) {
+            if (r.item) |*building| try building.link(r.alloc, r.kind, tag, r.base);
+            if (r.kind == .rss and r.item != null and !tag.self_closing) r.field = .item_link;
+        } else if (std.ascii.eqlIgnoreCase(name, "enclosure")) {
+            if (r.item) |*building| {
+                try building.carried(r.alloc, tag.attributes, "url", r.base);
+            }
+        }
+        assert(r.items.items.len <= items_max);
+    }
+
+    /// An element closed: an item ended, made and kept, and the text being kept ended;
+    /// an item's end outside one passed over. Whether reading goes on: not once the
+    /// items are as many as are read.
+    fn close(r: *Reading, name: []const u8) !bool {
+        assert(r.items.items.len <= items_max);
+        if (std.ascii.eqlIgnoreCase(name, r.item_tag())) {
+            const done = r.item orelse return true;
+            r.item = null;
+            if (r.items.items.len == items_max) return false;
+            if (try done.made(r.alloc)) |made| try r.items.append(r.alloc, made);
+        }
+        r.field = .none;
+        assert(r.items.items.len <= items_max);
+        return true;
+    }
+
+    /// Text, kept where an element being read keeps it.
+    fn text(r: *Reading, given: []const u8) !void {
+        assert(given.len <= list_bytes_max); // A part of the feed
+        if (r.field == .item_title or r.field == .item_link) assert(r.item != null);
+        switch (r.field) {
+            .none => {},
+            .list_title => try r.title.appendSlice(r.alloc, given),
+            .item_title => try r.item.?.title.appendSlice(r.alloc, given),
+            .item_link => try r.item.?.link_text.appendSlice(r.alloc, given),
+        }
+    }
+};
 
 /// An item as its elements are read.
 const Building = struct {

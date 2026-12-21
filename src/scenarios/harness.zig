@@ -94,7 +94,8 @@ pub const TestBook = enum {
     fn names(b: TestBook) Names {
         const n: Names = switch (b) {
             .scenario, .notes => .{ .key = "", .kind = "", .guid = "", .origin = epub_found },
-            .pdf, .locked_pdf => .{ .key = "", .kind = "", .guid = "", .origin = pdf_found },
+            .pdf => .{ .key = "", .kind = "", .guid = "", .origin = pdf_found },
+            .locked_pdf => .{ .key = "", .kind = "", .guid = "", .origin = locked_found },
             .device_own => .{
                 .key = family.device_book.key,
                 .kind = family.device_book.kind,
@@ -110,6 +111,7 @@ pub const TestBook = enum {
 
     const epub_found: catalog.Origin = .{ .walked = .epub };
     const pdf_found: catalog.Origin = .{ .walked = .pdf };
+    const locked_found: catalog.Origin = .{ .walked = .locked_pdf };
 
     const Names = struct {
         key: []const u8,

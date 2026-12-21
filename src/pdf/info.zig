@@ -16,18 +16,21 @@ const Document = document.Document;
 pub const About = struct {
     title: []const u8 = "",
     author: []const u8 = "",
+    /// It needs a password to open: the empty one opens neither of its locks
+    /// (7.6.4.3), so what it says of itself can't be read, and it has no title or author.
+    locked: bool = false,
 };
 
 /// The PDF's title and author, in `alloc`, each at most `bytes_max` bytes of whole
 /// characters, as much as its caller keeps; empty ones when it has none, they can't be
-/// read, or it needs a password first. Null for data that isn't a PDF, or one damaged
-/// past reading its table.
+/// read, or it needs a password first (`About.locked`). Null for data that isn't a PDF,
+/// or one damaged past reading its table.
 pub fn about(alloc: std.mem.Allocator, data: []const u8, bytes_max: u32) error{OutOfMemory}!?About {
     assert(bytes_max > 0);
     if (!document.sniff(data)) return null;
     assert(data.len > 0); // `%PDF-` or `startxref` at least
     var doc = Document.open_objects(alloc, data, "") catch |err| switch (err) {
-        error.NeedsPassword => return .{}, // Listed by its file name until it's opened
+        error.NeedsPassword => return .{ .locked = true }, // Listed by its file name
         error.OutOfMemory => return error.OutOfMemory,
         // Damaged past reading: not a book noface can open
         error.Malformed, error.Unsupported, error.TooLarge => return null,
@@ -166,9 +169,13 @@ test "a PDF's title and author, a locked one's none" {
     const max = test_bytes_max;
     const plain = (try about(alloc, @embedFile("testdata/plain.pdf"), max)).?;
     try std.testing.expectEqualStrings("Secret Title", plain.title);
+    try std.testing.expect(!plain.locked);
+    // Locked by its owner alone: the empty password opens it, and it's read
     const owner_only = (try about(alloc, @embedFile("testdata/aes_256_owner.pdf"), max)).?;
     try std.testing.expectEqualStrings("Secret Title", owner_only.title);
+    try std.testing.expect(!owner_only.locked);
     const locked = (try about(alloc, @embedFile("testdata/aes_256_user.pdf"), max)).?;
     try std.testing.expectEqualStrings("", locked.title);
+    try std.testing.expect(locked.locked);
     try std.testing.expect(try about(alloc, "not a pdf", max) == null);
 }

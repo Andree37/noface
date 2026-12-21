@@ -84,14 +84,13 @@ pub const Record = extern struct {
     outside_last: u32,
     percent: u8,
     device_percent: u8,
-    availability: u8, // A `catalog.Availability`
     flags: Flags,
     /// Of every byte before it: a record torn by a crash while written in place
     /// doesn't read as whole, and the index is built again.
     checksum: u32 = 0,
 
-    /// What a record says of its book in a bit or two each, in the one byte they have.
-    pub const Flags = packed struct(u8) {
+    /// What a record says of its book in a bit or two each, in the two bytes they have.
+    pub const Flags = packed struct(u16) {
         finished: bool = false,
         /// `words_left` is known.
         words_known: bool = false,
@@ -102,10 +101,29 @@ pub const Record = extern struct {
         /// Listed by the device's catalog or found by noface's walk (`catalog.Origin`).
         origin: Found = .device,
         cover: catalog.CoverState = .none,
+        /// A `catalog.Availability`, as its number: one past them doesn't read as whole.
+        availability: u2 = 0,
+        /// A PDF the walk found locked with a password (`catalog.Format.locked_pdf`).
+        locked: bool = false,
+        /// None used: zeros in a record that reads as whole.
+        unused: u5 = 0,
+
+        /// The book's origin, as `of` and `locked` keep it.
+        pub fn book_origin(flags: Flags) catalog.Origin {
+            if (flags.locked) assert(flags.origin == .pdf);
+            const book_origin_found: catalog.Origin = switch (flags.origin) {
+                .device => .device,
+                .epub => .{ .walked = .epub },
+                .pdf => .{ .walked = if (flags.locked) .locked_pdf else .pdf },
+                .by_name => .{ .walked = .by_name },
+            };
+            assert((flags.origin == .device) == (book_origin_found == .device));
+            return book_origin_found;
+        }
     };
 
     /// `catalog.Origin` in two bits: the device's, or found by noface's walk and of
-    /// which `catalog.Format`.
+    /// which `catalog.Format`, a locked PDF's a PDF's with `Flags.locked` set.
     pub const Found = enum(u2) {
         device,
         epub,
@@ -117,23 +135,12 @@ pub const Record = extern struct {
                 .device => .device,
                 .walked => |walked_as| switch (walked_as) {
                     .epub => .epub,
-                    .pdf => .pdf,
+                    .pdf, .locked_pdf => .pdf,
                     .by_name => .by_name,
                 },
             };
             assert((found == .device) == (book_origin == .device));
             return found;
-        }
-
-        pub fn origin(found: Found) catalog.Origin {
-            const book_origin: catalog.Origin = switch (found) {
-                .device => .device,
-                .epub => .{ .walked = .epub },
-                .pdf => .{ .walked = .pdf },
-                .by_name => .{ .walked = .by_name },
-            };
-            assert((found == .device) == (book_origin == .device));
-            return book_origin;
         }
     };
 
@@ -175,10 +182,13 @@ pub const Record = extern struct {
 
     pub fn invariants(r: *const Record) void {
         assert(r.percent <= 100);
-        assert(r.availability <= @backingInt(catalog.Availability.downloading));
+        assert(r.flags.availability <= @backingInt(catalog.Availability.downloading));
+        assert(r.flags.unused == 0);
         assert(r.text_len <= blob_bytes_max);
-        // Only noface's own books have a cover it makes
+        // Only noface's own books have a cover it makes, and a locked PDF none
         if (r.flags.origin == .device) assert(r.flags.cover == .none or r.flags.cover == .saved);
+        if (r.flags.locked) assert(r.flags.origin == .pdf);
+        if (r.flags.locked) assert(r.flags.cover == .none);
     }
 };
 
@@ -188,8 +198,8 @@ comptime {
     assert(@sizeOf(Record) == 88);
     assert(@offsetOf(Record, "device_last") == 16);
     assert(@offsetOf(Record, "device_percent") == 81);
-    assert(@offsetOf(Record, "flags") == 83);
-    assert(@sizeOf(Record.Flags) == 1);
+    assert(@offsetOf(Record, "flags") == 82);
+    assert(@sizeOf(Record.Flags) == 2);
     assert(@offsetOf(Record, "wpm") == @offsetOf(Record, "words_left") + @sizeOf(u32));
     assert(@as(u64, books_max) * @sizeOf(Record) + text_file_bytes_max <= index_map_bytes_max);
     // The text file and the records fill together, as `text_file_bytes_max` says
@@ -234,13 +244,16 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// 16, as one raise a release: any book may be hidden, on the device as well as in the
 /// cloud (model/hidden.zig names a book the store doesn't know by its path), so the
 /// hidden ids hold books on the device and coming down too, which `local` and
-/// `downloading` now count with those listed.
-pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 16 };
+/// `downloading` now count with those listed. 17: a PDF the empty password doesn't open
+/// kept as locked (`catalog.Format.locked_pdf`), without a cover, so opening it asks for
+/// its password straight away, never first trying none; its flags two bytes, its
+/// availability among them: every book read again once.
+pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 17 };
 
 /// The print of what the test "an index is written as its version's recorded print"
 /// (builder.zig) builds from its folder of books, recorded with `file_format`'s version
 /// and raised with it.
-pub const made_by_print: u64 = 0x788984aaf8e0de0d;
+pub const made_by_print: u64 = 0xe9d3c545148af86b;
 
 pub const file_head_bytes: u32 = saved_file.head_bytes;
 
@@ -415,9 +428,10 @@ pub const Index = struct {
         const r = ix.record_unchecked(id);
         if (!r.sound()) return error.Damaged;
         if (r.percent > 100 or r.device_percent > 100) return error.Damaged;
-        if (r.availability > @backingInt(catalog.Availability.downloading)) {
+        if (r.flags.availability > @backingInt(catalog.Availability.downloading)) {
             return error.Damaged;
         }
+        if (r.flags.unused != 0) return error.Damaged;
         if (r.text_len > blob_bytes_max) return error.Damaged;
         if (r.text_offset < file_head_bytes) return error.Damaged;
         if (r.text_offset + r.text_len > ix.text_file.len) return error.Damaged;
@@ -430,6 +444,8 @@ pub const Index = struct {
         if (r.flags.origin == .device and (cover == .unmade or cover == .failed)) {
             return error.Damaged;
         }
+        // Only a PDF is locked, and has no cover (`catalog.Entry.cover_invariants`)
+        if (r.flags.locked and (r.flags.origin != .pdf or cover != .none)) return error.Damaged;
     }
 
     fn record_unchecked(ix: *const Index, id: u32) Record {
@@ -610,12 +626,12 @@ fn entry_from(r: *const Record, texts: *const [8][:0]const u8) catalog.Entry {
         .file_size = r.file_size,
         .file_modified = r.file_modified,
         .added = r.added,
-        .availability = @fromBackingInt(@intCast(r.availability)),
+        .availability = @fromBackingInt(r.flags.availability),
         .key = texts[@backingInt(Field.key)],
         .kind = texts[@backingInt(Field.kind)],
         .guid = texts[@backingInt(Field.guid)],
         .sideloaded = r.flags.sideloaded,
-        .origin = r.flags.origin.origin(),
+        .origin = r.flags.book_origin(),
         .outside = if (r.outside_last > 0)
             .{ .short = r.outside_short, .last = r.outside_last }
         else
@@ -724,12 +740,13 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
         .outside_last = if (e.outside) |o| @intCast(@min(o.last, std.math.maxInt(u32))) else 0,
         .percent = @intCast(@min(e.percent, 100)),
         .device_percent = @intCast(@min(e.device_percent, 100)),
-        .availability = @backingInt(e.availability),
         .flags = .{
             .finished = e.finished,
             .sideloaded = e.sideloaded,
             .origin = .of(e.origin),
             .cover = e.cover,
+            .availability = @backingInt(e.availability),
+            .locked = e.needs_password(),
         },
     };
     r.set_words_left(e.words_left);
@@ -807,16 +824,27 @@ test "every flag a record keeps reads back both ways, with each cover and origin
     };
     var bytes: [blob_bytes_max]u8 = undefined;
     var texts: [8][:0]const u8 = undefined;
+    const origins = [_]catalog.Origin{
+        .device,
+        .{ .walked = .epub },
+        .{ .walked = .pdf },
+        .{ .walked = .locked_pdf },
+        .{ .walked = .by_name },
+    };
+    comptime assert(origins.len == std.enums.values(catalog.Format).len + 1);
     for ([_]bool{ false, true }) |on| {
-        for (std.enums.values(Record.Found)) |found| {
+        for (origins) |origin| {
             for (std.enums.values(catalog.CoverState)) |cover| {
-                // A device book's cover is the device's own, or none
-                if (found == .device and (cover == .unmade or cover == .failed)) continue;
+                // A device book's cover is the device's own, or none; a locked PDF has none
+                if (origin == .device and (cover == .unmade or cover == .failed)) continue;
+                const locked = origin == .walked and origin.walked == .locked_pdf;
+                if (locked and cover != .none) continue;
                 var e = base;
                 e.finished = on;
                 e.sideloaded = on;
                 e.words_left = if (on) 7 else null;
-                e.origin = found.origin();
+                e.availability = if (on) .downloading else .local;
+                e.origin = origin;
                 e.cover = cover;
                 const len = write_blob(&bytes, &e);
                 var r = record_of(&e, 0, len);
@@ -832,6 +860,8 @@ test "every flag a record keeps reads back both ways, with each cover and origin
                 try std.testing.expectEqual(e.words_left, back.words_left);
                 try std.testing.expectEqual(on, back_record.flags.series_by_hand);
                 try std.testing.expectEqual(e.origin, back.origin);
+                try std.testing.expectEqual(locked, back.needs_password());
+                try std.testing.expectEqual(e.availability, back.availability);
                 try std.testing.expectEqual(cover, back.cover);
             }
         }
@@ -873,7 +903,6 @@ fn test_check_path(path_len: u16) !void {
         .outside_last = 0,
         .percent = 0,
         .device_percent = 0,
-        .availability = 0,
         .flags = .{},
     };
     r.seal();

@@ -784,7 +784,9 @@ fn by_name_about(cover: catalog.CoverState) About {
 
 /// A PDF's title and author, from its own information; its cover, its first page, is
 /// drawn as the library first shows it (`make_cover`), as an EPUB's picture is made.
-/// One locked is listed by its file name till it's opened; one damaged past reading,
+/// One locked with a password is listed by its file name, without a cover, and kept as
+/// locked (`catalog.Format.locked_pdf`), so opening it asks for its password straight
+/// away; one damaged past reading,
 /// or too large to read in the build's memory, by its name alone, read again at the
 /// next build. Either way its cover is found as it's first shown.
 fn read_pdf(b: *Build, data: []const u8, cover_path: [:0]const u8) About {
@@ -798,12 +800,15 @@ fn read_pdf(b: *Build, data: []const u8, cover_path: [:0]const u8) About {
     // Damaged past reading, or no room: listed by its name all the same
     const about = read orelse return by_name_about(cover);
     assert(about.title.len <= text_bytes_max); // As `about` cuts it
+    if (about.locked) assert(about.title.len == 0);
+    if (about.locked) assert(about.author.len == 0);
     return .{
         .title = about.title,
         .author = about.author,
         .series = null,
-        .format = .pdf,
-        .cover = cover,
+        .format = if (about.locked) .locked_pdf else .pdf,
+        // A locked one's first page can't be drawn without its password, never kept
+        .cover = if (about.locked) .none else cover,
     };
 }
 
@@ -1464,7 +1469,7 @@ const Merge = struct {
 /// unless noface read it since.
 fn merged(r: *index.Record, saved: state.State) void {
     r.invariants();
-    if (r.availability != @backingInt(catalog.Availability.local)) return;
+    if (r.flags.availability != @backingInt(catalog.Availability.local)) return;
     r.seconds_read = saved.seconds;
     r.set_words_left(saved.words_left);
     r.set_wpm(book_wpm(saved)); // The book's own, whoever's the place is

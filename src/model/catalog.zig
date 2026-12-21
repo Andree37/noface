@@ -59,10 +59,13 @@ pub const Origin = union(enum) {
 };
 
 /// What a book noface's walk found is, by its bytes (formats.zig `kind`), read whole: an
-/// EPUB, or a PDF. Or one listed by its file's name alone (`by_name`), not read whole:
-/// too large to map or to read in the build's memory, or damaged; the library's next
-/// build reads it again (library/builder.zig `LastBuild.known_if`), till it reads whole.
-pub const Format = enum { epub, pdf, by_name };
+/// EPUB, or a PDF; or a PDF locked with a password (`locked_pdf`), which the empty one
+/// doesn't open (pdf/info.zig `About.locked`): listed by its file's name, without a
+/// cover, and asked its password as it's opened, never tried without one first. Or one
+/// listed by its file's name alone (`by_name`), not read whole: too large to map or to
+/// read in the build's memory, or damaged; the library's next build reads it again
+/// (library/builder.zig `LastBuild.known_if`), till it reads whole.
+pub const Format = enum { epub, pdf, locked_pdf, by_name };
 
 /// What noface has of a book's cover picture. A book of the device's catalog has the
 /// device's own (`saved`) or none; one noface's walk found has its picture made by
@@ -197,10 +200,20 @@ pub const Entry = struct {
     }
 
     /// What holds of a book's cover: a picture has a place to be kept, and only noface's
-    /// own books have one it makes.
+    /// own books have one it makes; one locked with a password has none.
     pub fn cover_invariants(e: Entry) void {
         if (e.cover != .none) assert(e.thumbnail != null);
         if (e.origin == .device) assert(e.cover == .none or e.cover == .saved);
+        if (e.needs_password()) assert(e.cover == .none);
+    }
+
+    /// Whether the library's build found it locked with a password (`Format.locked_pdf`):
+    /// it's asked for as the book opens, never tried without one first.
+    pub fn needs_password(e: Entry) bool {
+        return switch (e.origin) {
+            .device => false,
+            .walked => |format| format == .locked_pdf,
+        };
     }
 
     /// When it was last read: its last-opened date once it was opened, else none (0).

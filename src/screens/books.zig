@@ -844,7 +844,7 @@ pub const Library = struct {
         assert(id < ix.header.records());
         var r = ix.record(id);
         // Only a book on the device is read or marked
-        assert(r.availability == @backingInt(catalog.Availability.local));
+        assert(r.flags.availability == @backingInt(catalog.Availability.local));
         r.percent = @intCast(@min(progress.percent, 100));
         r.last = progress.last;
         r.seconds_read = progress.seconds_read;
@@ -1555,7 +1555,7 @@ fn test_cover_state(library: *Library, title: []const u8) catalog.CoverState {
     return test_book_titled(library, title).cover;
 }
 
-test "a PDF is listed by its own title or its file's name, its cover made as it's first shown" {
+test "a PDF is listed by its own title or its file's name, a locked one kept so, without a cover" {
     var buffer: [64]u8 = undefined;
     const root = try test_folder(&buffer, 0, 0, 1 << 10);
     defer test_paths.remove_folder(root);
@@ -1572,17 +1572,17 @@ test "a PDF is listed by its own title or its file's name, its cover made as it'
     var library = try load(t.sources);
     test_arrange(&library, .title, .all, "");
     try std.testing.expectEqual(@as(u32, 2), test_listed(&library));
-    // The locked one by its file's name, as a shared library writes it, series and all
+    // The locked one by its file's name, as a shared library writes it, series and all,
+    // kept as locked: opening it asks for its password first
     const named = test_book_titled(&library, "Locked");
-    try std.testing.expectEqual(catalog.Origin{ .walked = .pdf }, named.origin);
+    try std.testing.expectEqual(catalog.Origin{ .walked = .locked_pdf }, named.origin);
+    try std.testing.expect(named.needs_password());
     try std.testing.expectEqualStrings("Saga", named.series.?.name);
-    // Neither cover drawn by the build: each as it's first shown
-    try std.testing.expectEqual(catalog.CoverState.unmade, named.cover);
-    try std.testing.expect(test_make_cover(&library, 0));
+    // No cover for the locked one, whose first page can't be drawn without its password;
+    // the plain one's drawn as it's first shown, not by the build
+    try std.testing.expectEqual(catalog.CoverState.none, named.cover);
     try std.testing.expect(test_make_cover(&library, 0));
     try std.testing.expect(!test_make_cover(&library, 0));
-    // The plain one's first page drawn; the locked one's can't be, and isn't tried again
-    try std.testing.expectEqual(catalog.CoverState.failed, test_cover_state(&library, "Locked"));
     // Copied: what the library read back goes with it
     var title_buffer: [index.text_bytes_max]u8 = undefined;
     const own_title = test_own_title(&library, "Locked");
@@ -1599,7 +1599,8 @@ test "a PDF is listed by its own title or its file's name, its cover made as it'
     defer library.deinit();
     test_arrange(&library, .title, .all, "");
     try std.testing.expectEqual(@as(u32, 3), test_listed(&library));
-    try std.testing.expectEqual(catalog.CoverState.failed, test_cover_state(&library, "Locked"));
+    try std.testing.expect(test_book_titled(&library, "Locked").needs_password());
+    try std.testing.expectEqual(catalog.CoverState.none, test_cover_state(&library, "Locked"));
     try std.testing.expectEqual(catalog.CoverState.saved, test_cover_state(&library, plain_title));
 }
 
@@ -1610,10 +1611,15 @@ test "a build keeps each cover as made while its file is the same, but one remov
     var t: TestLibrary = undefined;
     try t.init(root, .in_turn);
     defer t.deinit();
-    const locked = try test_write_book(root, "Locked.pdf", @embedFile("../testdata/locked.pdf"));
-    // The locked one's series set by hand: the book is read again for its own
+    // A PDF whose pages can't be found, so its first page can't be drawn: what it says of
+    // itself read all the same
+    var pageless = @embedFile("../testdata/pages.pdf").*;
+    test_mangle(&pageless, "/Page", "/Pagx");
+    const unmakeable = try test_write_book(root, "Pageless.pdf", &pageless);
+    // Its series set by hand: the book is read again for its own
     var line_buffer: [file.own_path_bytes_max]u8 = undefined;
-    const line = try overrides.format_line(&line_buffer, locked, .{ .name = "Saga", .index = 1 });
+    const series: catalog.Series = .{ .name = "Saga", .index = 1 };
+    const line = try overrides.format_line(&line_buffer, unmakeable, series);
     var series_buffer: [file.own_path_bytes_max]u8 = undefined;
     const written = try overrides.file_path(&series_buffer, t.sources.state_dir);
     try std.testing.expect(file.write_small(written, line));
@@ -1625,7 +1631,7 @@ test "a build keeps each cover as made while its file is the same, but one remov
         test_arrange(&library, .title, .all, "");
         try std.testing.expect(test_make_cover(&library, 0));
         try std.testing.expect(test_make_cover(&library, 0));
-        const failed = test_cover_state(&library, "Locked");
+        const failed = test_cover_state(&library, "Three Pages");
         try std.testing.expectEqual(catalog.CoverState.failed, failed);
         try std.testing.expectEqual(catalog.CoverState.saved, test_cover_state(&library, "Book 0"));
     }
@@ -1635,8 +1641,10 @@ test "a build keeps each cover as made while its file is the same, but one remov
     var library = try load(t.sources);
     defer library.deinit();
     // Never tried again after every build, though read again for its own series
-    try std.testing.expectEqual(catalog.CoverState.failed, test_cover_state(&library, "Locked"));
-    try std.testing.expectEqualStrings("Saga", test_book_titled(&library, "Locked").series.?.name);
+    const pageless_cover = test_cover_state(&library, "Three Pages");
+    try std.testing.expectEqual(catalog.CoverState.failed, pageless_cover);
+    const pageless_series = test_book_titled(&library, "Three Pages").series.?;
+    try std.testing.expectEqualStrings("Saga", pageless_series.name);
     // Made again as it's next shown, not shown as saved from a file that's gone
     try std.testing.expectEqual(catalog.CoverState.unmade, test_cover_state(&library, "Book 0"));
 }

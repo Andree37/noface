@@ -1700,13 +1700,16 @@ const Browser = struct {
 
     /// Reads a book, and on finishing one of a series offers the next, to go straight
     /// on with. Each next book is further on in its series, so none comes round twice.
-    /// `password` opens one locked with it, and is used only as it opens.
+    /// `password` opens one locked with it, and is used only as it opens. One the
+    /// library's build found locked asks for its password before any is tried: trying
+    /// none would only find it locked again, as long as working out a key takes.
     fn open_book(b: *Browser, chosen: Picked, password: []const u8) !Next {
         const entry = chosen.entry;
         // Only books on the device are opened: the hero, a book on it, a match, or the
         // next of a series
         assert(entry.is_local());
         assert(b.lib.local_count() > 0);
+        if (entry.needs_password() and password.len == 0) return b.ask_password(chosen, .first);
         const was_read = entry.is_read();
         // The cover being made finished first: its scratch and the book's regions are
         // never in use at once (setup.zig); and the reading lists' check stopped, to go

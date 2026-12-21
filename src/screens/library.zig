@@ -1175,10 +1175,10 @@ const Browser = struct {
         };
         const row = switch (done) {
             .list => |row| row,
-            .check, .add => return null,
+            .catalog, .check, .add => return null,
         };
-        assert(row < s.filled); // A row tapped has a list on it
-        return books.OneList.of(s.shown[row].key, s.shown[row].name());
+        assert(row < s.lists_filled); // A row tapped has a list on it
+        return books.OneList.of(s.lists[row].key, s.lists[row].name());
     }
 
     /// The Sources page ended as `ending` says, `chosen` the list tapped, if one was:
@@ -1207,6 +1207,7 @@ const Browser = struct {
                 b.arrange(look);
                 return .{ .page = .{} };
             },
+            .catalog => return .{ .page = .{} }, // Browsed once there's a screen for it
             .check => {
                 b.ask_check(now_us());
                 return .{ .page = .{} };

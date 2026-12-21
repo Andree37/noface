@@ -34,6 +34,7 @@ const looks = @import("scenarios/looks.zig");
 const running = @import("scenarios/running.zig");
 const resilience = @import("scenarios/resilience.zig");
 const pdf = @import("scenarios/pdf.zig");
+const catalogs = @import("scenarios/catalogs.zig");
 const family = @import("scenarios/family.zig");
 
 /// Shown a crash's message even mid-scenario (main.zig's panic handler calls it).
@@ -41,7 +42,8 @@ pub const show_crashes = harness.show_crashes;
 
 /// Every scenario, by what it's about, whose needs the family offers.
 const scenarios = harness.runnable(&(reading.all ++ words.all ++ sheets.all ++ library.all ++
-    looks.all ++ running.all ++ resilience.all ++ pdf.all ++ family.all[0..family.all.len].*));
+    looks.all ++ running.all ++ resilience.all ++ pdf.all ++ catalogs.all ++
+    family.all[0..family.all.len].*));
 
 comptime {
     // Each scenario is reported by its name, so no two may share one

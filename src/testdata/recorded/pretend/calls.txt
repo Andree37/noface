@@ -952,6 +952,12 @@ test -s "$1/fetched" fetch $RUN/reading-list-new https://blog.example/feed.xml 2
 -- run
 ## the library lists a PDF by the title it gives itself, and opens it
 -- run
+## a catalog held on Sources asks first, then is removed, and stays removed
+-- run
+-- run
+-- run
+-- run
+-- run
 ## a book opens and keeps its own place where the device keeps none
 -- run
 -- run

@@ -89,7 +89,7 @@ pub fn render(
         const middle: f32 = @floatFromInt(left + button_width / 2);
         try draw.centered(fonts.small, page, middle, baseline, label_of(b));
     }
-    const empty = "None yet. Tap Add, then type a site's name.";
+    const empty = "None yet. Tap Add, then type a site's name or a catalog's address.";
     try goto.render_list(fonts, page, shown, count, null, list_page, empty);
 }
 

@@ -1,8 +1,10 @@
-//! The Sources page, opened from the library's panel: the reading lists followed, a page
-//! of them at a time read from disk, each with how many of its posts wait to be got. A
-//! list tapped shows its articles alone in the library; one held asks whether to stop
-//! following it; Check now and Add are the library's to do once the page has closed, as
-//! a check runs while the library is in front (screens/library.zig `sources_ended`).
+//! The Sources page, opened from the library's panel: the reading lists followed, each
+//! with how many of its posts wait to be got, then the catalogs browsed (opds_catalogs.zig),
+//! a page of them at a time read from disk. A list tapped shows its articles alone in
+//! the library, and a catalog tapped is browsed; one held asks whether to stop following
+//! it, or to remove it; Check now and Add are the library's to do once the page has
+//! closed, as a check runs while the library is in front (screens/library.zig
+//! `sources_ended`).
 const std = @import("std");
 const assert = std.debug.assert;
 const app = @import("../app.zig");
@@ -14,13 +16,14 @@ const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
 const line_of = @import("../text/line.zig").of;
 const reading_lists = @import("../reading_lists.zig");
+const opds_catalogs = @import("../opds_catalogs.zig");
 const source_lines = @import("../source_lines.zig");
 const screen = @import("screen.zig");
 const sources_ui = @import("../ui/sources.zig");
 
-/// How the page ended, but for closing: a list tapped, by its row on the page shown, or
-/// one of its buttons.
-pub const Chosen = union(enum) { list: u32, check, add };
+/// How the page ended, but for closing: a list or a catalog tapped, by its row among
+/// its kind's on the page shown, or one of its buttons.
+pub const Chosen = union(enum) { list: u32, catalog: u32, check, add };
 
 /// The page, its first rows read.
 pub fn make(a: *app.App) Sources {
@@ -29,16 +32,29 @@ pub fn make(a: *app.App) Sources {
     return s;
 }
 
-/// The rows a card asking to stop following a list has: Stop following, then Cancel.
-const remove_rows = [_]card.Row{
+/// A row of the page shown: a list's, or a catalog's, by its place among its kind's.
+const Row = union(enum) { list: u32, catalog: u32 };
+
+/// The rows a card asking to stop following a list has: Stop following, then Cancel;
+/// and one asking to remove a catalog: Remove catalog, then Cancel.
+const list_rows = [_]card.Row{
     .{ .label = "Stop following", .danger = true },
     .{ .label = "Cancel" },
 };
-const Removing = enum { stop, cancel };
-const removing = [_]Removing{ .stop, .cancel };
+const catalog_rows = [_]card.Row{
+    .{ .label = "Remove catalog", .danger = true },
+    .{ .label = "Cancel" },
+};
+const Removing = enum { remove, cancel };
+/// The options of either card, a row each.
+const removing = [_]Removing{ .remove, .cancel };
 
 comptime {
-    assert(remove_rows.len == removing.len); // A row an option
+    // A row an option, the one that removes first
+    assert(list_rows.len == removing.len);
+    assert(catalog_rows.len == removing.len);
+    assert(list_rows[0].danger);
+    assert(catalog_rows[0].danger);
 }
 
 pub const Sources = struct {
@@ -47,129 +63,221 @@ pub const Sources = struct {
     pub const touches = input_modes.Modes.held;
     a: *app.App,
     pages: goto.Pages = .{},
-    /// The lists of the page shown, read from disk, and how many are followed in all.
-    shown: [goto.rows]source_lines.Named = undefined,
-    waiting: [goto.rows]u32 = @splat(0),
-    filled: u32 = 0,
-    count: u32 = 0,
+    /// The lists of the page shown, read from disk, with their posts waiting, and how
+    /// many are followed in all; then the catalogs on the rows left, and how many there
+    /// are in all.
+    lists: [goto.rows]source_lines.Named = undefined,
+    lists_waiting: [goto.rows]u32 = @splat(0),
+    lists_filled: u32 = 0,
+    lists_count: u32 = 0,
+    catalogs: [goto.rows]opds_catalogs.Catalog = undefined,
+    catalogs_filled: u32 = 0,
+    catalogs_count: u32 = 0,
     /// The row held, on the page shown, while its card asks what to do with it.
-    held: u32 = 0,
+    held: Row = .{ .list = 0 },
     under: display.Backdrop = undefined,
     remove: card_screen.Card = undefined,
     remove_ending: ?screen.Ending(u32) = null,
 
-    /// The page shown read again from disk: the last one there is, should the lists be
+    /// The rows of both kinds, in all.
+    fn count(s: *const Sources) u32 {
+        return s.lists_count + s.catalogs_count;
+    }
+
+    /// The page shown read again from disk: the last one there is, should the rows be
     /// fewer than it now.
     fn read(s: *Sources) void {
         assert(s.a.state_dir.len > 0);
-        const dir = s.a.state_dir;
-        var read_now = reading_lists.sources(dir, s.pages.page * goto.rows, &s.shown, &s.waiting);
-        // The page past the last now, a list on it no longer followed: the last read
-        // instead, once the count says which that is
-        const last = goto.page_count(read_now.count) - 1;
+        s.read_page();
+        // The page past the last now, a row on it gone: the last read instead, once the
+        // count says which that is
+        const last = goto.page_count(s.count()) - 1;
         if (s.pages.page > last) {
             s.pages.page = last;
-            read_now = reading_lists.sources(dir, last * goto.rows, &s.shown, &s.waiting);
+            s.read_page();
         }
-        s.filled = read_now.filled;
-        s.count = read_now.count;
         // Every page but the last is full
-        assert(s.filled == @min(goto.rows, s.count -| s.pages.page * goto.rows));
+        const filled = s.lists_filled + s.catalogs_filled;
+        assert(filled == @min(goto.rows, s.count() -| s.pages.page * goto.rows));
     }
 
-    /// The list on row `row` of the page shown.
+    /// The page `pages.page` says read: the lists from its first row on, then the
+    /// catalogs from where they start among its rows, on the rows the lists leave.
+    fn read_page(s: *Sources) void {
+        const dir = s.a.state_dir;
+        const first = s.pages.page * goto.rows;
+        const lists = reading_lists.sources(dir, first, &s.lists, &s.lists_waiting);
+        s.lists_filled = lists.filled;
+        s.lists_count = lists.count;
+        const left = goto.rows - lists.filled;
+        const catalogs_first = first -| lists.count; // Among the catalogs
+        const catalogs = opds_catalogs.store.page(dir, catalogs_first, s.catalogs[0..left]);
+        s.catalogs_filled = catalogs.filled;
+        s.catalogs_count = catalogs.count;
+        // The catalogs follow the lists: none on a page before the last list's
+        if (s.catalogs_filled > 0) assert(first + s.lists_filled >= s.lists_count);
+        assert(s.lists_filled + s.catalogs_filled <= goto.rows);
+    }
+
+    /// What row `row` of the page shown holds.
+    fn row_of(s: *const Sources, row: u32) Row {
+        assert(row < s.lists_filled + s.catalogs_filled);
+        if (row < s.lists_filled) return .{ .list = row };
+        return .{ .catalog = row - s.lists_filled };
+    }
+
+    /// The list on row `row` of the lists of the page shown.
     fn list(s: *const Sources, row: u32) *const source_lines.Named {
-        assert(row < s.filled);
-        return &s.shown[row];
+        assert(row < s.lists_filled);
+        return &s.lists[row];
+    }
+
+    /// The catalog on row `row` of the catalogs of the page shown.
+    fn catalog(s: *const Sources, row: u32) *const opds_catalogs.Catalog {
+        assert(row < s.catalogs_filled);
+        return &s.catalogs[row];
     }
 
     pub fn draw(s: *Sources, _: screen.Part) !void {
-        assert(s.filled <= goto.rows);
+        assert(s.lists_filled + s.catalogs_filled <= goto.rows);
         var rows: [goto.rows]goto.Row = undefined;
         var notes: [goto.rows][note_bytes_max]u8 = undefined;
-        for (s.shown[0..s.filled], s.waiting[0..s.filled], 0..) |*source, waiting, i| {
-            const note = if (waiting > 0) line_of(&notes[i], "{d} new", .{waiting}) else "";
-            rows[i] = .{ .label = source.name(), .page = 0, .note = note };
+        const filled = s.lists_filled + s.catalogs_filled;
+        for (0..filled) |i| {
+            rows[i] = switch (s.row_of(@intCast(i))) {
+                .list => |row| .{
+                    .label = s.list(row).name(),
+                    .page = 0,
+                    .note = waiting_note(&notes[i], s.lists_waiting[row]),
+                },
+                .catalog => |row| .{ .label = s.catalog(row).name(), .page = 0, .note = "Catalog" },
+            };
         }
         var about_buffer: [about_bytes_max]u8 = undefined;
-        const about = if (s.count == 0)
-            "Follow a site's feed: its new posts wait under Articles."
-        else
-            line_of(&about_buffer, "{d} followed. Hold one to stop following it.", .{s.count});
         const page = s.a.display.on_screen();
-        const shown = rows[0..s.filled];
-        try sources_ui.render(s.a.ui, page, about, shown, s.count, s.pages.page);
+        const shown = rows[0..filled];
+        const said = s.about(&about_buffer);
+        try sources_ui.render(s.a.ui, page, said, shown, s.count(), s.pages.page);
         try s.a.display.show_band(0, s.a.display.screen.height);
-        assert(shown.len <= s.count);
+        assert(shown.len <= s.count());
+    }
+
+    /// The line under the heading: what the page is for, with nothing on it, else how
+    /// many lists are followed and catalogs listed.
+    fn about(s: *const Sources, buffer: *[about_bytes_max]u8) []const u8 {
+        if (s.count() == 0) return "Follow a site's feed, or add a catalog of books.";
+        const plural = if (s.catalogs_count == 1) "" else "s";
+        const lists = s.lists_count;
+        const catalogs = s.catalogs_count;
+        const hold_note = " Hold one to remove it.";
+        var said: []const u8 = undefined;
+        if (catalogs == 0) {
+            said = line_of(buffer, "{d} followed." ++ hold_note, .{lists});
+        } else if (lists == 0) {
+            said = line_of(buffer, "{d} catalog{s}." ++ hold_note, .{ catalogs, plural });
+        } else {
+            said = line_of(buffer, about_format, .{ lists, catalogs, plural });
+        }
+        assert(said.len > 0);
+        return said;
     }
 
     pub fn on_tap(s: *Sources, t: screen.Tap) !screen.Step(Chosen) {
-        assert(s.filled <= s.count);
-        assert(s.pages.page < goto.page_count(s.count)); // A page there is
+        assert(s.lists_filled + s.catalogs_filled <= s.count());
+        assert(s.pages.page < goto.page_count(s.count())); // A page there is
         if (sources_ui.hit(t.x, t.y)) |button| return .{ .done = switch (button) {
             .check => .check,
             .add => .add,
         } };
-        return switch (s.pages.tap(t.x, t.y, s.count)) {
+        return switch (s.pages.tap(t.x, t.y, s.count())) {
             .none, .tab => .stay,
             .close => .close, // "Library" along the top
             .turned => turned: {
                 s.read();
                 break :turned .{ .redraw = .all };
             },
-            .row => |index| .{ .done = .{ .list = s.on_page(index) } },
+            .row => |index| .{ .done = switch (s.row_of(s.on_page(index))) {
+                .list => |row| .{ .list = row },
+                .catalog => |row| .{ .catalog = row },
+            } },
         };
     }
 
-    /// A list held asks first whether to stop following it; anything else held is
-    /// taken as a tap.
+    /// A row held asks first whether to stop following its list, or remove its
+    /// catalog; anything else held is taken as a tap.
     pub fn on_action(s: *Sources, action: input_mod.Action) !screen.Step(Chosen) {
         if (action != .hold) return .stay; // A finger followed after a hold does nothing
         const h = action.hold;
         const as_tap: screen.Tap = .{ .x = h.x, .y = h.y, .us = 0 };
-        const index = switch (goto.hit(h.x, h.y, s.pages.page, s.count)) {
+        const index = switch (goto.hit(h.x, h.y, s.pages.page, s.count())) {
             .row => |index| index,
             .none, .close, .tab, .prev, .next => return s.on_tap(as_tap),
         };
         // A button's place is above the list: a held row is never one
         assert(sources_ui.hit(h.x, h.y) == null);
-        s.held = s.on_page(index);
-        assert(s.held < s.filled);
-        const source = s.list(s.held);
+        s.held = s.row_of(s.on_page(index));
         s.under = s.a.display.keep_screen();
-        const subtitle = "Stop following it? Its saved articles stay.";
-        s.remove = card_screen.over(s.a, s.under, source.name(), subtitle, &remove_rows, null);
+        const name = switch (s.held) {
+            .list => |row| s.list(row).name(),
+            .catalog => |row| s.catalog(row).name(),
+        };
+        const note = switch (s.held) {
+            .list => list_note,
+            .catalog => catalog_note,
+        };
+        const rows: []const card.Row = switch (s.held) {
+            .list => &list_rows,
+            .catalog => &catalog_rows,
+        };
+        s.remove = card_screen.over(s.a, s.under, name, note, rows, null);
         return .{ .push = screen.open(&s.remove, &s.remove_ending) };
     }
 
-    /// The card asking about the list held ended: stopped following, the page read again.
+    /// The card asking about the row held ended: its list followed no more, or its
+    /// catalog removed, the page read again.
     pub fn on_resume(s: *Sources) !screen.Step(Chosen) {
         assert(s.remove_ending != null); // Its card, the one screen it opens, ended
-        assert(s.held < s.filled);
         card_screen.closed_quietly(s.a, s.under);
-        const picked = card_screen.picked(Removing, s.remove_ending.?, &removing);
-        if (picked == .stop) {
-            // Unwritten, the list shows still followed when read again below, and the
-            // log says so (`unfollow`)
-            _ = reading_lists.unfollow(s.a.state_dir, s.list(s.held).key);
-            s.read();
+        const dir = s.a.state_dir;
+        if (card_screen.picked(Removing, s.remove_ending.?, &removing) == .remove) {
+            // Unwritten, the row shows still there when read again below, and the log
+            // says so (`unfollow`, `remove`)
+            switch (s.held) {
+                .list => |row| _ = reading_lists.unfollow(dir, s.list(row).key),
+                .catalog => |row| _ = opds_catalogs.remove(dir, s.catalog(row).key),
+            }
         }
+        s.read();
         return .{ .redraw = .all };
     }
 
-    /// Row `index` of the whole list, as its row on the page shown.
+    /// Row `index` of the whole page's rows, as its row on the page shown.
     fn on_page(s: *const Sources, index: u32) u32 {
         const first = s.pages.page * goto.rows;
         assert(index >= first);
-        assert(index - first < s.filled); // A row tapped has a list on it
+        assert(index - first < s.lists_filled + s.catalogs_filled); // A row tapped is one
         return index - first;
     }
 };
 
+/// What a list's row says on its right: how many of its posts wait, when any do.
+fn waiting_note(buffer: *[note_bytes_max]u8, waiting: u32) []const u8 {
+    if (waiting == 0) return "";
+    const note = line_of(buffer, "{d} new", .{waiting});
+    assert(note.len > 0);
+    return note;
+}
+
+/// What the cards asking to remove a row say under its name.
+const list_note = "Stop following it? Its saved articles stay.";
+const catalog_note = "Remove it from Sources? Books got from it stay.";
+
 /// The most a row's note takes: "N new".
 const note_bytes_max = std.fmt.count("{d} new", .{std.math.maxInt(u32)});
-/// The most the line under the heading takes.
-const about_bytes_max = std.fmt.count(
-    "{d} followed. Hold one to stop following it.",
-    .{std.math.maxInt(u32)},
-);
+/// The longest line under the heading, with rows of both kinds, and the most it takes.
+const about_format = "{d} followed, {d} catalog{s}. Hold one to remove it.";
+const about_bytes_max = std.fmt.count(about_format, .{
+    std.math.maxInt(u32),
+    std.math.maxInt(u32),
+    "s",
+});

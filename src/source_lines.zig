@@ -6,6 +6,12 @@
 //! the file while there's none, and written with the file the first time noface
 //! changes it, so one taken out stays out. Every read is bounded (`bytes_max`), the file
 //! mapped rather than read where only a pass over it is wanted.
+//!
+//! A file says the version of what it holds on a note line of its own, "# version N",
+//! written under its header as noface makes it (`version_line`); a file without one,
+//! written before versions were, is of the first. One of a version newer than this
+//! noface's, written by a later noface, reads as holding nothing, and is never written
+//! over, so going back to an older noface loses none of it.
 const std = @import("std");
 const assert = std.debug.assert;
 const path_in = @import("base/path.zig").path_in;
@@ -23,6 +29,26 @@ const rewrite_buffer_bytes = 4096;
 /// The seed of a line's key: what the reading lists' waiting file has named its lists by
 /// since it was first written (reading_lists.zig, whose links' keys are seeded 0).
 const key_seed = 1;
+
+/// The version of what the files hold: 1, the first, its lines as `line_in` reads them.
+pub const version = 1;
+/// How a version's note line starts.
+const version_mark = "# version ";
+/// The line saying this noface's version, written under a file's header.
+const version_line = std.fmt.comptimePrint("{s}{d}\n", .{ version_mark, version });
+
+/// The version `data`, a file's bytes, says it holds: the first note line saying one,
+/// else the first version, as files written before versions were hold.
+fn version_of(data: []const u8) u32 {
+    assert(data.len <= bytes_max);
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |text| {
+        if (!std.mem.startsWith(u8, text, version_mark)) continue;
+        const number = std.mem.trim(u8, text[version_mark.len..], " \r");
+        return std.fmt.parseInt(u32, number, 10) catch continue; // A note that isn't one
+    }
+    return 1;
+}
 
 /// A line, as the file gives it: its address, and its title, empty on a line written
 /// before titles were kept or by hand without one.
@@ -107,10 +133,10 @@ pub const Named = struct {
 pub const Shown = struct { filled: u32, count: u32 };
 
 /// A file's bytes as a pass over it reads them: mapped from the file, or nothing for
-/// an empty one, or the store's defaults while it has no file.
+/// an empty one or one of a newer version, or the store's defaults while it has no file.
 pub const Mapped = struct {
     data: []const u8,
-    from: enum { file, empty, defaults },
+    from: enum { file, empty, newer, defaults },
 
     /// Nothing: what a file that can't be read holds, for a pass that goes on without.
     pub const none: Mapped = .{ .data = "", .from = .empty };
@@ -170,7 +196,19 @@ pub const Store = struct {
             file.unmap(data);
             return null;
         }
+        if (version_of(data) > version) {
+            file.unmap(data);
+            return .{ .data = "", .from = .newer }; // A later noface's, read as nothing
+        }
         return .{ .data = data, .from = .file };
+    }
+
+    /// What a file made by noface starts with: its header, the line saying its version,
+    /// and its defaults.
+    fn first_parts(s: Store) [3][]const u8 {
+        assert(s.header.len > 0);
+        assert(std.mem.endsWith(u8, s.header, "\n")); // Its own lines, the version's after
+        return .{ s.header, version_line, s.defaults };
     }
 
     /// Its lines, in the order its file gives them, read into `alloc`: none for a file
@@ -190,8 +228,8 @@ pub const Store = struct {
     }
 
     /// `address` added as `title`, at the file's foot: the file made first where there's
-    /// none, its header then its defaults. Whether the file holds it now (it may have
-    /// already, kept as it was).
+    /// none (`first_parts`). Whether the file holds it now (it may have already, kept as
+    /// it was); never for a file of a newer version, kept as it is.
     pub fn add(
         s: Store,
         scratch: std.mem.Allocator,
@@ -209,9 +247,10 @@ pub const Store = struct {
         const from = m.from;
         m.done();
         if (held) return true;
+        if (from == .newer) return false;
         var path_buffer: [file.own_path_bytes_max]u8 = undefined;
         const at = try s.path(&path_buffer, data_dir);
-        if (from == .defaults and !file.write_parts(at, &.{ s.header, s.defaults })) return false;
+        if (from == .defaults and !file.write_parts(at, &s.first_parts())) return false;
         const line = try std.fmt.allocPrint(scratch, "{s}\t{s}", .{ address, title });
         const added = file.append_line(at, line);
         if (added) assert(file.exists(at));
@@ -220,9 +259,10 @@ pub const Store = struct {
 
     /// The file in `data_dir` written again with each line of key `wanted` written as
     /// `with` instead, or left out for none: every other line, a reader's notes and the
-    /// file's own among them, kept byte for byte, and a file there wasn't written with
-    /// its header and defaults first. A line at a time through a small buffer, beside it
-    /// and renamed over it; left as it was if that fails. Whether it was written.
+    /// file's own among them, kept byte for byte, and a file there wasn't made first
+    /// (`first_parts`). A line at a time through a small buffer, beside it and renamed
+    /// over it; left as it was if that fails, or it's of a newer version. Whether it was
+    /// written.
     pub fn rewrite(s: Store, data_dir: []const u8, wanted: u64, with: ?[]const u8) bool {
         assert(data_dir.len > 0);
         if (with) |text| assert(std.mem.indexOfScalar(u8, text, '\n') == null); // One line
@@ -230,11 +270,16 @@ pub const Store = struct {
         const at = s.path(&path_buffer, data_dir) catch return false;
         const m = s.mapped(data_dir) orelse return false;
         defer m.done();
+        if (m.from == .newer) return false; // A later noface's, kept as it is
         var write_buffer: [rewrite_buffer_bytes]u8 = undefined;
         var out: file.Beside = undefined;
         out.create(at, &write_buffer) catch return false;
         defer out.abandon(); // Left beside, unless put in place
-        if (m.from == .defaults) out.writer.write(s.header);
+        if (m.from == .defaults) {
+            // Made now (`first_parts`): its defaults are what `m` holds, written below
+            out.writer.write(s.header);
+            out.writer.write(version_line);
+        }
         var lines = std.mem.splitScalar(u8, m.data, '\n');
         while (lines.next()) |text| {
             // The file's last line, after its last newline, is empty: none added after it
@@ -305,7 +350,7 @@ test "lines are added once each, the file made with its note and defaults first"
     try std.testing.expectEqual(@as(usize, 2), both.len);
     try std.testing.expectEqualStrings("A", both[1].title); // Kept as first added
     const text = try file.read_whole(alloc, at);
-    const want = "# Lines\nhttps://d.org/feed\tDefault\nhttps://a.org/feed\tA\n";
+    const want = "# Lines\n# version 1\nhttps://d.org/feed\tDefault\nhttps://a.org/feed\tA\n";
     try std.testing.expectEqualStrings(want, text);
 }
 
@@ -319,7 +364,7 @@ test "a line rewritten or taken out, the rest kept; a default taken out stays ou
     try std.testing.expect(test_store.rewrite(dir, key("https://d.org/feed"), null));
     var path_buffer: [file.own_path_bytes_max]u8 = undefined;
     const at = try test_store.path(&path_buffer, dir);
-    try std.testing.expectEqualStrings("# Lines\n", try file.read_whole(alloc, at));
+    try std.testing.expectEqualStrings("# Lines\n# version 1\n", try file.read_whole(alloc, at));
     try std.testing.expectEqual(@as(usize, 0), (try test_store.read(alloc, dir)).len);
     try std.testing.expect(file.write_small(at, "# Mine\nhttps://a.org/f\nhttps://b.org/f\tB\n"));
     try std.testing.expect(test_store.rewrite(dir, key("https://a.org/f"), "https://a.org/f\tA"));
@@ -348,4 +393,28 @@ test "a line's title ends at the next tab" {
     try std.testing.expectEqualStrings("My", hand.title);
     try std.testing.expectEqualStrings("", line_in("https://a.org/feed").?.title);
     try std.testing.expectEqual(null, line_in("# https://a.org/feed"));
+}
+
+test "a file of a newer version reads as nothing and is never written; one without says 1" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-version");
+    defer test_paths.remove_folder(dir);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const at = try test_store.path(&path_buffer, dir);
+    const newer = "# Lines\n# version 2\nhttps://a.org/f\tA\n";
+    try std.testing.expect(file.write_small(at, newer));
+    try std.testing.expectEqual(@as(usize, 0), (try test_store.read(alloc, dir)).len);
+    try std.testing.expect(!try test_store.add(alloc, dir, "https://b.org/f", "B"));
+    try std.testing.expect(!test_store.rewrite(dir, key("https://a.org/f"), null));
+    try std.testing.expectEqualStrings(newer, try file.read_whole(alloc, at));
+    // Its own version, or none, and a note that only looks like one: read as ever
+    for ([_][]const u8{ "# version 1\n", "", "# version one\n" }) |said| {
+        const text = try std.mem.concat(alloc, u8, &.{ said, "https://a.org/f\tA\n" });
+        try std.testing.expect(file.write_small(at, text));
+        try std.testing.expectEqual(@as(usize, 1), (try test_store.read(alloc, dir)).len);
+    }
+    try std.testing.expectEqual(@as(u32, 1), version_of("# Lines\n"));
 }

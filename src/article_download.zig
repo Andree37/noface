@@ -354,7 +354,12 @@ pub const Link = struct {
         if (l.job) |*job| job.cancel();
         l.job = null;
         clear(l.to.data_dir);
-        log.info("link: {s}", .{@tagName(how)});
+        switch (how) {
+            .not_fetched => |failure| log.info("link: not_fetched, {s}", .{@tagName(failure)}),
+            .article, .book, .no_article, .too_long, .not_saved => {
+                log.info("link: {s}", .{@tagName(how)});
+            },
+        }
         return how;
     }
 };

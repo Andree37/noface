@@ -29,6 +29,7 @@ const search_sheet = @import("../ui/search_sheet.zig");
 const password_screen = @import("password.zig");
 const pin_screen = @import("pin.zig");
 const reading_lists = @import("../reading_lists.zig");
+const article_download = @import("../article_download.zig");
 const article_save = @import("article_save.zig");
 const online = @import("online.zig");
 const list_follow = @import("list_follow.zig");
@@ -2088,13 +2089,19 @@ const Browser = struct {
         platform.power.hold_awake(false);
         log.info("lists got {d} of {d}", .{ saved, b.getting.done });
         b.reload(.as_is);
-        return .{ .page = .{ .notice = got_notice(saved, b.getting.done) } };
+        const notice = got_notice(saved, b.getting.done, b.getting.unsaved);
+        return .{ .page = .{ .notice = notice } };
     }
 
-    /// What a getting that saved `saved` of the `tried` items it tried says.
-    fn got_notice(saved: u32, tried: u32) []const u8 {
+    /// What a getting that saved `saved` of the `tried` items it tried says: when none,
+    /// why the last wasn't, as saving one link says it.
+    fn got_notice(saved: u32, tried: u32, unsaved: ?article_download.Outcome) []const u8 {
         assert(saved <= tried);
-        if (saved == 0) return "The articles couldn't be saved.";
+        if (saved < tried) assert(unsaved != null);
+        if (saved == 0) {
+            if (unsaved) |outcome| return article_save.saved_of(outcome).notice();
+            return "The articles couldn't be saved."; // None tried: every list let go of
+        }
         if (saved < tried) return "Some articles couldn't be saved.";
         return "New articles saved.";
     }
@@ -2402,4 +2409,16 @@ test "a place not saved is said however the book ended, and only then" {
     var kept = read;
     kept.outcome = .stopped;
     try std.testing.expect(!std.mem.eql(u8, lost.notice(), kept.notice()));
+}
+
+test "a getting that saved none says why the last wasn't, as saving one link would" {
+    const refused: article_download.Outcome = .{ .not_fetched = .refused };
+    const said = Browser.got_notice(0, 1, refused);
+    try std.testing.expectEqualStrings(article_save.saved_of(refused).notice(), said);
+    try std.testing.expectEqualStrings("Some articles couldn't be saved.", Browser.got_notice(
+        1,
+        2,
+        refused,
+    ));
+    try std.testing.expectEqualStrings("New articles saved.", Browser.got_notice(2, 2, null));
 }

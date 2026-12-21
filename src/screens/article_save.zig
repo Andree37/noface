@@ -185,9 +185,9 @@ pub const Saving = struct {
     }
 };
 
-/// What the card says of how a link's saving ended.
+/// What the card, and the library after a getting, say of how a link's saving ended.
 // Assertions: a table, every outcome of which is a saving's ending.
-fn saved_of(outcome: article_download.Outcome) Saved {
+pub fn saved_of(outcome: article_download.Outcome) Saved {
     return switch (outcome) {
         .article => .saved,
         .book => .book,

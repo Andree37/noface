@@ -588,6 +588,9 @@ pub const Get = struct {
     /// one list run in a row, so its line is looked at once for them all.
     named_key: ?u64 = null,
     saved: u32 = 0,
+    /// How the last item got that wasn't saved ended, kept from its start till the next
+    /// getting's: what the library says of a getting that saved none of them.
+    unsaved: ?article_download.Outcome = null,
     link: article_download.Link = .{},
 
     pub fn running(g: *const Get) bool {
@@ -613,6 +616,7 @@ pub const Get = struct {
         g.next_offset = 0;
         g.done = 0;
         g.saved = 0;
+        g.unsaved = null;
         g.step = .between;
         assert(g.running());
         return true;
@@ -704,7 +708,7 @@ pub const Get = struct {
         };
         switch (outcome) {
             .article, .book => g.saved += 1,
-            .not_fetched, .no_article, .too_long, .not_saved => {},
+            .not_fetched, .no_article, .too_long, .not_saved => g.unsaved = outcome,
         }
         const tries = g.line_tries + 1;
         const data_dir = places.data_dir;

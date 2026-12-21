@@ -38,6 +38,7 @@ test {
     _ = @import("pdf/function_calculator.zig");
     _ = @import("pdf/hex.zig");
     _ = @import("pdf/info.zig");
+    _ = @import("pdf/key_aes.zig");
     _ = @import("pdf/inline_keys.zig");
     _ = @import("pdf/lexer.zig");
     _ = @import("pdf/matrix.zig");

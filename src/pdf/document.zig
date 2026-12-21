@@ -1536,6 +1536,19 @@ test "an encrypted document opens with either password, or none when only the ow
     }
 }
 
+test "the scenarios' locked PDF opens with either password, and with no other" {
+    // AES-256, revision 6: its key derived by algorithm 2.B, through key_aes.zig
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pdf = @embedFile("../testdata/locked.pdf");
+    for ([_][]const u8{ "", "wrong", "use", "users", "owne" }) |password| {
+        try std.testing.expectError(error.NeedsPassword, Document.open(alloc, pdf, password));
+    }
+    try expect_readable(alloc, pdf, "user");
+    try expect_readable(alloc, pdf, "owner");
+}
+
 test "an encrypted document's /ID given by reference is read through it, or refuses the file" {
     // Once /ID was read as none when its reference couldn't be read: the key made
     // without it, the file asked for a password that could never open it

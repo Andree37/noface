@@ -5,6 +5,7 @@
 //! lock with a key the reader is given, not DRM: no Amazon or Adobe DRM is touched.
 const std = @import("std");
 const assert = std.debug.assert;
+const key_aes = @import("key_aes.zig");
 const lexer = @import("lexer.zig");
 const object = @import("object.zig");
 const Dict = object.Dict;
@@ -357,13 +358,15 @@ fn open_aes_256(handler: *Handler, encrypt: Dict, password: []const u8) Error!bo
     const owner: Entry256 = .of(owner_entry[0..aes_256_entry_len]);
     const user_whole = user_entry[0..aes_256_entry_len];
     if (std.mem.eql(u8, &hash_2b(revision, cut, user.check_salt, ""), user.hash)) {
-        const intermediate = hash_2b(revision, cut, user.key_salt, "");
+        var intermediate = hash_2b(revision, cut, user.key_salt, "");
+        defer std.crypto.secureZero(u8, &intermediate);
         handler.key.aes_256.bytes =
             aes_256_unwrap(&intermediate, user_wrapped[0..aes_256_key_len]);
         return true;
     }
     if (std.mem.eql(u8, &hash_2b(revision, cut, owner.check_salt, user_whole), owner.hash)) {
-        const intermediate = hash_2b(revision, cut, owner.key_salt, user_whole);
+        var intermediate = hash_2b(revision, cut, owner.key_salt, user_whole);
+        defer std.crypto.secureZero(u8, &intermediate);
         handler.key.aes_256.bytes =
             aes_256_unwrap(&intermediate, owner_wrapped[0..aes_256_key_len]);
         return true;
@@ -527,6 +530,10 @@ fn hash_2b(
     sha256.update(user_entry);
     var key: [Sha512.digest_length]u8 = undefined;
     sha256.final(key[0..hash_len]);
+    // What's derived from the password is kept no longer than it's needed: the hash's
+    // state held the password, and the key is copied out as it's returned
+    std.crypto.secureZero(u8, std.mem.asBytes(&sha256));
+    defer std.crypto.secureZero(u8, &key);
     switch (revision) {
         .five => return key[0..hash_len].*,
         .six => {},
@@ -557,6 +564,8 @@ fn round_2b(
     const one_max = password_max + Sha512.digest_length + aes_256_entry_len;
     var repeated: [round_repeats * one_max]u8 = undefined;
     const one = password.len + key_len.* + user_entry.len;
+    // Copies of the password and of what's derived from it: kept no longer than the round
+    defer std.crypto.secureZero(u8, repeated[0 .. round_repeats * one]);
     for (0..round_repeats) |i| {
         const at = i * one;
         @memcpy(repeated[at..][0..password.len], password);
@@ -564,7 +573,8 @@ fn round_2b(
         @memcpy(repeated[at + password.len + key_len.* ..][0..user_entry.len], user_entry);
     }
     const encrypted = repeated[0 .. round_repeats * one];
-    aes_128_cbc_encrypt(key[0..aes_block].*, key[aes_block..][0..aes_block].*, encrypted);
+    // Not constant-time, as a password typed on the device allows (key_aes.zig)
+    key_aes.cbc_encrypt(key[0..key_aes.key_len], key[key_aes.key_len..][0..aes_block], encrypted);
     var sum: u32 = 0;
     for (encrypted[0..aes_block]) |byte| sum += byte;
     // The sum's remainder by three picks the next hash (step c)
@@ -585,28 +595,15 @@ fn hashed(comptime Hash: type, data: []const u8, key: *[Sha512.digest_length]u8)
     return Hash.digest_length;
 }
 
-/// `data` encrypted in place, AES-128-CBC without padding: its length a multiple of 16.
-fn aes_128_cbc_encrypt(key: [aes_block]u8, iv: [aes_block]u8, data: []u8) void {
-    assert(data.len % aes_block == 0);
-    const encryptor = Aes128.initEnc(key);
-    var previous = iv;
-    var i: u32 = 0;
-    while (i < data.len) : (i += aes_block) {
-        const block = data[i..][0..aes_block];
-        for (block, previous) |*byte, previous_byte| byte.* ^= previous_byte;
-        encryptor.encrypt(block, block);
-        previous = block.*;
-    }
-    assert(i == data.len);
-}
-
 /// The file key that `wrapped` (`UE` or `OE`) holds, unwrapped with the intermediate key
 /// `intermediate`: AES-256 with a zero IV and no padding.
 fn aes_256_unwrap(
     intermediate: *const [aes_256_key_len]u8,
     wrapped: *const [aes_256_key_len]u8,
 ) [aes_256_key_len]u8 {
-    const decryptor = Aes256.initDec(intermediate.*);
+    var decryptor = Aes256.initDec(intermediate.*);
+    // Its schedule is the intermediate key's, derived from the password
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&decryptor));
     var out: [aes_256_key_len]u8 = undefined;
     var previous: [aes_block]u8 = @splat(0);
     const blocks = aes_256_key_len / aes_block;

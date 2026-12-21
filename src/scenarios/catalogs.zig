@@ -80,7 +80,47 @@ const online: World = .{
     .web = .{ .pages = &catalog_web },
 };
 
+/// The first catalog on Sources held, following nothing, its card asking what to do: its
+/// rows Search address, Remove catalog and Cancel.
+const held_first = taps.open_sources ++ [_]Step{ hold(first_row.x, first_row.y), lift, settle };
+const first_row = goto_ui.lines.place(.{ .row = 0 });
+const search_address_row = card_row(3, 0);
+const remove_row = card_row(3, 1);
+const cancel_row = card_row(3, 2);
+/// How long the place a search address gives its words is, to take it out.
+const words_place_len = "{searchTerms}".len;
+
 pub const all = [_]Scenario{
+    .{
+        .name = "a catalog's search address set on Sources is typed from its line's, refused " ++
+            "without the words' place, and searched by once it's saved",
+        .run = struct {
+            fn run() !void {
+                const typing = held_first ++ .{ search_address_row, settle };
+                var typing_world = online;
+                typing_world.snapshot = .@"catalog-search-address";
+                const typed = try play_on(typing_world, &typing);
+                try expect(typed.looks_right, "the search address typed looks different");
+                // Its words' place taken out: refused, said under the bar, still typing
+                const cut: [words_place_len]Step = @splat(taps.backspace);
+                const refused = try play_on(online, &(typing ++ cut ++ .{ taps.enter, settle }));
+                const unfinished = try play_on(online, &(typing ++ cut));
+                try expect(refused.screen_hash != unfinished.screen_hash, "it wasn't refused");
+                // Changed and saved: the catalog searched by it from then on
+                const saved = typing ++ taps.typed("x") ++ .{ taps.enter, settle };
+                const sources = try play_on(online, &saved);
+                const listed = try play_on(online, &taps.open_sources);
+                try expect(sources.screen_hash == listed.screen_hash, "Sources wasn't back");
+                const searched = saved ++ browsed(0) ++ .{ search_row, settle } ++
+                    taps.typed("novel") ++ .{ taps.enter, settle, wait(page_ms), settle };
+                const found = try play_on(online, &searched);
+                var unserved_world = online;
+                unserved_world.web = .{ .pages = &unchanged_web };
+                const unserved = try play_on(unserved_world, &searched);
+                try expect(found.screen_hash != unserved.screen_hash, "its old address was used");
+            }
+        }.run,
+    },
     .{
         .name = "a catalog held on Sources asks first, then is removed, and stays removed",
         .run = struct {
@@ -94,13 +134,13 @@ pub const all = [_]Scenario{
                 const asking = try play_on(asking_world, &held);
                 try expect(asking.looks_right, "the question to remove a catalog looks different");
                 const listed = try play_on(world, &taps.open_sources);
-                const removed = try play_on(world, &(held ++ .{ card_row(2, 0), settle }));
+                const removed = try play_on(world, &(held ++ .{ remove_row, settle }));
                 try expect(removed.screen_hash != listed.screen_hash, "the catalog stayed");
-                const cancelled = try play_on(world, &(held ++ .{ card_row(2, 1), settle }));
+                const cancelled = try play_on(world, &(held ++ .{ cancel_row, settle }));
                 try expect(cancelled.screen_hash == listed.screen_hash, "Cancel removed it");
                 // Sources opened again: still gone
                 const library = .{ taps.list_back_to_library, settle };
-                const again = held ++ .{ card_row(2, 0), settle } ++ library ++ taps.open_sources;
+                const again = held ++ .{ remove_row, settle } ++ library ++ taps.open_sources;
                 const reopened = try play_on(world, &again);
                 try expect(reopened.screen_hash == removed.screen_hash, "the catalog came back");
             }
@@ -376,6 +416,13 @@ const catalog_web = [_]World.Web.Page{
     \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
     \\ href="/files/novel.epub"/></entry></feed>
     },
+    // Its results at a search address set on Sources, its words with an x after them
+    .{ .address = "https://www.gutenberg.org/ebooks/search.opds/?query=novelx", .body =
+    \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Found: novel, x</title>
+    \\<entry><title>A Short Novel</title><author><name>Ann Writer</name></author>
+    \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+    \\ href="/files/novel.epub"/></entry></feed>
+    },
     .{ .address = "https://www.gutenberg.org/files/novel.epub", .body = test_books.scenario },
     .{ .address = "https://www.gutenberg.org/files/pages.pdf", .body = test_books.pages },
     // Another catalog, found from its address typed in the library's search, searched
@@ -404,13 +451,26 @@ const catalog_web = [_]World.Web.Page{
 };
 
 /// The catalog's web with its book's cover no picture.
-const coverless_web = web: {
+const coverless_web = served_otherwise("/covers/novel.png", "Not a picture");
+/// The catalog's web with no page at the address a search address changed on Sources
+/// gives its results at.
+const unchanged_web = served_otherwise("?query=novelx", "<html><body>Moved</body></html>");
+
+/// The catalog's web with the page at the address ending `end` saying `body` instead.
+fn served_otherwise(
+    comptime end: []const u8,
+    comptime body: []const u8,
+) [catalog_web.len]World.Web.Page {
     var pages = catalog_web;
+    var changed = 0;
     for (&pages) |*p| {
-        if (std.mem.endsWith(u8, p.address, "/covers/novel.png")) p.body = "Not a picture";
+        if (!std.mem.endsWith(u8, p.address, end)) continue;
+        p.body = body;
+        changed += 1;
     }
-    break :web pages;
-};
+    if (changed != 1) @compileError("no one page of the catalog's web ends " ++ end);
+    return pages;
+}
 
 /// Where the other catalog's search description is.
 const other_description = "https://books.example/osd.xml";

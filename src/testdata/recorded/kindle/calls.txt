@@ -565,6 +565,33 @@ spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --
 -- run
 ## the library lists a PDF by the title it gives itself, and opens it
 -- run
+## a catalog's search address set on Sources is typed from its line's, refused without the words' place, and searched by once it's saved
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/search.opds/?query=novelx 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+-- run
+/bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks.opds/ 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 1
+spawn /bin/sh -c set -e\nfetch() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 -o "$1" "$2"; }\nfetch_most() { curl -fsSLg --retry 2 --connect-timeout 20 --max-time 720 --max-filesize "$3" -o "$1" "$2"; }\nunpack() { unzip -o -q "$1" -d "$2"; }\nrm -rf "$1"\nmkdir -p "$1/pictures"\nfetch_most "$1/fetched" "$2" "$3"\ntest -s "$1/fetched" fetch $RUN/opds-new https://www.gutenberg.org/ebooks/search.opds/?query=novelx 2097152
+/usr/bin/lipc-set-prop com.lab126.powerd preventScreenSaver 0
 ## a catalog held on Sources asks first, then is removed, and stays removed
 -- run
 /bin/sh -c echo '{}' | /usr/bin/lipc-hash-prop com.lab126.wifid currentEssid

@@ -1,10 +1,11 @@
 //! The Sources page, opened from the library's panel: the reading lists followed, each
 //! with how many of its posts wait to be got, then the catalogs browsed (opds_catalogs.zig),
 //! a page of them at a time read from disk. A list tapped shows its articles alone in
-//! the library, and a catalog tapped is browsed; one held asks whether to stop following
-//! it, or to remove it; Check now and Add are the library's to do once the page has
-//! closed, as a check runs while the library is in front (screens/library.zig
-//! `sources_ended`).
+//! the library, and a catalog tapped is browsed; a list held asks whether to stop
+//! following it, and a catalog held whether to type the address its search results are
+//! at (its line's search, screens/opds_search.zig `AddressEntry`), or remove it; Check
+//! now and Add are the library's to do once the page has closed, as a check runs while
+//! the library is in front (screens/library.zig `sources_ended`).
 const std = @import("std");
 const assert = std.debug.assert;
 const app = @import("../app.zig");
@@ -20,6 +21,8 @@ const opds_catalogs = @import("../opds_catalogs.zig");
 const source_lines = @import("../source_lines.zig");
 const screen = @import("screen.zig");
 const sources_ui = @import("../ui/sources.zig");
+const opds_search = @import("opds_search.zig");
+const url = @import("../web/url.zig");
 
 /// How the page ended, but for closing: a list or a catalog tapped, by its row among
 /// its kind's on the page shown, or one of its buttons.
@@ -36,25 +39,29 @@ pub fn make(a: *app.App) Sources {
 const Row = union(enum) { list: u32, catalog: u32 };
 
 /// The rows a card asking to stop following a list has: Stop following, then Cancel;
-/// and one asking to remove a catalog: Remove catalog, then Cancel.
+/// and one asking what to do with a catalog: set its Search address, Remove catalog, or
+/// Cancel.
 const list_rows = [_]card.Row{
     .{ .label = "Stop following", .danger = true },
     .{ .label = "Cancel" },
 };
 const catalog_rows = [_]card.Row{
+    .{ .label = "Search address" },
     .{ .label = "Remove catalog", .danger = true },
     .{ .label = "Cancel" },
 };
-const Removing = enum { remove, cancel };
-/// The options of either card, a row each.
-const removing = [_]Removing{ .remove, .cancel };
+const Choice = enum { search_address, remove, cancel };
+/// The options of each card, a row each.
+const list_choices = [_]Choice{ .remove, .cancel };
+const catalog_choices = [_]Choice{ .search_address, .remove, .cancel };
 
 comptime {
-    // A row an option, the one that removes first
-    assert(list_rows.len == removing.len);
-    assert(catalog_rows.len == removing.len);
+    // A row an option, the one that removes marked
+    assert(list_rows.len == list_choices.len);
+    assert(catalog_rows.len == catalog_choices.len);
     assert(list_rows[0].danger);
-    assert(catalog_rows[0].danger);
+    assert(catalog_rows[1].danger);
+    assert(catalog_choices[1] == .remove);
 }
 
 pub const Sources = struct {
@@ -76,8 +83,13 @@ pub const Sources = struct {
     /// The row held, on the page shown, while its card asks what to do with it.
     held: Row = .{ .list = 0 },
     under: display.Backdrop = undefined,
-    remove: card_screen.Card = undefined,
-    remove_ending: ?screen.Ending(u32) = null,
+    asking: card_screen.Card = undefined,
+    asking_ending: ?screen.Ending(u32) = null,
+    /// A held catalog's search address typed (screens/opds_search.zig), and which screen
+    /// over the page is open.
+    address: opds_search.AddressEntry = undefined,
+    address_ending: ?screen.Ending(opds_search.Address) = null,
+    over: enum { asking, address } = .asking,
 
     /// The rows of both kinds, in all.
     fn count(s: *const Sources) u32 {
@@ -204,7 +216,7 @@ pub const Sources = struct {
     }
 
     /// A row held asks first whether to stop following its list, or remove its
-    /// catalog; anything else held is taken as a tap.
+    /// catalog: set its search address, or remove it; anything else held is a tap.
     pub fn on_action(s: *Sources, action: input_mod.Action) !screen.Step(Chosen) {
         if (action != .hold) return .stay; // A finger followed after a hold does nothing
         const h = action.hold;
@@ -229,24 +241,77 @@ pub const Sources = struct {
             .list => &list_rows,
             .catalog => &catalog_rows,
         };
-        s.remove = card_screen.over(s.a, s.under, name, note, rows, null);
-        return .{ .push = screen.open(&s.remove, &s.remove_ending) };
+        s.asking = card_screen.over(s.a, s.under, name, note, rows, null);
+        s.over = .asking;
+        return .{ .push = screen.open(&s.asking, &s.asking_ending) };
+    }
+
+    /// The screen over the page ended: the card asking about the row held, or a held
+    /// catalog's search address typed.
+    pub fn on_resume(s: *Sources) !screen.Step(Chosen) {
+        assert(s.lists_filled + s.catalogs_filled <= goto.lines.rows);
+        return switch (s.over) {
+            .asking => s.asked(),
+            .address => s.address_typed(),
+        };
     }
 
     /// The card asking about the row held ended: its list followed no more, or its
-    /// catalog removed, the page read again.
-    pub fn on_resume(s: *Sources) !screen.Step(Chosen) {
-        assert(s.remove_ending != null); // Its card, the one screen it opens, ended
+    /// catalog removed, the page read again; or the catalog's search address to type.
+    fn asked(s: *Sources) screen.Step(Chosen) {
+        assert(s.asking_ending != null); // Its card ended
         card_screen.closed_quietly(s.a, s.under);
         const dir = s.a.state_dir;
-        if (card_screen.picked(Removing, s.remove_ending.?, &removing) == .remove) {
+        const choices: []const Choice = switch (s.held) {
+            .list => &list_choices,
+            .catalog => &catalog_choices,
+        };
+        switch (card_screen.picked(Choice, s.asking_ending.?, choices) orelse .cancel) {
+            .cancel => {},
             // Unwritten, the row shows still there when read again below, and the log
             // says so (`unfollow`, `remove`)
-            switch (s.held) {
+            .remove => switch (s.held) {
                 .list => |row| _ = reading_lists.unfollow(dir, s.list(row).key),
                 .catalog => |row| _ = opds_catalogs.remove(dir, s.catalog(row).key),
-            }
+            },
+            .search_address => return s.address_asked(s.held.catalog),
         }
+        s.read();
+        return .{ .redraw = .all };
+    }
+
+    /// The search address of the catalog on row `row` of the catalogs shown to type,
+    /// from the one its line gives, if any.
+    fn address_asked(s: *Sources, row: u32) screen.Step(Chosen) {
+        assert(s.held == .catalog); // Asked only of a catalog's card
+        const catalog_held = s.catalog(row);
+        var address_buffer: [url.address_bytes_max]u8 = undefined;
+        var search_buffer: [url.address_bytes_max]u8 = undefined;
+        const dir = s.a.state_dir;
+        const found = opds_catalogs.listed(dir, catalog_held.key, &address_buffer, &search_buffer);
+        const line = found orelse {
+            s.read(); // Listed no more
+            return .{ .redraw = .all };
+        };
+        s.address = opds_search.make_address(s.a, catalog_held.name(), line.search);
+        s.over = .address;
+        return .{ .push = screen.open(&s.address, &s.address_ending) };
+    }
+
+    /// A held catalog's search address typed, or not: its line written with it, the
+    /// page read again.
+    fn address_typed(s: *Sources) screen.Step(Chosen) {
+        assert(s.address_ending != null);
+        assert(s.held == .catalog);
+        switch (s.address_ending.?) {
+            // Unwritten, the log says so (`set_search`)
+            .done => |typed| {
+                const key = s.catalog(s.held.catalog).key;
+                _ = opds_catalogs.set_search(s.a.state_dir, key, typed.slice());
+            },
+            .closed, .interrupted => {},
+        }
+        s.over = .asking;
         s.read();
         return .{ .redraw = .all };
     }
@@ -268,9 +333,9 @@ fn waiting_note(buffer: *[note_bytes_max]u8, waiting: u32) []const u8 {
     return note;
 }
 
-/// What the cards asking to remove a row say under its name.
+/// What the cards asking about a row say under its name.
 const list_note = "Stop following it? Its saved articles stay.";
-const catalog_note = "Remove it from Sources? Books got from it stay.";
+const catalog_note = "Set where it's searched, or remove it. Books got from it stay.";
 
 /// The most a row's note takes: "N new".
 const note_bytes_max = std.fmt.count("{d} new", .{std.math.maxInt(u32)});

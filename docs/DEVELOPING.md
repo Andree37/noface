@@ -214,6 +214,7 @@ files of an older version are made again once.
 | The library's index | `file_format` in `src/library/index.zig` |
 | A book's cover, and how a page is drawn | `drawn_by` in `src/render/cover.zig` |
 | The PDF page a book was left on, as shown | `version` in `src/screens/reader/shown_store.zig` |
+| The reading lists followed and the catalogs browsed | `version` in `src/source_lines.zig` |
 
 ## The one dependency
 

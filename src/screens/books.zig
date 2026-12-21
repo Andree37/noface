@@ -177,7 +177,7 @@ pub const Look = struct {
 
 /// One reading list the Articles view shows alone: its name, as the heading says it, and
 /// its folder in the Articles folder, named from it as a getting names it
-/// (article_download.zig `list_path`).
+/// (article_download.zig `titled_folder`).
 pub const OneList = struct {
     /// Its key, by which its items wait to be got (reading_lists.zig `Of`).
     key: u64 = 0,

@@ -22,6 +22,7 @@ const os = @import("sys/os.zig");
 const article_download = @import("article_download.zig");
 const feed_mod = @import("web/feed.zig");
 const fetched_model = @import("model/fetched.zig");
+const catalog = @import("model/catalog.zig");
 const url = @import("web/url.zig");
 const source_lines = @import("source_lines.zig");
 const unicode = @import("text/unicode.zig");
@@ -669,8 +670,12 @@ pub const Get = struct {
             if (!is_followed(places.data_dir, item.list_key)) continue;
             var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
             const docs = places.documents;
-            const folder = article_download.list_path(&folder_buffer, docs, item.list) catch
-                continue;
+            const folder = article_download.titled_folder(
+                &folder_buffer,
+                docs,
+                catalog.articles_folder,
+                item.list,
+            ) catch continue;
             const data_dir = places.data_dir;
             // Named, if it isn't, as its folder is: Sources then finds its articles by it
             const list_title = title_kept(item.list);
@@ -706,7 +711,7 @@ pub const Get = struct {
         if (passing and tries < tries_max) {
             mark_waiting(data_dir, g.line_offset, @intCast('0' + tries)); // Waits on
         } else {
-            note_tried(data_dir, link_key(g.link.address()));
+            note_tried(data_dir, link_key(g.link.to.address()));
             mark_waiting(data_dir, g.line_offset, done_mark);
         }
         g.done += 1;

@@ -47,8 +47,8 @@ is complete ([how it was measured](docs/DEVELOPING.md#how-the-speed-comparison-w
   page of their own, where one can be shown alone, checked, or no longer followed. An
   article can be deleted from its actions.
 - Book catalogs that publish an OPDS 1.2 feed, browsed on the e-reader: a catalog's
-  sections and pages, its search where it offers one, and a book's author and
-  description. Download saves its EPUB, or else its PDF, in a `Catalogs` folder, when
+  sections and pages, its search where it offers one or its address is given, and a
+  book's author, description and cover. Download saves its EPUB, or else its PDF, in a `Catalogs` folder, when
   the catalog gives it freely. Project Gutenberg is offered from the start; others are
   added by typing their address into the library's search. Catalogs that need a
   sign-in aren't supported yet.

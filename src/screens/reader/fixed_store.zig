@@ -27,6 +27,8 @@
 //! unlocked.
 const std = @import("std");
 const assert = std.debug.assert;
+/// Lines for noface's log, which the tests keep quiet (logging.zig).
+const log = std.log.scoped(.fixed_store);
 const text_draw = @import("../../render/text_draw.zig");
 const painter_mod = @import("../../render/painter.zig");
 const digest = @import("../../base/digest.zig");
@@ -262,9 +264,16 @@ pub fn load(store: *Store, alloc: std.mem.Allocator, pages: u32) ?Saved {
     assert(store.path.len > 0);
     assert(store.measured == null); // Read once, as the book opens
     assert(pages > 0);
-    const data = file.read_whole(alloc, store.path) catch return null;
+    const data = file.read_whole(alloc, store.path) catch |err| {
+        log.info("pdf saved: none read: {s}", .{@errorName(err)});
+        return null;
+    };
     const want: Want = .{ .key = store.key, .faces_print = store.faces_print, .pages = pages };
     const saved = decode(alloc, data, want) orelse {
+        // Why, as far as the head tells: another version's, another book's or screen's,
+        // or its records (another face, or damaged)
+        const why = if (file_format.holds(data, want.key)) "its records" else "its head";
+        log.info("pdf saved: not read, by {s}", .{why});
         alloc.free(data);
         return null;
     };
@@ -293,13 +302,23 @@ pub fn save(
     if (store.measured) |held| if (count <= held) return;
     // Pages read as saved in it keep depending on it, whatever this opening drew
     const face: Face = .{ .used = store.stand_in or stand_in, .print = store.faces_print };
-    const head = encode_head(alloc, store.key, face, paragraphs, ink, measured) catch return;
+    const head = encode_head(alloc, store.key, face, paragraphs, ink, measured) catch |err| {
+        log.info("pdf saved: not made: {s}", .{@errorName(err)});
+        return;
+    };
     defer alloc.free(head);
-    const parts = alloc.alloc([]const u8, paragraphs.len + 1) catch return;
+    const parts = alloc.alloc([]const u8, paragraphs.len + 1) catch |err| {
+        log.info("pdf saved: not made: {s}", .{@errorName(err)});
+        return;
+    };
     defer alloc.free(parts);
     parts[0] = head;
     for (parts[1..], paragraphs) |*part, paragraph| part.* = paragraph.text;
-    if (!file.write_parts(store.path, parts)) return;
+    if (!file.write_parts(store.path, parts)) {
+        log.info("pdf saved: not written", .{});
+        return;
+    }
+    log.info("pdf saved: {d} pages, {d} measured", .{ paragraphs.len, count });
     store.measured = count;
     store.stand_in = face.used;
 }

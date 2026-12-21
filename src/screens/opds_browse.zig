@@ -5,8 +5,10 @@
 //! into are rows of their own, Previous page and Next page; the back link goes back up
 //! the pages opened, each fetched again, so only the page shown is ever in memory, in
 //! the book's region, free while the library is in front (`budget`). A fetch that fails
-//! leaves the page shown as it was, saying why on the line under the heading. Ends with
-//! how many books were saved from it.
+//! leaves the page shown as it was, saying why on the line under the heading. Any other
+//! entry opens its card, its author and what it's about, with Download when it offers
+//! a book freely: got into the catalog's folder in the Catalogs folder of the documents
+//! (article_download.zig `Book`). Ends with how many books were saved from it.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -14,6 +16,12 @@ const log = std.log.scoped(.opds_browse);
 const line_of = @import("../text/line.zig").of;
 const path_in = @import("../base/path.zig").path_in;
 const app = @import("../app.zig");
+const display = @import("../display.zig");
+const card = @import("../ui/card.zig");
+const draw_ui = @import("../ui/draw.zig");
+const style = @import("../ui/style.zig");
+const card_screen = @import("card.zig");
+const opds_catalogs = @import("../opds_catalogs.zig");
 const goto = @import("../ui/goto.zig");
 const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
@@ -176,6 +184,22 @@ fn row_at(shape: Shape, index: u32) RowIs {
     return .next;
 }
 
+/// What a row of an entry's card does: nothing (its summary's, Cancel), or get its book.
+const Option = enum { none, download };
+/// An entry's card's rows: its summary's, then Download, then Cancel, always as many,
+/// so its rows stand where a finger learns them.
+const summary_rows = card.rows_longest - 2;
+/// The card over a book being got.
+const cancel_rows = [_]card.Row{.{ .label = "Cancel" }};
+/// What the line under the heading says when Wi-Fi can't be had.
+const airplane_said = "Airplane mode is on. Turn it off in the light panel.";
+const no_wifi_said = "No Wi-Fi. Connect to a network, then try again.";
+
+comptime {
+    assert(summary_rows > 0); // A line of the summary, at least
+    assert(summary_rows + 2 == card.rows_longest); // Then Download and Cancel
+}
+
 /// What a fetch is for, once it's read: a page opened from the one shown, the one shown
 /// given way to its next or previous, or the page under it gone back to.
 const Wanted = enum { open, replace, back };
@@ -187,7 +211,7 @@ pub const Browsing = struct {
     a: *app.App,
     budget: memory.Budget,
     going: online.Going = .{},
-    step: enum { connecting, fetching, shown } = .connecting,
+    step: enum { connecting, fetching, shown, downloading } = .connecting,
     /// The page being fetched, and what for, its fetch while it runs, and when it's
     /// given up on.
     target_buffer: [url.address_bytes_max]u8 = undefined,
@@ -208,6 +232,16 @@ pub const Browsing = struct {
     title_len: u32 = 0,
     /// How many books were saved from it.
     saved: u32 = 0,
+    /// The entry whose card is open, or whose book is being got, by its index on the
+    /// page shown, and its getting.
+    entry: u32 = 0,
+    book: article_download.Book = .{},
+    /// The page as it was drawn under the card, and the card, its rows' text the page's.
+    under: display.Backdrop = undefined,
+    card: card_screen.Card = undefined,
+    card_rows: [card.rows_longest]card.Row = undefined,
+    card_options: [card.rows_longest]Option = undefined,
+    card_ending: ?screen.Ending(u32) = null,
 
     fn target(b: *const Browsing) []const u8 {
         assert(b.target_len > 0);
@@ -231,6 +265,7 @@ pub const Browsing = struct {
 
     pub fn draw(b: *Browsing, _: screen.Part) !void {
         assert(b.title_len > 0);
+        if (b.step == .downloading) return b.draw_downloading();
         const a = b.a;
         const page = a.display.on_screen();
         const name = b.title_buffer[0..b.title_len];
@@ -253,6 +288,27 @@ pub const Browsing = struct {
         try a.display.show_band(0, a.display.screen.height);
     }
 
+    /// A book being got: a card over the page it was chosen on, saying which, with
+    /// Cancel, as following a list's is drawn (screens/list_follow.zig).
+    fn draw_downloading(b: *Browsing) !void {
+        assert(b.step == .downloading);
+        const a = b.a;
+        assert(b.under.holds(&a.display));
+        const page = a.display.compose(b.under);
+        const title = b.entry_title(b.entry);
+        try card.render_with(a.ui, page, "Downloading", title, &cancel_rows, null);
+        a.display.put_composed();
+        try a.display.show_band(0, a.display.screen.height);
+    }
+
+    /// What entry `index` of the page shown is called: its title, or its site.
+    fn entry_title(b: *const Browsing, index: u32) []const u8 {
+        assert(b.page != null);
+        assert(index < b.page.?.items.len);
+        const item = b.page.?.items[index];
+        return if (item.title.len > 0) item.title else url.host(item.address);
+    }
+
     /// What row `row` says.
     fn label_of(b: *const Browsing, row: RowIs) []const u8 {
         assert(b.page != null); // Rows are a page's
@@ -261,10 +317,7 @@ pub const Browsing = struct {
             .search => "Search",
             .previous => "Previous page",
             .next => "Next page",
-            .entry => |index| entry: {
-                const item = b.page.?.items[index];
-                break :entry if (item.title.len > 0) item.title else url.host(item.address);
-            },
+            .entry => |index| b.entry_title(index),
         };
     }
 
@@ -274,6 +327,7 @@ pub const Browsing = struct {
         const line = switch (b.step) {
             .connecting => "Connecting to Wi-Fi\u{2026}",
             .fetching => "Opening\u{2026}",
+            .downloading => "Downloading\u{2026}", // Under its card
             .shown => if (b.about_len > 0) b.about_buffer[0..b.about_len] else counted: {
                 const entries = b.shape().entries;
                 const plural = if (entries == 1) "y" else "ies";
@@ -287,6 +341,12 @@ pub const Browsing = struct {
 
     pub fn on_tap(b: *Browsing, t: screen.Tap) !screen.Step(u32) {
         assert(b.title_len > 0);
+        if (b.step == .downloading) {
+            // Its card's Cancel; anything else on it, or above it, does nothing
+            if (card.hit_with(t.y, cancel_rows.len, null) != 0) return .stay;
+            if (b.book.job != null) b.book.cancel();
+            return b.said("Not saved.");
+        }
         const s = b.shape();
         assert(b.rows.page < goto.page_count(row_count(s))); // A page of rows there is
         return switch (b.rows.tap(t.x, t.y, row_count(s))) {
@@ -310,6 +370,7 @@ pub const Browsing = struct {
     fn back(b: *Browsing) screen.Step(u32) {
         assert(b.title_len > 0);
         assert(b.trail.count <= trail_max);
+        assert(b.step != .downloading); // Its card takes the taps
         if (b.step != .shown) {
             if (b.job) |*job| job.cancel();
             b.job = null;
@@ -323,7 +384,7 @@ pub const Browsing = struct {
         return .{ .done = b.ended() };
     }
 
-    /// Row `row` tapped: another page of the catalog opened.
+    /// Row `row` tapped: another page of the catalog opened, or an entry's card.
     fn chose(b: *Browsing, row: RowIs) screen.Step(u32) {
         assert(b.page != null); // Rows are a page's
         assert(b.step == .shown); // A page's rows are tapped once it's read
@@ -334,11 +395,115 @@ pub const Browsing = struct {
             .next => return b.ask(page.next.?, .replace),
             .entry => |index| {
                 const item = page.items[index];
-                const leads = item.catalog orelse return .stay;
-                if (item.file != null) return .stay;
-                return b.ask(leads, .open);
+                // A section, offering no book: its page; a book, or anything else: its card
+                if (item.file == null) {
+                    if (item.catalog) |leads| return b.ask(leads, .open);
+                }
+                return b.open_card(index);
             },
         }
+    }
+
+    /// Entry `index`'s card: its title, its author (or its site), its summary on the
+    /// quiet rows the card has, then Download, when it offers a book freely, and Cancel.
+    /// Its rows' text is the page's, kept in the budget while the card is open.
+    fn open_card(b: *Browsing, index: u32) screen.Step(u32) {
+        assert(b.page != null);
+        const a = b.a;
+        const item = b.page.?.items[index];
+        b.entry = index;
+        const width: f32 = @floatFromInt(a.display.screen.width - 2 * style.margin);
+        var rest = item.summary;
+        for (0..summary_rows) |i| {
+            // Wrapped a row's width at a time, the last clipped where it runs out
+            const last = i + 1 == summary_rows;
+            const end = if (last or rest.len == 0) rest.len else wrapped: {
+                break :wrapped draw_ui.line_end(a.ui.small, rest, width) catch rest.len;
+            };
+            b.card_rows[i] = .{ .label = rest[0..end], .quiet = true };
+            b.card_options[i] = .none;
+            rest = std.mem.trimStart(u8, rest[end..], " ");
+        }
+        b.card_rows[summary_rows] = if (item.file != null)
+            .{ .label = "Download" }
+        else
+            .{ .label = "Not offered to download freely", .quiet = true };
+        b.card_options[summary_rows] = if (item.file != null) .download else .none;
+        b.card_rows[summary_rows + 1] = .{ .label = "Cancel" };
+        b.card_options[summary_rows + 1] = .none;
+        const subtitle = if (item.author.len > 0) item.author else url.host(item.address);
+        b.under = a.display.keep_screen();
+        b.card = card_screen.over(a, b.under, b.entry_title(index), subtitle, &b.card_rows, null);
+        return .{ .push = screen.open(&b.card, &b.card_ending) };
+    }
+
+    /// The card of an entry ended: its book got, if Download was tapped, else the page
+    /// as it was.
+    pub fn on_resume(b: *Browsing) !screen.Step(u32) {
+        assert(b.card_ending != null); // Its card, the one screen it opens, ended
+        assert(b.step == .shown);
+        card_screen.closed_quietly(b.a, b.under);
+        const picked = card_screen.picked(Option, b.card_ending.?, &b.card_options) orelse .none;
+        switch (picked) {
+            .none => return .{ .redraw = .all },
+            .download => {
+                b.step = .downloading;
+                b.about_len = 0;
+                return b.download_ticked(os.now_us());
+            },
+        }
+    }
+
+    /// The book being got a step on: Wi-Fi asked for, then its fetch started, then, once
+    /// it's over, what came of it said.
+    fn download_ticked(b: *Browsing, now: u64) screen.Step(u32) {
+        assert(b.step == .downloading);
+        assert(b.page != null);
+        if (b.book.job == null) {
+            switch (b.going.poll(b.a, now)) {
+                .airplane => return b.said(airplane_said),
+                .no_wifi => return b.said(no_wifi_said),
+                .waiting => return .{ .redraw = .all },
+                .connected => return b.download_started(now),
+            }
+        }
+        if (b.book.waiting(now)) return .stay;
+        const outcome = b.book.tick(now) orelse return .stay;
+        log.info("catalog book: {s}", .{@tagName(outcome)});
+        switch (outcome) {
+            .book => {
+                b.saved += 1;
+                var buffer: [about_bytes_max]u8 = undefined;
+                return b.said(line_of(&buffer, "Saved: {s}", .{b.entry_title(b.entry)}));
+            },
+            .not_book => return b.said("What came wasn't a book noface opens."),
+            .not_fetched => |failure| return b.said(failure.said()),
+            .too_long => return b.said("The book took too long to fetch."),
+            .not_saved => return b.said("The book couldn't be saved."),
+        }
+    }
+
+    /// Wi-Fi on: the entry's book fetched into the catalog's folder of the Catalogs
+    /// folder, named after the entry.
+    fn download_started(b: *Browsing, now: u64) screen.Step(u32) {
+        assert(b.step == .downloading);
+        assert(b.book.job == null);
+        const a = b.a;
+        const item = b.page.?.items[b.entry];
+        const file_address = item.file.?; // Download is offered only with one
+        const name = b.title_buffer[0..b.title_len];
+        var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const folder = article_download.titled_folder(
+            &folder_buffer,
+            a.documents,
+            opds_catalogs.folder_name,
+            name,
+        ) catch return b.said("The book couldn't be saved.");
+        const title = b.entry_title(b.entry);
+        if (!b.book.start(a.state_dir, folder, file_address, title, now)) {
+            return b.said("The book couldn't be saved.");
+        }
+        return .{ .redraw = .all };
     }
 
     /// The page at `address` fetched, for `wanted`, as soon as Wi-Fi is on.
@@ -370,6 +535,7 @@ pub const Browsing = struct {
             .shown => .stay,
             .connecting => b.connect(now),
             .fetching => b.fetch_ticked(now),
+            .downloading => b.download_ticked(now),
         };
     }
 
@@ -378,8 +544,8 @@ pub const Browsing = struct {
         assert(b.step == .connecting);
         assert(b.job == null);
         switch (b.going.poll(b.a, now)) {
-            .airplane => return b.said("Airplane mode is on. Turn it off in the light panel."),
-            .no_wifi => return b.said("No Wi-Fi. Connect to a network, then try again."),
+            .airplane => return b.said(airplane_said),
+            .no_wifi => return b.said(no_wifi_said),
             .waiting => return .{ .redraw = .all },
             .connected => {},
         }
@@ -506,6 +672,7 @@ pub const Browsing = struct {
         assert(b.title_len > 0);
         if (b.job) |*job| job.cancel();
         b.job = null;
+        if (b.book.job != null) b.book.cancel();
         b.budget.reset(.give_back);
         b.page = null;
         b.going.give_back(b.a);

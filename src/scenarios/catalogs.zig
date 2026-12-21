@@ -1,7 +1,8 @@
 //! The catalogs on the Sources page: listed below the reading lists, one removed, and
-//! one browsed, its sections and its pages of books. The web they reach is the
-//! scenario's own, written here: a catalog served at Project Gutenberg's address, which
-//! Sources lists until it's removed, with books and words of its own, never Gutenberg's.
+//! one browsed, its sections, its pages of books and a book saved from it. The web they
+//! reach is the scenario's own, written here: a catalog served at Project Gutenberg's
+//! address, which Sources lists until it's removed, with books and words of its own,
+//! never Gutenberg's.
 const std = @import("std");
 const harness = @import("harness.zig");
 const World = harness.World;
@@ -17,6 +18,7 @@ const card_row = taps.card_row;
 const tap_on = taps.tap_on;
 const wait = taps.wait;
 const goto_ui = @import("../ui/goto.zig");
+const card_ui = @import("../ui/card.zig");
 const test_books = @import("../testdata/books.zig");
 
 /// Time for a page of a catalog to come: Wi-Fi on the first tick, the page read on the
@@ -27,6 +29,15 @@ const page_ms = 4 * std.time.ms_per_s;
 fn opened(index: u32) [4]Step {
     return .{ tap_on(goto_ui.place(.{ .row = index })), settle, wait(page_ms), settle };
 }
+
+/// Entry row `index` of the page shown tapped: its card.
+fn card_of(index: u32) [2]Step {
+    return .{ tap_on(goto_ui.place(.{ .row = index })), settle };
+}
+
+/// A book's card's Download, under the rows of what it's about: always the row before
+/// its last, as the card always has as many.
+const download = card_row(card_ui.rows_longest, card_ui.rows_longest - 2);
 
 /// The back link tapped, and the page it goes back to waited for.
 const back = [_]Step{ taps.list_back_to_library, settle, wait(page_ms), settle };
@@ -108,6 +119,47 @@ pub const all = [_]Scenario{
                     settle,
                 }));
                 try expect(left.screen_hash == closed.screen_hash, "Library didn't leave it");
+            }
+        }.run,
+    },
+    .{
+        .name = "a book's card shows its author and what it's about, with Download for a " ++
+            "book given freely, and none for one only sold",
+        .run = struct {
+            fn run() !void {
+                var card_world = online;
+                card_world.snapshot = .@"catalog-book";
+                const novel = try play_on(card_world, &(popular ++ card_of(0)));
+                try expect(novel.looks_right, "a book's card looks different");
+                const sold = try play_on(online, &(popular ++ card_of(1)));
+                try expect(sold.screen_hash != novel.screen_hash, "Only Sold offers Download");
+                // Its row in Download's place says why, and closes the card, nothing got
+                const sold_tapped = popular ++ card_of(1) ++ .{ download, settle };
+                const tapped = try play_on(online, &sold_tapped);
+                const page = try play_on(online, &popular);
+                try expect(tapped.screen_hash == page.screen_hash, "a book only sold came");
+            }
+        }.run,
+    },
+    .{
+        .name = "Download saves a book in the catalog's folder in Catalogs, an EPUB, or a " ++
+            "PDF for one offered only as that, and the library shows it once the catalog's left",
+        .run = struct {
+            fn run() !void {
+                const leave = back ++ .{ taps.list_back_to_library, settle };
+                const got = popular ++ card_of(0) ++ .{ download, settle, wait(page_ms), settle };
+                var saved_world = online;
+                saved_world.snapshot = .@"catalog-saved";
+                const saved = try play_on(saved_world, &(got ++ leave));
+                try expect(saved.looks_right, "the library with the book saved looks different");
+                const none = try play_on(online, &(popular ++ leave));
+                try expect(saved.screen_hash != none.screen_hash, "no book was saved");
+                // The next page's book, a PDF alone, after Previous page's row
+                const pdf = popular ++ opened(2) ++ card_of(1) ++
+                    .{ download, settle, wait(page_ms), settle };
+                const pdf_saved = try play_on(online, &(pdf ++ leave));
+                try expect(pdf_saved.screen_hash != none.screen_hash, "no PDF was saved");
+                try expect(pdf_saved.screen_hash != saved.screen_hash, "the PDF saved an EPUB");
             }
         }.run,
     },

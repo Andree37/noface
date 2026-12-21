@@ -792,7 +792,12 @@ const Browser = struct {
         b.invariants();
         assert(b.over == .none); // In front, ticking
         const now: Now = .read();
-        const next: Next = switch (b.due(now)) {
+        const chore = b.due(now);
+        // The chore named in the log when it keeps a touch waiting (screen.zig `took_long`)
+        defer if (screen.took_long(now.mono_us)) |ms| {
+            log.info("slow chore: {s}, {d} ms", .{ @tagName(chore), ms });
+        };
+        const next: Next = switch (chore) {
             .woken_list => try b.on_woken_read(),
             .status => status: {
                 try b.read_status();

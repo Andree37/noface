@@ -745,6 +745,21 @@ pub fn run_root(a: *app.App, root: anytype) !Ending(@TypeOf(root.*).Result) {
     return ending.?;
 }
 
+/// Work on a tick longer than this keeps a touch made meanwhile waiting longer than the
+/// panel's quickest refresh takes: worth saying in the log, with what it was.
+const slow_turn_us: u64 = @as(u64, quickest_refresh_ms) * std.time.us_per_ms;
+const quickest_refresh_ms = device.refreshes(device.target).quickest_ms;
+
+/// How long since `started_us`, in ms, when that's longer than `slow_turn_us`: work a
+/// touch would have waited for, to log; null for a turn that kept none waiting long.
+pub fn took_long(started_us: u64) ?u64 {
+    const now = os.now_us();
+    assert(now >= started_us); // The monotonic clock
+    const took_us = now - started_us;
+    if (took_us <= slow_turn_us) return null;
+    return took_us / std.time.us_per_ms;
+}
+
 /// A screen to copy from: a counter that finishes on its third tap. A real one draws
 /// in `draw` (see battery.zig, the smallest), and keeps what it shows in its fields.
 const Example = struct {

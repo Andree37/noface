@@ -1,0 +1,351 @@
+//! A file of web addresses noface keeps in its data folder, one a line with its title
+//! after a tab (`Store`): the reading lists followed (reading_lists.zig), and the
+//! catalogs browsed (opds_catalogs.zig). A reader may write one over USB too: a line
+//! starting with # is a note, kept as it is whenever noface writes the file again. A
+//! store may name lines it holds before its file is ever written (`defaults`): read as
+//! the file while there's none, and written with the file the first time noface
+//! changes it, so one taken out stays out. Every read is bounded (`bytes_max`), the file
+//! mapped rather than read where only a pass over it is wanted.
+const std = @import("std");
+const assert = std.debug.assert;
+const path_in = @import("base/path.zig").path_in;
+const file = @import("sys/file.zig");
+const url = @import("web/url.zig");
+const unicode = @import("text/unicode.zig");
+const test_paths = @import("sys/test_paths.zig");
+
+/// The most a file is read to: thousands of addresses.
+pub const bytes_max = 256 << 10;
+/// The most of a line's title kept, cut on a character: a card's line.
+pub const title_bytes_max = 160;
+/// What a rewriting writes through.
+const rewrite_buffer_bytes = 4096;
+/// The seed of a line's key: what the reading lists' waiting file has named its lists by
+/// since it was first written (reading_lists.zig, whose links' keys are seeded 0).
+const key_seed = 1;
+
+/// A line, as the file gives it: its address, and its title, empty on a line written
+/// before titles were kept or by hand without one.
+pub const Line = struct { address: []const u8, title: []const u8 };
+
+/// A line's key, by which others name it: its address's hash.
+pub fn key(address: []const u8) u64 {
+    assert(address.len > 0);
+    assert(address.len <= bytes_max);
+    return std.hash.Wyhash.hash(key_seed, address);
+}
+
+/// `title` cut on a character to `title_bytes_max`, as a line keeps it.
+pub fn title_kept(title: []const u8) []const u8 {
+    const fits: u32 = @intCast(@min(title.len, title_bytes_max));
+    const length = unicode.start_at_or_before(title, fits); // Never half a character
+    const kept = title[0..length];
+    assert(kept.len <= title_bytes_max);
+    return kept;
+}
+
+/// The address a line follows: its first word, when that's one noface fetches; null for
+/// a blank line, a note (`#`), or anything else.
+fn address_in(text: []const u8) ?[]const u8 {
+    var words = std.mem.tokenizeAny(u8, text, " \t\r");
+    const address = words.next() orelse return null;
+    if (address[0] == '#') return null;
+    if (!url.fetchable(address)) return null;
+    assert(address.len <= text.len);
+    return address;
+}
+
+/// The line `text` gives: its address (`address_in`), and the title after the tab that
+/// follows it, trimmed, or empty for none; null for none.
+pub fn line_in(text: []const u8) ?Line {
+    const address = address_in(text) orelse return null;
+    // The address is a slice of the text: what follows it is the rest
+    const address_end = @intFromPtr(address.ptr) - @intFromPtr(text.ptr) + address.len;
+    assert(address_end <= text.len);
+    const rest = text[address_end..];
+    const tabbed = std.mem.startsWith(u8, rest, "\t");
+    // To the next tab, if there's one: a title may be a field among others
+    const after = if (tabbed) rest[1..] else "";
+    const field = after[0 .. std.mem.indexOfScalar(u8, after, '\t') orelse after.len];
+    const title = std.mem.trim(u8, field, " \r");
+    assert(title.len < text.len);
+    return .{ .address = address, .title = title };
+}
+
+/// A line as a page shows it: its key, and its name, by what named it: a title (its
+/// line's, or one a store gave it since), else its site.
+pub const Named = struct {
+    key: u64,
+    name_buffer: [title_bytes_max]u8 = undefined,
+    name_len: u32 = 0,
+    titled: bool = false,
+
+    pub fn name(n: *const Named) []const u8 {
+        assert(n.name_len > 0);
+        assert(n.name_len <= n.name_buffer.len);
+        return n.name_buffer[0..n.name_len];
+    }
+
+    /// Named `text`, a title, cut on a character to fit.
+    pub fn titled_as(n: *Named, text: []const u8) void {
+        assert(text.len > 0);
+        n.name_len = @intCast(unicode.copy_cut(&n.name_buffer, text).len);
+        n.titled = true;
+        assert(n.name_len > 0); // A first character fits
+    }
+
+    /// Named by the site of `address`, having no title.
+    fn sited(n: *Named, address: []const u8) void {
+        assert(url.fetchable(address));
+        n.name_len = @intCast(unicode.copy_cut(&n.name_buffer, url.host(address)).len);
+        n.titled = false;
+        assert(n.name_len > 0);
+    }
+};
+
+/// A page of a file's lines: how many it holds, of how many in all.
+pub const Shown = struct { filled: u32, count: u32 };
+
+/// A file's bytes as a pass over it reads them: mapped from the file, or nothing for
+/// an empty one, or the store's defaults while it has no file.
+pub const Mapped = struct {
+    data: []const u8,
+    from: enum { file, empty, defaults },
+
+    /// Nothing: what a file that can't be read holds, for a pass that goes on without.
+    pub const none: Mapped = .{ .data = "", .from = .empty };
+
+    /// Let go of, once the pass is over.
+    pub fn done(m: Mapped) void {
+        if (m.from == .file) file.unmap(m.data);
+        assert(m.data.len <= bytes_max);
+    }
+
+    /// Whether a line of it has key `wanted`: read through, a line at a time.
+    pub fn holds(m: Mapped, wanted: u64) bool {
+        assert(m.data.len <= bytes_max);
+        var lines = std.mem.splitScalar(u8, m.data, '\n');
+        while (lines.next()) |text| {
+            const address = address_in(text) orelse continue;
+            if (key(address) == wanted) return true;
+        }
+        return false;
+    }
+};
+
+/// A file of lines in the data folder: its `name`, the note it starts with when noface
+/// writes it first (`header`), and the lines read as its own while there's none
+/// (`defaults`, each ended with a newline, or none).
+pub const Store = struct {
+    name: []const u8,
+    header: []const u8,
+    defaults: []const u8,
+
+    /// Its path in `data_dir`, into `buffer`.
+    fn path(
+        s: Store,
+        buffer: *[file.own_path_bytes_max]u8,
+        data_dir: []const u8,
+    ) ![:0]const u8 {
+        assert(data_dir.len > 0);
+        assert(s.name.len > 0);
+        const at = try path_in(buffer, data_dir, s.name);
+        assert(at.len > data_dir.len);
+        return at;
+    }
+
+    /// Its file in `data_dir` mapped (`Mapped`), for the caller to let go of: null for
+    /// one that can't be read, or past `bytes_max`, which reads as holding nothing.
+    pub fn mapped(s: Store, data_dir: []const u8) ?Mapped {
+        assert(s.defaults.len <= bytes_max);
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const at = s.path(&path_buffer, data_dir) catch return null;
+        if (file.size_of(at) > bytes_max) return null;
+        const data = file.map(at) catch |err| return switch (err) {
+            error.NotFound => .{ .data = s.defaults, .from = .defaults },
+            error.EmptyFile => .{ .data = "", .from = .empty },
+            error.OpenFailed, error.SeekFailed, error.MmapFailed => null,
+        };
+        if (data.len > bytes_max) { // Grown since its size was read
+            file.unmap(data);
+            return null;
+        }
+        return .{ .data = data, .from = .file };
+    }
+
+    /// Its lines, in the order its file gives them, read into `alloc`: none for a file
+    /// that can't be read.
+    pub fn read(s: Store, alloc: std.mem.Allocator, data_dir: []const u8) ![]const Line {
+        assert(data_dir.len > 0);
+        const m = s.mapped(data_dir) orelse return &.{};
+        defer m.done();
+        const data = try alloc.dupe(u8, m.data); // Kept past the mapping
+        var lines: std.ArrayList(Line) = .empty;
+        var texts = std.mem.splitScalar(u8, data, '\n');
+        while (texts.next()) |text| {
+            try lines.append(alloc, line_in(text) orelse continue);
+        }
+        assert(lines.items.len <= data.len);
+        return lines.items;
+    }
+
+    /// `address` added as `title`, at the file's foot: the file made first where there's
+    /// none, its header then its defaults. Whether the file holds it now (it may have
+    /// already, kept as it was).
+    pub fn add(
+        s: Store,
+        scratch: std.mem.Allocator,
+        data_dir: []const u8,
+        address: []const u8,
+        title: []const u8,
+    ) !bool {
+        assert(url.fetchable(address));
+        assert(title.len > 0);
+        assert(title.len <= title_bytes_max);
+        // One line, its fields apart
+        assert(std.mem.indexOfAny(u8, title, "\t\n") == null);
+        const m = s.mapped(data_dir) orelse return false; // Past what's read: never grown
+        const held = m.holds(key(address));
+        const from = m.from;
+        m.done();
+        if (held) return true;
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const at = try s.path(&path_buffer, data_dir);
+        if (from == .defaults and !file.write_parts(at, &.{ s.header, s.defaults })) return false;
+        const line = try std.fmt.allocPrint(scratch, "{s}\t{s}", .{ address, title });
+        const added = file.append_line(at, line);
+        if (added) assert(file.exists(at));
+        return added;
+    }
+
+    /// The file in `data_dir` written again with each line of key `wanted` written as
+    /// `with` instead, or left out for none: every other line, a reader's notes and the
+    /// file's own among them, kept byte for byte, and a file there wasn't written with
+    /// its header and defaults first. A line at a time through a small buffer, beside it
+    /// and renamed over it; left as it was if that fails. Whether it was written.
+    pub fn rewrite(s: Store, data_dir: []const u8, wanted: u64, with: ?[]const u8) bool {
+        assert(data_dir.len > 0);
+        if (with) |text| assert(std.mem.indexOfScalar(u8, text, '\n') == null); // One line
+        var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const at = s.path(&path_buffer, data_dir) catch return false;
+        const m = s.mapped(data_dir) orelse return false;
+        defer m.done();
+        var write_buffer: [rewrite_buffer_bytes]u8 = undefined;
+        var out: file.Beside = undefined;
+        out.create(at, &write_buffer) catch return false;
+        defer out.abandon(); // Left beside, unless put in place
+        if (m.from == .defaults) out.writer.write(s.header);
+        var lines = std.mem.splitScalar(u8, m.data, '\n');
+        while (lines.next()) |text| {
+            // The file's last line, after its last newline, is empty: none added after it
+            if (lines.peek() == null and text.len == 0) break;
+            const line = line_in(text);
+            const its = if (line) |l| key(l.address) == wanted else false;
+            const written = if (its) with orelse continue else text;
+            out.writer.write(written);
+            out.writer.write("\n");
+        }
+        _ = out.finish() catch return false;
+        out.replace() catch return false;
+        return true;
+    }
+
+    /// Its lines from the `first`th on, as many as `out` holds, each named by its title,
+    /// else its site, and how many it holds in all: read a line at a time, so only what's
+    /// shown is kept, however many there are.
+    pub fn page(s: Store, data_dir: []const u8, first: u32, out: []Named) Shown {
+        assert(data_dir.len > 0);
+        const m = s.mapped(data_dir) orelse return .{ .filled = 0, .count = 0 };
+        defer m.done();
+        var count: u32 = 0;
+        var filled: u32 = 0;
+        var texts = std.mem.splitScalar(u8, m.data, '\n');
+        while (texts.next()) |text| {
+            const line = line_in(text) orelse continue;
+            defer count += 1;
+            if (count < first or filled == out.len) continue;
+            const named = &out[filled];
+            named.* = .{ .key = key(line.address) };
+            if (line.title.len > 0) named.titled_as(line.title) else named.sited(line.address);
+            filled += 1;
+        }
+        assert(filled <= count -| first);
+        assert(filled <= out.len);
+        return .{ .filled = filled, .count = count };
+    }
+};
+
+/// A store for the tests: a note, and one line by default.
+const test_store: Store = .{
+    .name = "lines.txt",
+    .header = "# Lines\n",
+    .defaults = "https://d.org/feed\tDefault\n",
+};
+
+test "a line's key is the one the waiting file has kept lists by" {
+    // Written by every version that kept a waiting file: never to change
+    try std.testing.expectEqual(@as(u64, 0xfdb0abbc0820ceab), key("https://a.org/feed"));
+}
+
+test "lines are added once each, the file made with its note and defaults first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-lines");
+    defer test_paths.remove_folder(dir);
+    const none = (try test_store.read(alloc, dir));
+    try std.testing.expectEqual(@as(usize, 1), none.len); // The default, unwritten
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const at = try test_store.path(&path_buffer, dir);
+    try std.testing.expect(!file.exists(at));
+    try std.testing.expect(try test_store.add(alloc, dir, "https://a.org/feed", "A"));
+    try std.testing.expect(try test_store.add(alloc, dir, "https://a.org/feed", "Again"));
+    const both = try test_store.read(alloc, dir);
+    try std.testing.expectEqual(@as(usize, 2), both.len);
+    try std.testing.expectEqualStrings("A", both[1].title); // Kept as first added
+    const text = try file.read_whole(alloc, at);
+    const want = "# Lines\nhttps://d.org/feed\tDefault\nhttps://a.org/feed\tA\n";
+    try std.testing.expectEqualStrings(want, text);
+}
+
+test "a line rewritten or taken out, the rest kept; a default taken out stays out" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-rewrite");
+    defer test_paths.remove_folder(dir);
+    try std.testing.expect(test_store.rewrite(dir, key("https://d.org/feed"), null));
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const at = try test_store.path(&path_buffer, dir);
+    try std.testing.expectEqualStrings("# Lines\n", try file.read_whole(alloc, at));
+    try std.testing.expectEqual(@as(usize, 0), (try test_store.read(alloc, dir)).len);
+    try std.testing.expect(file.write_small(at, "# Mine\nhttps://a.org/f\nhttps://b.org/f\tB\n"));
+    try std.testing.expect(test_store.rewrite(dir, key("https://a.org/f"), "https://a.org/f\tA"));
+    const named = "# Mine\nhttps://a.org/f\tA\nhttps://b.org/f\tB\n";
+    try std.testing.expectEqualStrings(named, try file.read_whole(alloc, at));
+}
+
+test "a page of lines is named by title or site, and counts them all" {
+    var dir_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const dir = try test_paths.folder_path(&dir_buffer, "source-page");
+    defer test_paths.remove_folder(dir);
+    var path_buffer: [file.own_path_bytes_max]u8 = undefined;
+    const at = try test_store.path(&path_buffer, dir);
+    try std.testing.expect(file.write_small(at, "# N\nhttps://a.org/f\tA's\nhttps://c.org/x\n"));
+    var out: [1]Named = undefined;
+    try std.testing.expectEqual(Shown{ .filled = 1, .count = 2 }, test_store.page(dir, 0, &out));
+    try std.testing.expectEqualStrings("A's", out[0].name());
+    try std.testing.expect(out[0].titled);
+    try std.testing.expectEqual(Shown{ .filled = 1, .count = 2 }, test_store.page(dir, 1, &out));
+    try std.testing.expectEqualStrings("c.org", out[0].name());
+    try std.testing.expect(!out[0].titled);
+}
+
+test "a line's title ends at the next tab" {
+    const hand = line_in("https://a.org/feed\tMy\tList").?;
+    try std.testing.expectEqualStrings("My", hand.title);
+    try std.testing.expectEqualStrings("", line_in("https://a.org/feed").?.title);
+    try std.testing.expectEqual(null, line_in("# https://a.org/feed"));
+}

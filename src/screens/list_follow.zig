@@ -18,6 +18,7 @@ const input_modes = @import("../input/modes.zig");
 const memory = @import("../base/memory.zig");
 const os = @import("../sys/os.zig");
 const reading_lists = @import("../reading_lists.zig");
+const source_lines = @import("../source_lines.zig");
 const article_download = @import("../article_download.zig");
 const url = @import("../web/url.zig");
 const feed = @import("../web/feed.zig");
@@ -73,7 +74,7 @@ const Attempt = union(enum) { typed, linked, usual: u32 };
 const shown_items_max = card.rows_longest - 2;
 /// The most of a list's title, and of each item's, kept to show: past a card's line, and
 /// as much as the list's line keeps.
-const shown_bytes_max = reading_lists.title_bytes_max;
+const shown_bytes_max = source_lines.title_bytes_max;
 
 /// Following the list at `address`, to open over `background` (`screen.open`).
 pub fn make(a: *app.App, background: display.Backdrop, address: []const u8) Following {
@@ -320,7 +321,8 @@ pub const Following = struct {
         const alloc = f.budget.allocator();
         defer f.budget.reset(.give_back);
         const title = f.title_buffer[0..f.title_len];
-        const added = reading_lists.follow(alloc, f.a.state_dir, f.looked(), title) catch false;
+        const lists = reading_lists.lists;
+        const added = lists.add(alloc, f.a.state_dir, f.looked(), title) catch false;
         log.info("list followed: {}", .{added});
         return if (added) .followed else .not_saved;
     }

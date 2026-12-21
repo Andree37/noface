@@ -14,6 +14,7 @@ const input_mod = @import("../input/action.zig");
 const input_modes = @import("../input/modes.zig");
 const line_of = @import("../text/line.zig").of;
 const reading_lists = @import("../reading_lists.zig");
+const source_lines = @import("../source_lines.zig");
 const screen = @import("screen.zig");
 const sources_ui = @import("../ui/sources.zig");
 
@@ -47,7 +48,8 @@ pub const Sources = struct {
     a: *app.App,
     pages: goto.Pages = .{},
     /// The lists of the page shown, read from disk, and how many are followed in all.
-    shown: [goto.rows]reading_lists.Source = undefined,
+    shown: [goto.rows]source_lines.Named = undefined,
+    waiting: [goto.rows]u32 = @splat(0),
     filled: u32 = 0,
     count: u32 = 0,
     /// The row held, on the page shown, while its card asks what to do with it.
@@ -60,13 +62,14 @@ pub const Sources = struct {
     /// fewer than it now.
     fn read(s: *Sources) void {
         assert(s.a.state_dir.len > 0);
-        var read_now = reading_lists.sources(s.a.state_dir, s.pages.page * goto.rows, &s.shown);
+        const dir = s.a.state_dir;
+        var read_now = reading_lists.sources(dir, s.pages.page * goto.rows, &s.shown, &s.waiting);
         // The page past the last now, a list on it no longer followed: the last read
         // instead, once the count says which that is
         const last = goto.page_count(read_now.count) - 1;
         if (s.pages.page > last) {
             s.pages.page = last;
-            read_now = reading_lists.sources(s.a.state_dir, last * goto.rows, &s.shown);
+            read_now = reading_lists.sources(dir, last * goto.rows, &s.shown, &s.waiting);
         }
         s.filled = read_now.filled;
         s.count = read_now.count;
@@ -75,7 +78,7 @@ pub const Sources = struct {
     }
 
     /// The list on row `row` of the page shown.
-    fn list(s: *const Sources, row: u32) *const reading_lists.Source {
+    fn list(s: *const Sources, row: u32) *const source_lines.Named {
         assert(row < s.filled);
         return &s.shown[row];
     }
@@ -84,8 +87,7 @@ pub const Sources = struct {
         assert(s.filled <= goto.rows);
         var rows: [goto.rows]goto.Row = undefined;
         var notes: [goto.rows][note_bytes_max]u8 = undefined;
-        for (s.shown[0..s.filled], 0..) |*source, i| {
-            const waiting = source.waiting;
+        for (s.shown[0..s.filled], s.waiting[0..s.filled], 0..) |*source, waiting, i| {
             const note = if (waiting > 0) line_of(&notes[i], "{d} new", .{waiting}) else "";
             rows[i] = .{ .label = source.name(), .page = 0, .note = note };
         }

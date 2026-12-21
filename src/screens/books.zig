@@ -37,7 +37,7 @@ const style = @import("../ui/style.zig");
 const search_sheet = @import("../ui/search_sheet.zig");
 const Page = @import("../gfx/page.zig").Page;
 const article_download = @import("../article_download.zig");
-const reading_lists = @import("../reading_lists.zig");
+const source_lines = @import("../source_lines.zig");
 const unicode = @import("../text/unicode.zig");
 const png_write = @import("../gfx/png_write.zig");
 const pdf_cover = @import("../render/cover.zig");
@@ -181,7 +181,7 @@ pub const Look = struct {
 pub const OneList = struct {
     /// Its key, by which its items wait to be got (reading_lists.zig `Of`).
     key: u64 = 0,
-    name_buffer: [reading_lists.title_bytes_max]u8 = undefined,
+    name_buffer: [source_lines.title_bytes_max]u8 = undefined,
     name_len: u32 = 0,
     folder_buffer: [article_download.name_bytes_max]u8 = undefined,
     folder_len: u32 = 0,

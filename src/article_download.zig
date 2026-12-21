@@ -39,8 +39,8 @@ const link_bytes_max = 128 << 20;
 pub const name_bytes_max = 96;
 /// The longest title a link's book is named by, as its list gives it.
 const title_bytes_max = 256;
-/// The longest address fetched: past any a list's item has, or one typed.
-pub const address_bytes_max = 4 * url.typed_bytes_max;
+/// The longest address fetched (url.zig).
+pub const address_bytes_max = url.address_bytes_max;
 
 comptime {
     assert(picture_bytes_max <= pictures_bytes_max);

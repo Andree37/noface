@@ -1,0 +1,197 @@
+//! A catalog's search, as its OpenSearch description says it (OpenSearch 1.1 Draft 6):
+//! the template of the address its results are at (`template`), and that address with
+//! the words searched for filled in (`filled`). Only results noface reads as a catalog's
+//! page are asked for: an Atom feed. The description is outside data: what can't be read
+//! in it is passed over.
+const std = @import("std");
+const assert = std.debug.assert;
+const xml = @import("../base/xml.zig");
+const search = @import("../model/search.zig");
+const feed = @import("feed.zig");
+const url = @import("url.zig");
+
+/// A search's address, with its parameters to fill (OpenSearch 1.1, "OpenSearch URL
+/// template syntax"), and where its counts start (the `Url` element's `indexOffset` and
+/// `pageOffset`, 1 when it doesn't say).
+pub const Template = struct {
+    address: []const u8,
+    index_offset: u32 = 1,
+    page_offset: u32 = 1,
+};
+
+/// The template of the description in `data`, fetched from `base`, read into `alloc`:
+/// its first `Url` of the results (its `rel` holding "results", the default) as an Atom
+/// feed (the media type, its parameters aside), with the words' parameter in it. Null
+/// for none, or a description past what's read.
+pub fn template(alloc: std.mem.Allocator, data: []const u8, base: []const u8) !?Template {
+    assert(url.fetchable(base));
+    assert(feed.list_bytes_max > 0);
+    if (data.len > feed.list_bytes_max) return null;
+    var tokens: xml.Tokenizer = .{ .data = xml.without_mark(data) };
+    // Bounded: each token moves on through the description
+    while (tokens.next()) |token| switch (token) {
+        .open => |tag| {
+            if (!std.mem.eql(u8, tag.name, "Url")) continue;
+            if (try results_template(alloc, tag.attributes, base)) |found| return found;
+        },
+        .close, .text => {},
+    };
+    return null;
+}
+
+/// The template a `Url` element of `attributes` gives, made whole against `base`: null
+/// for one not of an Atom feed's results, or without the words' parameter.
+fn results_template(
+    alloc: std.mem.Allocator,
+    attributes: []const u8,
+    base: []const u8,
+) !?Template {
+    assert(url.fetchable(base));
+    const rel = xml.attribute(attributes, "rel") orelse "results";
+    if (!feed.holds_token(rel, "results")) return null;
+    const given_type = xml.attribute(attributes, "type") orelse return null;
+    if (!feed.media_type_is(given_type, "application/atom+xml")) return null;
+    const given = xml.attribute(attributes, "template") orelse return null;
+    const address = try url.resolve(alloc, base, try xml.decoded(alloc, given)) orelse
+        return null;
+    if (std.mem.indexOf(u8, address, "{searchTerms}") == null) return null;
+    const found: Template = .{
+        .address = address,
+        .index_offset = offset_of(attributes, "indexOffset"),
+        .page_offset = offset_of(attributes, "pageOffset"),
+    };
+    assert(url.fetchable(found.address));
+    return found;
+}
+
+/// The offset attribute `name` gives: 1, the default, where it gives none that reads.
+fn offset_of(attributes: []const u8, name: []const u8) u32 {
+    assert(name.len > 0);
+    const given = xml.attribute(attributes, name) orelse return 1;
+    const offset = std.fmt.parseInt(u32, std.mem.trim(u8, given, xml.whitespace), 10) catch
+        return 1;
+    return offset;
+}
+
+/// The address of `t` searching for `terms`, into `alloc`: each parameter filled
+/// (`fill`), the words percent-encoded. Null for one past what noface fetches.
+pub fn filled(alloc: std.mem.Allocator, t: Template, terms: []const u8) !?[]const u8 {
+    assert(terms.len > 0);
+    assert(terms.len <= search.query_bytes_max);
+    assert(url.fetchable(t.address));
+    var out: std.ArrayList(u8) = .empty;
+    var rest = t.address;
+    // Bounded: each parameter moves on through the template
+    while (std.mem.indexOfScalar(u8, rest, '{')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, rest, open, '}') orelse break;
+        try out.appendSlice(alloc, rest[0..open]);
+        const name = std.mem.trimEnd(u8, rest[open + 1 .. close], "?"); // Optional or not
+        try fill(alloc, &out, t, name, terms);
+        rest = rest[close + 1 ..];
+    }
+    try out.appendSlice(alloc, rest);
+    const address = out.items;
+    if (address.len > url.address_bytes_max) return null;
+    return if (url.fetchable(address)) address else null;
+}
+
+/// Parameter `name` of `t` filled into `out`: the words, percent-encoded; the counts'
+/// first numbers, as the template's offsets say; as many results as a page is read to;
+/// any language; UTF-8; and any other, its own or another namespace's, left empty
+/// (OpenSearch 1.1, "OpenSearch 1.1 parameters").
+fn fill(
+    alloc: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    t: Template,
+    name: []const u8,
+    terms: []const u8,
+) !void {
+    assert(terms.len <= search.query_bytes_max);
+    const before = out.items.len;
+    if (std.mem.eql(u8, name, "searchTerms")) {
+        try percent_encoded(alloc, out, terms);
+    } else if (std.mem.eql(u8, name, "startIndex")) {
+        try out.print(alloc, "{d}", .{t.index_offset});
+    } else if (std.mem.eql(u8, name, "startPage")) {
+        try out.print(alloc, "{d}", .{t.page_offset});
+    } else if (std.mem.eql(u8, name, "count")) {
+        try out.print(alloc, "{d}", .{feed.items_max});
+    } else if (std.mem.eql(u8, name, "language")) {
+        try out.append(alloc, '*');
+    } else if (std.mem.eql(u8, name, "inputEncoding") or std.mem.eql(u8, name, "outputEncoding")) {
+        try out.appendSlice(alloc, "UTF-8");
+    }
+    assert(out.items.len >= before);
+}
+
+/// `text` percent-encoded into `out` (RFC 3986, 2.1): every byte but the unreserved
+/// characters (2.3), a UTF-8 character's bytes each.
+fn percent_encoded(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+    assert(text.len <= search.query_bytes_max); // What's typed
+    const before = out.items.len;
+    for (text) |byte| {
+        const unreserved = std.ascii.isAlphanumeric(byte) or
+            std.mem.indexOfScalar(u8, "-._~", byte) != null;
+        if (unreserved) {
+            try out.append(alloc, byte);
+        } else {
+            try out.print(alloc, "%{X:0>2}", .{byte});
+        }
+    }
+    assert(out.items.len >= before + text.len);
+}
+
+test "the first Url of an Atom feed's results is the template, its offsets read" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const description =
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+        \\<ShortName>Library</ShortName>
+        \\<Url type="text/html" template="https://lib.example/find?q={searchTerms}"/>
+        \\<Url type="application/atom+xml" rel="suggestions"
+        \\ template="https://lib.example/suggest?q={searchTerms}"/>
+        \\<Url type="application/atom+xml;profile=opds-catalog" indexOffset="0" pageOffset="2"
+        \\ template="/opds/search?q={searchTerms}&amp;start={startIndex?}"/>
+        \\</OpenSearchDescription>
+    ;
+    const t = (try template(alloc, description, "https://lib.example/osd.xml")).?;
+    const want = "https://lib.example/opds/search?q={searchTerms}&start={startIndex?}";
+    try std.testing.expectEqualStrings(want, t.address);
+    try std.testing.expectEqual(@as(u32, 0), t.index_offset);
+    try std.testing.expectEqual(@as(u32, 2), t.page_offset);
+    // Without the words' parameter, or none of Atom's: no search noface makes
+    const wordless = "<OpenSearchDescription><Url type=\"application/atom+xml\" " ++
+        "template=\"https://lib.example/all\"/></OpenSearchDescription>";
+    try std.testing.expectEqual(null, try template(alloc, wordless, "https://lib.example/"));
+    try std.testing.expectEqual(null, try template(alloc, "<html/>", "https://lib.example/"));
+}
+
+test "a template is filled: the words encoded, the counts from their offsets, the rest empty" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const t: Template = .{
+        .address = "https://lib.example/s?q={searchTerms}&i={startIndex?}&p={startPage}" ++
+            "&n={count?}&l={language}&e={inputEncoding}&a={atom:author?}&x={other?}",
+        .index_offset = 0,
+    };
+    const address = (try filled(alloc, t, "caf\u{e9} & tea")).?;
+    const want = "https://lib.example/s?q=caf%C3%A9%20%26%20tea&i=0&p=1" ++
+        std.fmt.comptimePrint("&n={d}", .{feed.items_max}) ++ "&l=*&e=UTF-8&a=&x=";
+    try std.testing.expectEqualStrings(want, address);
+    try std.testing.expectEqualStrings(
+        "https://lib.example/s?q=a-b_c.d~e",
+        (try filled(alloc, .{ .address = "https://lib.example/s?q={searchTerms}" }, "a-b_c.d~e")).?,
+    );
+}
+
+test "a template filled past the longest address fetched gives none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const xs: [url.address_bytes_max]u8 = @splat('x');
+    const long = "https://lib.example/" ++ xs ++ "?q={searchTerms}";
+    try std.testing.expectEqual(null, try filled(alloc, .{ .address = long }, "words"));
+}

@@ -169,6 +169,7 @@ test {
     _ = @import("web/article_book.zig");
     _ = @import("web/url.zig");
     _ = @import("web/feed.zig");
+    _ = @import("web/opensearch.zig");
     _ = @import("article_download.zig");
     _ = @import("reading_lists.zig");
     _ = @import("source_lines.zig");

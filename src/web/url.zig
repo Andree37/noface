@@ -53,6 +53,8 @@ pub fn host(address: []const u8) []const u8 {
 pub const typed_bytes_max = typed_most + "https://".len;
 /// The most bytes typed into the library's search.
 pub const typed_most = search.query_bytes_max;
+/// The longest address fetched: past any a list's item has, or one typed.
+pub const address_bytes_max = 4 * typed_bytes_max;
 
 /// What's `typed` into the library's search as a web address to fetch, into `buffer`:
 /// one word, an address with its scheme, or a site's name and path without one (a dot

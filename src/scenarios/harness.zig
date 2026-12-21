@@ -474,6 +474,7 @@ pub const Snapshot = enum {
     @"catalog-saved",
     @"catalog-search",
     @"catalog-results",
+    @"catalog-found",
 };
 
 /// What a family must offer for screen `which` to be taken, as the scenarios taking it
@@ -524,6 +525,7 @@ fn snapshot_needs(which: Snapshot) std.EnumSet(offers_model.Feature) {
         .@"catalog-saved",
         .@"catalog-search",
         .@"catalog-results",
+        .@"catalog-found",
         => .empty,
     };
 }

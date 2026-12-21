@@ -1,7 +1,8 @@
 //! The catalogs on the Sources page: listed below the reading lists, one removed, and
-//! one browsed, its sections, its pages of books, a book saved and its search. The web they
-//! reach is the scenario's own, written here: a catalog served at Project Gutenberg's
-//! address, which Sources lists until it's removed, with books and words of its own,
+//! one browsed, its sections, its pages of books, a book saved and its search; and one
+//! found from its address typed in the library's search. The web they reach is the
+//! scenario's own, written here: a catalog served at Project Gutenberg's address, which
+//! Sources lists until it's removed, with books and words of its own,
 //! never Gutenberg's.
 const std = @import("std");
 const harness = @import("harness.zig");
@@ -19,6 +20,9 @@ const tap_on = taps.tap_on;
 const wait = taps.wait;
 const goto_ui = @import("../ui/goto.zig");
 const card_ui = @import("../ui/card.zig");
+const keyboard = @import("../ui/keyboard.zig");
+const library_ui = @import("../ui/library.zig");
+const search_sheet = @import("../ui/search_sheet.zig");
 const test_books = @import("../testdata/books.zig");
 
 /// Time for a page of a catalog to come: Wi-Fi on the first tick, the page read on the
@@ -206,6 +210,24 @@ pub const all = [_]Scenario{
             }
         }.run,
     },
+    .{
+        .name = "a catalog's address typed in the library's search is found as a catalog, " ++
+            "and Add catalog lists it on Sources",
+        .run = struct {
+            fn run() !void {
+                var found_world = online;
+                found_world.snapshot = .@"catalog-found";
+                const found = try play_on(found_world, &catalog_found);
+                try expect(found.looks_right, "the catalog found looks different");
+                // Its one entry shown, then Add catalog and Cancel
+                const added = catalog_found ++ .{ card_row(3, 1), settle } ++ taps.open_sources;
+                const listed = try play_on(online, &added);
+                const before = try play_on(online, &taps.open_sources);
+                try expect(listed.screen_hash != before.screen_hash, "no catalog was added");
+                try expect(!listed.opened[0], "a book opened for the catalog");
+            }
+        }.run,
+    },
 };
 
 /// The catalog Sources lists until it's removed (opds_catalogs.zig), at its address.
@@ -271,4 +293,20 @@ const catalog_web = [_]World.Web.Page{
     \\<entry><title>New</title><link rel="subsection"
     \\ type="application/atom+xml;profile=opds-catalog" href="/opds/new"/></entry></feed>
     },
+};
+
+/// The other catalog's address typed into the library's search, and its row to follow
+/// a list tapped: the card finds a catalog's page there, Wi-Fi and the page a second
+/// each.
+const catalog_found = steps: {
+    // Each key's place is worked out here, a search of the keyboard's every key
+    @setEvalBranchQuota(100_000);
+    const symbols = tap_on(keyboard.place(.{ .layer = .symbols }));
+    const letters = tap_on(keyboard.place(.{ .layer = .letters }));
+    break :steps [_]Step{tap_on(library_ui.place(.search))} ++ taps.typed("books") ++
+        [_]Step{ symbols, tap_on(keyboard.place(.{ .char = '.' })), letters } ++
+        taps.typed("example") ++
+        [_]Step{ symbols, tap_on(keyboard.place(.{ .char = '/' })), letters } ++
+        taps.typed("opds") ++
+        [_]Step{ tap_on(search_sheet.place_row(1)), settle, wait(page_ms), settle };
 };

@@ -4,8 +4,9 @@
 //! plain list of addresses) is shown; a page has the feed it names looked at
 //! (`feed.linked`), or else the site's usual places for one (`feed.usual_paths`). A
 //! list found is shown, its title and newest items, and followed only when the reader
-//! taps Follow. What each step reads is read in the book's region, free while the
-//! library is in front, and given back after it.
+//! taps Follow; an OPDS catalog's page found is added to the catalogs Sources lists
+//! (opds_catalogs.zig) when the reader taps Add catalog. What each step reads is read
+//! in the book's region, free while the library is in front, and given back after it.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -19,6 +20,7 @@ const memory = @import("../base/memory.zig");
 const os = @import("../sys/os.zig");
 const reading_lists = @import("../reading_lists.zig");
 const source_lines = @import("../source_lines.zig");
+const opds_catalogs = @import("../opds_catalogs.zig");
 const article_download = @import("../article_download.zig");
 const url = @import("../web/url.zig");
 const feed = @import("../web/feed.zig");
@@ -41,6 +43,8 @@ comptime {
 /// How following ended.
 pub const Followed = union(enum) {
     followed,
+    /// What was found is an OPDS catalog's page: added to the catalogs Sources lists.
+    catalog_added,
     cancelled,
     /// The reader's own airplane mode is on: theirs to turn off.
     airplane,
@@ -56,6 +60,7 @@ pub const Followed = union(enum) {
     pub fn notice(f: Followed) []const u8 {
         return switch (f) {
             .followed => "Reading list followed. Its new links wait under Articles.",
+            .catalog_added => "Catalog added. Browse it from Sources.",
             .cancelled => "Not followed.",
             .airplane => "Airplane mode is on. Turn it off in the light panel, then try again.",
             .no_wifi => "No Wi-Fi. Connect to a network, then try again.",
@@ -75,6 +80,12 @@ const shown_items_max = card.rows_longest - 2;
 /// The most of a list's title, and of each item's, kept to show: past a card's line, and
 /// as much as the list's line keeps.
 const shown_bytes_max = source_lines.title_bytes_max;
+
+/// What `count` items of a list found are called: a catalog's entries, a list's posts.
+fn counted_as(catalog: bool, count: u32) []const u8 {
+    if (catalog) return if (count == 1) "entry" else "entries";
+    return if (count == 1) "post" else "posts";
+}
 
 /// Following the list at `address`, to open over `background` (`screen.open`).
 pub fn make(a: *app.App, background: display.Backdrop, address: []const u8) Following {
@@ -123,6 +134,9 @@ pub const Following = struct {
     title_buffer: [shown_bytes_max]u8 = undefined,
     title_len: u32 = 0,
     items_count: u32 = 0,
+    /// Whether the list found is an OPDS catalog's page (web/feed.zig `Kind.opds`): then
+    /// it's added to the catalogs browsed, not followed.
+    catalog: bool = false,
     shown_buffers: [shown_items_max][shown_bytes_max]u8 = undefined,
     shown_lens: [shown_items_max]u32 = @splat(0),
     shown_count: u32 = 0,
@@ -149,7 +163,7 @@ pub const Following = struct {
             const label = f.shown_buffers[index][0..f.shown_lens[index]];
             out[index] = .{ .label = label, .quiet = true };
         }
-        out[f.shown_count] = .{ .label = "Follow" };
+        out[f.shown_count] = .{ .label = if (f.catalog) "Add catalog" else "Follow" };
         out[f.shown_count + 1] = .{ .label = "Cancel" };
         assert(f.shown_count + 2 <= card.rows_longest);
         return out[0 .. f.shown_count + 2];
@@ -165,9 +179,9 @@ pub const Following = struct {
             .looking => line_of(&subtitle_buffer, "Looking for a feed at {s}", .{
                 url.host(f.address()),
             }),
-            .found => line_of(&subtitle_buffer, "{d} post{s} at {s}", .{
+            .found => line_of(&subtitle_buffer, "{d} {s} at {s}", .{
                 f.items_count,
-                if (f.items_count == 1) "" else "s",
+                counted_as(f.catalog, f.items_count),
                 url.host(f.looked()),
             }),
         };
@@ -300,6 +314,7 @@ pub const Following = struct {
         const title = reading_lists.title_of(found, f.looked());
         f.title_len = @intCast(unicode.copy_cut(&f.title_buffer, title).len);
         f.items_count = @intCast(found.items.len);
+        f.catalog = found.kind == .opds;
         f.shown_count = @intCast(@min(found.items.len, shown_items_max));
         for (found.items[0..f.shown_count], 0..) |item, index| {
             const label = if (item.title.len > 0) item.title else item.address;
@@ -321,10 +336,12 @@ pub const Following = struct {
         const alloc = f.budget.allocator();
         defer f.budget.reset(.give_back);
         const title = f.title_buffer[0..f.title_len];
-        const lists = reading_lists.lists;
-        const added = lists.add(alloc, f.a.state_dir, f.looked(), title) catch false;
-        log.info("list followed: {}", .{added});
-        return if (added) .followed else .not_saved;
+        // A catalog is kept with the catalogs browsed, a list with the lists followed
+        const store = if (f.catalog) opds_catalogs.store else reading_lists.lists;
+        const added = store.add(alloc, f.a.state_dir, f.looked(), title) catch false;
+        log.info("list followed: {}, a catalog: {}", .{ added, f.catalog });
+        if (!added) return .not_saved;
+        return if (f.catalog) .catalog_added else .followed;
     }
 
     /// The end, however it came: the fetch stopped, the region given back, Wi-Fi and the

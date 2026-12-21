@@ -29,7 +29,8 @@ const Form = enum { rss, atom, plain };
 /// One of a list's items: where it is, what it's called (empty when it doesn't say),
 /// the file it carries, if it carries one, who wrote it and what it's about (empty when
 /// it doesn't say), the catalog's page it leads to, if it leads to one, and whether that
-/// page is said to be of sections (`navigation_type`).
+/// page is said to be of sections (`navigation_type`); and its cover's picture, its
+/// thumbnail else its whole image, from a catalog (`Building.pictured`).
 pub const Item = struct {
     address: []const u8,
     title: []const u8,
@@ -38,6 +39,7 @@ pub const Item = struct {
     summary: []const u8 = "",
     catalog: ?[]const u8 = null,
     leads_to_sections: bool = false,
+    cover: ?[]const u8 = null,
 };
 
 /// What an entry of a catalog's page gives to download (`Feed.offered`): nothing, the
@@ -406,6 +408,28 @@ const Building = struct {
     /// The first book of each kind it carries.
     epub: ?[]const u8 = null,
     pdf: ?[]const u8 = null,
+    /// Its cover's picture, small and whole (`pictured`).
+    thumbnail: ?[]const u8 = null,
+    picture: ?[]const u8 = null,
+
+    /// A picture of the entry at `address`, of relation `rel` and media type
+    /// `given_type`: kept as its cover, small (OPDS 1.2, 5.2.2: its thumbnail) or whole
+    /// (its image), the first of each that's a JPEG or a PNG, as noface decodes them, by
+    /// its type, or of no type said, its bytes telling. One given in the data URL scheme
+    /// never comes here: no address to fetch (url.zig `resolve`).
+    fn pictured(b: *Building, rel: []const u8, given_type: ?[]const u8, address: []const u8) void {
+        assert(url.fetchable(address));
+        const decoded = if (given_type) |t|
+            media_type_is(t, "image/jpeg") or media_type_is(t, "image/png")
+        else
+            true;
+        if (!decoded) return;
+        const slot = if (std.mem.eql(u8, rel, image_rel ++ "/thumbnail"))
+            &b.thumbnail
+        else if (std.mem.eql(u8, rel, image_rel)) &b.picture else return;
+        if (slot.* == null) slot.* = address;
+        assert(slot.* != null);
+    }
 
     /// An Atom `link` of relation `rel` and media type `given_type` to `address`: the
     /// item's page (`alternate`, the default); the catalog's page it leads to, the first
@@ -427,6 +451,7 @@ const Building = struct {
             std.mem.eql(u8, rel, acquisition_rel) or
             std.mem.eql(u8, rel, acquisition_rel ++ "/open-access");
         if (free) b.offered(given_type, address);
+        if (std.mem.startsWith(u8, rel, image_rel)) b.pictured(rel, given_type, address);
         if (b.catalog) |catalog| assert(url.fetchable(catalog));
     }
 
@@ -481,6 +506,7 @@ const Building = struct {
             .summary = try one_line(alloc, about),
             .catalog = b.catalog,
             .leads_to_sections = b.leads_to_sections,
+            .cover = b.thumbnail orelse b.picture,
         };
     }
 };
@@ -490,6 +516,9 @@ const atom_type = "application/atom+xml";
 /// The relation of a link to an OPDS catalog's book, and the start of each of its kinds
 /// (OPDS 1.2, 5.2.1).
 const acquisition_rel = "http://opds-spec.org/acquisition";
+/// The relation of a link to a picture of an OPDS catalog's book, and the start of its
+/// thumbnail's (OPDS 1.2, 5.2.2).
+const image_rel = "http://opds-spec.org/image";
 
 /// Whether relation `rel` is an acquisition's, of any kind (OPDS 1.2, 5.2.1).
 fn acquisition(rel: []const u8) bool {
@@ -808,6 +837,8 @@ test "a catalog's books are read with their author, summary, and an EPUB given f
         \\<summary>What it's about.</summary><content type="text">Not this.</content>
         \\<link rel="http://opds-spec.org/image/thumbnail" type="image/png"
         \\ href="data:image/png;base64,iVBOR"/>
+        \\<link rel="http://opds-spec.org/image" type="image/gif" href="/cover.gif"/>
+        \\<link rel="http://opds-spec.org/image" type="image/jpeg" href="/cover.jpg"/>
         \\<link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip"
         \\ href="/buy.epub"/>
         \\<link rel="http://opds-spec.org/acquisition" type="application/pdf" href="/b.pdf"/>
@@ -831,6 +862,8 @@ test "a catalog's books are read with their author, summary, and an EPUB given f
     try std.testing.expectEqualStrings("What it's about.", novel.summary);
     try std.testing.expectEqualStrings("https://lib.example/b.epub", novel.file.?);
     try std.testing.expectEqualStrings(novel.file.?, novel.address); // No page of its own
+    // Its thumbnail a data URL, its first image a GIF: its JPEG image its cover
+    try std.testing.expectEqualStrings("https://lib.example/cover.jpg", novel.cover.?);
     const sold = feed.items[1];
     try std.testing.expectEqual(null, sold.file);
     try std.testing.expectEqual(null, sold.catalog);
@@ -857,13 +890,18 @@ test "an entry offers its file, or the page it leads to, unless that's sections,
         "<entry><title>Poems</title><link rel=\"subsection\" href=\"/n\" " ++
         "type=\"application/atom+xml; profile=opds-catalog; kind=navigation\"/></entry>" ++
         "<entry><title>Given</title><link rel=\"http://opds-spec.org/acquisition\" " ++
-        "type=\"application/epub+zip\" href=\"/g.epub\"/></entry></feed>";
+        "type=\"application/epub+zip\" href=\"/g.epub\"/>" ++
+        "<link rel=\"http://opds-spec.org/image\" type=\"image/jpeg\" href=\"/g.jpg\"/>" ++
+        "<link rel=\"http://opds-spec.org/image/thumbnail\" href=\"/g-small.png\"/>" ++
+        "</entry></feed>";
     const books = (try read(alloc, list, "https://lib.example/p")).?;
     try std.testing.expect(!books.sections);
     try std.testing.expectEqualStrings("https://lib.example/s", books.offered(0).page);
     try std.testing.expectEqualStrings("An Author", books.items[0].summary);
     try std.testing.expectEqual(Offer.none, books.offered(1)); // Sections, by its link
     try std.testing.expectEqualStrings("https://lib.example/g.epub", books.offered(2).file);
+    // Its thumbnail its cover before its whole picture, its type unsaid
+    try std.testing.expectEqualStrings("https://lib.example/g-small.png", books.items[2].cover.?);
     // A page saying itself it's a navigation feed: its entries offer nothing
     const navigation = "<feed><title>N</title><link rel=\"self\" href=\"/n\" " ++
         "type=\"application/atom+xml;profile=opds-catalog;kind=navigation\"/>" ++

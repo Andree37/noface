@@ -148,14 +148,27 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "a book's card shows its author and what it's about, with Download for a " ++
-            "book given freely, and none for one only sold",
+        .name = "a book's card shows its cover once it's come, its author and what it's " ++
+            "about, with Download for a book given freely, and none for one only sold",
         .run = struct {
             fn run() !void {
                 var card_world = online;
                 card_world.snapshot = .@"catalog-book";
                 const novel = try play_on(card_world, &(popular ++ card_of(popular_rows.novel)));
                 try expect(novel.looks_right, "a book's card looks different");
+                // A cover that's no picture: the card shows without one
+                var coverless_world = online;
+                coverless_world.web = .{ .pages = &coverless_web };
+                const coverless = popular ++ card_of(popular_rows.novel);
+                const plain = try play_on(coverless_world, &coverless);
+                try expect(plain.screen_hash != novel.screen_hash, "its cover wasn't drawn");
+                // Download keeps its place, its book saved as from a card without a cover
+                const got = coverless ++ .{ download, settle, wait(page_ms), settle };
+                const plain_got = try play_on(coverless_world, &got);
+                const covered = popular ++ card_of(popular_rows.novel) ++
+                    .{ download, settle, wait(page_ms), settle };
+                const covered_got = try play_on(online, &covered);
+                try expect(plain_got.screen_hash == covered_got.screen_hash, "Download moved");
                 const sold = try play_on(online, &(popular ++ card_of(popular_rows.sold)));
                 try expect(sold.screen_hash != novel.screen_hash, "Only Sold offers Download");
                 // Its row in Download's place says why, and closes the card, nothing got
@@ -316,7 +329,8 @@ const catalog_web = [_]World.Web.Page{
     \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
     \\ href="/files/novel.epub"/>
     \\<link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip"
-    \\ href="/buy/novel.epub"/></entry>
+    \\ href="/buy/novel.epub"/><link rel="http://opds-spec.org/image/thumbnail"
+    \\ type="image/png" href="/covers/novel.png"/></entry>
     \\<entry><title>Only Sold</title><author><name>Bea Seller</name></author>
     \\<link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip"
     \\ href="/buy/sold.epub"/><link rel="alternate" type="text/html" href="/sold"/></entry>
@@ -336,6 +350,7 @@ const catalog_web = [_]World.Web.Page{
     \\ href="/files/notes.epub"/></entry></feed>
     },
     .{ .address = "https://www.gutenberg.org/files/notes.epub", .body = test_books.notes },
+    .{ .address = "https://www.gutenberg.org/covers/novel.png", .body = test_books.cover },
     // A book's page of editions none of which is given freely
     .{ .address = "https://www.gutenberg.org/ebooks/unfree.opds", .body =
     \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Kept Back</title>
@@ -386,6 +401,15 @@ const catalog_web = [_]World.Web.Page{
     \\ template="https://books.example/search?q={searchTerms}&amp;p={startPage?}"/>
     \\</OpenSearchDescription>
     },
+};
+
+/// The catalog's web with its book's cover no picture.
+const coverless_web = web: {
+    var pages = catalog_web;
+    for (&pages) |*p| {
+        if (std.mem.endsWith(u8, p.address, "/covers/novel.png")) p.body = "Not a picture";
+    }
+    break :web pages;
 };
 
 /// Where the other catalog's search description is.

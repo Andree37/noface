@@ -30,6 +30,7 @@ const card = @import("../ui/card.zig");
 const draw_ui = @import("../ui/draw.zig");
 const style = @import("../ui/style.zig");
 const card_screen = @import("card.zig");
+const cover_card = @import("cover_card.zig");
 const opds_catalogs = @import("../opds_catalogs.zig");
 const goto = @import("../ui/goto.zig");
 const input_mod = @import("../input/action.zig");
@@ -265,7 +266,7 @@ pub const Browsing = struct {
     getting_len: u32 = 0,
     /// The page as it was drawn under the card, and the card, its rows' text the page's.
     under: display.Backdrop = undefined,
-    card: card_screen.Card = undefined,
+    card: cover_card.CoverCard = undefined,
     card_rows: [card.rows_longest]card.Row = undefined,
     card_options: [card.rows_longest]Option = undefined,
     card_ending: ?screen.Ending(u32) = null,
@@ -491,7 +492,8 @@ pub const Browsing = struct {
 
     /// Entry `index`'s card: its title, its author (or its site), its summary on the
     /// quiet rows the card has, then Download, when it offers a book freely, and Cancel.
-    /// Its rows' text is the page's, kept in the budget while the card is open.
+    /// Its cover beside its title once it comes (screens/cover_card.zig), where it gives
+    /// one. Its rows' text is the page's, kept in the budget while the card is open.
     fn open_card(b: *Browsing, index: u32) screen.Step(u32) {
         assert(b.page != null);
         const a = b.a;
@@ -518,7 +520,8 @@ pub const Browsing = struct {
         b.card_options[summary_rows + 1] = .none;
         const subtitle = if (item.author.len > 0) item.author else url.host(item.address);
         b.under = a.display.keep_screen();
-        b.card = card_screen.over(a, b.under, b.entry_title(index), subtitle, &b.card_rows, null);
+        const title = b.entry_title(index);
+        b.card = cover_card.over(a, b.under, title, subtitle, &b.card_rows, item.cover);
         b.over = .card;
         return .{ .push = screen.open(&b.card, &b.card_ending) };
     }
@@ -560,6 +563,7 @@ pub const Browsing = struct {
     fn card_ended(b: *Browsing) screen.Step(u32) {
         assert(b.card_ending != null); // Its card ended
         assert(b.step == .shown);
+        cover_card.ended(&b.card);
         card_screen.closed_quietly(b.a, b.under);
         const picked = card_screen.picked(Option, b.card_ending.?, &b.card_options) orelse .none;
         switch (picked) {

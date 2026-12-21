@@ -66,7 +66,7 @@ shot catalog-editions
 
 # Its first edition's card, then Download, the card's fifth row
 tap catalog.row.1
-log screen: Card opened
+log screen: CoverCard opened
 still
 shot catalog-card
 tap card.6.4

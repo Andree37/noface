@@ -635,6 +635,9 @@ const Browser = struct {
     /// Drawn whole with the status as last read, or a charger came or went: it's read
     /// again on the first tick, a moment after, so the drawing never waits for it.
     status_stale: bool = false,
+    /// The status being read, begun on a tick and looked at on the ticks after, so the
+    /// device's answers are never waited for: null when none is.
+    status_reading: ?platform.status.Reading = null,
     /// Wrong PINs typed for the hidden books lately, kept from one asking to the next.
     /// The device's count of locks as the hidden books were last unlocked: a lock since
     /// puts them behind their PIN again (`relock_if_locked`).
@@ -816,7 +819,7 @@ const Browser = struct {
         const next: Next = switch (chore) {
             .woken_list => try b.on_woken_read(),
             .status => status: {
-                try b.read_status();
+                try b.step_status();
                 break :status .nothing;
             },
             .cover_made => made: {
@@ -1458,12 +1461,25 @@ const Browser = struct {
         return shown;
     }
 
-    /// Reads the clock, battery, charger and Wi-Fi again, and if anything the status
+    /// A step of reading the status: begun if none is under way, and taken in once the
+    /// device has answered (`read_status`); till then the chore stays due, looked at
+    /// again on the next tick.
+    fn step_status(b: *Browser) !void {
+        if (b.status_reading == null) {
+            b.status_reading = @as(platform.status.Reading, undefined); // Begun below
+            platform.status.begin(&b.status_reading.?, b.a.quick);
+        }
+        const fresh = platform.status.ended(&b.status_reading.?) orelse return;
+        b.status_reading = null;
+        try b.read_status(fresh);
+        assert(b.status_reading == null);
+    }
+
+    /// The clock, battery, charger and Wi-Fi as just read, `fresh`: if anything the status
     /// strip along the top shows moved on, draws it again, alone: no flash, nothing else
     /// on the page drawn again, and a notice on it stays.
-    fn read_status(b: *Browser) !void {
+    fn read_status(b: *Browser, fresh: quick_model.Quick) !void {
         const a = b.a;
-        const fresh = platform.status.read(a.quick);
         // Read once the status is: the minute its clock was read in
         const read_at: Now = .read();
         b.status_stale = false;
@@ -2139,7 +2155,7 @@ const Browser = struct {
         // Written over only when it says something new (catalog_export.zig)
         if (std.meta.eql(listed, file.facts_of(a.library_path))) {
             b.lib.saw_catalog(before); // Nothing new in it: no export again at the next tick
-            try b.read_status();
+            b.status_stale = true; // Read on the next ticks, never waited for
             return .nothing;
         }
         b.lib.saw_catalog(before); // Exported just now: read below as it was written

@@ -178,6 +178,11 @@ pub fn Status(comptime M: type) type {
     comptime assert(@typeInfo(M) == .@"struct"); // A module
     return struct {
         pub const read = fn (quick.Quick) quick.Quick;
+        /// The same reading, begun now and looked at later, never waited for: null
+        /// from `ended` while the device may still answer.
+        pub const Reading = type;
+        pub const begin = fn (*M.Reading, quick.Quick) void;
+        pub const ended = fn (*M.Reading) ?quick.Quick;
         pub const read_offset = fn (quick.Quick, u64) quick.Quick;
         pub const network_name = fn ([]u8) []const u8;
         pub const wifi_connected = fn () ?bool;

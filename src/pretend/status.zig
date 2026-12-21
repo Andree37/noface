@@ -14,6 +14,19 @@ pub fn read(previous: quick_model.Quick) quick_model.Quick {
     return previous;
 }
 
+/// A reading begun and ended (contracts.zig `Status`): nothing to wait for here.
+pub const Reading = struct { previous: quick_model.Quick };
+
+pub fn begin(r: *Reading, previous: quick_model.Quick) void {
+    assert(previous.clock_len <= previous.clock.len);
+    r.previous = previous;
+}
+
+pub fn ended(r: *Reading) ?quick_model.Quick {
+    assert(r.previous.clock_len <= r.previous.clock.len);
+    return read(r.previous);
+}
+
 /// Nothing new of the offset either: as `previous` had it, whenever it's asked.
 pub fn read_offset(previous: quick_model.Quick, unix_s: u64) quick_model.Quick {
     assert(previous.clock_len <= previous.clock.len);

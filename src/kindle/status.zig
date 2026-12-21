@@ -99,37 +99,67 @@ pub fn signal_bars(signal: []const u8) u32 {
     return bars;
 }
 
-/// Everything the panel and status bar show. All reads share one short deadline,
-/// so a hung lipc costs one wait, not one per value. A value that can't be read keeps
-/// what `previous` had, so the panel never acts on a made-up zero.
+/// Everything the panel and status bar show, waited for. All reads share one short
+/// deadline, so a hung lipc costs one wait, not one per value. A value that can't be
+/// read keeps what `previous` had, so the panel never acts on a made-up zero.
 pub fn read(previous: quick_model.Quick) quick_model.Quick {
-    // Every value at once: ten small programs side by side take about as long as one
+    var reading: Reading = undefined;
+    begin(&reading, previous);
+    // Bounded by the reading's deadline: each step waits for output till then
+    while (reading.batch.step(reading.batch.deadline)) {}
+    return reading.answered();
+}
+
+/// The same reading, begun now and looked at later (`ended`), so the event loop never
+/// waits for the device's answers: every value at once, ten small programs side by
+/// side taking about as long as one. Its buffers are its own, lent to the programs.
+pub const Reading = struct {
+    previous: quick_model.Quick,
+    buffers: [readings.len][reading_bytes_max]u8,
+    outs: [readings.len][]u8,
+    lengths: [readings.len]?u32, // How much each printed, as `process.Batch` counts it
+    batch: process.Batch,
+
+    /// What the reading found, once every program is done or out of time, in the
+    /// table's order: a value that couldn't be read keeps what `previous` had.
+    fn answered(r: *Reading) quick_model.Quick {
+        r.batch.finish();
+        var quick = r.previous;
+        for (readings, r.buffers, r.lengths) |reading, buffer, length| {
+            if (length) |printed| assert(printed <= buffer.len);
+            const text = std.mem.trim(u8, buffer[0 .. length orelse 0], " \n");
+            if (text.len > 0) reading.apply(&quick, text);
+        }
+        assert(quick.wifi_bars <= 3);
+        assert(quick.clock_len <= quick.clock.len);
+        // Plugged in, whether or not it's charging: a computer's port can be too weak
+        // to charge, and a full battery stops; the stock Kindle shows the bolt either
+        // way. The usbState of powerd stays 1 after the cable is pulled, so the
+        // charger's own file decides
+        if (power_supply.power()) |power| quick.plugged = power.plugged;
+        // The offset `read_offset` gives each minute, from the zone, so the two never
+        // disagree; `date`'s where the zone can't be read here
+        return read_offset(quick, os.unix_time());
+    }
+};
+
+/// A reading of everything the panel and status bar show, begun into `r` (which must
+/// stay where it is till it's ended), from `previous`.
+pub fn begin(r: *Reading, previous: quick_model.Quick) void {
     var argvs: [readings.len][*:null]const ?[*:0]const u8 = undefined;
     for (readings, &argvs) |reading, *argv| argv.* = reading.argv;
-    var buffers: [readings.len][reading_bytes_max]u8 = undefined;
-    var outs: [readings.len][]u8 = undefined;
-    for (&outs, &buffers) |*out, *buffer| out.* = buffer;
-    // How much each printed, as `process.run_all` counts it
-    var lengths: [readings.len]?u32 = undefined;
-    process.run_all(&argvs, &outs, &lengths, lipc.deadline());
+    r.previous = previous;
+    for (&r.outs, &r.buffers) |*out, *buffer| out.* = buffer;
+    r.batch.start(&argvs, &r.outs, &r.lengths, lipc.deadline());
+    assert(r.outs.len == readings.len);
+}
 
-    // In the table's order. A value that couldn't be read keeps what `previous` had
-    var quick = previous;
-    for (readings, buffers, lengths) |reading, buffer, length| {
-        if (length) |printed| assert(printed <= buffer.len);
-        const text = std.mem.trim(u8, buffer[0 .. length orelse 0], " \n");
-        if (text.len > 0) reading.apply(&quick, text);
-    }
-    assert(quick.wifi_bars <= 3);
-    assert(quick.clock_len <= quick.clock.len);
-    // Plugged in, whether or not it's charging: a computer's port can be too weak to
-    // charge, and a full battery stops; the stock Kindle shows the bolt either way.
-    // The usbState of powerd stays 1 after the cable is pulled, so the charger's own
-    // file decides
-    if (power_supply.power()) |power| quick.plugged = power.plugged;
-    // The offset `read_offset` gives each minute, from the zone, so the two never
-    // disagree; `date`'s where the zone can't be read here
-    return read_offset(quick, os.unix_time());
+/// What reading `r` found, once it's done: null while its programs may still answer,
+/// looked at without waiting.
+pub fn ended(r: *Reading) ?quick_model.Quick {
+    assert(r.outs.len == readings.len);
+    if (r.batch.step(os.now_us())) return null;
+    return r.answered();
 }
 
 /// The offset from UTC alone at `unix_s`, from the zone the C library reads, without
@@ -159,13 +189,13 @@ comptime {
 pub const Key = [key_bytes_max]u8;
 const key_bytes_max = 96;
 
-pub const Reading = struct {
+pub const Value = struct {
     argv: [*:null]const ?[*:0]const u8,
     healthy: []const u8,
     apply: *const fn (quick: *quick_model.Quick, text: []const u8) void,
 
     /// "service prop", as the pretend Kindle names a property. Empty for `date`.
-    pub fn key(r: Reading, buffer: *Key) []const u8 {
+    pub fn key(r: Value, buffer: *Key) []const u8 {
         const argv = r.argv;
         assert(argv[0] != null); // A command names its program
         if (argv[0] != lipc.get_program) return "";
@@ -243,7 +273,7 @@ fn apply_clock(quick: *quick_model.Quick, printed: []const u8) void {
 
 /// Everything `read` asks, each applied on its own: Wi-Fi's signal is kept whether or
 /// not it's connected, and drawn only while it is (`Quick.wifi_shown`).
-pub const readings = [_]Reading{
+pub const readings = [_]Value{
     .{
         .argv = &.{ lipc.get_program, "-s", "com.lab126.wifid", "cmState" },
         .healthy = "CONNECTED",

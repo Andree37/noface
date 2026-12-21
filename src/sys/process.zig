@@ -202,49 +202,88 @@ pub fn run_all(
     lens: []?u32,
     deadline: u64,
 ) void {
-    assert(argvs.len <= run_all_commands_max);
-    assert(outs.len == argvs.len);
-    assert(lens.len == argvs.len);
-    if (fake) |f| {
-        for (argvs, outs, lens) |argv, out, *len| len.* = answer_fake(f, argv, out);
-        return;
-    }
-    var children: [run_all_commands_max]?Child = @splat(null);
-    var open: [run_all_commands_max]bool = @splat(false);
-    for (argvs, 0..) |argv, index| {
-        lens[index] = null;
-        children[index] = spawn(argv);
-        if (children[index] != null) {
-            open[index] = true;
-            lens[index] = 0;
-        }
-    }
-    // Read whichever has output until all have finished printing, or time runs out
-    while (os.now_us() < deadline) {
-        if (!run_all_read(children[0..argvs.len], open[0..argvs.len], outs, lens, deadline)) {
-            break;
-        }
-    }
-    for (0..argvs.len) |index| {
-        const child = children[index] orelse continue;
-        _ = linux.close(child.out); // Ignored: our end of the pipe: nothing to do if it fails
-        // Reaped whether or not it finished printing: one still running at the deadline
-        // is killed here, so none is left behind as a zombie
-        const reaped = wait_until(child.pid, deadline) != null;
-        if (open[index] or !reaped) lens[index] = null; // Not finished in time
-        if (lens[index]) |count| assert(count <= outs[index].len);
-    }
+    var batch: Batch = undefined;
+    batch.start(argvs, outs, lens, deadline);
+    // Bounded by the deadline: each step waits for output till then, or it's all in
+    while (batch.step(deadline)) {}
+    batch.finish();
 }
 
-/// Waits for output from the children still open, until `deadline`, and reads what
-/// came. False when there's nothing more to wait for: all are done, or time ran out.
+/// Several commands run at once, what each prints collected a step at a time
+/// (`step`), so a caller with other work can look at them now and then instead of
+/// waiting: `run_all` waits through the steps. The outputs and lengths are the
+/// caller's, lent to the batch from `start` to `finish`.
+pub const Batch = struct {
+    children: [run_all_commands_max]?Child = @splat(null),
+    open: [run_all_commands_max]bool = @splat(false),
+    count: u32 = 0,
+    outs: [][]u8 = &.{},
+    lens: []?u32 = &.{},
+    deadline: u64 = 0,
+
+    /// Every command of `argvs` started, printing into `outs`, how much in `lens`, by
+    /// `deadline`; under the scenario tests' fake, each answered at once.
+    pub fn start(
+        b: *Batch,
+        argvs: []const [*:null]const ?[*:0]const u8,
+        outs: [][]u8,
+        lens: []?u32,
+        deadline: u64,
+    ) void {
+        assert(argvs.len <= run_all_commands_max);
+        assert(outs.len == argvs.len);
+        assert(lens.len == argvs.len);
+        b.* = .{ .count = @intCast(argvs.len), .outs = outs, .lens = lens, .deadline = deadline };
+        if (fake) |f| {
+            for (argvs, outs, lens) |argv, out, *len| len.* = answer_fake(f, argv, out);
+            return; // Nothing started, nothing open: done
+        }
+        for (argvs, 0..) |argv, index| {
+            lens[index] = null;
+            b.children[index] = spawn(argv);
+            if (b.children[index] != null) {
+                b.open[index] = true;
+                lens[index] = 0;
+            }
+        }
+    }
+
+    /// What's been printed read, waiting for more until `wait_until_us` at most (now,
+    /// for a look that never waits): true while any command may print more before the
+    /// deadline, false once all are done printing or time has run out.
+    pub fn step(b: *Batch, wait_until_us: u64) bool {
+        assert(b.count <= run_all_commands_max);
+        if (os.now_us() >= b.deadline) return false;
+        const until = @min(wait_until_us, b.deadline);
+        const n = b.count;
+        run_all_read(b.children[0..n], b.open[0..n], b.outs, b.lens, until);
+        const printing = std.mem.indexOfScalar(bool, b.open[0..n], true) != null;
+        return printing and os.now_us() < b.deadline;
+    }
+
+    /// Every command reaped, one still running killed, so none is left behind: a
+    /// command not done printing, or not ended, by the deadline counts as unread.
+    pub fn finish(b: *Batch) void {
+        for (0..b.count) |index| {
+            const child = b.children[index] orelse continue;
+            _ = linux.close(child.out); // Ignored: our end of the pipe: nothing to do if it fails
+            // Reaped whether or not it finished printing: one still running at the deadline
+            // is killed here, so none is left behind as a zombie
+            const reaped = wait_until(child.pid, b.deadline) != null;
+            if (b.open[index] or !reaped) b.lens[index] = null; // Not finished in time
+            if (b.lens[index]) |count| assert(count <= b.outs[index].len);
+        }
+        b.count = 0;
+    }
+};
+
 fn run_all_read(
     children: []const ?Child,
     open: []bool,
     outs: [][]u8,
     lens: []?u32,
-    deadline: u64,
-) bool {
+    until: u64,
+) void {
     assert(children.len <= run_all_commands_max);
     assert(open.len == children.len);
     var fds: [run_all_commands_max]linux.pollfd = undefined;
@@ -256,13 +295,14 @@ fn run_all_read(
         which[fds_count] = @intCast(index);
         fds_count += 1;
     }
-    if (fds_count == 0) return false;
-    // The deadline may have passed since the caller looked: then the wait is over
+    if (fds_count == 0) return;
+    // Waited for till `until`, rounded up to the poll's milliseconds; not at all once
+    // it's passed, which a look that never waits asks
     const now = os.now_us();
-    if (now >= deadline) return false;
-    const waited = linux.poll(&fds, fds_count, @intCast((deadline - now) / 1000 + 1));
-    if (failed(waited)) return true; // Interrupted by a signal
-    if (waited == 0) return false;
+    const wait_ms: i32 = if (until > now) @intCast((until - now) / 1000 + 1) else 0;
+    const waited = linux.poll(&fds, fds_count, wait_ms);
+    if (failed(waited)) return; // Interrupted by a signal: looked at again by the caller
+    if (waited == 0) return;
     for (fds[0..fds_count], which[0..fds_count]) |f, index| {
         if (f.revents == 0) continue;
         const buffer = outs[index][lens[index].?..];
@@ -274,7 +314,6 @@ fn run_all_read(
         lens[index] = lens[index].? + @as(u32, @intCast(got)); // At most the buffer left
         assert(lens[index].? <= outs[index].len);
     }
-    return true;
 }
 
 /// Waits for a child to end until `deadline` (microseconds, monotonic): its exit code,

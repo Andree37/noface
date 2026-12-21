@@ -1,4 +1,4 @@
-//! The reading stats screen, in two tabs under the way back to the library. This book:
+//! The reading stats screen, in two tabs under the way back to the library. Current book:
 //! the book being read, how far in it is, how long it's been read and how long is
 //! left, as big numbers over a progress bar, then its speed beside the reader's. Reading:
 //! today, the last seven days and the streak as big numbers, a calendar of the weeks
@@ -17,7 +17,7 @@ const Fonts = @import("fonts.zig").Fonts;
 
 pub const Tab = enum { book, reading };
 
-/// The book being read, as This book shows it, its words copied in.
+/// The book being read, as Current book shows it, its words copied in.
 pub const Book = struct {
     title_buffer: [text_bytes_max]u8 = undefined,
     title_len: u32 = 0,
@@ -124,7 +124,7 @@ const note_room = style.space.wider;
 const rows_bottom = style.screen_height - note_room;
 const rows_top = rows_bottom - reading_rows * row_height;
 
-// This book: its title and author, then the tiles, then the bar
+// Current book: its title and author, then the tiles, then the bar
 const book_title_y = tabs_bottom + style.space.tall;
 const book_author_y = book_title_y + style.space.wider;
 const book_tiles_top = book_author_y + style.space.wide;
@@ -194,7 +194,7 @@ fn render_tabs(fonts: Fonts, page: Page, tab: Tab) !void {
         const index: u32 = @backingInt(t);
         const centre: f32 = @floatFromInt(tab_width * index + tab_width / 2);
         const label = switch (t) {
-            .book => "This book",
+            .book => "Current book",
             .reading => "Reading",
         };
         try draw.choice(fonts, page, centre, .center, baseline, label, t == tab, underline_y);
@@ -389,7 +389,7 @@ fn render_reading_rows(fonts: Fonts, page: Page, s: *const Summary) !void {
     fonts.caption.fade(page, style.margin, baseline, width, style.faded);
 }
 
-/// This book: its title and author, how far, how long read and how long left, a bar
+/// Current book: its title and author, how far, how long read and how long left, a bar
 /// of how far, then its speed beside the reader's and when it was last read.
 fn render_book(fonts: Fonts, page: Page, s: *const Summary) !void {
     const width: f32 = @floatFromInt(page.width - 2 * style.margin);

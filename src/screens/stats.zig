@@ -1,4 +1,4 @@
-//! Reading stats, opened from the library, in two tabs: This book, the book being read,
+//! Reading stats, opened from the library, in two tabs: Current book, the book being read,
 //! open first when there is one, and Reading. "Library" along the top goes back.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -64,7 +64,7 @@ fn summarize(a: *const app.App, library: *books.Library) stats_ui.Summary {
     return s;
 }
 
-/// The book being read, `e`, as This book shows it, its words copied in.
+/// The book being read, `e`, as Current book shows it, its words copied in.
 fn book_of(e: *const catalog.Entry, utc_offset: i64) stats_ui.Book {
     var b: stats_ui.Book = .{
         .percent = @min(e.percent, 100),
@@ -94,7 +94,7 @@ fn copied(buffer: *[stats_ui.text_bytes_max]u8, text: []const u8) u32 {
     return length;
 }
 
-/// The stats, over the library, This book open first when there's a book to show.
+/// The stats, over the library, Current book open first when there's a book to show.
 pub fn make(a: *app.App, library: *books.Library) Stats {
     const summary = summarize(a, library);
     const tab: stats_ui.Tab = if (summary.book != null) .book else .reading;

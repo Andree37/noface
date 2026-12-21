@@ -1,5 +1,5 @@
 //! The catalogs on the Sources page: listed below the reading lists, one removed, and
-//! one browsed, its sections, its pages of books and a book saved from it. The web they
+//! one browsed, its sections, its pages of books, a book saved and its search. The web they
 //! reach is the scenario's own, written here: a catalog served at Project Gutenberg's
 //! address, which Sources lists until it's removed, with books and words of its own,
 //! never Gutenberg's.
@@ -160,6 +160,49 @@ pub const all = [_]Scenario{
                 const pdf_saved = try play_on(online, &(pdf ++ leave));
                 try expect(pdf_saved.screen_hash != none.screen_hash, "no PDF was saved");
                 try expect(pdf_saved.screen_hash != saved.screen_hash, "the PDF saved an EPUB");
+            }
+        }.run,
+    },
+    .{
+        .name = "Search on a catalog's page takes the words typed, and its results are found " ++
+            "where its OpenSearch description says, a book among them",
+        .run = struct {
+            fn run() !void {
+                const typing = root ++ .{ tap_on(goto_ui.place(.{ .row = 0 })), settle } ++
+                    taps.typed("novel");
+                var typing_world = online;
+                typing_world.snapshot = .@"catalog-search";
+                const typed = try play_on(typing_world, &typing);
+                try expect(typed.looks_right, "the search's words look different");
+                // Its description, then its results, a page each
+                const found = typing ++ .{ taps.enter, settle, wait(2 * page_ms), settle };
+                var results_world = online;
+                results_world.snapshot = .@"catalog-results";
+                const results = try play_on(results_world, &found);
+                try expect(results.looks_right, "the search's results look different");
+                // Back goes up to the page searched from
+                const sections = try play_on(online, &root);
+                const up = try play_on(online, &(found ++ back));
+                try expect(up.screen_hash == sections.screen_hash, "Back didn't go up");
+            }
+        }.run,
+    },
+    .{
+        .name = "a catalog whose search description can't be read says so, the page kept",
+        .run = struct {
+            fn run() !void {
+                // Its root, and a page where its description should be
+                const broken = catalog_web[0..1].* ++ [_]World.Web.Page{.{
+                    .address = "https://www.gutenberg.org/osd.xml",
+                    .body = "<html><body>Moved</body></html>",
+                }};
+                var world = online;
+                world.web = .{ .pages = &broken };
+                const steps = root ++ .{ tap_on(goto_ui.place(.{ .row = 0 })), settle } ++
+                    taps.typed("novel") ++ .{ taps.enter, settle, wait(2 * page_ms), settle };
+                const unread = try play_on(world, &steps);
+                const sections = try play_on(world, &root);
+                try expect(unread.screen_hash != sections.screen_hash, "it said nothing");
             }
         }.run,
     },

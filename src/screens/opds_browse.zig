@@ -8,7 +8,10 @@
 //! leaves the page shown as it was, saying why on the line under the heading. Any other
 //! entry opens its card, its author and what it's about, with Download when it offers
 //! a book freely: got into the catalog's folder in the Catalogs folder of the documents
-//! (article_download.zig `Book`). Ends with how many books were saved from it.
+//! (article_download.zig `Book`). A page saying how the catalog is searched has a Search
+//! row first: the words typed (screens/opds_search.zig) go into its template, or into
+//! the one its OpenSearch description gives (web/opensearch.zig), and the results open
+//! as a page. Ends with how many books were saved from it.
 const std = @import("std");
 const assert = std.debug.assert;
 /// Lines for noface's log, which the tests keep quiet (logging.zig).
@@ -31,6 +34,9 @@ const linux = @import("../sys/calls.zig");
 const os = @import("../sys/os.zig");
 const article_download = @import("../article_download.zig");
 const source_lines = @import("../source_lines.zig");
+const opds_search = @import("opds_search.zig");
+const opensearch = @import("../web/opensearch.zig");
+const search_model = @import("../model/search.zig");
 const feed = @import("../web/feed.zig");
 const url = @import("../web/url.zig");
 const fetched = @import("../model/fetched.zig");
@@ -201,8 +207,11 @@ comptime {
 }
 
 /// What a fetch is for, once it's read: a page opened from the one shown, the one shown
-/// given way to its next or previous, or the page under it gone back to.
-const Wanted = enum { open, replace, back };
+/// given way to its next or previous, the page under it gone back to, or the catalog's
+/// search description, read for the address of a search's results (`described`).
+const Wanted = enum { open, replace, back, describe };
+/// What the line under the heading says of a search the catalog can't be asked.
+const search_unusable = "This catalog's search couldn't be used.";
 
 pub const Browsing = struct {
     pub const Result = u32;
@@ -242,6 +251,12 @@ pub const Browsing = struct {
     card_rows: [card.rows_longest]card.Row = undefined,
     card_options: [card.rows_longest]Option = undefined,
     card_ending: ?screen.Ending(u32) = null,
+    /// The words the catalog is searched for, typed (screens/opds_search.zig), and kept
+    /// while its description is read; and which screen over it is open.
+    search: opds_search.Entry = undefined,
+    search_ending: ?screen.Ending(search_model.Query) = null,
+    terms: search_model.Query = .{},
+    over: enum { card, search } = .card,
 
     fn target(b: *const Browsing) []const u8 {
         assert(b.target_len > 0);
@@ -390,7 +405,11 @@ pub const Browsing = struct {
         assert(b.step == .shown); // A page's rows are tapped once it's read
         const page = b.page.?;
         switch (row) {
-            .search => return .stay,
+            .search => {
+                b.search = opds_search.make(b.a, b.title_buffer[0..b.title_len]);
+                b.over = .search;
+                return .{ .push = screen.open(&b.search, &b.search_ending) };
+            },
             .previous => return b.ask(page.previous.?, .replace),
             .next => return b.ask(page.next.?, .replace),
             .entry => |index| {
@@ -434,13 +453,46 @@ pub const Browsing = struct {
         const subtitle = if (item.author.len > 0) item.author else url.host(item.address);
         b.under = a.display.keep_screen();
         b.card = card_screen.over(a, b.under, b.entry_title(index), subtitle, &b.card_rows, null);
+        b.over = .card;
         return .{ .push = screen.open(&b.card, &b.card_ending) };
+    }
+
+    /// The screen over it ended: an entry's card, or the words to search for.
+    pub fn on_resume(b: *Browsing) !screen.Step(u32) {
+        assert(b.step == .shown);
+        assert(b.page != null); // Both open over a page
+        return switch (b.over) {
+            .card => b.card_ended(),
+            .search => b.search_ended(),
+        };
+    }
+
+    /// The words to search for typed, or not: the catalog's results for them fetched,
+    /// from its template, or once its description says where (`described`).
+    fn search_ended(b: *Browsing) screen.Step(u32) {
+        assert(b.search_ending != null);
+        assert(b.page.?.search != null); // Offered only for a page with a search
+        const query = switch (b.search_ending.?) {
+            .done => |query| query,
+            .closed, .interrupted => return .{ .redraw = .all },
+        };
+        b.terms = query;
+        switch (b.page.?.search.?) {
+            .description => |address| return b.ask(address, .describe),
+            .template => |address| {
+                var buffer: [4 * url.address_bytes_max]u8 = undefined;
+                var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+                const t: opensearch.Template = .{ .address = address };
+                const filled = opensearch.filled(fixed.allocator(), t, b.terms.slice()) catch null;
+                return b.ask(filled orelse return b.said(search_unusable), .open);
+            },
+        }
     }
 
     /// The card of an entry ended: its book got, if Download was tapped, else the page
     /// as it was.
-    pub fn on_resume(b: *Browsing) !screen.Step(u32) {
-        assert(b.card_ending != null); // Its card, the one screen it opens, ended
+    fn card_ended(b: *Browsing) screen.Step(u32) {
+        assert(b.card_ending != null); // Its card ended
         assert(b.step == .shown);
         card_screen.closed_quietly(b.a, b.under);
         const picked = card_screen.picked(Option, b.card_ending.?, &b.card_options) orelse .none;
@@ -579,6 +631,7 @@ pub const Browsing = struct {
     fn arrived(b: *Browsing) screen.Step(u32) {
         assert(b.job == null);
         assert(b.step == .fetching);
+        if (b.wanted == .describe) return b.described();
         b.budget.reset(.give_back); // Only one page in memory
         b.page = null;
         var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
@@ -600,11 +653,34 @@ pub const Browsing = struct {
         return .{ .redraw = .all };
     }
 
+    /// The catalog's search description fetched: the address of its results for the
+    /// words typed worked out from it (web/opensearch.zig), and fetched as a page opened.
+    /// Read in the budget over the page shown, which stays till the results come.
+    fn described(b: *Browsing) screen.Step(u32) {
+        assert(b.wanted == .describe);
+        assert(b.terms.len > 0);
+        const alloc = b.budget.allocator();
+        var fetched_buffer: [file.own_path_bytes_max]u8 = undefined;
+        var shown_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const paths = b.page_paths(&fetched_buffer, &shown_buffer) catch
+            return b.said(search_unusable);
+        if (file.size_of(paths.fetched) > feed.list_bytes_max) return b.said(search_unusable);
+        const data = file.read_whole(alloc, paths.fetched) catch return b.said(search_unusable);
+        const read = opensearch.template(alloc, data, b.target()) catch null;
+        const t = read orelse return b.said(search_unusable);
+        const results = opensearch.filled(alloc, t, b.terms.slice()) catch null;
+        log.info("catalog search: {s}", .{if (results != null) "found" else "unusable"});
+        b.step = .shown; // Asked for anew
+        return b.ask(results orelse return b.said(search_unusable), .open);
+    }
+
     /// The trail moved as the page read was wanted, and its rows shown from the page
     /// of them it was left on, or their first.
     fn moved(b: *Browsing) void {
         assert(b.page != null);
+        assert(b.wanted != .describe); // Read as a description, never a page (`described`)
         switch (b.wanted) {
+            .describe => unreachable, // Asserted above
             .open => {
                 b.trail.push(b.target(), b.rows.page);
                 b.rows.page = 0;

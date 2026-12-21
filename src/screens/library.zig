@@ -356,9 +356,9 @@ const Pages = struct {
 };
 
 /// When each part of showing a library page ended, on noface's clock: the page copied
-/// to the screen, then its refresh sent, the pages either side made ready while it ran
-/// (`Browser.prepare_near`), and the refresh done.
-const Shown = struct { copied_us: u64, refresh: epd.Sent, done_us: u64 };
+/// to the screen, then its refresh, the pages either side made ready while it ran
+/// (`Browser.prepare_near`).
+const Shown = struct { copied_us: u64, refresh: epd.Shown };
 
 /// The pages either side of `page_index` of `page_count` made ready while it's shown,
 /// the one turned toward (`toward`, 1 on or -1 back) first: the way a reader paging
@@ -461,7 +461,7 @@ fn log_turn(
     assert(started_us <= ready_us);
     assert(ready_us <= shown.copied_us);
     const refresh = shown.refresh;
-    const took = touched.took(refresh.queued_us);
+    const took = touched.took(refresh.queued_us, refresh.done_us);
     const format = turn_log ++ "{d}{s}{f}";
     const parts = ", {s} {d} us, copy {d} us, send {d} us, ahead {d} ms, refresh {d} ms";
     const ready = @tagName(made);
@@ -478,7 +478,7 @@ fn log_turn(
         shown.copied_us - ready_us,
         refresh.queued_us - shown.copied_us,
         (refresh.ahead_us - refresh.queued_us) / std.time.us_per_ms,
-        (shown.done_us - refresh.queued_us) / std.time.us_per_ms,
+        (refresh.done_us - refresh.queued_us) / std.time.us_per_ms,
     });
 }
 
@@ -1428,10 +1428,8 @@ const Browser = struct {
         b.pages.strip = a.quick;
         @memcpy(a.display.screen.pixels, b.pages.shown_buf());
         const copied_us = now_us();
-        const sent = try a.display.screen.send_ahead(refresh, &b.ahead, b.near_work());
-        try a.display.screen.settle();
-        const shown: Shown = .{ .copied_us = copied_us, .refresh = sent, .done_us = now_us() };
-        assert(shown.refresh.ahead_us <= shown.done_us); // The monotonic clock, in turn
+        const screen_shown = try a.display.screen.show_ahead(refresh, &b.ahead, b.near_work());
+        const shown: Shown = .{ .copied_us = copied_us, .refresh = screen_shown };
         log_page(b.shown_books.books(), b.pages.page);
         assert(shown.copied_us <= shown.refresh.queued_us); // The monotonic clock, in turn
         return shown;

@@ -106,13 +106,6 @@ pub const Session = struct {
     /// the pages budget and the screen's decoders until it's taken back (`take_beside`,
     /// `settle`): null with none.
     beside: ?Beside = null,
-    /// A turn asked while the panel still refreshed the page before (`turn_to`), to show
-    /// once it's free (`show_kept`): null with none.
-    kept: ?Kept = null,
-
-    /// A turn kept: the page it leads to, other than the one shown, and the touch that
-    /// asked for the first of the turns summed into it, which its log line is timed from.
-    pub const Kept = struct { page: u32, touched: Touch };
 
     /// A page being drawn by the worker: page `page`, by `job`, into `drawing`'s slot.
     const Beside = struct {
@@ -155,8 +148,6 @@ pub const Session = struct {
         const whole = try p.joined();
         s.paging.pages = whole.pages;
         s.current += whole.before;
-        // A turn kept counts its page as the reader's place does: from the book's start
-        if (s.kept) |*kept| kept.page += whole.before;
         flowing.progress = null;
         assert(s.current < s.paging.pages.len);
         const pages_key = page_store.key(s.app, flowing.book_print, s.book_text());
@@ -618,66 +609,9 @@ pub const Session = struct {
         note_placed_words(hits.words[0..hits.word_count]);
     }
 
-    /// Shows page `index`, its refresh waited for, and logs how long the move took from
-    /// `touched`, the touch that asked for it, if one did.
+    /// Shows page `index`, and logs how long the turn took from `touched`, the touch
+    /// that asked for it, if one did.
     pub fn show(s: *Session, index: u32, move: Move, touched: ?Touch, force_clean: bool) !void {
-        assert(s.kept == null); // Shown before anything but a turn (the reader's `on_act`)
-        try s.send(index, move, touched, force_clean);
-        try s.app.display.screen.settle();
-        assert(s.current == index);
-    }
-
-    /// The page the next turn counts from: where the turn kept leads, else the one shown.
-    pub fn turn_from(s: *const Session) u32 {
-        const kept = s.kept orelse return s.current;
-        assert(kept.page != s.current);
-        assert(kept.page < s.paging.pages.len);
-        return kept.page;
-    }
-
-    /// A turn to page `target`, asked by `touched`, counted from the turn kept, if one
-    /// is (`turn_from`): shown at once when the panel is free, its refresh not waited
-    /// for, so a turn made while it runs is read at once; else kept, the page drawn
-    /// while the panel refreshes, and shown once it's free (`show_kept`), so a burst of
-    /// turns faster than the panel refreshes shows only the page they lead to. True when
-    /// it was shown now; false when it was kept, or led back to the page shown.
-    pub fn turn_to(s: *Session, target: u32, touched: Touch) !bool {
-        assert(target < s.paging.pages.len);
-        assert(target != s.turn_from()); // A turn that leads nowhere new isn't one
-        const first = if (s.kept) |kept| kept.touched else touched;
-        s.kept = null;
-        if (target == s.current) return false; // Turned back to it: nothing to show
-        if (!s.panel_busy()) {
-            try s.send(target, .turn, first, false);
-            assert(s.current == target);
-            return true;
-        }
-        s.kept = .{ .page = target, .touched = first };
-        _ = try s.ensure(target, s.current);
-        assert(s.turn_from() == target);
-        return false;
-    }
-
-    /// The turn kept shown, once the refresh in flight is done (`turn_to`).
-    pub fn show_kept(s: *Session) !void {
-        const kept = s.kept.?;
-        assert(kept.page != s.current);
-        assert(!s.panel_busy()); // Its pixels are never copied under a refresh running
-        s.kept = null;
-        try s.send(kept.page, .turn, kept.touched, false);
-        assert(s.current == kept.page);
-    }
-
-    /// Whether the panel still refreshes what was sent last: a turn is kept till it's
-    /// done (`turn_to`).
-    pub fn panel_busy(s: *const Session) bool {
-        return s.app.display.screen.busy();
-    }
-
-    /// Sends page `index` to the panel, not waiting for its refresh, and logs how long
-    /// the move took from `touched`, the touch that asked for it, if one did. The pages
-    /// either side are drawn while it refreshes (`near_work`).
-    fn send(s: *Session, index: u32, move: Move, touched: ?Touch, force_clean: bool) !void {
         const a = s.app;
         s.set_page(index, move);
         assert(s.current == index);
@@ -691,9 +625,9 @@ pub const Session = struct {
         // The panel takes ~200 ms to change, the processor idle meanwhile: the pages
         // either side are drawn then, into their own slots, so the next turn is only a
         // copy; what the refresh leaves undone, the reader's ticks do (`step_ahead`)
-        const sent = try a.display.screen.send_ahead(refresh, &s.ahead, near_work(s));
+        const shown = try a.display.screen.show_ahead(refresh, &s.ahead, near_work(s));
         s.note_placed(index);
-        if (touched) |t| log_turn(index, t, sent, clean);
+        if (touched) |t| log_turn(index, t, shown, clean);
         assert(s.current == index);
     }
 
@@ -852,14 +786,14 @@ fn did_of(taken: Session.Taken) epd.Ahead.Did {
 }
 
 /// Logs a turn to page `index` (counted from 0) from the touch that asked for it, its
-/// refresh `sent`. A tap on a page is taken as the finger lifts, so from the touch
+/// refresh `shown`. A tap on a page is taken as the finger lifts, so from the touch
 /// counts the time it rested on the glass too: "held" says how long, and "lift to
 /// queued" is noface's own part.
-fn log_turn(index: u32, touched: Touch, sent: epd.Sent, clean: bool) void {
+fn log_turn(index: u32, touched: Touch, shown: epd.Shown, clean: bool) void {
     assert(index < std.math.maxInt(u32)); // Shown as counted from 1
-    assert(sent.ahead_us >= sent.queued_us); // Both on noface's own clock
+    assert(shown.done_us >= shown.queued_us); // Both on noface's own clock
     const page = index + 1;
-    const took = touched.took(sent.queued_us);
+    const took = touched.took(shown.queued_us, shown.done_us);
     const note = if (clean) " (clean)" else "";
     log.info("turn to {d}: {f}{s}", .{ page, took, note });
 }

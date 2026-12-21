@@ -407,9 +407,7 @@ pub const Reader = struct {
         if (r.s.layout_pending()) tick_us = layout_tick_us;
         // A page drawn beside wakes the wait as it's done (sys/worker.zig `wake_fd`)
         const ahead_due = r.draws_ahead() and !r.s.waits_beside();
-        // A turn kept is looked at often, to be shown as soon as the panel is free
-        const kept = r.s.kept != null;
-        if (r.status_due() or ahead_due or kept) tick_us = screen.after_shown_us;
+        if (r.status_due() or ahead_due) tick_us = screen.after_shown_us;
         // The Back button counts, where a resting thumb otherwise wouldn't
         const exempt = if (r.reading()) r.s.back_zone() else null;
         assert(tick_us > 0);
@@ -583,13 +581,6 @@ pub const Reader = struct {
         assert(r.s.current < r.s.paging.pages.len);
         assert(r.reading_started);
         if (!r.goes_on_beside(action)) r.s.settle();
-        // Aimed at the page shown as it touched, which has moved since: played on the
-        // page turned to, it would land on whatever that shows there
-        if (r.waits_for_turn(action) and try r.finish_turn() and action.by_finger()) {
-            log.info("{s} touched before a turn was shown, dropped", .{@tagName(action)});
-            return r.after();
-        }
-        assert(r.s.kept == null or !r.waits_for_turn(action));
         if (r.s.layout_pending() and view_rules.needs_all_pages(action, r.view, r.sheet(), r.s)) {
             try r.s.finish_layout();
             // The page's footer gains its count; anything else is about to be redrawn
@@ -617,39 +608,12 @@ pub const Reader = struct {
     fn goes_on_beside(r: *Reader, action: input_mod.Action) bool {
         if (!r.reading() or r.run != null) return false; // Its own touches: none turns alone
         return switch (action) {
-            .tick => r.draws_ahead() or r.s.kept != null,
+            .tick => r.draws_ahead(),
             .swipe, .page_key => true,
             .tap => |t| r.classify_tap(t.x, t.y) == .turn,
             .hold, .pull, .drag, .drag_end, .charger => false,
             .lock, .unlock, .computer, .stop => false,
         };
-    }
-
-    /// Whether `action` waits for the turn before it, on the page alone: anything but a
-    /// turn, which is summed with the one kept, and a tick, which shows it once the
-    /// panel is free (`on_tick_any`). The turn kept is shown first, and its refresh
-    /// waited for, so nothing is drawn over the screen while it changes. Elsewhere no
-    /// turn is: what moved there waited for the page's refresh as it was touched.
-    fn waits_for_turn(r: *Reader, action: input_mod.Action) bool {
-        if (!r.reading() or r.run != null) return false;
-        if (action == .tick) return false;
-        return Turns.turn_of(r, action) == null;
-    }
-
-    /// The turn kept, if one is, shown, and the page's refresh waited for: for an action
-    /// that waits for the turn before it (`waits_for_turn`). True when a kept turn was
-    /// shown, the page moving under whatever was touched meanwhile.
-    fn finish_turn(r: *Reader) !bool {
-        const eink = r.a.display.screen;
-        try eink.settle();
-        const moved = r.s.kept != null;
-        if (moved) {
-            try r.show_kept();
-            try eink.settle();
-        }
-        assert(r.s.kept == null);
-        assert(!r.s.panel_busy());
-        return moved;
     }
 
     /// Ready for the next action, the book still in front: what the last one left in
@@ -743,9 +707,6 @@ pub const Reader = struct {
         // Only the page alone draws ahead beside, a step taking it back
         if (r.s.drawing_beside()) assert(r.reading());
         if (r.s.drawing_beside()) assert(r.s.ahead_pending());
-        // Only the page alone turns, and a turn is kept only till anything else comes
-        if (r.s.kept != null) assert(r.reading());
-        if (r.s.kept != null) assert(r.run == null);
     }
 
     /// The page alone is up: the reading clock runs, and the page's own corners count.
@@ -896,11 +857,6 @@ pub const Reader = struct {
     fn on_tick_any(r: *Reader) !void {
         r.invariants();
         const a = r.a;
-        // A turn kept is shown as the panel is free, before anything else a tick does
-        if (r.s.kept != null) {
-            if (!r.s.panel_busy()) try r.show_kept();
-            return;
-        }
         if (r.status_due()) try r.read_status();
         if (r.draws_ahead()) {
             // A page either side drawn a tick at a time, so a touch waits for one at most
@@ -1092,29 +1048,14 @@ pub const Reader = struct {
     }
 
     /// Turns a page on (1) or back (-1), with the turns waiting behind it (input.zig
-    /// `take_turn`) and the turn kept while the panel refreshed, if one is, stopping at
-    /// either end: shown now, or kept till the panel is free (sess.Session `turn_to`).
+    /// `take_turn`), stopping at either end, and saves the place every few turns.
     fn turn_by(r: *Reader, direction: i32, touched: input_mod.Touch) !void {
         assert(r.view == .page);
         assert(direction == 1 or direction == -1);
         const s = r.s;
-        const from = s.turn_from();
-        const taken = try r.a.input.take_turn(Turns.Error, Turns.of(r), direction, from);
+        const taken = try r.a.input.take_turn(Turns.Error, Turns.of(r), direction, s.current);
         const target = taken orelse return;
-        if (try s.turn_to(target, touched)) r.turned();
-    }
-
-    /// The turn kept while the panel refreshed shown (sess.Session `show_kept`).
-    fn show_kept(r: *Reader) !void {
-        assert(r.s.kept != null);
-        try r.s.show_kept();
-        r.turned();
-        assert(r.s.kept == null);
-    }
-
-    /// A turn shown: the place saved every few.
-    fn turned(r: *Reader) void {
-        assert(r.s.kept == null);
+        try s.show(target, .turn, touched, false);
         r.since_save += 1;
         if (r.since_save >= save_every) r.save();
         assert(r.since_save < save_every);

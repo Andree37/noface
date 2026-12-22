@@ -99,46 +99,59 @@ pub const Record = extern struct {
         /// Copied onto the device rather than bought or sent (`catalog.Entry.sideloaded`).
         sideloaded: bool = false,
         /// Listed by the device's catalog or found by noface's walk (`catalog.Origin`).
+        /// One of `Found`'s named values: any other doesn't read as whole.
         origin: Found = .device,
         cover: catalog.CoverState = .none,
         /// A `catalog.Availability`, as its number: one past them doesn't read as whole.
         availability: u2 = 0,
-        /// A PDF the walk found locked with a password (`catalog.Format.locked_pdf`).
-        locked: bool = false,
         /// None used: zeros in a record that reads as whole.
         unused: u5 = 0,
 
-        /// The book's origin, as `of` and `locked` keep it.
+        /// The book's origin, as `Found.of` kept it: its exact inverse.
         pub fn book_origin(flags: Flags) catalog.Origin {
-            if (flags.locked) assert(flags.origin == .pdf);
+            assert(flags.origin.named());
             const book_origin_found: catalog.Origin = switch (flags.origin) {
                 .device => .device,
                 .epub => .{ .walked = .epub },
-                .pdf => .{ .walked = if (flags.locked) .locked_pdf else .pdf },
+                .pdf => .{ .walked = .pdf },
+                .locked_pdf => .{ .walked = .locked_pdf },
                 .by_name => .{ .walked = .by_name },
+                _ => unreachable, // Refused as the index opened (`Index.check`)
             };
-            assert((flags.origin == .device) == (book_origin_found == .device));
+            assert(Found.of(book_origin_found) == flags.origin);
             return book_origin_found;
         }
     };
 
-    /// `catalog.Origin` in two bits: the device's, or found by noface's walk and of
-    /// which `catalog.Format`, a locked PDF's a PDF's with `Flags.locked` set.
-    pub const Found = enum(u2) {
+    /// `catalog.Origin` in three bits: the device's, or found by noface's walk and of
+    /// which `catalog.Format`. Bits that name none of these are a damaged record's.
+    pub const Found = enum(u3) {
         device,
         epub,
         pdf,
+        locked_pdf,
         by_name,
+        _,
+
+        /// Whether it's one of the values named, as `of` gives: any other is damage.
+        pub fn named(found: Found) bool {
+            return switch (found) {
+                .device, .epub, .pdf, .locked_pdf, .by_name => true,
+                _ => false,
+            };
+        }
 
         pub fn of(book_origin: catalog.Origin) Found {
             const found: Found = switch (book_origin) {
                 .device => .device,
                 .walked => |walked_as| switch (walked_as) {
                     .epub => .epub,
-                    .pdf, .locked_pdf => .pdf,
+                    .pdf => .pdf,
+                    .locked_pdf => .locked_pdf,
                     .by_name => .by_name,
                 },
             };
+            assert(found.named());
             assert((found == .device) == (book_origin == .device));
             return found;
         }
@@ -187,8 +200,8 @@ pub const Record = extern struct {
         assert(r.text_len <= blob_bytes_max);
         // Only noface's own books have a cover it makes, and a locked PDF none
         if (r.flags.origin == .device) assert(r.flags.cover == .none or r.flags.cover == .saved);
-        if (r.flags.locked) assert(r.flags.origin == .pdf);
-        if (r.flags.locked) assert(r.flags.cover == .none);
+        assert(r.flags.origin.named());
+        if (r.flags.origin == .locked_pdf) assert(r.flags.cover == .none);
     }
 };
 
@@ -247,13 +260,15 @@ const Field = enum(u3) { path, title, author, series, thumbnail, key, kind, guid
 /// `downloading` now count with those listed. 17: a PDF the empty password doesn't open
 /// kept as locked (`catalog.Format.locked_pdf`), without a cover, so opening it asks for
 /// its password straight away, never first trying none; its flags two bytes, its
-/// availability among them: every book read again once.
-pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 17 };
+/// availability among them: every book read again once. 18: a locked PDF kept as an
+/// origin of its own (`Record.Found.locked_pdf`), three bits where it was a PDF's two
+/// and a bit of its own, so the cover's bits moved: every book read again once.
+pub const file_format: saved_file.Format = .{ .magic = "NFLB".*, .version = 18 };
 
 /// The print of what the test "an index is written as its version's recorded print"
 /// (builder.zig) builds from its folder of books, recorded with `file_format`'s version
 /// and raised with it.
-pub const made_by_print: u64 = 0xe9d3c545148af86b;
+pub const made_by_print: u64 = 0x76848a782b002165;
 
 pub const file_head_bytes: u32 = saved_file.head_bytes;
 
@@ -432,6 +447,7 @@ pub const Index = struct {
             return error.Damaged;
         }
         if (r.flags.unused != 0) return error.Damaged;
+        if (!r.flags.origin.named()) return error.Damaged;
         if (r.text_len > blob_bytes_max) return error.Damaged;
         if (r.text_offset < file_head_bytes) return error.Damaged;
         if (r.text_offset + r.text_len > ix.text_file.len) return error.Damaged;
@@ -444,8 +460,8 @@ pub const Index = struct {
         if (r.flags.origin == .device and (cover == .unmade or cover == .failed)) {
             return error.Damaged;
         }
-        // Only a PDF is locked, and has no cover (`catalog.Entry.cover_invariants`)
-        if (r.flags.locked and (r.flags.origin != .pdf or cover != .none)) return error.Damaged;
+        // A locked PDF has no cover (`catalog.Entry.cover_invariants`)
+        if (r.flags.origin == .locked_pdf and cover != .none) return error.Damaged;
     }
 
     fn record_unchecked(ix: *const Index, id: u32) Record {
@@ -746,7 +762,6 @@ pub fn record_of(e: *const catalog.Entry, text_offset: u64, text_len: u32) Recor
             .origin = .of(e.origin),
             .cover = e.cover,
             .availability = @backingInt(e.availability),
-            .locked = e.needs_password(),
         },
     };
     r.set_words_left(e.words_left);
@@ -832,6 +847,7 @@ test "every flag a record keeps reads back both ways, with each cover and origin
         .{ .walked = .by_name },
     };
     comptime assert(origins.len == std.enums.values(catalog.Format).len + 1);
+    comptime assert(origins.len == std.enums.values(Record.Found).len);
     for ([_]bool{ false, true }) |on| {
         for (origins) |origin| {
             for (std.enums.values(catalog.CoverState)) |cover| {
@@ -860,6 +876,7 @@ test "every flag a record keeps reads back both ways, with each cover and origin
                 try std.testing.expectEqual(e.words_left, back.words_left);
                 try std.testing.expectEqual(on, back_record.flags.series_by_hand);
                 try std.testing.expectEqual(e.origin, back.origin);
+                try std.testing.expectEqual(Record.Found.of(origin), back_record.flags.origin);
                 try std.testing.expectEqual(locked, back.needs_password());
                 try std.testing.expectEqual(e.availability, back.availability);
                 try std.testing.expectEqual(cover, back.cover);

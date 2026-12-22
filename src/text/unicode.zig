@@ -10,6 +10,8 @@ const uucode = @import("uucode");
 
 /// The highest code point Unicode has room for.
 pub const code_point_max = 0x10ffff;
+/// The most bytes a character takes in UTF-8 (RFC 3629, 3).
+pub const character_bytes_max = 4;
 /// The curly quotes books are set with, and the plain ones a keyboard types for them.
 const plain_quotes = [_]struct { curly: u21, plain: u21 }{
     .{ .curly = 0x2018, .plain = '\'' }, // ‘
@@ -97,8 +99,8 @@ pub fn inside_character(byte: u8) bool {
 pub fn start_at_or_before(text: []const u8, at: u32) u32 {
     assert(at <= text.len);
     var start = at;
-    // A character is at most four bytes: at most three to step back over
-    for (0..3) |_| {
+    // At most a character's bytes but its first to step back over
+    for (0..character_bytes_max - 1) |_| {
         if (start == 0 or start == text.len or !inside_character(text[start])) break;
         start -= 1;
     }

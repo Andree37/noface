@@ -11,6 +11,7 @@ const search_sheet = @import("../../ui/search_sheet.zig");
 const style = @import("../../ui/style.zig");
 const toolbar = @import("../../ui/toolbar.zig");
 const search = @import("../../model/search.zig");
+const unicode = @import("../../text/unicode.zig");
 const book_model = @import("../../model/book.zig");
 const Page = @import("../../gfx/page.zig").Page;
 const app = @import("../../app.zig");
@@ -21,6 +22,12 @@ const input_mod = @import("../../input/action.zig");
 
 const results_max = 500;
 const snippet_bytes = 160;
+
+comptime {
+    // A result's line holds its match's start, its lead in, past a character's bytes,
+    // which its end may be cut back by (`search.snippet`)
+    assert(snippet_bytes > search.snippet_lead + unicode.character_bytes_max);
+}
 /// The sheet starts under the reader's status row, so is drawn and hit-tested from there.
 const sheet_top = toolbar.status_row;
 
@@ -191,9 +198,21 @@ fn find(alloc: std.mem.Allocator, s: *const sess.Session, query: []const u8) ![]
     defer alloc.free(matches); // Only where they are is kept, in the rows
     assert(matches.len <= results_max);
     const rows = try alloc.alloc(goto.Row, matches.len);
-    for (matches, rows) |m, *r| r.* = .{
-        .label = search.snippet(s.paragraphs[m.para].text, m.byte, snippet_bytes),
-        .page = book_model.page_containing(s.paging.pages, m.para, m.byte),
-    };
+    for (matches, rows) |m, *r| {
+        const text = s.paragraphs[m.para].text;
+        const label = search.snippet(text, m.byte, snippet_bytes);
+        const start: u32 = @intCast(@intFromPtr(label.ptr) - @intFromPtr(text.ptr));
+        assert(start <= m.byte); // The line starts at or before its match
+        // The match, as much of it as the line holds: some, as the line leads it by less
+        // than its length (`search.snippet`)
+        const at = m.byte - start;
+        const shown_len: u32 = @intCast(@min(m.len, label.len - at));
+        assert(shown_len > 0);
+        r.* = .{
+            .label = label,
+            .page = book_model.page_containing(s.paging.pages, m.para, m.byte),
+            .found = .{ .start = at, .len = shown_len },
+        };
+    }
     return rows;
 }

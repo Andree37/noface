@@ -5,7 +5,9 @@ const assert = std.debug.assert;
 const book_model = @import("book.zig");
 const unicode = @import("../text/unicode.zig");
 
-pub const Match = struct { para: u32, byte: u32 };
+/// A match: its paragraph, where in it it starts, and how many of its bytes it takes,
+/// which may differ from the query's, as accents fold away.
+pub const Match = struct { para: u32, byte: u32, len: u32 };
 
 /// The most bytes typed into a search: a web address's worth, which the library's
 /// search takes too (web/url.zig `typed_address`), each a character at most, so
@@ -127,9 +129,11 @@ pub fn find(
         var i: u32 = 0;
         while (i < s.len) {
             const first = fold_at(s, i);
-            if (first.cp == wanted.items[0] and matches_at(s, i, wanted.items)) {
-                try out.append(alloc, .{ .para = @intCast(para), .byte = i });
-                if (out.items.len >= limit) return out.toOwnedSlice(alloc);
+            if (first.cp == wanted.items[0]) {
+                if (matched_len(s, i, wanted.items)) |len| {
+                    try out.append(alloc, .{ .para = @intCast(para), .byte = i, .len = len });
+                    if (out.items.len >= limit) return out.toOwnedSlice(alloc);
+                }
             }
             i += first.len;
         }
@@ -156,7 +160,7 @@ pub fn contains(s: []const u8, query: []const u8) bool {
     if (n == 0) return true;
     var i: u32 = 0;
     while (i < s.len) {
-        if (matches_at(s, i, wanted[0..n])) return true;
+        if (matched_len(s, i, wanted[0..n]) != null) return true;
         i += fold_at(s, i).len;
     }
     return false;
@@ -170,23 +174,28 @@ test "contains ignores case and accents" {
     try std.testing.expect(!contains("ab", "abc"));
 }
 
-fn matches_at(s: []const u8, start: u32, wanted: []const u21) bool {
+/// How many bytes of `s` from `start` match `wanted`, folded: null for no match.
+fn matched_len(s: []const u8, start: u32, wanted: []const u21) ?u32 {
     assert(start < s.len);
     assert(wanted.len > 0);
     var i = start;
     for (wanted) |cp| {
-        if (i >= s.len) return false;
+        if (i >= s.len) return null;
         const f = fold_at(s, i);
-        if (f.cp != cp) return false;
+        if (f.cp != cp) return null;
         i += f.len;
     }
-    return true;
+    assert(i > start);
+    return i - start;
 }
+
+/// How far a line around a match starts before it, at most (`snippet`).
+pub const snippet_lead = 48;
 
 /// A line of text around a match, starting at a word a little before it.
 pub fn snippet(s: []const u8, byte: u32, max: u32) []const u8 {
     assert(byte <= s.len); // A match `find` made in this text
-    const lead = 48;
+    const lead = snippet_lead;
     var start: u32 = if (byte > lead) byte - lead else 0;
     if (start > 0) {
         if (std.mem.indexOfScalarPos(u8, s, start, ' ')) |space| {
@@ -220,6 +229,8 @@ test "matching ignores case and accents" {
     try std.testing.expectEqual(@as(u32, 3), found.len);
     try std.testing.expectEqual(@as(u32, 0), found[0].para);
     try std.testing.expectEqual(@as(u32, 2), found[0].byte);
+    try std.testing.expectEqual(@as(u32, "Ação".len), found[0].len); // Its own bytes, accented
+    try std.testing.expectEqual(@as(u32, "acao".len), found[1].len);
     try std.testing.expectEqual(@as(u32, 2), found[1].para);
     const capitals = try find(arena.allocator(), &paras, "COMEÇA", 10);
     try std.testing.expectEqual(@as(u32, 1), capitals.len);

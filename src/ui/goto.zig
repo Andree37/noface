@@ -17,7 +17,8 @@ pub const top = toolbar.top_height; // Under the toolbar, which stays visible ab
 /// The tabs' band over the list, or the query field's in search, its labels centred in
 /// it; and the line under the open one, under their baseline.
 const header_band = style.space.band + style.space.small;
-const tabs_underline_drop = style.space.small;
+/// Under a baseline, the line under the open tab's label, and a search's match.
+const underline_drop = style.space.small;
 pub const list_top = top + header_band;
 /// The rule over the list, this far over its first row.
 const list_rule_rise = style.space.small;
@@ -64,7 +65,12 @@ pub const Row = struct {
     depth: u8 = 0,
     mark: Mark = .none,
     note: ?[]const u8 = null,
+    /// The bytes of the label a search found, underlined as a highlight is.
+    found: ?Found = null,
 };
+
+/// Where in a row's label a search's match is: from `start`, `len` bytes.
+pub const Found = struct { start: u32, len: u32 };
 
 /// The chapter being read: the last one starting at or before `para`.
 pub fn current(chapters: []const book_model.Chapter, para: u32) ?u32 {
@@ -263,7 +269,7 @@ pub fn render(
     page.fill_rect(0, top, page.width, style.fine_line, style.rule);
     const half: f32 = @floatFromInt(page.width / 2);
     const baseline = fonts.small.centred_baseline(top, header_band);
-    const underline_y: u32 = @intCast(baseline + tabs_underline_drop);
+    const underline_y: u32 = @intCast(baseline + underline_drop);
     // The line under the open tab stays over the rule over the list
     assert(underline_y + style.underline < list_top - list_rule_rise);
     const contents = tab == .contents;
@@ -304,7 +310,9 @@ pub fn render_list(
             left += mark_width;
         }
         const font = if (here) fonts.title else fonts.small;
-        try draw.clipped(font, page, left, baseline, r.label, right - page_label_width - left);
+        const avail = right - page_label_width - left;
+        try draw.clipped(font, page, left, baseline, r.label, avail);
+        if (r.found) |found| try underlined(font, page, left, baseline, r.label, found, avail);
         if (here) {
             const bar_left = style.margin - reading_bar_outset;
             const bar_top = y + reading_bar_drop;
@@ -316,6 +324,27 @@ pub fn render_list(
         try fonts.caption.draw(page, right - try fonts.caption.measure(number), baseline, number);
     }
     try pager.render(fonts, page, list_page, lines.page_count(count));
+}
+
+/// The part `found` of `label`, drawn from `left` on `baseline`, underlined as a
+/// highlight's words are, where it's drawn whole within `avail`: else, cut off, not.
+fn underlined(
+    font: *Font,
+    page: Page,
+    left: f32,
+    baseline: i32,
+    label: []const u8,
+    found: Found,
+    avail: f32,
+) !void {
+    assert(found.len > 0);
+    assert(found.start + found.len <= label.len);
+    const before = try font.measure(label[0..found.start]);
+    const width = try font.measure(label[found.start..][0..found.len]);
+    if (before + width > avail) return; // Past what the line shows
+    const x: u32 = @intFromFloat(left + before);
+    const y: u32 = @intCast(baseline + underline_drop);
+    page.fill_rect(x, y, @intFromFloat(@ceil(width)), style.underline, style.black);
 }
 
 /// The ground of page `list_page` of `list`, `count` rows, `shown_len` of them on it:

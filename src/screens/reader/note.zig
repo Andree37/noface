@@ -50,12 +50,13 @@ pub const Footnote = struct {
         return true;
     }
 
-    /// Puts the page back where the panel was.
+    /// Puts the page back where the panel was, its clock with it.
     pub fn close(f: *Footnote, a: *app.App, s: *sess.Session) !void {
         assert(f.top <= a.display.screen.height);
         assert(s.current < s.paging.pages.len);
         log.info("note closed", .{});
         @memcpy(a.display.screen.pixels, try s.ensure(s.current, s.current));
+        a.stamp_clock(); // Over the page, as a turn draws it (session.zig `show`)
         try a.display.show_band(f.top, a.display.screen.height - f.top);
         f.* = .{};
     }
@@ -87,6 +88,7 @@ pub const Footnote = struct {
         };
         try notes.render(font, a.ui, panel, parts, start, fitted.next != null);
         a.display.put_composed();
+        a.stamp_clock(); // The page composed is the book's, its clock not on it
         try a.display.show_band(top, fitted.height);
         f.top = top;
         f.next = fitted.next;

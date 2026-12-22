@@ -585,6 +585,9 @@ fn made(buffer: *[file.own_path_bytes_max]u8, folder: []const u8) ![:0]const u8 
     return buffer[0..folder.len :0];
 }
 
+/// The extensions of the books noface keeps: an EPUB's, then a PDF's.
+const book_extensions = [_][]const u8{ "epub", "pdf" };
+
 /// The extension of the book at `path`, by its bytes: null for none noface opens.
 fn book_extension(path: [:0]const u8) ?[]const u8 {
     assert(path.len > 0);
@@ -592,8 +595,8 @@ fn book_extension(path: [:0]const u8) ?[]const u8 {
     defer file.unmap(data);
     const kind = formats.kind(data) orelse return null;
     const extension: ?[]const u8 = switch (kind) {
-        .epub => "epub",
-        .pdf => "pdf",
+        .epub => book_extensions[0],
+        .pdf => book_extensions[1],
         .device => null, // A device's own format, which only its store sends
     };
     if (extension) |given| assert(given.len > 0);
@@ -635,6 +638,24 @@ fn clear(data_dir: []const u8) void {
     // Ignored: what's left is emptied by the next fetch
     _ = process.run(&argv, &printed);
     assert(folder.len > data_dir.len);
+}
+
+/// Whether a book named after `title` is in `folder` already, as `free_name` names the
+/// first of a title, of any kind noface keeps: false where its path can't be made.
+pub fn kept_in(folder: []const u8, title: []const u8) bool {
+    assert(folder.len > 0);
+    var name_buffer: [name_bytes_max]u8 = undefined;
+    const name = file_name(&name_buffer, title);
+    assert(name.len > 0);
+    for (book_extensions) |extension| {
+        var full_buffer: [name_bytes_max + 16]u8 = undefined;
+        const full = std.fmt.bufPrint(&full_buffer, "{s}.{s}", .{ name, extension }) catch
+            return false;
+        var out: [file.own_path_bytes_max]u8 = undefined;
+        const path = path_in(&out, folder, full) catch return false;
+        if (file.exists(path)) return true;
+    }
+    return false;
 }
 
 /// A book's path in `folder` named after `title`, not yet taken: the title made a file's

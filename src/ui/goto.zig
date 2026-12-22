@@ -352,14 +352,18 @@ pub const two_lines = List.of(style.fingertip + style.space.wide);
 
 /// A row of two lines: its label, beside it at the line's end, quieter, a short note
 /// on it (empty for none: a catalog book's ISBN), under it, quieter, what's said of it
-/// (empty for none, the label alone then, centred down the row), and a button at its
-/// right end, named `button`, if it has one (`row_button`).
+/// (empty for none, the label alone then, centred down the row), and at its right end,
+/// in a button's place (`row_button`), its button, or a word saying it's done.
 pub const Entry = struct {
     label: []const u8,
     aside: []const u8 = "",
     about: []const u8 = "",
-    button: ?[]const u8 = null,
+    button: Button = .none,
 };
+
+/// What stands in a row's button's place: nothing, a button named so, or, where what it
+/// would do is done, a quiet word saying so, nothing to tap.
+pub const Button = union(enum) { none, offered: []const u8, done: []const u8 };
 
 /// A two-line row's button: a word's width, a fingertip tall, at the row's right end,
 /// centred down it. It takes the row's taps from its left edge to the screen's.
@@ -410,7 +414,10 @@ pub fn render_entries(
         const y: u32 = list_top + @as(u32, @intCast(i)) * height;
         const middle = fonts.small.centred_baseline(@intCast(y), height);
         const edge = page.width - style.margin;
-        const text_right = if (e.button != null) row_button.left - row_button.gap else edge;
+        const text_right = switch (e.button) {
+            .none => edge,
+            .offered, .done => row_button.left - row_button.gap,
+        };
         const avail: f32 = @floatFromInt(text_right - style.margin);
         const label_y = if (e.about.len > 0) middle - step / 2 else middle;
         const aside_width = try aside_drawn(fonts, page, text_right, label_y, e.aside);
@@ -421,12 +428,20 @@ pub fn render_entries(
             try draw.clipped(fonts.caption, page, style.margin, about_y, e.about, avail);
             fonts.caption.fade(page, style.margin, about_y, @intFromFloat(avail), style.quiet);
         }
-        if (e.button) |name| {
-            const top_y = y + (height - row_button.height) / 2;
-            draw.box(page, row_button.left, top_y, row_button.width, row_button.height);
-            const centre: f32 = @floatFromInt(row_button.left + row_button.width / 2);
-            const baseline = fonts.small.centred_baseline(@intCast(top_y), row_button.height);
-            try draw.centered(fonts.small, page, centre, baseline, name);
+        const top_y = y + (height - row_button.height) / 2;
+        const centre: f32 = @floatFromInt(row_button.left + row_button.width / 2);
+        const baseline = fonts.small.centred_baseline(@intCast(top_y), row_button.height);
+        switch (e.button) {
+            .none => {},
+            .offered => |name| {
+                draw.box(page, row_button.left, top_y, row_button.width, row_button.height);
+                try draw.centered(fonts.small, page, centre, baseline, name);
+            },
+            .done => |word| {
+                try draw.centered(fonts.small, page, centre, baseline, word);
+                const fade_width = row_button.width;
+                fonts.small.fade(page, row_button.left, baseline, fade_width, style.quiet);
+            },
         }
     }
     try pager.render(fonts, page, list_page, two_lines.page_count(count));

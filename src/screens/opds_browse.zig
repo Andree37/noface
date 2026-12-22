@@ -335,7 +335,7 @@ pub const Browsing = struct {
     /// Row `row` as it's drawn: its label, and for an entry, its ISBN beside it when the
     /// catalog gives one, written in `note`, the line under it (`about_of`), written in
     /// `about_line`, and Download, when it gives something to download
-    /// (`feed.Feed.offered`).
+    /// (`feed.Feed.offered`), or Saved, quiet, once its book is (`saved_already`).
     fn entry_of(
         b: *const Browsing,
         row: RowIs,
@@ -350,6 +350,9 @@ pub const Browsing = struct {
         };
         const item = b.page.?.items[index];
         const offered = b.page.?.offered(index) != .none;
+        const button: goto.Button = if (!offered)
+            .none
+        else if (b.saved_already(index)) .{ .done = "Saved" } else .{ .offered = "Download" };
         const about_text = about_of(item, about_line);
         const isbn = item.isbn orelse "";
         assert(isbn.len <= feed.isbn_len_max);
@@ -360,7 +363,7 @@ pub const Browsing = struct {
             .label = label,
             .aside = aside,
             .about = about_text,
-            .button = if (offered) "Download" else null,
+            .button = button,
         };
         assert(entry.label.len > 0);
         return entry;
@@ -377,6 +380,26 @@ pub const Browsing = struct {
         try card.render_with(a.ui, page, "Downloading", title, &cancel_rows, .{});
         a.display.put_composed();
         try a.display.show_band(0, a.display.screen.height);
+    }
+
+    /// The catalog's folder in the Catalogs folder of the documents, its books saved in,
+    /// into `buffer`.
+    fn saved_in(b: *const Browsing, buffer: *[file.own_path_bytes_max]u8) ![]const u8 {
+        assert(b.title_len > 0);
+        const name = b.title_buffer[0..b.title_len];
+        const folder = opds_catalogs.folder_name;
+        const path = try article_download.titled_folder(buffer, b.a.documents, folder, name);
+        assert(path.len > b.a.documents.len);
+        return path;
+    }
+
+    /// Whether entry `index`'s book is saved already, named after it in the catalog's
+    /// folder (article_download.zig `kept_in`): its row says so, never Download again.
+    fn saved_already(b: *const Browsing, index: u32) bool {
+        assert(b.page != null);
+        var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
+        const folder = b.saved_in(&folder_buffer) catch return false; // Never saved there
+        return article_download.kept_in(folder, b.entry_title(index));
     }
 
     /// What entry `index` of the page shown is called: its title, or its site.
@@ -438,15 +461,17 @@ pub const Browsing = struct {
         };
     }
 
-    /// Row `row` tapped at `x`: its Download, on an entry offering one, got at once,
-    /// without its card; else the row chosen.
+    /// Row `row` tapped at `x`: its Download, on an entry offering one not saved yet,
+    /// got at once, without its card; else the row chosen, an entry's card offering it
+    /// again.
     fn tapped(b: *Browsing, row: RowIs, x: i32) screen.Step(u32) {
         assert(b.page != null); // Rows are a page's
         assert(b.step == .shown);
         switch (row) {
             .search, .previous, .next => {},
             .entry => |index| if (goto.row_button.hit(x)) {
-                if (b.page.?.offered(index) != .none) return b.download(index);
+                const offered = b.page.?.offered(index) != .none;
+                if (offered and !b.saved_already(index)) return b.download(index);
             },
         }
         return b.chose(row);
@@ -653,14 +678,9 @@ pub const Browsing = struct {
             },
             .file => {},
         }
-        const name = b.title_buffer[0..b.title_len];
         var folder_buffer: [file.own_path_bytes_max]u8 = undefined;
-        const folder = article_download.titled_folder(
-            &folder_buffer,
-            a.documents,
-            opds_catalogs.folder_name,
-            name,
-        ) catch return b.said("The book couldn't be saved.");
+        const folder = b.saved_in(&folder_buffer) catch
+            return b.said("The book couldn't be saved.");
         const title = b.entry_title(b.entry);
         if (!b.book.start(a.state_dir, folder, getting, title, now)) {
             return b.said("The book couldn't be saved.");

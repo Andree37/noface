@@ -244,8 +244,9 @@ pub const all = [_]Scenario{
         }.run,
     },
     .{
-        .name = "Download on a book's row saves it without its card; on one leading to its " ++
-            "editions, the first given freely; and one whose editions give none says so",
+        .name = "Download on a book's row saves it without its card, then says Saved; on " ++
+            "one leading to its editions, the first given freely; and one whose editions " ++
+            "give none says so",
         .run = struct {
             fn run() !void {
                 const leave = back ++ leave_sources;
@@ -255,6 +256,11 @@ pub const all = [_]Scenario{
                 const by_row = popular ++ downloaded(popular_rows.novel) ++ leave;
                 const row_saved = try play_on(online, &by_row);
                 try expect(row_saved.screen_hash == by_card.screen_hash, "the row saved another");
+                // Saved, its row says so: its button's place opens its card, nothing got
+                const once = popular ++ downloaded(popular_rows.novel);
+                const again = try play_on(online, &(once ++ downloaded(popular_rows.novel)));
+                const carded_again = try play_on(online, &(once ++ card_of(popular_rows.novel)));
+                try expect(again.screen_hash == carded_again.screen_hash, "it was got again");
                 const editions = popular ++ downloaded(popular_rows.editions);
                 var editions_world = online;
                 editions_world.snapshot = .@"catalog-row-saved";

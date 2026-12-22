@@ -21,7 +21,6 @@ const url = @import("web/url.zig");
 const formats = @import("formats.zig");
 const catalog = @import("model/catalog.zig");
 const fetched_model = @import("model/fetched.zig");
-const os = @import("sys/os.zig");
 const test_paths = @import("sys/test_paths.zig");
 
 /// The folder in the data folder a link and its pictures are fetched into, emptied as
@@ -366,7 +365,10 @@ pub const Link = struct {
 
 /// What was fetched into the working folder of `data_dir` kept as a book in `folder`,
 /// named after `title`, when its bytes are one noface opens (EPUB or PDF): whether it
-/// was one. The folder, and the one it's in, made where they aren't there yet.
+/// was one. The folder, and the one it's in, made where they aren't there yet. Copied
+/// there, never renamed: the Kindle's documents are a device of their own to noface's
+/// data (a rename across them fails, EXDEV), and the copy is whole before it's named a
+/// book (`file.copy_file`); the working folder is cleared after, by whoever fetched.
 fn keep_fetched(data_dir: []const u8, folder: []const u8, title: []const u8) !bool {
     assert(data_dir.len > 0);
     assert(folder.len > 0);
@@ -379,7 +381,7 @@ fn keep_fetched(data_dir: []const u8, folder: []const u8, title: []const u8) !bo
     const folder_z = try made(&made_buffer, folder);
     var out: [file.own_path_bytes_max]u8 = undefined;
     const path = try free_name(&out, folder_z, title, extension);
-    if (os.failed(linux.rename(fetched_path, path))) return error.NotSaved;
+    if (!file.copy_file(fetched_path, path)) return error.NotCopied;
     assert(path.len > folder.len);
     return true;
 }
@@ -452,8 +454,10 @@ pub const Book = struct {
     fn kept(b: *const Book) BookOutcome {
         assert(b.job == null);
         assert(b.to.folder_len > 0);
-        const book = keep_fetched(b.to.data_dir, b.to.folder(), b.to.title()) catch
+        const book = keep_fetched(b.to.data_dir, b.to.folder(), b.to.title()) catch |err| {
+            log.warn("book: not kept, {s}", .{@errorName(err)});
             return .not_saved;
+        };
         return if (book) .book else .not_book;
     }
 

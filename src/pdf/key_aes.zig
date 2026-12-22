@@ -139,7 +139,8 @@ pub const Encryptor = struct {
 
     /// `block` encrypted in place (5.1, Cipher).
     pub fn encrypt(e: *const Encryptor, block: *[block_len]u8) void {
-        assert(e.round_keys.len == schedule_words);
+        // A round key for the first state and one for each round after (5.1)
+        comptime assert(schedule_words == block_words * (rounds + 1));
         var state: [block_words]u32 = undefined;
         for (&state, 0..) |*column, c| {
             column.* = std.mem.readInt(u32, block[c * rows ..][0..rows], .big) ^ e.round_keys[c];
@@ -169,15 +170,12 @@ pub const Encryptor = struct {
             std.mem.writeInt(u32, block[c * rows ..][0..rows], column ^ key, .big);
         }
         std.crypto.secureZero(u32, &state); // Of the key and the block, both secret
-        assert(state[0] == 0);
     }
 
     /// The schedule overwritten with zeros: a key derived from a password is kept no
     /// longer than it's used.
     pub fn forget(e: *Encryptor) void {
         std.crypto.secureZero(u32, &e.round_keys);
-        assert(e.round_keys[0] == 0);
-        assert(e.round_keys[schedule_words - 1] == 0);
     }
 };
 

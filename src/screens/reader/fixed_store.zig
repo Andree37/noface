@@ -302,18 +302,13 @@ pub fn save(
     if (store.measured) |held| if (count <= held) return;
     // Pages read as saved in it keep depending on it, whatever this opening drew
     const face: Face = .{ .used = store.stand_in or stand_in, .print = store.faces_print };
-    const head = encode_head(alloc, store.key, face, paragraphs, ink, measured) catch |err| {
+    const parts = records(alloc, store.key, face, paragraphs, ink, measured) catch |err| {
         log.info("pdf saved: not made: {s}", .{@errorName(err)});
         return;
     };
+    const head = parts[0]; // The only part made here, the rest the book's own
     defer alloc.free(head);
-    const parts = alloc.alloc([]const u8, paragraphs.len + 1) catch |err| {
-        log.info("pdf saved: not made: {s}", .{@errorName(err)});
-        return;
-    };
     defer alloc.free(parts);
-    parts[0] = head;
-    for (parts[1..], paragraphs) |*part, paragraph| part.* = paragraph.text;
     if (!file.write_parts(store.path, parts)) {
         log.info("pdf saved: not written", .{});
         return;
@@ -321,6 +316,26 @@ pub fn save(
     log.info("pdf saved: {d} pages, {d} measured", .{ paragraphs.len, count });
     store.measured = count;
     store.stand_in = face.used;
+}
+
+/// A saved file's parts, in `alloc`: its head (`encode_head`), then each page's text,
+/// the book's own.
+fn records(
+    alloc: std.mem.Allocator,
+    book_key: u64,
+    face: Face,
+    paragraphs: []const book_model.Paragraph,
+    ink: []const ?page_ink.Shape,
+    measured: []const ?crop.Measured,
+) ![][]const u8 {
+    assert(paragraphs.len == ink.len);
+    const head = try encode_head(alloc, book_key, face, paragraphs, ink, measured);
+    errdefer alloc.free(head);
+    const parts = try alloc.alloc([]const u8, paragraphs.len + 1);
+    parts[0] = head;
+    for (parts[1..], paragraphs) |*part, paragraph| part.* = paragraph.text;
+    assert(parts.len == paragraphs.len + 1);
+    return parts;
 }
 
 /// What a saved file says of the stand-in face: whether any page may have been measured

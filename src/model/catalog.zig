@@ -217,8 +217,8 @@ pub const Entry = struct {
     }
 
     /// When it was last read: its last-opened date once it was opened, else none (0).
-    /// The device dates a book as it downloads it too, which isn't reading: a download
-    /// moves no book up among those read.
+    /// The device dates a book as it downloads it too, which isn't reading: that date
+    /// moves no book up (`Numbers.latest` goes by when it was added).
     pub fn last_read(e: Entry) u64 {
         return if (e.was_opened()) e.last else 0;
     }
@@ -354,6 +354,17 @@ pub const Numbers = struct {
         assert(numbers.last_read <= e.last);
         return numbers;
     }
+
+    /// How lately the book came to the reader's hand: when it was last read, or when it
+    /// was added, if that's later, so a book just got stands with the books just read.
+    /// A book of the account's is added when the account had it, which coming down to
+    /// the device doesn't change (kindle/catalog_export.zig `added_date`).
+    pub fn latest(n: Numbers) u64 {
+        const result = @max(n.last_read, n.added);
+        assert(result >= n.last_read);
+        assert(result >= n.added);
+        return result;
+    }
 };
 
 /// Whether `a` goes before `b` in `order` by their numbers alone, which reading a
@@ -371,14 +382,14 @@ pub fn before_by_numbers(order: Order, a: Numbers, b: Numbers) ?bool {
     };
 }
 
-/// The book read most lately first, by `last_read`; null for two read last at once, or
-/// never read, which go by title.
+/// The book read or added most lately first (`Numbers.latest`); null for two at once,
+/// which go by title.
 fn by_recent_numbers(a: Numbers, b: Numbers) ?bool {
-    if (a.last_read != b.last_read) return a.last_read > b.last_read;
+    if (a.latest() != b.latest()) return a.latest() > b.latest();
     return null;
 }
 
-/// The book read most lately first, by `last_read`; those never read after, by title.
+/// The book read or added most lately first (`Numbers.latest`); a tie by title.
 fn by_recent(a: Entry, b: Entry) bool {
     if (by_recent_numbers(.of(a), .of(b))) |by_numbers| return by_numbers;
     return by_title(a, b);
@@ -968,11 +979,11 @@ pub fn matches_query(e: Entry, query: []const u8) bool {
 }
 
 test "sort orders by title and by date added" {
-    // Each read a little: its last-opened date a reading
+    // Each read a little since it was added: its last-opened date a reading
     var rows = [_]Entry{
-        .{ .path = "/a", .title = "banana", .author = "", .percent = 5, .last = 1, .added = 5 },
-        .{ .path = "/b", .title = "Apple", .author = "", .percent = 5, .last = 2, .added = 9 },
-        .{ .path = "/c", .title = "cherry", .author = "", .percent = 5, .last = 3, .added = 1 },
+        .{ .path = "/a", .title = "banana", .author = "", .percent = 5, .last = 11, .added = 5 },
+        .{ .path = "/b", .title = "Apple", .author = "", .percent = 5, .last = 12, .added = 9 },
+        .{ .path = "/c", .title = "cherry", .author = "", .percent = 5, .last = 13, .added = 1 },
     };
     sort(&rows, .title);
     try std.testing.expectEqualStrings("Apple", rows[0].title);
@@ -1278,7 +1289,7 @@ test "a book sorts in the same place in the cloud, coming down and here, until i
         .title = "Alpha",
         .author = "",
         .percent = 40,
-        .last = 5,
+        .last = 35,
         .added = 30,
     };
     const before_download = Entry{
@@ -1318,9 +1329,23 @@ test "a book sorts in the same place in the cloud, coming down and here, until i
     // Read, it's the latest
     var opened = here;
     opened.percent = 3;
+    opened.last = 40;
     var rows = [_]Entry{ unread, opened, read };
     sort(&rows, .recent);
     try std.testing.expectEqualStrings("Middle", rows[0].title);
+}
+
+test "recently, a book just added stands before books read before it came" {
+    const read = Entry{ .path = "/r", .title = "Read", .author = "", .percent = 40, .last = 20 };
+    var got = Entry{ .path = "/g", .title = "Got", .author = "", .percent = 0, .last = 0 };
+    got.added = 30; // Got after the other was last read
+    var rows = [_]Entry{ read, got };
+    sort(&rows, .recent);
+    try std.testing.expectEqualStrings("Got", rows[0].title);
+    got.added = 10; // Got before it
+    rows = .{ read, got };
+    sort(&rows, .recent);
+    try std.testing.expectEqualStrings("Read", rows[0].title);
 }
 
 test "a book counts as opened once read past stock's 1% or read in noface" {

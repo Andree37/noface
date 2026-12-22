@@ -956,6 +956,19 @@ pub const Keep = struct {
     }
 };
 
+/// When a scenario's books were changed last, which the library takes as when they were
+/// added: the start of time, as the fixtures' books, giving none, are added, so where a
+/// book sorts never hangs on the clock the scenario runs by.
+const book_modified_s = 0;
+
+/// The book at `path` dated `book_modified_s`.
+fn dated(path: [:0]const u8) !void {
+    const at: std.c.timespec = .{ .sec = book_modified_s, .nsec = 0 };
+    const times = [2]std.c.timespec{ at, at }; // Read, and changed
+    if (std.c.utimensat(std.c.AT.FDCWD, path, &times, 0) != 0) return error.CantDate;
+    assert(file.exists(path));
+}
+
 /// Fills a scenario's folder: its books, and the dictionary if asked for (the device's
 /// own list is its fake's). `book_paths` gets each book's path, the first the one opened.
 pub fn play_on_folder(
@@ -971,6 +984,7 @@ pub fn play_on_folder(
         if (world.real_book == null) {
             const bytes = try world.book.bytes(alloc);
             if (!file.write_small(book_paths[i], bytes)) return error.CantWrite;
+            try dated(book_paths[i]);
         }
     }
     if (world.real_book) |real| book_paths[0] = real.path;

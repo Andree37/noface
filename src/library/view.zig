@@ -55,7 +55,8 @@ pub fn sort(
 
 /// The books of an index, for `catalog.sort_by`: by their numbers first, which needn't
 /// find their texts, and whole only where those don't tell. Recently, an item's key is
-/// when its book was last read; by date added, when it was added: each seconds since
+/// when its book was last read or added, the later (`catalog.Numbers.latest`); by date
+/// added, when it was added: each seconds since
 /// 1970, which a u32 holds till 2106 (`catalog.series_last_max`), so comparing two
 /// reads no record. By series, it's when its series was last read; by author, where its
 /// author's surname is in their name: its start, then its length, 16 bits each.
@@ -84,7 +85,7 @@ const Books = struct {
         assert(b.order.numbers_first()); // Asked only in an order that goes by them
         assert(item.id < b.ix.header.records());
         return switch (b.order) {
-            .recent => .{ .last_read = item.key, .added = 0, .stage = 0, .percent = 0 },
+            .recent => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
             .added => .{ .last_read = 0, .added = item.key, .stage = 0, .percent = 0 },
             .progress => .of(b.ix.numbers(item.id)),
             .title, .author, .series => unreachable, // Asserted above
@@ -97,12 +98,12 @@ const Books = struct {
         const max = catalog.series_last_max;
         const of_book: catalog.Numbers = .of(b.ix.numbers(item.id));
         item.key = switch (b.order) {
-            .recent => @intCast(@min(of_book.last_read, max)),
+            .recent => @intCast(@min(of_book.latest(), max)),
             .added => @intCast(@min(of_book.added, max)),
             .progress => 0, // Its record read as it's compared: more than a key holds
             .title, .author, .series => unreachable, // Asserted above
         };
-        if (b.order == .recent) assert(item.key <= of_book.last_read);
+        if (b.order == .recent) assert(item.key <= of_book.latest());
     }
 
     pub fn set_surname(b: Books, item: *Item) void {

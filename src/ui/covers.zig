@@ -56,6 +56,7 @@ const type_rule_height = style.space.hair;
 const type_rule_width = style.space.wide;
 const type_inset = style.space.medium; // The title and author in from the cover's sides
 const type_edge = style.stroke; // Its outline
+const picture_edge = style.fine_line; // A picture's outline (`framed`)
 /// The band at the cover's foot the library draws its badges in, the author kept above
 /// it, so a badge is never drawn over the author (ui/library.zig `cover_foot`).
 const type_foot = library.cover_foot;
@@ -281,15 +282,31 @@ fn Shelf(comptime slots: u32, comptime width: u32, comptime height: u32) type {
 }
 
 /// Makes `source`'s cover into `out`, a cover's `width` x `height` pixels: its picture
-/// decoded, else its title set in type.
+/// decoded, framed, else its title set in type.
 fn make(fonts: Fonts, out: []u8, width: u32, height: u32, source: Source) !void {
     assert(width > 0);
     assert(out.len == @as(u64, width) * height);
-    if (source.picture) |path| {
-        if (image.load_into(out, path, .{ .width = width, .height = height })) return;
-    }
     const own: Page = .{ .buf = out, .width = width, .height = height, .stride = width };
+    if (source.picture) |path| {
+        if (image.load_into(out, path, .{ .width = width, .height = height })) {
+            framed(own);
+            return;
+        }
+    }
     try set_in_type(fonts, own, source);
+}
+
+/// A picture's cover outlined with a fine rule, as a card's cover is (ui/card.zig), so
+/// one that's mostly white, as a page of a PDF, stands apart from the white round it.
+fn framed(page: Page) void {
+    assert(page.holds_rows());
+    assert(page.width > 2 * picture_edge);
+    const w = page.width;
+    const h = page.height;
+    page.fill_rect(0, 0, w, picture_edge, style.rule);
+    page.fill_rect(0, h - picture_edge, w, picture_edge, style.rule);
+    page.fill_rect(0, 0, picture_edge, h, style.rule);
+    page.fill_rect(w - picture_edge, 0, picture_edge, h, style.rule);
 }
 
 /// A book with no picture still gets a real cover: its title set in type, filling

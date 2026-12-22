@@ -350,10 +350,16 @@ fn ground(
 /// each under it, and a button at its right end.
 pub const two_lines = List.of(style.fingertip + style.space.wide);
 
-/// A row of two lines: its label, under it, quieter, what's said of it (empty for none,
-/// the label alone then, centred down the row), and a button at its right end, named
-/// `button`, if it has one (`row_button`).
-pub const Entry = struct { label: []const u8, about: []const u8 = "", button: ?[]const u8 = null };
+/// A row of two lines: its label, beside it at the line's end, quieter, a short note
+/// on it (empty for none: a catalog book's ISBN), under it, quieter, what's said of it
+/// (empty for none, the label alone then, centred down the row), and a button at its
+/// right end, named `button`, if it has one (`row_button`).
+pub const Entry = struct {
+    label: []const u8,
+    aside: []const u8 = "",
+    about: []const u8 = "",
+    button: ?[]const u8 = null,
+};
 
 /// A two-line row's button: a word's width, a fingertip tall, at the row's right end,
 /// centred down it. It takes the row's taps from its left edge to the screen's.
@@ -407,7 +413,9 @@ pub fn render_entries(
         const text_right = if (e.button != null) row_button.left - row_button.gap else edge;
         const avail: f32 = @floatFromInt(text_right - style.margin);
         const label_y = if (e.about.len > 0) middle - step / 2 else middle;
-        try draw.clipped(fonts.small, page, style.margin, label_y, e.label, avail);
+        const aside_width = try aside_drawn(fonts, page, text_right, label_y, e.aside);
+        const label_avail = avail - aside_width;
+        try draw.clipped(fonts.small, page, style.margin, label_y, e.label, label_avail);
         if (e.about.len > 0) {
             const about_y = label_y + step;
             try draw.clipped(fonts.caption, page, style.margin, about_y, e.about, avail);
@@ -423,6 +431,24 @@ pub fn render_entries(
     }
     try pager.render(fonts, page, list_page, two_lines.page_count(count));
 }
+
+/// A two-line row's note `aside`, drawn quiet on its label's line `baseline`, ending at
+/// `right`. Returns the room it takes from the label, the gap between them with it:
+/// none for no note.
+fn aside_drawn(fonts: Fonts, page: Page, right: u32, baseline: i32, aside: []const u8) !f32 {
+    assert(right > style.margin);
+    if (aside.len == 0) return 0;
+    const width = try fonts.caption.measure(aside);
+    const left: f32 = @as(f32, @floatFromInt(right)) - width;
+    assert(left > style.margin); // A short note, a row's width ahead of it
+    try fonts.caption.draw(page, left, baseline, aside);
+    const faded: u32 = @intFromFloat(@ceil(width));
+    fonts.caption.fade(page, @intFromFloat(left), baseline, faded, style.quiet);
+    return width + aside_gap;
+}
+
+/// Between a two-line row's label and its note.
+const aside_gap = style.space.wide;
 
 /// The header of a list page of its own, over the library rather than under a book's
 /// toolbar, the screen having no status strip: the page made white, the back link

@@ -5,7 +5,7 @@
 //! feeds list the newest first, a plain list's from its last line up, as a list kept by
 //! hand grows at its foot. Each item is an address to fetch, its title when it says, the
 //! book it carries when it carries one noface opens (`book_kind`), and, from Atom, its
-//! author, its summary and the catalog's page it leads to. A feed's own links say where
+//! author, its summary, its ISBN and the catalog's page it leads to. A feed's own links say where
 //! its next and previous pages are, and how its catalog is searched. The list is outside
 //! data: what can't be read in it is passed over, and its items are as many as its
 //! bytes allow, never more than `items_max`.
@@ -29,14 +29,16 @@ const Form = enum { rss, atom, plain };
 /// One of a list's items: where it is, what it's called (empty when it doesn't say),
 /// the file it carries, if it carries one, who wrote it and what it's about (empty when
 /// it doesn't say), the catalog's page it leads to, if it leads to one, and whether that
-/// page is said to be of sections (`navigation_type`); and its cover's picture, its
-/// thumbnail else its whole image, from a catalog (`Building.pictured`).
+/// page is said to be of sections (`navigation_type`); and from a catalog, its cover's
+/// picture, its thumbnail else its whole image (`Building.pictured`), and its ISBN, its
+/// digits alone, when it gives one (`isbn_of`).
 pub const Item = struct {
     address: []const u8,
     title: []const u8,
     file: ?[]const u8 = null,
     author: []const u8 = "",
     summary: []const u8 = "",
+    isbn: ?[]const u8 = null,
     catalog: ?[]const u8 = null,
     leads_to_sections: bool = false,
     cover: ?[]const u8 = null,
@@ -164,6 +166,7 @@ const Field = enum {
     item_author,
     item_summary,
     item_content,
+    item_identifier,
 
     /// The element whose end ends the field's text: elements inside it, an XHTML
     /// text's paragraphs, don't.
@@ -176,6 +179,7 @@ const Field = enum {
             .item_author => "name",
             .item_summary => "summary",
             .item_content => "content",
+            .item_identifier => "identifier",
         };
         assert(name.len > 0);
         return name;
@@ -351,7 +355,8 @@ const Reading = struct {
         } else if (std.mem.eql(u8, name, "author")) {
             r.in_author = false;
         }
-        if (r.field != .none and std.ascii.eqlIgnoreCase(name, r.field.element())) {
+        if (r.field != .none and ended(name, r.field.element())) {
+            if (r.field == .item_identifier) try r.item.?.identified(r.alloc);
             r.field = .none;
         } else if (r.field != .none) {
             try r.text(" "); // An XHTML text's element ended, its words apart from the next
@@ -373,6 +378,7 @@ const Reading = struct {
             .item_author => try r.item.?.author.appendSlice(alloc, given),
             .item_summary => try r.item.?.summary.appendSlice(alloc, given),
             .item_content => try r.item.?.content.appendSlice(alloc, given),
+            .item_identifier => try r.item.?.identifier.appendSlice(alloc, given),
         }
     }
 };
@@ -380,11 +386,14 @@ const Reading = struct {
 /// The text an Atom entry's element `tag` holds that's kept, inside its author or not:
 /// the author's `name`, and a `summary` or `content` written as text, its type absent
 /// or "text" (RFC 4287, 4.1.3.1, 3.1.1.1), or as XHTML, whose text is its div's words
-/// (3.1.1.3); never "html", escaped markup, shown as its letters. Null for any other.
+/// (3.1.1.3); never "html", escaped markup, shown as its letters; and an identifier of
+/// it, Dublin Core's `identifier`, whatever its namespace's prefix, as OPDS 1.2, 5.1
+/// gives a book's (`Building.identified`). Null for any other.
 fn atom_field(tag: xml.Tag, in_author: bool) ?Field {
     assert(!tag.self_closing); // Text is kept inside an element
     assert(tag.name.len > 0);
     if (in_author) return if (std.mem.eql(u8, tag.name, "name")) .item_author else null;
+    if (std.mem.eql(u8, local_name(tag.name), "identifier")) return .item_identifier;
     const given_type = xml.attribute(tag.attributes, "type") orelse "text";
     const words = std.mem.eql(u8, given_type, "text") or std.mem.eql(u8, given_type, "xhtml");
     if (!words) return null;
@@ -401,6 +410,9 @@ const Building = struct {
     author: std.ArrayList(u8) = .empty,
     summary: std.ArrayList(u8) = .empty,
     content: std.ArrayList(u8) = .empty,
+    /// The text of the identifier being read, and the first ISBN among them.
+    identifier: std.ArrayList(u8) = .empty,
+    isbn: ?[]const u8 = null,
     /// Atom's `link` to the item's page, and to the catalog's page it leads to.
     alternate: ?[]const u8 = null,
     catalog: ?[]const u8 = null,
@@ -455,6 +467,15 @@ const Building = struct {
         if (b.catalog) |catalog| assert(url.fetchable(catalog));
     }
 
+    /// An identifier read whole: kept as the item's ISBN when it's the first that's one
+    /// (`isbn_of`), else passed over; the next one read from empty.
+    fn identified(b: *Building, alloc: std.mem.Allocator) !void {
+        assert(b.identifier.items.len <= list_bytes_max);
+        if (b.isbn == null) b.isbn = try isbn_of(alloc, b.identifier.items);
+        b.identifier.clearRetainingCapacity();
+        assert(b.identifier.items.len == 0);
+    }
+
     /// An RSS enclosure, its address in attribute `name`: read as a book offered.
     fn carried(
         b: *Building,
@@ -504,6 +525,7 @@ const Building = struct {
             .file = file,
             .author = try one_line(alloc, b.author.items),
             .summary = try one_line(alloc, about),
+            .isbn = b.isbn,
             .catalog = b.catalog,
             .leads_to_sections = b.leads_to_sections,
             .cover = b.thumbnail orelse b.picture,
@@ -658,6 +680,87 @@ fn book_kind(given: ?[]const u8, address: []const u8) ?BookKind {
         }
     }
     return null;
+}
+
+/// The ISBN an identifier names, its digits alone (and a check character X): a URN of
+/// the ISBN namespace (RFC 3187, 2: "urn:isbn:", its letters of either case), its
+/// number of 10 or 13 digits with its hyphens or spaces, its check digit right (ISO
+/// 2108: of ten, weights 10 down to 1 summing to a multiple of 11; of thirteen, weights
+/// 1 and 3 by turns summing to a multiple of 10). Null for any other identifier.
+fn isbn_of(alloc: std.mem.Allocator, identifier: []const u8) !?[]const u8 {
+    assert(identifier.len <= list_bytes_max);
+    const urn = "urn:isbn:";
+    const given = std.mem.trim(u8, identifier, xml.whitespace);
+    if (given.len < urn.len or !std.ascii.eqlIgnoreCase(given[0..urn.len], urn)) return null;
+    var digits: [isbn13_len]u8 = undefined;
+    var count: u32 = 0;
+    for (given[urn.len..]) |c| {
+        if (c == '-' or c == ' ') continue;
+        if (count == digits.len) return null;
+        const check_x = count == isbn10_len - 1 and (c == 'X' or c == 'x');
+        if (!std.ascii.isDigit(c) and !check_x) return null;
+        digits[count] = std.ascii.toUpper(c);
+        count += 1;
+    }
+    const number = digits[0..count];
+    const right = switch (count) {
+        isbn10_len => isbn10_checked(number),
+        isbn13_len => isbn13_checked(number),
+        else => false,
+    };
+    if (!right) return null;
+    const kept = try alloc.dupe(u8, number);
+    assert(kept.len == isbn10_len or kept.len == isbn13_len);
+    return kept;
+}
+
+/// An ISBN's lengths in digits (ISO 2108), the longer an item's ISBN's most.
+const isbn10_len = 10;
+const isbn13_len = 13;
+pub const isbn_len_max = isbn13_len;
+
+/// Whether a ten-digit ISBN's check digit is right: X stands for ten, last only.
+fn isbn10_checked(number: []const u8) bool {
+    assert(number.len == isbn10_len);
+    const modulus = 11;
+    const ten = 10;
+    var sum: u32 = 0;
+    for (number, 0..) |c, i| {
+        const value: u32 = if (c == 'X') ten else c - '0';
+        if (c == 'X') assert(i == isbn10_len - 1);
+        sum += value * @as(u32, @intCast(isbn10_len - i));
+    }
+    return sum % modulus == 0;
+}
+
+/// Whether a thirteen-digit ISBN's check digit is right.
+fn isbn13_checked(number: []const u8) bool {
+    assert(number.len == isbn13_len);
+    const modulus = 10;
+    const odd_weight = 3;
+    var sum: u32 = 0;
+    for (number, 0..) |c, i| {
+        if (!std.ascii.isDigit(c)) return false; // X is a ten-digit ISBN's alone
+        const weight: u32 = if (i % 2 == 0) 1 else odd_weight;
+        sum += weight * (c - '0');
+    }
+    const digit_max = 9;
+    assert(sum <= odd_weight * digit_max * isbn13_len); // Each digit weighed
+    return sum % modulus == 0;
+}
+
+/// An element's name without its namespace's prefix (Namespaces in XML 1.0, 4).
+fn local_name(name: []const u8) []const u8 {
+    const colon = std.mem.lastIndexOfScalar(u8, name, ':') orelse return name;
+    assert(colon < name.len);
+    return name[colon + 1 ..];
+}
+
+/// Whether an element's end, named `name`, ends the element named `element`: its
+/// local name the same, a prefixed Dublin Core `identifier`'s too.
+fn ended(name: []const u8, element: []const u8) bool {
+    assert(element.len > 0);
+    return std.ascii.eqlIgnoreCase(local_name(name), element);
 }
 
 /// `text` with its entities decoded (CDATA kept as written), its white space each run one
@@ -946,4 +1049,36 @@ test "a blog's Atom feed linking itself is no catalog, and a list's book is its 
     try std.testing.expectEqual(null, feed.search);
     try std.testing.expectEqualStrings("https://b.org/1.epub", feed.items[0].file.?);
     try std.testing.expectEqualStrings("", feed.items[0].author);
+}
+
+test "a catalog's book's ISBN is read from its Dublin Core identifier, its check digit right" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const books =
+        \\<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/">
+        \\<title>New</title>
+        \\<entry><title>Ten</title><id>urn:isbn:0306406152</id>
+        \\<dc:identifier>urn:uuid:6e8bc430-9c3a-11d9-9669-0800200c9a66</dc:identifier>
+        \\<dc:identifier>URN:ISBN:0-8044-2957-X</dc:identifier>
+        \\<dc:identifier>urn:isbn:978-0-306-40615-7</dc:identifier>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/t.epub"/></entry>
+        \\<entry><title>Thirteen</title>
+        \\<dcterms:identifier>urn:isbn:978-0-306-40615-7</dcterms:identifier>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/h.epub"/></entry>
+        \\<entry><title>Wrong</title><dc:identifier>urn:isbn:978-0-306-40615-8</dc:identifier>
+        \\<dc:identifier>urn:isbn:12345</dc:identifier>
+        \\<dc:identifier>isbn 9780306406157</dc:identifier>
+        \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
+        \\ href="/w.epub"/></entry>
+        \\</feed>
+    ;
+    const feed = (try read(arena.allocator(), books, "https://lib.example/opds/new")).?;
+    try std.testing.expectEqual(@as(usize, 3), feed.items.len);
+    // Its Atom id passed over, its first ISBN among its identifiers kept
+    try std.testing.expectEqualStrings("080442957X", feed.items[0].isbn.?);
+    try std.testing.expectEqualStrings("9780306406157", feed.items[1].isbn.?);
+    try std.testing.expectEqual(null, feed.items[2].isbn); // A wrong check digit, too short
+    try std.testing.expectEqualStrings("Thirteen", feed.items[1].title);
 }

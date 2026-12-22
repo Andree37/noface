@@ -324,18 +324,20 @@ pub const Browsing = struct {
         const end = @min(first + goto.two_lines.rows, count);
         assert(end - first <= goto.two_lines.rows); // Only the page of rows shown is made
         var rows: [goto.two_lines.rows]goto.Entry = undefined;
-        for (first..end, rows[0 .. end - first]) |index, *row| {
-            row.* = b.entry_of(row_at(s, @intCast(index)));
+        var notes: [goto.two_lines.rows][isbn_note_bytes_max]u8 = undefined;
+        for (first..end, rows[0 .. end - first], notes[0 .. end - first]) |index, *row, *note| {
+            row.* = b.entry_of(row_at(s, @intCast(index)), note);
         }
         const empty = "Nothing to show here.";
         try goto.render_entries(a.ui, page, rows[0 .. end - first], count, b.rows.page, empty);
         try a.display.show_band(0, a.display.screen.height);
     }
 
-    /// Row `row` as it's drawn: its label, and for an entry, who wrote it, else what's
-    /// said of it (as Project Gutenberg's lists give a book's author), and Download, when
-    /// it gives something to download (`feed.Feed.offered`).
-    fn entry_of(b: *const Browsing, row: RowIs) goto.Entry {
+    /// Row `row` as it's drawn: its label, and for an entry, its ISBN beside it when the
+    /// catalog gives one, written in `note`, who wrote it, else what's said of it (as
+    /// Project Gutenberg's lists give a book's author), and Download, when it gives
+    /// something to download (`feed.Feed.offered`).
+    fn entry_of(b: *const Browsing, row: RowIs, note: *[isbn_note_bytes_max]u8) goto.Entry {
         assert(b.page != null); // Rows are a page's
         const label = b.label_of(row);
         const index = switch (row) {
@@ -345,8 +347,14 @@ pub const Browsing = struct {
         const item = b.page.?.items[index];
         const offered = b.page.?.offered(index) != .none;
         const about_text = if (item.author.len > 0) item.author else item.summary;
+        const isbn = item.isbn orelse "";
+        assert(isbn.len <= feed.isbn_len_max);
+        @memcpy(note[0..isbn_note.len], isbn_note);
+        @memcpy(note[isbn_note.len..][0..isbn.len], isbn);
+        const aside = if (isbn.len > 0) note[0 .. isbn_note.len + isbn.len] else "";
         const entry: goto.Entry = .{
             .label = label,
+            .aside = aside,
             .about = about_text,
             .button = if (offered) "Download" else null,
         };
@@ -914,6 +922,9 @@ pub const Browsing = struct {
 
 /// The most the line under the heading takes: a failure's words, or a title saved.
 const about_bytes_max = 160;
+/// An entry's note of its ISBN, beside its title: the word, and the number.
+const isbn_note = "ISBN ";
+const isbn_note_bytes_max = isbn_note.len + feed.isbn_len_max;
 
 test "the trail keeps its root, drops the oldest after it when full, and goes back" {
     var trail: Trail = .{};

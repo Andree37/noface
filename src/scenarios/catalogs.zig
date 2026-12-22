@@ -364,6 +364,7 @@ const catalog_web = [_]World.Web.Page{
     \\<feed xmlns="http://www.w3.org/2005/Atom"><title>Popular</title>
     \\<link rel="next" href="/ebooks.opds/popular?page=2"/>
     \\<entry><title>A Short Novel</title><author><name>Ann Writer</name></author>
+    \\<dc:identifier>urn:isbn:978-0-306-40615-7</dc:identifier>
     \\<summary>A reader finds a lamp that lights only the pages still to be read, and
     \\follows its glow through three plain chapters to the last line of the book.</summary>
     \\<link rel="http://opds-spec.org/acquisition" type="application/epub+zip"
